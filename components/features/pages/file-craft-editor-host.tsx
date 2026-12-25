@@ -652,7 +652,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       }
       if (dead) return false
       // A save still on its way settles this itself.
-      if (!saving && unknown === request) { unknown = undefined; adopt(request, found) }
+      if (!saving && unknown === request && snapshot?.version === request.baseVersion) { unknown = undefined; adopt(request, found) }
       return found === version
     }
     // Sends the newest file and answers its version. A save the server ruled out is sent once more, only over the
@@ -872,24 +872,51 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     })()
 
     control.current = {
+      // One at a time: a late end of an earlier one would drop what was typed since.
       take: () => {
+        if (taking) return
         retakeWanted = false; clearTimeout(retakeTimer)
         taking = true
+        let agreed: { version: string; edits: number } | undefined, acquired = false
+        // Changes the app holds and no save does (typed while the edit access went to an agent) are never dropped
+        // silently: with the document unchanged they stay and become savable; a newer version replaces them only
+        // after the person said so, to that version and those changes. A save may end, a version may open and the
+        // person may type during every wait, so each one is followed by a fresh look.
+        const decide = async (version: string): Promise<"open" | "keep" | "declined"> => {
+          while (!dead) {
+            const shown = snapshot, work = edits
+            if (shown && BigInt(version) <= BigInt(shown.version)) return "keep"
+            if (!unsaved && !saving) return "open"
+            if (agreed?.version === version && agreed.edits === work) return "open"
+            const own = await ownSave(version)
+            if (snapshot !== shown || edits !== work || !unsaved && !saving) continue
+            if (own) return "keep"
+            if (!await confirmTakeOverUnsaved(version)) return "declined"
+            agreed = { version, edits: work }
+          }
+          return "declined"
+        }
+        const giveBack = async () => {
+          const generation = lease?.mine ? lease.generation : null
+          if (!dead && generation) showLease(leaseView(await client.leaseAction("release", { generation }, signal)))
+        }
         void (async () => {
+          const before = await client.read(signal)
+          if (await decide(before.version) === "declined" || dead) return
+          lease = leaseView(await client.leaseAction("acquire", {}, signal))
+          acquired = true
+          // Read again: only from now on nobody else can save.
           const next = await client.read(signal)
+          const choice = await decide(next.version)
           if (dead) return
-          const moved = (!snapshot || BigInt(next.version) > BigInt(snapshot.version)) && !((unsaved || saving) && await ownSave(next.version))
-          if (dead) return
-          // Changes the app holds and no save does (typed while the edit access went to an agent) are never dropped
-          // silently: with the document unchanged they stay and become savable; a newer version replaces them only
-          // after the person said so.
-          if ((unsaved || saving) && moved && !await confirmTakeOverUnsaved(next.version)) return
-          const view = leaseView(await client.leaseAction("acquire", {}, signal))
-          if (dead) return
-          lease = view
-          if (moved || !unsaved) { snapshot = next; setVersion(next.version); setSavedVersion(next.version); markDirty(false); sendOpen() }
-          showLease(view)
-        })().catch(() => { if (!dead) setError("Taking over editing did not finish.") }).finally(() => { taking = false })
+          if (choice === "declined") { await giveBack(); return }
+          if (choice === "open" || !unsaved && !saving && next.version === snapshot?.version) { snapshot = next; setVersion(next.version); setSavedVersion(next.version); markDirty(false); sendOpen() }
+          // The lease may have changed again since: the newest answer counts.
+          showLease(lease)
+        })().catch(async () => {
+          if (acquired) await giveBack().catch(() => { if (!dead && lease) showLease(lease) })
+          if (!dead) setError("Taking over editing did not finish.")
+        }).finally(() => { taking = false })
       },
       // Stop editing follows the rules of Back: a save on its way finishes first, and changes not saved in the app
       // are given up only after the person said so. The editor then shows the saved version again.
