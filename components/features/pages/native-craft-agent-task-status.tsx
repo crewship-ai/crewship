@@ -55,8 +55,9 @@ export function NativeCraftAgentTaskStatus({workspaceId,pageId,humanId,enabled=f
      permanent=[401,403,404].includes(response.status)
      throw Error('native_task_unavailable')
     }
+    const body=await response.json()
     permanent=true
-    const task=taskView(await response.json(),workId,{workspaceId,pageId,humanId,enabled})
+    const task=taskView(body,workId,{workspaceId,pageId,humanId,enabled})
     if(!active)return
     if(current.signal.aborted)throw Error('native_task_timeout')
     setValue({key,selected:true,task})

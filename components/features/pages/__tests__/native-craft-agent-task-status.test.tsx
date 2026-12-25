@@ -160,3 +160,17 @@ it('lets the user check the same task after a timeout and cancels the delayed re
  expect(screen.getByText('Agent task finished')).toBeInTheDocument()
  expect(m.fetch).toHaveBeenCalledTimes(2)
 })
+
+it('retries a successful response whose body stream breaks',async()=>{
+ const broken=new Response(new ReadableStream({start(controller){controller.error(new TypeError('connection lost'))}}))
+ m.fetch.mockResolvedValueOnce(response(payload({reply:'Private answer'}))).mockResolvedValueOnce(broken)
+  .mockResolvedValueOnce(response(payload({state:'succeeded'})))
+ render(<NativeCraftAgentTaskStatus {...scope}/>);await flush()
+ expect(screen.getByText('Private answer')).toBeInTheDocument()
+ await tick()
+ expect(screen.queryByText('Private answer')).toBeNull()
+ expect(screen.getByRole('button',{name:'Check now'})).toBeEnabled()
+ await tick()
+ expect(screen.getByText('Agent task finished')).toBeInTheDocument()
+ expect(m.fetch).toHaveBeenCalledTimes(3)
+})
