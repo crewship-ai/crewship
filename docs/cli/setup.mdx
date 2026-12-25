@@ -1,6 +1,6 @@
 ---
 title: "Setup"
-description: "Finish onboarding from the terminal — pick a crew template, an adapter, paste a CLI token."
+description: "Finish onboarding from the terminal — pick a crew template, an adapter, use stored provider access or supply a CLI token."
 icon: "rocket"
 stability: stable
 tag: Stable
@@ -18,6 +18,17 @@ crewship setup [flags]
 
 Requires an authenticated session (`crewship login`). Errors with `not logged in — run \`crewship login --pair --code=…\` first` when no token is present.
 
+## Use an existing workspace credential
+
+```bash
+crewship setup --crew software-development --adapter CLAUDE_CODE --existing-access --yes -f json
+```
+
+Add `--pairing-mode` if you paired the local CLI. Pairing signs you in to Crewship. Agents still need workspace provider access. The receipt confirms deployment only. Check provider access separately before sending work.
+
+JSON includes `workspace_id`, `crew_id`, `agent_id`, `agent_ids` and `agent_count`. Quiet output prints the crew ID.
+If the name is taken, repeat with `--crew-name "Platform"`. After a lost connection check the workspace first. If the crew exists, open Chat and choose its agent. If the setup saved your credential before deployment failed, retry with `--existing-access` to avoid storing it twice.
+
 ## Flags
 
 | Flag | Default | Purpose |
@@ -27,12 +38,15 @@ Requires an authenticated session (`crewship login`). Errors with `not logged in
 | `--crew <slug>` | (prompted) | Crew template — one of `software-development`, `devops-sre`, `content-marketing`, `accounting-finance`, `blank`. |
 | `--adapter <key>` | (prompted) | CLI adapter — one of `CLAUDE_CODE`, `OPENCODE`, `CODEX_CLI`, `GEMINI_CLI`, `CURSOR_CLI`, `FACTORY_DROID`. |
 | `--model <model>` | (catalog default) | LLM model. Defaults to the adapter's default in the model catalog (`config/models.json`) — the same model the web wizard starts on. At the time of writing: `claude-sonnet-5` for Claude Code and OpenCode, `gpt-5.5` for Codex, `gemini-2.5-pro` for Gemini, `composer` for Cursor. See [Model discovery](/guides/model-discovery). |
+| `--existing-access` | `false` | Use workspace provider access. Skip token prompts and environment lookup. |
+| `--pairing-mode` | `false` | Set when you chose to pair a local CLI during onboarding. |
+| `--crew-name <name>` | template name | Choose a different crew name after a conflict. |
 | `--token <token>` | (prompted, hidden input) | The **CLI token** for the chosen adapter — output of `claude setup-token`, `gemini auth print-token`, etc. **Not** the vendor's account-level API key. |
 | `--api-key <token>` | `""` | Deprecated alias for `--token`. Will be removed. |
 | `--telemetry` | ignored | Compatibility flag. Only instance administrators can approve reports through [diagnostics](/cli/diagnostics). |
 | `--yes` | `false` | Skip interactive prompts; every required value must be supplied via flags. |
 
-When `--token` is not passed, the command falls back to the adapter's conventional env var (`ANTHROPIC_API_KEY` for `CLAUDE_CODE`/`OPENCODE`, `GOOGLE_API_KEY` for `GEMINI_CLI`, `OPENAI_API_KEY` for `CODEX_CLI`, `CURSOR_API_KEY`, `FACTORY_API_KEY`). Only when that's empty does it prompt.
+Unless you use `--existing-access`, when `--token` is not passed, the command falls back to the adapter's conventional env var (`ANTHROPIC_API_KEY` for `CLAUDE_CODE`/`OPENCODE`, `GOOGLE_API_KEY` for `GEMINI_CLI`, `OPENAI_API_KEY` for `CODEX_CLI`, `CURSOR_API_KEY`, `FACTORY_API_KEY`). Only when that's empty does it prompt.
 
 ## Crew templates
 
@@ -81,7 +95,7 @@ crewship setup \
   --yes
 ```
 
-In `--yes` mode the command fails fast if `--crew`, `--adapter`, or the token are missing. Errors:
+In `--yes` mode the command fails fast if `--crew`, `--adapter`, or the token are missing (omit the token with `--existing-access`). Errors:
 
 - **`--crew is required in non-interactive mode`**
 - **`--adapter is required in non-interactive mode`**

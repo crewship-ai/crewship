@@ -78,7 +78,7 @@ Interactive mode (recommended):
 
 Non-interactive / scripted:
   crewship setup --crew=software-development --adapter=CLAUDE_CODE \
-                 --token=$(claude setup-token) --yes
+                 --existing-access --pairing-mode --yes -f json
 
 Available crew templates:
   software-development   Tech Lead + Backend + Frontend + QA (4 agents)
@@ -90,6 +90,9 @@ Available crew templates:
 }
 
 func init() {
+	setupCmd.Flags().Bool("existing-access", false, "Use provider access already stored in the workspace. Ignore adapter environment variables")
+	setupCmd.Flags().Bool("pairing-mode", false, "Indicate that you paired the local CLI during onboarding")
+	setupCmd.Flags().String("crew-name", "", "Override the template crew name, for example after a name conflict")
 	setupCmd.Flags().StringVar(&setupWorkspaceFlag, "workspace-name", "", "Display name for your workspace (optional, keeps existing if blank)")
 	setupCmd.Flags().StringVar(&setupLanguageFlag, "language", "", "Language for agent replies (e.g. English, Czech, German)")
 	setupCmd.Flags().StringVar(&setupCrewFlag, "crew", "", "Crew template slug (software-development | devops-sre | content-marketing | accounting-finance | blank)")
@@ -146,7 +149,18 @@ func runSetup(cmd *cobra.Command, _ []string) error {
 	model := setupModelFlag
 	apiKey := setupAPIKeyFlag
 
-	interactive := !setupYesFlag && term.IsTerminal(int(os.Stdin.Fd()))
+	existing, _ := cmd.Flags().GetBool("existing-access")
+	paired, _ := cmd.Flags().GetBool("pairing-mode")
+	crewName, _ := cmd.Flags().GetString("crew-name")
+	crewName = strings.TrimSpace(crewName)
+	if existing && apiKey != "" {
+		return errors.New("--existing-access cannot be combined with --token or --api-key")
+	}
+	if cmd.Flags().Changed("crew-name") && crewName == "" {
+		return errors.New("--crew-name cannot be empty")
+	}
+	f := resolvedFormatter(cmd)
+	interactive := f.Format == "table" && !setupYesFlag && term.IsTerminal(int(os.Stdin.Fd()))
 
 	if crewSlug == "" {
 		if !interactive {
@@ -180,7 +194,7 @@ func runSetup(cmd *cobra.Command, _ []string) error {
 		model = adapterCfg.defaultModel
 	}
 
-	if apiKey == "" {
+	if !existing && apiKey == "" {
 		// Fall back to the env var the adapter would normally read
 		// (e.g. ANTHROPIC_API_KEY, GEMINI_API_KEY). Most users who
 		// already use the adapter on the same host have it exported,
@@ -199,7 +213,7 @@ func runSetup(cmd *cobra.Command, _ []string) error {
 			}
 		}
 	}
-	if len(apiKey) < 8 {
+	if !existing && len(apiKey) < 8 {
 		return errors.New("token looks too short (need at least 8 characters)")
 	}
 	if adapterCfg.provider == "ANTHROPIC" && strings.HasPrefix(apiKey, "sk-ant-api") {
@@ -224,15 +238,21 @@ func runSetup(cmd *cobra.Command, _ []string) error {
 		"cli_adapter":        adapter,
 		"llm_provider":       adapterCfg.provider,
 		"llm_model":          model,
-		"credential_name":    adapterCfg.envVar,
-		"credential_value":   apiKey,
-		"pairing_mode":       false,
+		"pairing_mode":       paired,
+	}
+	if !existing {
+		body["credential_name"] = adapterCfg.envVar
+		body["credential_value"] = apiKey
 	}
 	if crewSlug == "blank" {
 		body["crew_name"] = "My Crew"
 		body["agent_name"] = fmt.Sprintf("%s #1", adapterCfg.label)
 	} else {
 		body["crew_template_slug"] = crewSlug
+	}
+
+	if crewName != "" {
+		body["crew_name"] = crewName
 	}
 
 	// Transport-security pre-flight before the per-adapter CLI token
@@ -254,6 +274,10 @@ func runSetup(cmd *cobra.Command, _ []string) error {
 	}
 	defer resp.Body.Close()
 	if err := cli.CheckError(resp); err != nil {
+		var apiErr *cli.APIError
+		if errors.As(err, &apiErr) && apiErr.Status == 409 && apiErr.Detail == "Crew slug already exists" {
+			return cli.WithExitCode(errors.New("crew name already exists. Retry setup with a different --crew-name"), cli.ExitConflict)
+		}
 		return fmt.Errorf("setup: %w", err)
 	}
 
@@ -268,7 +292,25 @@ func runSetup(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("parse response: %w", err)
 	}
 
-	agentCount := max(result.AgentCount, 1)
+	if !f.RoutesToHuman() || f.Format == "quiet" || existing {
+		if result.CrewID == "" || result.WorkspaceID == "" {
+			return errors.New("incomplete setup receipt. Check the workspace before retrying")
+		}
+	}
+	if result.AgentCount == 0 {
+		result.AgentCount = len(result.AgentIDs)
+		if result.AgentCount == 0 && result.AgentID != "" {
+			result.AgentCount = 1
+		}
+	}
+	if !f.RoutesToHuman() {
+		return f.Machine(result)
+	}
+	if f.Format == "quiet" {
+		_, err := fmt.Fprintln(f.Writer, result.CrewID)
+		return err
+	}
+	agentCount := result.AgentCount
 	agentNoun := "agents"
 	if agentCount == 1 {
 		agentNoun = "agent"
