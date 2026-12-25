@@ -124,3 +124,40 @@ it("offers a plaintext copy without saving over it when migration is unavailable
     expect(localStorage.removeItem).not.toHaveBeenCalledWith(name)
   } finally { vi.mocked(localStorage.getItem).mockReturnValue(null) }
 })
+
+it.each([false, true])("recovers both stores after a failed write and reload (same words: %s)", async same => {
+  const local = new Map<string, string>()
+  vi.mocked(localStorage.getItem).mockImplementation(key => local.get(key) ?? null)
+  vi.mocked(localStorage.setItem).mockImplementation((key, value) => { local.set(key, value) })
+  vi.mocked(localStorage.removeItem).mockImplementation(key => { local.delete(key) })
+  const put = vi.spyOn(storage, "put")
+  try {
+    const first = await openTab()
+    await type(first, "Database draft")
+    put.mockRejectedValueOnce(new Error("quota"))
+    const fallback = same ? "Database draft" : "Later local draft"
+    await type(first, fallback)
+    first.unmount()
+    const before = [new Map(local), new Map(disk)]
+    expect(local.size).toBe(1)
+    expect(disk.size).toBe(1)
+    const tab = await openTab()
+    if (same) {
+      expect(tab.result.current.copies).toBeUndefined()
+    } else {
+      expect(tab.result.current.copies).toEqual({ local: fallback, database: "Database draft" })
+      expect(tab.result.current.ready).toBe(false)
+      act(() => tab.result.current.choose("local"))
+    }
+    expect(tab.result.current).toMatchObject({ status: "unsaved", text: fallback })
+    await type(tab, "Changed before sending")
+    expect(await accepted(tab, tab.result.current.submitted())).toBe(true)
+    expect([local, disk]).toEqual(before)
+    expect(put).toHaveBeenCalledTimes(2)
+  } finally {
+    put.mockRestore()
+    vi.mocked(localStorage.getItem).mockReturnValue(null)
+    vi.mocked(localStorage.setItem).mockReset()
+    vi.mocked(localStorage.removeItem).mockReset()
+  }
+})

@@ -476,6 +476,14 @@ export function admittedArtifactDraftMerge(key: string, merge: (existing: string
   if (!cell || !row) throw new Error("Private draft was not admitted.")
   return () => cipherCells.get(key) === cell ? runMerge(key, row, merge, combine) : Promise.reject(retiredError())
 }
+export type CommentCopies = { local: string; database: string }
+interface DraftReadOptions {
+  live?: () => boolean
+  unavailable?: () => void
+  conflict?: (copies: CommentCopies) => void
+  readOnly?: boolean
+}
+
 class DraftConflict extends Error {
   constructor() { super("The draft changed while it was opening.") }
 }
@@ -486,7 +494,7 @@ class DraftConflict extends Error {
  * localStorage copy exists: the draft may still be on disk, so a caller must
  * not treat the failure as "no draft" and write an empty or fresh value over it.
  */
-export async function loadArtifactDraft(key: string, combine?: (parts: string[]) => string, options: { live?: () => boolean; unavailable?: () => void; readOnly?: boolean } = {}): Promise<string> {
+export async function loadArtifactDraft(key: string, combine?: (parts: string[]) => string, options: DraftReadOptions = {}): Promise<string> {
   const { live = () => true } = options
   const row = parse(key)
   if (!row || retired(row)) return ""
@@ -529,7 +537,14 @@ export async function loadArtifactDraft(key: string, combine?: (parts: string[])
       // Only the writer knows the exact revision its fallback superseded.
       if (source && stored !== undefined && !(known?.fallback === raw && known.over && known.over === persistedRevision)) {
         if (options.readOnly) return text
-        throw new DraftConflict()
+        // Never feed structured editor snapshots into a comment field. Only
+        // expose copies together after both reads pass the same Page check.
+        if (!options.conflict || !row[1].endsWith("-comment") || bundleParts(stored)) throw new DraftConflict()
+        const database = isSealedLocalDraft(stored) ? await cipher.open(stored, row[1]) : stored
+        if (!unchanged()) throw new DraftConflict()
+        options.unavailable?.()
+        if (database !== text) options.conflict({ local: text, database })
+        return text
       }
       const recover = (error: unknown) => {
         if (!source || error instanceof LocalDraftReadRevoked) throw error
@@ -558,6 +573,18 @@ export async function loadArtifactDraft(key: string, combine?: (parts: string[])
   }
 }
 
+/** Recovery is for this opening only. Sending or editing must leave both stores alone. */
+export async function loadCommentDraft(key: string, live: () => boolean) {
+  let copies: CommentCopies | undefined
+  let unsaved = false
+  const text = await loadArtifactDraft(key, undefined, {
+    live,
+    unavailable: () => { unsaved = true },
+    conflict: values => { copies = values },
+  })
+  return { text: copies ? "" : text, copies, unsaved }
+}
+
 /** A field locked this long says why. */
 export const DRAFT_READ_PATIENCE_MS = 30_000
 const DRAFT_READ_WAITS_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000]
@@ -569,14 +596,19 @@ const DRAFT_READ_WAITS_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000]
  * nothing more is read. Removed read access is reported at once.
  * Returns the function that stops it.
  */
-export function openArtifactDraft(key: string, on: { read: (text: string) => void; recover?: (text: string) => void; failed: (revoked: boolean) => void }): () => void {
+export function openArtifactDraft(key: string, on: { read: (text: string) => void; recover?: (text: string) => void; conflict?: (copies: CommentCopies) => void; failed: (revoked: boolean) => void }): () => void {
   let live = true, again: ReturnType<typeof setTimeout> | undefined
   const patience = setTimeout(() => { stop(); on.failed(false) }, DRAFT_READ_PATIENCE_MS)
   const stop = () => { live = false; clearTimeout(again); clearTimeout(patience) }
   const attempt = (count: number) => {
-    let deliver = on.read
-    loadArtifactDraft(key, undefined, { live: () => live, unavailable: () => { deliver = on.recover ?? on.read } }).then(text => {
-      if (live) { stop(); deliver(text) }
+    loadCommentDraft(key, () => live).then(({ text, copies, unsaved }) => {
+      if (!live) return
+      stop()
+      if (copies) {
+        if (on.conflict) on.conflict(copies)
+        else on.failed(false)
+      } else if (unsaved && on.recover) on.recover(text)
+      else on.read(text)
     }, error => {
       if (!live) return
       if (error instanceof LocalDraftReadRevoked) { stop(); on.failed(true); return }

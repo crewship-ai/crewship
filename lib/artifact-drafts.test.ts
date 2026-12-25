@@ -713,3 +713,19 @@ it("clears the sent fallback migrated in another tab but keeps a later edit", as
     expect(store.disk.get(ROW)?.text).toBe(edit ? "edited" : undefined)
   }
 })
+
+it("withholds both copies if opening the database copy revokes access", async () => {
+  const store = revisionStore()
+  const a = await load(); a.setArtifactDraftStore(store)
+  const { LocalDraftReadRevoked } = await import("./local-draft-seal")
+  const key = a.artifactDraftKey("design-comment", "alice", "w", "page")!
+  local.set("design-comment:alice:w:page", "local")
+  store.disk.set(key, { text: "database", revision: "another" })
+  decrypt.mockResolvedValueOnce("local").mockRejectedValueOnce(new LocalDraftReadRevoked("removed"))
+  const read = vi.fn(), recover = vi.fn(), conflict = vi.fn(), failed = vi.fn()
+  a.openArtifactDraft(key, { read, recover, conflict, failed })
+  await vi.waitFor(() => expect(failed.mock.calls).toEqual([[true]]))
+  expect(read).not.toHaveBeenCalled()
+  expect(recover).not.toHaveBeenCalled()
+  expect(conflict).not.toHaveBeenCalled()
+})
