@@ -212,33 +212,8 @@ func countParts(f *zip.File, max int64) (cells, formulas, elements int64, err er
 	}
 	defer rc.Close()
 	buf := make([]byte, 256<<10)
-	var carry []byte
+	var tags tagCounter
 	var read int64
-	count := func(b []byte) {
-		for {
-			i := bytes.IndexByte(b, '<')
-			if i < 0 || i+1 >= len(b) {
-				return
-			}
-			c := b[i+1]
-			b = b[i+1:]
-			if c == '/' || c == '?' || c == '!' {
-				continue
-			}
-			elements++
-			if len(b) > 1 {
-				d := b[1]
-				if d == ' ' || d == '>' || d == '/' {
-					switch c {
-					case 'c':
-						cells++
-					case 'f':
-						formulas++
-					}
-				}
-			}
-		}
-	}
 	for {
 		m, rerr := rc.Read(buf)
 		if m > 0 {
@@ -246,21 +221,62 @@ func countParts(f *zip.File, max int64) (cells, formulas, elements int64, err er
 			if read > max {
 				return 0, 0, 0, ErrTooLarge
 			}
-			chunk := append(append([]byte(nil), carry...), buf[:m]...)
-			if cut := bytes.LastIndexByte(chunk, '<'); cut >= 0 {
-				count(chunk[:cut])
-				carry = chunk[cut:]
-			} else {
-				count(chunk)
-				carry = nil
-			}
+			tags.add(buf[:m])
 		}
 		if rerr == io.EOF {
-			count(carry)
-			return cells, formulas, elements, nil
+			return tags.cells, tags.formulas, tags.elements, nil
 		}
 		if rerr != nil {
 			return 0, 0, 0, rerr
+		}
+	}
+}
+
+// tagCounter counts start tags in text that arrives in blocks of any size. A
+// tag is told by the two bytes after its '<', so between blocks it keeps only
+// how much of that it has seen.
+type tagCounter struct {
+	cells, formulas, elements int64
+
+	open bool // the last byte was '<'
+	name byte // 'c' or 'f' when that was the last byte, right after '<'
+}
+
+func (t *tagCounter) add(b []byte) {
+	for len(b) > 0 {
+		switch {
+		case t.open:
+			t.open = false
+			switch c := b[0]; c {
+			case '/', '?', '!':
+			case '<':
+				// An element with an empty name, as before, and the start of
+				// the next tag.
+				t.elements++
+				continue
+			default:
+				t.elements++
+				if c == 'c' || c == 'f' {
+					t.name = c
+				}
+			}
+			b = b[1:]
+		case t.name != 0:
+			if d := b[0]; d == ' ' || d == '>' || d == '/' {
+				if t.name == 'c' {
+					t.cells++
+				} else {
+					t.formulas++
+				}
+			}
+			t.name = 0 // the byte itself may open the next tag
+		default:
+			i := bytes.IndexByte(b, '<')
+			if i < 0 {
+				return
+			}
+			t.open = true
+			b = b[i+1:]
 		}
 	}
 }

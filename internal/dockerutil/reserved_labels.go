@@ -2,6 +2,8 @@ package dockerutil
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"strings"
 
@@ -45,10 +47,13 @@ var reservedContainerLabels = []string{
 // every reserved label the image could pass on: the keys in
 // reservedContainerLabels, and any other crewship.* key (or managed-by) the
 // image defines. A value the caller sets is kept. An explicitly empty value
-// wins over the image's, because the engine merges labels by key.
-func withoutImageReservedLabels(ctx context.Context, cli containerCreator, opts client.ContainerCreateOptions) client.ContainerCreateOptions {
+// wins over the image's, because the engine merges labels by key. An image
+// that cannot be inspected keeps the listed keys covered; only an engine that
+// stayed silent through every attempt is an error, as the create request would
+// wait for it all over again.
+func withoutImageReservedLabels(ctx context.Context, cli containerCreator, opts client.ContainerCreateOptions) (client.ContainerCreateOptions, error) {
 	if opts.Config == nil {
-		return opts
+		return opts, nil
 	}
 	cfg := *opts.Config
 	labels := maps.Clone(cfg.Labels)
@@ -61,7 +66,11 @@ func withoutImageReservedLabels(ctx context.Context, cli containerCreator, opts 
 		}
 	}
 	if inspector, ok := cli.(imageInspector); ok && cfg.Image != "" {
-		if img, err := inspector.ImageInspect(ctx, cfg.Image); err == nil && img.Config != nil {
+		img, err := inspector.ImageInspect(ctx, cfg.Image)
+		if errors.Is(err, ErrEngineSilent) {
+			return opts, fmt.Errorf("inspect the image of a new container: %w", err)
+		}
+		if err == nil && img.Config != nil {
 			for k := range img.Config.Labels {
 				if _, set := labels[k]; set || imageDeclaredLabels[k] {
 					continue
@@ -74,5 +83,5 @@ func withoutImageReservedLabels(ctx context.Context, cli containerCreator, opts 
 	}
 	cfg.Labels = labels
 	opts.Config = &cfg
-	return opts
+	return opts, nil
 }

@@ -6,10 +6,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/api/types/container"
@@ -775,4 +777,158 @@ func TestImageReferencePreserveSkipsNoOpReferencesWithoutLock(t *testing.T) {
 	if err != nil || len(resolved) != 0 {
 		t.Fatalf("no-op references returned %v, %v", resolved, err)
 	}
+}
+
+// slowFake leaves the first questions of each kind unanswered.
+type slowFake struct {
+	*referenceFake
+	silent, images, containers, versions int
+}
+
+func (f *slowFake) answer(ctx context.Context, asked *int) error {
+	*asked++
+	if *asked > f.silent {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (f *slowFake) ImageInspect(ctx context.Context, ref string, o ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+	if err := f.answer(ctx, &f.images); err != nil {
+		return client.ImageInspectResult{}, err
+	}
+	return f.referenceFake.ImageInspect(ctx, ref, o...)
+}
+
+func (f *slowFake) ContainerInspect(ctx context.Context, id string, o client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
+	if err := f.answer(ctx, &f.containers); err != nil {
+		return client.ContainerInspectResult{}, err
+	}
+	return f.referenceFake.ContainerInspect(ctx, id, o)
+}
+
+func (f *slowFake) ServerVersion(ctx context.Context, o client.ServerVersionOptions) (client.ServerVersionResult, error) {
+	if err := f.answer(ctx, &f.versions); err != nil {
+		return client.ServerVersionResult{}, err
+	}
+	return f.referenceFake.ServerVersion(ctx, o)
+}
+
+// An engine that is slow to answer a query is asked again, as everywhere else
+// a start depends on it; the reference container is still created once.
+func TestImageReferenceQueriesAreRepeated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, id := referenceFixture(t)
+		slow := &slowFake{referenceFake: f, silent: 1}
+		got, err := NewImageReferences(slow, referenceBorrower).Preserve(t.Context(), []resourcelifecycle.ImageReference{{Ref: id, Required: true}})
+		if err != nil || got[id] != id || len(f.creates) != 1 {
+			t.Fatalf("resolved %v, %d containers created, err=%v", got, len(f.creates), err)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		f, id := referenceFixture(t)
+		slow := &slowFake{referenceFake: f, silent: 99}
+		_, err := NewImageReferences(slow, referenceBorrower).Preserve(t.Context(), []resourcelifecycle.ImageReference{{Ref: id, Required: true}})
+		if !errors.Is(err, dockerutil.ErrEngineSilent) || slow.images != 3 || len(f.creates) != 0 {
+			t.Fatalf("%d questions, %d containers created, err=%v", slow.images, len(f.creates), err)
+		}
+	})
+}
+
+// gateFake answers every question about any image but quick only when it is
+// asked for the third time.
+type gateFake struct {
+	*referenceFake
+	quick string
+	asked map[string]int
+}
+
+func (f *gateFake) answer(ctx context.Context, what string) error {
+	f.asked[what]++
+	if what == f.quick || what == imageReferenceName(referenceBorrower, f.quick) || f.asked[what]%3 == 0 {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (f *gateFake) ImageInspect(ctx context.Context, ref string, o ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+	if err := f.answer(ctx, ref); err != nil {
+		return client.ImageInspectResult{}, err
+	}
+	return f.referenceFake.ImageInspect(ctx, ref, o...)
+}
+
+func (f *gateFake) ContainerInspect(ctx context.Context, id string, o client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
+	if err := f.answer(ctx, id); err != nil {
+		return client.ContainerInspectResult{}, err
+	}
+	return f.referenceFake.ContainerInspect(ctx, id, o)
+}
+
+// One crew on a slow engine holds the gate for a bounded time, however many
+// images it secures: the next crew does not wait for all their attempts.
+func TestImageReferenceGateIsHeldForABoundedTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, id := referenceFixture(t)
+		var slow []resourcelifecycle.ImageReference
+		for _, digit := range []string{"2", "3", "4"} {
+			img := f.images[id]
+			img.ID = "sha256:" + strings.Repeat(digit, 64)
+			f.images[img.ID] = img
+			slow = append(slow, resourcelifecycle.ImageReference{Ref: img.ID, Required: true})
+		}
+		// The quick crew's reference exists already.
+		if _, err := NewImageReferences(f, referenceBorrower).Preserve(t.Context(), []resourcelifecycle.ImageReference{{Ref: id, Required: true}}); err != nil {
+			t.Fatal(err)
+		}
+		p := NewImageReferences(&gateFake{referenceFake: f, quick: id, asked: map[string]int{}}, referenceBorrower)
+		first := make(chan error, 1)
+		go func() {
+			_, err := p.Preserve(t.Context(), slow)
+			first <- err
+		}()
+		synctest.Wait() // the first crew holds the gate
+		started := time.Now()
+		got, err := p.Preserve(t.Context(), []resourcelifecycle.ImageReference{{Ref: id, Required: true}})
+		waited := time.Since(started)
+		if err != nil || got[id] != id || waited > 95*time.Second {
+			t.Fatalf("the second crew waited %s: %v, err=%v", waited, got, err)
+		}
+		if err := <-first; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the first crew: %v", err)
+		}
+	})
+}
+
+// lateFake creates the container only after the caller stopped waiting.
+type lateFake struct {
+	*referenceFake
+	sent   int
+	finish func()
+}
+
+func (f *lateFake) ContainerCreate(ctx context.Context, o client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+	f.sent++
+	<-ctx.Done()
+	f.finish = func() { _, _ = f.referenceFake.ContainerCreate(context.Background(), o) }
+	return client.ContainerCreateResult{}, ctx.Err()
+}
+
+func TestImageReferenceCreatedLateIsAdopted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, id := referenceFixture(t)
+		late := &lateFake{referenceFake: f}
+		p := NewImageReferences(late, referenceBorrower)
+		refs := []resourcelifecycle.ImageReference{{Ref: id, Required: true}}
+		if _, err := p.Preserve(t.Context(), refs); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("first request: %v", err)
+		}
+		late.finish()
+		got, err := p.Preserve(t.Context(), refs)
+		if err != nil || got[id] != id || late.sent != 1 || len(f.containers) != 1 {
+			t.Fatalf("resolved %v, creation sent %d times, %d containers, err=%v", got, late.sent, len(f.containers), err)
+		}
+	})
 }

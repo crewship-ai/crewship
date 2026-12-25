@@ -1363,6 +1363,7 @@ What recovery does with each kind of entry:
 | Regular file or directory | Copied with owner, permissions, ACLs, extended attributes and times. |
 | Symlink | Copied **as a link**, with the same target text, owner and times. It is never followed, so a link that points outside the directory, or nowhere, stays as it is and what it points to is not copied. |
 | Socket, for example a `crewship.sock` left by a crash | Left out of the copy and named under the report's warnings. A socket belongs to a process and is created again at start. The retained previous directory still holds it. |
+| `craft-compile-cache` in the top directory | Left out. It holds compiled document engines, which the server makes again. |
 | Hard-linked file (more than one name) | Refused. A copy cannot keep the link, and keeping one name would change what the other name sees. |
 | Pipe, device or other special file | Refused. |
 | Mount point inside the directory | Refused. |

@@ -229,6 +229,28 @@ func TestRemovePNGMetadata(t *testing.T) {
 	}
 }
 
+func TestRejectUnknownCriticalPNGChunkWithValidCRC(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 4, 3))); err != nil {
+		t.Fatal(err)
+	}
+	// Insert the same private chunk immediately after IHDR. Only its critical
+	// bit differs, and each variant carries its own valid checksum.
+	withChunk := func(name string) []byte {
+		body := []byte(name + "payload")
+		src := binary.BigEndian.AppendUint32(bytes.Clone(buf.Bytes()[:33]), uint32(len(body)-4))
+		src = append(src, body...)
+		src = binary.BigEndian.AppendUint32(src, crc32.ChecksumIEEE(body))
+		return append(src, buf.Bytes()[33:]...)
+	}
+	if got, err := readPhoto(t, withChunk("vpAg")); err != nil || !bytes.Equal(got, buf.Bytes()) {
+		t.Fatalf("ancillary chunk should be stripped: %v", err)
+	}
+	if _, err := readPhoto(t, withChunk("VpAg")); err == nil || AsRefusal(err).Reason != ReasonInvalid {
+		t.Fatalf("expected rejection of unknown critical chunk, got %v", err)
+	}
+}
+
 func TestPicturesBudgetCountsOriginalBytes(t *testing.T) {
 	// Fill an upright JPEG to 5 MiB, then add 4 MiB of removable APP1.
 	file := phonePhoto(t, 64, 32, "MM", 1)

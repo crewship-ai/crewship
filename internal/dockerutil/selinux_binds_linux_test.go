@@ -219,6 +219,27 @@ func TestPodmanSELinuxAsksASlowServiceAgain(t *testing.T) {
 	}
 }
 
+// Creating a container asks about its image first. An engine that is silent
+// then is not asked three more times by the create request.
+func TestCreateCrewContainerAsksASilentServiceOnce(t *testing.T) {
+	timeout, pause := engineQueryTimeout, engineQueryPause
+	engineQueryTimeout, engineQueryPause = 300*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { engineQueryTimeout, engineQueryPause = timeout, pause })
+	socket, calls := silentThenPodman(t, 99)
+	cli, err := client.New(client.WithHost("unix://" + socket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	_, err = CreateCrewContainer(t.Context(), cli, client.ContainerCreateOptions{
+		Config:     &container.Config{Image: "test"},
+		HostConfig: &container.HostConfig{Binds: []string{"/tmp:/mnt:rw,z"}, OomScoreAdj: 1},
+	})
+	if !errors.Is(err, ErrEngineSilent) || calls.Load() != 3 {
+		t.Fatalf("err=%v after %d questions", err, calls.Load())
+	}
+}
+
 func TestPodmanSELinuxLateRefusalIsFinal(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		refusal, calls := &relabelRefusal{os.ErrPermission}, 0

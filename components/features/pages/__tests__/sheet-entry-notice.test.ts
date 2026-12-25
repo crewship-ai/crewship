@@ -22,11 +22,12 @@ const MAY = 46148
 describe("a text that was meant as a value", () => {
   it.each([
     ["1,5", "number", "1.5"], ["-0,25", "number", "-0.25"], ["1 234,50", "number", "1234.50"], ["1\u00a0234\u00a0567,8", "number", "1234567.8"], ["1.234,50", "number", "1234.50"],
-    ["12,5 %", "percent", "12.5%"], ["100 Kč", "amount", "100"], ["1 500,50 Kč", "amount", "1500.50"], ["250,- Kč", "amount", "250"], ["€ 99,90", "amount", "99.90"], ["1.500 EUR", "amount", "1500"],
+    ["12,5 %", "percent", "12.5%"], ["100 Kč", "amount", "100"], ["1 500,50 Kč", "amount", "1500.50"], ["250,- Kč", "amount", "250"], ["€ 99,90", "amount", "99.90"], ["1.500 EUR", "amount", "1500"], ["99.90 Kč", "amount", "99.90"], ["€ 0.5", "amount", "0.5"], ["1,234.50 Kč", "amount", "1234.50"],
     ["23.12.2026", "date", "2026-12-23"], ["5. 6. 2026", "date", "2026-06-05"], ["23/12/2026", "date", "2026-12-23"], ["29.2.2028", "date", "2028-02-29"],
   ])("%s", (raw, kind, type) => expect(europeanEntry(raw)).toEqual({ kind, type }))
+  it.each([["1 500", "1500"], ["12\u00a0500", "12500"], ["-1 500", "-1500"], ["123 456", "123456"], ["1 234 567", "1234567"]])("%s may be a number", (raw, type) => expect(europeanEntry(raw)).toEqual({ kind: "number", type, unsure: true }))
   it.each([
-    "777 123 456", "+420 777 123 456", "00420777123456", "1.2.3", "2.10.0", "v1,5", "192.168.1.1", "10.0.0.1", "AB-1,5", "12-34", "10-20", "1-5", "1,5-2,5", "1,2,3", "01,5", "007", "1 234", "1.234", "12 34,5",
+    "777 123 456", "+420 777 123 456", "00420777123456", "1.2.3", "2.10.0", "v1,5", "192.168.1.1", "10.0.0.1", "AB-1,5", "12-34", "10-20", "1-5", "1,5-2,5", "1,2,3", "01,5", "007", "602 00", "110 00", "12 345 678", "1 234 567 890", "+1 234 567 890", "1.234", "12 34,5",
     "30.2.2026", "31.13.2026", "29.2.2027", "23.12.26", "23.12.", "12.2026", "2026/12", "1.1.0.2026", "12-2026", "123/45", "1234567890/0100", "760506/1234", "8:30", "100", "100 ks", "Kč", "1,5 kg", "1,5x", "", ",5", "5,",
   ])("leaves %s alone", raw => expect(europeanEntry(raw)).toBeUndefined())
 })
@@ -35,6 +36,12 @@ describe("the notice after a save", () => {
   it("names one text with what to type", async () => {
     expect(await say(book([["Data", `<row r="2">${text("A2", "x")}${text("B2", "1,5")}</row>`]]), ["'Data'!B2"])).toBe("B2 was saved as text, not as a number. Type 1.5 instead.")
     expect(await say(book([["Data", `<row r="2">${text("B2", "23.12.2026")}</row>`]]), ["Data!B2"])).toBe("B2 was saved as text, not as a date. In a cell with a date format, type 2026-12-23 instead.")
+  })
+  it("says only what to do if grouped digits were meant as a number", async () => {
+    expect(await say(book([["Data", `<row r="2">${text("B2", "123 456")}</row>`]]), ["Data!B2"])).toBe("B2 was saved as text. If you meant a number, type 123456.")
+    expect(await say(book([["Data", `<row r="2">${text("B2", "123 456 Kč")}</row>`]]), ["Data!B2"])).toBe("B2 was saved as text, not as an amount. Type 123456 instead.")
+    expect(await say(book([["Data", `<row r="2">${text("B2", "123 456")}${text("C2", "1,5")}</row>`]]), ["Data!B2:C2"])).toBe("B2 and C2 were saved as text. If you meant numbers or dates, type numbers as 1.5, and dates as 2026-12-23 in cells with a date format.")
+    expect(await say(book([["Data", `<row r="2">${text("B2", "777 123 456")}</row>`]]), ["Data!B2"])).toBe("")
   })
   it("writes out a date whose day and month could be swapped, in a built-in and a custom date format", async () => {
     const row = `<row r="4"><c r="C4" s="1"><v>${MAY}</v></c><c r="D4" s="2"><v>${MAY}.5</v></c></row>`
