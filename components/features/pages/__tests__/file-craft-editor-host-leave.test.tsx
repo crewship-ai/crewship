@@ -5,8 +5,8 @@ import type { NativeCraftHostStatus, NativeLeaveOutcome } from "../native-craft-
 
 // A Craft file application (CAD here) reports its save and lock state and answers Back the way Sheet and Word
 // do: nothing unsaved in the app leaves the editor without the person's choice.
-const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>>, confirmStop: vi.fn<() => Promise<boolean>>(), confirmTake: vi.fn<(version: string) => Promise<boolean>>(), confirmReload: vi.fn<(copy: boolean) => Promise<boolean> | null>() }))
-vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet", () => ({ confirmStopEditingUnsaved: m.confirmStop, confirmTakeOverUnsaved: m.confirmTake, confirmReloadUnsaved: m.confirmReload }))
+const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>>, confirmStop: vi.fn<() => Promise<boolean>>(), confirmTake: vi.fn<(version: string) => Promise<boolean>>() }))
+vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet", () => ({ confirmStopEditingUnsaved: m.confirmStop, confirmTakeOverUnsaved: m.confirmTake }))
 vi.mock("@/lib/mooring/native-document-client", () => ({ createNativeDocumentClient: () => m.client }))
 vi.mock("@/lib/mooring/channel", () => ({ verifyEditorHello: () => "accept" }))
 vi.mock("@/lib/mooring/craft-apps", () => ({
@@ -48,7 +48,7 @@ beforeEach(() => {
     close: vi.fn(),
     releaseOnExit: vi.fn(() => true),
   }
-  m.confirmStop.mockReset(); m.confirmReload.mockReset()
+  m.confirmStop.mockReset()
   port = { onmessage: null, postMessage: vi.fn(), start: () => {}, close: () => {} }
   vi.stubGlobal("MessageChannel", class { port1 = port; port2 = {} })
   const add = window.addEventListener.bind(window)
@@ -481,38 +481,18 @@ describe("a save of a Craft file that did not become a version", () => {
     expect(button("Download my version")).toBeNull()
   })
 
-  it("reloads only after the person agreed to lose the changes, and the browser does not ask again", async () => {
-    await failed(new NativeSaveError("conflict"))
+  it.each([false, true])("asks through the browser before every way out, also after a reload that did not happen (another edit: %s)", async edited => {
+    const { leaveRef, send } = await failed(new NativeSaveError("conflict"))
     let asks: boolean | undefined
     const reload = reloads().mockImplementation(() => { asks = leaveWarns() })
-    m.confirmReload.mockReturnValueOnce(Promise.resolve(false))
-    await act(async () => { fireEvent.click(button("Reload")!) })
-    expect(m.confirmReload).toHaveBeenCalledWith(true)
-    expect(reload).not.toHaveBeenCalled()
+    fireEvent.click(button("Reload")!)
+    expect(reload).toHaveBeenCalledOnce()
+    expect(asks).toBe(true)
+    if (edited) send({ type: "dirty", dirty: true })
     expect(leaveWarns()).toBe(true)
-    m.confirmReload.mockReturnValueOnce(Promise.resolve(true))
-    await act(async () => { fireEvent.click(button("Reload")!) })
-    expect(reload).toHaveBeenCalledOnce()
-    expect(asks).toBe(false)
-    window.dispatchEvent(new Event("pagehide"))
-    expect(m.client.releaseOnExit).toHaveBeenCalledWith("5")
-  })
-
-  it("still holds the changes when the agreed reload did not happen, and can try again", async () => {
-    const { leaveRef } = await failed(new NativeSaveError("conflict"))
-    const reload = reloads()
-    m.confirmReload.mockReturnValue(Promise.resolve(true))
-    await act(async () => { fireEvent.click(button("Reload")!) })
-    expect(reload).toHaveBeenCalledOnce()
     await expect(leaveRef.current!()).resolves.toEqual({ state: "unsaved", reason: "not-saved-in-app" })
-    // An agent that asks now gets the question put to the person, not the document.
-    await act(async () => { routeCraftAgentStreamEvent("p", "agent_waiting_for_lease", { type: "craft.agent_waiting_for_lease", page_id: "p", agent_id: "agent-1", agent_name: "Alex", run_id: "run-9", generation: "5", until: new Date(Date.now() + 15_000).toISOString() }) })
-    expect(await screen.findByTestId("craft-agent-handover")).toBeInTheDocument()
-    expect(m.client.leaseAction).not.toHaveBeenCalledWith("release", expect.anything(), expect.anything())
-    expect(leaveWarns()).toBe(false) // the one unload the person agreed to
-    expect(leaveWarns()).toBe(true)
-    await act(async () => { fireEvent.click(button("Reload")!) })
-    expect(reload).toHaveBeenCalledTimes(2)
+    window.dispatchEvent(new Event("pagehide"))
+    expect(m.client.releaseOnExit).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -525,16 +505,6 @@ describe("a save of a Craft file that did not become a version", () => {
     send(message)
     await waitFor(() => expect(text()).toBe(said))
     expect(button("Download my version")).toBeNull()
-  })
-
-  it("leaves the question to the browser where the page has no dialog of its own", async () => {
-    await failed(new NativeSaveError("conflict"))
-    let asks: boolean | undefined
-    const reload = reloads().mockImplementation(() => { asks = leaveWarns() })
-    m.confirmReload.mockReturnValueOnce(null)
-    await act(async () => { fireEvent.click(button("Reload")!) })
-    expect(reload).toHaveBeenCalledOnce()
-    expect(asks).toBe(true)
   })
 
   it("does not claim that a save without an answer failed, and does not send the person to Reload", async () => {
