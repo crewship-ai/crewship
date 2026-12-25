@@ -2738,9 +2738,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const agentLabel=useCraftAgentLabel(pageId,applicationId,realtimeSheet?presenceNotice:openingNotice,workspaceId)
  const shownChange=readVerified&&!connectionRetired&&!offerWithdrawn&&!accessCheck&&!editorHidden?agentChange:undefined
  const word=applicationId==='wordcraft'
- const wordActivity=word&&readVerified&&view.can_edit===true&&!connectionRetired&&!offerWithdrawn&&!accessCheck&&!editorHidden&&!error&&!hostRetiring
+ const wordVisible=word&&readVerified&&view!==vacant&&!connectionRetired&&!offerWithdrawn&&!accessCheck&&!editorHidden&&!error&&!hostRetiring
+ const wordActivity=wordVisible&&view.can_edit===true
+ const readerVersion=wordVisible&&!wordActivity&&openedVersion?`Showing version ${openedVersion}`:undefined
  const runningWord=useCraftAgentActivity(pageId,wordActivity?'wordcraft':undefined,workspaceId)
- const wordLine=<AgentActivityLine key={identityKey} text={wordActivity?runningWord??shownChange?.text??agentLabel:undefined} saved={!runningWord&&!!shownChange}/>
+ const wordLine=<AgentActivityLine key={identityKey} text={wordActivity?runningWord??shownChange?.text??agentLabel:readerVersion} saved={wordActivity&&!runningWord&&!!shownChange}/>
  const shownPresence=realtimeSheet&&readVerified&&!connectionRetired
   ?sheetWaits??agentLabel??(agentActive?`${agentName?.trim()||'The agent'} is editing…`:undefined)
   :undefined
@@ -2845,7 +2847,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {legacySource&&<Button type="button" variant="outline" className="mx-3 self-start" onClick={()=>downloadOriginalWorkbook.current()}>Download original Sheet</Button>}
   {handover&&<HandoverBar name={handover.name} kind={handover.kind} pending={busy} onHandOver={()=>control.current(handover.action,handover.action==='handoff'?{generation:handover.generation,request_id:handover.requestId}:{generation:handover.generation})} onKeepEditing={()=>{setKeptEditing(kept=>new Set(kept).add(handover.requestId));if(waitingAgent)void lastClient.current?.leaseAction('renew',{generation:waitingAgent.generation,agent_answer:'keep_editing'},new AbortController().signal).catch(()=>{})}}/>}
   {applicationId==='wordcraft'&&<WordImportDroppedNotice dropped={importDropped}/>}
-  {!realtimeSheet&&agentNotice&&<p role="status" data-testid="agent-changed-notice" className="px-3 py-2">{agentNotice}</p>}
+  {!realtimeSheet&&view.can_edit===true&&agentNotice&&<p role="status" data-testid="agent-changed-notice" className="px-3 py-2">{agentNotice}</p>}
   {rebaseNote&&<RebaseNote key={`${rebaseNote.kind}:${rebaseNote.kind==='layout'?rebaseNote.head:rebaseNote.kind==='rebased'?rebaseNote.version:''}`} note={rebaseNote} savedVersion={savedVersion} historyHref={historyHref} loadHistory={readHistory} onDismiss={()=>setRebaseNote(undefined)} onKeepMine={layout=>{const c=keepMine.current;return Boolean(c&&keepLocalOver(layout,c))}}/>}
   {error&&<p role="alert" className="px-3 py-2">{error}{mismatch&&error===mismatch.message&&<> <a className="underline" href={mismatch.address+window.location.pathname+window.location.search+window.location.hash} rel="noopener noreferrer">Open at {mismatch.address}</a></>}</p>}
   {(shownProposals.length>0||shownRecoveries.length>0)&&<div data-craft-banner={shownProposals.length>0?'proposal':'draft'} className={'mx-2 my-1.5 grid gap-0.5 rounded-lg border p-1 text-sm '+(shownProposals.length>0?'border-chip-violet-fg/30 bg-chip-violet-bg':'border-warn/40 bg-warn/10')}>

@@ -1,5 +1,6 @@
 "use client"
 
+import { AgentActivityLine } from "./agent-activity-line"
 import * as React from "react"
 import type { EarlyOpen } from "./native-early-open"
 import { createNativeDocumentClient, NativeMetadataTransportError, type NativeDocumentClient, type NativeDocumentSnapshot } from "@/lib/mooring/native-document-client"
@@ -1140,7 +1141,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       <span>{slow === "slow" ? `Downloading ${app?.label}. This is needed only the first time.` : `${app?.label} is still loading. Check your connection, or try again.`}</span>
       {slow === "stuck" && <Button size="sm" variant="outline" className="ml-auto" onClick={() => window.location.reload()}>Reload</Button>}
     </div>}
-    {agentNote && !handover && <p role="status" aria-live="polite" data-testid="craft-agent-version-note" className="border-b px-3 py-1.5 text-sm text-muted-foreground">{agentNote}</p>}
+    {canEdit && agentNote && !handover && <p role="status" aria-live="polite" data-testid="craft-agent-version-note" className="border-b px-3 py-1.5 text-sm text-muted-foreground">{agentNote}</p>}
     <CraftStatusBar tone={statusTone(phase, holder)} text={openingShown && phase === "connecting" ? "" : cut ? checkingAccess ? accessCheckText(ended) : connectionEndedText(ended, unsavedFile !== undefined, error) : checking && phase === "saving" ? "Checking the save…" : statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole
       className={phase === "failed" ? "[&_[data-slot=craft-status-text]]:whitespace-normal" : undefined}
       menu={cut ? [] : [{ key: "download", label: dirty ? `Download saved version ${version}, without your unsaved changes` : extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() },
@@ -1153,7 +1154,9 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     </div>
     {/* What the agent does, below the document and never over it. Always there at the same height, so the document does not move. */}
     <div data-testid="agent-line" className="h-7 shrink-0 truncate border-t px-3 text-xs leading-7 text-muted-foreground">
-      {agentLabel && phase !== "connecting" && !presenting && !cut && <span role="status" data-testid="agent-working" title={agentLabel}>{agentLabel}</span>}
+      <AgentActivityLine key={pageId} text={phase !== "connecting" && !presenting && !cut && !checkingAccess && !fatal
+        ? canEdit ? agentLabel : drawn && version ? `Showing version ${version}` : undefined
+        : undefined} />
     </div>
   </div>
 }

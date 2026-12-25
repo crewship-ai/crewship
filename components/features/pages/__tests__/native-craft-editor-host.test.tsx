@@ -2156,6 +2156,18 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   expect(before.isConnected).toBe(false)
   for(const frame of frames())expect(seen(frame)).toBe(false)
  })
+ it('a Word reader sees only the displayed version in the activity line',async()=>{
+  client.lease.mockResolvedValue({...emptyLease,can_edit:false})
+  mount()
+  await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce())
+  let end=()=>{}
+  try{
+   act(()=>{end=noteCraftAgentCall('p','running',{tool:'rewrite_paragraph',params:{paragraph:2},agentName:'Alex'},"w")})
+   const line=screen.getByTestId('agent-line')
+   await waitFor(()=>expect(line).toHaveTextContent('Showing version 1'))
+   expect(line.outerHTML).not.toMatch(/Alex|rewriting|block 3/)
+  }finally{act(()=>end())}
+ })
  it('keeps one live Word step in the chat toolbar and clears it on stop',async()=>{
   const toolbar=document.createElement('div')
   render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled toolbar={toolbar}/>)
