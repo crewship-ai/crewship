@@ -20,6 +20,7 @@ import { suspendOtherDocumentDrafts, captureDocumentDrafts, removeCapturedDocume
 import { clearSignOut, recordSignOut, sweepSignOuts } from "@/lib/document-draft-sign-out"
 import { suspendOtherArtifactDrafts, finishArtifactDraftIdentity, captureArtifactDrafts, removeCapturedArtifactDrafts, captureLegacyLocalDrafts, removeCapturedLegacyLocalDrafts } from "@/lib/artifact-drafts"
 
+import { storageDidNotAnswer } from "@/lib/draft-storage-wait"
 import { beginLocalDraftIdentity, finishLocalDraftIdentity, PendingSheetDraftCapture } from "@/lib/local-draft-seal"
 import { askConfirm, confirmHostMounted } from "@/components/ui/confirm-host"
 
@@ -36,9 +37,10 @@ function confirmDraftDiscard(): Promise<boolean> {
   })
 }
 
-async function preserveDraftsForIdentity(human: string | null) {
+async function preserveDraftsForIdentity(human: string | null, answerMs?: number) {
   const generation = beginLocalDraftIdentity(human)
-  await Promise.all([suspendOtherDocumentDrafts(human), suspendOtherArtifactDrafts(human)])
+  const patience: [number?] = answerMs === undefined ? [] : [answerMs]
+  await Promise.all([suspendOtherDocumentDrafts(human, ...patience), suspendOtherArtifactDrafts(human, ...patience)])
   finishArtifactDraftIdentity(human)
   finishLocalDraftIdentity(human, generation)
   return generation
@@ -46,6 +48,21 @@ async function preserveDraftsForIdentity(human: string | null) {
 
 /** Give a still-open Sheet a chance to finish writing its last local draft. */
 export const sessionEndDraftRetry = { delaysMs: [500, 1500, 3000] }
+
+/**
+ * Before anybody is admitted, the step above erases what other people left unsealed in this browser.
+ * A busy computer answers later than the storage's own two seconds although nothing is wrong, so a
+ * page that holds nobody's work yet asks again with these longer deadlines, half a minute in all.
+ * Nobody is admitted meanwhile. A storage that refuses is reported at once.
+ */
+export const startDraftPatience = { answerMs: [4_000, 8_000, 16_000] }
+
+async function admitWhenStorageAnswers(human: string | null, wanted: () => boolean): Promise<{ generation: number; waited: boolean }> {
+  for (let attempt = 0; ; attempt++) {
+    try { return { generation: await preserveDraftsForIdentity(human, attempt ? startDraftPatience.answerMs[attempt - 1] : undefined), waited: attempt > 0 } }
+    catch (error) { if (!storageDidNotAnswer(error) || attempt >= startDraftPatience.answerMs.length || !wanted()) throw error }
+  }
+}
 
 async function preserveDraftsPatiently(human: string | null) {
   for (let attempt = 0; ; attempt++) {
@@ -231,13 +248,26 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const refreshGen = useRef(0)
   const signingOut = useRef(false)
 
-  const settle = useCallback(async (next: AuthSession | null, gen: number) => {
+  const settle = useCallback(async function settle(next: AuthSession | null, gen: number): Promise<void> {
     if (gen !== refreshGen.current) return
     clearTimeout(unreachableTimer.current)
     unreachableTimer.current = undefined
     purgeOtherE2Recovery(next?.user.id ?? null)
+    const human = next?.user.id ?? null
     let admission: number
-    try { admission = await preserveDraftsForIdentity(next?.user.id ?? null) }
+    try {
+      if (admitted.current?.human) admission = await preserveDraftsForIdentity(human)
+      else {
+        const start = await admitWhenStorageAnswers(human, () => gen === refreshGen.current)
+        admission = start.generation
+        if (start.waited) {
+          // Another person may have signed in, or this one out, during the wait.
+          const latest = await fetchSession()
+          if (gen !== refreshGen.current) return
+          if (latest.kind === "settled" && (latest.session?.user.id ?? null) !== human) { await settle(latest.session, gen); return }
+        }
+      }
+    }
     catch { if (gen === refreshGen.current) setDraftRecovery({ retry: () => retryDraftTransition.current() }); return }
     await sweepSignOuts().catch(() => {})
     if (gen !== refreshGen.current) return
@@ -357,8 +387,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
       redirectingGen = gen
       cancelUnreachableProbe()
       purgeOtherE2Recovery(null)
-      try { await preserveDraftsPatiently(null) }
-      catch { setDraftRecovery({ retry: async () => { if (redirectingGen === gen) redirectingGen = -1; await goLoginExpired(reason) } }); return }
+      try { await (admitted.current?.human ? preserveDraftsPatiently(null) : admitWhenStorageAnswers(null, () => gen === refreshGen.current)) }
+      catch { if (gen !== refreshGen.current && !admitted.current?.human) return; setDraftRecovery({ retry: async () => { if (redirectingGen === gen) redirectingGen = -1; await goLoginExpired(reason) } }); return }
       // Superseded by a newer refresh: this tab stays and, the generation
       // having moved, still follows a later sign-out or expiry (#4705).
       if (gen !== refreshGen.current) return
@@ -406,6 +436,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
       // keeps this generation, so leaving is disarmed explicitly.
       if (latest.kind === "settled" && latest.session) { redirectingGen = -1; await settle(latest.session, gen); return }
       purgeOtherE2Recovery(null)
+      if (!preserved && !admitted.current?.human) {
+        preserved = await admitWhenStorageAnswers(null, () => gen === refreshGen.current).then(() => true, () => false)
+        if (gen !== refreshGen.current) return
+      }
       if (!preserved) { setDraftRecovery({ retry: async () => { if (redirectingGen === gen) redirectingGen = -1; await goLoginSignedOutElsewhere(human) } }); return }
       await sweepSignOuts().catch(() => {})
       window.location.replace(SIGNED_OUT_URL)

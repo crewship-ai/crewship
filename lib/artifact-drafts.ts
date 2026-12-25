@@ -1,4 +1,5 @@
 import { createLocalDraftCipher, forgetLocalDraftPage, isSealedLocalDraft, LocalDraftReadRevoked, type LocalDraftCipher, type LocalDraftScope } from "./local-draft-seal"
+import { noAnswer } from "./draft-storage-wait"
 import { captureDocumentDrafts, removeCapturedDocumentDrafts, type CapturedDocumentDraft } from "./document-queue"
 
 /**
@@ -33,7 +34,7 @@ export interface ArtifactDraftStore {
   /** Deletes every draft not owned by `keep` (all drafts when null). */
   purge(keep: string | null): Promise<void>
   /** Privacy migration: retain only sealed rows belonging to other identities. */
-  purgeUnsealed?(keep: string | null): Promise<void>
+  purgeUnsealed?(keep: string | null, answerMs?: number): Promise<void>
   read?(row: Row): Promise<{ text: string; revision?: string } | undefined>
   /** Atomic compare-and-set: stores only when no row exists, in one
    * transaction. Resolves false when a row exists. */
@@ -62,12 +63,13 @@ const DB = "crewship-artifact-drafts"
 const STORE = "drafts"
 let opening: Promise<IDBDatabase> | undefined
 
-function openDatabase(): Promise<IDBDatabase> {
+function openDatabase(answerMs = OPEN_TIMEOUT_MS): Promise<IDBDatabase> {
   if (opening) return opening
   const attempt = new Promise<IDBDatabase>((resolve, reject) => {
     let settled = false
-    const fail = () => { if (settled) return; settled = true; clearTimeout(timer); reject(new Error("Artifact draft storage is unavailable.")) }
-    const timer = setTimeout(fail, OPEN_TIMEOUT_MS)
+    const end = (error: Error) => { if (settled) return; settled = true; clearTimeout(timer); reject(error) }
+    const fail = () => end(new Error("Artifact draft storage is unavailable."))
+    const timer = setTimeout(() => end(noAnswer(new Error("Artifact draft storage is unavailable."))), answerMs)
     try {
       const request = indexedDB.open(DB, 1)
       request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: "key" })
@@ -87,18 +89,19 @@ function openDatabase(): Promise<IDBDatabase> {
   return attempt
 }
 
-async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
-  const db = await openDatabase()
+async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T> | void, answerMs = OPEN_TIMEOUT_MS): Promise<T | undefined> {
+  const db = await openDatabase(answerMs)
   return new Promise<T | undefined>((resolve, reject) => {
     let settled = false
     let request: IDBRequest<T> | void
-    const finish = (ok: boolean) => {
+    const finish = (ok: boolean, late = false) => {
       if (settled) return
       settled = true; clearTimeout(timer)
-      if (ok) resolve(request ? request.result : undefined)
-      else reject(new Error("Artifact draft storage is unavailable."))
+      if (ok) { resolve(request ? request.result : undefined); return }
+      const error = new Error("Artifact draft storage is unavailable.")
+      reject(late ? noAnswer(error) : error)
     }
-    const timer = setTimeout(() => { try { tx.abort() } catch { /* Already finished. */ } finish(false) }, OPEN_TIMEOUT_MS)
+    const timer = setTimeout(() => { try { tx.abort() } catch { /* Already finished. */ } finish(false, true) }, answerMs)
     // Strict: the transaction completes only after the browser flushed it to
     // disk, so a resolved write survives a killed browser process.
     const tx = db.transaction(STORE, mode, { durability: "strict" })
@@ -151,7 +154,7 @@ const indexedDbStore: ArtifactDraftStore = {
       for (const row of rows) { const get = store.get(row.row); get.onsuccess = () => { if (row.revision !== null ? get.result?.revision === row.revision : get.result && !get.result.revision && get.result.text === row.text) store.delete(row.row) } }
     })
   },
-  async purgeUnsealed(keep) {
+  async purgeUnsealed(keep, answerMs) {
     await transact("readwrite", store => {
       const cursor = store.openCursor()
       cursor.onsuccess = () => {
@@ -160,7 +163,7 @@ const indexedDbStore: ArtifactDraftStore = {
         if ((!keep || value.key?.[0] !== keep) && (typeof value.text !== "string" || !sealedAtRest(value.text))) row.delete()
         row.continue()
       }
-    })
+    }, answerMs)
   },
   async purge(keep) {
     await transact("readwrite", store => {
@@ -634,8 +637,9 @@ export function purgeOtherArtifactDrafts(userId: string | null): Promise<void> {
   return identityPurge
 }
 
-/** Retire writes for other identities, preserving their durable encrypted rows. */
-export function suspendOtherArtifactDrafts(userId: string | null): Promise<void> {
+/** Retire writes for other identities, preserving their durable encrypted rows.
+ * `answerMs`: how long the storage may take to answer. */
+export function suspendOtherArtifactDrafts(userId: string | null, answerMs?: number): Promise<void> {
   const previous = owner
   owner = userId
   identityPurge = identityPurge.catch(() => {}).then(async () => {
@@ -651,7 +655,7 @@ export function suspendOtherArtifactDrafts(userId: string | null): Promise<void>
     if (owner !== userId) return
     // No new identity enters an editor while the previous one's reachable
     // legacy plaintext remains. A failed cleanup keeps the auth curtain up.
-    await durable()?.purgeUnsealed?.(userId)
+    await durable()?.purgeUnsealed?.(userId, answerMs)
     for (const row of captureLegacyLocalDrafts()) {
       const prefix = LOCAL_PREFIXES.find(start => row.key.startsWith(start))!
       if (userId === null || row.key.slice(prefix.length).split(":")[0] !== userId) removeCapturedLegacyLocalDrafts([row])
