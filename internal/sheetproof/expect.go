@@ -240,7 +240,7 @@ func attrsOf(n *node) string {
 // format of its own the built-in format of a date or a time.
 var brings = map[string]string{"DATE": "14", "TODAY": "14", "EDATE": "14", "EOMONTH": "14", "WORKDAY": "14", "NOW": "22", "TIME": "18"}
 
-const wrongBrought = "the formula would bring a date format of its own; give this cell a number format"
+const wrongBrought = `the formula would bring a date format of its own; give this cell a format in formats, with "number": "[h]:mm" for hours in all, "h:mm" for a time, "0.00" for a plain number or "d.m.yyyy" for a date`
 
 // broughtFormat is the built-in format a formula brings, or "". The formula is
 // one of these functions, with days added or taken; anything else that begins

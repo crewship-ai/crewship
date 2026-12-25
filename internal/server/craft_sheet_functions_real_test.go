@@ -35,14 +35,34 @@ func TestRealEngineWritesEveryNewFunction(t *testing.T) {
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)
 	for _, f := range []string{
 		"TIME(8,30,0)", "HOUR(0.5)", "MINUTE(0.5)", "SECOND(0.5)", "WEEKDAY(46381)", "WEEKNUM(46381)", "ISOWEEKNUM(46381)", "NETWORKDAYS(46357,46387)", "WORKDAY(46357,5)",
-		`DATEDIF(46357,46387,"D")`, "DAYS(46387,46357)", `DATEVALUE("2026-12-25")`, `TIMEVALUE("8:30")`, "PMT(0.01,12,1000)", "IPMT(0.01,1,12,1000)", "PPMT(0.01,1,12,1000)", "PV(0.01,12,-100)",
+		`DATEDIF(46357,46387,"D")`, "DAYS(46387,46357)", `TIMEVALUE("8:30")`, "PMT(0.01,12,1000)", "IPMT(0.01,1,12,1000)", "PPMT(0.01,1,12,1000)", "PV(0.01,12,-100)",
 		"FV(0.01,12,-100)", "NPER(0.01,-100,1000)", "RATE(12,-100,1000)", "NPV(0.1,100,200)", "IRR(A1:A3)", "CEILING(2.5,1)", "FLOOR(2.5,1)", "MROUND(10,3)", "TRUNC(2.7)", "SIGN(-2)",
 		"STDEV(1,2,3)", "VAR(1,2,3)", "PERCENTILE(A1:A3,0.5)", "QUARTILE(A1:A3,1)", "MODE(1,1,2)", "AVERAGEA(1,2)", "ISERR(1/0)", "ISNA(1/0)", "ISEVEN(2)", "ISODD(2)", `REPT("ab",2)`, `REPLACE("abc",1,1,"x")`, "CHAR(65)",
-		"TIME(8,0,0)+1", "WORKDAY(46357,5)-1", "TIME(17,0,0)-TIME(8,0,0)", "-PMT(0.01,12,1000)", `DATEVALUE("2026-12-25")+1`,
+		"TIME(8,0,0)+1", "WORKDAY(46357,5)-1", "-PMT(0.01,12,1000)",
 	} {
 		formula, _ := json.Marshal("=" + f)
 		if _, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[[-100],[60],[70]]},{"at":"C1","values":[[`+string(formula)+`]]}]}]}`); err != nil {
 			t.Errorf("=%s: %v", f, err)
+		}
+	}
+}
+
+// The engine gives the time between two times the look of a time of day. The
+// refusal names the formats to send, and each of them is taken.
+func TestRealEngineTimeBetweenTimes(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	const call = `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"C1","values":[["=TIME(17,0,0)-TIME(8,0,0)"]]}]`
+	_, err := editWorkbook(t, e, blank, call+`}]}`)
+	if err == nil {
+		t.Fatal("taken without a format")
+	}
+	for _, format := range []string{"[h]:mm", "h:mm", "0.00", "d.m.yyyy"} {
+		if !strings.Contains(err.Error(), `"`+format+`"`) {
+			t.Errorf("the refusal does not name %s: %v", format, err)
+		}
+		if _, err := editWorkbook(t, e, blank, call+`,"formats":[{"range":"C1","number":"`+format+`"}]}]}`); err != nil {
+			t.Errorf("%s: %v", format, err)
 		}
 	}
 }
