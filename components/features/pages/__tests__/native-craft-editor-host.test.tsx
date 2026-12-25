@@ -2166,6 +2166,8 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   await waitFor(()=>expect(note()).toHaveTextContent('The agent rewrote a paragraph: “Payment is due in 14 days”'))
   expect(ports).toHaveLength(2)
   expect(note()!.parentElement).toHaveAttribute('aria-live','polite')
+  // Below the document, never over it.
+  expect(note()!.closest('[data-testid="agent-line"]')).toHaveClass('h-7','shrink-0')
   await waitFor(()=>expect(screen.queryByTestId('agent-working')).toBeNull())
   expect(document.activeElement).toBe(focused)
   const said=note();act(()=>publishCraftAgentVersion(change));await settle();expect(note()).toBe(said)
