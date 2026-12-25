@@ -717,3 +717,36 @@ func TestRealEngineEmptiesInsideAMergedArea(t *testing.T) {
 		}
 	}
 }
+
+// A sheet that the limits of colour scales, data bars and icon sets name is
+// renamed together with them, or not at all.
+func TestRealEngineRenamesTheSheetALimitNames(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	limit := map[string]any{"type": "formula", "value": "=Sheet1!$B$5"}
+	for name, rule := range map[string]map[string]any{
+		"colour scale": {"type": "colorScale", "stops": []any{map[string]any{"type": "min", "color": "#FF0000"}, map[string]any{"type": "formula", "value": "=Sheet1!$B$5", "color": "#00FF00"}}},
+		"data bar":     {"type": "dataBar", "min": map[string]any{"type": "min"}, "max": limit, "color": "#FF0000"},
+	} {
+		base, err := e.Run(t.Context(), blank, []sheetedit.Command{
+			{ID: "range.setValues", Params: map[string]any{"range": "Sheet1!B2:B5", "parse": true, "values": [][]any{{1}, {2}, {3}, {6}}}},
+			{ID: "home.conditionalFormat", Params: map[string]any{"range": "Sheet1!B2:B4", "rule": rule}},
+		})
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if was := zipParts(t, base, "xl/worksheets/"); !strings.Contains(was, "Sheet1!") {
+			t.Logf("%s: the engine does not write the sheet's name: %s", name, was)
+		}
+		got, err := editWorkbook(t, e, base, `{"sheets":[{"sheet":"Sheet1","name":"Rozpočet"}]}`)
+		if err != nil {
+			t.Logf("%s: refused, %v", name, err)
+			continue
+		}
+		now := zipParts(t, got.File, "xl/worksheets/")
+		t.Logf("%s: renamed, its name in the rules: %t", name, strings.Contains(now, "Rozpočet"))
+		if strings.Contains(now, "Sheet1") {
+			t.Errorf("%s: a limit still names Sheet1: %s", name, now)
+		}
+	}
+}
