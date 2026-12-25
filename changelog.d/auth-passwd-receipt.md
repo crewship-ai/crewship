@@ -1,0 +1,1 @@
+- **Password changes returned only a text message.** Scripts can now read the success flag and the number of revoked sessions and CLI tokens in JSON, YAML or NDJSON.

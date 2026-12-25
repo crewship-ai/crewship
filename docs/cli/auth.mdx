@@ -69,6 +69,9 @@ crewship auth passwd --revoke-cli-tokens
 |---|---|---|
 | `--revoke-cli-tokens` | `false` | Also revoke every CLI token on your account (body field `revoke_cli_tokens`; the response reports `cli_tokens_revoked`). |
 
+Use `-f json` to read `success`, `sessions_revoked`, and `cli_tokens_revoked`
+after a password change. The counts include zero.
+
 ## `auth avatar`
 
 Upload a new profile picture, or clear it back to initials. The image must
