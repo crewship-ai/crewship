@@ -53,6 +53,7 @@ type craftNativeHTTP struct {
 	apps     *craftAppsGate
 	// editorState says why a document's editor cannot open; nil in tests
 	// without a router (craft_native_editor_state.go).
+	editorCode     func(app string, pin craftNativeDocumentPin) string
 	editorState    func(ctx context.Context, apps *craftAppsGate, app string, pin craftNativeDocumentPin) string
 	pages          *PageHandler
 	enabled        bool
