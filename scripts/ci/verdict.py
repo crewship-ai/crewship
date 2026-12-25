@@ -11,7 +11,7 @@ from plan import verified_reuse
 GO = {'cli-subprocess-race', 'go', 'go-test', 'go-race', 'go-race-backup', 'go-race-cli-shards', 'go-race-cli', 'go-race-api-template', 'go-race-api', 'go-race-api-shards', 'go-platforms', 'go-lint', 'go-shuffle', 'managed-environments'}
 CODE = {'mooring-actual', 'mooring', 'image', 'binary', 'frontend', 'frontend-test', 'frontend-test-types', 'frontend-test-shards', 'harness-pr', 'cli-command-smoke', 'onboarding-default-boots', 'pages-apps', 'playwright-pr', 'onboarding-journey'}
 # Word and Sheet packages and their browser gate (#5362): required with any code change.
-CRAFT = {'craft-package', 'craft-packages-build', 'craft-packages', 'craft-concurrency', 'craft-demo'}
+CRAFT = {'craft-package', 'craft-compile', 'craft-join', 'craft-packages-build', 'craft-packages', 'craft-concurrency', 'craft-demo'}
 PARITY = {'go-parity': 'go_parity', 'frontend-parity': 'frontend_parity', 'docs-inventory': 'docs_inventory'}
 ALWAYS = {'changes', 'merge-conflict-markers', 'shell'}
 # Expensive lanes a pull request may skip (plan output full=false, #4752).

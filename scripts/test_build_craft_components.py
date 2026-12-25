@@ -15,6 +15,64 @@ build = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build)
 
 
+class SplitCompilation(unittest.TestCase):
+    def test_require_both_matching_modules_and_relocate_word_crate_ids(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            parts = root / 'parts'
+            artifacts = {}
+            component, = build.one_application(build.load_recipe(), 'wordcraft')['components']
+
+            def checkout(c, temp):
+                folder = temp / 'wordcraft-src'
+                folder.mkdir()
+                (folder / 'Cargo.lock').write_bytes(b'lock')
+                return folder
+
+            def cargo(binary, checkout, env, target_dir, target, package, evidence, profile='release'):
+                evidence[target] = ['path+' + checkout.as_uri() + '/lib#1.0']
+                out = target_dir / target / profile
+                out.mkdir(parents=True)
+                (out / (package + '.wasm')).write_bytes(b'\0asm' + target.encode())
+
+            def read():
+                return build.read_parts(parts, inputs, source, artifacts)
+
+            with (mock.patch.multiple(build, ROOT=root, WASM_PARTS=parts, fetch_source=checkout, cargo_build=cargo),
+                  mock.patch.object(build.mooring, 'ROOT', root),
+                  mock.patch.object(build, 'fetch_fonts', return_value=root / 'fonts'),
+                  mock.patch.object(build, 'fonts_commit', return_value='fonts'),
+                  mock.patch.object(build, 'rust_env', return_value=('cargo', {}, 'rustc'))):
+                source = checkout(component, root)
+                inputs = build.part_inputs(component, source, root / 'fonts', 'rustc')
+                for target in build.WASM_TARGETS:
+                    with self.assertRaisesRegex(ValueError, 'missing compilation output'):
+                        read()
+                    build.compile_part('/rust', 'wordcraft', target)
+            wasi, web = read()
+            self.assertEqual(artifacts, {t: {'path+' + source.as_uri() + '/lib#1.0'} for t in build.WASM_TARGETS})
+            with self.assertRaisesRegex(ValueError, 'mismatched'):
+                build.read_parts(parts, dict(inputs, application='pdfcraft'), source, None)
+            web.write_bytes(wasi.read_bytes())
+            with self.assertRaisesRegex(ValueError, 'mismatched'):
+                read()
+            web.with_name('part.json').write_bytes(wasi.with_name('part.json').read_bytes())
+            with self.assertRaisesRegex(ValueError, 'mismatched'):
+                read()
+
+    def test_join_checks_full_archive_even_when_manifest_matches(self):
+        pin = next(iter(build.SERIAL_ARCHIVES))
+        catalog = 'pdfcraft=1.0=' + pin
+        with (mock.patch.object(build, 'build_packages', return_value=catalog),
+              mock.patch.object(build, 'EXPECTED') as expected,
+              mock.patch.object(build.mooring, 'digest', return_value='0' * 64) as digest):
+            expected.read_text.return_value = catalog
+            with self.assertRaisesRegex(ValueError, 'differs from serial'):
+                build.build_application('/rust', 'pdfcraft', Path('parts'))
+            digest.return_value = build.SERIAL_ARCHIVES[pin]
+            build.build_application('/rust', 'pdfcraft', Path('parts'))
+
+
 class RustBuildEnvironment(unittest.TestCase):
     def test_resolves_cargo_home_and_drops_ambient_compiler_settings(self):
         with tempfile.TemporaryDirectory() as d:
