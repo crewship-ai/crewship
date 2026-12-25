@@ -198,6 +198,108 @@ func placeOf(m sheetproof.Moved, all []sheetproof.Moved) sheetproof.Lines {
 	return out
 }
 
+// note is something lines did to a formula, a chart or a name.
+type note struct {
+	about int
+	sheetproof.Spot
+	lines sheetproof.Lines // where they are in the end
+	on    *target
+}
+
+const (
+	extended = iota // it takes the lines in
+	leftOut         // it does not
+	check           // it may mean other cells
+)
+
+// say tells of the notes by the names and places there are in the end. What the
+// same request deletes or writes again is not said, except that a formula or a
+// chart written again can still leave the lines out.
+func (p *planner) say() {
+	written := map[sheetproof.Place]any{}
+	for _, s := range p.Change.Sheets {
+		for _, c := range s.Cells {
+			written[sheetproof.Place{Sheet: s.Name, Col: c.Col, Row: c.Row}] = c.Value
+		}
+	}
+	var renamed []string
+	for _, t := range p.kept {
+		if t.before != "" && t.name() != t.before {
+			renamed = append(renamed, "sheet "+strconv.Quote(t.before), "sheet "+strconv.Quote(t.name()))
+		}
+	}
+	names := strings.NewReplacer(renamed...)
+	for _, n := range p.notes {
+		s := n.Spot
+		if s == (sheetproof.Spot{}) {
+			continue // deleted
+		}
+		again, reads := false, false // written again, and then with the lines
+		if s.Sheet != "" {
+			i := slices.IndexFunc(p.all, func(t *target) bool { return t.before == s.Sheet })
+			if i < 0 || p.all[i].entry != nil && p.all[i].entry.deleted {
+				continue
+			}
+			from := p.all[i]
+			if s.Object > 0 {
+				c, on := p.chart(s.Sheet, s.Object-1)
+				if c == nil {
+					continue
+				}
+				title := from.outline.Objects[s.Object-1].Title
+				if c.Title != nil {
+					title = *c.Title
+				}
+				s.What = "chart " + strconv.Quote(title) + " on sheet " + strconv.Quote(on.name())
+				if again = c.DataSheet != ""; again {
+					a, z := c.Data.Row1, c.Data.Row2
+					if n.lines.Columns {
+						a, z = c.Data.Col1, c.Data.Col2
+					}
+					reads = strings.EqualFold(c.DataSheet, n.on.name()) && a < n.lines.At+n.lines.Count && z >= n.lines.At
+				}
+			} else if s.Sheet = from.name(); s.Area.Row1 == s.Area.Row2 && s.Area.Col1 == s.Area.Col2 {
+				var v any
+				if v, again = written[sheetproof.Place{Sheet: s.Sheet, Col: s.Area.Col1, Row: s.Area.Row1}]; again {
+					f, formula := v.(sheetproof.Formula)
+					yes, sure := sheetproof.Reads(string(f), s.Sheet, n.on.name(), n.lines)
+					reads = !formula || yes || !sure
+				}
+			}
+		}
+		if again && (n.about != leftOut || reads) {
+			continue
+		}
+		if s.Object == 0 {
+			s.What = names.Replace(s.What)
+		}
+		text := s.String()
+		if s.Object > 0 {
+			text = s.What
+		}
+		switch n.about {
+		case extended:
+			p.Extended = append(p.Extended, text)
+		case leftOut:
+			p.Short = append(p.Short, fmt.Sprintf("%s does not include the new %s of sheet %s", text, n.lines, strconv.Quote(n.on.name())))
+		case check:
+			p.Check = append(p.Check, text)
+		}
+	}
+}
+
+// chart finds a chart by where it was, and the sheet it is on afterwards.
+func (p *planner) chart(sheet string, index int) (*sheetproof.Chart, *target) {
+	for _, t := range p.kept {
+		for i := range t.objects {
+			if t.objects[i].Sheet == sheet && t.objects[i].Index == index {
+				return &t.objects[i], t
+			}
+		}
+	}
+	return nil, nil
+}
+
 // lines puts rows and columns in and takes them away.
 func (p *planner) lines(t *target, moved []sheetproof.Moved) error {
 	if len(t.entry.lines) == 0 {
@@ -242,14 +344,15 @@ func (p *planner) lines(t *target, moved []sheetproof.Moved) error {
 				p.do(param, "range.setValues", map[string]any{"range": sheetproof.Quoted(sheet, at.String()), "parse": false, "values": [][]any{{v}}})
 			}
 		}
+		at := placeOf(m, moved)
 		for _, s := range m.Extended {
-			p.Extended = append(p.Extended, s.String())
+			p.notes = append(p.notes, note{extended, s, at, t})
 		}
 		for _, s := range m.Short {
-			p.Short = append(p.Short, fmt.Sprintf("%s does not include the new %s of sheet %s", s, placeOf(m, moved), strconv.Quote(t.name())))
+			p.notes = append(p.notes, note{leftOut, s, at, t})
 		}
 		for _, s := range m.Check {
-			p.Check = append(p.Check, s.String())
+			p.notes = append(p.notes, note{check, s, at, t})
 		}
 		t.changes.Lines = append(t.changes.Lines, m.Lines)
 	}

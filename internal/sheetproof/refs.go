@@ -107,6 +107,39 @@ func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
 
 var errFormula = errors.New("a formula that can't be read")
 
+// Reads says whether a formula on the sheet own names a cell of these lines of
+// the sheet, by the names sheets have in it. ok is false when the formula does not
+// say which cells it reads: with a name, a table or a function that finds them.
+func Reads(formula, own, sheet string, l Lines) (reads, ok bool) {
+	if strings.ContainsAny(formula, "[#") || movesAddresses(formula) {
+		return false, false
+	}
+	out, err := eachRef(formula, own, func(on string, x *span) error {
+		if from, to := l.axis(x.Area); strings.EqualFold(on, sheet) && (l.Columns && x.rows || !l.Columns && x.cols || from < l.At+l.Count && to >= l.At) {
+			reads = true
+		}
+		return nil
+	})
+	if err != nil {
+		return false, false
+	}
+	for _, word := range wordsLeft.FindAllStringSubmatch(quotedText.ReplaceAllString(out, " "), -1) {
+		if up := strings.ToUpper(word[1]); up == "OFFSET" || up == "INDIRECT" || up == "INDEX" {
+			return false, false
+		}
+		if word[2] == "" && !address.MatchString(word[1]) && !strings.EqualFold(word[1], "TRUE") && !strings.EqualFold(word[1], "FALSE") {
+			return false, false // a name
+		}
+	}
+	return reads, true
+}
+
+var (
+	quotedText = regexp.MustCompile(`"(?:[^"]|"")*"|'(?:[^']|'')*'!`)
+	wordsLeft  = regexp.MustCompile(`([\pL_\\$][\pL\pN_.\\$]*)\s*([(!]?)`)
+	address    = regexp.MustCompile(`^\$?[A-Za-z]{1,3}\$?[0-9]+$|^\$?[A-Za-z]{1,3}$|^\$?[0-9]+$`)
+)
+
 // eachRef gives each reference of a formula to change, with the sheet it names
 // or own, and returns the formula with what change made of them. It leaves out
 // text, names, table columns and other workbooks. It refuses a reference over

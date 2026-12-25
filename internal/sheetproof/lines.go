@@ -74,6 +74,9 @@ type Moved struct {
 type Spot struct {
 	What, Sheet string
 	Area        Area // zero for what has no cells
+	// Object is the number of the chart on Sheet, counted from 1 among its charts
+	// and pictures; 0 for anything else.
+	Object int
 }
 
 func (s Spot) String() string {
@@ -483,7 +486,10 @@ func (b *book) shift(ctx context.Context, lines map[string][]Lines) (map[string]
 					for _, spots := range [][]Spot{was.Extended, was.Short, was.Check} {
 						for k := range spots {
 							if spots[k].Sheet == s.name && spots[k].Area != (Area{}) {
-								spots[k].Area, _ = m.engine().area(spots[k].Area)
+								to, stays := m.engine().area(spots[k].Area)
+								if spots[k].Area = to; !stays {
+									spots[k] = Spot{} // deleted by lines after it
+								}
 							}
 						}
 					}
@@ -883,6 +889,7 @@ func (l Lines) heading(doc *node, a Area, what string) error {
 
 // formulas moves every reference to the sheet, wherever a formula holds it.
 func (b *book) formulas(s *sheet, l Lines, m *Moved) error {
+	object := Spot{} // the chart whose formulas are moved
 	// text moves the formula of anything but a cell.
 	text := func(n *node, own, what string) error {
 		if movesAddresses(n.text) {
@@ -909,11 +916,11 @@ func (b *book) formulas(s *sheet, l Lines, m *Moved) error {
 			return fmt.Errorf("%s: %w", what, err)
 		}
 		if extended {
-			if spot := (Spot{What: what}); !slices.Contains(m.Extended, spot) {
+			if spot := (Spot{What: what, Sheet: object.Sheet, Object: object.Object}); !slices.Contains(m.Extended, spot) {
 				m.Extended = append(m.Extended, spot)
 			}
 		} else if short {
-			if spot := (Spot{What: what}); !slices.Contains(m.Short, spot) {
+			if spot := (Spot{What: what, Sheet: object.Sheet, Object: object.Object}); !slices.Contains(m.Short, spot) {
 				m.Short = append(m.Short, spot)
 			}
 		}
@@ -995,11 +1002,12 @@ func (b *book) formulas(s *sheet, l Lines, m *Moved) error {
 		if why != "" {
 			return errors.New(why)
 		}
-		for _, o := range objects {
+		for i, o := range objects {
 			chart := b.chartOf(p, o)
 			if chart == nil {
 				continue
 			}
+			object = Spot{Sheet: x.name, Object: i + 1}
 			var list, runs []*node
 			title := ""
 			if n := chartChild(chart.doc, "title"); n != nil {
@@ -1016,6 +1024,7 @@ func (b *book) formulas(s *sheet, l Lines, m *Moved) error {
 			}
 		}
 	}
+	object = Spot{}
 	for i, d := range b.names {
 		if err := l.counted(d); err != nil {
 			return err
@@ -1080,7 +1089,7 @@ func (b *book) cellFormula(s, x *sheet, r, at ref, l Lines, m *Moved) error {
 		return fmt.Errorf("%s (=%s) %s", where, clipped(c.formula.text), unevenRanges)
 	}
 	if extended {
-		m.Extended = append(m.Extended, Spot{"the formula in", x.name, Area{at.col, at.row, at.col, at.row}})
+		m.Extended = append(m.Extended, Spot{What: "the formula in", Sheet: x.name, Area: Area{at.col, at.row, at.col, at.row}})
 	}
 	here := Area{at.col, at.row, at.col, at.row}
 	if !l.Delete {
@@ -1094,11 +1103,11 @@ func (b *book) cellFormula(s, x *sheet, r, at ref, l Lines, m *Moved) error {
 			return nil
 		})
 		if short || on {
-			m.Short = append(m.Short, Spot{"", x.name, here})
+			m.Short = append(m.Short, Spot{Sheet: x.name, Area: here})
 		}
 	}
 	if byNumber(l.Columns, c.formula.text, out) {
-		m.Check = append(m.Check, Spot{"finds a row or column by its number, which did not change with the range:", x.name, here})
+		m.Check = append(m.Check, Spot{What: "finds a row or column by its number, which did not change with the range:", Sheet: x.name, Area: here})
 	}
 	if out != c.formula.text || at != r {
 		x.moved[at] = true
@@ -1146,7 +1155,7 @@ func (b *book) places(s *sheet, l Lines, m *Moved) error {
 				return false, errors.New(what + " reaches the end of the sheet")
 			}
 			if m.Last > 0 && a.Row2 == m.Last {
-				m.Extended = append(m.Extended, Spot{what + " of", s.name, now})
+				m.Extended = append(m.Extended, Spot{What: what + " of", Sheet: s.name, Area: now})
 			}
 			out = append(out, now.String())
 		}

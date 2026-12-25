@@ -39,6 +39,8 @@ type Plan struct {
 	// what they do to each sheet.
 	alone []Command
 	moved map[string][]sheetproof.Moved
+	// notes are what Extended, Short and Check are made of.
+	notes []note
 	// Moved: a cell may no longer be where, or what, it was under its address.
 	Moved bool
 	// Gone names the sheets deleted.
@@ -206,6 +208,7 @@ func (r Request) Plan(book sheetproof.Outline, moved map[string][]sheetproof.Mov
 			p.Sheets = append(p.Sheets, s.Name)
 		}
 	}
+	p.say()
 	return p.Plan, nil
 }
 

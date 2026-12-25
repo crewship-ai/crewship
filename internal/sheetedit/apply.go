@@ -64,7 +64,8 @@ type Saved struct {
 	Short    []string `json:"not_counted,omitempty"`
 	// Check is that of Plan.
 	Check []string `json:"check_formulas,omitempty"`
-	// Changed are results that deleted lines changed, or that tell of places.
+	// Changed are the results that differ between the workbook before a request
+	// with rows or columns and the one saved.
 	Changed   []string          `json:"changed_results,omitempty"`
 	Unchecked string            `json:"not_checked,omitempty"`
 	Tell      string            `json:"tell,omitempty"`
@@ -101,7 +102,7 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 	if err != nil {
 		return Result{}, err
 	}
-	changed, unchecked, err := plan.drift(ctx, engine, base)
+	was, err := r.drift(ctx, engine, base, plan)
 	if err != nil {
 		return Result{}, err
 	}
@@ -163,7 +164,13 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{File: final, Plan: plan, Saved: saved(plan, after, changed, unchecked)}, nil
+	var changed []string
+	if was.file != nil {
+		if changed, err = plan.results(ctx, was.file, final); err != nil {
+			return Result{}, err
+		}
+	}
+	return Result{File: final, Plan: plan, Saved: saved(plan, after, changed, was.unchecked)}, nil
 }
 
 // avoidable is the problem of the request, when that is all that differs.
@@ -225,7 +232,7 @@ func saved(plan Plan, book sheetproof.Outline, changed []string, unchecked int) 
 		out.Tell = strings.TrimSpace(out.Tell + " What not_counted names does not include the new rows or columns. Write those formulas, charts or names again if they should; then tell the person, by cell, which you changed and which still leave the new ones out.")
 	}
 	if out.Changed = changed; len(changed) > 0 {
-		out.Tell = strings.TrimSpace(out.Tell + " Tell the person which results changed because of the rows and columns, see changed_results.")
+		out.Tell = strings.TrimSpace(out.Tell + " changed_results compares the workbook before this call with the saved one, all of the call together: tell the person which results changed.")
 	}
 	if unchecked > 0 {
 		out.Unchecked = fmt.Sprintf("%d formulas depend on the current time or random numbers; whether the rows and columns changed their results was not checked", unchecked)

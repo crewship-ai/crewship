@@ -175,6 +175,127 @@ func TestRealEngineSaysWhatLeavesARowOut(t *testing.T) {
 	}
 }
 
+// costBook is a list with a total and a chart, and a sheet that reads it.
+func costBook(t *testing.T, e *sheetEditor) []byte {
+	t.Helper()
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","name":"Data","cells":[{"at":"A1","values":[["Item","Pieces","Price","Total"],["Rent",1,10000,"=B2*C2"],["Power",2,1500,"=B3*C3"],["Net",1,500,"=B4*C4"],["Office",4,250,"=B5*C5"],["Total","=SUM(B2:B5)",null,"=SUM(D2:D5)"]]}],
+	 "charts":[{"type":"column","title":"Costs","data":"A1:A5,D1:D5","at":"H2"}]},
+	 {"name":"Sum","cells":[{"at":"A1","values":[["=Data!D6"],["=AVERAGE(Data!D2:D5)"],["=MAX(Data!D2:D5)"],["=Data!B2*3"],["=COUNT(Data!D2:D5)"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return made.File
+}
+
+// One call that deletes, puts in, fills and renames: the answer compares the
+// workbook as it was with the one saved, by the names and places it has now.
+func TestRealEngineResultsOfTheWholeCall(t *testing.T) {
+	e := realSheetEditor(t)
+	base := costBook(t, e)
+	for name, c := range map[string]struct {
+		request string
+		want    []string
+	}{
+		"more than before": {`{"sheets":[{"sheet":"Data","name":"Costs 2026","delete_rows":["3"],"insert_rows":[{"before":6,"count":2}],"cells":[{"at":"A5","values":[["Insurance",2,600,"=B5*C5"],["Repairs",3,700,"=B6*C6"]]}]}]}`,
+			[]string{"'Costs 2026'!B7 from 8 to 11", "'Costs 2026'!D7 from 14500 to 14800", "'Sum'!A1 from 14500 to 14800", "'Sum'!A2 from 3625 to 2960", "'Sum'!A5 from 4 to 5"}},
+		"the same in the end": {`{"sheets":[{"sheet":"Data","delete_rows":["3"],"insert_rows":[{"before":6}],"cells":[{"at":"A5","values":[["Insurance",2,1500,"=B5*C5"]]}]}]}`, nil},
+		"by what is written":  {`{"sheets":[{"sheet":"Data","insert_rows":[{"before":4}],"cells":[{"at":"B2","values":[[2]]}]}]}`, []string{"'Data'!D2 from 10000 to 20000", "'Data'!B7 from 8 to 9", "'Data'!D7 from 14500 to 24500", "'Sum'!A1 from 14500 to 24500", "'Sum'!A2 from 3625 to 6125", "'Sum'!A3 from 10000 to 20000", "'Sum'!A4 from 3 to 6"}},
+		"nothing at all":      {`{"sheets":[{"sheet":"Data","insert_rows":[{"before":4}]}]}`, nil},
+	} {
+		got, err := editWorkbook(t, e, base, c.request)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if !slices.Equal(got.Saved.Changed, c.want) || strings.Contains(got.Saved.Tell, "because of") || strings.Contains(got.Saved.Tell, "changed_results") != (len(c.want) > 0) {
+			t.Errorf("%s: %q, want %q; %s", name, got.Saved.Changed, c.want, got.Saved.Tell)
+		}
+	}
+}
+
+// What a call puts right itself is not said to leave the row out.
+func TestRealEngineNoticesAfterTheWholeCall(t *testing.T) {
+	e := realSheetEditor(t)
+	base, err := editWorkbook(t, e, costBook(t, e), `{"sheets":[{"sheet":"Data","cells":[{"at":"F2","values":[["=SUM(D2:D3)"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const row = `{"sheets":[{"sheet":"Data","name":"Costs","insert_rows":[{"before":4}],"cells":[{"at":"A4","values":[["New",1,7,"=B4*C4"]]}`
+	for name, c := range map[string]struct{ request, want string }{
+		"left as it is":        {row + `]}]}`, `'Costs'!F2 does not include the new row 4 of sheet "Costs"`},
+		"put right":            {row + `,{"at":"F2","values":[["=SUM(D2:D4)"]]}]}]}`, ""},
+		"written wrong again":  {row + `,{"at":"F2","values":[["=SUM(D2:D3)*1"]]}]}]}`, `'Costs'!F2 does not include the new row 4 of sheet "Costs"`},
+		"a value in its place": {row + `,{"at":"F2","values":[[5]]}]}]}`, ""},
+	} {
+		got, err := editWorkbook(t, e, base.File, c.request)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if all := strings.Join(got.Saved.Short, "; "); all != c.want || strings.Contains(got.Saved.Tell, "not_counted") != (c.want != "") {
+			t.Errorf("%s: %q, want %q; %s", name, all, c.want, got.Saved.Tell)
+		}
+	}
+}
+
+// A deletion elsewhere does not excuse what a line put in does.
+func TestRealEngineDeletionsExcuseNoInsertion(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	base, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["x",1,100],["y",2,200]]},{"at":"F1","values":[["=VLOOKUP(\"y\",A1:C2,3,FALSE)"]]}]},{"name":"Other","cells":[{"at":"A1","values":[[1],[2],["=SUM(A1:A2)"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var problem *sheetedit.Problem
+	if _, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Sheet1","insert_columns":[{"before":"B"}]},{"sheet":"Other","delete_rows":["1"]}]}`); !errors.As(err, &problem) || problem.Param != "sheets[0].insert_columns[0]" || !strings.Contains(problem.Why, "'Sheet1'!G1 from 200 to 2") {
+		t.Errorf("a wrong result beside a deletion: %v", err)
+	}
+	if got, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":2}]},{"sheet":"Other","delete_rows":["1"]}]}`); err != nil || !slices.Equal(got.Saved.Changed, []string{"'Other'!A2 from 3 to 2"}) {
+		t.Errorf("a right one: %v %v", got.Saved.Changed, err)
+	}
+}
+
+// resultsEngine leaves old results beside a change, or can't calculate a cell.
+type resultsEngine struct {
+	*sheetEditor
+	run  func([]byte) []byte
+	kept []string
+}
+
+func (s resultsEngine) Run(ctx context.Context, file []byte, commands []sheetedit.Command) ([]byte, error) {
+	out, err := s.sheetEditor.Run(ctx, file, commands)
+	if err == nil && s.run != nil {
+		out = s.run(out)
+	}
+	return out, err
+}
+
+func (s resultsEngine) Calculate(ctx context.Context, file []byte, report sheetresults.Report) ([]byte, sheetresults.Written, error) {
+	out, written, err := s.sheetEditor.Calculate(ctx, file, report)
+	written.Kept = append(written.Kept, s.kept...)
+	return out, written, err
+}
+
+func TestRealEngineComparesCalculatedResults(t *testing.T) {
+	e := realSheetEditor(t)
+	base := costBook(t, e)
+	r, err := sheetedit.Parse([]byte(`{"sheets":[{"sheet":"Data","insert_rows":[{"before":4}]}]}`), goapi.CraftAgentFormulaRefusal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := func(file []byte) []byte {
+		return rewriteSheet(t, file, strings.NewReplacer("<v>14500</v>", "<v>1</v>").Replace)
+	}
+	if got, err := r.Apply(t.Context(), resultsEngine{e, stale, nil}, base); err != nil || len(got.Saved.Changed) > 0 {
+		t.Errorf("an old result beside the change: %v %v", got.Saved.Changed, err)
+	}
+	var problem *sheetedit.Problem
+	if _, err := r.Apply(t.Context(), resultsEngine{e, nil, []string{"'Data'!D6"}}, base); !errors.As(err, &problem) || !strings.Contains(problem.Why, "can't be checked") {
+		t.Errorf("a result that is missing: %v", err)
+	}
+}
+
 // timedEngine says how long each step of a change takes.
 type timedEngine struct {
 	sheetedit.Engine
@@ -197,7 +318,7 @@ func (e timedEngine) Calculate(ctx context.Context, file []byte, report sheetres
 	return e.Engine.Calculate(ctx, file, report)
 }
 
-// The first calculation and the first run are the comparison of results.
+// The steps up to the second calculation are the comparison of results.
 func TestRealEngineTimeOfRows(t *testing.T) {
 	e := realSheetEditor(t)
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)

@@ -295,6 +295,8 @@ func (v Value) cell() (kind, text string) {
 type bookSheet struct {
 	name string
 	part *zip.File
+	// index is its place among all sheets, those without cells too.
+	index int
 }
 
 type book struct {
@@ -343,7 +345,7 @@ func openBook(file []byte) (*book, error) {
 	if out.body, err = read(out.part); err != nil {
 		return nil, err
 	}
-	d := xml.NewDecoder(bytes.NewReader(out.body))
+	d, index := xml.NewDecoder(bytes.NewReader(out.body)), -1
 	for {
 		from := d.InputOffset()
 		token, err := d.Token()
@@ -371,6 +373,7 @@ func openBook(file []byte) (*book, error) {
 			}
 			out.names = append(out.names, name)
 		case "sheet":
+			index++
 			for _, a := range start.Attr {
 				// The relationship id is the only attribute named id with a namespace.
 				if a.Name.Local != "id" || a.Name.Space == "" {
@@ -387,7 +390,7 @@ func openBook(file []byte) (*book, error) {
 				if part == nil {
 					return nil, ErrUnreadable
 				}
-				out.sheets = append(out.sheets, bookSheet{attribute(start, "name"), part})
+				out.sheets = append(out.sheets, bookSheet{attribute(start, "name"), part, index})
 			}
 		}
 	}
