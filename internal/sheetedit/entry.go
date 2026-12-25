@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/sheetproof"
+	"github.com/crewship-ai/crewship/internal/sheetresults"
 )
 
 // Entry is what a text was probably meant as.
@@ -142,22 +143,34 @@ func TextInsteadOfValue(ctx context.Context, file []byte, written []Text) (refus
 	if len(cells) == 0 {
 		return "", nil, nil
 	}
-	readers, err := sheetproof.Readers(ctx, file, cells, func(p sheetproof.Place, formula string) bool {
-		return entries[p].Sure || counts(formula)
+	readers, err := sheetresults.Readers(ctx, file, at(cells), func(c sheetresults.Cell, formula string) bool {
+		return entries[place(c)].Sure || counts(formula)
 	})
 	if err != nil {
 		return "", nil, err
 	}
 	for _, p := range cells {
 		e := entries[p]
-		if r, read := readers[p]; read {
-			return fmt.Sprintf("%s would hold %q as text, and the formula =%s in %s reads it: a total leaves text out without a word; %s", p, texts[p], short(r.Formula), r.At, e.how()), nil, nil
+		if r, read := readers[sheetresults.Cell{Sheet: p.Sheet, Column: p.Col, Row: p.Row}]; read {
+			return fmt.Sprintf("%s would hold %q as text, and the formula =%s in %s reads it: a total leaves text out without a word; %s", p, texts[p], short(r.Formula), place(r.Cell), e.how()), nil, nil
 		}
 		if e.Sure || e.Kind == "a date" {
 			told = append(told, fmt.Sprintf("%s %q; if it is %s, %s", p, texts[p], e.Kind, e.how()))
 		}
 	}
 	return "", told, nil
+}
+
+func place(c sheetresults.Cell) sheetproof.Place {
+	return sheetproof.Place{Sheet: c.Sheet, Col: c.Column, Row: c.Row}
+}
+
+func at(places []sheetproof.Place) []sheetresults.Cell {
+	out := make([]sheetresults.Cell, len(places))
+	for i, p := range places {
+		out[i] = sheetresults.Cell{Sheet: p.Sheet, Column: p.Col, Row: p.Row}
+	}
+	return out
 }
 
 func written(change sheetproof.Change) []Text {

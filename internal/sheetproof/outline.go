@@ -236,9 +236,3 @@ func SheetNames(formula string) (names []string, ok bool) {
 	})
 	return names, ok
 }
-
-// IsText: the cell holds a text and no formula.
-func (s SheetOutline) IsText(col, row int) bool {
-	c := s.cells[ref{col, row}]
-	return c != nil && c.formula == nil && c.kind() == "text"
-}

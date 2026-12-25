@@ -20,15 +20,14 @@ func (e gridCraftEntryRefusal) Unwrap() error {
 }
 
 // gridCraftEntries checks the texts of write_range and set_cell in the file
-// that would be saved. Where the file can't be read for it, the write stands
-// as it did before there was this check.
+// that would be saved. Where that can't be told, the answer says so.
 func gridCraftEntries(ctx context.Context, candidate []byte, call gridCraftMCPToolCall, address string) ([]string, error) {
 	refusal, told, err := sheetedit.StoredEntries(ctx, candidate, gridCraftWrittenTexts(call, address))
 	if cause := context.Cause(ctx); cause != nil {
 		return nil, cause
 	}
 	if err != nil {
-		return nil, nil
+		return []string{"whether a text was meant as a number or a date could not be checked"}, nil
 	}
 	if refusal != "" {
 		return nil, gridCraftEntryRefusal{refusal}
