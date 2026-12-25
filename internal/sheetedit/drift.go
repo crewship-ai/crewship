@@ -116,7 +116,7 @@ func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
 		missing = " Where the result would be #N/A, a formula looks up what would be gone: change or delete that formula first, or ask the person what it should give."
 	}
 	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return pairs.MatchString(d.Formula) }) {
-		missing += " Ranges that one formula goes through side by side must lose the same rows or columns: let them start and end in the same ones. A condition that an empty cell meets, such as \"<>Done\", counts what goes: add a second one, as in COUNTIFS(A2:A9,\"<>Done\",A2:A9,\"<>\")."
+		missing += " Ranges that one formula goes through side by side must lose the same rows or columns: let them start and end in the same ones. A condition that an empty cell meets, such as \"<>Done\", counts what goes: add a second one, as in COUNTIFS(A2:A9,\"<>Done\",A2:A9,\"<>\"). A count of different values, SUMPRODUCT(1/COUNTIF(…)), takes two calls: empty its cell with null in the first, delete and write it again over the new range in the second."
 	}
 	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return joins.MatchString(d.Formula) }) {
 		missing += " TEXTJOIN leaves empty cells out with TRUE as its second argument."

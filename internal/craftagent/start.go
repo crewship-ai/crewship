@@ -8,8 +8,8 @@ import (
 
 // MaxStartBytes bounds what craft_create adds to its answer, so that starting
 // a document never costs more context than looking the same things up. The tool
-// that fills a document has to fit (StartFits). The answer passes the sidecar,
-// 2 MiB, and the clients: Claude takes 25,000 tokens of a tool, Codex 10,000.
+// that fills a document has to fit (StartFits). The sidecar passes 2 MiB; what a
+// client takes is counted in tokens, which these bytes do not tell.
 const MaxStartBytes = 12 << 10
 
 // startTools says what an agent needs to fill a new document of one
@@ -65,7 +65,9 @@ func (c Catalog) next(b Binding, read string, out *Outcome) {
 }
 
 // StartFits says whether the start of a new document has room for the schema of
-// this tool beside the names of all tools the policy knows. An agent that is not
+// this one tool beside the names of all tools the policy knows. It does not add up
+// several tools, nor the document. Tests ask it for the Sheet, Word, presentation
+// and design editors; those of PDF and CAD take their schemas from the engine. An agent that is not
 // shown the tool that fills a document writes it in many small steps instead.
 func StartFits(app string, tool EngineTool) bool {
 	out := &Start{Schemas: map[string]StartSchema{tool.Name: {Description: tool.Description, InputSchema: tool.InputSchema}}}

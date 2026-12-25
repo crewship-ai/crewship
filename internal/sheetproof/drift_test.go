@@ -2,6 +2,7 @@ package sheetproof
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -320,6 +321,39 @@ func TestPlacesCounts(t *testing.T) {
 		}
 		if err != nil || got != c.want {
 			t.Errorf("%s gives %q, want %q (%v)", c.formula, got, c.want, err)
+		}
+	}
+}
+
+// The runs that go are the same as when every line is followed by itself.
+func TestGoneRuns(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	for range 3000 {
+		var list []Moved
+		for range 1 + random.IntN(5) {
+			list = append(list, Moved{Lines: Lines{Columns: random.IntN(4) == 0, Delete: random.IntN(3) > 0, At: 1 + random.IntN(20), Count: 1 + random.IntN(4)}})
+		}
+		for _, columns := range []bool{false, true} {
+			var one []Moved
+			for _, m := range list {
+				if m.Columns == columns {
+					one = append(one, m)
+				}
+			}
+			var want [][2]int
+			for n := 1; n <= 60; n++ {
+				if _, stays := after(ref{n, n}, one); stays {
+					continue
+				}
+				if k := len(want); k > 0 && want[k-1][1] == n-1 {
+					want[k-1][1] = n
+				} else {
+					want = append(want, [2]int{n, n})
+				}
+			}
+			if got := goneRuns(list, columns); !slices.Equal(got, want) {
+				t.Fatalf("%+v, columns %t: %v, want %v", list, columns, got, want)
+			}
 		}
 	}
 }
