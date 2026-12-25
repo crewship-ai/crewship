@@ -172,11 +172,11 @@ func TestOfflineSandboxAuditRejectsWeakenedConfiguration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pids := int64(64)
 			c := container.InspectResponse{HostConfig: &container.HostConfig{NetworkMode: "none", IpcMode: "private", CgroupnsMode: "private", ReadonlyRootfs: true, CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges:true"}, Resources: container.Resources{Memory: 128 << 20, MemorySwap: 128 << 20, NanoCPUs: 1e9, PidsLimit: &pids}, Tmpfs: map[string]string{provider.SandboxHome: "rw,nosuid,nodev,size=67108864,uid=1001,gid=1001,mode=0700", "/tmp": "rw,nosuid,nodev,noexec,size=16777216,mode=1777"}}, Config: &container.Config{User: "1002:1002", Healthcheck: &container.HealthConfig{Test: []string{"NONE"}}}}
-			if err := auditOfflineSandbox(c); err != nil {
+			if err := auditOfflineSandbox(c, false); err != nil {
 				t.Fatal("valid fixture rejected", err)
 			}
 			tc.mutate(&c)
-			if !errors.Is(auditOfflineSandbox(c), provider.ErrSandboxDenied) {
+			if !errors.Is(auditOfflineSandbox(c, false), provider.ErrSandboxDenied) {
 				t.Fatal("weakened configuration accepted")
 			}
 		})
@@ -201,6 +201,9 @@ func TestSandboxLostCreateResponse(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				switch {
+				case strings.HasSuffix(r.URL.Path, "/version"):
+					w.Header().Set("Content-Type", "application/json")
+					json.NewEncoder(w).Encode(map[string]any{"Components": []any{map[string]string{"Name": "Engine"}}})
 				case strings.Contains(r.URL.Path, "/images/"):
 					json.NewEncoder(w).Encode(map[string]any{"Id": spec.ImageID, "Config": map[string]any{}})
 				case strings.HasSuffix(r.URL.Path, "/containers/create"):
@@ -296,42 +299,65 @@ func TestSandboxLostCreateResponse(t *testing.T) {
 	}
 }
 
+const emptyKernelCaps = "CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\n"
+
+func TestSandboxKernelStatus(t *testing.T) {
+	if err := auditKernelStatus([]byte(emptyKernelCaps)); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(emptyKernelCaps), "\n") {
+		field, _, _ := strings.Cut(line, ":")
+		for _, replacement := range []string{"", line + "\n" + line, field + ": invalid", field + ": 0000000000000001", field + ": 0"} {
+			err := auditKernelStatus([]byte(strings.Replace(emptyKernelCaps, line, replacement, 1)))
+			var failure *provider.SandboxError
+			if !errors.As(err, &failure) || failure.Field != field {
+				t.Errorf("%s accepted %q or wrong diagnosis: %v", field, replacement, err)
+			}
+		}
+	}
+}
+
 func TestSandboxPodmanExpandedDrops(t *testing.T) {
 	id := strings.Repeat("b", 64)
 	for _, tc := range []struct {
-		name   string
-		accept bool
+		name          string
+		start, accept bool
 	}{
-		{"podman", true},
-		{"compat defaults", true},
-		{"ALL without proof", false},
-		{"malformed", false},
-		{"docker", false},
-		{"unknown engine", false},
-		{"missing proof", false},
-		{"wrong ID", false},
-		{"null", false},
-		{"missing bounding", false},
-		{"effective", false},
-		{"bounding", false},
-		{"CapAdd", false},
-		{"Privileged", false},
-		{"ReadonlyRootfs", false},
-		{"SecurityOpt", false},
-		{"conflicting options", false},
-		{"MemorySwap", false},
-		{"Tmpfs", false},
-		{"Healthcheck", false},
-		{"NanoCPUs", false},
-		{"PidMode", false},
-		{"UTSMode", false},
+		{"podman", true, true},
+		{"ALL", true, true},
+		{"unknown engine", false, false},
+		{"docker", false, false},
+		{"unavailable proc", true, false},
+		{"remote", true, false},
+		{"zero pid", true, false},
+		{"changed pid", true, false},
+		{"changed ID", true, false},
+		{"stopped", true, false},
+		{"restarted", true, false},
+		{"nonzero", true, false},
+		{"missing proof", true, false},
+		{"ALL without proof", true, false},
+		{"CapAdd", false, false},
+		{"Privileged", false, false},
+		{"ReadonlyRootfs", false, false},
+		{"SecurityOpt", false, false},
+		{"conflicting options", false, false},
+		{"MemorySwap", false, false},
+		{"Tmpfs", false, false},
+		{"extra option", false, false},
+		{"duplicate option", false, false},
+		{"missing option", false, false},
+		{"Healthcheck", false, false},
+		{"NanoCPUs", false, false},
+		{"PidMode", false, false},
+		{"UTSMode", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var created struct {
 				container.Config
 				HostConfig *container.HostConfig
 			}
-			var starts atomic.Int32
+			var starts, reads, removed atomic.Int32
 			p, close := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				enc := json.NewEncoder(w)
@@ -354,19 +380,23 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 						return
 					}
 					h := created.HostConfig
+					if tc.name != "docker" && h.Tmpfs[provider.SandboxHome] != "rw,nosuid,nodev,size=67108864,mode=1777" {
+						t.Error("invalid Podman home options")
+					}
 					h.SecurityOpt = []string{"no-new-privileges"}
 					h.CapDrop = strings.Fields("CHOWN DAC_OVERRIDE FOWNER FSETID KILL NET_BIND_SERVICE SETFCAP SETGID SETPCAP SETUID SYS_CHROOT")
-					h.Tmpfs["/tmp"] = "nodev,rw,nosuid,noexec,size=16777216,mode=1777"
-					h.PidMode = "private"
-					h.UTSMode = "private"
+					if tc.name != "docker" {
+						h.PidMode = "private"
+						h.UTSMode = "private"
+						for k := range h.Tmpfs {
+							h.Tmpfs[k] += ",rprivate,tmpcopyup"
+						}
+					}
 					switch tc.name {
-					case "ALL without proof":
-						h.CapDrop = []string{"ALL"}
-						fallthrough
-					case "compat defaults":
+					case "ALL", "ALL without proof":
 						h.PidMode = ""
 						h.UTSMode = ""
-						h.Tmpfs["/tmp"] = sandboxTmpOptions
+						h.CapDrop = []string{"ALL"}
 					case "CapAdd":
 						h.CapAdd = []string{"CHOWN"}
 					case "Privileged":
@@ -381,6 +411,12 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 						h.MemorySwap = -1
 					case "Tmpfs":
 						h.Tmpfs["/tmp"] = "rw"
+					case "duplicate option":
+						h.Tmpfs["/tmp"] += ",tmpcopyup"
+					case "missing option":
+						h.Tmpfs["/tmp"] = strings.Replace(h.Tmpfs["/tmp"], "noexec,", "", 1)
+					case "extra option":
+						h.Tmpfs[provider.SandboxHome] += ",suid"
 					case "Healthcheck":
 						created.Healthcheck.Test = []string{"CMD", "true"}
 					case "NanoCPUs":
@@ -393,56 +429,75 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 					w.WriteHeader(201)
 					enc.Encode(map[string]string{"Id": id})
 				case r.Method == "DELETE":
+					if !strings.HasSuffix(r.URL.Path, "/containers/"+id) {
+						t.Error("unexpected cleanup target")
+					}
+					removed.Add(1)
 					w.WriteHeader(204)
 				case strings.HasSuffix(r.URL.Path, "/start"):
 					starts.Add(1)
 					w.WriteHeader(204)
-				case r.URL.Path == "/v6.2.0/libpod/containers/"+id+"/json":
-					proof := map[string]any{"Id": id, "EffectiveCaps": []string{}, "BoundingCaps": []string{}}
-					switch tc.name {
-					case "malformed":
-						w.Write([]byte("{"))
-						return
-					case "missing proof", "ALL without proof":
-						w.WriteHeader(404)
-						return
-					case "wrong ID":
-						proof["Id"] = "other"
-					case "null":
-						proof["EffectiveCaps"] = nil
-					case "missing bounding":
-						delete(proof, "BoundingCaps")
-					case "effective":
-						proof["EffectiveCaps"] = []string{"CAP_CHOWN"}
-					case "bounding":
-						proof["BoundingCaps"] = []string{"CAP_CHOWN"}
-					}
-					if starts.Load() > 0 {
-						// The pre-start evidence must never be reused at exec.
-						proof["BoundingCaps"] = []string{"CAP_CHOWN"}
-					}
-					enc.Encode(proof)
 				case strings.HasSuffix(r.URL.Path, "/containers/"+id+"/json"):
-					enc.Encode(map[string]any{"Id": id, "Image": sandboxTestSpec().ImageID, "Config": created.Config, "HostConfig": created.HostConfig, "State": map[string]bool{"Running": starts.Load() > 0}})
+					state := container.State{Running: starts.Load() > 0, Pid: 125, StartedAt: "initial"}
+					current := id
+					if tc.name == "zero pid" {
+						state.Pid = 0
+					}
+					if reads.Load() > 0 {
+						switch tc.name {
+						case "changed pid":
+							state.Pid++
+						case "changed ID":
+							current = strings.Repeat("c", 64)
+						case "stopped":
+							state.Running = false
+						case "restarted":
+							state.StartedAt = "new"
+						}
+					}
+					enc.Encode(map[string]any{"Id": current, "Image": sandboxTestSpec().ImageID, "Config": created.Config, "HostConfig": created.HostConfig, "State": state, "EffectiveCaps": nil, "BoundingCaps": nil})
 				default:
 					t.Errorf("unexpected request %s", r.URL.Path)
 				}
 			})
 			defer close()
 			p.cfg.InstanceID = "installation"
-			p.detected = DetectResult{Runtime: "podman", Version: "6.2.0"}
-			ref, err := p.CreateSandbox(context.Background(), sandboxTestSpec())
+			if tc.name != "remote" {
+				p.sandboxProcessStatus = func(_ context.Context, got string, pid int) ([]byte, error) {
+					if got != id || pid != 125 || starts.Load() != 1 {
+						t.Error("incorrect status lookup")
+					}
+					n := reads.Add(1)
+					if tc.name == "unavailable proc" {
+						return nil, sandboxDenied("ProcStatus")
+					}
+					if tc.name == "missing proof" || tc.name == "ALL without proof" {
+						return nil, nil
+					}
+					if tc.name == "nonzero" || n > 1 {
+						return []byte(strings.Replace(emptyKernelCaps, "CapBnd:\t0000000000000000", "CapBnd:\t0000000000000001", 1)), nil
+					}
+					return []byte(emptyKernelCaps), nil
+				}
+			}
+			spec := sandboxTestSpec()
+			spec.MemoryBytes = 512 << 20
+			spec.PIDs = 64
+			ref, err := p.CreateSandbox(t.Context(), spec)
+			if (starts.Load() == 1) != tc.start {
+				t.Fatalf("starts=%d err=%v", starts.Load(), err)
+			}
 			if tc.accept {
-				if err != nil || starts.Load() != 1 {
-					t.Fatalf("expected one start: %v", err)
+				if err != nil || removed.Load() != 0 || reads.Load() != 1 {
+					t.Fatalf("expected audited start: %v", err)
 				}
 				_, err = p.ExecSandbox(t.Context(), ref, provider.SandboxExec{Command: []string{"cli", "--version"}, Timeout: time.Second, OutputLimit: 128})
 				var rejection *provider.SandboxError
-				if !errors.As(err, &rejection) || rejection.Field != "BoundingCaps" {
+				if !errors.As(err, &rejection) || rejection.Field != "CapBnd" {
 					t.Fatalf("expected fresh proof before exec, got %v", err)
 				}
-			} else if !errors.Is(err, provider.ErrSandboxDenied) || starts.Load() != 0 {
-				t.Fatalf("expected denial before start: %v", err)
+			} else if !errors.Is(err, provider.ErrSandboxDenied) || (tc.name != "unknown engine" && removed.Load() != 1) {
+				t.Fatalf("expected denial and cleanup: %v removed=%d", err, removed.Load())
 			}
 		})
 	}

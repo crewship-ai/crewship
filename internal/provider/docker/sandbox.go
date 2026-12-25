@@ -5,9 +5,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -78,10 +78,14 @@ func (p *Provider) CreateSandbox(ctx context.Context, spec provider.SandboxSpec)
 	pids := spec.PIDs
 	name := fmt.Sprintf("crewship-sandbox-%x-%s", sha256.Sum256([]byte(p.cfg.InstanceID)), spec.ID)
 	attempt := rand.Text()
+	podman, err := dockerutil.DetectPodman(ctx, p.client)
+	if err != nil {
+		return provider.SandboxRef{}, sandboxDenied("ServerVersion.Components")
+	}
 	created, err := dockerutil.CreateContainer(ctx, p.client, client.ContainerCreateOptions{
 		Name:       name,
 		Config:     &container.Config{Image: spec.ImageID, User: "1002:1002", Entrypoint: []string{"/bin/sleep"}, Cmd: []string{strconv.FormatInt(int64((spec.Lifetime+time.Second-1)/time.Second), 10)}, Env: env, WorkingDir: "/tmp", Healthcheck: &container.HealthConfig{Test: []string{"NONE"}}, Labels: map[string]string{resourcelifecycle.InstanceLabel: p.cfg.InstanceID, sandboxInstanceLabel: spec.ID, sandboxKindLabel: "offline-v1", sandboxAttemptLabel: attempt}},
-		HostConfig: &container.HostConfig{NetworkMode: "none", IpcMode: "private", CgroupnsMode: "private", ReadonlyRootfs: true, CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges:true"}, Init: &init, Resources: container.Resources{Memory: spec.MemoryBytes, MemorySwap: spec.MemoryBytes, NanoCPUs: spec.NanoCPUs, PidsLimit: &pids}, Tmpfs: map[string]string{provider.SandboxHome: sandboxHomeOptions, "/tmp": sandboxTmpOptions}},
+		HostConfig: &container.HostConfig{NetworkMode: "none", IpcMode: "private", CgroupnsMode: "private", ReadonlyRootfs: true, CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges:true"}, Init: &init, Resources: container.Resources{Memory: spec.MemoryBytes, MemorySwap: spec.MemoryBytes, NanoCPUs: spec.NanoCPUs, PidsLimit: &pids}, Tmpfs: map[string]string{provider.SandboxHome: sandboxHomeOptions(podman), "/tmp": sandboxTmpOptions}},
 	})
 	if err == nil && created.ID == "" {
 		err = fmt.Errorf("daemon returned no sandbox ID")
@@ -96,28 +100,37 @@ func (p *Provider) CreateSandbox(ctx context.Context, spec provider.SandboxSpec)
 		return provider.SandboxRef{}, &provider.SandboxError{Phase: "create", Field: "ContainerCreate", Err: err}
 	}
 	ref := provider.SandboxRef{ID: spec.ID, RuntimeID: created.ID, ImageID: spec.ImageID}
-	createdState, auditErr := p.ownedSandbox(ctx, ref)
-	if auditErr == nil {
-		auditErr = p.auditSandbox(ctx, ref.RuntimeID, createdState)
-	} else {
-		auditErr = &provider.SandboxError{Phase: "inspect", Field: "ContainerInspect", Err: auditErr}
-	}
-	if auditErr != nil {
+	// Do not hand out a reference until the keeper has passed the live audit.
+	accepted := false
+	defer func() {
+		if accepted {
+			return
+		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if cleanupErr := p.RemoveSandbox(cleanup, ref); cleanupErr != nil {
+		if err := p.RemoveSandbox(cleanup, ref); err != nil {
 			p.logger.Warn("offline sandbox failure", "phase", "cleanup", "field", "RemoveSandbox")
 		}
-		return provider.SandboxRef{}, auditErr
+	}()
+	createdState, err := p.ownedSandbox(ctx, ref)
+	if err != nil {
+		return provider.SandboxRef{}, &provider.SandboxError{Phase: "inspect", Field: "ContainerInspect", Err: err}
+	}
+	if err := auditOfflineSandbox(createdState, podman); err != nil {
+		return provider.SandboxRef{}, err
+	}
+	if podman && !sandboxContainerID(createdState, ref.RuntimeID) {
+		return provider.SandboxRef{}, sandboxDenied("Id")
 	}
 	if _, err = p.client.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
-		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if cleanupErr := p.RemoveSandbox(cleanup, ref); cleanupErr != nil {
-			p.logger.Warn("offline sandbox failure", "phase", "cleanup", "field", "RemoveSandbox")
-		}
 		return provider.SandboxRef{}, &provider.SandboxError{Phase: "start", Field: "ContainerStart", Err: err}
 	}
+	if podman {
+		if err := p.auditRunningSandbox(ctx, ref, true); err != nil {
+			return provider.SandboxRef{}, err
+		}
+	}
+	accepted = true
 	return ref, nil
 }
 
@@ -199,15 +212,11 @@ func (p *Provider) ExecSandbox(ctx context.Context, ref provider.SandboxRef, spe
 	if len(spec.Command) == 0 || spec.Timeout <= 0 || spec.Timeout > 30*time.Second || spec.OutputLimit < 1 || spec.OutputLimit > 65536 {
 		return provider.SandboxExecResult{}, provider.ErrSandboxDenied
 	}
-	c, err := p.ownedSandbox(ctx, ref)
+	podman, err := dockerutil.DetectPodman(ctx, p.client)
 	if err != nil {
-		return provider.SandboxExecResult{}, err
+		return provider.SandboxExecResult{}, sandboxDenied("ServerVersion.Components")
 	}
-	if c.State == nil || !c.State.Running {
-		return provider.SandboxExecResult{}, provider.ErrSandboxDenied
-	}
-
-	if err := p.auditSandbox(ctx, ref.RuntimeID, c); err != nil {
+	if err := p.auditRunningSandbox(ctx, ref, podman); err != nil {
 		return provider.SandboxExecResult{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, spec.Timeout)
@@ -248,47 +257,112 @@ func sandboxDenied(field string) error {
 	return &provider.SandboxError{Phase: "audit", Field: field, Err: provider.ErrSandboxDenied}
 }
 
-// A socket name or the expanded drop list cannot identify an engine.
-// Recheck the engine and the immutable container on every privileged decision.
-func (p *Provider) auditSandbox(ctx context.Context, runtimeID string, c container.InspectResponse) error {
-	podman, err := dockerutil.DetectPodman(ctx, p.client)
+func sandboxContainerID(c container.InspectResponse, id string) bool {
+	return c.ID == id && len(id) == 64 && dockerutil.ConfigImageID(id) != ""
+}
+
+// Podman can return null capability lists even for a running keeper.
+// Inspect on both sides of the kernel read to reject stale PIDs and restarts.
+func (p *Provider) auditRunningSandbox(ctx context.Context, ref provider.SandboxRef, podman bool) error {
+	c, err := p.ownedSandbox(ctx, ref)
 	if err != nil {
-		return sandboxDenied("ServerVersion.Components")
+		return &provider.SandboxError{Phase: "inspect", Field: "ContainerInspect", Err: err}
 	}
-	if !podman {
-		return auditOfflineSandbox(c)
+	if c.State == nil || !c.State.Running {
+		return sandboxDenied("State.Running")
 	}
-	if err := auditSandboxConfig(c, true); err != nil {
+	if err := auditOfflineSandbox(c, podman); err != nil {
 		return err
 	}
-	if c.ID != runtimeID || len(c.ID) != 64 || dockerutil.ConfigImageID(c.ID) == "" {
+	if !podman {
+		return nil
+	}
+	if !sandboxContainerID(c, ref.RuntimeID) {
 		return sandboxDenied("Id")
 	}
-	raw, err := p.libpodInspect(ctx, "containers", c.ID)
+	pid := c.State.Pid
+	if pid <= 0 {
+		return sandboxDenied("State.Pid")
+	}
+	read := p.sandboxProcessStatus
+	if read == nil {
+		read = p.localPodmanStatus
+	}
+	status, err := read(ctx, c.ID, pid)
 	if err != nil {
-		return sandboxDenied("LibpodInspect")
+		return err
 	}
-	var proof struct {
-		ID                          string
-		EffectiveCaps, BoundingCaps []string
+	if err := auditKernelStatus(status); err != nil {
+		return err
 	}
-	if json.Unmarshal(raw, &proof) != nil || proof.ID != c.ID {
-		return sandboxDenied("LibpodInspect.Id")
+	after, err := p.ownedSandbox(ctx, ref)
+	if err != nil {
+		return &provider.SandboxError{Phase: "inspect", Field: "ContainerInspect", Err: err}
 	}
-	if proof.EffectiveCaps == nil || len(proof.EffectiveCaps) != 0 {
-		return sandboxDenied("EffectiveCaps")
+	if after.ID != c.ID {
+		return sandboxDenied("Id")
 	}
-	if proof.BoundingCaps == nil || len(proof.BoundingCaps) != 0 {
-		return sandboxDenied("BoundingCaps")
+	if after.State == nil || !after.State.Running {
+		return sandboxDenied("State.Running")
+	}
+	if after.State.Pid != pid {
+		return sandboxDenied("State.Pid")
+	}
+	if after.State.StartedAt != c.State.StartedAt {
+		return sandboxDenied("State.StartedAt")
+	}
+	return auditOfflineSandbox(after, true)
+}
+
+// A Unix socket can be forwarded. Authenticate the service that actually
+// answers inspect before interpreting its PID in the server's /proc.
+func (p *Provider) localPodmanStatus(ctx context.Context, id string, pid int) ([]byte, error) {
+	local, err := dockerutil.NewLocalPodmanClient(p.client, nil)
+	if err != nil {
+		return nil, sandboxDenied("LocalPodman")
+	}
+	defer local.Close()
+	result, err := local.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil {
+		return nil, sandboxDenied("LocalPodman.ContainerInspect")
+	}
+	c := result.Container
+	if c.ID != id || c.State == nil || !c.State.Running || c.State.Pid != pid {
+		return nil, sandboxDenied("LocalPodman.State.Pid")
+	}
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return nil, sandboxDenied("ProcStatus")
+	}
+	return status, nil
+}
+
+func auditKernelStatus(status []byte) error {
+	required := []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb", "NoNewPrivs"}
+	seen := make(map[string]bool, len(required))
+	for line := range strings.SplitSeq(string(status), "\n") {
+		field, value, ok := strings.Cut(line, ":")
+		if !ok || !slices.Contains(required, field) {
+			continue
+		}
+		want := "0000000000000000"
+		if field == "NoNewPrivs" {
+			want = "1"
+		}
+		if seen[field] || strings.TrimSpace(value) != want {
+			return sandboxDenied(field)
+		}
+		seen[field] = true
+	}
+	for _, field := range required {
+		if !seen[field] {
+			return sandboxDenied(field)
+		}
 	}
 	return nil
 }
 
-func auditOfflineSandbox(c container.InspectResponse) error {
-	return auditSandboxConfig(c, false)
-}
-
-func auditSandboxConfig(c container.InspectResponse, podman bool) error {
+func auditOfflineSandbox(c container.InspectResponse, podman bool) error {
 	h := c.HostConfig
 	if c.Config == nil {
 		return sandboxDenied("Config")
@@ -339,22 +413,34 @@ func auditSandboxConfig(c container.InspectResponse, podman bool) error {
 		return sandboxDenied("NanoCPUs")
 	case h.PidsLimit == nil || *h.PidsLimit < 8 || *h.PidsLimit > 512:
 		return sandboxDenied("PidsLimit")
-	case len(h.Tmpfs) != 2 || !sandboxTmpfsMatches(h.Tmpfs[provider.SandboxHome], sandboxHomeOptions, podman) || !sandboxTmpfsMatches(h.Tmpfs["/tmp"], sandboxTmpOptions, podman):
+	case len(h.Tmpfs) != 2 || !sandboxTmpfsMatches(h.Tmpfs[provider.SandboxHome], sandboxHomeOptions(podman), podman) || !sandboxTmpfsMatches(h.Tmpfs["/tmp"], sandboxTmpOptions, podman):
 		return sandboxDenied("Tmpfs")
 	}
 	return nil
 }
 
-const sandboxHomeOptions = "rw,nosuid,nodev,size=67108864,uid=1001,gid=1001,mode=0700"
+// Podman rejects uid/gid tmpfs options. A sticky writable home is private
+// to this disposable offline container: only the keeper (1002) and the CLI
+// (1001) run here. The CLI must be able to create its own files.
+func sandboxHomeOptions(podman bool) string {
+	if podman {
+		return "rw,nosuid,nodev,size=67108864,mode=1777"
+	}
+	return "rw,nosuid,nodev,size=67108864,uid=1001,gid=1001,mode=0700"
+}
+
 const sandboxTmpOptions = "rw,nosuid,nodev,noexec,size=16777216,mode=1777"
 
-// Podman reconstructs tmpfs options from the OCI mount. Permit reordering
-// only, keeping every flag, value and occurrence mandatory.
+// Only Podman adds these two OCI mount defaults. Reject duplicates,
+// conflicting options and any other additions.
 func sandboxTmpfsMatches(got, want string, podman bool) bool {
 	if !podman {
 		return got == want
 	}
 	a, b := strings.Split(got, ","), strings.Split(want, ",")
+	if len(a) == len(b)+2 {
+		b = append(b, "rprivate", "tmpcopyup")
+	}
 	slices.Sort(a)
 	slices.Sort(b)
 	return slices.Equal(a, b)

@@ -173,39 +173,22 @@ func (p *Provider) engineSaysAnonymous(ctx context.Context, name string) (anon, 
 // (GET /v<podman version>/libpod/volumes/<name>/json) for its Anonymous flag.
 // It uses the provider's endpoint and transport, like ExecInspect.
 func (p *Provider) libpodVolumeAnonymous(ctx context.Context, name string) (bool, error) {
-	raw, err := p.libpodInspect(ctx, "volumes", name)
-	if err != nil {
-		return false, err
-	}
-	var vol struct {
-		Name      string
-		Anonymous bool
-	}
-	if json.Unmarshal(raw, &vol) != nil || vol.Name != name {
-		return false, errors.New("libpod volume inspect: invalid volume record")
-	}
-	return vol.Anonymous, nil
-}
-
-// libpodInspect uses the same daemon endpoint and transport as the
-// compatibility API. RoundTrip never follows redirects.
-func (p *Provider) libpodInspect(ctx context.Context, resource, name string) ([]byte, error) {
 	version := strings.TrimPrefix(p.detected.Version, "v")
 	if version == "" || strings.ContainsAny(version, "/?#") || strings.ContainsAny(name, "/?#") {
-		return nil, errors.New("libpod inspect: unknown Podman version or invalid name")
+		return false, errors.New("libpod volume inspect: unknown Podman version or invalid name")
 	}
 	host, err := client.ParseHostURL(p.client.DaemonHost())
 	if err != nil {
-		return nil, fmt.Errorf("libpod inspect: %w", err)
+		return false, fmt.Errorf("libpod volume inspect: %w", err)
 	}
 	tr := p.inspectTransport
 	if tr == nil {
 		tr = &http.Transport{DisableKeepAlives: true}
 		if err := sockets.ConfigureTransport(tr, host.Scheme, host.Host); err != nil {
-			return nil, fmt.Errorf("libpod inspect: %w", err)
+			return false, fmt.Errorf("libpod volume inspect: %w", err)
 		}
 	}
-	endpoint := url.URL{Scheme: "http", Host: host.Host, Path: path.Join("/", host.Path, "v"+version, "libpod", resource, name, "json")}
+	endpoint := url.URL{Scheme: "http", Host: host.Host, Path: path.Join("/", host.Path, "v"+version, "libpod", "volumes", name, "json")}
 	if host.Scheme == "unix" || host.Scheme == "npipe" {
 		endpoint.Host = client.DummyHost
 	}
@@ -214,23 +197,27 @@ func (p *Provider) libpodInspect(ctx context.Context, resource, name string) ([]
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
-		return nil, fmt.Errorf("libpod inspect: %w", err)
+		return false, fmt.Errorf("libpod volume inspect: %w", err)
 	}
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return nil, fmt.Errorf("libpod inspect: %w", err)
+		return false, fmt.Errorf("libpod volume inspect: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("libpod inspect: HTTP %d", resp.StatusCode)
+		return false, fmt.Errorf("libpod volume inspect: HTTP %d", resp.StatusCode)
+	}
+	var vol struct {
+		Name      string
+		Anonymous bool
 	}
 	const limit = 1 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("libpod inspect: %w", err)
+		return false, fmt.Errorf("libpod volume inspect: %w", err)
 	}
-	if len(raw) > limit {
-		return nil, errors.New("libpod inspect: oversized record")
+	if len(raw) > limit || json.Unmarshal(raw, &vol) != nil || vol.Name != name {
+		return false, errors.New("libpod volume inspect: invalid volume record")
 	}
-	return raw, nil
+	return vol.Anonymous, nil
 }
