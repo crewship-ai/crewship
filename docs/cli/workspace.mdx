@@ -263,6 +263,17 @@ Use `--create-only` for isolated demo provisioning when an existing person must
 remain untouched. The default provisioning behavior is unchanged when omitted;
 the flag does not reset an existing account’s password.
 
+If the reply is lost or incomplete, the CLI checks membership by email and
+role without issuing another setup link. The command still reports an error
+because the original receipt is unavailable.
+
+- If membership and the requested role are confirmed, do not invite again.
+  Claimed accounts use their existing sign-in. Only for an unclaimed account,
+  ask an instance administrator to run `crewship admin instance setup-link <email>`
+  to replace the old link.
+- If the role differs or you see `invite outcome unknown`, inspect
+  `crewship workspace member list` and verify the role before making changes.
+
 ## Examples
 
 ### List + switch
