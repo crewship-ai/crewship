@@ -592,7 +592,8 @@ export default function OnboardingPage() {
     if (canContinue()) return null
     if (step === 1) return "Give your workspace a name to continue."
     if (step === 2) {
-      if (runtimeInUse !== true) return "Waiting for a container runtime."
+      if (runtimeInUse === null) return runtimeChecking ? "Checking the runtime…" : "Check the runtime again to continue."
+      if (!runtimeInUse) return "Waiting for a container runtime."
       if (CLI_ADAPTERS[adapter]?.status !== "production") return "Choose Claude Code to finish setup."
       return "Paste your CLI token to continue."
     }

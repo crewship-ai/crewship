@@ -98,6 +98,29 @@ it("does not advance when workspace persistence fails and allows retry", async (
   mocks.workspace.mockResolvedValueOnce({ ok: false, error: "Workspace locked" }); await open(); click("Continue")
   await waitFor(() => expect(screen.getByText("Workspace locked")).toBeVisible()); click("Continue"); await screen.findByLabelText("Claude Code CLI token")
 })
+it("rechecks an unknown runtime without diagnosing Docker or resaving a credential", async () => {
+  mocks.server.mockImplementation(async (path: string) => reply({}, path.endsWith("/runtime") ? 503 : 200))
+  await open(2); token()
+  const check = await screen.findByRole("button", { name: "Check again" })
+  expect(screen.getByTestId("onboarding-runtime-blocker")).toHaveTextContent("We couldn’t check whether this server can start agents")
+  expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled()
+  mocks.server.mockResolvedValue(reply({ available: true, in_use: true }))
+  expect(screen.getByTestId("onboarding-blocking-reason")).toHaveTextContent("Check the runtime again")
+  fireEvent.click(check)
+  await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled())
+  expect(mocks.create).not.toHaveBeenCalled()
+})
+
+it("bounds a stalled runtime check on resume and rechecks without writing", async () => {
+  mocks.server.mockImplementation(async (path: string) => path.endsWith("/runtime") ? new Promise<Response>(() => {}) : reply({}))
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  await open(2)
+  await act(async () => vi.advanceTimersByTimeAsync(10_001))
+  expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled()
+  expect(mocks.create).not.toHaveBeenCalled()
+  expect(mocks.update).not.toHaveBeenCalled()
+})
+
 it.each([false, true])("blocks absent runtime (Docker available=%s) until re-check", async (available) => {
   mocks.server.mockImplementation(async (path: string) => reply(path.endsWith("/runtime") ? { available, in_use: false } : {}))
   await open(2); token(); expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled()
@@ -453,26 +476,4 @@ it("a saved token reads Token saved with Replace and is never shown", async () =
   click("Replace")
   expect(screen.getByLabelText("Claude Code CLI token")).toBeEnabled()
   expect(screen.getByLabelText("Claude Code CLI token")).toHaveAttribute("placeholder", "Saved token — leave blank to reuse")
-})
-
-it("rechecks an unknown runtime without diagnosing Docker or resaving a credential", async () => {
-  mocks.server.mockImplementation(async (path: string) => reply({}, path.endsWith("/runtime") ? 503 : 200))
-  await open(2); token()
-  const check = await screen.findByRole("button", { name: "Check again" })
-  expect(screen.getByTestId("onboarding-runtime-blocker")).toHaveTextContent("We couldn’t check whether this server can start agents")
-  expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled()
-  mocks.server.mockResolvedValue(reply({ available: true, in_use: true }))
-  fireEvent.click(check)
-  await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled())
-  expect(mocks.create).not.toHaveBeenCalled()
-})
-
-it("bounds a stalled runtime check on resume and rechecks without writing", async () => {
-  mocks.server.mockImplementation(async (path: string) => path.endsWith("/runtime") ? new Promise<Response>(() => {}) : reply({}))
-  vi.useFakeTimers({ shouldAdvanceTime: true })
-  await open(2)
-  await act(async () => vi.advanceTimersByTimeAsync(10_001))
-  expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled()
-  expect(mocks.create).not.toHaveBeenCalled()
-  expect(mocks.update).not.toHaveBeenCalled()
 })
