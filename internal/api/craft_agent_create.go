@@ -24,7 +24,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/pages"
-	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -56,6 +55,9 @@ type agentCreatedPublication struct {
 	// it; refusal is its answer.
 	from    craftCreateFrom
 	refusal error
+	// confirmed: the person confirmed the call that makes it, and the run may
+	// have ended since.
+	confirmed bool
 }
 
 // craftCreateFrom is agentCreatedPublication.from. It names the version the new
@@ -155,7 +157,7 @@ func (m *craftNativeAgentManager) craftCreateAuthority(ctx context.Context, tx *
 	if !pagesH.artifactRunInOwnPrivateChat(ctx, a) {
 		return none, craftCreateRefuse(craftagent.ReasonCreateDenied, map[string]string{"why": "not_private_chat"})
 	}
-	origin, err := runauthority.Resolve(ctx, tx, a.RunID, a.AgentID, a.WorkspaceID)
+	origin, err := resolveCraftRun(ctx, tx, a.RunID, a.AgentID, a.WorkspaceID)
 	if err != nil || origin.HumanAuthority == nil || origin.ChatID != a.ChatID || origin.TriggerMessageID != a.MessageID {
 		return none, craftCreateRefuse(craftagent.ReasonCreateDenied, map[string]string{"why": "no_person"})
 	}
@@ -332,6 +334,9 @@ func (h *craftAgentHost) CreateCopy(ctx context.Context, b craftagent.Binding, n
 		if _, err := h.m.authorize(write, tx, h.e.grant.Scope, "write"); err != nil {
 			return nil, craftAgentStoreRefusal(err)
 		}
+		if err := h.pictures.allowed(ctx, tx, b, pageID, answer.RequestID, callSHA256); err != nil {
+			return nil, err
+		}
 		answer.Copy = &craftagent.Copy{PageID: pageID, Slug: craftCreateSlug(pageID), Name: name, Version: version, URL: artifactProjectURL(pageID, b.WorkspaceID, 0)}
 		if err := craftAgentLedgerCopiedTx(ctx, tx, b, answer); err != nil {
 			slog.Error("craft agent copy: request not finished", "page_id", b.Document.PageID, "run_id", b.RunID, "error", err)
@@ -388,7 +393,7 @@ func (m *craftNativeAgentManager) makeCraftDocument(ctx context.Context, a *arti
 		return nil, err
 	}
 	init.SetPathValue("slug", "@"+pageID)
-	publication := &agentCreatedPublication{manager: m, run: *a, pageID: pageID, from: from}
+	publication := &agentCreatedPublication{manager: m, run: *a, pageID: pageID, from: from, confirmed: craftRunConfirmed(ctx, a.RunID)}
 	answer := &craftNativeChatBuffer{header: http.Header{}}
 	m.documents.initializeFrom(answer, init, &craftNativeImportSource{native: native, application: app, agent: publication})
 	if answer.status != http.StatusCreated {
@@ -660,6 +665,9 @@ func agentCreatedInitializeAllowed(ctx context.Context, db *sql.DB, workspaceID,
 func agentCreatedRecord(scope mooring.EditLeaseScope, app string, p *agentCreatedPublication) mooring.NativeRecord {
 	return func(ctx context.Context, tx *sql.Tx, r artifacts.VersionReceipt, native []byte) error {
 		a := &p.run
+		if p.confirmed {
+			ctx = context.WithValue(ctx, craftConfirmedRunKey{}, a.RunID)
+		}
 		var source *craftMadeFrom
 		if p.from != nil {
 			if source, p.refusal = p.from(ctx, tx, scope.ArtifactID, r.Version); p.refusal != nil {

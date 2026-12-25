@@ -190,8 +190,8 @@ var mayChange = map[string][]string{
 	"format_text":         nil,
 	"set_list":            {"numbering", "styles"},
 	"start_on_new_page":   nil,
-	"insert_blocks":       {"numbering", "styles", "parts", "lastSection"}, // new entries and the page asked for only (verifyBlocks)
-	"insert_table":        {"styles"},                                      // a built-in table style the file lacked
+	"insert_blocks":       {"numbering", "styles", "parts", "lastSection", "media"}, // new entries and the page asked for only (verifyBlocks)
+	"insert_table":        {"styles"},                                               // a built-in table style the file lacked
 }
 
 func semantic(raw json.RawMessage) (any, error) {
@@ -348,12 +348,24 @@ func verify(tool string, base, candidate []byte) error {
 		}
 	}
 	for _, key := range alwaysKept {
-		if !equalJSON(a.top[key], b.top[key]) {
+		if !free[key] && !equalJSON(a.top[key], b.top[key]) {
 			return lostFidelity("the engine changed " + key)
 		}
 	}
 	before, err1 := objectsOf(a.top["body"])
 	after, err2 := objectsOf(b.top["body"])
+	if tool == "insert_blocks" { // the new ones are verifyBlocks's
+		for o, n := range before {
+			if after[o] >= n {
+				after[o] = n
+			}
+		}
+		for o := range after {
+			if before[o] == 0 {
+				delete(after, o)
+			}
+		}
+	}
 	if err1 != nil || err2 != nil || !reflect.DeepEqual(before, after) {
 		return lostFidelity("an inline object (picture, field, bookmark, comment, note) changed")
 	}

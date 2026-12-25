@@ -1160,8 +1160,18 @@ speaker notes and one table, chart or picture. The slides become one version
 that one undo takes back. If a text does not fit its slide, the answer names
 the slide in `too_long`. `design.theme` changes the theme or its colours.
 
-`insert.picture` puts in only PNG and JPEG pictures. Convert any other picture
-first.
+A picture in a presentation (`insert.picture`, `slides.insert`) or in a Word
+document (`insert_blocks`) is `attachment:<id>`, a file attached to this chat, or
+a file in the agent's own `/output/<agent>/` or in `/crew/shared/`. `files` in
+the answer names the ones used. Another crew's or another chat's file, a link in
+the folder and a web address are refused with `source_file`. Only PNG and JPEG are taken, up to 10 MB each, and what the file
+holds is checked, not its name. Convert any other picture first. A file
+attached to the chat is refused (`document_has_more_readers`) when people who
+can't open the chat can open the document; the person can first copy it with
+**Copy to Crew shared** in Files. When only workspace owners and administrators would newly
+see it, in the person's own private document, the call answers
+`needs_confirmation` and the chat asks the person.
+JPEG photos are turned upright using EXIF orientation. Location and camera data are removed. The original file stays unchanged.
 
 ```bash
 crewship agent craft call get_cell --params '{"cell":"B2"}'

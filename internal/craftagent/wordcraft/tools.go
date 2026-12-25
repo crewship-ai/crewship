@@ -57,6 +57,10 @@ type plan struct {
 	styles []string
 	// stored is Candidate.Stored: only what verify.go proves of the result.
 	stored json.RawMessage
+	// pictures are the sources of the pictures the commands put in, and at the
+	// index of each one's paragraph.
+	pictures []string
+	at       []int
 }
 
 const paragraphNote = " Use read_document's index for paragraph or after. Match an ordinal such as 'second paragraph' to paragraph_number (headings count), unless the user specifies body text only. If unclear, confirm the opening words before editing."
@@ -111,9 +115,9 @@ var tools = map[string]toolSpec{
 	},
 	"insert_blocks": {
 		engine: []string{"caret.set", "text.newParagraph", "para.reset", "format.clear", "para.style", "para.bullets", "para.numbering",
-			"para.align", "para.spacing", "para.pageBreakBefore", "text.insert", "insert.spreadsheet", "table.selectColumn",
+			"para.align", "para.spacing", "para.pageBreakBefore", "para.keepNext", "text.insert", "select.range", "format.set", "insert.spreadsheet", "table.selectColumn", "insert.picture",
 			"insert.header", "insert.footer", "insert.pageNumber"},
-		description: "Write several blocks in one call and one version: paragraphs with a style, lists and tables, in order, after a paragraph, and the page's header, footer and number. Use it to draft a document or a section instead of one call per paragraph. Text is saved exactly as sent." + paragraphNote,
+		description: "Write several blocks in one call and one version: paragraphs with a style, lists, tables and pictures, in order, after a paragraph, and the page's header, footer and number. Use it to draft a document or a section instead of one call per paragraph. Text is saved exactly as sent." + paragraphNote,
 		schema:      blocksSchema,
 		plan:        planBlocks,
 	},

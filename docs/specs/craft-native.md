@@ -1051,6 +1051,38 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   `GET /api/v1/audit` leaves `made_from_*` out for a reader who would not see the
   Word document's own rows, and `craft_documents` for a run without it. Of the engine's own message only the
   code points it can't draw, and that a picture is missing, are passed on.
+- **Pictures**: a call names a picture as `attachment:<id>` or as a file of the
+  run's crew in the agent's output folder or `/crew/shared/` (`craftRunPictures`,
+  the rule of `craft_create`; links are refused). `files` in the answer names
+  what was read. An attachment is read by the
+  rule of every attachment read (`chatqueue.RunFileAudience`); one of another
+  chat answers like one that does not exist. The right is checked before the
+  file is read and again in the transaction that saves. That transaction also
+  refuses an attachment when the document has a reader the chat doesn't
+  (`craftWiderThanChat`: `documentReader` against `chataudience`; a public or
+  client link always counts as wider). A workspace
+  administrator (OWNER or ADMIN) may read the person's private document but not
+  the chat. When nobody else is wider, the document is private and it is the
+  person's own, the call answers `needs_confirmation`: the question names the
+  files with their whole names, says whether they go into the original or a
+  new copy, and who else will see them; names that don't fit are refused
+  (`question_too_long`). The confirmation
+  holds for that call only; the saving transaction works the question out again
+  and saves nothing unless it is still the confirmed one. The answer is the
+  person's own decision, so it also counts after the run was stopped, with every
+  right checked again. The check does not follow a file
+  the agent itself saved to its output folder; the agent's guides forbid that. A repeated request
+  leaves out `files` the run may no longer read, and then `warnings`.
+  `craftagent.ReadPictures`
+  accepts PNG and JPEG files up to 10 MiB each and 64,000,000 pixels per call.
+  The 24 MiB total applies independently to source files and prepared copies.
+  Location and camera data are removed. JPEG copies keep only image data,
+  JFIF without thumbnails, Adobe color information and ICC profiles. PNG copies
+  keep only critical chunks and supported rendering information (transparency,
+  color, background and pixel dimensions).
+  Only JPEGs requiring an EXIF transform are re-encoded (quality 92, then 80
+  if necessary). The ICC profile is preserved. WordCraft compares the embedded
+  file byte for byte with the prepared copy. Source files are unchanged.
 - **Writes**: `base_version` and `request_id` are required. The Service checks
   the head (`version_moved`) and the consent version (`consent_stale`), runs the
   adapter on the base bytes, refuses any engine-reported loss or failed host

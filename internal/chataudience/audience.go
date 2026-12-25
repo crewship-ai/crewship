@@ -49,18 +49,29 @@ func Args(userID string) []any { return []any{userID, userID, userID} }
 // CanRead checks the current audience for one chat. A missing chat, removed
 // workspace member, or removed group participant is a definitive denial.
 func CanRead(ctx context.Context, db *sql.DB, chatID, userID string) (bool, error) {
+	if db == nil {
+		return false, nil
+	}
 	return canRead(ctx, db, chatID, userID, "")
 }
 
 // CanReadInWorkspace also binds an HTTP request's selected workspace.
 func CanReadInWorkspace(ctx context.Context, db *sql.DB, chatID, userID, workspaceID string) (bool, error) {
+	if db == nil {
+		return false, nil
+	}
+	return CanReadInWorkspaceQuery(ctx, db, chatID, userID, workspaceID)
+}
+
+// CanReadInWorkspaceQuery is CanReadInWorkspace inside the caller's transaction.
+func CanReadInWorkspaceQuery(ctx context.Context, db Queryer, chatID, userID, workspaceID string) (bool, error) {
 	if workspaceID == "" {
 		return false, nil
 	}
 	return canRead(ctx, db, chatID, userID, workspaceID)
 }
 
-func canRead(ctx context.Context, db *sql.DB, chatID, userID, workspaceID string) (bool, error) {
+func canRead(ctx context.Context, db Queryer, chatID, userID, workspaceID string) (bool, error) {
 	if db == nil || chatID == "" || userID == "" {
 		return false, nil
 	}
