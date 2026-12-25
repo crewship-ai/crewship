@@ -3,7 +3,10 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/craftsession"
 )
 
 func TestGridCraftWrittenTexts(t *testing.T) {
@@ -16,6 +19,16 @@ func TestGridCraftWrittenTexts(t *testing.T) {
 	}
 	if got := gridCraftWrittenTexts(gridCraftMCPToolCall{Name: "clear_range", Arguments: json.RawMessage(`{"range":"C4"}`)}, "Data!C4"); got != nil {
 		t.Errorf("%+v", got)
+	}
+	loss := error(&craftsession.FidelityLossError{})
+	for args, want := range map[string]bool{`{"cell":"C4","input":"5.6.2026"}`: true, `{"cell":"C4","input":"5.6.2026","parse":false}`: false, `{"cell":"C4","input":"23.12.2026"}`: false, `{"cell":"C4","input":"6.6.2026"}`: false, `{"cell":"C4","input":"Celkem"}`: false} {
+		call := gridCraftMCPToolCall{Name: "set_cell", Arguments: json.RawMessage(args)}
+		if got := gridCraftDateRefusal(call, "Data!C4", loss); (got != "") != want || want && !strings.Contains(got, "=DATE(2026,6,5)") {
+			t.Errorf("%s: %q", args, got)
+		}
+		if got := gridCraftDateRefusal(call, "Data!C4", errors.New("other")); got != "" {
+			t.Errorf("%s, another failure: %q", args, got)
+		}
 	}
 	var refusal craftNativeChatRefusal
 	if err := error(gridCraftEntryRefusal{"why"}); !errors.As(err, &refusal) || refusal.reason != CraftSheetReasonInvalid {

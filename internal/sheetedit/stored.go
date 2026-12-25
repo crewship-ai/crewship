@@ -45,13 +45,9 @@ func StoredEntries(ctx context.Context, file []byte, written []Text) (refusal st
 			continue
 		}
 		text := strings.TrimSpace(t.Text)
-		if m := entryDate.FindStringSubmatch(text); m != nil && m[1] != "" && m[1] != m[2] {
-			d, _ := strconv.Atoi(m[1])
-			mo, _ := strconv.Atoi(m[2])
-			y, _ := strconv.Atoi(m[3])
-			if is.Value == strconv.Itoa(serial(y, d, mo)) {
-				e, _ := EntryOf(text)
-				return fmt.Sprintf("%s: the engine reads %q with the month first, as %s; %s", t.Place, text, time.Date(y, time.Month(d), mo, 0, 0, 0, 0, time.UTC).Format("2 January 2006"), e.how()), nil, nil
+		if value, why := monthFirst(t); why != "" {
+			if is.Value == value {
+				return why, nil, nil
 			}
 		} else if entryUnclear.MatchString(text) && strings.Contains(text, ",") {
 			told = append(told, fmt.Sprintf("%s: %q was saved as the number %s; if a decimal comma was meant, send the number with a decimal point", t.Place, text, is.Value))
@@ -65,6 +61,35 @@ func StoredEntries(ctx context.Context, file []byte, written []Text) (refusal st
 		told = append(told[:maxSaidTaken], fmt.Sprintf("%d more like these", n))
 	}
 	return refusal, told, err
+}
+
+// monthFirst is the number the engine makes of a date such as 5.6.2026, whose
+// day can be a month, and what to say about it; "" for any other text.
+func monthFirst(t Text) (value, why string) {
+	text := strings.TrimSpace(t.Text)
+	m := entryDate.FindStringSubmatch(text)
+	if m == nil || m[1] == "" {
+		return "", ""
+	}
+	d, _ := strconv.Atoi(m[1])
+	mo, _ := strconv.Atoi(m[2])
+	y, _ := strconv.Atoi(m[3])
+	e, ok := EntryOf(text)
+	if !ok || d == mo || d > 12 {
+		return "", ""
+	}
+	return strconv.Itoa(serial(y, d, mo)), fmt.Sprintf("%s: the engine reads %q with the month first, as %s; %s", t.Place, text, time.Date(y, time.Month(d), mo, 0, 0, 0, 0, time.UTC).Format("2 January 2006"), e.how())
+}
+
+// MonthFirst says so of the first such date among texts the engine reads, for
+// a write that failed; "" when there is none.
+func MonthFirst(written []Text) string {
+	for _, t := range written {
+		if _, why := monthFirst(t); why != "" {
+			return why
+		}
+	}
+	return ""
 }
 
 // serial is the number Excel stores for a day.

@@ -562,6 +562,9 @@ func gridCraftMCPMatchingJSON(left, right []byte) bool {
 func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.HostedWriter, closeSession func(), base []byte, call gridCraftMCPToolCall, plan gridCraftMCPPreparedWrite, notes *craftsession.SnapshotNotes, told *[]string) ([]byte, error) {
 	candidate, err := gridCraftMCPRunAndSnapshot(ctx, session, closeSession, call, plan, notes)
 	if err != nil {
+		if why := gridCraftDateRefusal(call, plan.address, err); told != nil && why != "" {
+			return nil, gridCraftEntryRefusal{why}
+		}
 		return nil, err
 	}
 	// Before the package check: a date read the wrong way can also fail that

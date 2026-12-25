@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/sheetedit"
 	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
@@ -33,6 +35,19 @@ func gridCraftEntries(ctx context.Context, candidate []byte, call gridCraftMCPTo
 		return nil, gridCraftEntryRefusal{refusal}
 	}
 	return told, nil
+}
+
+// gridCraftDateRefusal is a better reason for a file refused because of a new
+// cell format: a date the engine read with the month first brings one.
+func gridCraftDateRefusal(call gridCraftMCPToolCall, address string, err error) string {
+	var loss *craftsession.FidelityLossError
+	var args struct {
+		Parse *bool `json:"parse"`
+	}
+	if !errors.As(err, &loss) || json.Unmarshal(call.Arguments, &args) != nil || args.Parse != nil && !*args.Parse {
+		return ""
+	}
+	return sheetedit.MonthFirst(gridCraftWrittenTexts(call, address))
 }
 
 func gridCraftWrittenTexts(call gridCraftMCPToolCall, address string) []sheetedit.Text {
