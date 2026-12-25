@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -72,4 +73,49 @@ func BeforeWaitpointIdentities(t *testing.T) *sql.DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	return db
+}
+
+// BeforePrivateArtifactContext returns a private, single-connection database
+// for testing portable restore from or into a schema without privacy markers.
+func BeforePrivateArtifactContext(t *testing.T) *sql.DB {
+	t.Helper()
+	return memoryWithoutMigration(t, "private_artifact_conversation_context")
+}
+
+func memoryWithoutMigration(t *testing.T, skip string) *sql.DB {
+	t.Helper()
+	migrate := func(db *sql.DB) error {
+		return database.MigrateSkipping(t.Context(), db, slog.New(slog.NewTextHandler(io.Discard, nil)), skip)
+	}
+	if os.Getenv("CREWSHIP_TEST_SHARED_TEMPLATE") == "0" {
+		db := NewMemDB(t)
+		if err := migrate(db); err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	path := legacyTemplate(t, "without-"+skip, func(path string) error {
+		db := NewMemDB(t)
+		defer db.Close()
+		if err := migrate(db); err != nil {
+			return err
+		}
+		return database.SnapshotTo(t.Context(), db, path)
+	})
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&immutable=1"}
+	src, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	copyDB, err := database.SnapshotToMemory(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = copyDB.Close() })
+	// The backup copies pages, not connection-local foreign key enforcement.
+	if _, err := copyDB.DB.ExecContext(t.Context(), "PRAGMA foreign_keys = ON"); err != nil {
+		t.Fatal(err)
+	}
+	return copyDB.DB
 }

@@ -84,12 +84,11 @@ func TestPrivateArtifactPortableRestorePreflight(t *testing.T) {
 			if kind == "pre artifacts ordinary" {
 				delete(dump.Tables, "document_creations")
 			}
-			target := openMigratedDBCov(t)
+			var target *sql.DB
 			if kind == "new protected into old target" {
-				target = testutil.NewMemDB(t)
-				if err := database.MigrateSkipping(t.Context(), target, slog.New(slog.NewTextHandler(io.Discard, nil)), "private_artifact_conversation_context"); err != nil {
-					t.Fatal(err)
-				}
+				target = testutil.BeforePrivateArtifactContext(t)
+			} else {
+				target = openMigratedDBCov(t)
 			}
 			touched := false
 			hooks := &RestoreDumpHooks{PreInsert: func(context.Context, *sql.Tx) error { touched = true; return nil }}
@@ -167,10 +166,7 @@ func TestPrivateArtifactNoKitRecoveryPreservesUnbackfilledProof(t *testing.T) {
 // Its applied source registry, not table presence, distinguishes it from a
 // pre-artifact bundle. No transcript/provider inference can recover the seal.
 func TestPrivateArtifactCrewRestoreRequiresRetainedClassification(t *testing.T) {
-	source := testutil.NewMemDB(t)
-	if err := database.MigrateSkipping(t.Context(), source, slog.New(slog.NewTextHandler(io.Discard, nil)), "private_artifact_conversation_context"); err != nil {
-		t.Fatal(err)
-	}
+	source := testutil.BeforePrivateArtifactContext(t)
 	ws, crew := seedCovWorkspace(t, source, "old-crew-private")
 	for _, query := range []string{
 		`INSERT INTO chats(id,workspace_id,agent_id,created_by,visibility,title) VALUES('crew-private-chat','ws_cov_old-crew-private','a_cov_old-crew-private','u_cov_old-crew-private','private','private-draft-marker')`,

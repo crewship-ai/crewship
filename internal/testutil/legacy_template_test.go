@@ -16,3 +16,16 @@ func TestBeforeWaitpointIdentitiesCopiesArePrivate(t *testing.T) {
 		t.Fatalf("unexpected private change or waitpoint migration in second copy: %d, %v", n, err)
 	}
 }
+
+func TestPrivateArtifactContextCopiesArePrivate(t *testing.T) {
+	first := BeforePrivateArtifactContext(t)
+	if _, err := first.Exec("ALTER TABLE chats ADD COLUMN private_artifact_author_user_id TEXT"); err != nil {
+		t.Fatal(err)
+	}
+	second := BeforePrivateArtifactContext(t)
+	var n, fk int
+	if err := second.QueryRow(`SELECT count(*), (SELECT foreign_keys FROM pragma_foreign_keys)
+ FROM pragma_table_info('chats') WHERE name='private_artifact_author_user_id'`).Scan(&n, &fk); err != nil || n != 0 || fk != 1 || second.Stats().MaxOpenConnections != 1 {
+		t.Fatalf("legacy chats copy: marker columns=%d foreign_keys=%d pool=%d err=%v", n, fk, second.Stats().MaxOpenConnections, err)
+	}
+}
