@@ -59,10 +59,11 @@ func (p *Provider) CreateSandbox(ctx context.Context, spec provider.SandboxSpec)
 	if len(inspected.Config.Volumes) != 0 {
 		return provider.SandboxRef{}, sandboxDenied("Config.Volumes")
 	}
-	// The lifetime keeper runs as trusted UID 1002; agent execs use UID 1001
-	// and cannot stop it to defeat the normal expiry. This profile assumes the
-	// image supplies a working /bin/sleep; it is qualification, not hostile-image
-	// admission or a controller-crash recovery contract.
+	// The lifetime keeper runs as trusted UID 1002. Agent execs use UID 1001
+	// and cannot stop it to defeat the normal expiry. This qualification
+	// profile trusts the image's /bin/sleep and, on Podman, its /bin/sh,
+	// stat, find, mkdir and cat. It provides no protection against hostile
+	// images or recovery guarantees after a controller crash.
 	// Docker merges image ENV with create ENV. Explicitly clear inherited values;
 	// only fixed execution settings and trusted per-exec toolchain paths follow.
 	env := []string{}

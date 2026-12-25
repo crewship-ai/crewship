@@ -552,10 +552,20 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 				if err != nil || removed.Load() != 0 || reads.Load() != 1 {
 					t.Fatalf("expected audited start: %v", err)
 				}
-				out, err := p.ExecSandbox(t.Context(), ref, provider.SandboxExec{Env: []string{"HOME=" + provider.SandboxHome, "MISE_CACHE_DIR=" + provider.SandboxHome + "/.cache/mise"}, Command: []string{"cli", "--version"}, Timeout: time.Second, OutputLimit: 128})
+				probe := provider.SandboxExec{
+					Env:     []string{"HOME=" + provider.SandboxHome, "MISE_CACHE_DIR=" + provider.SandboxHome + "/.cache/mise"},
+					Command: []string{"cli", "--version"}, Timeout: time.Second, OutputLimit: len("cli version"),
+				}
+				out, err := p.ExecSandbox(t.Context(), ref, probe)
 				if tc.name == "podman" {
+					// The proof marker must neither consume the CLI budget nor enlarge it.
 					if err != nil || out.Output != "cli version" || reads.Load() != 2 {
-						t.Fatalf("expected checked CLI exec, got %v reads=%d", err, reads.Load())
+						t.Fatalf("expected exact-limit CLI output, got %q %v reads=%d", out.Output, err, reads.Load())
+					}
+					probe.OutputLimit--
+					out, err = p.ExecSandbox(t.Context(), ref, probe)
+					if !errors.Is(err, provider.ErrSandboxOutputLimit) || out.Output != "" {
+						t.Fatalf("one byte over the CLI limit: output %q, error %v", out.Output, err)
 					}
 					return
 				}
