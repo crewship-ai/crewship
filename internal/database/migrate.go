@@ -44,6 +44,9 @@ func Migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 		return err
 	}
 	if pending > 0 {
+		if err := guardUpgrade(ctx, db, logger); err != nil {
+			return err
+		}
 		if err := setAnalyzeOwed(ctx, db, true); err != nil {
 			return err
 		}

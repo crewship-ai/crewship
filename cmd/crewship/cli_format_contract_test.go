@@ -155,6 +155,7 @@ var reportingCommands = map[string]bool{
 	"crewship lint":                    true,
 	"crewship logs":                    true,
 	"crewship activity":                true,
+	"crewship db upgrade-check":        true,
 	"crewship db migration-status":     true,
 	"crewship paymaster subscriptions": true,
 	"crewship crew config":             true,
