@@ -2,6 +2,8 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -9,6 +11,38 @@ import preflight
 
 
 class Preflight(unittest.TestCase):
+    def test_changelog_guard_checks_the_selected_base_without_pr_exemptions(self):
+        def git(*args):
+            return subprocess.check_output(['git', *args], text=True).strip()
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            git('init', '-q', '-b', 'main')
+            git('config', 'user.name', 'Fixture')
+            git('config', 'user.email', 'fixture@example.invalid')
+            workflow = Path('.github/workflows/changelog-guard.yml')
+            workflow.parent.mkdir(parents=True)
+            workflow.write_bytes((preflight.ROOT / workflow).read_bytes())
+            Path('CHANGELOG.md').write_text('## [Unreleased]\n')
+            git('add', '.')
+            git('commit', '-qm', 'base')
+            base = git('rev-parse', 'HEAD')
+            Path('app').mkdir()
+            Path('app/page.tsx').write_text('export default function Page() { return null }')
+            git('add', 'app')
+            git('commit', '-qm', 'visible')
+            git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+            with patch.dict('os.environ', PR_ACTOR='dependabot[bot]', HAS_SKIP_LABEL='true'):
+                with self.assertRaisesRegex(ValueError, 'changelog[.]d/<PR-number>-<slug>[.]md'):
+                    preflight.changelog_guard(base)
+            Path('changelog.d').mkdir()
+            Path('changelog.d/123-page.md').write_text('- Add a page.\n')
+            git('add', 'changelog.d')
+            git('commit', '-qm', 'note')
+            preflight.changelog_guard(base)
+            workflow.write_text('jobs: {}')
+            with self.assertRaisesRegex(ValueError, 'differs from the local workflow'):
+                preflight.changelog_guard(base)
+
     def test_reverse_edge_including_test_imports_stops_after_one_hop(self):
         graph = {'a': set(), 'b': {'repo/a'}, 'c': {'repo/b'}, 'test': {'repo/a'}}
         self.assertEqual(preflight.packages(['a/old.go', 'a/new_test.go'], graph, 'repo'),

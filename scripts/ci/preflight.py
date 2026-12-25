@@ -23,7 +23,6 @@ OPENAPI = 'internal/api/openapi.gen.json'
 
 # Keep the exceptions exact. New Shell checks run locally by default.
 LINUX_SCRIPTS = {
-    'scripts/changelog-guard-test.sh': 'The changelog fixtures use GNU sed -i.',
     'scripts/demo-test.sh': 'The local ShellCheck 0.12 reports SC2337 on the existing demo pipeline.',
     'scripts/dev-sh-test.sh': 'The staleness fixtures need GNU touch relative dates.',
     'scripts/go-toolchain-pin-test.sh': 'The pin mismatch fixture uses GNU sed -i.',
@@ -69,6 +68,29 @@ def shell_commands(workflow):
     if not commands:
         raise ValueError('no local scripts in Shell')
     return commands
+
+
+def changelog_guard(base):
+    """Run the local guard against the detached head in the disposable clone."""
+    import yaml
+    path = Path('.github/workflows/changelog-guard.yml')
+    # Never execute a different workflow supplied by --head.
+    workflow = (ROOT / path).read_bytes()
+    if workflow != path.read_bytes():
+        raise ValueError('Changelog Guard differs from the local workflow. Run preflight from the selected revision.')
+    steps = yaml.safe_load(workflow)['jobs']['guard']['steps']
+    guard, = [step['run'] for step in steps if step.get('name') == 'Check for a changelog entry']
+    if not guard.strip() or '${{' in guard:
+        raise ValueError('Review the Changelog Guard step before running it locally.')
+    # The workflow compares origin/$BASE_REF...HEAD. No PR metadata exists
+    # locally, so neither the bot exemption nor a skip label is assumed.
+    ref = 'preflight-' + base
+    subprocess.run(['git', 'update-ref', 'refs/remotes/origin/' + ref, base], check=True)
+    env = dict(os.environ, BASE_REF=ref, PR_ACTOR='local', HAS_SKIP_LABEL='false')
+    result = subprocess.run(['bash', '-c', guard], env=env, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode:
+        raise ValueError(result.stdout.strip() or f'Changelog Guard exited {result.returncode}')
 
 
 def inventory():
@@ -255,6 +277,7 @@ def vitest(checks, paths):
 
 
 def preflight(checks, paths, base):
+    checks.check('Changelog Guard', lambda: changelog_guard(base))
     routing = plan.classify(paths)
     scripts = []
     checks.check('Shell inventory', lambda: scripts.extend(shell_commands(Path('.github/workflows/ci.yml').read_text())))
