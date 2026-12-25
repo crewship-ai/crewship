@@ -480,8 +480,8 @@ use `COMPLETED`, `FAILED`, or `CANCELLED`; `WAITING` means the run is parked at
 an approval waitpoint and is not a failure; `DEDUPED` means the idempotency key
 returned the original run. A delayed, debounced or `--fire-at` invocation
 returns `SCHEDULED` with `pending_id`, `fire_at`, `priority`, and `coalesced`
-instead of a run id (a `--fire-at` start also appears in
-[`pending list`](#pending-list) with its pinned `RECIPE VERSION`). With
+instead of a run id. For `--fire-at`, the machine output also includes
+`pinned_version`, the recipe version shown in [`pending list`](#pending-list). With
 `--async` an in-flight run returns `IN_PROGRESS` plus the run id. A run that
 finishes before the asynchronous acknowledgement may still return its ordinary
 `200` result. The API uses `202` for deferred and in-flight async receipts.
