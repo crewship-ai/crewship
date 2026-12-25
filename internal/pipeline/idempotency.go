@@ -214,7 +214,7 @@ func (s *IdempotencyStore) Forget(ctx context.Context, workspaceID, pipelineID, 
 	return err
 }
 
-// UTC RFC3339Nano omits trailing zeros, so lexical order is only safe
+// The stored nanosecond layout omits trailing zeros, so lexical order is only safe
 // across seconds. Leave the current second to the per-key check.
 func sweepCutoff(now time.Time) string {
 	return now.UTC().Truncate(time.Second).Add(-time.Second).Format(time.RFC3339) // tsformat:allow: UTC second before the current one
@@ -247,7 +247,7 @@ func (s *IdempotencyStore) reserveScheduleNow(ctx context.Context, ws, key, run,
 		if err := rows.Scan(&pipelineID, &id, &raw); err != nil {
 			return "", false, err
 		}
-		expiry, err := time.Parse(time.RFC3339Nano, raw)
+		expiry, err := time.Parse(time.RFC3339Nano, raw) // tsformat:allow: parsed and compared as time.Time in Go, never in SQL
 		if err != nil {
 			return "", false, err
 		}
