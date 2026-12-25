@@ -80,8 +80,8 @@ func TestShift(t *testing.T) {
 	}{
 		"first item":         {listBook(t), "SUM(B2:B4)", 2, "'Data'!B6"},
 		"inside the list":    {listBook(t), "SUM(B2:B4)", 3, ""},
-		"under an empty row": {empty(listBook(t)), "SUM(B2:B3)", 5, "'Data'!B6"},
-		"a part of a list":   {listBook(t), "SUM(B2:B3)", 5, ""},
+		"under an empty row": {empty(listBook(t)), "SUM(B2:B3)", 5, `'Data'!B6; chart "Tržby" on sheet "Přehled"; the name "Trzby"`},
+		"a part of a list":   {listBook(t), "SUM(B2:B3)", 5, `chart "Tržby" on sheet "Přehled"; the name "Trzby"`},
 		"one cell":           {listBook(t), "B2*2", 2, ""},
 	} {
 		_, moved, err := shift(edit(t, c.parts, s1, "<f>SUM(B2:B4)</f>", "<f>"+c.formula+"</f>"), Lines{At: c.at, Count: 1})
@@ -89,11 +89,11 @@ func TestShift(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		got := ""
+		var short []string
 		for _, s := range moved[0].Short {
-			got += s.String()
+			short = append(short, s.String())
 		}
-		if got != c.want {
+		if got := strings.Join(short, "; "); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
 	}

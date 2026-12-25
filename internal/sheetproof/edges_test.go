@@ -93,19 +93,19 @@ func TestMergedAreasAndArraysAreNotCut(t *testing.T) {
 		l     Lines
 		want  string
 	}{
-		"the first row of a merged area": {nil, Lines{Delete: true, At: 2, Count: 1}, "would lose what it shows"},
-		"another of its rows":            {nil, Lines{Delete: true, At: 3, Count: 1}, ""},
-		"all of it":                      {nil, Lines{Delete: true, At: 2, Count: 2}, ""},
+		"the first row of a merged area": {nil, Lines{Delete: true, At: 12, Count: 1}, "would lose what it shows"},
+		"another of its rows":            {nil, Lines{Delete: true, At: 13, Count: 1}, ""},
+		"all of it":                      {nil, Lines{Delete: true, At: 12, Count: 2}, ""},
 	} {
 		b, err := readBook(t.Context(), pack(t, merged))
 		if err != nil {
 			t.Fatal(err)
 		}
 		s := b.sheets[0]
-		s.rest["mergeCells"] = []*node{{space: nsMain, name: "mergeCells", kids: []*node{{space: nsMain, name: "mergeCell", attrs: []attr{{name: "ref", value: "H2:H3"}}}}}}
-		s.cells[ref{8, 2}] = &cell{value: "n:1", format: b.xfs[0]}
+		s.rest["mergeCells"] = []*node{{space: nsMain, name: "mergeCells", kids: []*node{{space: nsMain, name: "mergeCell", attrs: []attr{{name: "ref", value: "H12:H13"}}}}}}
+		s.cells[ref{8, 12}] = &cell{value: "n:1", format: b.xfs[0]}
 		_, err = b.shift(t.Context(), map[string][]Lines{"Data": {c.l}})
-		if c.want == "" && err != nil && strings.Contains(err.Error(), "merged") || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
 	}
