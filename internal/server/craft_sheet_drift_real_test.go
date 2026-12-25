@@ -723,6 +723,7 @@ func TestRealEngineDeletesAndWritesTheFormulaAgain(t *testing.T) {
 	for name, tc := range map[string]struct {
 		values       string            // A2:A6, 10 20 30 40 50 when empty
 		cells, other string            // more cells of the first sheet, those of the second
+		typed        map[string]string // by a person, who may use every function
 		request      string            // after "delete_rows":["4"], or all of it
 		want         map[string]string // sheet index, column and row to result
 		rewritten    string
@@ -753,8 +754,8 @@ func TestRealEngineDeletesAndWritesTheFormulaAgain(t *testing.T) {
 		"a row put in too":      {request: write("D1", four) + `,"insert_rows":[{"before":2}]`, refused: "only with nothing else in that call"},
 		"a formula nowhere":     {request: `,"cells":[{"at":"D1","values":[["` + four + `","=1"]]}]`, refused: "only with nothing else in that call"},
 		"an error now":          {request: write("D1", count), refused: "gives the error"},
-		"by the day before":     {cells: `,{"at":"D1","values":[["` + count + `+0*TODAY()"]]},{"at":"G1","values":[["` + count + `"]]}`, request: `,"cells":[{"at":"D1","values":[["=1"]]},{"at":"G1","values":[["` + four + `"]]}]`, refused: "depends on the time"},
-		"by the day now":        {request: write("D1", four+"+0*TODAY()"), refused: "depends on the time"},
+		"by chance before":      {cells: `,{"at":"G1","values":[["` + count + `"]]}`, typed: map[string]string{"H1": "=RAND()", "D1": count + "+0*H1"}, request: `,"cells":[{"at":"D1","values":[["=1"]]},{"at":"G1","values":[["` + four + `"]]}]`, refused: "'Sheet1'!D1 depends on the time or a random number"},
+		"by chance now":         {typed: map[string]string{"H1": "=RAND()"}, request: write("D1", four+"+0*H1"), refused: "'Sheet1'!D1 depends on the time or a random number"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			values, other := tc.values, tc.other
@@ -767,6 +768,11 @@ func TestRealEngineDeletesAndWritesTheFormulaAgain(t *testing.T) {
 			made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Kód"],`+values+`]},{"at":"D1","values":[["`+count+`"]]}`+tc.cells+`]},{"name":"Other","cells":[{"at":"A1","values":[["`+other+`"]]}]}]}`)
 			if err != nil {
 				t.Fatal(err)
+			}
+			for at, formula := range tc.typed {
+				if made.File, err = e.Run(t.Context(), made.File, []sheetedit.Command{{ID: "range.setValues", Params: map[string]any{"range": "'Sheet1'!" + at, "parse": false, "values": [][]any{{formula}}}}}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			got, err := editWorkbook(t, e, made.File, `{"sheets":[{"sheet":"Sheet1","delete_rows":["4"]`+tc.request+`}]}`)
 			if tc.refused != "" {
