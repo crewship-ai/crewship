@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, cleanup, fireEvent } from "@testing-library/react"
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
+import { act, render, screen, cleanup, fireEvent } from "@testing-library/react"
 import type { ProvisioningCrewState } from "@/hooks/use-provisioning-status"
 
 let detail: ProvisioningCrewState[] = []
@@ -158,6 +158,60 @@ describe("crew provisioning card", () => {
         expect(view.container.textContent).not.toContain("Workspace ready")
         expect(rebuildButton()).not.toBeNull()
       }
+    })
+
+    describe("without live events", () => {
+      beforeEach(() => { vi.useFakeTimers() })
+      afterEach(() => { vi.useRealTimers() })
+      const rebuild = async () => {
+        await act(async () => { fireEvent.click(rebuildButton()!); await vi.advanceTimersByTimeAsync(0) })
+        expect(screen.getByText(/The rebuild has started/)).toBeTruthy()
+        expect(rebuildButton()).toBeNull()
+      }
+
+      it("says so when a build started and failed between two reads", async () => {
+        detail = [crew({ status: "completed" })]
+        const view = render(<CrewProvisioningCard {...missing} />)
+        await rebuild()
+        detail = [crew({ status: "failed" })]
+        view.rerender(<CrewProvisioningCard {...missing} />)
+        expect(screen.getByText("Build failed for Operations")).toBeTruthy()
+        expect(rebuildButton()).not.toBeNull()
+      })
+
+      it("offers the rebuild again when a second one failed the same way, or was never seen", async () => {
+        detail = [crew({ status: "running" })]
+        const view = render(<CrewProvisioningCard {...missing} />)
+        detail = [crew({ status: "failed" })]
+        view.rerender(<CrewProvisioningCard {...missing} />)
+        await rebuild()
+        await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+        expect(rebuildButton()).toBeNull()
+        await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+        expect(screen.queryByText(/The rebuild has started/)).toBeNull()
+        expect(rebuildButton()).not.toBeNull()
+      })
+    })
+
+    it("a second refusal after a finished rebuild offers the rebuild, not a ready workspace", () => {
+      detail = [crew({ status: "running", cachedImage: "sha256:one" })]
+      const view = render(<CrewProvisioningCard {...missing} missingImage="sha256:one" />)
+      const recent = { outcome: "completed" as const, at: 2_000, stepCount: 1, features: [] }
+      detail = [crew({ status: "completed", cachedImage: "sha256:two", recent })]
+      view.rerender(<CrewProvisioningCard {...missing} missingImage="sha256:one" />)
+      expect(view.container.textContent).toContain("Workspace ready")
+      view.rerender(<CrewProvisioningCard {...missing} refusedAt={3_000} missingImage="sha256:two" />)
+      expect(view.container.textContent).not.toContain("Workspace ready")
+      expect(screen.getByText("The environment of Operations is missing")).toBeTruthy()
+      expect(rebuildButton()).not.toBeNull()
+    })
+
+    it("a later failed build does not ask for a rebuild while the crew has its new environment", () => {
+      detail = [crew({ status: "failed", cachedImage: "sha256:two", recent: { outcome: "failed", at: Date.now(), stepCount: 1, features: [] } })]
+      render(<CrewProvisioningCard {...missing} missingImage="sha256:one" />)
+      expect(screen.getByText("Build failed for Operations")).toBeTruthy()
+      expect(screen.getByText(/Send your message again/)).toBeTruthy()
+      expect(rebuildButton()).toBeNull()
     })
 
     it("tells a member whom to ask after a failed build", () => {
