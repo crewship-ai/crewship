@@ -6,20 +6,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/sheetresults"
 )
 
-// agentFunctionCells are what the formulas below read, in a sheet of their own.
-var agentFunctionCells = map[string]any{
-	// Numbers with a known deviation, and the same with a text and TRUE in it.
-	"A1": 2, "A2": 4, "A3": 4, "A4": 4, "A5": 5, "A6": 5, "A7": 7, "A8": 9,
-	"B1": 1, "B2": "x", "B3": true,
-	// Payments of Excel's example of IRR, and ones that never turn positive.
-	"C1": -70000, "C2": 12000, "C3": 15000, "C4": 18000, "C5": 21000, "C6": 26000,
-	"D1": 100, "D2": 200,
-	// Holidays: 24 and 25 December 2026.
-	"E1": 46380, "E2": 46381,
-	"F1": -10000, "F2": 3000, "F3": 4200, "F4": 6800,
-	"G1": 1, "G2": 2, "G3": 3, "G4": 4,
-}
-
 // agentFunctionCases are results known without the engine: worked out by hand or
 // by another program, for usual input, zero, negative numbers and what is wrong.
 // An error is written as a text that starts with #.
