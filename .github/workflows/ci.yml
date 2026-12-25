@@ -2608,6 +2608,9 @@ jobs:
     name: Go Race (internal/api template)
     runs-on: ubuntu-latest
     timeout-minutes: 85
+    outputs:
+      binary_digest: ${{ steps.build.outputs.binary_digest }}
+      binary_name: ${{ steps.build.outputs.binary_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2617,7 +2620,17 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           prime-modules: 'true'
       - name: Build and measure genuine race migration template
-        run: python3 scripts/ci/api-race-shard.py bootstrap .ci-api-template 4600
+        id: build
+        run: python3 scripts/ci/api-race-shard.py bootstrap .ci-api-template 4600 .ci-api-binary/api.test
+      - name: Upload this run's instrumented API binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.build.outputs.binary_name }}
+          path: .ci-api-binary/api.test
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
       - name: Upload template and actual execution evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2658,10 +2671,16 @@ jobs:
         with:
           name: api-race-template-${{ github.sha }}
           path: .ci-api-template/
+      - name: Download this run's instrumented API binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.go-race-api-template.outputs.binary_name }}
+          path: .ci-api-binary/
       - name: Go test (race, internal/api partition)
         # go-shuffle retains full-package order-dependence coverage. Each
         # race parent and its subtests execute in exactly one partition.
         env:
+          API_BINARY_DIGEST: ${{ needs.go-race-api-template.outputs.binary_digest }}
           SHARD_INDEX: ${{ matrix.shard }}
           SHARD_COUNT: "6"
           # Per-partition hang bound only (2 x the unsplit 2026-09-14 package
@@ -2676,7 +2695,7 @@ jobs:
             echo "::error::API race timeout plus overhead exceeds the job cap."
             exit 1
           fi
-          python3 scripts/ci/api-race-shard.py run "$SHARD_INDEX" "$SHARD_COUNT" "$timeout_s" .ci-api-template
+          python3 scripts/ci/api-race-shard.py run "$SHARD_INDEX" "$SHARD_COUNT" "$timeout_s" .ci-api-template .ci-api-binary/api.test
       - name: Upload test timings and partition evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

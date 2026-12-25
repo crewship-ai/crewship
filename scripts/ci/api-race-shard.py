@@ -274,7 +274,65 @@ def completed_tests(directory, selected, package):
     return seconds, sorted(e['Test'] for e in parents if e['Action'] == 'skip')
 
 
-def run(index, count, timeout, bootstrap_directory=None, *, profile_directory=None, allocations=False):
+def binary_digest(binary):
+    # Bind the downloaded bytes to the producer checkout and workflow run.
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    if not head or head != os.environ['GITHUB_SHA']:
+        raise ValueError('API binary checkout mismatch')
+    info = binary.lstat()
+    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+        raise ValueError('invalid API binary')
+    digest = hashlib.sha256(json.dumps([head, os.environ['GITHUB_RUN_ID'], PACKAGE,
+                                        RACE_GCFLAGS, os.getenv('GOFLAGS', '')]).encode())
+    with binary.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def build_and_bootstrap(directory, timeout, binary):
+    binary = Path(binary).absolute()
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.unlink(missing_ok=True)
+    # Overlap compilation with the independent migration test.
+    with subprocess.Popen(['go', 'test', '-c', '-race', RACE_GCFLAGS, '-o', str(binary),
+                           PACKAGE_DIR], cwd=ROOT) as build:
+        status = bootstrap(directory, timeout)
+        if build.wait() or status:
+            return 1
+    digest = binary_digest(binary)
+    with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+        print(f'binary_digest={digest}', file=output)
+        print('binary_name=api-race-binary-{GITHUB_RUN_ID}-{GITHUB_RUN_ATTEMPT}'.format(**os.environ),
+              file=output)
+    return 0
+
+
+def binary_inventory(binary, env):
+    if binary_digest(binary) != env.get('API_BINARY_DIGEST'):
+        raise ValueError('API binary digest mismatch')
+    binary.chmod(0o700)  # Artifact downloads discard executable permissions.
+    cwd = ROOT / PACKAGE_DIR
+    env['PWD'] = str(cwd)
+    env['GOROOT'] = subprocess.check_output(['go', 'env', 'GOROOT'], cwd=ROOT, text=True).strip()
+    env['PATH'] = str(Path(env['GOROOT']) / 'bin') + os.pathsep + env['PATH']
+    inventory = subprocess.check_output([str(binary), '-test.paniconexit0', '-test.timeout=10m',
+                                         '-test.list=.'], cwd=cwd, env=env, text=True)
+    print(inventory, end='', flush=True)
+    return inventory
+
+
+def execute_binary(binary, env, timeout, pattern):
+    # Preserve both exit statuses and stream events through the usual reporter.
+    return subprocess.run(['bash', '-o', 'pipefail', '-c',
+                           'go tool test2json -t -p "$1" "${@:3}" | python3 "$2"',
+                           'race-api', PACKAGE, str(ROOT / 'scripts/ci/go-events.py'), str(binary),
+                           '-test.v=test2json', '-test.paniconexit0', '-test.count=1',
+                           f'-test.timeout={timeout}s', f'-test.run={pattern}'],
+                          cwd=ROOT / PACKAGE_DIR, env=env)
+
+
+def run(index, count, timeout, bootstrap_directory=None, binary=None, *, profile_directory=None, allocations=False):
     if not 0 <= index < count or timeout <= 0:
         raise ValueError('invalid shard index or timeout')
     directory = Path(os.environ.get('CI_RESULTS_DIR', ROOT / '.ci-results')).resolve()
@@ -301,13 +359,15 @@ def run(index, count, timeout, bootstrap_directory=None, *, profile_directory=No
             profile_flags += [f'-memprofile={profile_directory / "alloc.pprof"}', '-memprofilerate=524288']
     elif allocations:
         raise ValueError('allocations require diagnostic profiling')
-    # Match build tags/instrumentation to execution, including tests guarded
-    # by //go:build race. A failed enumeration must abort the run.
-    # Same flags as scripts/ci/go-test.sh adds under -race, so the listing
-    # compile is reused by the run instead of rebuilding SQLite.
-    inventory = subprocess.check_output(['go', 'test', PACKAGE_DIR, '-race', RACE_GCFLAGS, '-list', '.'],
-                                        cwd=ROOT, env=env, text=True)
     api = PACKAGE == MODULE + '/internal/api'
+    if binary is not None:
+        if not api or count != 6 or bootstrap_directory is None or profile_directory is not None:
+            raise ValueError('shared binary requires six measured API race partitions')
+        binary = Path(binary).absolute()
+        inventory = binary_inventory(binary, env)
+    else:
+        inventory = subprocess.check_output(['go', 'test', PACKAGE_DIR, '-race', RACE_GCFLAGS, '-list', '.'],
+                                            cwd=ROOT, env=env, text=True)
     boundaries = None
     if api and count == 6:
         boundaries = json.loads((ROOT / 'scripts/ci/api-race-cost-boundaries.json').read_text())['upper_starts']
@@ -334,9 +394,13 @@ def run(index, count, timeout, bootstrap_directory=None, *, profile_directory=No
     if profile_directory is not None:
         manifest['diagnostic_profile'] = True
     print(f'{PACKAGE_DIR} race shard {index}/{count}: {len(selected)} of {len(names)} parents', flush=True)
-    result = subprocess.run(['bash', str(ROOT / 'scripts/ci/go-test.sh'), PACKAGE,
-                             '-race', '-count=1', '-timeout', f'{timeout}s', '-run', pattern] + profile_flags,
-                            cwd=ROOT, env=env)
+    if binary is not None:
+        manifest['binary_digest'] = env['API_BINARY_DIGEST']
+        result = execute_binary(binary, env, timeout, pattern)
+    else:
+        result = subprocess.run(['bash', str(ROOT / 'scripts/ci/go-test.sh'), PACKAGE,
+                                 '-race', '-count=1', '-timeout', f'{timeout}s', '-run', pattern] + profile_flags,
+                                cwd=ROOT, env=env)
     if result.returncode:
         return result.returncode
     manifest['seconds'] = completed_seconds(directory, selected)
@@ -364,6 +428,8 @@ def validate_manifests(manifests, count, expected_sha=None, bootstrap_digest=Non
             raise ValueError('race shard evidence does not match this revision')
         if run_id and manifest.get('run_id') != run_id:
             raise ValueError('race shard evidence does not match this workflow run')
+        if manifest.get('binary_digest') != reference.get('binary_digest'):
+            raise ValueError('API shards executed different binaries')
         if (manifest.get('count') != count or
                 manifest.get('inventory_count') != reference.get('inventory_count') or
                 manifest.get('inventory_sha256') != reference.get('inventory_sha256')):
@@ -422,14 +488,18 @@ def report(directory, count, baseline, bootstrap_directory=None):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) == 4 and sys.argv[1] == 'bootstrap':
+        if len(sys.argv) == 5 and sys.argv[1] == 'bootstrap':
+            code = build_and_bootstrap(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+        elif len(sys.argv) == 4 and sys.argv[1] == 'bootstrap':
             code = bootstrap(sys.argv[2], int(sys.argv[3]))
-        elif len(sys.argv) in (5, 6) and sys.argv[1] == 'run':
+        elif len(sys.argv) in (5, 6, 7) and sys.argv[1] == 'run':
+            if PACKAGE == MODULE + '/internal/api' and len(sys.argv) == 6:
+                raise ValueError('measured API partitions require a shared binary')
             code = run(*map(int, sys.argv[2:5]), *sys.argv[5:])
         elif len(sys.argv) in (5, 6) and sys.argv[1] == 'report':
             code = report(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), *sys.argv[5:])
         else:
-            raise ValueError('usage: api-race-shard.py bootstrap DIRECTORY TIMEOUT_SECONDS | run INDEX COUNT TIMEOUT_SECONDS [BOOTSTRAP_DIRECTORY] | report DIRECTORY COUNT BASELINE_SECONDS [BOOTSTRAP_DIRECTORY]')
+            raise ValueError('usage: api-race-shard.py bootstrap DIRECTORY TIMEOUT_SECONDS [BINARY] | run INDEX COUNT TIMEOUT_SECONDS [BOOTSTRAP_DIRECTORY BINARY] | report DIRECTORY COUNT BASELINE_SECONDS [BOOTSTRAP_DIRECTORY]')
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
         print(f'::error::{error}', file=sys.stderr)
         code = 1

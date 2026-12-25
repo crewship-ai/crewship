@@ -23,6 +23,17 @@ import json,os,re,sys
 from pathlib import Path
 args=sys.argv[1:]
 with open(os.environ['FAKE_GO_ARGS'],'a') as out:out.write(json.dumps(args)+'\n')
+if args[:2]==['test','-c']:
+    assert args[2:5]==['-race',os.environ['RACE_GCFLAGS'],'-o'] and args[6:]==['./internal/api']
+    Path(args[5]).write_bytes(b'instrumented')
+    sys.exit(int(os.environ.get('FAKE_BUILD_EXIT','0')))
+if args==['env','GOROOT']:print(Path(sys.argv[0]).parent.parent);sys.exit(0)
+if args[:2]==['tool','test2json']:
+    assert args[2:5]==['-t','-p','github.com/crewship-ai/crewship/internal/api']
+    assert args[6:10]==['-test.v=test2json','-test.paniconexit0','-test.count=1','-test.timeout=4600s']
+    assert Path.cwd()==Path(os.environ['PWD']).resolve()==Path(sys.argv[0]).resolve().parent.parent/'internal/api'
+    assert os.environ['GOMAXPROCS']=='3' and Path(os.environ['CREWSHIP_TESTUTIL_IMPORT_BUNDLE']).is_absolute()
+    args=['test','-run',args[10].split('=',1)[1]]
 if '-list' in args:
     if os.environ.get('FAKE_LIST_FAIL'):sys.exit(19)
     print('\n'.join('Test'+c for c in 'ABCDEF'));sys.exit(0)
@@ -34,7 +45,7 @@ if args[0]!='test':sys.exit(23)
 pattern=args[args.index('-run')+1]
 package='github.com/crewship-ai/crewship/internal/api'
 names=[n for n in ['Test'+c for c in 'ABCDEF'] if re.fullmatch(pattern,n)]
-for name in names:
+for name in names if not os.getenv('FAKE_MISSING') else []:
     print(json.dumps({'Action':'run','Package':package,'Test':name}))
     print(json.dumps({'Action':'pass','Package':package,'Test':name,'Elapsed':1}))
 for arg in args:
@@ -81,6 +92,57 @@ class ProfileForwarding(unittest.TestCase):
 
     def executed(self):
         return [json.loads(line) for line in self.log.read_text().splitlines() if '-run' in json.loads(line)]
+
+    def shared_binary(self):
+        (self.root / 'internal/api').mkdir(parents=True)
+        binary = self.root / 'api.test'
+        binary.write_text('#!/bin/sh\ntest "$PWD" = "$GOROOT/internal/api" || exit 1\n'
+                          'test "$3" = "-test.list=." || exit 1\nprintf "Test%s\\n" A B C D E F\n')
+        binary.chmod(0o600)
+        git = self.root / 'bin/git'
+        git.write_text('#!/bin/sh\necho revision\n')
+        git.chmod(0o700)
+        os.environ.update(GITHUB_SHA='revision', GITHUB_RUN_ID='42', GOMAXPROCS='3')
+        os.environ['API_BINARY_DIGEST'] = runner.binary_digest(binary)
+        return binary
+
+    def test_build_publishes_digest_only_after_both_steps_succeed(self):
+        binary = self.shared_binary()
+        output = self.root / 'outputs'
+        os.environ.update(GITHUB_OUTPUT=str(output), GITHUB_RUN_ATTEMPT='2')
+        for build, bootstrap in [(1, 0), (0, 1), (0, 0)]:
+            with patch.dict(os.environ, FAKE_BUILD_EXIT=str(build)), patch.object(
+                    runner, 'bootstrap', return_value=bootstrap):
+                status = runner.build_and_bootstrap('bundle', 4600, binary)
+                self.assertEqual(status, build or bootstrap)
+                self.assertEqual(output.exists(), status == 0)
+        self.assertEqual(output.read_text().splitlines(), [
+            'binary_digest=' + runner.binary_digest(binary), 'binary_name=api-race-binary-42-2'])
+
+    def test_shared_binary_uses_package_directory_and_reports_exact_coverage(self):
+        binary = self.shared_binary()
+        self.assertEqual(runner.run(2, 6, 4600, 'bundle', binary), 0)
+        self.assertEqual(json.loads((self.results / 'api-race-shard.json').read_text())['selected'], ['TestC'])
+        self.assertTrue((self.results / 'timings.json').is_file())
+        self.assertFalse(self.executed())
+        with patch.dict(os.environ, FAKE_MISSING='1'), self.assertRaisesRegex(ValueError, 'inventory'):
+            runner.run(2, 6, 4600, 'bundle', binary)
+        with patch.dict(os.environ, FAKE_NATIVE_EXIT='17'):
+            self.assertEqual(runner.run(2, 6, 4600, 'bundle', binary), 17)
+        self.assertFalse((self.results / 'api-race-shard.json').exists())
+
+    def test_shared_binary_fails_closed_before_execution(self):
+        binary = self.shared_binary()
+        for key in ['GITHUB_SHA', 'GITHUB_RUN_ID', 'API_BINARY_DIGEST', 'GOFLAGS']:
+            with patch.dict(os.environ, {key: 'different'}), self.assertRaises(ValueError):
+                runner.run(2, 6, 4600, 'bundle', binary)
+        binary.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'digest'):
+            runner.run(2, 6, 4600, 'bundle', binary)
+        binary.unlink()
+        with self.assertRaises(FileNotFoundError):
+            runner.run(2, 6, 4600, 'bundle', binary)
+        self.assertFalse(self.log.exists())
 
     def test_default_real_wrapper_forwards_unchanged_race_and_exact_selection(self):
         self.assertEqual(runner.run(2, 6, 4600, 'bundle'), 0)
