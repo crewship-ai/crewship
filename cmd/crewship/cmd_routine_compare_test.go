@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/cli/clitest"
 	"github.com/crewship-ai/crewship/internal/writerlease"
 )
 
@@ -33,8 +35,9 @@ func TestRoutineCompareResume(t *testing.T) {
 		defer mu.Unlock()
 		send := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 		switch r.Method + " " + r.URL.Path {
-		case "GET " + routine + "/versions":
-			send([]map[string]any{{"version": 1, "definition_hash": "hash1"}, {"version": 2, "definition_hash": "hash2"}})
+		case "GET " + routine + "/versions/1", "GET " + routine + "/versions/2", "GET " + routine + "/versions/3":
+			v := int(r.URL.Path[len(r.URL.Path)-1] - '0')
+			send(map[string]any{"version": v, "definition_hash": fmt.Sprintf("hash%d", v)})
 		case "POST " + routine + "/run":
 			key := r.Header.Get("Idempotency-Key")
 			keys = append(keys, key)
@@ -120,6 +123,8 @@ func TestRoutineCompareResume(t *testing.T) {
 	mismatch = true
 	mu.Unlock()
 	run("mismatch")
+	covSetFlagCli5(t, cmd, "right", "3")
+	run("changed")
 	covSetFlagCli5(t, cmd, "right", "1")
 	run("distinct")
 	covSetFlagCli5(t, cmd, "right", "2")
@@ -179,5 +184,67 @@ func TestRoutineCompareGuard(t *testing.T) {
 	covSetFlagCli5(t, cmd, "yes", "true")
 	if err = runRoutineCompare(cmd, []string{"example"}); err == nil || !strings.Contains(err.Error(), "lock") || len(stub.Calls()) != 0 {
 		t.Fatal("concurrent comparison was not stopped")
+	}
+}
+
+func TestRoutineCompareSyncFailure(t *testing.T) {
+	for _, failAt := range []int{1, 2} {
+		t.Run(fmt.Sprint(failAt), func(t *testing.T) {
+			stub := clitest.NewStubServer()
+			defer stub.Close()
+			path := filepath.Join(t.TempDir(), "state")
+			s, err := loadComparison(path, "input", 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			s.syncFile = func(f *os.File) error {
+				calls++
+				if calls == failAt {
+					return fmt.Errorf("injected sync failure")
+				}
+				return f.Sync()
+			}
+			err = s.dispatch(cli.NewClient(stub.URL(), "", ""), path, "/api/v1/workspaces/ws/pipelines/example", 0, comparisonCase{}, comparisonRow{}, "hash")
+			if err == nil || !strings.Contains(err.Error(), "injected sync failure") || len(stub.Calls()) != 0 {
+				t.Fatal("attempted paid start without durable checkpoint")
+			}
+		})
+	}
+}
+
+func TestRoutineCompareBusy(t *testing.T) {
+	stub := clitest.NewStubServer()
+	defer stub.Close()
+	c := cli.NewClient(stub.URL(), "", "")
+	path := filepath.Join(t.TempDir(), "state")
+	const routine = "/api/v1/workspaces/ws/pipelines/example"
+	dispatch := func(want string) {
+		t.Helper()
+		s, err := loadComparison(path, "input", 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = s.dispatch(c, path, routine, 0, comparisonCase{}, comparisonRow{}, "hash")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected %s, got %v", want, err)
+		}
+	}
+	stub.OnPost(routine+"/run", clitest.ErrorResponse(429, "concurrency limit reached for this pipeline"))
+	dispatch("start refused")
+	stub.OnPost(routine+"/run", clitest.JSONResponse(202, map[string]any{"status": "SCHEDULED", "pending_id": "pending-1", "queued": true, "reason": "concurrency_limit"}))
+	dispatch("pending-1")
+	stub.OnGet(routine+"/run-records", clitest.JSONResponse(200, []string{}))
+	dispatch("start unconfirmed")
+	calls := stub.CallsFor("POST", routine+"/run")
+	if len(calls) != 2 || calls[0].Headers.Get("Idempotency-Key") != calls[1].Headers.Get("Idempotency-Key") {
+		t.Fatal("unsafe retry")
+	}
+	for _, call := range calls {
+		var body map[string]any
+		clitest.MustDecodeJSONBody(call.Body, &body)
+		if body["queue_if_busy"] != false {
+			t.Fatal("start may be deferred")
+		}
 	}
 }

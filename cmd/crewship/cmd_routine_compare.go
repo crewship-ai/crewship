@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,6 +56,7 @@ type comparisonRow struct {
 // Only the request fingerprint and dispatch identities are persisted. A nonempty
 // key without an ID means the server may have received the POST.
 type comparisonState struct {
+	syncFile    func(*os.File) error
 	Fingerprint string               `json:"fingerprint"`
 	Batch       string               `json:"batch"`
 	Jobs        []comparisonDispatch `json:"jobs"`
@@ -64,24 +67,47 @@ type comparisonDispatch struct {
 }
 
 func (s *comparisonState) save(path string, first bool) error {
-	f, err := cli.NewAtomicFile(path)
+	// A paid request may only follow a durable checkpoint. Sync the bytes
+	// before publication and the directory entry after publication.
+	syncFile := s.syncFile
+	if syncFile == nil {
+		syncFile = (*os.File).Sync
+	}
+	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if err = json.NewEncoder(f).Encode(s); err != nil {
+	defer dir.Close()
+	f, err := os.CreateTemp(dir.Name(), ".compare-*")
+	if err != nil {
 		return err
 	}
-	if first {
-		return f.CommitIfAbsent()
+	defer os.Remove(f.Name())
+	if err = json.NewEncoder(f).Encode(s); err == nil {
+		err = syncFile(f)
 	}
-	return f.Commit()
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if first {
+		err = os.Link(f.Name(), path)
+	} else {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		return err
+	}
+	return syncFile(dir)
 }
 
 func loadComparison(path, fingerprint string, n int) (*comparisonState, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		s := &comparisonState{fingerprint, uuid.NewString(), make([]comparisonDispatch, n)}
+		s := &comparisonState{Fingerprint: fingerprint, Batch: uuid.NewString(), Jobs: make([]comparisonDispatch, n)}
 		return s, s.save(path, true)
 	}
 	if err != nil {
@@ -173,19 +199,19 @@ func runRoutineCompare(cmd *cobra.Command, args []string) error {
 	}
 	base := "/api/v1/workspaces/" + url.PathEscape(ws)
 	routine := base + "/pipelines/" + url.PathEscape(slug)
-	var versions []struct {
-		Version int    `json:"version"`
-		Hash    string `json:"definition_hash"`
-	}
-	if err = comparisonGet(c, routine+"/versions", &versions); err != nil {
-		return err
-	}
 	hashes := map[int]string{}
-	for _, v := range versions {
-		hashes[v.Version] = v.Hash
-	}
-	if hashes[left] == "" || hashes[right] == "" {
-		return errors.New("both published versions are required")
+	for _, v := range []int{left, right} {
+		var archive struct {
+			Version int    `json:"version"`
+			Hash    string `json:"definition_hash"`
+		}
+		if err = comparisonGet(c, routine+"/versions/"+strconv.Itoa(v), &archive); err != nil {
+			return fmt.Errorf("load archived version %d: %w", v, err)
+		}
+		if archive.Version != v || archive.Hash == "" {
+			return fmt.Errorf("invalid archive for version %d", v)
+		}
+		hashes[v] = archive.Hash
 	}
 	identity, err := json.Marshal([]any{c.BaseURL, ws, slug, left, hashes[left], right, hashes[right], sha256.Sum256(raw)})
 	if err != nil {
@@ -277,19 +303,34 @@ func (s *comparisonState) dispatch(c *cli.Client, path, routine string, i int, t
 		}
 		client := c.WithHeader("Idempotency-Key", job.Key).WithHeader("Prefer", "respond-async")
 		resp, err := client.Post(routine+"/run", map[string]any{
-			"inputs": tc.Inputs, "pinned_version": row.Version, "expected_definition_hash": hash,
+			"queue_if_busy": false, "inputs": tc.Inputs, "pinned_version": row.Version, "expected_definition_hash": hash,
 			"metadata": map[string]string{"comparison_id": s.Batch, "case_id": tc.ID, "side": row.Side},
 		})
 		if err == nil {
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				var ack struct {
-					ID string `json:"run_id"`
+					ID      string `json:"run_id"`
+					Status  string `json:"status"`
+					Pending string `json:"pending_id"`
 				}
 				if cli.ReadJSON(resp, &ack) == nil {
+					if ack.ID == "" && ack.Status == "SCHEDULED" && ack.Pending != "" {
+						return fmt.Errorf("server queued pending run %q. Check History and repeat with the same --state after it starts. Do not start a new batch", ack.Pending)
+					}
 					job.ID = ack.ID
 				}
 			} else {
 				resp.Body.Close()
+				switch resp.StatusCode {
+				case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+					// These responses reject the start. Clearing the dispatch restores
+					// eligibility without changing the deterministic key on retry.
+					job.Key = ""
+					if err = s.save(path, false); err != nil {
+						return err
+					}
+					return cli.WithExitCode(fmt.Errorf("start refused (HTTP %d). Resolve the refusal or wait for capacity, then retry with the same --state", resp.StatusCode), (&cli.APIError{Status: resp.StatusCode}).ExitCode())
+				}
 			}
 		}
 	}

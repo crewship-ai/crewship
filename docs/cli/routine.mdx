@@ -662,7 +662,7 @@ A and B run sequentially. Results include case ID, side, pinned version, run ID 
 
 Keep the private state file (mode `0600`) and its adjacent lock on local storage. The checkpoint stores a fingerprint, batch ID, request keys and run IDs. Repeat the same command after interruption. Changing the case file, versions, server, workspace or routine invalidates the checkpoint.
 
-An accepted run is read by ID. If the start response was lost, check History for the reported key and retry with the same state file. Recovery searches the latest 500 records. Without a matching record the command stops to prevent a duplicate. A new state file starts a separate paid comparison.
+An accepted run is read by ID. If the start response was lost, check History for the reported key and retry with the same state file. Recovery searches the latest 500 records. Without a matching record the command stops to prevent a duplicate. Choosing a different `--state` starts a new paid batch. Busy routines refuse the start instead of joining a queue. Wait for capacity and repeat with the same `--state`. If an older server returns a pending ID, wait for that run to appear in History.
 
 ## `crewship routine bench <slug>`
 
