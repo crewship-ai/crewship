@@ -155,15 +155,22 @@ func TestRestrictedOrdinaryRoutineAndDeclaredPageUsePrivateQueue(t *testing.T) {
 	}
 	// A missing dispatch receipt cannot make an authorized result look revoked.
 	// Keep the foreign caller indistinguishable from an unknown job.
-	execOrFatal(t, db, `ALTER TABLE work_items RENAME TO unavailable_work_items`)
 	resultURL := "/api/v1/workspaces/" + workspace + "/restricted-routine-runs/" + jobs["wf-h1"]
-	for actor, want := range map[string]int{"wf-h1": 503, "wf-h2": 404} {
-		rec := request(actor, http.MethodGet, resultURL, "")
-		if rec.Code != want || strings.Contains(rec.Body.String(), "answer-") {
-			t.Fatalf("receipt outage for %s: %d %s", actor, rec.Code, rec.Body.String())
+	// Exercise the dispatch receipt, checkJob authorization and output proof.
+	for _, table := range []string{"work_items", "pipelines", "access_context"} {
+		execOrFatal(t, db, "ALTER TABLE "+table+" RENAME TO unavailable_"+table)
+		for actor, want := range map[string]int{"wf-h1": 503, "wf-h2": 404} {
+			rec := request(actor, http.MethodGet, resultURL, "")
+			if rec.Code != want || strings.Contains(rec.Body.String(), "answer-") || strings.Contains(rec.Body.String(), table) {
+				t.Fatalf("%s outage for %s: %d %s", table, actor, rec.Code, rec.Body.String())
+			}
+		}
+		execOrFatal(t, db, "ALTER TABLE unavailable_"+table+" RENAME TO "+table)
+		rec := request("wf-h1", http.MethodGet, resultURL, "")
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), jobs["wf-h1"]) || !strings.Contains(rec.Body.String(), "answer-wf-h1") {
+			t.Fatalf("poll after %s recovery: %d %s", table, rec.Code, rec.Body.String())
 		}
 	}
-	execOrFatal(t, db, `ALTER TABLE unavailable_work_items RENAME TO work_items`)
 	// Neither execution metadata nor a broad actor can be selected by task JSON.
 	for _, body := range []string{`{"inputs":{"task":"x"},"principal":"wf-h2"}`, `{"inputs":{"task":"x"},"metadata":{"handle":"fake"}}`, `{"inputs":{"task":"x"},"tier_override":"smart"}`} {
 		if rec := request("wf-h1", http.MethodPost, manualPath, body); rec.Code != 400 {

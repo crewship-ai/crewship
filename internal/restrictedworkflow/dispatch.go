@@ -15,6 +15,15 @@ import (
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
+// Missing authority is a denial. A failed query must keep the receipt
+// retryable without returning any output.
+func receiptCheckError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, access.ErrDenied) || errors.Is(err, access.ErrConflict) {
+		return ErrDenied
+	}
+	return err
+}
+
 func (s *Service) checkJob(ctx context.Context, q pipeline.PageActionQuery, j job, handle string) error {
 	if g, err := decodeGraph(j); err == nil && g.Publication != nil {
 		return s.checkPublishedJob(ctx, q, j, handle, g, boundary{})
@@ -33,7 +42,10 @@ func (s *Service) checkJob(ctx context.Context, q pipeline.PageActionQuery, j jo
  JOIN live_access_grants g ON g.member_id=wm.id AND g.resource_kind='agent' AND g.agent_id=ag.id AND g.operation='run'
  JOIN pipelines p ON p.id=? AND p.workspace_id=a.workspace_id AND p.deleted_at IS NULL AND p.status='active' AND p.definition_json=?
  WHERE a.id=? AND a.handle_hash=? AND a.workspace_id=? AND a.principal_id=? AND a.member_id=? AND a.member_revision=? AND a.agent_id=? AND a.chat_id=? AND a.revoked_at IS NULL AND a.completed_at IS NOT NULL AND a.parent_id IS NULL AND a.admission_operation='run' AND a.context_audience=''`, j.Profile, j.Pipeline, j.Recipe, j.Origin, hash(handle), j.Workspace, j.Principal, j.Member, j.Revision, j.Agent, j.Chat).Scan(&one)
-	if err != nil || hash(j.Recipe) != j.RecipeHash {
+	if err != nil {
+		return receiptCheckError(err)
+	}
+	if hash(j.Recipe) != j.RecipeHash {
 		return ErrDenied
 	}
 	if j.SourceFacet != "" {
@@ -51,15 +63,15 @@ func (s *Service) checkJob(ctx context.Context, q pipeline.PageActionQuery, j jo
 		}
 		if right.Kind == "agent" && (right.Operation == "run" || right.Operation == "delegate") {
 			var allowed int
-			if q.QueryRowContext(ctx, `SELECT 1 FROM live_access_grants g JOIN agents a ON a.id=g.agent_id AND a.workspace_id=? AND a.deleted_at IS NULL WHERE g.member_id=? AND g.resource_kind='agent' AND g.agent_id=? AND g.operation=?`, j.Workspace, j.Member, right.ID, right.Operation).Scan(&allowed) != nil {
-				return ErrDenied
+			if err := q.QueryRowContext(ctx, `SELECT 1 FROM live_access_grants g JOIN agents a ON a.id=g.agent_id AND a.workspace_id=? AND a.deleted_at IS NULL WHERE g.member_id=? AND g.resource_kind='agent' AND g.agent_id=? AND g.operation=?`, j.Workspace, j.Member, right.ID, right.Operation).Scan(&allowed); err != nil {
+				return receiptCheckError(err)
 			}
 			continue
 		}
 		if right.Kind == "routine" && right.Operation == "run" {
 			var allowed int
-			if q.QueryRowContext(ctx, `SELECT 1 FROM live_access_grants g JOIN pipelines p ON p.id=g.routine_id AND p.workspace_id=? AND p.deleted_at IS NULL AND p.status='active' WHERE g.member_id=? AND g.resource_kind='routine' AND g.routine_id=? AND g.operation='run'`, j.Workspace, j.Member, right.ID).Scan(&allowed) != nil {
-				return ErrDenied
+			if err := q.QueryRowContext(ctx, `SELECT 1 FROM live_access_grants g JOIN pipelines p ON p.id=g.routine_id AND p.workspace_id=? AND p.deleted_at IS NULL AND p.status='active' WHERE g.member_id=? AND g.resource_kind='routine' AND g.routine_id=? AND g.operation='run'`, j.Workspace, j.Member, right.ID).Scan(&allowed); err != nil {
+				return receiptCheckError(err)
 			}
 			continue
 		}
@@ -67,8 +79,8 @@ func (s *Service) checkJob(ctx context.Context, q pipeline.PageActionQuery, j jo
 			return ErrDenied
 		}
 		var allowed int
-		if q.QueryRowContext(ctx, `SELECT 1 FROM live_access_grants g JOIN projects p ON p.id=g.project_id AND p.workspace_id=? WHERE g.member_id=? AND g.resource_kind='project' AND g.project_id=? AND g.operation='read'`, j.Workspace, j.Member, right.ID).Scan(&allowed) != nil {
-			return ErrDenied
+		if err := q.QueryRowContext(ctx, `SELECT 1 FROM live_access_grants g JOIN projects p ON p.id=g.project_id AND p.workspace_id=? WHERE g.member_id=? AND g.resource_kind='project' AND g.project_id=? AND g.operation='read'`, j.Workspace, j.Member, right.ID).Scan(&allowed); err != nil {
+			return receiptCheckError(err)
 		}
 	}
 	if err = s.checkGraph(ctx, q, j); err != nil {
@@ -85,7 +97,10 @@ func (s *Service) checkJob(ctx context.Context, q pipeline.PageActionQuery, j jo
 		return ErrDenied
 	}
 	var spec string
-	if err = q.QueryRowContext(ctx, `SELECT spec_json FROM pages WHERE id=? AND workspace_id=?`, j.Page.String, j.Workspace).Scan(&spec); err != nil || hash(spec) != j.PageHash {
+	if err = q.QueryRowContext(ctx, `SELECT spec_json FROM pages WHERE id=? AND workspace_id=?`, j.Page.String, j.Workspace).Scan(&spec); err != nil {
+		return receiptCheckError(err)
+	}
+	if hash(spec) != j.PageHash {
 		return ErrDenied
 	}
 	if err = pipeline.CheckDeclaredPageAction(ctx, q, j.Principal, j.Workspace, action); err != nil {
@@ -308,8 +323,11 @@ func (s *Service) Result(ctx context.Context, user, workspace, id string) (Resul
 		j.State = state
 	}
 	handle, err := encryption.Decrypt(j.Handle)
-	if err != nil || s.checkJob(ctx, s.db, j, handle) != nil {
+	if err != nil {
 		return result, ErrDenied
+	}
+	if err = s.checkJob(ctx, s.db, j, handle); err != nil {
+		return result, receiptCheckError(err)
 	}
 	// A temporary failure is distinguishable only after verifying ownership
 	// and current access. No cached output may escape without a receipt.
@@ -320,11 +338,11 @@ func (s *Service) Result(ctx context.Context, user, workspace, id string) (Resul
 	if result.State == "completed" {
 		result.Outputs, err = s.readGraphOutputs(ctx, j)
 		if err != nil {
-			return Result{}, ErrDenied
+			return Result{}, receiptCheckError(err)
 		}
 	}
 	if err = (access.Store{DB: s.db}).CheckContextAttempt(ctx, handle); err != nil {
-		return Result{}, ErrDenied
+		return Result{}, receiptCheckError(err)
 	}
 	return result, nil
 }

@@ -22,7 +22,10 @@ type sealedLeaf struct {
 
 func proofText(ctx context.Context, store access.Store, j job, agent string, proof restricteddispatch.RunProof) (string, error) {
 	entries, err := proof.ReadWorkflow(ctx, store, j.Principal, j.Workspace, agent, j.Chat, j.ID)
-	if err != nil || len(entries) != 1 || len(entries[0].Content) > 32768 {
+	if err != nil {
+		return "", receiptCheckError(err)
+	}
+	if len(entries) != 1 || len(entries[0].Content) > 32768 {
 		return "", ErrDenied
 	}
 	return entries[0].Content, nil
@@ -92,7 +95,10 @@ func (s *Service) graphOutputs(j job, leaf func(string, restricteddispatch.RunPr
 		return outputs, nil
 	}
 	outputs, err := read(g.Root, "")
-	if err != nil || used != len(sealed) {
+	if err != nil {
+		return nil, err
+	}
+	if used != len(sealed) {
 		return nil, ErrDenied
 	}
 	raw, err := json.Marshal(outputs)
