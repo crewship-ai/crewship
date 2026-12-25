@@ -114,7 +114,15 @@ func TestLockLoss_PumpsAfterRequeue_SoOtherAgentsQueuedRowDrains(t *testing.T) {
 	// C can already be FAILED while its completion pump is about to
 	// reclaim B. Keep X busy through that last dispatch as well. Every
 	// nested pump registers its child before the parent dispatch returns.
-	h.WaitDispatches()
+	// The bound only keeps a dispatch that never ends from stalling the package.
+	settled := make(chan struct{})
+	go func() { h.WaitDispatches(); close(settled) }()
+	select {
+	case <-settled:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("dispatches did not settle: idle agent's assignment %q, busy agent's %q",
+			statusOf(t, db, c), statusOf(t, db, b))
+	}
 	if got := statusOf(t, db, c); got != "FAILED" {
 		t.Fatalf("idle agent's assignment = %q, want FAILED from dispatch without an orchestrator", got)
 	}
