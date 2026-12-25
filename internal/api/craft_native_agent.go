@@ -12,6 +12,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/dispatch"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -139,6 +140,8 @@ type craftNativeAgentEntry struct {
 }
 
 type craftNativeAgentManager struct {
+	accessReads *accessreads.Pool
+
 	mu         sync.Mutex
 	human      *craftNativeHTTP
 	documents  *craftNativeDocumentsHTTP
@@ -166,6 +169,13 @@ func newCraftNativeAgentManager(h *craftNativeHTTP, d *craftNativeDocumentsHTTP,
 	m := &craftNativeAgentManager{human: h, documents: d, enabled: cfg.AgentsEnabled, seal: new(byte), entries: make(map[string]*craftNativeAgentEntry), runs: make(map[string]*craftNativeAgentEntry), created: make(map[string]*craftNativeAgentEntry), config: cfg, ctx: ctx, cancel: cancel}
 	if h != nil {
 		h.agents = m
+		if h.pages != nil {
+			m.accessReads = accessreads.New(h.pages.db, [8]accessreads.Query{
+				chataudience.TrustedReceiptQuery, liveArtifactPrincipalQuery,
+				createdDocumentsQuery, originalSessionQuery, privatePageReaderQuery,
+				crewDocumentAccessQuery, contentHumanRoleQuery, artifactCreationPolicyQuery,
+			})
+		}
 	}
 	return m
 }

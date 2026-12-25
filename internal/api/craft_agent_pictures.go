@@ -14,6 +14,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/craftagent"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
@@ -171,6 +172,7 @@ func (p *craftRunPictures) FileQuestion(ctx context.Context, b craftagent.Bindin
 		return "", err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, p.m.human.pages.db, tx)()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	target := craftPictureTarget{page: b.Document.PageID}

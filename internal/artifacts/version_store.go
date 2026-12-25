@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"slices"
 	"time"
 
@@ -183,6 +184,7 @@ func (s *VersionStore) transactionScope(ctx context.Context, k VersionKey, a Ver
 		return err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, s.db, tx)()
 	var synchronous int
 	if err = tx.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&synchronous); err != nil {
 		return err
@@ -278,6 +280,7 @@ func (s *VersionStore) snapshotTransaction(ctx context.Context, k VersionKey, a 
 		return err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, s.db, tx)()
 	actor, err := a(ctx, tx)
 	if err != nil {
 		return err

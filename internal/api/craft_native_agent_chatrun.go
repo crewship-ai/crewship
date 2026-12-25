@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -665,6 +666,7 @@ func (m *craftNativeAgentManager) attachChatRunDocument(ctx context.Context, a *
 		return nil, err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, m.human.pages.db, tx)()
 	pages := m.human.pages
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
 	// With the workspace flag off nothing here exists: the run has no Sheet,

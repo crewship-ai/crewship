@@ -13,6 +13,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/mooring"
@@ -302,6 +303,7 @@ func (m *craftNativeAgentManager) recordCraftAgentTool(ctx context.Context, e *c
 		return "", err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, m.human.pages.db, tx)()
 	notify, id, err := m.appendCraftAgentTool(ctx, tx, e, rec)
 	if err != nil {
 		return "", err

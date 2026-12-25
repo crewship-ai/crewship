@@ -120,6 +120,7 @@ func (m *craftNativeAgentManager) craftAgentTools(w http.ResponseWriter, r *http
 		}
 		unbound()
 	}
+	r = r.WithContext(m.accessReads.Context(r.Context(), m.human.pages.db))
 	gate := &craftNativeChatBuffer{header: http.Header{}}
 	r, allowed := m.human.pages.artifactAgentRequestMode(gate, r, false)
 	if !allowed {

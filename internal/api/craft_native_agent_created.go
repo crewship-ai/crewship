@@ -8,6 +8,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -36,15 +37,17 @@ type craftCreatedDocument struct {
 	Shared bool `json:"-"`
 }
 
-// craftCreatedDocuments lists them, newest first. page narrows it to one.
-func craftCreatedDocuments(ctx context.Context, q pageAuthQueryer, workspace, chat, human, agent, page string) ([]craftCreatedDocument, error) {
-	rows, err := q.QueryContext(ctx, `SELECT c.page_id,p.name,c.application,c.edits_off_at IS NOT NULL,
+const createdDocumentsQuery accessreads.Query = `SELECT c.page_id,p.name,c.application,c.edits_off_at IS NOT NULL,
   p.private_audience=0 OR COALESCE(p.folder_id,'')<>'' OR EXISTS(SELECT 1 FROM crew_shared_documents s WHERE s.page_id=p.id AND s.workspace_id=p.workspace_id)
  FROM artifact_project_origins o
  JOIN craft_agent_created_documents c ON c.page_id=o.page_id AND c.workspace_id=o.workspace_id AND c.state='ready'
  JOIN pages p ON p.id=o.page_id AND p.workspace_id=o.workspace_id AND p.owner_user_id=o.human_user_id AND p.owner_crew_id IS NULL AND p.archived_at IS NULL
  WHERE o.workspace_id=? AND o.chat_id=? AND o.human_user_id=? AND o.agent_id=? AND (?='' OR o.page_id=?)
- ORDER BY c.created_at DESC,c.page_id LIMIT 200`, workspace, chat, human, agent, page, page)
+ ORDER BY c.created_at DESC,c.page_id LIMIT 200`
+
+// craftCreatedDocuments lists them, newest first. page narrows it to one.
+func craftCreatedDocuments(ctx context.Context, q pageAuthQueryer, workspace, chat, human, agent, page string) ([]craftCreatedDocument, error) {
+	rows, err := createdDocumentsQuery.Rows(ctx, q, workspace, chat, human, agent, page, page)
 	if err != nil {
 		return nil, err
 	}
