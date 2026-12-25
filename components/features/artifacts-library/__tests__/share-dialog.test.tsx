@@ -131,17 +131,20 @@ it("offers no expiry, guest or link sharing", async () => {
   expect([...(screen.getByRole("combobox", { name: "Level" }) as HTMLSelectElement).options].map(o => o.textContent)).toEqual(["Edit", "Comment", "Read"])
 })
 
-it("on the server, a downgrade from Edit to Read removes Edit, by query", async () => {
+it("on the server, a downgrade from Edit to Read keeps stronger inherited access visible", async () => {
   flags.mock = false
-  serve([{ subject_type: "user", subject: "ada@example.test", subject_id: "u2", level: "write", live: true }])
+  const direct = { subject_type: "user", subject: "ada@example.test", subject_id: "u2", level: "write", live: true }
+  serve([direct], () => { direct.level = "read"; return undefined }, [OWNER, {
+    ...direct, label: direct.subject, sources: [], effective_permissions: { ...perms(true, true, true), produce: true },
+  }])
   renderDialog()
   await within(list()).findByText("ada@example.test")
   fireEvent.change(within(row("ada@example.test")).getByRole("combobox"), { target: { value: "read" } })
-  await waitFor(() => expect(flags.fetch.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(true))
+  await within(list()).findByText("Effective access is Edit.")
+  expect(within(list()).getByText("Also has producer access.")).toBeTruthy()
   const writes = flags.fetch.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")
   expect(writes.map(([url, init]) => [init.method, init.body ? JSON.parse(init.body) : new URL(url, "http://h").searchParams.toString()])).toEqual([
-    ["PUT", { subject_type: "user", subject: "u2", level: "read" }],
-    ["DELETE", "workspace_id=ws1&subject_type=user&subject=u2&level=write"],
+    ["PUT", { subject_type: "user", subject: "u2", level: "read", replace_levels: ["write"] }],
   ])
 })
 
@@ -169,18 +172,18 @@ const AGENT_GRANT = { subject_type: "agent", subject: "scribe", subject_id: "a1"
 
 it("shows an agent's Propose grant as Can propose, and the owner changes it to Edit", async () => {
   flags.mock = false
-  serve([AGENT_GRANT])
+  const direct = { ...AGENT_GRANT }
+  serve([direct], () => { direct.level = "write"; return undefined })
   renderDialog(item({ ownedByMe: true }))
   await within(list()).findByText("scribe")
   const select = within(row("scribe")).getByRole("combobox", { name: "Level for scribe" }) as HTMLSelectElement
   expect(select.value).toBe("propose")
   expect([...select.options].map(o => o.textContent)).toEqual(["Edit", "Can propose", "Read"])
   fireEvent.change(select, { target: { value: "write" } })
-  await waitFor(() => expect(flags.fetch.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(true))
+  await waitFor(() => expect(flags.fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(true))
   const writes = flags.fetch.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")
   expect(writes.map(([url, init]) => [init.method, init.body ? JSON.parse(init.body) : new URL(url, "http://h").searchParams.toString()])).toEqual([
-    ["PUT", { subject_type: "agent", subject: "a1", level: "write" }],
-    ["DELETE", "workspace_id=ws1&subject_type=agent&subject=a1&level=propose"],
+    ["PUT", { subject_type: "agent", subject: "a1", level: "write", replace_levels: ["propose"] }],
   ])
 })
 

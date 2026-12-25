@@ -29,7 +29,7 @@ function harness(run: (api: SharingApi) => Promise<unknown>, first: unknown = he
     const method = init?.method ?? "GET"
     if (method === "GET" && reads++ === 0) return firstRead
     sent.push({ human: state.human, method })
-    return Promise.resolve(json(method === "GET" ? held : { acl: [], acl_version: 1 }))
+    return Promise.resolve(json(method === "GET" ? { grants: [{ subject_type: "user", subject_id: "reader", level: "read", live: true }] } : { acl: [], acl_version: 1 }))
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   const wrapper = ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -94,6 +94,6 @@ describe("sharing writes stay with the session that started them", () => {
     await waitFor(() => expect(state.fetch).toHaveBeenCalledTimes(1))
     await release()
     await waitFor(() => expect(hook.result.current.isSuccess).toBe(true))
-    expect(sent).toEqual([{ human: "A", method: "PUT" }, { human: "A", method: "DELETE" }])
+    expect(sent).toEqual([{ human: "A", method: "PUT" }, { human: "A", method: "GET" }])
   })
 })

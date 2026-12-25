@@ -84,6 +84,8 @@ export interface AccessEntry {
   /** The crew whose membership opens it (via `crew`). */
   crew?: string
   /** A grant the server keeps but does not honour today, and why. */
+  effective?: ShareLevel
+  produce?: boolean
   inactive?: string
 }
 
@@ -257,7 +259,8 @@ function creatorAgent(body: unknown): CreatorAgent | null {
 }
 
 /** One row per path that is not a grant: owner, role, owning crew, folder. */
-function accessRows(subjects: unknown[], folder: LibraryItem["folder"]): { rows: AccessEntry[]; labels: Map<string, string> } {
+function accessRows(subjects: unknown[], folder: LibraryItem["folder"]) {
+  const effective = new Map<string, Pick<AccessEntry, "effective" | "produce">>()
   const rows: AccessEntry[] = []
   const labels = new Map<string, string>()
   for (const raw of subjects) {
@@ -268,6 +271,10 @@ function accessRows(subjects: unknown[], folder: LibraryItem["folder"]): { rows:
     const withheld = id === "withheld"
     const label = withheld ? WITHHELD : str(raw.label) || id
     labels.set(`${type}:${id}`, label)
+    if (isRecord(raw.effective_permissions)) {
+      const level = type === "user" && permissionLevel(raw.effective_permissions)
+      effective.set(`${type}:${id}`, { ...(level && { effective: level }), ...(raw.effective_permissions.produce === true && { produce: true }) })
+    }
     if (type === "agent" || !Array.isArray(raw.sources)) continue
     for (const source of raw.sources) {
       if (!isRecord(source)) continue
@@ -283,7 +290,7 @@ function accessRows(subjects: unknown[], folder: LibraryItem["folder"]): { rows:
       else rows.push({ ...base, via: "role" })
     }
   }
-  return { rows, labels }
+  return { rows, labels, effective }
 }
 
 /** One row per subject that holds a grant: its strongest live level, or the inert one and why. */
@@ -350,8 +357,8 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
       throw unreadable("access list (too many pages)")
     }
     const [, grants] = await Promise.all([readSubjects(), call(`${page(item.slug)}/grants?${ws}&recipient_options=1`, { signal })])
-    const { rows, labels } = accessRows(subjects, item.folder)
-    return { entries: [...rows, ...directGrants(grantRows(grants), labels)], recipients: recipientLevels(grants) }
+    const { rows, labels, effective } = accessRows(subjects, item.folder)
+    return { entries: [...rows, ...directGrants(grantRows(grants), labels).map(entry => ({ ...entry, ...effective.get(entryKey(entry)) }))], recipients: recipientLevels(grants) }
   }
 
   async function access(item: LibraryItem, signal?: AbortSignal) {
@@ -375,8 +382,8 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
     return { slug, defaultAudience: null, entries, agents, recipientLevels: recipientLevels(body) }
   }
 
-  const put = (slug: string, type: AccessSubjectType, id: string, level: AccessLevel) =>
-    call(`${page(slug)}/grants?${ws}`, JSON_INIT("PUT", { subject_type: type, ...(type === "workspace" ? {} : { subject: id }), level }))
+  const put = (slug: string, type: AccessSubjectType, id: string, level: AccessLevel, held?: AccessLevel[]) =>
+    call(`${page(slug)}/grants?${ws}`, JSON_INIT("PUT", { subject_type: type, ...(type === "workspace" ? {} : { subject: id }), level, ...(held?.length && { replace_levels: held }) }))
   const remove = (slug: string, type: AccessSubjectType, id: string, level: AccessLevel) =>
     call(`${page(slug)}/grants?${grantQuery(type, id, level)}`, { method: "DELETE" })
 
@@ -385,28 +392,24 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
     capabilities: HTTP_CAPABILITIES,
     access, accessDetails,
     async share(item, input) {
-      // A grant row is keyed by level, so a change is: add the new level, then take the others away.
-      const held = heldLevels(await readGrants(item.slug), input.subjectType, input.subjectId)
-      let added = false
+      const { subjectType, subjectId, level } = input
+      const held = heldLevels(await readGrants(item.slug), subjectType, subjectId)
       try {
-        await put(item.slug, input.subjectType, input.subjectId, input.level)
-        added = true
-        for (const level of held) {
-          if (level !== input.level) await remove(item.slug, input.subjectType, input.subjectId, level)
-        }
+        await put(item.slug, subjectType, subjectId, level, held)
+        if (!held.length) return
       } catch (error) {
-        if (!added && error instanceof SharingError && error.status < 500 && error.status !== 408) throw error
-        // A lost response can follow a committed write. Read once without replaying either write.
-        const current = await readGrants(item.slug).catch(() => null)
-        if (current) {
-          const levels = heldLevels(current, input.subjectType, input.subjectId)
-          const live = heldLevels(current.filter(g => g.live), input.subjectType, input.subjectId)
-          if (levels.length === 1 && live.includes(input.level)) return
-          const remaining = live.find(level => level !== input.level)
-          if (remaining) throw new SharingError(`${input.label} still has ${ACCESS_LEVEL_LABEL[remaining]}. Check access before trying again.`, 409)
-        }
-        throw new SharingError("We couldn’t confirm the change. Reopen sharing to check access.", 503)
+        if (error instanceof SharingError && error.status < 500 && error.status !== 408) throw error
       }
+      // A lost response can follow a commit. Older servers may ignore replace_levels.
+      const current = await readGrants(item.slug).catch(() => null)
+      if (current) {
+        const levels = heldLevels(current, subjectType, subjectId)
+        const live = heldLevels(current.filter(g => g.live), subjectType, subjectId)
+        if (levels.length === 1 && live.includes(level)) return
+        const remaining = live.find(other => other !== level)
+        if (remaining) throw new SharingError(`${input.label} still has ${ACCESS_LEVEL_LABEL[remaining]}. Check access before trying again.`, 409)
+      }
+      throw new SharingError("We couldn’t confirm the change. Reopen sharing to check access.", 503)
     },
     async revoke(item, type, id) {
       // Each human level by name: an agent's produce grant on the same subject is not this dialog's.

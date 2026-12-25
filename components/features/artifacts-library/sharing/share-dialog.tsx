@@ -198,6 +198,8 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-medium">{shownLabel(entry, humanId)}</p>
                 <p className="text-micro text-muted-foreground">{accessVia(entry)}{locked && entry.via !== "owner" ? ` · ${locked}` : ""}</p>
+                {grant?.effective && grant.effective !== grant.level && <p className="text-micro text-foreground">Effective access is {ACCESS_LEVEL_LABEL[grant.effective]}.</p>}
+                {grant?.produce && <p className="text-micro text-foreground">Also has producer access.</p>}
                 {more && <p className="text-micro text-muted-foreground">{more}</p>}
                 {unopened && <p className="text-micro text-foreground">{unopened}</p>}
               </div>
