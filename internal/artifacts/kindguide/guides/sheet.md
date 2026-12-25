@@ -151,14 +151,13 @@ answer names what grew (`extended`), what leaves the new cells out
 (`not_counted`; it misses a `SUM(B2,C2)` further away), lookups by a column
 number (`check_formulas`) and changed results
 (`changed_results`, `not_checked` for the time and random numbers): put right
-what should change and tell the person. A new row right under the
+what should change and tell the person by cell. A new row right under the
 heading does not look like the list; use `formats`. Delete only
 what the person asked for, and name to them every sheet, chart, row and
 column that went.
-If no offered tool makes the change, say so first. Without
-`edit_workbook` you can still write values with `write_range`; charts,
-sheets or widths may need a newer Sheet from an administrator. Do not make a
-second file.
+If no offered tool makes the change, say so first; it may need a newer Sheet
+from an administrator. Without `edit_workbook`, still write values with
+`write_range` if it is offered. Do not make a second file.
 
 For a workbook another program made, `edit_workbook` takes only `formats`,
 `widths` and `freeze`: its schema says so.
