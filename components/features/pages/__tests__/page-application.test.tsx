@@ -52,6 +52,7 @@ it("removes cached executable content when authorization fails or Page data disa
 it("does not flash the panel fallback while publication metadata is loading", () => {
   state.query.data = null; state.query.isPending = true
   const { rerender } = render(<PageApplicationView {...props} />)
+  expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true")
   expect(screen.getByRole("status").textContent).toContain("Loading application")
   expect(screen.queryByText("Panel view")).toBeNull()
   state.query.data = { publication: null, can_publish: false }; state.query.isPending = false

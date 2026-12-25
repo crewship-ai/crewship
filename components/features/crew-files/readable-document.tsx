@@ -25,7 +25,7 @@ const RETRY_MS = 5_000
 /** The first slide, and how many there are: hidden ones and those past the server's limit are left out. */
 type Deck = { slides: number; hidden: number; more: number }
 type Shown = { version: string; picture: string; deck?: Deck } | { version: string; pdf: string; bytes: Uint8Array<ArrayBuffer>; missing: [kind: string, count: number][]; unchecked: number }
-type Answer = { state: "shown"; shown: Shown } | { state: "pending"; retryMs: number } | { state: "none" }
+type Answer = { state: "shown"; shown: Shown } | { state: "pending"; retryMs: number } | { state: "recheck" } | { state: "none" }
 
 /** The server refused: this person may not read the document, or no longer. */
 class ViewRefused extends Error {}
@@ -39,7 +39,7 @@ async function readView(workspaceId: string, pageId: string, applicationId: stri
   const slides = applicationId === "deckcraft", pictures = slides || applicationId === "figcraft"
   const get = async (pdf?: string) => {
     const response = await apiFetch(viewURL(workspaceId, pageId, pictures ? "preview" : "craft/view", { ...(pdf && { pdf }), ...(slides && { slide: "1" }) }), { signal })
-    // The bytes of a version that has just been replaced are gone; the next answer names the new one.
+    // A missing PDF does not tell us whether the document is still available.
     if (pdf && response.status === 404) return null
     if ([401, 403, 404].includes(response.status)) throw new ViewRefused()
     if (!response.ok) throw new Error(`view: ${response.status}`)
@@ -61,7 +61,7 @@ async function readView(workspaceId: string, pageId: string, applicationId: stri
   if (body.state !== "ready" || typeof body.pdf !== "string" || !/^[0-9a-f]{64}$/.test(body.pdf)) return { state: "none" }
   const held = before?.state === "shown" && "pdf" in before.shown && before.shown.pdf === body.pdf ? before.shown.bytes : undefined
   const response = held ? null : await get(body.pdf)
-  if (!held && !response) return { state: "pending", retryMs: 1000 }
+  if (!held && !response) return { state: "recheck" }
   return { state: "shown", shown: { version, pdf: body.pdf, bytes: held ?? new Uint8Array(await response!.arrayBuffer()),
     missing: object(body.missing) ? Object.entries(body.missing).filter((item): item is [string, number] => count(item[1])) : [],
     unchecked: count(body.unchecked_dimensions) ? body.unchecked_dimensions : 0 } }
@@ -136,6 +136,7 @@ function ReadableDocumentSession({ scope, workspaceId, pageId, applicationId, na
     queryFn: ({ client, queryKey, signal }) => readView(workspaceId, pageId, applicationId, client.getQueryData<Answer>(queryKey), signal),
     retry: false, gcTime: 0, staleTime: 0, refetchOnWindowFocus: "always", refetchIntervalInBackground: false,
     refetchInterval: ({ state }) => state.status === "error" ? (state.error instanceof ViewRefused ? false : RETRY_MS)
+      : state.data?.state === "recheck" ? 1000
       : state.data?.state === "pending" ? state.data.retryMs : state.data?.state === "shown" ? RECHECK_MS : false,
   })
   const { data, error, refetch } = query
@@ -150,7 +151,8 @@ function ReadableDocumentSession({ scope, workspaceId, pageId, applicationId, na
   const [kept, setKept] = useState<Shown>()
   const answered = data?.state === "shown" ? data.shown : undefined
   useEffect(() => { if (answered) setKept(answered) }, [answered])
-  const shown = answered ?? kept
+  const rechecking = data?.state === "recheck"
+  const shown = rechecking ? undefined : answered ?? kept
 
   const [broken, setBroken] = useState(false)
   const [late, setLate] = useState(false)
@@ -167,6 +169,14 @@ function ReadableDocumentSession({ scope, workspaceId, pageId, applicationId, na
   useLayoutEffect(() => { sinks.current = { onVersion, onUnavailable } })
   useEffect(() => { if (unavailable) sinks.current.onUnavailable() }, [unavailable])
   const [painted, setPainted] = useState<Extract<Shown, { pdf: string }>>()
+  // Hide both the drawing and its version before paint. Repeated missing
+  // responses use the interval above instead of a tight refetch loop.
+  useLayoutEffect(() => {
+    if (!rechecking) return
+    setKept(undefined)
+    setPainted(undefined)
+    void refetch()
+  }, [rechecking, refetch])
   // Equal digests reuse the canvas. Until a different PDF finishes, keep its
   // predecessor’s version and drawing warnings together.
   const visible = shown && "pdf" in shown && painted?.pdf !== shown.pdf ? painted : shown
@@ -176,7 +186,7 @@ function ReadableDocumentSession({ scope, workspaceId, pageId, applicationId, na
   const preparing = useLongWait(waiting)
   const updating = useLongWait(!waiting && !error && data?.state === "pending")
   if (unavailable) return null
-  if (!shown) return <p role="status" className={preparing ? "p-4 text-sm text-muted-foreground" : "sr-only"}>Preparing the document…{late && " It shows here by itself. To work in it now, choose Edit."}</p>
+  if (!shown) return <p role="status" aria-busy="true" className={preparing ? "p-4 text-sm text-muted-foreground" : "sr-only"}>Preparing the document…{late && " It shows here by itself. To work in it now, choose Edit."}</p>
   const drawing = applicationId === "cadcraft" ? WORDS.en.drawing : null
   const notes = drawing && visible && "pdf" in visible ? [drawing.check,
     visible.missing.length > 0 ? `${drawing.lacks} ${visible.missing.map(([kind, n]) => `${drawing.missing[kind] ?? drawing.missing.other} (${n})`).join(", ")}.` : "",
@@ -186,7 +196,7 @@ function ReadableDocumentSession({ scope, workspaceId, pageId, applicationId, na
   if (deck?.more) notes.push(`The first ${deck.slides} slides are shown.`)
   return <div data-testid="readable-document" data-version={version} className="flex min-h-0 flex-1 flex-col">
     {error && version && <p role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground">Showing version {version}. We couldn’t check for updates. Retrying…</p>}
-    {!error && data?.state === "pending" && <p role="status" className={updating ? "border-b px-3 py-1.5 text-xs text-muted-foreground" : "sr-only"}>A newer version is being prepared. It shows here by itself.</p>}
+    {!error && data?.state === "pending" && <p role="status" aria-busy="true" className={updating ? "border-b px-3 py-1.5 text-xs text-muted-foreground" : "sr-only"}>A newer version is being prepared. It shows here by itself.</p>}
     {notes.length > 0 && <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">{notes.join(" ")}</p>}
     {"pdf" in shown
       ? <PdfCanvas bytes={shown.bytes} words={FILE_WORDS} onRendered={() => setPainted(shown)} onFailed={() => setBroken(true)} />

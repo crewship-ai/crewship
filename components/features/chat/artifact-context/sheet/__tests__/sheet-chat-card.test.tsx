@@ -27,7 +27,10 @@ describe("SheetChatCard", () => {
   it("reserves the card without flashing a placeholder for a fast read", () => {
     usePage.mockReturnValue({ page: null, loading: true, notFound: false })
     render(<SheetChatCard activity={done} turnStreaming={false} />)
-    expect(screen.getByTestId("sheet-chat-card")).toHaveClass("invisible")
+    const card = screen.getByTestId("sheet-chat-card")
+    expect(card).toHaveAttribute("aria-busy", "true")
+    expect(card).not.toHaveClass("invisible")
+    expect(card.firstElementChild).toHaveClass("invisible")
   })
 
   beforeEach(() => { cleanup(); usePage.mockReset() })

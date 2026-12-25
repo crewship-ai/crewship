@@ -81,7 +81,7 @@ function PageApplicationViewSession({ scope, workspaceId, slug, page, fallback, 
   useLayoutEffect(() => () => onAvailableChange?.(false), [onAvailableChange])
   if (!browserSupported) return <>{hasApplication && <p role="status" className="px-4 text-sm">{pageBrowserRequirement}</p>}{fallback}</>
   if (versionMismatch) return <><p role="status" className="px-4 text-sm">Application versions are not synchronized. Showing panels until they agree.</p>{fallback}</>
-  if (hasApplication && !query.isError && (query.isPending || (query.data?.publication && !opened))) return <div role="status" className="flex min-h-0 flex-1 items-center justify-center text-sm" style={{ backgroundColor: theme.background, color: theme.muted }}><span className={longOpening ? undefined : "sr-only"}>Loading application…</span></div>
+  if (hasApplication && !query.isError && (query.isPending || (query.data?.publication && !opened))) return <div role="status" aria-busy="true" className="flex min-h-0 flex-1 items-center justify-center text-sm" style={{ backgroundColor: theme.background, color: theme.muted }}><span className={longOpening ? undefined : "sr-only"}>Loading application…</span></div>
   if (!available || !opened) return <>{query.error && <p role="alert" className="px-4 text-sm text-destructive">{query.error.message}</p>}{fallback}</>
   const changed = opened.publication?.version !== query.data?.publication?.version
   return <div className="flex min-h-0 flex-1 flex-col">

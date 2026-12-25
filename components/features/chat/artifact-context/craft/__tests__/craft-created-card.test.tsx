@@ -35,7 +35,10 @@ describe("the card of a document the agent created", () => {
   it("reserves the card without flashing a placeholder for a fast read", () => {
     page.value = { page: null, loading: true, notFound: false }
     show(false)
-    expect(screen.getByTestId("craft-created-card")).toHaveClass("invisible")
+    const card = screen.getByTestId("craft-created-card")
+    expect(card).toHaveAttribute("aria-busy", "true")
+    expect(card).not.toHaveClass("invisible")
+    expect(card.firstElementChild).toHaveClass("invisible")
   })
 
   let editsOn = true

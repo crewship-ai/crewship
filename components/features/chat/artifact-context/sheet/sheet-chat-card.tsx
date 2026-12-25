@@ -68,9 +68,11 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
     </div>
   }
   if (loading) {
-    return <div className={showLoading ? CRAFT_CHAT_CARD : `${CRAFT_CHAT_CARD} invisible`} aria-busy="true" aria-label="Loading Sheet" data-testid="sheet-chat-card">
-      <Skeleton className="size-8 rounded-[28%]" />
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5"><Skeleton className="h-4 w-40" /><Skeleton className="h-3 w-28" /></div>
+    return <div className={CRAFT_CHAT_CARD} aria-busy="true" aria-label="Loading Sheet" data-testid="sheet-chat-card">
+      <div className={showLoading ? "contents" : "contents invisible"}>
+        <Skeleton className="size-8 rounded-[28%]" />
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5"><Skeleton className="h-4 w-40" /><Skeleton className="h-3 w-28" /></div>
+      </div>
     </div>
   }
   if (!page || notFound || (page.artifactKind !== "sheet" && page.nativeCraftApplication !== "gridcraft")) {

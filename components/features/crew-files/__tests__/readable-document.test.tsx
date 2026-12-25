@@ -127,6 +127,28 @@ describe("a PDF, a drawing or a design beside the chat", () => {
     expect(await screen.findByTestId("native-editor")).toBeInTheDocument()
   })
 
+  it("clears the drawing and version on missing PDF bytes while it rechecks metadata", async () => {
+    serve(1)
+    openPage("cadcraft")
+    await screen.findByTestId("pdf")
+    await waitFor(() => expect(currentOpenDocument("chat-1")?.version).toBe(1))
+    let resume!: (answer: Response) => void
+    const metadata = new Promise<Response>(resolve => { resume = resolve })
+    m.fetch.mockClear()
+    m.fetch.mockResolvedValueOnce(json({ state: "ready", version: "2", pdf: digest(2) }))
+      .mockResolvedValueOnce(json({}, 404)).mockReturnValueOnce(metadata)
+    act(() => publishAgentVersion({ pageId: "page-1", version: "2" }))
+    await waitFor(() => expect(screen.queryByTestId("pdf")).toBeNull())
+    expect(currentOpenDocument("chat-1")?.version).toBeUndefined()
+    expect(screen.getByText("Preparing the document…")).toHaveAttribute("aria-busy", "true")
+    expect(m.fetch).toHaveBeenCalledTimes(3)
+    expect(m.fetch.mock.calls[1][0]).toContain("pdf=" + digest(2))
+    expect(m.fetch.mock.calls[2][0]).not.toContain("pdf=")
+    serve(3)
+    resume(json({ state: "ready", version: "3", pdf: digest(3) }))
+    expect(await screen.findByTestId("pdf")).toHaveTextContent("version 3")
+  })
+
   it("follows a version the agent saves and keeps the earlier one until it is ready", async () => {
     serve(1)
     openPage("cadcraft")
