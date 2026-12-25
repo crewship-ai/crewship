@@ -237,3 +237,44 @@ func TestRoutineStepRunRunE_NoAuth(t *testing.T) {
 		t.Errorf("expected not-logged-in, got %v", err)
 	}
 }
+
+func TestRoutineStepRunUnknownNeedsConfirmation(t *testing.T) {
+	t.Setenv("CREWSHIP_CONFIG", filepath.Join(t.TempDir(), "cli-config.yaml"))
+	client := cli.NewClient("https://example.test", "token", "cabcdefghijklmnopqrs")
+	calls := 0
+	attempt := func(confirm string) error {
+		_, err := runLiveStep(client, "routine", "publish", confirm, func() (*cli.StepRunResult, error) {
+			calls++
+			if calls <= 2 {
+				return nil, &cli.APIError{Status: 502, Detail: "secret"}
+			}
+			return &cli.StepRunResult{StepID: "publish", StepType: "http"}, nil
+		})
+		return err
+	}
+	code := func(err error) string {
+		t.Helper()
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("expected safe uncertainty warning, got %v", err)
+		}
+		_, id, ok := strings.Cut(err.Error(), "--confirm-repeat ")
+		if !ok || len(id) != 32 {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first := code(attempt(""))
+	if code(attempt("")) != first || code(attempt("wrong")) != first || calls != 1 {
+		t.Fatal("unconfirmed repeat")
+	}
+	second := code(attempt(first))
+	if first == second || code(attempt(first)) != second || calls != 2 {
+		t.Fatal("stale confirmation reused")
+	}
+	if err := attempt(second); err != nil || calls != 3 {
+		t.Fatal(err, calls)
+	}
+	if err := attempt(second); err == nil || calls != 3 {
+		t.Fatal("confirmation reused after success")
+	}
+}

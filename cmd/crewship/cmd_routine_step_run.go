@@ -13,12 +13,18 @@ package main
 // /pipelines/{slug}/step_run.
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/writerlease"
 )
 
 var (
@@ -34,7 +40,10 @@ var routineStepRunCmd = &cobra.Command{
 no upstream steps, no DAG, no persisted run record — and print its output +
 validation verdict (+ cost, for agent_run).
 
-This is not a sandbox. External writes and model costs can occur.
+External writes and model costs can occur. If the result is unknown, check
+the external system first. The CLI blocks another execution of this step
+under the same local configuration until you supply --confirm-repeat with
+the attempt ID shown in the warning. Confirmation starts a new live execution.
 
 Supports agent_run, http, script, and transform steps (#1423 item 3 — the
 "unit test for a step" used to cover only agent_run, leaving the cheapest,
@@ -83,7 +92,10 @@ bookkeeping is skipped).`,
 		}
 
 		client := newAPIClient()
-		res, err := client.StepRunRoutine(cmd.Context(), slug, stepID, inputs, outputs, stepRunTierOverride)
+		confirm, _ := cmd.Flags().GetString("confirm-repeat")
+		res, err := runLiveStep(client, slug, stepID, confirm, func() (*cli.StepRunResult, error) {
+			return client.WithSinglePost().StepRunRoutine(cmd.Context(), slug, stepID, inputs, outputs, stepRunTierOverride)
+		})
 		if err != nil {
 			return err
 		}
@@ -134,6 +146,72 @@ bookkeeping is skipped).`,
 		fmt.Println(indent(prettyOutput(res.Output), "  "))
 		return nil
 	},
+}
+
+// A step has no server-side run record. Keep a local marker even across a
+// crash, without persisting inputs, upstream outputs or model responses.
+func runLiveStep(client *cli.Client, slug, step, confirm string, run func() (*cli.StepRunResult, error)) (*cli.StepRunResult, error) {
+	path, err := commandAttemptPath(client, "step-run", slug, step)
+	if err != nil {
+		return nil, err
+	}
+	lease, err := writerlease.Acquire(path + ".lock")
+	if err != nil {
+		return nil, errors.New("cannot lock this step attempt; check for another live execution")
+	}
+	defer lease.Close()
+	var previous string
+	raw, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		if confirm != "" {
+			return nil, errors.New("no matching unresolved step attempt; nothing executed")
+		}
+	case err != nil || json.Unmarshal(raw, &previous) != nil || len(previous) != 32:
+		return nil, errAttemptState
+	default:
+		if _, err := hex.DecodeString(previous); err != nil {
+			return nil, errAttemptState
+		}
+		if previous != confirm {
+			return nil, unknownStepOutcome(previous)
+		}
+	}
+	var nonce [16]byte
+	rand.Read(nonce[:])
+	id := hex.EncodeToString(nonce[:])
+	if previous == "" {
+		if err := saveCommandAttempt(path, id); err != nil {
+			return nil, err
+		}
+	} else {
+		// Replace atomically so a crash cannot clear the previous warning.
+		next := path + "." + id
+		if err := saveCommandAttempt(next, id); err != nil {
+			return nil, err
+		}
+		if os.Rename(next, path) != nil {
+			_ = os.Remove(next)
+			return nil, errAttemptState
+		}
+	}
+	result, err := run()
+	var apiErr *cli.APIError
+	if errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != 408 && previous == "" {
+		_ = os.Remove(path)
+		return nil, fmt.Errorf("step-run refused (HTTP %d)", apiErr.Status)
+	}
+	if err != nil || result == nil || result.StepID != step || result.StepType == "" {
+		return nil, unknownStepOutcome(id)
+	}
+	if os.Remove(path) != nil {
+		return nil, errors.New("live step completed but its local marker remains; do not repeat")
+	}
+	return result, nil
+}
+
+func unknownStepOutcome(id string) error {
+	return fmt.Errorf("live step outcome unknown (attempt %s); no server run record exists. Check external writes and model charges. Only to execute again, use --confirm-repeat %s", id, id)
 }
 
 // parseInputFixture reads the --input fixture: an inline JSON object, or
@@ -198,5 +276,6 @@ func init() {
 	routineStepRunCmd.Flags().StringVar(&stepRunInput, "input", "", "input fixture: JSON object inline or @file.json")
 	routineStepRunCmd.Flags().StringVar(&stepRunOutputs, "outputs", "", "seed upstream {{ steps.X.output }}: JSON object step_id→output, inline or @file.json")
 	routineStepRunCmd.Flags().StringVar(&stepRunTierOverride, "tier-override", "", "override the step tier (trivial|fast|moderate|smart)")
+	routineStepRunCmd.Flags().String("confirm-repeat", "", "Confirm a new live execution after checking the named unresolved attempt")
 	pipelineCmd.AddCommand(routineStepRunCmd)
 }
