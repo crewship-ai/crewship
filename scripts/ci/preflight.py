@@ -259,6 +259,27 @@ class Checks:
         return 1 if any(s == 'FAIL' for _, s, _ in self.rows) else 2 if any(s == 'CI' for _, s, _ in self.rows) else 0
 
 
+def repository_contracts(checks, paths):
+    """Check committed inputs before generators or the broader Go selection run."""
+    # The documentation tests also read real CLI callers as source fixtures.
+    cli_fixtures = {'cmd/crewship/' + name for name in (
+        'cmd_crew_budget.go', 'cmd_routine_templates.go', 'cmd_feedback.go', 'api_helpers.go')}
+    if any(p == OPENAPI or p.startswith(('docs/', 'scripts/docs-inventory/'))
+           or re.fullmatch(r'internal/api/router(?:_[^/]+)?[.]go', p)
+           or p in cli_fixtures for p in paths):
+        checks.command('Documentation contracts', ['go', 'test', './scripts/docs-inventory', '-count=1'])
+
+    # Both guards parse production source files themselves. Running each file
+    # directly avoids linking the entire CLI or API test binary.
+    sources = [p for p in paths if p.endswith('.go') and not p.endswith('_test.go')]
+    tags = 'cmd/crewship/cli_yaml_tag_guard_test.go'
+    if tags in paths or any(Path(p).parent == Path('cmd/crewship') for p in sources):
+        checks.command('CLI JSON/YAML tags', ['go', 'test', './' + tags, '-count=1'])
+    audit = 'internal/api/audit_logs_writer_guard_test.go'
+    if audit in paths or any(p.startswith(('internal/', 'cmd/')) for p in sources):
+        checks.command('Audit log writers', ['go', 'test', './' + audit, '-count=1'])
+
+
 def go_lint(checks, base):
     # The disposable clone may have a different origin/main. Use the resolved
     # comparison commit even when the caller supplied a local branch.
@@ -317,6 +338,7 @@ def vitest(checks, paths):
 
 def preflight(checks, paths, base):
     checks.check('Changelog Guard', lambda: changelog_guard(base))
+    repository_contracts(checks, paths)
     routing = plan.classify(paths)
     scripts = []
     checks.check('Shell inventory', lambda: scripts.extend(shell_inventory(checks, Path('.github/workflows/ci.yml').read_text())))

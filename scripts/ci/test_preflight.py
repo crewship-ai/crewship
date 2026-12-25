@@ -151,6 +151,29 @@ class Preflight(unittest.TestCase):
                 if other:
                     self.assertIn('second failure', out.getvalue())
 
+    def test_repository_contracts_follow_source_inputs(self):
+        docs = call('Documentation contracts', ['go', 'test', './scripts/docs-inventory', '-count=1'])
+        tags = call('CLI JSON/YAML tags', ['go', 'test', './cmd/crewship/cli_yaml_tag_guard_test.go', '-count=1'])
+        audit = call('Audit log writers', ['go', 'test', './internal/api/audit_logs_writer_guard_test.go', '-count=1'])
+        for paths, expected in [
+            (['internal/api/openapi.gen.json'], [docs]),
+            (['docs/api-reference/openapi.mdx', 'docs/removed.md'], [docs]),
+            (['scripts/docs-inventory/cli-parity-exemptions.txt'], [docs]),
+            (['internal/api/router.go'], [docs, audit]),
+            (['internal/api/router_admin.go', 'internal/api/openapi.gen.json', 'docs/a.md'], [docs, audit]),
+            (['cmd/crewship/cmd_inspect.go', 'cmd/crewship/cmd_doctor.go'], [tags, audit]),
+            (['cmd/crewship/api_helpers.go'], [docs, tags, audit]),
+            (['internal/api/sheet_recalculation.go', 'cmd/other/main.go'], [audit]),
+            (['cmd/crewship/cli_yaml_tag_guard_test.go'], [tags]),
+            (['internal/api/audit_logs_writer_guard_test.go'], [audit]),
+            (['cmd/crewship/sub/a.go'], [audit]),
+            (['docs-old/a.md', 'internal/api/routerish_test.go', 'cmd/crewship/a_test.go', 'README.md'], []),
+        ]:
+            with self.subTest(paths=paths):
+                checks = Mock(spec=preflight.Checks)
+                preflight.repository_contracts(checks, paths)
+                self.assertEqual(checks.command.call_args_list, expected)
+
     def test_go_lint_uses_selected_base_for_diff_checks_only(self):
         checks = Mock(spec=preflight.Checks)
         base = 'a' * 40
