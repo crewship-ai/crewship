@@ -20,6 +20,26 @@ ROOT = Path(__file__).resolve().parents[2]
 OPENAPI = 'internal/api/openapi.gen.json'
 
 
+# Keep the exceptions exact. New Shell checks run locally by default.
+LINUX_SCRIPTS = {
+    'scripts/changelog-guard-test.sh': 'The changelog fixtures use GNU sed -i.',
+    'scripts/demo-test.sh': 'The local ShellCheck 0.12 reports SC2337 on the existing demo pipeline.',
+    'scripts/dev-sh-test.sh': 'The staleness fixtures need GNU touch relative dates.',
+    'scripts/go-toolchain-pin-test.sh': 'The pin mismatch fixture uses GNU sed -i.',
+    'scripts/onboarding-gate-test.sh': 'The pull_request pipeline fails under macOS pipefail.',
+    'scripts/test-harness-lib-test.sh': 'The private success receipt fixture fails on macOS.',
+}
+
+
+def run_shell(checks, scripts, platform):
+    for args in scripts:
+        reason = LINUX_SCRIPTS.get(args[1])
+        if platform != 'linux' and reason:
+            checks.record(args[1], 'CI', detail=reason)
+        else:
+            checks.command(args[1], args)
+
+
 def output(*args, **kwargs):
     return subprocess.check_output(args, text=True, **kwargs).strip()
 
@@ -193,8 +213,10 @@ def preflight(checks, paths, base):
         pool.submit(checks.command, 'actionlint', ['actionlint', '-shellcheck=', '-pyflakes='])
         if fmt:
             pool.submit(checks.command, 'gofmt', ['gofmt', '-l', *fmt], silent=True)
-    for args in scripts:
-        checks.command(args[1], args)
+    run_shell(checks, scripts, sys.platform)
+    if sys.platform != 'linux':
+        checks.record('Mooring compiler inventory', 'CI', detail='The Go fixtures require the linux build tag.')
+        checks.record('Native atime header', 'CI', detail='The C fixture requires Linux mount flags.')
     checks.command('CI Python tests', [sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts/ci', '-p', 'test_*.py'])
     checks.command('Repository invariants', ['go', 'run', './scripts/agents-invariants'])
     checks.command('Host paths tests', ['go', 'test', './scripts/host-paths', '-count=1'])

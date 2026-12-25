@@ -155,6 +155,7 @@ class ActualRunnerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unsupported tagged test declaration"):
                     runner.cases()
 
+    @unittest.skipUnless(sys.platform == 'linux', 'The Go fixtures require the linux build tag.')
     def test_compiler_visible_r1_declarations_cannot_evade_inventory(self):
         variants = {
             "indented": ("", "//go:build linux && mooring_rust_integration", "  func TestOmitted(tb *testing.T) {}\n"),

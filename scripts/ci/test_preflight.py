@@ -32,6 +32,21 @@ class Preflight(unittest.TestCase):
         with self.assertRaises(ValueError):
             preflight.shell_commands(workflow.replace('new-check.sh', 'new-check.sh && true'))
 
+    def test_linux_runs_every_shell_script_and_other_hosts_only_defer_known_scripts(self):
+        commands = preflight.shell_commands(Path('.github/workflows/ci.yml').read_text())
+        self.assertLessEqual(set(preflight.LINUX_SCRIPTS), {args[1] for args in commands})
+        commands.append(['bash', 'scripts/new-check.sh'])
+        for platform in ('linux', 'darwin'):
+            with self.subTest(platform=platform):
+                checks = Mock(spec=preflight.Checks)
+                preflight.run_shell(checks, commands, platform)
+                deferred = {} if platform == 'linux' else preflight.LINUX_SCRIPTS
+                self.assertEqual(checks.command.call_args_list,
+                                 [call(args[1], args) for args in commands if args[1] not in deferred])
+                self.assertEqual(checks.record.call_args_list,
+                                 [call(args[1], 'CI', detail=deferred[args[1]])
+                                  for args in commands if args[1] in deferred])
+
     def test_go_lint_uses_selected_base_for_diff_checks_only(self):
         checks = Mock(spec=preflight.Checks)
         base = 'a' * 40
