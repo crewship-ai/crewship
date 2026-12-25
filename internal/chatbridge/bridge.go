@@ -1397,6 +1397,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 					"crew_slug", info.CrewSlug, "error", enqErr)
 				status = "failed"
 				queueState = "failed"
+			} else if res.Status == "pending" {
+				status = "pending"
+				queueState = "waiting"
 			} else if res.AlreadyRunning {
 				status = "running"
 				queueState = "already_running"
@@ -1481,6 +1484,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 					evtContent = notRunEnvironmentMissing
 				}
 			}
+		} else if queueState == "waiting" {
+			evtContent = "Your workspace is waiting for a build slot. Your message will run automatically when the workspace is ready."
 		} else {
 			// Actionable, not alarming: this is the first time (or the first
 			// time since its cached image was pruned) that %s needs a build

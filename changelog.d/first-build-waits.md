@@ -1,0 +1,1 @@
+- **The first chat message now waits for a free build slot.** When a workspace reaches its build limit, the chat shows that setup is queued and sends the saved message automatically once the environment is ready.

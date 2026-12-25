@@ -156,6 +156,25 @@ func TestProvisioningFirstMessageWaitsForCapacity(t *testing.T) {
 	}
 }
 
+func TestProvisioningFirstMessageStopsWhileStartBudgetIsFull(t *testing.T) {
+	h, ws, crew, _ := resumeTestRig(t, skipCfg)
+	limit := ratelimitcfg.Int(ratelimitcfg.KeyProvMaxStartsPerMin)
+	for range limit {
+		h.rateLimiter.recentStarts[ws] = append(h.rateLimiter.recentStarts[ws], time.Now())
+	}
+	res, err := h.EnqueueForCrew(t.Context(), crew, ws)
+	if err != nil || res.Status != "pending" {
+		t.Fatalf("first build should wait for the start budget: %+v, %v", res, err)
+	}
+	h.Stop()
+	if !waitForBackgroundWork(5 * time.Second) {
+		t.Fatal("pending first build did not stop")
+	}
+	if h.jobs[crew].Status != "failed" || h.rateLimiter.running[ws] != 0 || len(h.rateLimiter.recentStarts[ws]) != limit {
+		t.Fatal("shutdown should cancel the pending build without taking a slot")
+	}
+}
+
 func TestProvisioningLatestWaitsForCapacity(t *testing.T) {
 	h, ws, id := covProvRig(t, &covCommitClient{}, `{"image":"ubuntu:24.04"}`)
 	previous := &ProvisionJob{CrewID: id, Status: "completed"}
