@@ -46,29 +46,39 @@ it("updates the open App from Read to Edit and clears its form and snapshot on r
   expect(screen.queryByLabelText("House")).toBeNull()
   expect(screen.queryByRole("button", { name: "Save visit" })).toBeNull()
   const call = { type: "tool_call", id: "c1", content: "artifact_publish",
-    metadata: { input: { slug: "weekly", base_version: 2, manifest: "PRIVATE" } } } as unknown as TurnPart
+    metadata: { input: { slug: "weekly", base_version: 2, files: [
+      { path: "app.json", content: JSON.stringify({ ...app, screens: [{ ...app.screens[0], title: "PRIVATE" }] }) },
+    ] } } } as unknown as TurnPart
   const publishing = renderHook(({ workspace, live }) => useRunningAppPublish([{ call }], workspace, live),
     { initialProps: { workspace: "team", live: true } })
-  expect(document.body.innerHTML).not.toMatch(/PRIVATE|saving the app/)
+  expect(document.body.innerHTML).not.toMatch(/PRIVATE|updating Week|saving the app/)
   expect(screen.getByTestId("agent-working")).toHaveTextContent("Showing version 2")
   access = "edit"
   await refresh()
   expect(await screen.findByLabelText("House")).toBeEnabled()
   expect(screen.getByRole("button", { name: "Save visit" })).toBeEnabled()
+  const input = screen.getByLabelText("House")
+  const viewport = input.closest<HTMLElement>(".overflow-auto")!
+  viewport.scrollTop = 73
   const count = request.mock.calls.length
-  expect(screen.getByTestId("agent-working")).toHaveTextContent("The agent is saving the app…")
+  expect(screen.getByTestId("agent-working")).toHaveTextContent("The agent is updating Week…")
   publishing.rerender({ workspace: "other", live: true })
-  expect(document.body.innerHTML).not.toMatch(/PRIVATE|saving the app/)
+  expect(document.body.innerHTML).not.toMatch(/PRIVATE|updating Week|saving the app/)
+  expect(screen.getByLabelText("House")).toBe(input)
+  expect(viewport.scrollTop).toBe(73)
   publishing.rerender({ workspace: "team", live: false })
-  expect(document.body.innerHTML).not.toMatch(/PRIVATE|saving the app/)
+  expect(document.body.innerHTML).not.toMatch(/PRIVATE|updating Week|saving the app/)
   publishing.rerender({ workspace: "team", live: true })
+  expect(input.closest(".overflow-auto")).toBe(viewport)
+  expect(viewport.scrollTop).toBe(73)
+  expect(document.body.innerHTML).not.toContain("PRIVATE")
   expect(request.mock.calls).toHaveLength(count)
   access = "revoked"
   await refresh()
   expect(await screen.findByText("You can't open this artifact")).toBeVisible()
   expect(screen.queryByLabelText("House")).toBeNull()
   expect(screen.queryByText("Visit schedule")).toBeNull()
-  expect(document.body.innerHTML).not.toMatch(/PRIVATE|saving the app|Showing version/)
+  expect(document.body.innerHTML).not.toMatch(/PRIVATE|updating Week|saving the app|Showing version/)
   expect(client.getQueriesData({ queryKey }).some(([, data]) => data !== undefined)).toBe(false)
   // Opening the editor can request a local draft key by POST. No App mutation is needed.
   const writes = request.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")

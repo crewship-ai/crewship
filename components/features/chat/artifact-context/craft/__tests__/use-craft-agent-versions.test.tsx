@@ -108,3 +108,18 @@ it("tracks simultaneous calls per workspace and document and clears each finishe
   rerender({ tools: [b], live: false })
   expect(shown.current).toEqual([undefined, undefined, undefined])
 })
+
+it("finishing Y does not promote an older call on X over another agent", () => {
+  const step = (id: string, doc: string) => ({ call: { id, type: "tool_call", content: "craft_call", metadata: { input: { doc, tool: "rewrite_paragraph", params: { paragraph: 0 } } } } as unknown as TurnPart })
+  const x = step("x", "X"), y = step("y", "Y"), other = step("x", "X")
+  const first = renderHook(({ tools }) => useRunningCraftCall(tools, true, "Alex", "w"), { initialProps: { tools: [x, y] } })
+  const second = renderHook(() => useRunningCraftCall([other], true, "Bea", "w"))
+  const { result: label } = renderHook(() => useCraftAgentActivity("X", "wordcraft", "w"))
+  expect(label.current).toMatch(/^Bea /)
+  first.rerender({ tools: [x] })
+  expect(label.current).toMatch(/^Bea /)
+  second.unmount()
+  expect(label.current).toMatch(/^Alex /)
+  first.unmount()
+  expect(label.current).toBeUndefined()
+})

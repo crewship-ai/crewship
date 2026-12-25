@@ -223,6 +223,8 @@ function AssistantTurn(props: V5TurnProps) {
   const partialSaved = runView?.kind === "interrupted" && !!runView.savedNote
   const onContinue = runView?.kind === "interrupted" && !runView.canContinue ? undefined : props.onContinue
   const streaming = !!turn.isStreaming
+  const activityLive = streaming && !stopping && runView?.kind !== "interrupted" && runView?.kind !== "stopped"
+    && turn.turnState !== "interrupted" && turn.turnState !== "cancelled" && !turn.metadata?.interrupted
   const artifactCards = useArtifactToolCardsEnabled()
   const sheetCards = useSheetCardsWorkspace() !== null
   const audit = useSheetRunAudit(sheetCards && !streaming ? workspaceId : undefined, chatId, turn.runId)
@@ -236,10 +238,10 @@ function AssistantTurn(props: V5TurnProps) {
 
   // A change the agent saved reaches the open editor, and opens the document when none is open.
   const craftTools = grouped.flatMap(node => node.kind === "activity" ? node.tools : node.kind === "part" ? [{ call: node.part }] : [])
-  useRunningAppPublish(grouped.flatMap(node => node.kind === "artifact" ? [node.tool] : node.kind === "activity" ? node.tools : []), workspaceId, streaming && !stopping)
+  useRunningAppPublish(grouped.flatMap(node => node.kind === "artifact" ? [node.tool] : node.kind === "activity" ? node.tools : []), workspaceId, activityLive)
   useCraftAgentVersions(craftTools)
   useOpenChangedDocument(craftTools, streaming)
-  useRunningCraftCall(craftTools, streaming && !stopping, agentName, workspaceId)
+  useRunningCraftCall(craftTools, activityLive, agentName, workspaceId)
   const { runId } = turn
   useEffect(() => { if (streaming && runId) noteLiveRun(runId) }, [streaming, runId])
 

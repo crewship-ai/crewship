@@ -3,7 +3,7 @@
 // document (publishCraftAgentVersion → the editor host's CraftAgentEditorTarget),
 // once per version: the chat card is one of the two sources, the document's
 // event stream (agent_version) the other; the editor ignores what it already shows.
-import { useEffect } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import { useSheetPanel } from "../sheet/sheet-panel-context"
 import type { TurnPart } from "@/hooks/use-chat"
 import { craftAgentVersionOfToolResult, publishCraftAgentVersion } from "@/lib/mooring/craft-agent-tools"
@@ -35,18 +35,30 @@ export function useOpenChangedDocument(tools: readonly { call: TurnPart; result?
 
 /** Each active call belongs to its own document, even within a single turn. */
 export function useRunningCraftCall(tools: readonly { call: TurnPart; result?: TurnPart }[], live: boolean, agentName?: string, workspaceId?: string) {
-  const steps = live ? tools.flatMap(({ call, result }) => {
+  const steps = useMemo(() => live ? tools.flatMap(({ call, result }) => {
     if (!isTool(toolName(call), "craft_call") || toolOutcomeOf(call, result) || (call.activity && call.activity.state !== "running")) return []
     const { doc, tool, params, copy_as } = toolInputOf(call)
     if (typeof doc !== "string" || !doc || typeof tool !== "string" || copy_as) return []
     const { page, slide, paragraph, after } = (params ?? {}) as Record<string, unknown>
     return [{ id: call.id, doc, tool, params: { page, slide, paragraph, after } }]
-  }) : []
-  const key = JSON.stringify(steps)
+  }) : [], [live, tools])
+  // Keep the insertion order of calls which are still running. In particular,
+  // finishing a step in another document must not promote this turn's older call.
+  const active = useRef(new Map<string, () => void>())
   useEffect(() => {
-    const ends = steps.map(step => noteCraftAgentCall(step.doc, step.id, { tool: step.tool, params: step.params, agentName }, workspaceId))
-    return () => ends.forEach(end => end())
-  }, [key, workspaceId, agentName]) // eslint-disable-line react-hooks/exhaustive-deps -- key contains only the displayed step fields
+    const calls = active.current
+    return () => { calls.forEach(end => end()); calls.clear() }
+  }, [])
+  useEffect(() => {
+    const calls = active.current
+    const next = new Map(steps.map(step => [JSON.stringify([workspaceId, agentName, step]), step]))
+    for (const [key, end] of calls) {
+      if (!next.has(key)) { end(); calls.delete(key) }
+    }
+    for (const [key, step] of next) {
+      if (!calls.has(key)) calls.set(key, noteCraftAgentCall(step.doc, step.id, { tool: step.tool, params: step.params, agentName }, workspaceId))
+    }
+  }, [steps, agentName, workspaceId])
   const pair = live && !steps.length ? tools.findLast(({ call }) => call.type === "tool_call") : undefined
   const outcome = pair && toolOutcomeOf(pair.call, pair.result)
   const last = outcome && !outcome.isError && toolResultJSON(outcome)?.status === "saved" ? pair?.call : undefined

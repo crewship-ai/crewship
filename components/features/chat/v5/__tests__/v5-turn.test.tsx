@@ -11,6 +11,7 @@ vi.mock("../../messages/message-sheets", () => ({ MessageSheets: () => null }))
 vi.mock("@/hooks/use-chat-decision-answer", () => ({ useChatDecisionAnswer: () => ({ answer: vi.fn(), recovery: null, reviewConflict: vi.fn(), message: "" }) }))
 vi.mock("../thread/v5-turn-actions", () => ({ V5TurnActions: ({ onAnswerAgain, meta }: { onAnswerAgain?: () => void; meta?: string | null }) => <div data-testid="actions">{onAnswerAgain && <button type="button" onClick={onAnswerAgain}>Answer again</button>}{meta}</div> }))
 
+import { useCraftAgentActivity } from "@/lib/craft-agent-activity"
 import { V5Turn } from "../thread/v5-turn"
 import { messagesToTurns } from "@/hooks/use-chat"
 import { composeMessageWithAttachments } from "@/lib/attachment-message"
@@ -22,6 +23,18 @@ const base = { isLast: true, agentId: "a1", agentName: "Ledger", chatId: "c1", w
 const t = (extra: Partial<ChatTurn>): ChatTurn => ({ id: "t1", role: "assistant", parts: [], timestamp: at, ...extra } as ChatTurn)
 
 describe("V5Turn", () => {
+  it.each(["interrupted", "stopped", "stopping", "offline"] as const)("clears the current step on %s even with stale streaming data", state => {
+    const turn = t({ isStreaming: true, parts: [part({ id: "c", type: "tool_call", content: "craft_call",
+      metadata: { tool_name: "craft_call", input: { doc: "doc", tool: "insert_table" } } })] })
+    function Activity() { return <span data-testid="step">{useCraftAgentActivity("doc", "wordcraft", "w1")}</span> }
+    const show = (end: boolean) => <><Activity /><V5Turn {...base} turn={{ ...turn, isStreaming: !(end && state === "offline") }} stopping={end && state === "stopping"}
+      runView={end && (state === "stopped" || state === "interrupted") ? { kind: state, label: "" } : { kind: "working", label: "" }} /></>
+    const view = render(show(false))
+    expect(screen.getByTestId("step")).toHaveTextContent("Ledger is adding a table")
+    view.rerender(show(true))
+    expect(screen.getByTestId("step")).toBeEmptyDOMElement()
+  })
+
   it("shows Crewship's network continuation as a notice, and the same words typed by a person as their bubble", () => {
     const words = "The requested network access is active. Continue the work that was waiting for it."
     const { unmount } = render(<V5Turn {...base} turn={t({ id: "msg_network_cq_1", role: "user", parts: [part({ id: "u", type: "text", content: words })] })} />)
