@@ -55,8 +55,11 @@ const vacant={can_edit:true,holder:null,mine:false,generation:null,can_write:fal
 let refuseFile=false,refuse:Array<{code:string;count:number;part?:string;element?:string;check?:string}>|null,wires:NativeStructuredPort[],revision:string,sent:Array<Record<string,unknown>>,opened:{calculated:boolean;warnings:Array<{code:string;count:number}>},adapters:NativeEditorPort[],seen:GridcraftNativePortOptions[]
 // What the server says about the formula results; undefined: this server cannot say.
 let calculation:ReturnType<typeof vi.fn<NonNullable<NativeDocumentClient['calculation']>>>|undefined
+let rejectActionOpen=false
+let lineHandler: NativeDocumentClient['sheetAction']
 function makeClient(format:'xlsx'|'xlsm'){
  return {
+  sheetAction:lineHandler,
   ...(calculation?{calculation}:{}),restore:vi.fn<NativeDocumentClient['restore']>(),
   open:vi.fn().mockResolvedValue({sessionId:'diagnostic-session',applicationId:'gridcraft'}),
   read:vi.fn().mockResolvedValue({version:'3',bytes:workbook,applicationId:'gridcraft',...(serverBuild?{engineBuild:serverBuild}:{}),format,fileName:`Plan.${format}`,size:String(workbook.length),contentHash:'sha256:'+'0'.repeat(64),enginePin:'a'.repeat(64),editorBundle:'b'.repeat(64),editorURL:`https://editor.example/b/${'b'.repeat(64)}/index.html`,quota:{usedBytes:'1',limitBytes:'9999',warning:false,retention:'keep-all'}}),
@@ -114,7 +117,7 @@ beforeEach(()=>{
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{const hash=digest(algorithm,data);hashes.push(hash);return hash})
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
- calculation=undefined;entries.read.mockReset().mockResolvedValue(null);entries.touched=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;cellValues.percent=false;cellValues.of=undefined;cellValues.ids=undefined;cellOpenNow=undefined;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;saveDelay=undefined;laterEditors=false;adoptVersionRefusal=undefined;adoptVersionDirty=false;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
+ rejectActionOpen=false;lineHandler=undefined;calculation=undefined;entries.read.mockReset().mockResolvedValue(null);entries.touched=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;cellValues.percent=false;cellValues.of=undefined;cellValues.ids=undefined;cellOpenNow=undefined;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;saveDelay=undefined;laterEditors=false;adoptVersionRefusal=undefined;adoptVersionDirty=false;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
  mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
@@ -137,6 +140,7 @@ beforeEach(()=>{
     }
     else if(m.type==='gridcraft:save-request'&&refuse)wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,code:'fidelity_loss',error:"would drop charts in 'Q3'",parts:refuse,...(refuseFile?{bytes:new Uint8Array([0x50,0x4b,9,9]).buffer}:{})}})
     else if(m.type==='gridcraft:save-request')wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,document:'doc',revision,name:'Plan.xlsx',format:'xlsx',bytes:new Uint8Array([0x50,0x4b,3,laterEditors&&wires.indexOf(wire)>0?5:4,Number(revision)]).buffer,...(entries.touched?{touched:entries.touched}:{})}})
+    else if(m.type==='gridcraft:open'&&rejectActionOpen)wire.onmessage?.({data:{type:'gridcraft:opened',requestId:m.requestId,code:'open_failed',error:'invalid'}})
     else if(m.type==='gridcraft:open')wire.onmessage?.({data:{type:'gridcraft:opened',requestId:m.requestId,document:'doc',revision:'1',format:(m.name as string).endsWith('.xlsm')?'xlsm':'xlsx',calculated:opened.calculated,warnings:opened.warnings}})
    },m.type==='gridcraft:adopt-merged'?adoptDelay:m.type==='gridcraft:save-request'?saveDelay?.()??0:0)
   }}
@@ -1103,6 +1107,89 @@ describe('workbook file helpers',()=>{
 
 describe('saving a workbook file',()=>{
  const owned={...vacant,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'1',can_write:true,acquired_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:00:00Z'}
+ it.each(['lease','chat','lost response','newer head','bad hash','protected','refused save','open failed','undo','unsaved cell','delete','large output','later cell'])('personal line action with %s',async scenario=>{
+  entries.touched=[];opened.calculated=true;realtimeCapabilities=true
+  let version='3'
+  const bytes=scenario==='large output'?new Uint8Array(8*1024*1024+1):new Uint8Array([0x50,0x4b,3,4,8])
+  const receipt={version:'4',baseVersion:'3',operationId:'lines:sha256:'+'1'.repeat(64),contentHash:'sha256:'+createHash('sha256').update(bytes).digest('hex')}
+  const writes:unknown[]=[]
+  lineHandler=async(_gen,_signal,request)=>{
+   if(!request)return Response.json({version,sheets:['Data'],actions:{insert_rows:{available:scenario!=='protected'},delete_columns:{available:scenario==='delete'}}})
+   if(typeof request!=='string'){
+    writes.push(request)
+    if(request.action==='undo'){
+     version='5'
+     const snapshot=await client.read()
+     client.read.mockResolvedValue({...snapshot,version,bytes:workbook})
+     return Response.json({...receipt,baseVersion:'4',version,contentHash:'sha256:'+createHash('sha256').update(workbook).digest('hex')})
+    }
+    version='4'
+    rejectActionOpen=scenario==='open failed'
+    const snapshot=await client.read()
+    client.read.mockResolvedValue({...snapshot,version:scenario==='newer head'?'5':'4',bytes:scenario==='bad hash'?workbook:bytes})
+    if(scenario==='lost response')throw Error('offline')
+   }
+   return Response.json(receipt)
+  }
+  if(['lease','unsaved cell','later cell'].includes(scenario))await editing()
+  else await mount('xlsx',undefined,'chat-1','1')
+  const initialFrames=wires.length
+  const previous=document.querySelector('iframe')!
+  let overlap=false
+  if(scenario==='large output'){
+   const container=previous.parentElement!
+   const append=container.append.bind(container)
+   vi.spyOn(container,'append').mockImplementation((...nodes)=>{
+    overlap=previous.isConnected
+    append(...nodes)
+   })
+  }
+  const button=screen.queryByRole('button',{name:'Rows & columns'})
+  if(scenario==='protected'){expect(button).toBeNull();return}
+  fireEvent.click(button!);await settle()
+  if(scenario==='delete'){
+   fireEvent.change(screen.getByLabelText('Action'),{target:{value:'delete_columns'}})
+   fireEvent.change(screen.getByLabelText('Delete columns'),{target:{value:'B:C'}})
+   fireEvent.click(screen.getByText('Review deletion'));await settle()
+   expect(writes).toHaveLength(0)
+   fireEvent.click(screen.getByText('Confirm deletion'));await settle(2000)
+   expect(writes[0]).toMatchObject({action:'delete_columns',range:'B:C'})
+   return
+  }
+  if(scenario==='unsaved cell'){
+   entries.touched=["'Data'!B2"];revision='2'
+   act(()=>wires.at(-1)!.onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+  }
+  fireEvent.change(screen.getByLabelText('Before row'),{target:{value:'2'}})
+  if(scenario==='refused save')refuse=[{code:'outside_edit_scope',count:1}]
+  fireEvent.click(screen.getByRole('button',{name:'Save and insert'}));await settle(2000)
+  if(scenario==='unsaved cell'){expect(client.save).toHaveBeenCalledOnce();expect(writes).toHaveLength(0);return}
+  if(scenario==='refused save'){expect(writes).toHaveLength(0);return}
+  expect(writes,document.body.textContent??'').toHaveLength(1)
+  expect(writes[0]).toMatchObject({baseVersion:'3',action:'insert_rows',sheet:'Data',range:'2',count:1})
+  if(scenario==='bad hash'||scenario==='newer head'||scenario==='open failed'){
+   expect(document.querySelector('iframe')).not.toBeNull()
+   expect(screen.getByText('Refresh view')).toBeVisible()
+   expect(sent.filter(m=>m.type==='gridcraft:set-access').at(-1)?.readOnly).toBe(true)
+   return
+  }
+  expect(wires).toHaveLength(initialFrames+1)
+  if(scenario==='large output')expect(overlap).toBe(false)
+  expect(sent.filter(m=>m.type==='gridcraft:set-access').at(-1)?.readOnly).toBe(false)
+  expect(screen.getByText(/Saved. The Sheet reopened/)).toBeVisible()
+  if(scenario==='undo'){
+   fireEvent.click(screen.getByText('Rows & columns'));await settle()
+   fireEvent.click(screen.getByText('Undo last row or column change'));await settle(2000)
+   expect(writes[1]).toMatchObject({baseVersion:'4',action:'undo',undoOf:receipt.operationId})
+   expect(screen.getByText('Change undone.')).toBeVisible()
+  }
+  if(scenario==='later cell'){
+   entries.touched=["'Data'!B3"];revision='2'
+   act(()=>wires.at(-1)!.onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+   await settle(12000)
+   expect(client.save.mock.calls.at(-1)?.[0]).toMatchObject({baseVersion:'4'})
+  }
+ })
  async function editing(){
   await mount()
   client.leaseAction.mockImplementation(async(action:string)=>{if(action==='acquire')client.lease.mockResolvedValue(owned);return owned})
