@@ -46,6 +46,7 @@ export function useCommentDraft(key: string | null, enabled: boolean): CommentDr
     const move = (next: Partial<Opening>) => setState(previous => previous.id === id && previous.status === "reading" ? { ...previous, ...next } : previous)
     return openArtifactDraft(key, {
       read: text => move({ status: "ready", text }),
+      recover: text => move({ status: "unsaved", text }),
       failed: revoked => move({ status: revoked ? "revoked" : "failed" }),
     })
   }, [reading, key, id])

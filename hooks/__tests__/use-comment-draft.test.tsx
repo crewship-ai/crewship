@@ -5,7 +5,7 @@ import type { CommentDraft } from "../use-comment-draft"
 
 vi.mock("@/lib/local-draft-seal", () => ({
   createLocalDraftCipher: async () => ({ seal: async (text: string) => text, open: async (text: string) => text, close() {} }),
-  forgetLocalDraftPage() {}, isSealedLocalDraft: () => true, LocalDraftReadRevoked: class extends Error {},
+  forgetLocalDraftPage() {}, isSealedLocalDraft: (value: string) => value !== "legacy plaintext", LocalDraftReadRevoked: class extends Error {},
 }))
 
 type Row = [string, string, string, string]
@@ -109,4 +109,18 @@ it("two tabs writing at once are not merged: the last write is what stays", asyn
   expect(one.result.current.text).toBe("From the first tab")
   expect(disk.get(KEY)?.text).toBe("From the second tab")
   expect((await openTab()).result.current.text).toBe("From the second tab")
+})
+
+it("offers a plaintext copy without saving over it when migration is unavailable", async () => {
+  const name = "artifact-viewer-comment:me:ws:page"
+  vi.mocked(localStorage.getItem).mockImplementation(key => key === name ? "legacy plaintext" : null)
+  try {
+    const tab = await openTab()
+    expect(tab.result.current.text).toBe("legacy plaintext")
+    expect(tab.result.current.status).toBe("unsaved")
+    await type(tab, "my edit")
+    await accepted(tab, tab.result.current.submitted())
+    expect(disk.size).toBe(0)
+    expect(localStorage.removeItem).not.toHaveBeenCalledWith(name)
+  } finally { vi.mocked(localStorage.getItem).mockReturnValue(null) }
 })
