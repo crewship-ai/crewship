@@ -97,6 +97,7 @@ func (m *versionsServer) call(method, suffix string) *versionsCall {
 
 func versionsSetup(t *testing.T) *versionsServer {
 	t.Helper()
+	t.Setenv("CREWSHIP_CONFIG", filepath.Join(t.TempDir(), "cli-config.yaml"))
 	m := &versionsServer{}
 	srv := httptest.NewServer(m.handler())
 	t.Cleanup(srv.Close)
@@ -570,4 +571,71 @@ func TestChatStartFormTemporaryInput(t *testing.T) {
 		t.Fatal("accepted a missing attachment")
 	}
 	checkTemp(0)
+}
+
+func TestChatRetryUsesOriginalSelection(t *testing.T) {
+	for _, cmd := range []*cobra.Command{chatAnswerAgainCmd, chatEditLastCmd} {
+		t.Run(cmd.Name(), func(t *testing.T) {
+			m := versionsSetup(t)
+			original := m.handler()
+			var posts, heads int
+			var key, body string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/messages") {
+					heads++
+					if heads > 1 {
+						http.Error(w, "changed", 409)
+						return
+					}
+				}
+				if r.Method == "POST" {
+					posts++
+					raw, _ := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(strings.NewReader(string(raw)))
+					if posts == 1 {
+						key, body = r.Header.Get("Idempotency-Key"), string(raw)
+						w.Header().Set("Location", "/duplicate")
+						http.Error(w, "secret text", 307)
+						return
+					}
+					if key == "" || key != r.Header.Get("Idempotency-Key") || body != string(raw) {
+						t.Error("selection or key changed")
+					}
+				}
+				original.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			cliCfg.Server = srv.URL
+			setFlag(t, cmd, "agent", "atlas")
+			if cmd == chatEditLastCmd {
+				setFlag(t, cmd, "text", "secret text")
+				setFlag(t, cmd, "idempotency-key", "private-key")
+			}
+			run := func() error { return cmd.RunE(cmd, []string{"c_abc123"}) }
+			if err := run(); err == nil || !strings.Contains(err.Error(), "unknown") || strings.Contains(err.Error(), "secret") {
+				t.Fatal(err)
+			}
+			files, _ := filepath.Glob(filepath.Join(filepath.Dir(os.Getenv("CREWSHIP_CONFIG")), "attempts", "*.json"))
+			if len(files) != 1 {
+				t.Fatal(files)
+			}
+			record, err := os.ReadFile(files[0])
+			if err != nil || strings.Contains(string(record), "secret text") || strings.Contains(string(record), "private-key") || strings.Contains(string(record), "fake-token") {
+				t.Fatal("unsafe record")
+			}
+			if cmd == chatEditLastCmd {
+				setFlag(t, cmd, "text", "different")
+				if err := run(); err == nil {
+					t.Fatal("accepted changed edit")
+				}
+				setFlag(t, cmd, "text", "secret text")
+			}
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			if heads != 1 || posts != 2 {
+				t.Fatal(heads, posts)
+			}
+		})
+	}
 }

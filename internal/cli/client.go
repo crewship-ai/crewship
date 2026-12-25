@@ -18,6 +18,7 @@ import (
 
 // Client is the HTTP client for the crewship API, used by the CLI.
 type Client struct {
+	postOnce    bool
 	BaseURL     string
 	Token       string
 	WorkspaceID string
@@ -288,7 +289,16 @@ func (c *Client) Do(method, path string, body interface{}) (*http.Response, erro
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := c.HTTPClient.Do(req)
+	transport := c.HTTPClient
+	if c.postOnce && method == http.MethodPost {
+		// In particular, Go can otherwise replay an Idempotency-Key POST
+		// on a reused connection, or follow a 307/308 with its body.
+		req.GetBody = nil
+		once := *transport
+		once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		transport = &once
+	}
+	resp, err := transport.Do(req)
 	if err != nil {
 		return nil, &ConnectionError{Err: err}
 	}
@@ -520,6 +530,13 @@ func (c *Client) resolveWorkspaceSlug(ctx context.Context, slug string) (string,
 // Get sends an HTTP GET request to the given API path.
 func (c *Client) Get(path string) (*http.Response, error) {
 	return c.Do("GET", path, nil)
+}
+
+// WithSinglePost disables redirects and body replay for JSON mutations.
+func (c *Client) WithSinglePost() *Client {
+	clone := *c
+	clone.postOnce = true
+	return &clone
 }
 
 // Post sends an HTTP POST request to the given API path with a JSON body.
