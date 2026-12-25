@@ -777,7 +777,7 @@ function ConnectedSetupChat({
         )}
         {proposalPrepError && !proposal && (
           <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
-            <p>We couldn’t load the crew preview. No crew was created. Try the preview again or choose a template.</p>
+            <p>We couldn’t load the crew preview. Try the preview again or choose a template.</p>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button type="button" size="sm" onClick={() => {
                 proposalRequestRef.current = null

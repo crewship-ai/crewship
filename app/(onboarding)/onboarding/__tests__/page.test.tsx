@@ -204,8 +204,28 @@ it.each(["setup", "skip"])("recovers from a network error during %s", async (act
   expect(mocks.router.push).not.toHaveBeenCalled()
   expect(screen.getByRole("button", { name: "Skip setup" })).toBeEnabled()
 })
-it("redirects when another tab completed setup first", async () => {
+it("keeps a template conflict open and retries with another name", async () => {
+  mocks.api.mockImplementation(async (path: string) => reply({ code: "crew_slug_conflict" }, path.endsWith("/setup") ? 409 : 200))
+  await template(); click("Launch")
+  const input = await screen.findByLabelText("Different crew name")
+  expect(mocks.router.push).not.toHaveBeenCalled()
+  expect(screen.getByRole("button", { name: "Launch" })).toBeDisabled()
+  fireEvent.change(input, { target: { value: "New team" } })
+  mocks.api.mockImplementation(async () => reply({}))
+  click("Launch")
+  await screen.findByRole("heading", { name: "Your crew is ready" })
+  const requests = mocks.api.mock.calls.filter(([path]) => path.endsWith("/setup"))
+  expect(requests).toHaveLength(2)
+  expect(JSON.parse(requests[1][1].body)).toMatchObject({ crew_name: "New team" })
+})
+it("does not interpret an unknown conflict as completion", async () => {
   mocks.api.mockImplementation(async (path: string) => reply({}, path.endsWith("/setup") ? 409 : 200))
+  await template(); click("Launch")
+  await screen.findByRole("alert")
+  expect(mocks.router.push).not.toHaveBeenCalled()
+})
+it("redirects when another tab completed setup first", async () => {
+  mocks.api.mockImplementation(async (path: string) => reply({ code: "onboarding_completed" }, path.endsWith("/setup") ? 409 : 200))
   await template(); click("Launch"); await waitFor(() => expect(mocks.router.push).toHaveBeenCalledWith("/"))
 })
 it.each(["workspace", "credential"])("disables navigation while %s is being persisted", async (kind) => {

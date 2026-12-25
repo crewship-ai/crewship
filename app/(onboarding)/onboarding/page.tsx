@@ -129,6 +129,7 @@ export default function OnboardingPage() {
   const [onboardingWorkspaceId, setOnboardingWorkspaceId] = useState<string | null>(null)
   const [persistingWorkspace, setPersistingWorkspace] = useState(false)
   const [language, setLanguage] = useState<string>("English")
+  const [replacementName, setReplacementName] = useState<string | null>(null)
   const [crewSlug, setCrewSlug] = useState<CrewTemplateSlug | null>(null)
   // Step 3's two paths. "chat" is the new default — a conversation with the
   // setup agent that ends in a proposal (docs/prd/conversational-onboarding.md
@@ -578,7 +579,8 @@ export default function OnboardingPage() {
       return runtimeOk && adapterReady && (savedCredentialSelected || apiKey.trim().length >= 8 || isLocalModel(model))
     }
     if (step === 3) {
-      return crewMode === "template" ? crewSlug !== null : createdCrews.length > 0 || existingCrewCount > 0
+      if (crewMode === "template") return crewSlug !== null && (replacementName === null || !!replacementName.trim())
+      return createdCrews.length > 0 || existingCrewCount > 0
     }
     return false
   }
@@ -600,6 +602,7 @@ export default function OnboardingPage() {
     }
     if (step === 3) {
       if (crewMode === "chat" && crewCheck !== "ready") return crewCheck === "failed" ? "Check your crews before creating another one." : "Checking for existing crews…"
+      if (crewMode === "template" && replacementName !== null) return "Enter a different crew name."
       return crewMode === "template" ? "Pick a template to launch." : "Create a crew in the chat first, then launch."
     }
     return null
@@ -834,20 +837,24 @@ export default function OnboardingPage() {
         pairingMode: mode === "cli",
       })
 
+      if (body.crew_template_slug && replacementName?.trim()) body.crew_name = replacementName.trim()
       const res = await apiFetch("/api/v1/onboarding/setup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       })
-      // 409 = onboarding already completed (another tab raced through).
-      // No point showing an error — we just bounce them onto the
-      // dashboard so they're not stuck on a wizard with no exit.
-      if (res.status === 409) {
-        router.push("/")
-        return
-      }
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}))
+        const data = await res.json().catch(() => null) ?? {}
+        if (res.status === 409 && data.code === "onboarding_completed") {
+          router.push("/")
+          return
+        }
+        if (res.status === 409 && data.code === "crew_slug_conflict" && body.crew_template_slug) {
+          setReplacementName("")
+          setError("A crew with this name already exists. Enter a different name or choose another template.")
+          setSubmitting(false)
+          return
+        }
         // Surface the server's actual message — usually a validation
         // error with concrete cause (e.g. "Unknown crew template").
         // Generic catch-all only fires when the response had no body.
@@ -1468,10 +1475,22 @@ export default function OnboardingPage() {
             )}
             <TemplatePicker
               value={crewSlug}
-              onChange={setCrewSlug}
+              onChange={slug => {
+                if (slug !== crewSlug) {
+                  setReplacementName(null)
+                  setError(null)
+                }
+                setCrewSlug(slug)
+              }}
               hasModelToken={hasModelToken}
               runtimeInUse={runtimeInUse}
             />
+            {replacementName !== null && (
+              <label className="block space-y-1">
+                <span>Different crew name</span>
+                <Input value={replacementName} disabled={busy} onChange={event => setReplacementName(event.target.value)} />
+              </label>
+            )}
             {!chatUnavailable && (
               <button
                 type="button"
@@ -1479,6 +1498,7 @@ export default function OnboardingPage() {
                   // Clear the credential note so a retry starts clean — the
                   // chat remounts fresh and re-checks the precondition itself.
                   setChatNeedsCredential(false)
+                  setError(null)
                   setCrewMode("chat")
                 }}
                 className="text-label font-medium text-primary underline-offset-2 hover:underline"

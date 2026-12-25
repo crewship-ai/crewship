@@ -371,6 +371,9 @@ func TestCov2OnbTemplate_CrewSlugConflict409(t *testing.T) {
 	if w.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409 (crew slug conflict), body=%s", w.Code, w.Body.String())
 	}
+	if !strings.Contains(w.Body.String(), `"code":"crew_slug_conflict"`) {
+		t.Errorf("missing crew_slug_conflict code: %s", w.Body.String())
+	}
 	if !strings.Contains(w.Body.String(), "Crew slug already exists") {
 		t.Errorf("body = %s, want \"Crew slug already exists\"", w.Body.String())
 	}

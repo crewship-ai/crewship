@@ -859,3 +859,39 @@ func TestOnboardingProposalCreate_ReplayedSuggestion(t *testing.T) {
 		t.Fatalf("reload lost applied result: %+v", restored)
 	}
 }
+
+func TestOnboardingProposalCreate_ConcurrentSuggestion(t *testing.T) {
+	h, userID, wsID := opFixture(t)
+	opSeedTemplate(t, h.db, wsID, "eng-crew", opTwoAgentRoster())
+	start := make(chan struct{})
+	ready := make(chan struct{}, 2)
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() {
+			req := withWorkspaceUser(httptest.NewRequest(http.MethodPost, "/api/v1/onboarding/proposals", jsonBody(map[string]string{
+				"crew_name": "Concurrent", "template_slug": "eng-crew", "suggestion_id": "session:turn",
+			})), userID, wsID, "OWNER")
+			rr := httptest.NewRecorder()
+			ready <- struct{}{}
+			<-start
+			h.Create(rr, req)
+			results <- rr
+		}()
+	}
+	<-ready
+	<-ready
+	close(start)
+	first, second := <-results, <-results
+	var id string
+	for _, rr := range []*httptest.ResponseRecorder{first, second} {
+		var out onboardingProposalResponse
+		if rr.Code != http.StatusCreated || json.Unmarshal(rr.Body.Bytes(), &out) != nil || out.ID == "" || (id != "" && id != out.ID) {
+			t.Fatalf("concurrent preview mismatch: %d %s and %d %s", first.Code, first.Body.String(), second.Code, second.Body.String())
+		}
+		id = out.ID
+	}
+	var count int
+	if err := h.db.QueryRow("SELECT COUNT(*) FROM onboarding_proposals WHERE workspace_id = ?", wsID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("stored proposals = %d, want one (error %v)", count, err)
+	}
+}
