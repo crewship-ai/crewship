@@ -150,7 +150,7 @@ Examples:
 
 		req, err := http.NewRequest(http.MethodPost, target.String(), bytes.NewReader(body))
 		if err != nil {
-			return fmt.Errorf("build request: %w", err)
+			return fmt.Errorf("cannot build webhook request")
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", cli.UserAgent())
@@ -176,13 +176,19 @@ Examples:
 			req.Header.Set("X-Crewship-Event-ID", deliveryID)
 		}
 
-		resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		sender := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+		resp, err := sender.Do(req)
 		if err != nil {
 			// A transport error may contain the public URL and its token.
 			return cli.WithExitCode(uncertainWebhookDelivery(deliveryID), cli.ExitConnection)
 		}
 		defer resp.Body.Close()
-		if err := cli.CheckError(resp); err != nil {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			// A proxy can echo the token-bearing path in any body or JSON
+			// extension. Only the numeric status is trusted.
+			err := cli.CheckError(&http.Response{StatusCode: resp.StatusCode, Body: io.NopCloser(strings.NewReader(http.StatusText(resp.StatusCode)))})
 			if resp.StatusCode >= 500 {
 				return fmt.Errorf("%w. %v", err, uncertainWebhookDelivery(deliveryID))
 			}
@@ -255,7 +261,7 @@ func routineWebhookFireURL(arg, baseURL string) (*url.URL, error) {
 	if strings.HasPrefix(arg, "http://") || strings.HasPrefix(arg, "https://") {
 		u, err := url.Parse(arg)
 		if err != nil {
-			return nil, fmt.Errorf("public URL is not parseable: %w", err)
+			return nil, fmt.Errorf("public URL is not parseable")
 		}
 		return u, nil
 	}
@@ -269,7 +275,7 @@ func routineWebhookFireURL(arg, baseURL string) (*url.URL, error) {
 	}
 	u, err := url.Parse(strings.TrimRight(baseURL, "/") + "/api/v1/webhooks/" + url.PathEscape(token) + suffix)
 	if err != nil {
-		return nil, fmt.Errorf("base URL %q: %w", baseURL, err)
+		return nil, fmt.Errorf("base URL is not parseable")
 	}
 	return u, nil
 }

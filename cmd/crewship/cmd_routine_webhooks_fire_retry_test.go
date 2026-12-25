@@ -1,12 +1,17 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/crewship-ai/crewship/internal/cli"
 )
 
 func TestWebhookFireUncertainDelivery(t *testing.T) {
@@ -52,6 +57,46 @@ func TestWebhookFireUncertainDelivery(t *testing.T) {
 			}
 			if id == "" || err == nil || !strings.Contains(err.Error(), "--delivery-id") || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "same body") || strings.Contains(err.Error(), "github:") || strings.Contains(err.Error(), "private-target") {
 				t.Fatal("missing safe retry instructions")
+			}
+		})
+	}
+}
+
+func TestWebhookFireRedactsUntrustedErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status, exit int
+		body         string
+	}{
+		{"url", 0, cli.ExitValidation, ""},
+		{"text", 502, cli.ExitServer, "upstream /private-target unavailable"},
+		{"json", 502, cli.ExitServer, `{"error":"private-target","path":"/private-target"}`},
+		{"conflict", 409, cli.ExitConflict, `{"detail":"private-target"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-Crewship-Event-ID") != "recover-123" {
+					t.Error("wrong delivery ID")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			target := server.URL + "/private-target"
+			if tc.status == 0 {
+				target += "%zz"
+			}
+			out, err := runReliabilityCLI(t, t.TempDir()+"/config.yaml", "-f", "json", "routine", "webhooks", "fire", target, "--secret", "fixture-signature", "--body", "{}", "--delivery-id", "recover-123")
+			var envelope cli.ErrorEnvelope
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != tc.exit || strings.Contains(out, "private-target") || strings.Contains(out, "fixture-signature") {
+				t.Fatal("unsafe or unexpected failure")
+			}
+			if json.Unmarshal([]byte(out), &envelope) != nil || envelope.Error.Status != tc.status || envelope.Error.ExitCode != tc.exit {
+				t.Fatal("missing machine-readable status")
+			}
+			if tc.status == 502 && !strings.Contains(envelope.Error.Message, "--delivery-id recover-123") {
+				t.Fatal("delivery ID missing")
 			}
 		})
 	}
