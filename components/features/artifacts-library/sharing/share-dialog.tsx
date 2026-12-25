@@ -82,10 +82,15 @@ type StillEdits = CreatorAgent & { label: string }
 
 function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryItem }) {
   const { humanId } = useSharingHuman()
-  const { people } = useIssuePeople(workspaceId)
+  const [attempt, setAttempt] = useState(0)
+  const members = useIssuePeople(workspaceId, true, attempt)
+  const people = members.people.filter(p => p.id !== humanId)
   // Only the owner adds an agent. A private artifact takes one only when it is a Craft document.
   const mayAddAgents = item.ownedByMe === true && (!item.private || item.native)
-  const { agents } = useWorkspaceAgentDirectory(mayAddAgents ? workspaceId : undefined)
+  const directory = useWorkspaceAgentDirectory(mayAddAgents ? workspaceId : undefined, attempt)
+  const agents = mayAddAgents ? directory.agents : null
+  const failed = members.error || (mayAddAgents && directory.error)
+  const loading = members.loading || (mayAddAgents && directory.loading)
   const access = useAccess(workspaceId, item)
   const [subject, setSubject] = useState("")
   const personLevel: AccessLevel = opensOnlyWithEdit(item) ? "write" : "read"
@@ -123,24 +128,29 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
   const busyKey = change.isPending && change.variables ? entryKey(change.variables.entry) : null
 
   const submit = () => {
-    if (!subject || add.isPending || !files.ready) return
+    if (failed || loading || !subject || add.isPending || !files.ready) return
     const person = people.find(p => `user:${p.id}` === subject)
     const agent = toAgent ? agents?.find(a => `agent:${a.id}` === subject) : undefined
-    if (toAgent && !agent) return
-    const input: ShareInput = agent ? { subjectType: "agent", subjectId: agent.id, label: agent.name, level }
-      : subject === EVERYONE
-      ? { subjectType: "workspace", subjectId: "", label: "Everyone in this workspace", level }
-      : { subjectType: "user", subjectId: person?.id ?? subject.slice(5), label: person?.name ?? subject.slice(5), level }
+    let input: ShareInput
+    if (agent) input = { subjectType: "agent", subjectId: agent.id, label: agent.name, level }
+    else if (person) input = { subjectType: "user", subjectId: person.id, label: person.name, level }
+    else if (subject === EVERYONE) input = { subjectType: "workspace", subjectId: "", label: "Everyone in this workspace", level }
+    else return
     add.mutate(input, { onSuccess: () => { choose(""); if (agent && agent.id === stillEdits?.agentId) setStillEdits(null) } })
   }
 
   return <div className="flex min-w-0 flex-col gap-4">
-    <form className="flex flex-col gap-1.5" onSubmit={e => { e.preventDefault(); submit() }}>
+    {failed ? <div role="alert" className="text-xs">
+      We couldn’t load {mayAddAgents ? "people and agents" : "people"}. Try again before sharing.{" "}
+      <Button type="button" size="sm" variant="outline" onClick={() => setAttempt(n => n + 1)}>Retry</Button>
+    </div> : loading ? <p role="status" className="text-xs">Loading {mayAddAgents ? "people and agents" : "people"}…</p>
+    : <form className="flex flex-col gap-1.5" onSubmit={e => { e.preventDefault(); submit() }}>
+      {!people.length && !agents?.length && <p className="text-xs text-muted-foreground">No individual people{mayAddAgents ? " or agents" : ""} to add.</p>}
       <div className="flex flex-wrap items-center gap-2">
         <select aria-label="Share with" className={`${SELECT} min-w-0 flex-1`} value={subject} disabled={add.isPending} onChange={e => choose(e.target.value)}>
           <option value="">{mayAddAgents ? "Add a person or an agent…" : "Add a person…"}</option>
           <option value={EVERYONE}>Everyone in this workspace</option>
-          {people.filter(p => p.id !== humanId).map(p => <option key={p.id} value={`user:${p.id}`}>{p.name}</option>)}
+          {people.map(p => <option key={p.id} value={`user:${p.id}`}>{p.name}</option>)}
           {mayAddAgents && !!agents?.length && <optgroup label="Agents">
             {agents.map(a => <option key={a.id} value={`agent:${a.id}`}>{a.name}</option>)}
           </optgroup>}
@@ -155,7 +165,7 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
       {editOnly && <p className="text-xs text-foreground">{editOnly}</p>}
       {files.notice}
       {add.error && <p role="alert" className="text-xs text-destructive">{sharingMessage(add.error)}</p>}
-    </form>
+    </form>}
 
     <section aria-label="People with access" className="flex flex-col gap-1">
       <h3 className="text-xs font-semibold text-muted-foreground">Who has access</h3>
