@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } fr
 import { History } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useSessionSafe } from "@/hooks/use-auth"
+import { prepareDocumentEditorCode } from "@/hooks/use-editor-code-ahead"
 import { apiFetch } from "@/lib/api-fetch"
 import { verifyNativeReadLoss } from "@/lib/mooring/native-read-loss"
 import { appOffText, nativeAppOff } from "@/lib/mooring/native-app-off"
@@ -134,6 +135,9 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
       const wait = craftEditorWaitState(fields)
       const opens = !wait && (state === "enabled" || isCraftFileApp(application) && (state === "readonly" || state === "preview"))
       if (!opens) early?.discard()
+      if (opens && state === "enabled" && (application === "gridcraft" || application === "wordcraft")) {
+        prepareDocumentEditorCode(fields.editor_code)
+      }
       setAvailability({ scope, state, app: off ?? undefined, application, wait, early: opens ? early : undefined })
       setAnswered(n => n + 1)
       if (state !== "enabled") proveReadLoss()

@@ -3,6 +3,9 @@ package editororigin
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"io"
+	"io/fs"
 	"net/http"
 	"path"
 	"strconv"
@@ -28,8 +31,9 @@ type encodings struct {
 }
 
 type encodedBody struct {
-	once sync.Once
-	body atomic.Pointer[[]byte] // nil: serve the file as is
+	packaged func([]byte) []byte
+	once     sync.Once
+	body     atomic.Pointer[[]byte] // nil: serve the file as is
 }
 
 // smallerSlot lets one file at a time be compressed harder: it takes seconds of
@@ -66,6 +70,14 @@ func (e *encodings) choose(r *http.Request, body []byte) (string, []byte) {
 // gets about 15 % shorter for everyone who comes later.
 func (e *encodedBody) get(body []byte, compress, smaller func([]byte) []byte) []byte {
 	e.once.Do(func() {
+		if e.packaged != nil {
+			out := e.packaged(body)
+			e.packaged = nil
+			if out != nil {
+				e.body.Store(&out)
+				return
+			}
+		}
 		if out := compress(body); len(out) > 0 && len(out) < len(body) {
 			e.body.Store(&out)
 		}
@@ -85,6 +97,33 @@ func (e *encodedBody) get(body []byte, compress, smaller func([]byte) []byte) []
 		return *out
 	}
 	return nil
+}
+
+// Only retain the bytes we actually verified. The package can change on
+// disk after activation. Stream the decode to avoid a second copy of WASM.
+// Limit both ordinary and single-segment windows to the browser's 8 MiB.
+func verifiedZstd(f fs.File, body []byte) []byte {
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() >= int64(len(body)) {
+		return nil
+	}
+	raw := make([]byte, info.Size())
+	if _, err := io.ReadFull(f, raw); err != nil {
+		return nil
+	}
+	d, err := zstd.NewReader(bytes.NewReader(raw), zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxWindow(8<<20), zstd.WithDecoderMaxMemory(8<<20))
+	if err != nil {
+		return nil
+	}
+	defer d.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(d, int64(len(body))+1))
+	want := sha256.Sum256(body)
+	if err != nil || n != int64(len(body)) || !bytes.Equal(h.Sum(nil), want[:]) {
+		return nil
+	}
+	return raw
 }
 
 func compressZstd(body []byte) []byte { return zstdAt(body, zstd.SpeedDefault) }

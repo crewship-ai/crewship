@@ -40,6 +40,7 @@ type craftNativeAvailabilityResponse struct {
 	// finish the installation) or "off" (turned off). Ask again to learn that
 	// it is ready; the reason itself is only in Admin.
 	EditorState string `json:"editor_state,omitempty"`
+	EditorCode  string `json:"editor_code,omitempty"`
 }
 type craftNativeRenewalResponse struct {
 	Renewed bool `json:"renewed"`
@@ -107,7 +108,7 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 	agentsRefusal := ""
 	application := ""
 	var refusal craftapps.Reason
-	editorState := ""
+	editorState, editorCode := "", ""
 	apps := m.apps
 	if m.enabled && m.pages != nil {
 		source, err := craftNativeHuman(r.Context())
@@ -141,6 +142,9 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 						canEdit = false
 						refusal = apps.reason(r.Context(), application)
 					}
+					if enabled && proof.privateRead && canEdit && editorState == "" && m.editorCode != nil && (application == craftapps.Sheet || application == craftapps.Word) {
+						editorCode = m.editorCode(application, proof.pin)
+					}
 					agentsEnabled = enabled && canEdit && m.agents != nil && m.agents.runtimeReady()
 					if agentsEnabled && m.agents.documents != nil {
 						if profile, ok := m.agents.documents.application(application); ok && profile.Store.Format == mooring.NativeFormatWorkbook {
@@ -162,7 +166,7 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, craftNativeAvailabilityResponse{Enabled: enabled, CanEdit: canEdit, PreviewEnabled: previewEnabled, AgentsEnabled: agentsEnabled, AgentsRefusal: agentsRefusal, Applications: modes, Application: application, EditRefusal: refusal, EditorState: editorState})
+	writeJSON(w, 200, craftNativeAvailabilityResponse{Enabled: enabled, CanEdit: canEdit, PreviewEnabled: previewEnabled, AgentsEnabled: agentsEnabled, AgentsRefusal: agentsRefusal, Applications: modes, Application: application, EditRefusal: refusal, EditorState: editorState, EditorCode: editorCode})
 }
 
 // CraftLeaseChanged is the sentence of the 409 for a lease somebody else holds

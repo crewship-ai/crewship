@@ -21495,6 +21495,9 @@
             ],
             "type": "string"
           },
+          "editor_code": {
+            "type": "string"
+          },
           "editor_state": {
             "description": "Present while this server cannot open the document's editor: preparing while the server installs it, failed when an administrator has to finish the installation, off when an administrator turned the application off. The document itself is unchanged; ask again later. The cause is only in the instance administration.",
             "enum": [

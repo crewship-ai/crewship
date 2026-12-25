@@ -36,6 +36,7 @@ def inventory(report, *, executed):
 def discover(config, **variables):
     env = dict(os.environ, **variables)
     env.pop('CRAFT_PACKAGE_SHARD', None)
+    env.pop('CRAFT_EDITOR_PART', None)
     env.pop('DEMO_WALK_SHARD', None)
     report = json.loads(subprocess.check_output([
         'pnpm', 'exec', 'playwright', 'test', f'--config=playwright.{config}.config.ts',

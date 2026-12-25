@@ -134,6 +134,7 @@ it("a pending action on one artifact neither locks nor lands on the next one", a
   fireEvent.click(screen.getByRole("button", { name: "Run action" }))
   await answerConfirm("Run action")
   await screen.findByRole("button", { name: "Submitting…" })
+  await waitFor(() => expect(api.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1))
   // Same instance, another artifact: the URL changed under it.
   view.rerender(at("other"))
   await screen.findByRole("option", { name: "Other action" })
@@ -291,6 +292,7 @@ it("ignores an in-flight submission after a tab refresh replaces the action on t
   fireEvent.change(screen.getByRole("combobox", { name: "Action" }), { target: { value: mixedKey } })
   fireEvent.click(screen.getByRole("button", { name: "Run action" }))
   await screen.findByRole("button", { name: "Submitting…" })
+  await waitFor(() => expect(api.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1))
   showTab()
   const option = await screen.findByRole("option", { name: "Replacement" })
   const select = screen.getByRole("combobox", { name: "Action" })

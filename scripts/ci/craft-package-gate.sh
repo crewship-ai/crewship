@@ -53,7 +53,9 @@ retained_bundle="$(jq -er .editor_bundle "$retained_source")"
 retained_archive=""
 word_profile=()
 # Only the editor tests perform the live Word upgrade.
-if [[ ",$pins," != *",$retained_pin,"* && "${CRAFT_GATE_ONLY:-}" != demo && "${CRAFT_PACKAGE_SHARD:-}" != concurrency ]]; then
+# The separate foreign-file server starts on the new default. The main
+# editor server still performs the full retained-to-current upgrade first.
+if [[ "${CRAFT_PACKAGE_SHARD:-}:${CRAFT_EDITOR_PART:-}" != editors:foreign && ",$pins," != *",$retained_pin,"* && "${CRAFT_GATE_ONLY:-}" != demo && "${CRAFT_PACKAGE_SHARD:-}" != concurrency ]]; then
   : "${CRAFT_GATE_RETAINED_WORD_DIR:?a new Word package needs the signed retained Word release}"
   python3 "$root/scripts/ci/verify-retained-word.py" "$CRAFT_GATE_RETAINED_WORD_DIR"
   retained_archive="$(realpath "$CRAFT_GATE_RETAINED_WORD_DIR/crewship-craft-wordcraft.craftpkg")"

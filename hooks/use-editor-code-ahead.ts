@@ -2,11 +2,16 @@
 
 import { useCallback, useEffect } from "react"
 import type { CraftApplicationId } from "@/hooks/use-documents-availability"
-import { prepareEditorCode } from "@/lib/mooring/editor-code"
+import { isEditorCodePath, prepareEditorCode } from "@/lib/mooring/editor-code"
 
 /** Only a browser that can frame an editor needs one, and not on a metered connection. */
 const wanted = () => "credentialless" in HTMLIFrameElement.prototype
   && !(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
+
+/** Only the authorized document can name the right bundle for a pinned editor. */
+export function prepareDocumentEditorCode(path: unknown) {
+  if (isEditorCodePath(path) && wanted()) prepareEditorCode([path])
+}
 
 /**
  * Downloads the editors of these applications while the person looks around, so
