@@ -53,6 +53,7 @@ func (c *comparer) sheet(x, y *sheet, want Sheet) {
 	}
 	sort.Strings(order)
 	c.merges(where, x, x.rest["mergeCells"], y, y.rest["mergeCells"], want)
+	c.rules(where, x, y, want)
 	if want.TabColor != nil {
 		got := ""
 		for _, n := range y.rest["sheetPr"] {
@@ -67,6 +68,14 @@ func (c *comparer) sheet(x, y *sheet, want Sheet) {
 		switch k {
 		case "mergeCells":
 			continue
+		case "conditionalFormatting":
+			if c.asksRules() {
+				continue
+			}
+		case "dataValidations":
+			if len(want.Validations) > 0 {
+				continue
+			}
 		case "sheetViews":
 			c.views(where, x, old, y, now, want)
 			continue
@@ -599,7 +608,7 @@ func (c *comparer) newSheet(s *sheet) string {
 	}
 	for k, list := range s.rest {
 		switch k {
-		case "sheetViews", "sheetPr", "mergeCells", "drawing":
+		case "sheetViews", "sheetPr", "mergeCells", "drawing", "conditionalFormatting", "dataValidations":
 		default:
 			return "a new sheet with " + k
 		}

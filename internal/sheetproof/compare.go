@@ -311,10 +311,14 @@ func (c *comparer) styles() {
 					continue
 				}
 			}
+			if k.is("dxfs") && c.asksRules() {
+				continue // ruleStyles compares them
+			}
 			out = append(out, k)
 		}
 		return out
 	}
+	c.ruleStyles()
 	if attrsWithout(c.a.styles.doc) != attrsWithout(c.b.styles.doc) {
 		c.add("styles", "its attributes differ")
 	}

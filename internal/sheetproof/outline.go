@@ -27,6 +27,7 @@ type SheetOutline struct {
 	Objects []Object
 	// Locks is what the protection of the sheet forbids a person.
 	Locks Locks
+	Rules Rules
 	cells map[ref]*cell
 	// plain: a cell that is not written has no format of its own, nor has its
 	// row or column; zero is the number of that format.
@@ -161,6 +162,7 @@ func (b *book) outline() Outline {
 			}
 		}
 		_, _, o.Tables, _ = b.guarded(s)
+		o.Rules = b.rulesOf(s)
 		p, objects, _ := b.drawing(s)
 		for _, n := range objects {
 			x := Object{}

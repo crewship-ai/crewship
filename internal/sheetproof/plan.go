@@ -35,6 +35,9 @@ type Sheet struct {
 	// when ChangesCharts is set.
 	Charts        []Chart
 	ChangesCharts bool
+	// Rules are conditional formats, Validations limits on what can be typed.
+	Rules       []Rule
+	Validations []Validation
 	// Ref is the caller's name for the formats asked for, see Difference.Ref.
 	Ref string
 }

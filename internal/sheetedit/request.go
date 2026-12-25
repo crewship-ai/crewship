@@ -69,6 +69,7 @@ type sheetEntry struct {
 	unmerge []sheetproof.Area
 	charts  []chartEntry
 	lines   []linesEntry
+	rules   rulesEntry
 }
 
 type cellBlock struct {
@@ -119,10 +120,11 @@ const Schema = `{"type":"object","additionalProperties":false,"required":["sheet
 	formatsSchema +
 	widthsSchema +
 	`"merge":{"type":"array","items":{"type":"string"}},"unmerge":{"type":"array","items":{"type":"string"}},` +
+	rulesSchema +
 	`"charts":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"chart":{"type":"integer","minimum":1,"description":"Which existing chart of this sheet. Leave out for a new chart."},"type":{"type":"string","enum":["column","bar","line","pie","doughnut","area"]},"title":{"type":"string","description":"Required for a new chart."},"data":{"type":"string","description":"The labels and values with their headings, on any sheet: 'Data'!A1:B5. Columns that are not beside each other: A1:A6,D1:D6. Its first row holds the names, its first column the labels, which may be years. Dates there must be text. With chart it is the new data of that chart, which keeps its place, size and title."},"at":{"type":"string","description":"The cell under its upper left corner."},"move_to":{"type":"string","description":"The sheet to move an existing chart to."},"delete":{"type":"boolean"}}}}}}}}}`
 
 // Description says what the tool does and what it leaves to others.
-const Description = "Build or change a workbook in one call and one saved version: name, add, move, hide and delete sheets, write values and formulas, format cells, set column widths, merge cells, put in and delete rows and columns, freeze rows, and add, move, rename or delete charts on any sheet, or show other data in one. Put everything the person asked for into one call. A row written right under a table, or a column right beside it, takes the look of the cells next to it; a row also takes their number format, a column does not: give it in formats. What you give in formats wins. Only for a workbook made in Crewship. It keeps to the workbook's protection and is stricter than Excel: where a sheet locks objects it changes no chart, also not one unlocked by itself. Put in rows and columns with insert_rows and insert_columns: formulas, charts, names and formats move along. Rows put in right under a list and above its total are counted by the total, and the answer names every range that grew; write the formulas of the new rows yourself. Delete rows and columns only when the person asked for it. A workbook with a pivot table, a formula that spills over several cells or one shared by several cells takes neither. It does not sort, filter, change a chart's type or make pivot tables. The answer lists what is saved, checked against the saved file: do not read it again to check it. What it deletes is listed by name: tell the person. stored_as_text names texts that look like numbers: send the number itself if one was meant. A refusal names the parameter and the reason; nothing was saved then."
+const Description = "Build or change a workbook in one call and one saved version: name, add, move, hide and delete sheets, write values and formulas, format cells, set column widths, merge cells, put in and delete rows and columns, freeze rows, and add, move, rename or delete charts on any sheet, or show other data in one. Put everything the person asked for into one call. A row written right under a table, or a column right beside it, takes the look of the cells next to it; a row also takes their number format, a column does not: give it in formats. What you give in formats wins. Only for a workbook made in Crewship. It keeps to the workbook's protection and is stricter than Excel: where a sheet locks objects it changes no chart, also not one unlocked by itself. Put in rows and columns with insert_rows and insert_columns: formulas, charts, names and formats move along. Rows put in right under a list and above its total are counted by the total, and the answer names every range that grew; write the formulas of the new rows yourself. Delete rows and columns only when the person asked for it. A workbook with a pivot table, a formula that spills over several cells or one shared by several cells takes neither. It adds conditional formats and data validation: a drop-down list, limits on numbers, dates and text length. The first conditional format listed wins, and new ones win over those the sheet has. A validation replaces the one its cells had and does not check what is in them already. It makes no icon sets or data bars. It does not sort, filter, change a chart's type or make pivot tables. The answer lists what is saved, checked against the saved file: do not read it again to check it. What it deletes is listed by name: tell the person. stored_as_text names texts that look like numbers: send the number itself if one was meant. A refusal names the parameter and the reason; nothing was saved then."
 
 // InPlaceSchema and InPlaceDescription are the tool for a workbook another
 // program made: only what is written into its own file (internal/sheetpatch).
@@ -314,6 +316,9 @@ type rawSheet struct {
 	InsertColumns []json.RawMessage `json:"insert_columns"`
 	DeleteRows    []any             `json:"delete_rows"`
 	DeleteColumns []any             `json:"delete_columns"`
+
+	ConditionalFormats []json.RawMessage `json:"conditional_formats"`
+	Validations        []json.RawMessage `json:"validations"`
 }
 
 func (p *parser) sheet(at string, raw json.RawMessage) (sheetEntry, error) {
@@ -342,7 +347,7 @@ func (p *parser) sheet(at string, raw json.RawMessage) (sheetEntry, error) {
 			return out, problem(at+".sheet", "name the existing sheet to delete")
 		}
 		if in.Name != nil || in.Position != nil || in.Hidden != nil || in.TabColor != nil || in.Freeze != nil ||
-			len(in.Cells)+len(in.Formats)+len(in.Widths)+len(in.Merge)+len(in.Unmerge)+len(in.Charts)+len(in.InsertRows)+len(in.InsertColumns)+len(in.DeleteRows)+len(in.DeleteColumns) > 0 {
+			len(in.Cells)+len(in.Formats)+len(in.Widths)+len(in.Merge)+len(in.Unmerge)+len(in.Charts)+len(in.InsertRows)+len(in.InsertColumns)+len(in.DeleteRows)+len(in.DeleteColumns)+len(in.ConditionalFormats)+len(in.Validations) > 0 {
 			return out, problem(at+".delete", "a deleted sheet takes no other change")
 		}
 		return out, nil
@@ -367,6 +372,9 @@ func (p *parser) sheet(at string, raw json.RawMessage) (sheetEntry, error) {
 		out.freeze = &sheetproof.Freeze{Rows: a.Row1 - 1, Cols: a.Col1 - 1}
 	}
 	if out.lines, err = p.lines(at, in); err != nil {
+		return out, err
+	}
+	if out.rules, err = p.rules(at, in); err != nil {
 		return out, err
 	}
 	if len(out.lines) > 0 && in.Sheet == nil {

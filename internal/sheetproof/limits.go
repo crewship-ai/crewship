@@ -38,7 +38,7 @@ func (c Change) bounded() error {
 	cells, asked, points := 0, len(c.Sheets), 0
 	for _, s := range c.Sheets {
 		cells += len(s.Cells) + len(s.Likes)
-		asked += len(s.Formats) + len(s.Widths) + len(s.Merge) + len(s.Unmerge) + len(s.Charts)
+		asked += len(s.Formats) + len(s.Widths) + len(s.Merge) + len(s.Unmerge) + len(s.Charts) + len(s.Rules) + len(s.Validations)
 		if len(s.Lines) > maxLines {
 			return ErrTooLarge
 		}

@@ -442,6 +442,9 @@ func (p *planner) content(t *target) error {
 		p.format(f, at(f.Area.String()))
 		t.changes.Formats = append(t.changes.Formats, f.Format)
 	}
+	if err := p.rules(t, merged); err != nil {
+		return err
+	}
 	if e.freeze != nil {
 		params := map[string]any{"sheet": name}
 		if *e.freeze != (sheetproof.Freeze{}) {
