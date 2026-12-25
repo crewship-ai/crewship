@@ -47,14 +47,14 @@ const opened = { ready: true, dirty: false, canEdit: true, editing: false, holde
 vi.mock("../artifact-context/sheet/sheet-side-panel", async () => {
   const { useEffect } = await import("react")
   const { useReportOpenDocument } = await import("../artifact-context/open-document")
-  return { SheetSidePanel: ({ pageId, hidden, realtimeChatId, dirtyRef, prepareLeaveRef, handBackRef, onStatus }: { pageId: string; hidden: boolean; realtimeChatId?: string; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
+  return { SheetSidePanel: ({ pageId, hidden, realtimeChatId, onClose, dirtyRef, prepareLeaveRef, handBackRef, onStatus }: { pageId: string; hidden: boolean; realtimeChatId?: string; onClose: () => void; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
     useReportOpenDocument(realtimeChatId, hidden || !editor.report ? null : { page_id: pageId, format: "xlsx", version: 3, view: "viewing" }, "Quarterly plan")
     if (dirtyRef) dirtyRef.current = editor.dirty
     if (prepareLeaveRef) prepareLeaveRef.current = editor.prepareLeave
     if (handBackRef) handBackRef.current = editor.handBack
     editor.status = onStatus
     useEffect(() => { if (!editor.silent) onStatus?.({ ready: true, dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, version: "3" }) }, []) // eslint-disable-line react-hooks/exhaustive-deps -- once, as the editor opens
-    return <div data-testid="sheet-editor" data-page-id={pageId}><span data-testid="sheet-panel-state" data-dirty={editor.dirty} /></div>
+    return <div data-testid="sheet-editor" data-page-id={pageId}><button onClick={onClose}>Close test Sheet</button><span data-testid="sheet-panel-state" data-dirty={editor.dirty} /></div>
   } }
 })
 vi.mock("../turn-renderer", async () => {
@@ -148,21 +148,63 @@ const openSheet = async () => {
 }
 const send = () => fireEvent.click(screen.getByRole("button", { name: "Send message" }))
 
-it.each(["close", "memory", "work"] as const)("does not restore hidden Sheet context after remount (%s)", async action => {
+it.each(["visible", "close", "memory", "work"] as const)("restores only visible Sheet context after remount (%s)", async action => {
   editor.report = true
   const mount = () => render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
   const first = mount()
   fireEvent.click(await screen.findByText("Open Sheet"))
   await waitFor(() => expect(screen.getByRole("switch")).toBeChecked())
   expect(useV5PanelMemory.getState().sessions["sess-1"].document?.pageId).toBe("pg_1")
-  act(() => useDrawerStore.setState(action === "close" ? { open: false } : { activeTab: action }))
+  if (action !== "visible") act(() => useDrawerStore.setState(action === "close" ? { open: false } : { activeTab: action }))
   first.unmount()
   useDrawerStore.setState({ open: true, activeTab: "artifacts" })
   mount()
   await screen.findByText("Open Sheet")
+  if (action === "visible") {
+    await waitFor(() => expect(screen.getByRole("switch")).toBeChecked())
+    expect(screen.getByTestId("sheet-editor")).toBeVisible()
+    send()
+    await waitFor(() => expect(chat.sendMessage.mock.calls[0]?.[1]).toEqual({
+      artifact_refs: [{ page_id: "pg_1", version: "3" }],
+      open_document: { page_id: "pg_1", format: "xlsx", version: 3, view: "viewing" },
+    }))
+    return
+  }
   expect(screen.queryByTestId("sheet-editor")).toBeNull()
   send()
   expect(chat.sendMessage.mock.calls[0][1]).toBeUndefined()
+})
+
+it("forgets a restored Sheet when the person closes its editor", async () => {
+  useV5PanelMemory.getState().remember("sess-1", { tab: "artifacts", document: { kind: "sheet", pageId: "pg_1" } })
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByText("Close test Sheet"))
+  expect(useV5PanelMemory.getState().sessions["sess-1"].document).toBeNull()
+  send()
+  expect(chat.sendMessage).toHaveBeenCalledWith("Update it")
+})
+
+it.each([403, 404])("sends no document when the restored Sheet cannot be opened (%s)", async status => {
+  editor.silent = true
+  useV5PanelMemory.getState().remember("sess-1", { tab: "artifacts", document: { kind: "sheet", pageId: "pg_1" } })
+  const fetch = global.fetch
+  global.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).includes("/craft/agent-access")
+    ? Promise.resolve(new Response(null, { status })) : fetch(input, init)) as typeof fetch
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  await screen.findByText(/Whether the agent may change this Sheet could not be checked/)
+  send()
+  await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it"))
+})
+
+it("waits for the restored editor to display a version before sending it", async () => {
+  editor.silent = true
+  useV5PanelMemory.getState().remember("sess-1", { tab: "artifacts", document: { kind: "sheet", pageId: "pg_1" } })
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  await screen.findByRole("switch")
+  send()
+  expect(chat.sendMessage).not.toHaveBeenCalled()
+  act(() => editor.status?.(opened))
+  await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "3" }] }))
 })
 
 it.each(["close", "memory"] as const)("leaves a hidden Sheet mounted and offers it for only one read-only message (%s)", async action => {
