@@ -74,6 +74,7 @@ export interface NativeDocumentClient {
  calculation?(signal:AbortSignal):Promise<SheetCalculation>
  decideCalculation?(action:SheetCalculationAction,version:string,signal:AbortSignal):Promise<SheetCalculation>
  /** Undo of an agent's change under this session and its lease generation: the server's response as it is. */
+ sheetAction?(generation:string,signal:AbortSignal,request?:Record<string,unknown>|string):Promise<Response>
  undo(operationId:string,generation:string,signal:AbortSignal):Promise<Response>
  proposals(signal:AbortSignal):Promise<NativeProposal[]>
  proposalBytes(id:string,signal:AbortSignal):Promise<Uint8Array>
@@ -306,6 +307,18 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
     return {sessionId,applicationId,...(realtime?{realtime:{canWrite:v.can_write===true&&Boolean(generation),generation}}:{})}
    })()
    return opening
+  },
+  async sheetAction(generation,signal,request){
+   ready()
+   if(applicationId!=='gridcraft'||!validNativeVersion(generation))throw Error('invalid_sheet_action')
+   const lookup=typeof request==='string'?'&attemptId='+encodeURIComponent(request):''
+   const write=typeof request==='object'
+   const response=await send(`${base}document/action?${query}${lookup}`,{
+    method:write?'POST':'GET',cache:'no-store',signal,
+    headers:{'Content-Type':'application/json','X-Craft-Session':token!,'X-Craft-Generation':generation},
+    ...(write?{body:JSON.stringify({...request,sessionId})}:{}),
+   })
+   ready();return response
   },
   async undo(operationId,generation,signal){
    ready()

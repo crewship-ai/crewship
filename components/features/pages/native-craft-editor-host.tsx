@@ -1,5 +1,7 @@
 "use client"
 
+import { SheetLineActions } from "./sheet-line-actions"
+import { ActionRefused, offeredActions, submitSheetAction, type SheetActions, type SheetAction, type SheetActionReceipt } from "@/lib/mooring/sheet-actions"
 import { createNativeAgentPresence } from "@/lib/mooring/native-agent-presence"
 import { readSheetPresence, readSheetRealtimeAuthority, SHEET_PRESENCE_OPERATION_LIMIT, SHEET_PRESENCE_WRITE_LINGER_MS, SHEET_REALTIME_CAPABILITIES, type SheetRealtimeCapability } from "@/lib/mooring/sheet-realtime"
 import {agentVersionHref} from '@/lib/mooring/version-href'
@@ -302,7 +304,7 @@ export function restorableDraft(recovery:NativeRecovery,opened:{applicationId:st
 /** Which kept draft a take-over opens in the editor (and saves) instead of the server version. */
 interface RestoreRequest {source?:NativeRecovery["source"];sessionId:string;editorRevision:string;baseVersion:string;/** A realtime Sheet: the server merges it with whatever was saved since. */anyBase?:boolean;/** The person asked for it, so a version they were not told about is asked about first. */asked?:boolean;/** The newer version they agreed to save it on top of. */over?:string}
 const sameDraft=(row:NativeRecovery,want:RestoreRequest)=>(!want.source||row.source?.id===want.source.id&&row.source.snapshot===want.source.snapshot)&&row.draft.sessionId===want.sessionId&&row.draft.editorRevision===want.editorRevision&&row.draft.baseVersion===want.baseVersion
-interface Runtime {/** The bytes this editor was opened with, and their workbook file format (none for a native document). */loadedBytes?:Uint8Array;format?:string;capabilities?:readonly SheetRealtimeCapability[];/** The engine build the editor named in ready. */editorBuild?:string;/** The engine build the server named for this Sheet. */engineBuild?:string;/** The editor revision of the version last saved (or opened): the base a replay keeping the person's cells names. */savedRevision?:string;held?:boolean;/** Values are being typed in and are not proven yet: nothing is saved. */proving?:boolean;/** Rebases after a save refused as moved, in a row. */movedTries?:number;mountedVersion:string;bundle:string;revision?:string;transferSaved?:boolean;enginePin:string;sessionId:string;port:NativeEditorPort;frame:HTMLIFrameElement;abort:AbortController;version:string;generation:string;ready:boolean;writable:boolean;nativeReadOnly:boolean;coordinator?:Coordinator;journal?:NativeDraftJournal;phase?:NativeSaveState;ackedVersion?:string;receiptAck?:Promise<boolean>;receiptVersion?:string;lastAck?:Promise<boolean>;lastAckVersion?:string;edit:number;blocked:boolean;capture?:NativeDraft;retiring?:Promise<boolean>;retirementFinished?:boolean;mountedState?:string}
+interface Runtime {lineVersion?:string;/** The bytes this editor was opened with, and their workbook file format (none for a native document). */loadedBytes?:Uint8Array;format?:string;capabilities?:readonly SheetRealtimeCapability[];/** The engine build the editor named in ready. */editorBuild?:string;/** The engine build the server named for this Sheet. */engineBuild?:string;/** The editor revision of the version last saved (or opened): the base a replay keeping the person's cells names. */savedRevision?:string;held?:boolean;/** Values are being typed in and are not proven yet: nothing is saved. */proving?:boolean;/** Rebases after a save refused as moved, in a row. */movedTries?:number;mountedVersion:string;bundle:string;revision?:string;transferSaved?:boolean;enginePin:string;sessionId:string;port:NativeEditorPort;frame:HTMLIFrameElement;abort:AbortController;version:string;generation:string;ready:boolean;writable:boolean;nativeReadOnly:boolean;coordinator?:Coordinator;journal?:NativeDraftJournal;phase?:NativeSaveState;ackedVersion?:string;receiptAck?:Promise<boolean>;receiptVersion?:string;lastAck?:Promise<boolean>;lastAckVersion?:string;edit:number;blocked:boolean;capture?:NativeDraft;retiring?:Promise<boolean>;retirementFinished?:boolean;mountedState?:string}
 
 /** One authenticated client/session owns both lease controls and the isolated full Craft editor. */
 const READ_ONLY_REFUSED='Edit access was removed. Unsaved changes stay as a local draft. Reload the page to see the shared version.'
@@ -312,6 +314,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const compact=Boolean(toolbar)
  const realtimeSheet=Boolean(realtimeChatId)
  const [realtimeDetail,setRealtimeDetail]=React.useState<string>()
+ const [lineOffer,setLineOffer]=React.useState<SheetActions>()
+ const [lineUndo,setLineUndo]=React.useState<SheetActionReceipt>()
+ const [lineNote,setLineNote]=React.useState<{text:string;refresh?:boolean}>()
+ const runLine=React.useRef<(action:SheetAction,base:string)=>Promise<void>>(async()=>{})
  const [presenceNotice,setPresenceNotice]=React.useState<string>()
  // Opening the latest version again (after a conflict) is a fresh open of the same page: the unsaved draft stays in this browser and is offered beside it.
  const [reopened,setReopened]=React.useState(0)
@@ -429,6 +435,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   const lifetime=new AbortController()
   // Replaced only by a fresh read admission after the server retires write (#4348).
   const started=earlyOpen?.take({workspaceId,pageId,chatId:realtimeChatId},lifetime.signal)
+  setLineOffer(undefined);setLineUndo(undefined);setLineNote(undefined)
   let client=started?.client??createNativeDocumentClient({workspaceId,pageId,...(realtimeChatId?{chatId:realtimeChatId}:{}),...(lastClient.current?{previous:lastClient.current}:{})})
   lastClient.current=client;setShareAsk(undefined)
   let realtimeGeneration:string|undefined
@@ -559,6 +566,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    setDirty(r.phase?.dirty??false)
    const saved=phase==='saved'&&r.ackedVersion!==undefined&&r.writable&&!r.blocked
    setSavedVersion(saved?r.ackedVersion:undefined)
+   if(saved&&r.format&&r.ackedVersion!==r.lineVersion)void refreshLineOffer(r)
    setQuotaFull(phase==='draft'&&r.phase?.reason==='quota')
    // Phase and reason only (never content): a stalled save is diagnosable from the page (#4852).
    // "unretired": the server committed exactly the editor's content, only the
@@ -1137,7 +1145,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }
    viewNow=confirmed;setView(confirmed);watchLapse(confirmed);return confirmed
   }
-  async function mountEditor(snapshot:NativeDocumentSnapshot,generation:string):Promise<Runtime>{
+  async function mountEditor(snapshot:NativeDocumentSnapshot,generation:string,actionReload=false):Promise<Runtime>{
    setLegacySource(snapshot.legacySource===true)
    if(dead)throw Error('retired')
    if(snapshot.applicationId!==sessionApplication)throw Error('native_application_changed')
@@ -1146,8 +1154,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(!editorFrameSupported())throw new EditorBrowserUnsupportedError()
    const previous=current
    if(previous){if(previous.writable||previous.blocked||!previous.nativeReadOnly)throw Error('unsaved_editor_replacement');await previous.coordinator?.close();if(!previous.coordinator)await previous.journal?.close()
-    // Two editors at once only for a document of ordinary size: each holds the whole of it.
-    if(previous.ready&&live(previous)&&readable&&!offerStale&&concealed!==previous&&snapshot.bytes.byteLength<=KEEP_VIEW_MAX_BYTES&&(previous.loadedBytes?.byteLength??0)<=KEEP_VIEW_MAX_BYTES){dropOutgoing();outgoing=previous}
+    // A confirmed line action keeps its clean, read-only view until the new
+    // one paints. Ordinary background transitions retain the memory cap.
+    if(previous.ready&&live(previous)&&readable&&!offerStale&&concealed!==previous&&(actionReload||(snapshot.bytes.byteLength<=KEEP_VIEW_MAX_BYTES&&(previous.loadedBytes?.byteLength??0)<=KEEP_VIEW_MAX_BYTES))){dropOutgoing();outgoing=previous}
     else detach(previous)}
    if(dead||lifetime.signal.aborted){dropOutgoing();throw Error('retired')}
    const admission=client,admittedSession=sessionId
@@ -1178,9 +1187,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(file||budget.stepMs>NATIVE_IMPORT_STEP_MS)stretchAdmissionDeadline(budget.totalMs+10000)
    if(file?snapshot.bytes.byteLength>=2*1024*1024:budget.stepMs>NATIVE_IMPORT_STEP_MS)setLargeOpen(snapshot.applicationId==='gridcraft'?'workbook':'document')
    let timer:ReturnType<typeof setTimeout>|undefined,totalTimer:ReturnType<typeof setTimeout>|undefined
-   const notConnected=()=>{reject(Error('native_bootstrap_timeout'));if(liveMount())stop('The editor did not connect safely. The draft was not marked as saved. Reload the page to try again.')}
+   const notConnected=()=>{reject(Error('native_bootstrap_timeout'));if(!actionReload&&liveMount())stop('The editor did not connect safely. The draft was not marked as saved. Reload the page to try again.')}
    const startClocks=()=>{clearTimeout(timer);clearTimeout(totalTimer);timer=setTimeout(notConnected,20000);totalTimer=setTimeout(tookTooLong,budget.totalMs)}
-   const tookTooLong=()=>{reject(Error('native_startup_deadline'));if(liveMount())stop('The document cannot be opened safely. Opening timed out; reload the page to try again.')}
+   const tookTooLong=()=>{reject(Error('native_startup_deadline'));if(!actionReload&&liveMount())stop('The document cannot be opened safely. Opening timed out; reload the page to try again.')}
    startClocks()
    // While the editor's code downloads, only its own bound runs; the clocks start again after it.
    codeArrival=arriving=>{
@@ -1234,7 +1243,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
       display(r)
      })
     },
-    onError(){clearTimeout(timer);reject(Error('native_lifecycle_failure'));if(r&&liveMount())failNative(r,'The connection to the editor ended. The last changes are not confirmed; the original editor stays locked.')},
+    onError(){clearTimeout(timer);reject(Error('native_lifecycle_failure'));if(r&&liveMount()&&(!actionReload||r.ready))failNative(r,'The connection to the editor ended. The last changes are not confirmed; the original editor stays locked.')},
     onReady(_version?:string,build?:string,capabilities?:readonly SheetRealtimeCapability[]){if(!r||!liveMount())return;r.editorBuild=build;r.capabilities=capabilities;clearTimeout(timer);void(async()=>{
      const mounted=await port.bootstrap(snapshot.bytes,abort.signal,budget.stepMs)
      if(!r||!liveMount())throw Error('native_startup_canceled')
@@ -1258,11 +1267,25 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      console.warn(code==='editor_error'&&message?`native_bootstrap_failed cause=editor_error text="${editorSentence(message)}"`:`native_bootstrap_failed cause=${code}`)
      reject(Error('native_bootstrap_failed'))
      const kind=snapshot.applicationId==='gridcraft'?'workbook':'document'
-     if(liveMount())stop(code==='native_request_timeout'?`This ${kind} took too long to open in the editor. Reload the page to try again; a very large one may not open in this browser.`:file&&(code==='native_document_too_large'||code==='too_large')?'The workbook exceeds the editor’s size limit. Your original file is unchanged.':code==='native_document_too_large'?`This ${kind} is larger than the 32 MiB ${kind==='workbook'?'a Sheet':'a document'} can hold once opened, so it cannot be opened in the editor.`:'The document cannot be opened safely.')
+     if(!actionReload&&liveMount())stop(code==='native_request_timeout'?`This ${kind} took too long to open in the editor. Reload the page to try again; a very large one may not open in this browser.`:file&&(code==='native_document_too_large'||code==='too_large')?'The workbook exceeds the editor’s size limit. Your original file is unchanged.':code==='native_document_too_large'?`This ${kind} is larger than the 32 MiB ${kind==='workbook'?'a Sheet':'a document'} can hold once opened, so it cannot be opened in the editor.`:'The document cannot be opened safely.')
     })},
    })}catch(cause){finish();frame.remove();dropOutgoing();throw cause}
    r={loadedBytes:snapshot.bytes,format:snapshot.format,engineBuild:snapshot.engineBuild,enginePin:snapshot.enginePin,sessionId:admittedSession,port,frame,abort,version:snapshot.version,mountedVersion:snapshot.version,bundle:JSON.stringify(snapshot.editorBundle??null),generation,ready:false,writable:false,nativeReadOnly:true,edit:0,blocked:false};current=r
-   return ready
+   if(!actionReload)return ready
+   try{return await ready}
+   catch(error){
+    // A failed import must not revive the old writer. Only retain a view
+    // while the same admission can still read it.
+    if(previous&&outgoing===previous&&liveMount()){
+     try{
+      await currentLease(admission,lifetime.signal)
+      if(liveMount()&&outgoing===previous&&readable&&!offerStale){
+       outgoing=undefined;current=previous;detach(r);resumeViewing(previous)
+      }
+     }catch{if(liveMount())stop('Access to the Sheet could not be confirmed.')}
+    }
+    throw error
+   }
   }
   // A reader's index may outlive its short-lived journal. Reopen under fresh
   // admission for that action only. A writer already holds the exclusive lock.
@@ -1960,7 +1983,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // D11: a Sheet opened on a kept draft saves that draft's changes: the editor itself starts with none.
    const carried=restoreRow&&workbook?{carried:{touched:restoreRow.draft.touched??'unknown' as const,base:restoreRow.draft.touchedBase??restoreRow.draft.baseVersion}}:{}
    const coordinator=createSingleEditorSave({workspaceId,pageId,applicationId:snapshot.applicationId,...(workbook?{format:workbook.format,idleMs:WORKBOOK_IDLE_MS}:{}),...carried,onKept(kept){if(live(r))setLocalKept(kept)},enginePin:snapshot.enginePin,baseVersion:restoredOn,loaded:{bytes:snapshot.bytes,...(r.mountedState&&!restoreRow?{mountedState:r.mountedState}:{})},generation:r.generation,sessionId,journal:wrapJournal(journal,r),engine:{snapshot:(signal,id)=>nativeFailed?Promise.reject(Error('native_engine_retired')):r.port.snapshot(signal,id),validate:(draft,signal)=>nativeFailed?Promise.reject(Error('native_engine_retired')):r.port.validate(draft,signal)},transport:client,
-    ...(realtimeOpen?{async adoptMerged(save,captureId){
+    ...(realtimeSheet&&realtimeOpen?{async adoptMerged(save,captureId){
      if(!live(r)||!r.writable||!r.port.adoptMerged)throw Error('native_merge_unavailable')
      // Adoption imports the canonical XLSX just as opening a workbook does.
      const adoptionBudget=nativeOpenBudget(save.bytes.byteLength,'file').stepMs
@@ -2032,6 +2055,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }
    if(r.retiring||!live(r)){const captured=await coordinator.revokeWrite();if(await r.port.setReadOnly(true,r.abort.signal)!==true)throw Error('native_read_only_unconfirmed');r.nativeReadOnly=true;r.blocked=!captured;setHostBlocked(r.blocked);throw Error('runtime_retiring')}
    r.transferSaved=false;r.writable=true;r.held=false;setOwnsEditor(true);resumeViewing(r);display(r)
+   if(workbook&&!r.lineVersion)void refreshLineOffer(r)
    if(attempted)setTakeNotice(!kept&&heldInput?'dropped':'taken')
    if(restore&&restoreRequest.current===restore)restoreRequest.current=undefined
    if(restoreRow){
@@ -2065,11 +2089,30 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }
    await acquire({snapshot,runtime:r})
   }
-  async function reopenRealtimeAfterMutation(){
+  async function refreshLineOffer(r:Runtime){
+   if(!client.sheetAction||!live(r)||!r.writable)return
+   const version=r.coordinator?.currentBase()
+   r.lineVersion=version
+   try{
+    const response=await client.sheetAction(r.generation,r.abort.signal)
+    const offer:SheetActions=response.ok?await response.json():undefined
+    if(live(r)&&r.writable&&r.lineVersion===version)setLineOffer(offeredActions(offer)&&offer.version===r.coordinator?.currentBase()?offer:undefined)
+   }catch{if(live(r)&&r.lineVersion===version)setLineOffer(undefined)}
+  }
+
+  // Reuse the structural reload. A lease editor keeps its own admission and
+  // generation. A later head is never treated as proof of this exact action.
+  async function reopenRealtimeAfterMutation(expected?:SheetActionReceipt){
    const snapshot=await client.read(lifetime.signal)
+   if(expected){
+    if(snapshot.version!==expected.version||'sha256:'+await digest(snapshot.bytes)!==expected.contentHash)throw Error('sheet_action_moved')
+   }
    const proof=await currentLease(client,lifetime.signal)
-   const r=await mountEditor(snapshot,proof.generation??'1')
-   await enableRealtime(snapshot,r)
+   if(expected&&!owns(proof,current?.generation))throw Error('lease_not_current')
+   const r=await mountEditor(snapshot,proof.generation??'1',Boolean(expected))
+   if(realtimeSheet)await enableRealtime(snapshot,r)
+   else await acquire({snapshot,runtime:r})
+   if(expected&&(!live(r)||!r.ready||!r.writable||r.mountedVersion!==expected.version))throw Error('sheet_action_not_shown')
   }
   // A release whose answer or proof was lost may still have landed: read the lease again before asking again.
   async function releaseConfirmed(generation:string):Promise<boolean>{
@@ -2103,6 +2146,50 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }
    if(!acknowledgement||!version||!await acknowledgement)return false
    return live(r)&&r.writable&&r.phase?.phase==='saved'&&!r.phase.dirty&&r.ackedVersion===version&&r.receiptAck===acknowledgement
+  }
+  runLine.current=async(action,base)=>{
+   const r=current,own=client
+   if(dead||transition||acquiring||!r?.writable||!r.coordinator||!live(r)||r.blocked||r.retiring||!own.sheetAction||!owns(viewNow,r.generation)||refusedSave.current)return
+   transition=true
+   setLineNote(undefined)
+   let sent=false,committed=false,locked=false
+   try{
+    freezeInput(r)
+    if(r.coordinator.currentBase()!==base)throw new ActionRefused('The Sheet changed. Select the range again.')
+    if(!await flushBeforeTransfer(r)||!r.ackedVersion||r.capture||r.phase?.dirty||r.blocked||!live(r)||!owns(viewNow,r.generation))throw new ActionRefused('Finish editing and save the cells before changing rows or columns.')
+    // Never reinterpret coordinates over a different version, including a
+    // concurrent merge during the final save.
+    if(r.ackedVersion!==base)throw new ActionRefused('Cells saved. Check the range on the saved Sheet and try again.')
+    if(await r.port.setReadOnly(true,r.abort.signal)!==true)throw Error('native_read_only_unconfirmed')
+    locked=true;r.nativeReadOnly=true
+    if(!live(r)||r.blocked||r.phase?.dirty||r.capture||r.coordinator.confirmedVersion()!==base||client!==own)throw new ActionRefused('The Sheet changed. Check the range again.')
+    sent=true
+    const receipt=await submitSheetAction(request=>own.sheetAction!(r.generation,lifetime.signal,request),action,base,r.enginePin)
+    committed=true
+    if(!live(r)||client!==own)throw Error('editor_changed')
+    r.writable=false;setOwnsEditor(false);setLineOffer(undefined)
+    await r.coordinator.close();r.coordinator=undefined;r.journal=undefined
+    await reopenRealtimeAfterMutation(receipt)
+    pace.opened()
+    setLineUndo(action.action==='undo'?undefined:receipt)
+    setLineNote({text:action.action==='undo'?'Change undone.':'Saved. The Sheet reopened and your selection may have moved.'})
+   }catch(err){
+    if(client!==own)return
+    if(sent&&!(err instanceof ActionRefused)){
+     if(live(r)){r.writable=false;setOwnsEditor(false);await r.coordinator?.close().catch(()=>{});r.coordinator=undefined;r.journal=undefined;resumeViewing(r)}
+     setLineNote({text:committed?'Saved. Refresh to see the latest Sheet.':'The result is unconfirmed. Refresh and check the Sheet before trying again.',refresh:true})
+    }else if(live(r)){
+     setLineNote({text:err instanceof ActionRefused?err.message:'The change was stopped. Check your saved cells.'})
+     if(locked){
+      try{
+       const proof=await currentLease(own,lifetime.signal)
+       if(!live(r)||!r.writable||!owns(proof,r.generation)||await r.port.setReadOnly(false,r.abort.signal)!==false)throw Error('read_only')
+       r.nativeReadOnly=false
+      }catch{if(live(r))failNative(r,'Editing access could not be confirmed. Refresh the Sheet.')}
+     }
+     if(live(r)){resumeViewing(r);void refreshLineOffer(r)}
+    }
+   }finally{transition=false;if(!dead){setBusy(false);agentQueue.settled()}}
   }
   publishPreview.current=confirmed=>{void(async()=>{
    const r=current
@@ -2603,9 +2690,13 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  // Who works on the Sheet now: the agent's current operation, else its run that was given this Sheet.
  const agentLabel=useCraftAgentLabel(pageId,applicationId,agentWorking?agentSaved??(applicationId==='wordcraft'?'The agent is changing the document…':'The agent is changing the Sheet…'):undefined)
  const shownPresence=realtimeSheet?(readVerified&&!connectionRetired?sheetWaits:undefined)??presenceNotice??(agentActive&&readVerified&&!connectionRetired?`${agentName?.trim()||'The agent'} is editing…`:undefined):undefined
+ const lineButton=sheetEditing&&lineOffer&&readVerified&&!hostBlocked&&!hostRetiring&&!fidelityAsk&&!refusalAsk&&
+  <SheetLineActions key={lineOffer.version} offer={lineOffer} disabled={busy||networkDown||uncertain||agentWorking} undo={lineUndo}
+    apply={(action,base)=>runLine.current(action,base)}/>
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
   {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>}
   {!realtimeSheet&&reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button size="sm" disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}
+  {lineButton}
   {shownPresence&&<span role="status" data-testid="sheet-agent-presence" className="flex min-w-0 items-center gap-1 truncate text-xs text-muted-foreground"><Bot aria-hidden className="size-3.5 shrink-0"/>{shownPresence}</span>}
   <SheetCalculationMark state={calculation.state}/>
   {/* No badges in the bar; the note about saved values is in the menu, and only until the Sheet is recalculated. */}
@@ -2625,6 +2716,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  if(!enabled)return <p className="p-6">The native editor is not turned on.</p>
  return <section className={editorHidden?'flex flex-col':'flex h-full min-h-[600px] flex-col'} aria-label={applicationId==='gridcraft'?'GridCraft workbook':'WordCraft document'}>
   {bar}
+  {!toolbar&&lineButton&&<div className="px-2 py-1">{lineButton}</div>}
+  {lineNote&&readVerified&&<div role="status" className="flex items-center gap-2 border-b px-3 py-2 text-sm">{lineNote.text}
+   {lineNote.refresh?<Button variant="outline" size="sm" onClick={()=>window.location.reload()}>Refresh view</Button>:<Button variant="ghost" size="sm" onClick={()=>setLineNote(undefined)}>Dismiss</Button>}
+  </div>}
   {/* The frame keeps the lock controls in its status popover; the route and the chat's Files get them in the one status bar. */}
   {placeLease&&!compact&&!realtimeSheet&&placeLease(<><NativeCraftLeaseBar variant="popover" editElsewhere view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{savedValues&&<p className="text-xs text-muted-foreground">{SAVED_VALUES_HINT}</p>}{openedFile&&<p className="text-xs text-muted-foreground">{SHEET_SAVES_CELLS}</p>}</>,leaseEdit,menu)}
   {/* The frame's header says who edits and holds the menu, so there the row is drawn only for what the header cannot say: something was not saved. */}
