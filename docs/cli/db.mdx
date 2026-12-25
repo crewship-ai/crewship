@@ -52,6 +52,8 @@ crewship db upgrade-check --local -f json
 ```
 
 The check reads a single SQLite snapshot including committed WAL changes.
+On a large database, concurrent writes can temporarily grow the WAL while
+the check holds its snapshot.
 It does not start the service, migrate, change permissions or request writes
 to the database or WAL. SQLite can update reader coordination in the existing
 `-shm` file. Keep the server running for the duration of a live check.
