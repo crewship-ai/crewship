@@ -1,0 +1,1 @@
+- **An agent says first what a workbook cannot take here.** When no offered tool can make a chart, a new sheet or another change, the agent tells the person that a newer Sheet may be needed, and does not make a second file instead.

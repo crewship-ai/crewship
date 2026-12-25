@@ -1,7 +1,7 @@
 ---
 kind: sheet
 title: Sheet (native Craft)
-version: 2.10.0
+version: 2.10.1
 modes: [ask, propose, edit]
 task_commands: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues]
 application: gridcraft
@@ -139,7 +139,7 @@ column right beside a table takes the look but not the number format: give
 that in `formats`.
 `filter` shows rows by whole values: `{"range":"A1:D20","show":[{"column":"B",
 "values":["Brno",null]}]}`; null is an empty cell, `{"delete":true}` takes it
-off. Tell the person that the other rows are hidden, not deleted.
+off. Tell the person that rows are hidden, not deleted.
 `sort` goes in a call of its own: `{"range":"A1:D20","header":true,
 "by":[{"column":"C","order":"desc"}]}`. Leave a total under the
 list out of the range. A refusal says what depends on the order: tell the person.
@@ -152,13 +152,15 @@ answer names what grew (`extended`), what leaves the new cells out
 number (`check_formulas`) and results that are other ones now
 (`changed_results`, `not_checked` for the time and random numbers): put right
 what should change and tell the person by cell. A new row right under the
-heading does not take the look of the list; give it in `formats`. Delete only
+heading does not look like the list; use `formats`. Delete only
 what the person asked to delete, and name to them every sheet, chart, row and
-column that went. If `edit_workbook` is not offered, tell the person what this
-workbook can't take before you start.
+column that went.
+If no offered tool makes the change, say so before you start: charts, new
+sheets or widths may need a newer Sheet that an administrator installs. Do not
+make a second file.
 
 For a workbook another program made, `edit_workbook` takes only `formats`,
-`widths` and `freeze`: its schema says so. Values and formulas stay as they are.
+`widths` and `freeze`: its schema says so.
 Write values with `write_range`, then format in one call.
 
 ### Attached in chat: GridCraft tools
