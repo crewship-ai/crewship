@@ -803,3 +803,30 @@ func TestRealEngineLinesWithAFilter(t *testing.T) {
 		t.Errorf("taken off: %v", err)
 	}
 }
+
+// A count of what shows, written on another sheet by the call that filters, has
+// its result by then, and the lines are looked at with it.
+func TestRealEngineLinesWithACountOnAnotherSheet(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	const count = `{"at":"D1","values":[["=SUBTOTAL(103,Sheet1!A2:A5)"]]}`
+	for name, tc := range map[string]struct{ reads, other, cells string }{
+		"another count":                {"Other!D1<5", `5,0`, count},
+		"the same count":               {"Other!D1*Other!E1=2", `2,0`, count + `,{"at":"E1","values":[[1]]}`},
+		"the same count, by a formula": {"Other!D1*Other!E1=2", `"=2-E1",0`, count + `,{"at":"E1","values":[[1]]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Code"],["k10"],["k20"],["k30"],["k40"],["k50"]]}]},{"name":"Other","cells":[{"at":"D1","values":[[`+tc.other+`]]}]}]}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if made, err = editWorkbook(t, e, made.File, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"E1","values":[["=IF(`+tc.reads+`,INDEX(A2:A6,4),40)"]]}]}]}`); err != nil {
+				t.Fatal(err)
+			}
+			_, err = editWorkbook(t, e, made.File, `{"sheets":[{"sheet":"Sheet1","delete_rows":["4"],"filter":{"range":"A1:A6","show":[{"column":"A","values":["k10","k20"]}]}},{"sheet":"Other","cells":[`+tc.cells+`]}]}`)
+			if err == nil || !strings.Contains(err.Error(), `'Sheet1'!E1 from "k40" to "k50"`) {
+				t.Errorf("%v", err)
+			}
+		})
+	}
+}

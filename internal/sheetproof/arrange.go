@@ -847,8 +847,8 @@ func token(v any) string {
 // FilterValue is a value of Shown as the engine takes it.
 func FilterValue(v any) string { return token(v) }
 
-// A workbook names AGGREGATE with _xlfn. before it.
-var countsShown = regexp.MustCompile(`(?i)(^|[^A-Z0-9_.])(_xlfn\.)?(SUBTOTAL|AGGREGATE)\s*\(`)
+// A workbook may name them with a prefix, as canonical text drops it.
+var countsShown = regexp.MustCompile(`(?i)(^|[^A-Z0-9_.])(_xlfn\.)?(_xlws\.)?(SUBTOTAL|AGGREGATE)\s*\(`)
 
 // hidden are the rows the filter hides. cells and formats are written into the
 // sheet by the same change; busy: it writes or moves cells somewhere.
