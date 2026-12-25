@@ -244,6 +244,25 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 	}
 	receipt := read(5)
 	if replace {
+		// Texts meant as values: E8 is read by a formula, G1 by none.
+		for i, c := range []struct {
+			tool, at string
+			value    any
+			why      string
+		}{
+			{"write_range", "'L'!E8", [][]string{{"1,5"}}, "send 1.5 without quotes"},
+			{"set_cell", "'L'!E8", "100 Kč", "send 100 without quotes"},
+			{"set_cell", "'L'!G1", "5.6.2026", "=DATE(2026,6,5)"},
+		} {
+			args := map[string]any{"read_receipt": receipt, "range": c.at, "values": c.value}
+			if c.tool == "set_cell" {
+				args = map[string]any{"read_receipt": receipt, "cell": c.at, "input": c.value}
+			}
+			raw, _ := rpc("tools/call", 40+i, map[string]any{"name": c.tool, "arguments": args})
+			if !strings.Contains(string(raw), c.why) || !strings.Contains(string(raw), CraftSheetReasonInvalid) || s.head() != 1 {
+				t.Fatalf("%s %v: head %d, %s", c.tool, c.value, s.head(), raw)
+			}
+		}
 		replaceRange := func(id int, find string) (craftNativeChatApplyResult, string) {
 			// The range reaches the literal in B11, which does not match.
 			return receiveTool(id, receipt, gridCraftMCPReplaceTool, map[string]any{"range": fmt.Sprintf("'L'!B8:B%d", count+8), "find": find, "replace": "Loan_"})

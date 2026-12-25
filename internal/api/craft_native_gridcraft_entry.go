@@ -1,0 +1,73 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/crewship-ai/crewship/internal/sheetedit"
+	"github.com/crewship-ai/crewship/internal/sheetproof"
+)
+
+// gridCraftEntryRefusal is a write refused for a text that was meant as a
+// value. why tells the agent what to send instead.
+type gridCraftEntryRefusal struct{ why string }
+
+func (e gridCraftEntryRefusal) Error() string { return "a text instead of a value" }
+
+func (e gridCraftEntryRefusal) Unwrap() error {
+	return craftNativeChatRefusal{reason: CraftSheetReasonInvalid}
+}
+
+// gridCraftEntries checks the texts of write_range and set_cell in the file
+// that would be saved. Where the file can't be read for it, the write stands
+// as it did before there was this check.
+func gridCraftEntries(ctx context.Context, candidate []byte, call gridCraftMCPToolCall, address string) ([]string, error) {
+	refusal, told, err := sheetedit.StoredEntries(ctx, candidate, gridCraftWrittenTexts(call, address))
+	if cause := context.Cause(ctx); cause != nil {
+		return nil, cause
+	}
+	if err != nil {
+		return nil, nil
+	}
+	if refusal != "" {
+		return nil, gridCraftEntryRefusal{refusal}
+	}
+	return told, nil
+}
+
+func gridCraftWrittenTexts(call gridCraftMCPToolCall, address string) []sheetedit.Text {
+	var args struct {
+		Input  json.RawMessage     `json:"input"`
+		Values [][]json.RawMessage `json:"values"`
+	}
+	i := strings.LastIndex(address, "!")
+	if i < 0 || json.Unmarshal(call.Arguments, &args) != nil {
+		return nil
+	}
+	switch call.Name {
+	case "set_cell":
+		args.Values = [][]json.RawMessage{{args.Input}}
+	case "write_range":
+	default:
+		return nil
+	}
+	sheet, area := address[:i], address[i+1:]
+	if len(sheet) > 1 && sheet[0] == '\'' && sheet[len(sheet)-1] == '\'' {
+		sheet = strings.ReplaceAll(sheet[1:len(sheet)-1], "''", "'")
+	}
+	at, ok := sheetproof.ParseArea(strings.ReplaceAll(area, "$", ""))
+	if !ok {
+		return nil
+	}
+	var out []sheetedit.Text
+	for r, row := range args.Values {
+		for c, raw := range row {
+			var text string
+			if len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &text) == nil {
+				out = append(out, sheetedit.Text{Place: sheetproof.Place{Sheet: sheet, Col: at.Col1 + c, Row: at.Row1 + r}, Text: text})
+			}
+		}
+	}
+	return out
+}

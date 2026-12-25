@@ -104,6 +104,8 @@ func (m *craftNativeAgentManager) gridCraftMCPWrite(ctx context.Context, e *craf
 		return nil, gridCraftMCPPending
 	}
 	reason, parts := gridCraftMCPWriteReason(err)
+	var entry gridCraftEntryRefusal
+	errors.As(err, &entry)
 	var failure *sheetApplyFailureReceipt
 	if reason == CraftSheetReasonEngineFailed || reason == CraftSheetReasonFidelityLoss {
 		failure = sheetApplyFailure(ctx, e, base, err)
@@ -126,7 +128,11 @@ func (m *craftNativeAgentManager) gridCraftMCPWrite(ctx context.Context, e *craf
 	if reason == gridCraftMCPClaimExpired {
 		parts = nil
 	}
-	return gridCraftMCPWriteReply(true, map[string]any{"reason": reason, "parts": parts, "audit_id": audit.ID}), ""
+	reply := map[string]any{"reason": reason, "parts": parts, "audit_id": audit.ID}
+	if entry.why != "" && reason == CraftSheetReasonInvalid {
+		reply["why"] = entry.why
+	}
+	return gridCraftMCPWriteReply(true, reply), ""
 }
 
 // The durable ledger resolves uncertainty even when the run never rebinds.
@@ -312,8 +318,16 @@ func (m *craftNativeAgentManager) saveGridCraftMCPWrite(ctx, active context.Cont
 		clearAddress = plan.address
 	}
 	var notes craftsession.SnapshotNotes
+	var told []string
 	apply := func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
-		return gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan, &notes)
+		candidate, err := gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan, &notes)
+		if err == nil {
+			told, err = gridCraftEntries(ctx, candidate, call, plan.address)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return candidate, nil
 	}
 	if structural != nil {
 		apply = func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
@@ -340,7 +354,7 @@ func (m *craftNativeAgentManager) saveGridCraftMCPWrite(ctx, active context.Cont
 		return zero, err
 	}
 	result := buildChatApplyResult(e, input, receipt, e.tool.requests[requestID], slug, false)
-	result.Warnings = craftUnrefreshedChartWarnings(notes)
+	result.Warnings = append(craftUnrefreshedChartWarnings(notes), told...)
 	return result, nil
 }
 

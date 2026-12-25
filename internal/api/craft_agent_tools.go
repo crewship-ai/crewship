@@ -616,9 +616,13 @@ func (g *gridCraftAgentAdapter) Commit(ctx context.Context, b craftagent.Binding
 		var refused struct {
 			Reason  string `json:"reason"`
 			AuditID string `json:"audit_id"`
+			Why     string `json:"why"`
 		}
 		_ = json.Unmarshal([]byte(text), &refused)
 		r := gridCraftAgentRefusal(refused.Reason)
+		if refused.Why != "" {
+			r.Detail = map[string]string{"why": refused.Why, "next": "Nothing was saved. Send the values as this says, with a new request_id."}
+		}
 		return craftagent.Outcome{Status: craftagent.StatusRefused, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, BaseVersion: call.BaseVersion, RequestID: call.RequestID, AuditID: refused.AuditID, Refusal: r}, nil
 	}
 	var saved craftNativeChatApplyResult
