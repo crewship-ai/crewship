@@ -136,7 +136,10 @@ export function BulkPreviewDialog({ workspaceId, action, items, folders, open, o
     const slugs = new Set(ok.map(r => r.slug))
     // The preview rows go with the confirmation: the server confirms what was reviewed, nothing else.
     apply.mutate({ ...base, items: items.filter(i => slugs.has(i.slug)), dryRun: false, reviewed: ok }, {
-      onSuccess: result => {
+      onSuccess: applied => {
+        const result = action === "share" && preview
+          ? { ...applied, items: preview.items.map(row => applied.items.find(item => item.slug === row.slug) ?? row) }
+          : applied
         onDone?.(result)
         if (result.items.every(r => r.ok)) onOpenChange(false)
         else setApplied(result)

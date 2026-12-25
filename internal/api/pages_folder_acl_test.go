@@ -737,3 +737,45 @@ func TestPageGrants_WorkspaceSubjectReadsAndWritesNeverProduces(t *testing.T) {
 		}
 	})
 }
+
+func TestPageFolderACL_ConditionalMembers(t *testing.T) {
+	f := newFoldersFixture(t)
+	f.createFolder(t, "engine-ops", "Engine ops", "crew/engine")
+	const path = "/api/v1/page-folders/engine-ops/acl"
+	const add = `{"subject_type":"user","subject_id":"frank","can_write":true}`
+	const change = `{"subject_type":"user","subject_id":"frank","can_write":false}`
+	version := func() int64 {
+		var v int64
+		if err := f.h.db.QueryRow("SELECT acl_version FROM page_folders WHERE slug='engine-ops'").Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	write := func(method, body string, v int64, want int) {
+		r := pagesRequest(t, method, fmt.Sprintf("%s?acl_version=%d", path, v), f.wsID, "erin", "ADMIN", body)
+		r.SetPathValue("slug", "engine-ops")
+		rr := httptest.NewRecorder()
+		if method == "PUT" {
+			f.h.PutFolderACL(rr, r)
+		} else {
+			r.SetPathValue("subject_type", "user")
+			r.SetPathValue("subject_id", "frank")
+			f.h.DeleteFolderACL(rr, r)
+		}
+		if rr.Code != want {
+			t.Fatalf("%s version %d: %d %s", method, v, rr.Code, rr.Body)
+		}
+	}
+	expectStatus(t, f.call(t, "GET", path, "erin", "ADMIN", ""), 200, `"conditional_writes":true`)
+	v := version()
+	write("PUT", add, v, 200)
+	write("PUT", change, v, 409)
+	write("DELETE", "", v, 409)
+	write("PUT", change, v+1, 200)
+	write("DELETE", "", v+1, 409)
+	write("DELETE", "", v+2, 204)
+	write("PUT", add, v+2, 409)
+	if version() != v+3 {
+		t.Fatal("stale write advanced the ACL version")
+	}
+}

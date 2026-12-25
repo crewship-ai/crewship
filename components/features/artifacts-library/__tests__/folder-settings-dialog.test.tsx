@@ -73,7 +73,7 @@ it("Cancel leaves the saved settings alone", async () => {
 
 it("on the server, offers only what #4444 serves: Read or Edit, no default audience, saved entry by entry", async () => {
   flags.mock = false
-  const acl = { folder: "design", acl_version: 2, acl: [{ subject_type: "user", subject_id: "u2", label: "ann@example.test", can_read: true, can_write: false }] }
+  const acl = { folder: "design", conditional_writes: true, acl_version: 2, acl: [{ subject_type: "user", subject_id: "u2", label: "ann@example.test", can_read: true, can_write: false }] }
   flags.fetch.mockImplementation(async () => new Response(JSON.stringify(acl), { status: 200 }))
   const onOpenChange = vi.fn()
   renderDialog(onOpenChange)
@@ -160,7 +160,7 @@ it("on the server, a retry after a failed entry save does not resend the agents 
       version++
       return new Response("{}", { status: 200 })
     }
-    return new Response(JSON.stringify({ folder: "design", recipient_levels: { u2: ["read","write"], u3: ["read","write"] }, acl_version: version, acl: [], agent_access: "none", agent_access_available: true }), { status: 200 })
+    return new Response(JSON.stringify({ folder: "design", conditional_writes: true, recipient_levels: { u2: ["read","write"], u3: ["read","write"] }, acl_version: version, acl: [], agent_access: "none", agent_access_available: true }), { status: 200 })
   })
   const onOpenChange = vi.fn()
   renderDialog(onOpenChange)
@@ -203,7 +203,7 @@ function serverWithPartialEntrySave(opts: { otherChangesAgentsTo?: "read" | "non
       version++
       return new Response("{}", { status: 200 })
     }
-    return new Response(JSON.stringify({ folder: "design", recipient_levels: { u2: ["read","write"], u3: ["read","write"] }, acl_version: version, acl: [], agent_access: agentLevel, agent_access_available: true }), { status: 200 })
+    return new Response(JSON.stringify({ folder: "design", conditional_writes: true, recipient_levels: { u2: ["read","write"], u3: ["read","write"] }, acl_version: version, acl: [], agent_access: agentLevel, agent_access_available: true }), { status: 200 })
   })
   return { agentPuts: () => flags.fetch.mock.calls.map(call => call as unknown as [string, RequestInit | undefined])
     .filter(([url, init]) => init?.method === "PUT" && url.includes("/agent-access")).map(([, init]) => JSON.parse(String(init!.body))) }
@@ -251,7 +251,7 @@ function agentPutServer(agentPut: (body: { level: string; acl_version: number },
     const path = new URL(url, "http://h").pathname
     if (init?.method === "PUT" && path.endsWith("/agent-access")) return agentPut(JSON.parse(String(init.body)), ++n)
     if (init?.method === "PUT") return new Response("{}", { status: 200 })
-    return new Response(JSON.stringify({ folder: "design", acl: [], ...get() }), { status: 200 })
+    return new Response(JSON.stringify({ folder: "design", conditional_writes: true, acl: [], ...get() }), { status: 200 })
   })
   const calls = () => flags.fetch.mock.calls.map(call => call as unknown as [string, RequestInit | undefined])
   return {
@@ -279,7 +279,7 @@ it("on the server, a 409 because the flag is off shows the server's reason, not 
   expect(screen.queryByText(/changed by someone else/)).toBeNull()
 })
 
-it("on the server, an error other than 409 passes through without a re-read or retry (#5343)", async () => {
+it("on the server, a server error with an unchanged agent level passes through without a write retry (#5343)", async () => {
   flags.mock = false
   const server = agentPutServer(() => new Response(JSON.stringify({ error: "server is unhappy" }), { status: 500 }),
     () => ({ acl_version: 4, agent_access: "none", agent_access_available: true }))
@@ -406,4 +406,87 @@ it("checks one selected folder recipient without filtering the member directory"
   fireEvent.change(picker, { target: { value: "user:u3" } })
   expect(await screen.findByText(/This person can’t open folders/)).toBeVisible()
   expect(screen.getByRole("button", { name: "Add" })).toBeDisabled()
+})
+
+it("can undo an entry saved before a later conflict", async () => {
+  flags.mock = false
+  let version = 4
+  const acl = ["Ann", "Bo", "Cy"].map((label, i) => ({ subject_type: "user", subject_id: "u" + i, label, can_write: false }))
+  const written: string[] = []
+  flags.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (init?.method === "PUT") {
+      const body = JSON.parse(String(init.body))
+      written.push(body.subject_id)
+      if (written.length === 3) return Response.json({}, { status: 409 })
+      acl.find(row => row.subject_id === body.subject_id)!.can_write = body.can_write
+      version++
+    }
+    return Response.json({ conditional_writes: true, acl_version: version, acl })
+  })
+  const close = vi.fn()
+  renderDialog(close)
+  await screen.findByRole("list", { name: "Folder access" })
+  for (const row of acl) change("Level for " + row.label, "write")
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Ann.*Bo/)
+  expect(close).not.toHaveBeenCalledWith(false)
+  change("Level for Ann", "read")
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await vi.waitFor(() => expect(close).toHaveBeenCalledWith(false))
+  expect(written).toEqual(["u0", "u1", "u2", "u0", "u2"])
+  expect(acl.map(row => row.can_write)).toEqual([false, true, true])
+})
+
+it.each(["PUT", "DELETE", "agents", "unknown"])("reconciles an uncertain %s before allowing another folder save", async scenario => {
+  flags.mock = false
+  let version = 4
+  let agent = "none"
+  let rows = [{ subject_type: "user", subject_id: "u2", label: "Ann", can_write: false }]
+  const writes: string[] = []
+  flags.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET"
+    if (method !== "GET") {
+      const body = JSON.parse(String(init?.body ?? "{}"))
+      version++
+      writes.push(method)
+      if (url.includes("/agent-access")) agent = body.level
+      else if (method === "DELETE") rows = []
+      else rows = [{ subject_type: "user", subject_id: "u2", label: "Ann", can_write: body.can_write }]
+      if (writes.length === 1) {
+        if (scenario === "DELETE") throw new Error("disconnected")
+        return Response.json({}, { status: 502 })
+      }
+    } else if (scenario === "unknown" && writes.length) {
+      // Only the verification fails. Normal query invalidation can still succeed.
+      if (version === 5) { version++; return Response.json({}, { status: 503 }) }
+    }
+    return Response.json({ conditional_writes: true, acl_version: version, acl: rows, agent_access_available: true, agent_access: agent, recipient_levels: { u2: ["read", "write"] } })
+  })
+  const close = vi.fn()
+  renderDialog(close)
+  await screen.findByRole("list", { name: "Folder access" })
+  const agents = "Agents of this folder's crew"
+  if (scenario === "agents") change(agents, "read")
+  else if (scenario === "DELETE") fireEvent.click(screen.getByRole("button", { name: "Remove Ann" }))
+  else change("Level for Ann", "write")
+  const save = () => screen.getByRole("button", { name: "Save" }) as HTMLButtonElement
+  fireEvent.click(save())
+  const alert = await screen.findByRole("alert")
+  expect(close).not.toHaveBeenCalledWith(false)
+  if (scenario === "unknown") {
+    expect(alert.textContent).toMatch(/reopen/i)
+    expect(save().disabled).toBe(true)
+    return
+  }
+  expect(alert.textContent).toMatch(/confirmed/i)
+  if (scenario === "agents") change(agents, "none")
+  else if (scenario === "DELETE") {
+    change("Add person or everyone", "user:u2")
+    fireEvent.click(screen.getByRole("button", { name: "Add" }))
+  } else change("Level for Ann", "read")
+  fireEvent.click(save())
+  await vi.waitFor(() => expect(close).toHaveBeenCalledWith(false))
+  expect(writes).toHaveLength(2)
+  expect(rows[0]?.can_write).toBe(false)
+  expect(agent).toBe("none")
 })
