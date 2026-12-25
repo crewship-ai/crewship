@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,6 +87,7 @@ func TestParseOutputsFixture(t *testing.T) {
 
 func TestRoutineStepRunRunE_PrintsWarnings(t *testing.T) {
 	s := clitest.NewStubServer()
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]any{"valid": true, "user_id": "account-A"}))
 	defer s.Close()
 	s.OnPost(covStepRunPath, clitest.JSONResponse(200, cli.StepRunResult{
 		StepID: "reconcile", StepType: "agent_run", Adapter: "claude_code", Model: "m",
@@ -107,6 +110,7 @@ func TestRoutineStepRunRunE_PrintsWarnings(t *testing.T) {
 
 func TestRoutineStepRunRunE_PrintsVerdictAndOutput(t *testing.T) {
 	s := clitest.NewStubServer()
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]any{"valid": true, "user_id": "account-A"}))
 	defer s.Close()
 	s.OnPost(covStepRunPath, clitest.JSONResponse(200, cli.StepRunResult{
 		StepID: "extract", StepType: "agent_run", Adapter: "claude_code", Model: "claude-haiku-4-5",
@@ -137,6 +141,7 @@ func TestRoutineStepRunRunE_PrintsVerdictAndOutput(t *testing.T) {
 
 func TestRoutineStepRunRunE_FailVerdictShowsReason(t *testing.T) {
 	s := clitest.NewStubServer()
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]any{"valid": true, "user_id": "account-A"}))
 	defer s.Close()
 	s.OnPost(covStepRunPath, clitest.JSONResponse(200, cli.StepRunResult{
 		StepID: "extract", StepType: "agent_run", Adapter: "claude_code", Model: "m",
@@ -158,6 +163,7 @@ func TestRoutineStepRunRunE_FailVerdictShowsReason(t *testing.T) {
 
 func TestRoutineStepRunRunE_FormatJSON(t *testing.T) {
 	s := clitest.NewStubServer()
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]any{"valid": true, "user_id": "account-A"}))
 	defer s.Close()
 	s.OnPost(covStepRunPath, clitest.JSONResponse(200, cli.StepRunResult{
 		StepID: "extract", StepType: "agent_run", Output: "done", Valid: true, Simulated: true,
@@ -183,6 +189,7 @@ func TestRoutineStepRunRunE_FormatJSON(t *testing.T) {
 // misleading "[ ]" bracket or "0→0 tok" line for it.
 func TestRoutineStepRunRunE_DeterministicStepOmitsAdapterLine(t *testing.T) {
 	s := clitest.NewStubServer()
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]any{"valid": true, "user_id": "account-A"}))
 	defer s.Close()
 	s.OnPost(covStepRunPath, clitest.JSONResponse(200, cli.StepRunResult{
 		StepID: "normalize", StepType: "transform", Output: `{"a":1}`, Valid: true,
@@ -210,6 +217,7 @@ func TestRoutineStepRunRunE_DeterministicStepOmitsAdapterLine(t *testing.T) {
 
 func TestRoutineStepRunRunE_ServerError(t *testing.T) {
 	s := clitest.NewStubServer()
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]any{"valid": true, "user_id": "account-A"}))
 	defer s.Close()
 	s.OnPost(covStepRunPath, clitest.ErrorResponse(404, "step not found: ghost"))
 	covSetupCli10(t, s.URL())
@@ -240,7 +248,7 @@ func TestRoutineStepRunRunE_NoAuth(t *testing.T) {
 
 func TestRoutineStepRunUnknownNeedsConfirmation(t *testing.T) {
 	t.Setenv("CREWSHIP_CONFIG", filepath.Join(t.TempDir(), "cli-config.yaml"))
-	client := cli.NewClient("https://example.test", "token", "cabcdefghijklmnopqrs")
+	client := cli.NewClient(attemptTestURL(t), "token", "cabcdefghijklmnopqrs")
 	calls := 0
 	attempt := func(confirm string) error {
 		_, err := runLiveStep(client, "routine", "publish", confirm, func() (*cli.StepRunResult, error) {
@@ -279,9 +287,16 @@ func TestRoutineStepRunUnknownNeedsConfirmation(t *testing.T) {
 	}
 }
 
+func attemptTestURL(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(attemptTestIdentity))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
 func TestRoutineStepRunSeparateCredentials(t *testing.T) {
 	t.Setenv("CREWSHIP_CONFIG", filepath.Join(t.TempDir(), "cli-config.yaml"))
-	a := cli.NewClient("https://example.test", "token-A", "cabcdefghijklmnopqrs")
+	a := cli.NewClient(attemptTestURL(t), "token-A", "cabcdefghijklmnopqrs")
 	b := cli.NewClient(a.BaseURL, "token-B", a.WorkspaceID)
 	calls := 0
 	run := func(c *cli.Client, confirm string) error {
@@ -308,14 +323,23 @@ func TestRoutineStepRunSeparateCredentials(t *testing.T) {
 	if err := run(b, ""); err != nil || calls != 2 {
 		t.Fatal("B was not isolated", err)
 	}
-	if err := run(a, ""); err == nil || !strings.Contains(err.Error(), id) || calls != 2 {
+	a2 := cli.NewClient(a.BaseURL, "token-A2", a.WorkspaceID)
+	if err := run(a2, ""); err == nil || !strings.Contains(err.Error(), id) || calls != 2 {
 		t.Fatal("A marker lost")
 	}
+	unverified := cli.NewClient(a.BaseURL, "unverified", a.WorkspaceID)
+	if err := run(unverified, ""); err == nil || !strings.Contains(err.Error(), "--confirm-repeat") || strings.Contains(err.Error(), id) || calls != 2 {
+		t.Fatal("unverified account ran or received another account's confirmation", err)
+	}
+	if err := run(a2, id); err != nil || calls != 3 {
+		t.Fatal("confirmation did not survive login", err)
+	}
+
 }
 
 func TestRoutineStepRunHostMismatchBeforePost(t *testing.T) {
 	t.Setenv("CREWSHIP_CONFIG", filepath.Join(t.TempDir(), "cli-config.yaml"))
-	c := cli.NewClient("https://example.test", "token", "cabcdefghijklmnopqrs")
+	c := cli.NewClient(attemptTestURL(t), "token", "cabcdefghijklmnopqrs")
 	c.TokenHost = "wrong.test"
 	_, err := runLiveStep(c, "routine", "publish", "", func() (*cli.StepRunResult, error) {
 		return c.WithSinglePost().StepRunRoutine(t.Context(), "routine", "publish", nil, nil, "")
@@ -323,6 +347,7 @@ func TestRoutineStepRunHostMismatchBeforePost(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "unknown") {
 		t.Fatal("local refusal treated as live", err)
 	}
+	c.TokenHost = ""
 	_, err = runLiveStep(c, "routine", "publish", "", func() (*cli.StepRunResult, error) {
 		return &cli.StepRunResult{StepID: "publish", StepType: "http"}, nil
 	})

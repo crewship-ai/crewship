@@ -41,6 +41,10 @@ type versionsServer struct {
 
 func (m *versionsServer) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/cli-token/validate" {
+			attemptTestIdentity(w, r)
+			return
+		}
 		raw, _ := io.ReadAll(r.Body)
 		m.mu.Lock()
 		m.calls = append(m.calls, versionsCall{r.Method, r.URL.Path, r.Header.Get("Idempotency-Key"), r.Header.Get("Content-Type"), raw})
@@ -745,6 +749,74 @@ func TestChatRetryUnsafeState(t *testing.T) {
 			}
 			if mode != "cleanup" && m.call("POST", "/answer-again") != nil {
 				t.Fatal("sent despite unsafe state")
+			}
+		})
+	}
+}
+
+func attemptTestIdentity(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" || r.URL.Path != "/api/v1/auth/cli-token/validate" {
+		http.NotFound(w, r)
+		return
+	}
+	switch r.Header.Get("Authorization") {
+	case "Bearer token-B":
+		io.WriteString(w, `{"valid":true,"user_id":"account-B"}`)
+	case "Bearer unverified":
+		http.Error(w, `{"valid":true,"user_id":"account-A"}`, 503)
+	case "Bearer invalid":
+		io.WriteString(w, `{"valid":false,"user_id":"account-A"}`)
+	default:
+		io.WriteString(w, `{"valid":true,"user_id":"account-A"}`)
+	}
+}
+
+func TestChatRetryAcrossLogin(t *testing.T) {
+	for _, cmd := range []*cobra.Command{chatEditLastCmd, chatAnswerAgainCmd} {
+		t.Run(cmd.Name(), func(t *testing.T) {
+			m := versionsSetup(t)
+			setFlag(t, cmd, "agent", "atlas")
+			var mu sync.Mutex
+			var keys []string
+			var heads int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if strings.HasSuffix(r.URL.Path, "/messages") {
+					heads++
+				}
+				if r.Method == "POST" {
+					keys = append(keys, r.Header.Get("Idempotency-Key"))
+					if len(keys) == 1 {
+						http.Error(w, "lost", 502)
+						return
+					}
+				}
+				m.handler().ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			run := func(token string) error {
+				c := cli.NewClient(srv.URL, token, "cabcdefghijklmnopqrs")
+				return runVersionedChat(cmd, c, "c_abc123", "same edit")
+			}
+			if err := run("token-A"); err == nil {
+				t.Fatal("expected uncertain outcome")
+			}
+			if err := run("token-B"); err != nil {
+				t.Fatal(err)
+			}
+			for _, token := range []string{"unverified", "invalid"} {
+				if err := run(token); err == nil {
+					t.Error("unverified account sent a request")
+				}
+			}
+			if err := run("token-A2"); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if heads != 2 || len(keys) != 3 || keys[0] != keys[2] || keys[1] == keys[0] {
+				t.Fatalf("expected two selections and three submissions, got %d and %d", heads, len(keys))
 			}
 		})
 	}
