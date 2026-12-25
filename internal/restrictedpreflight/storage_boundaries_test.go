@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/restrictedworkflow"
 )
 
 func TestUnconfiguredPreflightCannotProduceWork(t *testing.T) {
@@ -53,13 +55,18 @@ func TestPrivateSourceReadersFailClosedOnStorageLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := CheckSource(t.Context(), s.DB, "missing-origin"); !errors.Is(err, ErrNoWork) || !errors.Is(err, restrictedworkflow.ErrDenied) {
+		t.Fatalf("absent source binding = %v", err)
+	}
 	if _, err := s.DB.Exec(`DROP TABLE restricted_preflight_reservations`); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := s.duplicate(t.Context(), src, "h1", "issue-work"); err == nil || found {
 		t.Fatalf("lost dedup storage = %v, %v", found, err)
 	}
-	if err := CheckSource(t.Context(), s.DB, "missing-origin"); !errors.Is(err, ErrNoWork) {
+	if err := CheckSource(t.Context(), s.DB, "missing-origin"); err == nil ||
+		errors.Is(err, ErrNoWork) || errors.Is(err, restrictedworkflow.ErrDenied) ||
+		!strings.Contains(err.Error(), "no such table: restricted_preflight_reservations") {
 		t.Fatalf("lost source binding = %v", err)
 	}
 	if err := s.DB.Close(); err != nil {

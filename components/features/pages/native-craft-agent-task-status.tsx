@@ -85,7 +85,7 @@ export function NativeCraftAgentTaskStatus({workspaceId,pageId,humanId,enabled=f
   return()=>{active=false;clearTimeout(timer);call?.abort();window.removeEventListener(AUTH_EVENT,retire)}
  },[key,enabled,humanId,workspaceId,pageId,workId])
  if(!enabled||value?.key!==key||!value.selected)return null
- if(value.error||!value.task)return <p role="alert" className="border-b px-3 py-2 text-sm">The agent task status is not available.{value.retry&&<> Checking again soon. <button type="button" className="underline coarse:min-h-12" onClick={value.retry}>Check now</button></>}</p>
+ if(value.error||!value.task)return <p role="alert" className="border-b px-3 py-2 text-sm">The agent task status is not available.{value.retry&&<> Checking again soon. <button type="button" className="underline coarse:min-h-[44px]" onClick={value.retry}>Check now</button></>}</p>
  const task=value.task,states:Record<string,string>={queued:'Agent task queued',starting:'Agent is starting',running:'Agent is working',succeeded:'Agent task finished',failed:'Agent task failed',cancelled:'Agent task cancelled',needs_reconciliation:'Checking the task result'}
  const lastAcquire=task.events.findLast(event=>event.operation==='acquire')
  const humanBusy=lastAcquire?.status===409&&lastAcquire.holder_kind==='human'

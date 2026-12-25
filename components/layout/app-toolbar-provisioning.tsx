@@ -515,7 +515,7 @@ function ProvisioningFailure({ crew }: { crew: ProvisioningCrewState }) {
       </div>
       {details && (
         <details className="mt-1">
-          <summary className="cursor-pointer text-muted-foreground coarse:min-h-12 coarse:leading-12">Details</summary>
+          <summary className="cursor-pointer text-muted-foreground coarse:min-h-[44px] coarse:leading-12">Details</summary>
           <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px]">
             {redactSecrets(details)}
           </pre>

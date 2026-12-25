@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -184,6 +185,33 @@ func TestRoutineCompareGuard(t *testing.T) {
 	covSetFlagCli5(t, cmd, "yes", "true")
 	if err = runRoutineCompare(cmd, []string{"example"}); err == nil || !strings.Contains(err.Error(), "lock") || len(stub.Calls()) != 0 {
 		t.Fatal("concurrent comparison was not stopped")
+	}
+}
+
+func TestRoutineCompareFirstSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checkpoint")
+	first := comparisonState{Batch: "first"}
+	if err := first.save(path, true); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("checkpoint permissions = %o", info.Mode().Perm())
+	}
+	other := comparisonState{Batch: "second"}
+	if err := other.save(path, true); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("competing initial save = %v, want file exists", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved comparisonState
+	if err := json.Unmarshal(data, &saved); err != nil || saved.Batch != first.Batch {
+		t.Fatalf("initial checkpoint changed: batch %q, error %v", saved.Batch, err)
 	}
 }
 

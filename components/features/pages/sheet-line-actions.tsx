@@ -44,10 +44,10 @@ export function SheetLineActions({offer, disabled, undo, apply}:{
     (rows?/^[1-9]\d{0,6}(:[1-9]\d{0,6})?$/:/^[A-Z]{1,3}(:[A-Z]{1,3})?$/).test(target) &&
     (!insert||(!target.includes(":")&&/^[1-9]\d{0,5}$/.test(count)))
   const name=rows?"row":"column"
-  const field="block mt-1 w-full min-w-0 rounded-md border bg-background px-3 py-2 coarse:min-h-12"
+  const field="block mt-1 w-full min-w-0 rounded-md border bg-background px-3 py-2 coarse:min-h-[44px]"
   const run=(command:SheetAction)=>{setOpen(false);void apply(command,offer.version)}
   return <>
-    <Button size="sm" variant="outline" className="coarse:min-h-12" disabled={disabled}
+    <Button size="sm" variant="outline" className="coarse:min-h-[44px]" disabled={disabled}
       onClick={()=>{reset(sheet,action);setOpen(true)}}>Rows &amp; columns</Button>
     <CreateSurface open={open} onOpenChange={setOpen} size="sm" ariaLabel="Rows and columns">
       <CreateSurfaceHeader title="Rows and columns" onClose={()=>setOpen(false)}/>
@@ -102,7 +102,7 @@ export function SheetLineActions({offer, disabled, undo, apply}:{
           {insert&&<label>How many<input className={field} type="number" min={1} value={count} onChange={e=>setCount(e.target.value)}/></label>}
           {!sorting&&valid&&<p role="status">{insert?`Insert ${count} ${name}${count==="1"?"":"s"} before ${target}`:`Delete ${name}s ${target} and their contents`} on “{sheet}”.</p>}
           <p className="text-muted-foreground">Cell edits are saved first. Reopening the Sheet may reset your selection and scroll position.</p>
-          <Button type="submit" className="coarse:min-h-12" variant={confirmed?"destructive":"default"} disabled={disabled||!valid}>
+          <Button type="submit" className="coarse:min-h-[44px]" variant={confirmed?"destructive":"default"} disabled={disabled||!valid}>
             {sorting?"Save and sort":insert?"Save and insert":confirmed?"Confirm deletion":"Review deletion"}
           </Button>
           {undo?.version===offer.version&&<Button type="button" disabled={disabled} variant="outline" onClick={()=>run({action:"undo",undoOf:undo.operationId})}>Undo last row or column change</Button>}

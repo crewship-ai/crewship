@@ -16,7 +16,7 @@ export function useDocumentOffer(scope: string, chatId: string | null | undefine
   const toggle = () => setLast(current => current && current === offer ? { ...current, selected: !current.selected } : current)
   const chip = offer && <button type="button" aria-pressed={offer.selected}
     aria-label={offer.selected ? `Remove ${offer.name} from this message` : `Attach ${offer.name}`}
-    className="max-w-full truncate rounded-md border px-2 py-1 text-xs text-muted-foreground hover:bg-muted coarse:min-h-12"
+    className="max-w-full truncate rounded-md border px-2 py-1 text-xs text-muted-foreground hover:bg-muted coarse:min-h-[44px]"
     onClick={toggle}>{offer.selected ? `${offer.name} ×` : `Attach ${offer.name}`}</button>
   return { remember, chip, selection: offer?.selected ? offer : null, selected: offer?.selected ? offer.doc : null, consume: toggle }
 }

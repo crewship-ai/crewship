@@ -106,8 +106,11 @@ it("rechecks an unknown runtime without diagnosing Docker or resaving a credenti
   expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled()
   mocks.server.mockResolvedValue(reply({ available: true, in_use: true }))
   expect(screen.getByTestId("onboarding-blocking-reason")).toHaveTextContent("Check the runtime again")
+  mocks.server.mockClear()
   fireEvent.click(check)
   await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled())
+  expect(mocks.server).toHaveBeenCalledWith("/api/v1/system/runtime", expect.anything())
+  expect(screen.queryByTestId("onboarding-runtime-blocker")).not.toBeInTheDocument()
   expect(mocks.create).not.toHaveBeenCalled()
 })
 
