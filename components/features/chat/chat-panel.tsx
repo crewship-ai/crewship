@@ -692,7 +692,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     setProjectInputSelection({ scope: projectInputScope, ids })
   }, [projectInputScope])
   useEffect(() => { setProjectInputSelection({ scope: projectInputScope, ids: [] }) }, [projectInputScope])
-  const sendMessageWithPage = useCallback((text: string, metadata?: Record<string, unknown>) => {
+  const sendMessageWithPage = useCallback((text: string, metadata?: Record<string, unknown>, explicit = false) => {
     if (!canChat || waitingForSignIn) return false
     // P1b: the document open beside this chat goes with the message (checked by the server, never a write grant).
     metadata = withOpenDocument(sessionId, metadata)
@@ -718,7 +718,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         if (pendingPageSendRef.current === pendingText) pendingPageSendRef.current = null
       }
       let sent
-      try { sent = sendMessage(text, withPage) }
+      try { sent = explicit ? sendMessage(text, withPage, true) : sendMessage(text, withPage) }
       catch (error) { clearPending(); throw error }
       if (sent instanceof Promise) return sent.then((accepted) => {
         if (!accepted) clearPending()
@@ -735,12 +735,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       const held = proposalSubmission.current
       const id = held && held.text === text ? held.id : randomUUIDv4()
       proposalSubmission.current = { text, id }
-      const sent = sendMessage(text, { ...metadata, document_iteration_intent: proposalIntent(proposalRequest, id) })
+      const intent = { ...metadata, document_iteration_intent: proposalIntent(proposalRequest, id) }
+      const sent = explicit ? sendMessage(text, intent, true) : sendMessage(text, intent)
       const settle = (accepted: boolean) => { if (accepted) setProposalRemoved(true); else toast.error(NOT_CONNECTED_KEPT); return accepted }
       if (sent instanceof Promise) return sent.then(settle)
       return settle(sent !== false)
     } else {
-      const sent = metadata ? sendMessage(text, metadata) : sendMessage(text)
+      const sent = explicit ? sendMessage(text, metadata, true) : metadata ? sendMessage(text, metadata) : sendMessage(text)
       if (sent === false) toast.error(NOT_CONNECTED_KEPT)
       return sent
     }
@@ -918,7 +919,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const sheetsFailed = useRef(new Set<string>()), sheetHold = useRef<AbortController | null>(null), sheetOfferIds = useRef(new Set<string>())
   // Filled below, where the Sheet beside the chat is known; only the composer's own send reads it.
   const attached = useRef<Pick<ReturnType<typeof useDocumentOffer>, "selected" | "consume"> | null>(null)
-  const sheetMessageRef = useRef<{ consumePick(): void } & Pick<ReturnType<typeof useSheetMessage>, "metadata" | "sent" | "stale" | "requireConsent">>({
+  const sheetMessageRef = useRef<{ phone?: string; version?: string; consumePick(): void } & Pick<ReturnType<typeof useSheetMessage>, "metadata" | "sent" | "stale" | "requireConsent">>({
     metadata: () => undefined, sent: () => {}, consumePick: () => {}, stale: false, requireConsent: () => {},
   })
   // The Sheet the message should carry, still opening: its version is not known yet, and nothing else stops it.
@@ -971,7 +972,11 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     // A queued message has no Sheet metadata. Never downgrade a Sheet send
     // or resume it automatically when the current run ends.
     if (queuePlain) {
-      if (attached.current?.selected || pending.length || gate() !== "ready" || sheetImports.current.length || selected !== sheetSelection.current || sheetMessageRef.current.metadata() || sheetMessageRef.current.stale) {
+      if (attached.current?.selected || sheetMessageRef.current.phone) {
+        toast.error("Wait for the current reply. Your message and document are still here.")
+        return false
+      }
+      if (pending.length || gate() !== "ready" || sheetImports.current.length || selected !== sheetSelection.current || sheetMessageRef.current.metadata() || sheetMessageRef.current.stale) {
         toast.error("This message needs a Sheet choice and cannot be queued. Check the Sheet and send again after the agent finishes.")
         return false
       }
@@ -1013,11 +1018,17 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       return false
     }
     const choice = attached.current
-    if (choice?.selected && (refs || prepared.metadata?.open_document || prepared.metadata?.artifact_refs)) {
+    if (choice?.selected && (sheet.phone || refs || prepared.metadata?.open_document || prepared.metadata?.artifact_refs)) {
       toast.error("Choose one document for this message.")
       return false
     }
-    const outgoing = choice?.selected ? { ...prepared.metadata, open_document: choice.selected } : refs ?? prepared.metadata
+    const readOnly = sheet.phone && !refs ? { page_id: sheet.phone, format: "xlsx", version: Number(sheet.version), view: "viewing" } : null
+    if (readOnly && (!sheet.version || prepared.metadata?.artifact_refs || prepared.metadata?.open_document)) {
+      toast.error("Check the selected Sheet before sending.")
+      return false
+    }
+    const selected = choice?.selected ?? readOnly
+    const outgoing = selected ? { ...prepared.metadata, open_document: selected } : refs ?? prepared.metadata
     if (refs) {
       const sizeCheck = checkChatMessageSize(sessionId, text, refs)
       if (!sizeCheck.ok) { toast.error(sizeCheck.message); return false }
@@ -1036,7 +1047,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       }
     }
     recheckSheetConsent.current = refs ? sheet.requireConsent : null
-    const sent = outgoing ? sendMessageWithPage(text, outgoing) : sendMessageWithPage(text)
+    const sent = outgoing ? sendMessageWithPage(text, outgoing, Boolean(selected || sheet.phone)) : sendMessageWithPage(text)
     if (sent instanceof Promise) return sent.then((accepted) => {
       if (accepted) markSent()
       return accepted
@@ -1635,7 +1646,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const agentEditsError = agentEdits.error
   useEffect(() => { if (agentEditsError) toast.error(agentEditsError) }, [agentEditsError])
   attached.current = offer
-  sheetMessageRef.current = { ...sheetMessage,
+  sheetMessageRef.current = { ...sheetMessage, phone: phoneSheet && phoneSheet === sheetForMessage ? phoneSheet : undefined, version: sheetSeenVersion,
     // A delayed acknowledgement belongs to the submitted pick, never its replacement.
     consumePick: () => {
       if (phonePick && phoneSheet === sheetForMessage && phoneSheet) setPhonePick(current => current === phonePick ? null : current)
@@ -1761,11 +1772,17 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     const refs = sheetMessage.metadata()?.artifact_refs
     if (approvedSavedRetry !== savedRetryKey || !refs) return undefined
     return { turnId, run: () => {
-      if (resendNotRun(notRunId, refs)) {
+      const submitted = sheetMessageRef.current
+      const sent = resendNotRun(notRunId, refs, Boolean(submitted.phone))
+      const finish = (accepted: boolean) => {
+        if (!accepted) return
+        submitted.consumePick()
         setPinNonce((n) => n + 1)
-        setApprovedSavedRetry(null)
-        seenSavedRefusal.current = null
+        setApprovedSavedRetry(current => current === savedRetryKey ? null : current)
+        if (seenSavedRefusal.current === savedRetryKey) seenSavedRefusal.current = null
       }
+      if (sent instanceof Promise) void sent.then(finish)
+      else finish(sent)
     } }
   })()
   // Sheets opened here before, found again after a reload; this browser only, and the server decides what shows.

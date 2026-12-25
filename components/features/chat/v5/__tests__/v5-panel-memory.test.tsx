@@ -22,9 +22,9 @@ describe("per-session panel memory (P15)", () => {
     const { result, rerender } = renderHook((props: Props) => useV5SessionMemory({ ...props, restoreDocument: restore }),
       { initialProps: { sessionId: "A", document: null, canRestore: true } as Props })
 
-    act(() => { result.current("work"); useDrawerStore.getState().setActiveTab("work") })
+    act(() => { result.current("artifacts"); useDrawerStore.getState().setActiveTab("artifacts") })
     rerender({ sessionId: "A", document: sheet("p1"), canRestore: true })
-    expect(useV5PanelMemory.getState().sessions.A).toEqual({ tab: "work", document: { kind: "sheet", pageId: "p1" } })
+    expect(useV5PanelMemory.getState().sessions.A).toEqual({ tab: "artifacts", document: { kind: "sheet", pageId: "p1" } })
 
     // Session B: its own tab; A's Sheet is not B's and the switch itself writes nothing.
     act(() => { useV5PanelMemory.getState().remember("B", { tab: "files" }) })
@@ -33,9 +33,9 @@ describe("per-session panel memory (P15)", () => {
     expect(useV5PanelMemory.getState().sessions.A.document).toEqual({ kind: "sheet", pageId: "p1" })
     expect(restore).not.toHaveBeenCalled()
 
-    // Back on A: Work again, and the Sheet opens again once the chat can open it.
+    // Back on A: Artifacts again, and the Sheet opens again once the chat can open it.
     rerender({ sessionId: "A", document: null, canRestore: false })
-    expect(useDrawerStore.getState().activeTab).toBe("work")
+    expect(useDrawerStore.getState().activeTab).toBe("artifacts")
     expect(restore).not.toHaveBeenCalled()
     rerender({ sessionId: "A", document: null, canRestore: true })
     expect(restore).toHaveBeenCalledWith({ kind: "sheet", pageId: "p1" })

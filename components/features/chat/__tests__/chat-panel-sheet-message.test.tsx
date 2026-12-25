@@ -8,7 +8,7 @@ vi.mock("../virtual-conversation", () => ({ virtualChatEnabled: () => false, Vir
 const chat = vi.hoisted(() => ({
   turns: [{ id: "saved-turn", role: "assistant", parts: [], timestamp: new Date() }],
   onSendRefused: undefined as undefined | ((reason: string) => void),
-  sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(),
+  resendNotRun: vi.fn(), sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(),
   loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), resubscribeSession: vi.fn(),
   isStreaming: false, connectionStatus: "connected",
 }))
@@ -61,7 +61,7 @@ vi.mock("../turn-renderer", async () => {
 })
 vi.mock("../v5/v5-chat-panel-surface", async () => {
   const { useSheetPanel } = await import("../artifact-context/sheet/sheet-panel-context")
-  return { V5ChatPanelSurface: ({ composer, aboveComposer, rightPanel, onOpenDocument }: { onOpenDocument: (att: ChatAttachment) => void; composer: ReactNode; aboveComposer: ReactNode; rightPanel: ReactNode }) => {
+  return { V5ChatPanelSurface: ({ composer, aboveComposer, rightPanel, onOpenDocument, sendAgain }: { sendAgain?: { label?: string; run: () => void }; onOpenDocument: (att: ChatAttachment) => void; composer: ReactNode; aboveComposer: ReactNode; rightPanel: ReactNode }) => {
     const panel = useSheetPanel()
     return <>{panel?.openDocument && <>
       <button onClick={() => panel.open("pg_1")}>Open Sheet</button>
@@ -69,12 +69,16 @@ vi.mock("../v5/v5-chat-panel-surface", async () => {
       <button onClick={() => onOpenDocument({ id: "att-3", chatId: "sess-1", filename: "Brief.docx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", createdAt: "", storage: "output", path: "attachments/att-3" })}>Open attachment</button>
       <button onClick={() => panel.noteDocument?.("pg_2")}>Agent saved Brief</button>
       <button onClick={() => panel.openDocument?.("word_2")}>Open Word</button>
-    </>}{aboveComposer}{composer}{rightPanel}</>
+    </>}{sendAgain && <button onClick={sendAgain.run}>{sendAgain.label || "Send again"}</button>}{aboveComposer}{composer}{rightPanel}</>
   } }
 })
-vi.mock("../v5/panel/chat-panel-region", () => ({
-  V5ChatPanelRegion: ({ openDocument }: { openDocument?: { content: ReactNode } }) => <div data-v5-document-host="">{openDocument?.content}</div>,
-}))
+vi.mock("../v5/panel/chat-panel-region", async original => {
+  const { useV5SessionMemory } = await original<typeof import("../v5/panel/chat-panel-region")>()
+  return { V5ChatPanelRegion: (props: import("../v5/panel/chat-panel-region").V5ChatPanelRegionProps) => {
+    useV5SessionMemory({ sessionId: props.sessionId, document: props.openDocument, canRestore: props.canRestoreDocument, restoreDocument: props.restoreDocument })
+    return <div data-v5-document-host="">{props.openDocument?.content}</div>
+  } }
+})
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ gridcraftWorkbook: true, wordcraftNative: true }) }))
 vi.mock("@/lib/crew-files/chat-document", async original => ({
   ...await original<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: async () => ({ pageId: "pg_2" }),
@@ -96,6 +100,7 @@ vi.mock("@/components/features/artifacts-library/native-editor", async () => {
 })
 vi.mock("sonner", () => ({ toast }))
 
+import { useV5PanelMemory } from "../v5/panel/panel-store"
 import { useDrawerStore } from "@/stores/drawer-store"
 import { ChatPanel } from "../chat-panel"
 import { installMemoryStorage } from "../artifact-context/sheet/__tests__/memory-storage"
@@ -106,6 +111,7 @@ const json = (value: unknown) => new Response(JSON.stringify(value), { status: 2
 beforeEach(() => {
   word.leave.mockReset().mockResolvedValue({ state: "released" })
   word.confirm.mockReset().mockResolvedValue(false)
+  useV5PanelMemory.setState({ sessions: {} })
   useDrawerStore.setState({ open: true, activeTab: "artifacts" })
   sessionStorage.clear()
   extra.metadata = undefined
@@ -139,6 +145,23 @@ const openSheet = async () => {
   return toggle
 }
 const send = () => fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+
+it.each(["close", "memory", "work"] as const)("does not restore hidden Sheet context after remount (%s)", async action => {
+  editor.report = true
+  const mount = () => render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  const first = mount()
+  fireEvent.click(await screen.findByText("Open Sheet"))
+  await waitFor(() => expect(screen.getByRole("switch")).toBeChecked())
+  expect(useV5PanelMemory.getState().sessions["sess-1"].document?.pageId).toBe("pg_1")
+  act(() => useDrawerStore.setState(action === "close" ? { open: false } : { activeTab: action }))
+  first.unmount()
+  useDrawerStore.setState({ open: true, activeTab: "artifacts" })
+  mount()
+  await screen.findByText("Open Sheet")
+  expect(screen.queryByTestId("sheet-editor")).toBeNull()
+  send()
+  expect(chat.sendMessage.mock.calls[0][1]).toBeUndefined()
+})
 
 it.each(["close", "memory"] as const)("leaves a hidden Sheet mounted and offers it for only one read-only message (%s)", async action => {
   editor.report = true
@@ -429,7 +452,7 @@ describe("on a phone, where no Sheet is open beside the chat", () => {
     expect(screen.getByRole("switch")).not.toBeChecked()
     fireEvent.click(screen.getByRole("switch"))
     send()
-    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "12" }] }))
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "12" }] }, true))
   })
 
   it("keeps a failed phone pick and consumes it on the first accepted message", async () => {
@@ -445,10 +468,48 @@ describe("on a phone, where no Sheet is open beside the chat", () => {
     expect(chat.sendMessage.mock.calls[2][1]).toBeUndefined()
   })
 
+  it("keeps a newer selection of the same Sheet when the earlier receipt arrives", async () => {
+    await choose()
+    let finish!: (ok: boolean) => void
+    chat.sendMessage.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    send()
+    fireEvent.click(screen.getByRole("button", { name: "Remove Quarterly plan from this message" }))
+    fireEvent.click(screen.getByRole("button", { name: "Use Quarterly plan with the next message" }))
+    await act(async () => finish(true))
+    expect(screen.getByRole("group", { name: "Sheet for this message" })).toBeVisible()
+  })
+
+  it("keeps a phone choice as read-only context when edits are off", async () => {
+    const toggle = await choose()
+    fireEvent.click(toggle)
+    send()
+    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ open_document: { page_id: "pg_1", format: "xlsx", version: 12, view: "viewing" } })
+  })
+
+  it.each([true, false])("spends a reviewed mobile Sheet only on accepted Send again (%s)", async accepted => {
+    phone.value = true; refs.value = listed; access.value = seen
+    const note = { id: "notrun-m1", role: "system", parts: [], timestamp: new Date(), metadata: { reason: "consent_stale", artifact_refs: [{ page_id: "pg_1", version: "2" }] } }
+    chat.turns.push(note)
+    let finish!: (ok: boolean) => void
+    chat.resendNotRun.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    try {
+      render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+      fireEvent.click(await screen.findByText("Review Sheet"))
+      const toggle = await screen.findByRole("switch")
+      await waitFor(() => expect(toggle).toBeEnabled())
+      fireEvent.click(toggle)
+      fireEvent.click(await screen.findByText("Send again"))
+      expect(screen.getByRole("group", { name: "Sheet for this message" })).toBeVisible()
+      await act(async () => finish(accepted))
+      expect(Boolean(screen.queryByRole("group", { name: "Sheet for this message" }))).toBe(!accepted)
+      if (accepted) { send(); expect(chat.sendMessage.mock.calls[0][1]).toBeUndefined() }
+    } finally { chat.turns.pop() }
+  })
+
   it("sends the version shown", async () => {
     await choose()
     send()
-    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "12" }] }))
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "12" }] }, true))
   })
 
   it("offers no choice before the server named a version", async () => {

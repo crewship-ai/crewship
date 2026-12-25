@@ -503,6 +503,10 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       })
     }
   }, [])
+  const waitForDocument = useCallback((id: string, turnId: string) => new Promise<boolean>(resolve => {
+    const timer = setTimeout(() => settleSheetSend(false, id, true), 15000)
+    pendingSheetSendRef.current = { id, turnId, resolve, timer }
+  }), [settleSheetSend])
   useEffect(() => () => { settleSheetSend(false) }, [authorityKey, settleSheetSend])
   // Observed legacy activity can open a turn without our local send state.
   // Its synchronous terminal fence also prevents stale React turns arming Stop.
@@ -1769,6 +1773,14 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         if (state) applyServerRunState(state)
         return
       }
+      if (msg.type === "document_send_refused") {
+        const id = typeof msg.payload === "object" && msg.payload?.receipt_id
+        if (channelSessionId === sessionId && typeof id === "string" && id === pendingSheetSendRef.current?.id) {
+          settleSheetSend(false, id)
+          toast.error("Message not sent. Your document is still selected. Try again when the chat is free.")
+        }
+        return
+      }
       if (msg.type === "sheet_send_accepted") {
         const id = typeof msg.payload === "object" && msg.payload?.receipt_id
         if (channelSessionId === sessionId && typeof id === "string") settleSheetSend(true, id)
@@ -2137,7 +2149,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
    *  on screen the moment the message is — the reload path recovers the same
    *  thing from the persisted message (messagesToTurns above). */
   const sendPreparedMessage = useCallback(
-    (content: string, metadata?: Record<string, unknown>, refreshedSheet = false) => {
+    (content: string, metadata?: Record<string, unknown>, refreshedSheet = false, explicit = false) => {
       if (!canSend || !isCurrentAuthority()) return false
       const profile = getExecutionProfile?.() ?? executionProfile
       if (!content.trim() || isStreaming || profile === "pending") return false
@@ -2201,7 +2213,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       const submissionId = ask && typeof ask === "object" && "submission_id" in ask && typeof ask.submission_id === "string" ? ask.submission_id : undefined
       if (pendingAsksRef.current.size || pendingSheetSendRef.current) return false
       const optimisticId = uuid()
-      const receiptId = refreshedSheet ? uuid() : undefined
+      const receiptId = refreshedSheet || explicit ? uuid() : undefined
       // An opted-in plain send may be queued instead of run; its receipt ties
       // the private message_queued ack to this optimistic turn.
       const queueReceiptId = !receiptId && !hasSendMetadata(metadata) && sendOptIns?.queue_if_busy ? uuid() : undefined
@@ -2216,10 +2228,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       if (receiptId) {
         const sizeCheck = checkChatMessageSize(sessionId, content.trim(), metadata, receiptId)
         if (!sizeCheck.ok) { toast.error(sizeCheck.message); return false }
-        confirmation = new Promise<boolean>(resolve => {
-          const timer = setTimeout(() => settleSheetSend(false, receiptId, true), 15000)
-          pendingSheetSendRef.current = { id: receiptId, turnId: optimisticId, resolve, timer }
-        })
+        confirmation = waitForDocument(receiptId, optimisticId)
       }
       const frame: WSMessage = {
         type: "send_message",
@@ -2233,6 +2242,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
           ...(metadata ? { metadata } : {}),
           ...sendOptIns,
+          ...(explicit ? { document_choice: true, queue_if_busy: false } : {}),
         }),
       }
       const sent = send(frame)
@@ -2269,13 +2279,13 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
 
       return confirmation ?? true
     },
-    [sendOptIns, canSend, sessionId, send, isStreaming, executionProfile, getExecutionProfile, workspaceId, applyChatEvent, isCurrentAuthority, settleAsk, settleSheetSend, patchRunStatus],
+    [sendOptIns, canSend, sessionId, send, isStreaming, executionProfile, getExecutionProfile, workspaceId, applyChatEvent, isCurrentAuthority, settleAsk, settleSheetSend, waitForDocument, patchRunStatus],
   )
 
-  const sendMessage = useCallback((content: string, metadata?: Record<string, unknown>) => {
+  const sendMessage = useCallback((content: string, metadata?: Record<string, unknown>, explicit = false) => {
     if (!canSend || !content.trim() || !isCurrentAuthority() || isStreamingRef.current) return false
     const refs = metadata?.artifact_refs
-    if (!Array.isArray(refs) || !refs.length) return sendPreparedMessage(content, metadata)
+    if (!Array.isArray(refs) || !refs.length) return sendPreparedMessage(content, metadata, false, explicit)
 
     // An attached Sheet in this envelope represents explicit edit consent.
     // Leave five minutes for preparation and publication on the same login.
@@ -2290,7 +2300,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         toast.error("The attached Sheet or permission changed. Review it before sending your message.")
         return false
       }
-      return sendPreparedMessage(content, metadata, refreshed)
+      return sendPreparedMessage(content, metadata, refreshed, explicit)
     }
     return typeof prepared === "boolean" ? sendIfReady(prepared, false) : prepared.then(ready => sendIfReady(ready, true))
   }, [canSend, ensureCredentialWindow, isCurrentAuthority, sendPreparedMessage, sessionId, validateSheetConsent])
@@ -2299,7 +2309,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
    * Send again: the server runs the saved message once more (resend_of) with its Sheet, which it checks
    * again; no second message is made. False when the note is gone, the chat is busy or the send did not leave.
    */
-  const resendNotRun = useCallback((messageId: string, renewedRefs?: readonly { page_id: string; version: string }[]) => {
+  const resendNotRun = useCallback((messageId: string, renewedRefs?: readonly { page_id: string; version: string }[], explicit = false) => {
+    if (pendingSheetSendRef.current || (explicit && !renewedRefs?.length)) return false
     if (!canSend || !isCurrentAuthority() || isStreaming) return false
     // Restricted chats do not run over the socket, and a pending profile is not decided yet.
     const profile = getExecutionProfile?.() ?? executionProfile
@@ -2315,13 +2326,20 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     const content = original?.parts.find(part => part.type === "text")?.content?.trim()
     if (!content) return false
     const refs = stalePage ? renewedRefs : original?.metadata?.artifact_refs
+    const receipt = explicit ? uuid() : undefined
+    const confirmation = receipt ? waitForDocument(receipt, "") : null
     const sent = send({
       type: "send_message",
       channel: "session:" + sessionId,
-      payload: JSON.stringify({ session_id: sessionId, content, metadata: { resend_of: messageId, ...(Array.isArray(refs) ? { artifact_refs: refs } : {}) }, ...sendOptIns }),
+      payload: JSON.stringify({ session_id: sessionId, content, metadata: { resend_of: messageId, ...(Array.isArray(refs) ? { artifact_refs: refs } : {}) }, ...sendOptIns,
+        ...(receipt ? { document_choice: true, receipt_id: receipt, queue_if_busy: false } : {}) }),
     })
-    if (sent === false) return false
-    setTurns(prev => prev.filter(turn => turn.id !== NOT_RUN_PREFIX + messageId))
+    if (sent === false) {
+      if (receipt) settleSheetSend(false, receipt)
+      return false
+    }
+    const removeNote = () => setTurns(prev => prev.filter(turn => turn.id !== NOT_RUN_PREFIX + messageId))
+    if (!confirmation) removeNote()
     isStreamingRef.current = true
     setIsStreaming(true)
     textBufferRef.current = ""
@@ -2330,8 +2348,12 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     stopPendingRef.current = false
     setStopPending(false)
     replyHasTextRef.current = false
+    if (confirmation) return confirmation.then(accepted => {
+      if (accepted && isCurrentAuthority() && sessionIdRef.current === sessionId) removeNote()
+      return accepted
+    })
     return true
-  }, [sendOptIns, canSend, isCurrentAuthority, isStreaming, getExecutionProfile, executionProfile, turns, send, sessionId, validateSheetConsent])
+  }, [sendOptIns, canSend, isCurrentAuthority, isStreaming, getExecutionProfile, executionProfile, turns, send, sessionId, validateSheetConsent, settleSheetSend, waitForDocument])
 
   const stopGeneration = useCallback(() => {
     if (!isCurrentAuthority() || stopPendingRef.current) return

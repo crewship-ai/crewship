@@ -43,14 +43,15 @@ export function useV5SessionMemory({ sessionId, document, canRestore, restoreDoc
   restoreDocument: (doc: V5RememberedDocument) => void
 }) {
   const remember = useV5PanelMemory(s => s.remember)
-  const seen = useRef<{ session: string | null | undefined; doc: string | null }>({ session: undefined, doc: null })
+  const seen = useRef<{ session?: string | null; doc: string | null; visible: boolean }>({ doc: null, visible: false })
   const restored = useRef<string | null>(null)
   const docKey = document ? document.id : null
-  const docMemory = document?.memory ?? null
+  const onScreen = useDrawerStore(s => s.open && ["files", "artifacts"].includes(toV5Tab(s.activeTab)))
+  const docMemory = onScreen ? document?.memory ?? null : null
 
   useEffect(() => {
     const previous = seen.current
-    seen.current = { session: sessionId, doc: docKey }
+    seen.current = { session: sessionId, doc: docKey, visible: onScreen }
     if (!sessionId) return
     if (previous.session !== sessionId) {
       const memory = useV5PanelMemory.getState().sessions[sessionId]
@@ -58,14 +59,14 @@ export function useV5SessionMemory({ sessionId, document, canRestore, restoreDoc
       restored.current = null
       return
     }
-    if (previous.doc !== docKey) remember(sessionId, { document: docMemory })
-  }, [sessionId, docKey]) // eslint-disable-line react-hooks/exhaustive-deps -- the id says when the document changed
+    if (previous.doc !== docKey || (docKey && previous.visible !== onScreen)) remember(sessionId, { document: docMemory })
+  }, [sessionId, docKey, onScreen]) // eslint-disable-line react-hooks/exhaustive-deps -- the id says when the document changed
 
   useEffect(() => {
     if (!sessionId || !canRestore || restored.current === sessionId) return
     restored.current = sessionId
     const memory = useV5PanelMemory.getState().sessions[sessionId]
-    if (memory?.document && !document) restoreDocument(memory.document)
+    if (memory?.document && !document && memory.tab !== "work" && memory.tab !== "memory") restoreDocument(memory.document)
   }, [sessionId, canRestore]) // eslint-disable-line react-hooks/exhaustive-deps -- once per session, when it can open
 
   return useCallback((tab: V5PanelTab) => { if (sessionId) remember(sessionId, { tab }) }, [sessionId, remember])
@@ -137,11 +138,11 @@ function Region({ sessionId, agentId, agentName, crewName, executionProfile, wor
     if (!docId) return
     const restored = restoring.current
     restoring.current = false
-    if (restored && overlay) return
+    if (restored) return
     const state = useDrawerStore.getState()
     if (!state.open) state.setOpen(true)
     if (toV5Tab(state.activeTab) !== "artifacts" && toV5Tab(state.activeTab) !== "files") state.setActiveTab("artifacts")
-  }, [docId]) // eslint-disable-line react-hooks/exhaustive-deps -- a resize must not open the panel; only a new document does
+  }, [docId])
 
   const { upload } = useAttachmentUpload(agentId, sessionId ?? "")
   const onAddFileToMessage = useCallback(async (file: V5PanelFile) => {
