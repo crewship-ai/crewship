@@ -130,20 +130,98 @@ Keep verification enabled. `CREWSHIP_SKIP_VERIFY=1` skips checks for versioned r
 
 Source: [`scripts/install.sh`](https://github.com/crewship-ai/crewship/blob/main/scripts/install.sh).
 
-## Debian / RPM packages
+### Check a full Linux archive before installing
 
-Every release publishes native `.deb` and `.rpm` packages (amd64 + arm64)
-alongside the archives. They install the `crewship` and `crewship-sidecar`
-binaries, the `entrypoint.sh` runtime helper, and a **systemd unit** so a VM or
-bare-metal host runs Crewship as a managed service.
+For a tagged release, download the archive and its matching `.sig` and
+`.pem` files from the same release. Set `tag` to the exact release tag
+and use the architecture of your host. This Bash example is for Linux
+amd64. Stop if verification fails or a file is missing.
 
 ```bash
-# Debian / Ubuntu
-sudo apt-get install ./crewship_<version>_linux_amd64.deb
-
-# Fedora / RHEL / openSUSE
-sudo dnf install ./crewship_<version>_linux_amd64.rpm
+(
+  set -e
+  tag=vX.Y.Z
+  archive="crewship_${tag#v}_linux_amd64.tar.gz"
+  cosign verify-blob "$archive" \
+    --signature "$archive.sig" --certificate "$archive.pem" \
+    --certificate-identity "https://github.com/crewship-ai/crewship/.github/workflows/release.yml@refs/tags/$tag" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  dest=$(mktemp -d)
+  tar -xzf "$archive" -C "$dest"
+  for file in crewship crewship-sidecar crewship-agent-cli entrypoint.sh; do
+    test -s "$dest/$file" && test -x "$dest/$file" || exit 1
+  done
+  printf 'Checked runtime files in %s\n' "$dest"
+  ls -la "$dest"
+)
 ```
+
+Keep all four runtime files together when installing manually. They are
+the server and CLI, the sidecar, the CLI used by agents and the container
+entrypoint. The full archive also carries the README, changelog, license,
+NOTICE, third-party notices and the `LICENSES` directory. A nightly uses
+a different signing workflow. Follow the nightly installer steps above.
+
+## Debian / RPM packages
+
+Download the package for your architecture. The examples below use Linux
+amd64. Verify the file **before** giving it to the package manager.
+
+### Verifying package signatures
+
+Get the [Crewship Packages public key](https://raw.githubusercontent.com/crewship-ai/crewship/main/packaging/crewship-packages.pub).
+Compare the primary fingerprint with
+`EDE8 25B5 5FF8 7F7D 442B 82BA A5BA 4669 E217 C05C`.
+Stop if it differs or if the signature is missing or invalid.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/crewship-ai/crewship/main/packaging/crewship-packages.pub
+gpg --show-keys --fingerprint crewship-packages.pub
+```
+
+**Debian and Ubuntu.** Set `deb` to the downloaded filename. Use Bash
+with GnuPG and `ar` (from binutils). The embedded `_gpgorigin` signature
+covers the three package members in order. The temporary keyring below
+contains only the release key. An unsigned local build fails this check.
+
+```bash
+deb=crewship_X.Y.Z_linux_amd64.deb
+(
+  set -eo pipefail
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  export GNUPGHOME="$work"
+  gpg --batch --import crewship-packages.pub
+  gpg --batch --export EDE825B55FF87F7D442B82BAA5BA4669E217C05C > "$work/release.gpg"
+  test -s "$work/release.gpg"
+  package=$(realpath "$deb")
+  mkdir "$work/package"
+  (
+    cd "$work/package"
+    ar x "$package"
+    cat debian-binary control.tar.* data.tar.* |
+      gpgv --keyring "$work/release.gpg" _gpgorigin -
+  )
+  sudo apt-get install "./$deb"
+)
+```
+
+For a **local upgrade**, select the newer `.deb` and repeat the same
+verification and installation block. The `./` selects the local file.
+Check the installed version with `dpkg-query -W crewship` and, if the
+service was running, check `systemctl status crewship`.
+
+**RPM.** After checking the public key fingerprint, verify the package
+and install only after a successful check.
+
+```bash
+rpm_file=crewship_X.Y.Z_linux_amd64.rpm
+sudo rpm --import crewship-packages.pub &&
+  rpm -K "$rpm_file" &&
+  sudo dnf install "./$rpm_file"
+```
+
+### Start the packaged service
 
 The package **creates a locked `crewship` service account** (and adds it to the
 `docker` group when Docker is installed), installs the unit, but deliberately
@@ -167,39 +245,16 @@ sudo -u crewship CREWSHIP_DATA_DIR=/var/lib/crewship crewship start --no-docker
 | Path | Purpose |
 |---|---|
 | `/usr/bin/crewship`, `/usr/bin/crewship-sidecar` | the binaries (on `PATH`) |
+| `/usr/libexec/crewship/crewship-agent-cli` | CLI for agents |
 | `/usr/libexec/crewship/entrypoint.sh` | agent-container entrypoint (autodetected) |
 | `/usr/lib/systemd/system/crewship.service` | the service unit |
 | `/etc/crewship/crewship.env` | optional overrides (**config file — survives upgrades**) |
 | `/var/lib/crewship` | database, auto-generated `secrets.env`, snapshots, memory blobs |
 
-**Upgrades** go through the package manager (`apt-get install --only-upgrade
-crewship` / `dnf upgrade crewship`). The postinstall runs `systemctl
-try-restart`, so a **running** service picks up the new binary automatically
-(with its pre-migration snapshot) while a stopped one is left alone. On these
-installs `crewship self-update` deliberately refuses and points you back at
-`apt`/`dnf` — see [Upgrading & Downgrading](/guides/upgrades#install-channels-&-their-upgrade-path).
-
-### Verifying package signatures
-
-Release `.deb` / `.rpm` packages are GPG-signed with the **Crewship Packages**
-key (`packages@crewship.ai`, fingerprint
-`EDE8 25B5 5FF8 7F7D 442B  82BA A5BA 4669 E217 C05C`). The public key is committed at
-[`packaging/crewship-packages.pub`](https://raw.githubusercontent.com/crewship-ai/crewship/main/packaging/crewship-packages.pub):
-
-```bash
-curl -fsSLO https://raw.githubusercontent.com/crewship-ai/crewship/main/packaging/crewship-packages.pub
-
-# deb — the signature is a debsigs-style `_gpgorigin` ar member (dpkg-sig
-# cannot read this format); verify it with gpg over the other members:
-gpg --import crewship-packages.pub
-mkdir deb-verify && (cd deb-verify && ar x ../crewship_<version>_linux_amd64.deb)
-cat deb-verify/debian-binary deb-verify/control.tar.* deb-verify/data.tar.* \
-  | gpg --verify deb-verify/_gpgorigin -   # → "Good signature"
-
-# rpm
-sudo rpm --import crewship-packages.pub
-rpm -K crewship_<version>_linux_amd64.rpm   # → "digests signatures OK"
-```
+On upgrade, the package tries to restart a running service. A stopped
+service stays stopped. The next start can apply database migrations.
+Keep the pre-migration snapshot for [recovery](/guides/upgrades).
+Use the package manager for future upgrades.
 
 <Note>
 A hosted APT/DNF repository (signed `Release` / `repomd.xml`) is a tracked
