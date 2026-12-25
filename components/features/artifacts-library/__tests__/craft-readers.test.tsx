@@ -97,6 +97,8 @@ describe("the agents in Share", () => {
     await waitFor(() => expect(choices()).toContain("Jana"))
     expect(choices()).toContain("Ada Lovelace")
     fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
+    // The directory can finish before the selected person's access levels.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Share" })).toBeEnabled())
     fireEvent.click(screen.getByRole("button", { name: "Share" }))
     await waitFor(async () => expect(await mockSharingApi("ws1").access(item())).toContainEqual(expect.objectContaining({ subjectType: "user", subjectId: "u2" })), { timeout: 5000 })
   })
