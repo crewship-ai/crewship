@@ -3,10 +3,13 @@ export const lineActions = {
   delete_rows: "Delete rows",
   insert_columns: "Insert columns",
   delete_columns: "Delete columns",
+  sort: "Sort rows",
 } as const
 
 export type LineAction = keyof typeof lineActions
-export type SheetAction = { action: LineAction; sheet: string; range: string; count?: number } | { action: "undo"; undoOf: string }
+export type SortKey = { column: string; order: "asc" | "desc" }
+export type SortAction = { action: "sort"; sheet: string; range: string; header: boolean; language: "cs" | "sk" | "en"; by: SortKey[] }
+export type SheetAction = SortAction | { action: Exclude<LineAction, "sort">; sheet: string; range: string; count?: number } | { action: "undo"; undoOf: string }
 export type SheetActionReceipt = { version: string; baseVersion: string; contentHash: string; operationId: string }
 export type SheetActions = { version: string; sheets: string[]; actions: Record<LineAction, { available: boolean; reason: string }> }
 

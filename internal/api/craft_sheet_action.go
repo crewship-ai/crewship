@@ -48,31 +48,28 @@ func (a sheetActionRequest) plan() (sheetedit.Request, error) {
 	if a.UndoOf != "" {
 		return sheetedit.Request{}, mooring.ErrInvalid
 	}
-	var item any
+	var value any
 	switch a.Action {
 	case "sort":
 		if a.Count != nil || a.Header == nil || a.Language == "" {
 			return sheetedit.Request{}, mooring.ErrInvalid
 		}
+		value = map[string]any{"range": a.Range, "header": a.Header, "by": a.By, "language": a.Language}
 	case "insert_rows", "insert_columns":
-		item = struct {
+		value = []any{struct {
 			Before string `json:"before"`
 			Count  *int   `json:"count,omitempty"`
-		}{a.Range, a.Count}
+		}{a.Range, a.Count}}
 	case "delete_rows", "delete_columns":
 		if a.Count != nil {
 			return sheetedit.Request{}, mooring.ErrInvalid
 		}
-		item = a.Range
+		value = []string{a.Range}
 	default:
 		return sheetedit.Request{}, mooring.ErrInvalid
 	}
 	if strings.TrimSpace(a.Sheet) == "" || len(a.Range) > 32 {
 		return sheetedit.Request{}, mooring.ErrInvalid
-	}
-	value := any([]any{item})
-	if a.Action == "sort" {
-		value = map[string]any{"range": a.Range, "header": a.Header, "by": a.By, "language": a.Language}
 	}
 	raw, err := json.Marshal(map[string]any{"sheets": []any{map[string]any{"sheet": a.Sheet, a.Action: value}}})
 	if err != nil {

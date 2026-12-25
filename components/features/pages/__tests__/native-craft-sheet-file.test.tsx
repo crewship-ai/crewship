@@ -1028,14 +1028,15 @@ describe('workbook file helpers',()=>{
 
 describe('saving a workbook file',()=>{
  const owned={...vacant,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'1',can_write:true,acquired_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:00:00Z'}
- it.each(['lease','chat','lost response','newer head','bad hash','protected','refused save','open failed','undo','unsaved cell','delete','large output','later cell'])('personal line action with %s',async scenario=>{
+ it.each(['lease','chat','lost response','newer head','bad hash','protected','refused save','open failed','undo','unsaved cell','delete','sort','large output','later cell'])('personal line action with %s',async scenario=>{
   entries.touched=[];opened.calculated=true;realtimeCapabilities=true
   let version='3'
   const bytes=scenario==='large output'?new Uint8Array(8*1024*1024+1):new Uint8Array([0x50,0x4b,3,4,8])
   const receipt={version:'4',baseVersion:'3',operationId:'lines:sha256:'+'1'.repeat(64),contentHash:'sha256:'+createHash('sha256').update(bytes).digest('hex')}
   const writes:unknown[]=[]
   lineHandler=async(_gen,_signal,request)=>{
-   if(!request)return Response.json({version,sheets:['Data'],actions:{insert_rows:{available:scenario!=='protected'},delete_columns:{available:scenario==='delete'}}})
+   if(!request&&version==='4'&&scenario==='large output')return Response.json({version,sheets:[],actions:{}})
+   if(!request)return Response.json({version,sheets:['Data'],actions:{sort:{available:scenario==='sort'},insert_rows:{available:scenario!=='protected'},delete_columns:{available:scenario==='delete'}}})
    if(typeof request!=='string'){
     writes.push(request)
     if(request.action==='undo'){
@@ -1068,6 +1069,29 @@ describe('saving a workbook file',()=>{
   const button=screen.queryByRole('button',{name:'Rows & columns'})
   if(scenario==='protected'){expect(button).toBeNull();return}
   fireEvent.click(button!);await settle()
+  if(scenario==='sort'){
+   const change=(name:string,value:string)=>fireEvent.change(screen.getByLabelText(name),{target:{value}})
+   change('Action','sort')
+   change('List range','a1:d20')
+   change('Sort by column','B')
+   const submit=screen.getByText('Save and sort')
+   expect(submit).toBeDisabled()
+   change('First row','yes')
+   change('Language of the data','cs')
+   change('Order','desc')
+   fireEvent.click(screen.getByText('Add column'))
+   change('Then by column','B')
+   expect(submit).toBeDisabled()
+   change('Then by column','E')
+   expect(submit).toBeDisabled()
+   change('Then by column','c')
+   expect(screen.getByText(/Sort A1:D20/)).toBeVisible()
+   fireEvent.click(submit);await settle(2000)
+   expect(writes).toHaveLength(1)
+   expect(writes[0]).toMatchObject({baseVersion:'3',action:'sort',sheet:'Data',range:'A1:D20',header:true,language:'cs',by:[{column:'B',order:'desc'},{column:'C',order:'asc'}]})
+   expect(screen.getByText(/Saved. The Sheet reopened/)).toBeVisible()
+   return
+  }
   if(scenario==='delete'){
    fireEvent.change(screen.getByLabelText('Action'),{target:{value:'delete_columns'}})
    fireEvent.change(screen.getByLabelText('Delete columns'),{target:{value:'B:C'}})
@@ -1098,6 +1122,12 @@ describe('saving a workbook file',()=>{
   if(scenario==='large output')expect(overlap).toBe(false)
   expect(sent.filter(m=>m.type==='gridcraft:set-access').at(-1)?.readOnly).toBe(false)
   expect(screen.getByText(/Saved. The Sheet reopened/)).toBeVisible()
+  if(scenario==='large output'){
+   expect(screen.queryByText('Rows & columns')).toBeNull()
+   fireEvent.click(screen.getByText('Undo last Sheet change'));await settle(2000)
+   expect(writes[1]).toMatchObject({baseVersion:'4',action:'undo',undoOf:receipt.operationId})
+   expect(screen.getByText('Change undone.')).toBeVisible()
+  }
   if(scenario==='undo'){
    fireEvent.click(screen.getByText('Rows & columns'));await settle()
    fireEvent.click(screen.getByText('Undo last row or column change'));await settle(2000)
