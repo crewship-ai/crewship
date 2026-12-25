@@ -177,7 +177,7 @@ export interface SharingApi {
   /** Turns off "Allow agent edits" of the document in the chat whose agent made it. */
   stopCreatorEdits(item: LibraryItem, chatId: string): Promise<void>
   folderSettings(slug: string, signal?: AbortSignal): Promise<FolderSettings>
-  saveFolderSettings(slug: string, settings: Pick<FolderSettings, "defaultAudience" | "entries">, original?: AccessEntry[]): Promise<void>
+  saveFolderSettings(slug: string, settings: Pick<FolderSettings, "defaultAudience" | "entries">, original?: AccessEntry[], confirmed?: (entries: AccessEntry[]) => void): Promise<void>
   /** Compare-and-set against the version the settings were read at (a stale one is refused); returns the new acl_version. */
   saveFolderAgents(slug: string, level: FolderAgentLevel, aclVersion: number): Promise<number>
   bulk(request: BulkRequest): Promise<BulkResult>
@@ -436,7 +436,7 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
       const body = await call(`${folder(slug)}/agent-access?${ws}`, JSON_INIT("PUT", { level, acl_version: aclVersion })) as { acl_version?: unknown } | null
       return typeof body?.acl_version === "number" ? body.acl_version : aclVersion + 1
     },
-    async saveFolderSettings(slug, settings, original) {
+    async saveFolderSettings(slug, settings, original, confirmed) {
       if (settings.defaultAudience !== null) throw new SharingError("This server has no default audience for new artifacts in a folder.", 400)
       if (settings.entries.some(e => e.level === "comment")) throw new SharingError("A folder shares Read or Edit; Comment is set on each artifact.", 400)
       if (!original) throw new SharingError("Reopen folder settings before saving.", 409)
@@ -451,23 +451,32 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
       // A retry can see a partially saved form. Only send edits still outstanding.
       const pending = changed.filter(key => current.get(key)?.level !== wanted.get(key)?.level)
       if (pending.some(key => current.get(key)?.level !== was.get(key)?.level)) throw conflict()
-      let saved = 0
+      const baseline = new Map(was)
+      const remember = (key: string) => {
+        const entry = wanted.get(key)
+        if (entry) baseline.set(key, entry)
+        else baseline.delete(key)
+        confirmed?.([...baseline.values()])
+      }
+      for (const key of changed) if (!pending.includes(key)) remember(key)
+      const saved: string[] = []
       try {
         for (const key of pending) {
           const entry = wanted.get(key)
-          const query = `${ws}&acl_version=${fresh.conditionalVersion + saved}`
+          const query = `${ws}&acl_version=${fresh.conditionalVersion + saved.length}`
           if (entry) {
             await call(`${folder(slug)}/acl?${query}`, JSON_INIT("PUT", { subject_type: entry.subjectType, ...(entry.subjectType === "workspace" ? {} : { subject_id: entry.subjectId }), can_write: entry.level === "write" }))
           } else {
             const removed = was.get(key)!
             await call(`${folder(slug)}/acl/${removed.subjectType}/${removed.subjectType === "workspace" ? "workspace" : encodeURIComponent(removed.subjectId)}?${query}`, { method: "DELETE" })
           }
-          saved++
+          saved.push((entry ?? was.get(key)!).label)
+          remember(key)
         }
       } catch (cause) {
         const error = cause instanceof SharingError && cause.status === 409 ? conflict() : cause
-        if (!saved) throw error
-        throw new SharingError(`${saved} ${saved === 1 ? "change was" : "changes were"} saved before this failed: ${reasonOf(error).replace(/\.?$/, ".")} Reopen the settings to see what the folder has now.`, error instanceof SharingError ? error.status : 500)
+        if (!saved.length) throw error
+        throw new SharingError(`Saved changes for ${saved.join(", ")}. ${reasonOf(error).replace(/\.?$/, ".")} Reopen the settings to see what the folder has now.`, error instanceof SharingError ? error.status : 500)
       }
     },
     async bulk(request) {
@@ -597,7 +606,18 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
               }
               const grant = reviewed.get(item.slug)?.grant
               if (!grant || grant.subject !== entryKey(entry) || grant.level !== level) return needsPreview(item.slug)
-              await call(`${page(item.slug)}/grants?${ws}`, JSON_INIT("PUT", { subject_type: type, ...(type === "workspace" ? {} : { subject: id }), level, expected_levels: grant.expected }))
+              const verified = (rows: WireGrant[]) => rows.some(row => row.live && row.subject_type === type && row.subject_id === id && row.level === level)
+              let confirmed = false
+              try {
+                const response = await call(`${page(item.slug)}/grants?${ws}`, JSON_INIT("PUT", { subject_type: type, ...(type === "workspace" ? {} : { subject: id }), level, expected_levels: grant.expected }))
+                confirmed = verified(grantRows(response))
+              } catch (error) {
+                if (error instanceof SharingError && error.status < 500 && error.status !== 408) throw error
+              }
+              if (!confirmed) {
+                const rows = await readGrants(item.slug).catch(() => null)
+                if (!rows || !verified(rows)) return refuse(item.slug, "Unconfirmed. Check access before trying again.")
+              }
               return { slug: item.slug, ok: true, gains: [entry], loses: [] }
             } catch (error) { return refuse(item.slug, error instanceof SharingError && error.status === 409 ? "Access changed. Preview this item again." : reasonOf(error)) }
           })

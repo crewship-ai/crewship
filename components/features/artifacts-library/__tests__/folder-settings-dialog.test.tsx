@@ -407,3 +407,32 @@ it("checks one selected folder recipient without filtering the member directory"
   expect(await screen.findByText(/This person can’t open folders/)).toBeVisible()
   expect(screen.getByRole("button", { name: "Add" })).toBeDisabled()
 })
+
+it("can undo an entry saved before a later conflict", async () => {
+  flags.mock = false
+  let version = 4
+  const acl = ["Ann", "Bo", "Cy"].map((label, i) => ({ subject_type: "user", subject_id: "u" + i, label, can_write: false }))
+  const written: string[] = []
+  flags.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (init?.method === "PUT") {
+      const body = JSON.parse(String(init.body))
+      written.push(body.subject_id)
+      if (written.length === 3) return Response.json({}, { status: 409 })
+      acl.find(row => row.subject_id === body.subject_id)!.can_write = body.can_write
+      version++
+    }
+    return Response.json({ conditional_writes: true, acl_version: version, acl })
+  })
+  const close = vi.fn()
+  renderDialog(close)
+  await screen.findByRole("list", { name: "Folder access" })
+  for (const row of acl) change("Level for " + row.label, "write")
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Ann.*Bo/)
+  expect(close).not.toHaveBeenCalledWith(false)
+  change("Level for Ann", "read")
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await vi.waitFor(() => expect(close).toHaveBeenCalledWith(false))
+  expect(written).toEqual(["u0", "u1", "u2", "u0", "u2"])
+  expect(acl.map(row => row.can_write)).toEqual([false, true, true])
+})

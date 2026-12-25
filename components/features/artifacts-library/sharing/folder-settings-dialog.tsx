@@ -74,6 +74,7 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
   const canAdd = Boolean(subject && subjects.some(s => entryKey(s) === entryKey(subject)) &&
     (!selected || !initial.recipientLevels || recipient.levels?.includes(level)))
   const [agents, setAgents] = useState<FolderAgentLevel | null>(initial.agents?.level ?? null)
+  const entriesSaved = useRef(initial.entries)
   const agentsSaved = useRef(initial.agents ?? null)
   // Can suggest is offered only for the kinds the server says take a real proposal (#5317 step 5.2: Docs).
   const suggestKinds = [...new Set((initial.agents?.suggestKinds ?? []).flatMap(k => storedKind(k) ?? []))]
@@ -106,7 +107,7 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
       // Remember what the server took, so a retry after a failed entry save neither resends it nor fences on the old version.
       agentsSaved.current = { level: input.agents, aclVersion: await saveAgents(api, input.agents, was) }
     }
-    await api.saveFolderSettings(folder.slug, { defaultAudience: input.defaultAudience, entries: input.entries }, initial.entries)
+    await api.saveFolderSettings(folder.slug, { defaultAudience: input.defaultAudience, entries: input.entries }, entriesSaved.current, confirmed => { entriesSaved.current = confirmed })
   }, folder.slug)
 
   const add = () => {
@@ -175,7 +176,7 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
 
     <p role="status" data-slot="folder-settings-summary" className="text-muted-foreground">{summary}</p>
     {!capabilities.atomicFolderSave && <p className="text-muted-foreground">Each change is saved on its own; if one fails, the ones before it stay saved.</p>}
-    {save.error && <p role="alert" className="text-destructive">Not saved: {save.error.message}</p>}
+    {save.error && <p role="alert" className="text-destructive">{save.error.message}</p>}
   </CreateSurfaceBody>
   <CreateSurfaceFooter hint={null} onCancel={onClose} primaryLabel={save.isPending ? "Saving…" : "Save"} onPrimary={submit} busy={save.isPending} />
   </>

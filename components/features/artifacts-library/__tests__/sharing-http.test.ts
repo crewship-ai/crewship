@@ -391,7 +391,7 @@ describe("bulk: per-page reviewed routes, no /pages/bulk", () => {
     expect(preview.items.map(r => [r.slug, r.ok, r.reason ?? "", r.gains.map(g => g.level)])).toEqual([
       ["brief", true, "", ["comment"]], ["memo", false, "Already has this access", []],
     ])
-    serve({ method: "PUT", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [] } })
+    serve({ method: "PUT", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [grant("user", "ann", "u2", "comment")] } })
     await api().bulk({ action: "share", items: [item()], subjectType: "user", subjectId: "u2", subjectLabel: "Ann", level: "comment", dryRun: false, reviewed: preview.items })
     expect(calls.map(c => c.body)).toEqual([{ subject_type: "user", subject: "u2", level: "comment", expected_levels: [] }])
   })
@@ -431,7 +431,7 @@ describe("concurrent sharing", () => {
       { method: "GET", path: `/api/v1/pages/${slug}/grants`, body: { conditional_writes: true, grants: slug === "added" ? [] : [grant("user", "ann", "u2", "read"), grant("user", "ann", "u2", "produce")] } },
     ]))
     const preview = await api().bulk({ ...request, items, dryRun: true })
-    serve(...items.map(({ slug }) => ({ method: "PUT", path: `/api/v1/pages/${slug}/grants`, status: slug === "same" ? 200 : 409 })))
+    serve(...items.map(({ slug }) => ({ method: "PUT", path: `/api/v1/pages/${slug}/grants`, status: slug === "same" ? 200 : 409, body: { grants: [grant("user", "ann", "u2", "write")] } })))
     const result = await api().bulk({ ...request, items, dryRun: false, reviewed: preview.items })
     expect(calls.map(c => c.body)).toEqual([["read"], [], ["read"], ["read"]].map(expected_levels => ({ subject_type: "user", subject: "u2", level: "write", expected_levels })))
     expect(result.items.filter(r => !r.ok && r.reason?.includes("changed")).map(r => r.slug)).toEqual(["removed", "added", "edited"])
@@ -467,4 +467,17 @@ describe("concurrent sharing", () => {
     await expect(api().saveFolderSettings("fin", { defaultAudience: null, entries: wanted }, was)).rejects.toThrow(/Folder access changed/)
     expect(calls).toHaveLength(1)
   })
+})
+
+it.each([200, 503])("checks a lost bulk response once and never repeats the grant (%i)", async status => {
+  const path = "/api/v1/pages/brief/grants"
+  const request = { action: "share", subjectType: "user", subjectId: "u2", level: "write", items: [item()] } as const
+  serve({ method: "GET", path: "/api/v1/pages/brief/access", body: { subjects: [] } },
+    { method: "GET", path, body: { conditional_writes: true, grants: [] } })
+  const preview = await api().bulk({ ...request, items: [item()], dryRun: true })
+  serve({ method: "PUT", path, status: 502 }, { method: "GET", path, status, body: { grants: [grant("user", "ann", "u2", "write")] } })
+  const result = await api().bulk({ ...request, items: [item()], dryRun: false, reviewed: preview.items })
+  expect(calls.map(c => c.method)).toEqual(["PUT", "GET"])
+  expect(result.items[0].ok).toBe(status === 200)
+  if (status !== 200) expect(result.items[0].reason).toMatch(/unconfirmed/i)
 })
