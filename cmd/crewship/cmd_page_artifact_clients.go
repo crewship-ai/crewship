@@ -50,15 +50,16 @@ func newArtifactClientsCommand() *cobra.Command {
 			return artifactCLIRequest(cmd, "PUT", "/api/v1/pages/"+pagePathEscape(args[0])+"/artifact/client-release", body)
 		}}
 	approve.Flags().Int64("base-release", 0, "Release this one replaces (0 for the first)")
-	preview := &cobra.Command{Use: "preview <slug>", Args: cobra.ExactArgs(1), Short: "Preview what clients would see without approving a release (owner)", RunE: func(cmd *cobra.Command, args []string) error {
+	preview := &cobra.Command{Use: "preview <slug>", Args: cobra.ExactArgs(1), Short: "Preview what clients would see without approving a release (owner, pages:write)", RunE: func(cmd *cobra.Command, args []string) error {
 		body, err := clientChoice(cmd)
 		if err != nil {
 			return err
 		}
 		return artifactCLIRequest(cmd, "POST", "/api/v1/pages/"+pagePathEscape(args[0])+"/artifact/client-preview", body)
 	}}
+	preview.Flags().Int64("version", 0, "Saved version to preview, including an unshared draft")
+	approve.Flags().Int64("version", 0, "Shared version you looked at")
 	for _, cmd := range []*cobra.Command{preview, approve} {
-		cmd.Flags().Int64("version", 0, "Shared version you looked at")
 		cmd.Flags().StringArray("show", nil, "Fields of a collection, as collection=field,field (repeatable)")
 		cmd.Flags().StringSlice("form", nil, "Form that keeps answers for each person (repeatable)")
 		cmd.Flags().StringArray("file", nil, "Attached file, by its path (repeatable)")

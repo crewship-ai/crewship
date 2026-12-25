@@ -435,8 +435,10 @@ crewship page artifact clients public-off garden
 #### `crewship page artifact clients preview <slug>`
 
 As the App owner, inspect what clients would see before approving a release.
-Use the shared version from `clients release` and the same `--show`, `--form`
-and `--file` choices as for approval. The result includes the App, the
+The preview requires `pages:write` even though it does not change the release.
+Use `--version` with a saved version, including an unshared draft. Approval
+requires a shared version. Both commands accept the same `--show`, `--form`
+and `--file` choices. The result includes the App, the
 selected data and a `not_seen` list of omitted blocks and files. The preview
 does not publish a release or send any links.
 
