@@ -1024,7 +1024,7 @@ jobs:
           set -euo pipefail
           glab_bin="$RUNNER_TEMP/native-glab-fixture"
           mkdir -p "$glab_bin"
-          GOSUMDB=sum.golang.org GOBIN="$glab_bin" go install gitlab.com/gitlab-org/cli/cmd/glab@v1.130.0
+          GOBIN="$glab_bin" python3 scripts/ci/install_glab.py
           test -x "$glab_bin/glab"
           go version -m "$glab_bin/glab" | awk '$1 == "mod" { if ($2 != "gitlab.com/gitlab-org/cli" || $3 != "v1.130.0") exit 1; print; found=1 } END { if (!found) exit 1 }'
           printf '%s\n' "$glab_bin" >> "$GITHUB_PATH"
