@@ -73,7 +73,10 @@ func (s *Service) checkGraph(ctx context.Context, q interface {
 	var storedHash string
 	err = q.QueryRowContext(ctx, `SELECT graph_hash FROM restricted_workflow_jobs WHERE id=?`, j.ID).Scan(&storedHash)
 	stored := err == nil
-	if (err != nil && !errors.Is(err, sql.ErrNoRows)) || (stored && storedHash != j.GraphHash) {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if stored && storedHash != j.GraphHash {
 		return ErrDenied
 	}
 	seenRecipes := map[string]string{}
@@ -101,8 +104,10 @@ func (s *Service) checkGraph(ctx context.Context, q interface {
 				return ErrDenied
 			}
 			var one int
-			if stored && q.QueryRowContext(ctx, `SELECT 1 FROM restricted_workflow_recipe_bindings WHERE job_id=? AND pipeline_id=? AND recipe_hash=? AND recipe_json=? AND author_crew_id IS ?`, j.ID, r.ID, r.Hash, r.Raw, r.Crew).Scan(&one) != nil {
-				return ErrDenied
+			if stored {
+				if err := q.QueryRowContext(ctx, `SELECT 1 FROM restricted_workflow_recipe_bindings WHERE job_id=? AND pipeline_id=? AND recipe_hash=? AND recipe_json=? AND author_crew_id IS ?`, j.ID, r.ID, r.Hash, r.Raw, r.Crew).Scan(&one); err != nil {
+					return receiptCheckError(err)
+				}
 			}
 		}
 		for _, step := range r.Steps {
@@ -126,13 +131,16 @@ func (s *Service) checkGraph(ctx context.Context, q interface {
 			if !s.supportsProfile(step.Profile) {
 				return ErrDenied
 			}
-			if q.QueryRowContext(ctx, `SELECT restricted_execution_profile FROM agents WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, step.Agent, j.Workspace).Scan(&profile) != nil || profile != step.Profile {
+			if err := q.QueryRowContext(ctx, `SELECT restricted_execution_profile FROM agents WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, step.Agent, j.Workspace).Scan(&profile); err != nil {
+				return receiptCheckError(err)
+			}
+			if profile != step.Profile {
 				return ErrDenied
 			}
 			if stored {
 				var expiry string
-				if q.QueryRowContext(ctx, `SELECT expires_at FROM restricted_workflow_provider_policies WHERE job_id=? AND agent_id=? AND policy_hash=? AND max_output_tokens>=4096`, j.ID, step.Agent, step.ProviderHash).Scan(&expiry) != nil {
-					return ErrDenied
+				if err := q.QueryRowContext(ctx, `SELECT expires_at FROM restricted_workflow_provider_policies WHERE job_id=? AND agent_id=? AND policy_hash=? AND max_output_tokens>=4096`, j.ID, step.Agent, step.ProviderHash).Scan(&expiry); err != nil {
+					return receiptCheckError(err)
 				}
 				deadline, err := time.Parse(time.RFC3339Nano, expiry) // tsformat:allow: read-only immutable policy deadline validation, never a SQL timestamp write
 				if err != nil || !deadline.After(time.Now()) {

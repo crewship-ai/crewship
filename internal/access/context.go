@@ -103,7 +103,7 @@ func readContext(ctx context.Context, q queryer, a Attempt, id string, seen map[
 	var source, raw string
 	err := q.QueryRowContext(ctx, `SELECT id,attempt_id,kind,role,content,sources,created_at FROM access_context WHERE id=? AND scope=? AND agent_id=?`, id, a.Scope, a.Agent).Scan(&e.ID, &source, &e.Kind, &e.Role, &e.Content, &raw, &e.CreatedAt)
 	if err != nil {
-		return ContextEntry{}, ErrDenied
+		return ContextEntry{}, proofQueryError(err)
 	}
 	origin, err := resolveState(ctx, q, source, false, map[string]bool{}, true)
 	if err != nil {
@@ -118,10 +118,12 @@ func readContext(ctx context.Context, q queryer, a Attempt, id string, seen map[
 	}
 	for _, parent := range e.Sources {
 		var delegated int
-		if q.QueryRowContext(ctx, `SELECT 1 FROM access_context_delegations WHERE entry_id=? AND source_context_id=?`, e.ID, parent).Scan(&delegated) == nil {
+		if lookup := q.QueryRowContext(ctx, `SELECT 1 FROM access_context_delegations WHERE entry_id=? AND source_context_id=?`, e.ID, parent).Scan(&delegated); lookup == nil {
 			_, err = readDelegatedContextSource(ctx, q, a, e.ID, parent, seen)
-		} else {
+		} else if errors.Is(lookup, sql.ErrNoRows) {
 			_, err = readContext(ctx, q, a, parent, seen)
+		} else {
+			return ContextEntry{}, lookup
 		}
 		if err != nil {
 			return ContextEntry{}, err

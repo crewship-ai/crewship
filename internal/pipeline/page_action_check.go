@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
 
 // CheckDeclaredPageAction validates a server-selected action for the restricted
@@ -18,6 +19,9 @@ func CheckDeclaredPageAction(ctx context.Context, db PageActionQuery, user, work
 	}
 	var role string
 	if err := db.QueryRowContext(ctx, `SELECT role FROM workspace_members WHERE user_id=? AND workspace_id=?`, user, workspace).Scan(&role); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		return ErrInvocationAuthorityRevoked
 	}
 	if role != "OWNER" && role != "ADMIN" && role != "MANAGER" {

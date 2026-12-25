@@ -157,6 +157,21 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A receipt is still subject to current authority and routine status.
+	// An accepted start keeps its original pin even if HEAD has changed.
+	var opts deferredOptions
+	if key := r.Header.Get("Idempotency-Key"); h.db != nil && body.FireAt != "" && key != "" {
+		if !validDeferral(w, body) {
+			return
+		}
+		opts.id = scheduledStartID(workspaceID, p.ID, callerID, key)
+		unlock := h.queuedKeys.lock(opts.id)
+		defer unlock()
+		if h.replayScheduledStart(w, r, workspaceID, opts.id, body) {
+			return
+		}
+	}
+
 	// Historical manual starts still pass current governance and the selected
 	// recipe's integration/resource/credential preflight. Never gate HEAD and
 	// then execute a different archived definition.
@@ -309,7 +324,7 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 	// ttl elapses first). Immediate runs (no delay/debounce) fall through
 	// to the synchronous path below unchanged.
 	if h.db != nil && (body.DelaySeconds > 0 || body.DebounceKey != "" || body.FireAt != "") {
-		h.enqueueDeferredRun(w, r, workspaceID, invokingUser, p, body, deferredOptions{})
+		h.enqueueDeferredRun(w, r, workspaceID, invokingUser, p, body, opts)
 		return
 	}
 	// Requests with one Idempotency-Key pass the lookup → run → queue
