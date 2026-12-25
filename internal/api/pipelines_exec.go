@@ -187,8 +187,7 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if !strings.EqualFold(headHash, body.ExpectedDefinitionHash) {
-				if existing := h.existingIdempotentRun(r.Context(), workspaceID, p.ID, r.Header.Get("Idempotency-Key")); existing != "" {
-					writeJSON(w, http.StatusOK, map[string]any{"run_id": existing, "status": "DEDUPED", "deduped": true})
+				if h.existingIdempotentRun(w, r, workspaceID, p.ID, body) {
 					return
 				}
 				replyError(w, http.StatusConflict, "recipe changed since preview; reload before running")
@@ -207,8 +206,7 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 		v, verr := h.store.GetVersion(r.Context(), p.ID, *body.PinnedVersion)
 		if errors.Is(verr, pipeline.ErrNotFound) {
 			if body.ExpectedDefinitionHash != "" {
-				if existing := h.existingIdempotentRun(r.Context(), workspaceID, p.ID, r.Header.Get("Idempotency-Key")); existing != "" {
-					writeJSON(w, http.StatusOK, map[string]any{"run_id": existing, "status": "DEDUPED", "deduped": true})
+				if h.existingIdempotentRun(w, r, workspaceID, p.ID, body) {
 					return
 				}
 			}
@@ -220,8 +218,7 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if body.ExpectedDefinitionHash != "" && !strings.EqualFold(v.DefinitionHash, body.ExpectedDefinitionHash) {
-			if existing := h.existingIdempotentRun(r.Context(), workspaceID, p.ID, r.Header.Get("Idempotency-Key")); existing != "" {
-				writeJSON(w, http.StatusOK, map[string]any{"run_id": existing, "status": "DEDUPED", "deduped": true})
+			if h.existingIdempotentRun(w, r, workspaceID, p.ID, body) {
 				return
 			}
 			replyError(w, http.StatusConflict, "recipe changed since preview; reload before running")
@@ -338,8 +335,7 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 	// A retry of a start that was queued for capacity answers with what
 	// became of that start, even once the slot has freed: running it now as
 	// well would execute the same request twice.
-	if queued := h.queuedStartForKey(r.Context(), workspaceID, p.ID, idempotencyKey); queued != nil {
-		writeKeyedStartReceipt(w, *queued)
+	if h.replyQueuedStart(w, r, workspaceID, p.ID, queuedStartID(workspaceID, p.ID, idempotencyKey), body) {
 		return
 	}
 
@@ -482,24 +478,63 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "Failed to start pipeline run")
 		return
 	}
+	if res != nil && res.Deduped && !h.manualReceiptAllowed(w, r, workspaceID, p.ID, res.RunID, body, false) {
+		return
+	}
 	writeCostAwareJSON(w, r, http.StatusOK, res)
 }
 
 // A retry after an uncertain response must recover the original run even if
 // HEAD changed since the first request. The key has the same workspace and
 // pipeline scope and TTL as the executor's idempotency reservation.
-func (h *PipelineHandler) existingIdempotentRun(ctx context.Context, workspaceID, pipelineID, key string) string {
+func (h *PipelineHandler) existingIdempotentRun(w http.ResponseWriter, r *http.Request, workspaceID, pipelineID string, body runRequestBody) bool {
+	key := r.Header.Get("Idempotency-Key")
 	if key == "" || h.db == nil {
-		return ""
+		return false
 	}
-	var runID string
-	err := h.db.QueryRowContext(ctx, `SELECT run_id FROM pipeline_run_idempotency
-		WHERE workspace_id=? AND pipeline_id=? AND idempotency_key=? AND expires_at>?`,
-		workspaceID, pipelineID, key, time.Now().UTC().Format(time.RFC3339Nano)).Scan(&runID)
+	var id string
+	err := h.db.QueryRowContext(r.Context(), `SELECT run_id FROM pipeline_run_idempotency
+ WHERE workspace_id=? AND pipeline_id=? AND idempotency_key=? AND expires_at>?`,
+		workspaceID, pipelineID, key, time.Now().UTC().Format(time.RFC3339Nano)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "lookup idempotent routine run", err)
+		return true
+	}
+	if h.manualReceiptAllowed(w, r, workspaceID, pipelineID, id, body, false) {
+		writeJSON(w, http.StatusOK, map[string]any{"run_id": id, "status": "DEDUPED", "deduped": true})
+	}
+	return true
+}
+
+// Reservations identify work, not the person who requested it. Check the
+// exact durable row before returning its ID, including on an insert race.
+func (h *PipelineHandler) manualReceiptAllowed(w http.ResponseWriter, r *http.Request, ws, pipelineID, id string, body runRequestBody, pending bool) bool {
+	query := `SELECT COALESCE(invoking_user_id,''),COALESCE(triggered_via,''),COALESCE(triggered_by_id,''),COALESCE(invoking_agent_id,'')
+ FROM pipeline_runs WHERE workspace_id=? AND pipeline_id=? AND id=?`
+	if pending {
+		query = `SELECT COALESCE(invoking_user_id,''),COALESCE(triggered_via,''),COALESCE(triggered_by_id,''),''
+ FROM pending_runs WHERE workspace_id=? AND pipeline_id=? AND id=?`
+	}
+	var owner, via, source, agent string
+	err := h.db.QueryRowContext(r.Context(), query, ws, pipelineID, id).Scan(&owner, &via, &source, &agent)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		h.logger.Warn("lookup idempotent routine run", "error", err)
+		replyInternalError(w, h.logger, "check routine receipt", err)
+		return false
 	}
-	return runID
+	caller := UserFromContext(r.Context())
+	if err != nil || caller == nil || caller.ID == "" || owner == "" || via == "" {
+		replyError(w, http.StatusConflict, "Start unconfirmed. Please check the run history, then retry with the same key.")
+		return false
+	}
+	origin := pipeline.TriggeredVia(via)
+	if owner != caller.ID || agent != "" || (origin != pipeline.TriggeredViaManual && origin != pipeline.TriggeredViaIssue) || origin != acceptedTriggerSource(body.TriggeredVia) || source != body.TriggeredByID {
+		replyError(w, http.StatusConflict, "This key is already in use, choose another key.")
+		return false
+	}
+	return true
 }
 
 // internalRunRequest is the sidecar→main body for an agent-invoked routine

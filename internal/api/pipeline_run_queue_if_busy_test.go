@@ -248,3 +248,52 @@ func TestRunQueueKeepsManualTrigger(t *testing.T) {
 		t.Fatalf("queued manual start recorded as %q", via)
 	}
 }
+
+func TestManualReceiptQueueOwner(t *testing.T) {
+	h, db, user, ws, release := queueIfBusyRig(t)
+	defer release()
+	seedRoleMemberToken(t, db, ws, "other", "OWNER", "queue-other")
+	const key = "same"
+	first := postQueueIfBusyRun(t, h, user, ws, "{}", key)
+	if first.Code != 202 {
+		t.Fatal(first.Body)
+	}
+	var p struct {
+		ID string `json:"pending_id"`
+	}
+	if json.Unmarshal(first.Body.Bytes(), &p) != nil || p.ID == "" {
+		t.Fatal(first.Body)
+	}
+	check := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code != 409 || strings.Contains(w.Body.String(), p.ID) || !strings.Contains(w.Body.String(), "another key") {
+			t.Errorf("foreign queued receipt: %d %s", w.Code, w.Body)
+		}
+	}
+	check(postQueueIfBusyRun(t, h, "other", ws, "{}", key))
+	routine, err := h.store.GetByID(t.Context(), "serial_pipeline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r := withWorkspaceUser(httptest.NewRequest("POST", "/run", nil), "other", ws, "OWNER")
+	h.enqueueDeferredRun(w, r, ws, "other", routine, runRequestBody{}, deferredOptions{queuedForCapacity: true, id: p.ID, triggeredVia: pipeline.TriggeredViaManual})
+	check(w)
+	if pendingCount(t, db, ws) != 1 {
+		t.Fatal("duplicate queue row")
+	}
+	mustExec(t, db, "UPDATE pending_runs SET triggered_via='schedule' WHERE id=?", p.ID)
+	check(postQueueIfBusyRun(t, h, user, ws, "{}", key))
+}
+
+func TestManualReceiptQueueReadFailure(t *testing.T) {
+	h, db, user, ws, release := queueIfBusyRig(t)
+	release()
+	h.SetRunner(&stubRunner{output: "ok"})
+	mustExec(t, db, "ALTER TABLE pending_runs RENAME TO inaccessible_pending")
+	w := postQueueIfBusyRun(t, h, user, ws, "{}", "occupied")
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM pipeline_runs").Scan(&n); err != nil || n != 0 || w.Code != 500 {
+		t.Fatalf("lookup failure started %d runs (HTTP %d) %v", n, w.Code, err)
+	}
+}

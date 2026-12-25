@@ -935,7 +935,7 @@ var pipelineRunCmd = &cobra.Command{
 			if result.PendingID == "" || !result.Queued && result.FireAt == "" {
 				return unconfirmed(nil)
 			}
-		} else if result.RunID == "" {
+		} else if result.RunID == "" && !(result.Status == "UNKNOWN" && result.PendingID != "") {
 			return unconfirmed(nil)
 		}
 		waitForRun, _ := cmd.Flags().GetBool("wait")
@@ -965,6 +965,10 @@ var pipelineRunCmd = &cobra.Command{
 			if waitForRun && result.Status == "SCHEDULED" {
 				cli.PrintWarning("--wait ignored: a deferred run has no run id until it fires")
 			}
+			return nil
+		}
+		if result.Status == "UNKNOWN" && result.PendingID != "" {
+			fmt.Printf("Pending %s: UNKNOWN. Check the run history and crewship routine pending get %s before starting again.\n", result.PendingID, result.PendingID)
 			return nil
 		}
 		if result.Status == "SCHEDULED" {

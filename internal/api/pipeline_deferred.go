@@ -156,19 +156,23 @@ func scheduledTags(tags []string) string {
 	return string(data)
 }
 
-// queuedStartForKey returns the capacity-queued start this Idempotency-Key
-// already created, in any status, or nil.
-func (h *PipelineHandler) queuedStartForKey(ctx context.Context, workspaceID, pipelineID, key string) *pipeline.PendingRun {
-	id := queuedStartID(workspaceID, pipelineID, key)
+// A failed lookup must never be treated as permission to start fresh.
+func (h *PipelineHandler) replyQueuedStart(w http.ResponseWriter, r *http.Request, ws, pipelineID, id string, body runRequestBody) bool {
 	if id == "" || h.db == nil {
-		return nil
+		return false
 	}
-	pr, err := pipeline.NewPendingRunStore(h.db).Get(ctx, workspaceID, id)
+	pr, err := pipeline.NewPendingRunStore(h.db).Get(r.Context(), ws, id)
 	if err != nil {
-		h.logger.Warn("lookup queued routine start", "error", err)
-		return nil
+		replyInternalError(w, h.logger, "lookup queued routine start", err)
+		return true
 	}
-	return pr
+	if pr == nil {
+		return false
+	}
+	if h.manualReceiptAllowed(w, r, ws, pipelineID, id, body, true) {
+		writeKeyedStartReceipt(w, *pr)
+	}
+	return true
 }
 
 // writeKeyedStartReceipt answers a retry whose Idempotency-Key already
@@ -358,8 +362,7 @@ func (h *PipelineHandler) enqueueDeferredRun(w http.ResponseWriter, r *http.Requ
 			if h.replayScheduledStart(w, r, workspaceID, opts.id, body) {
 				return
 			}
-		} else if existing, gerr := store.Get(r.Context(), workspaceID, opts.id); gerr == nil && existing != nil {
-			writeKeyedStartReceipt(w, *existing)
+		} else if h.replyQueuedStart(w, r, workspaceID, p.ID, opts.id, body) {
 			return
 		}
 	}
