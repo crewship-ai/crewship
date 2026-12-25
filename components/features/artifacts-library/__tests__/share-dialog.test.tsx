@@ -104,7 +104,7 @@ const serve = (grants: unknown[], write?: (method: string, url: string) => Respo
   const answer = method === "GET" ? undefined : write?.(method, url)
   if (answer) return answer
   if (url.includes("/artifact?")) return Response.json({ manifest: { version: Number(new URL(url, "http://x").searchParams.get("version")) }, attached_files: [] })
-  return new Response(JSON.stringify(url.includes("/grants") ? { page: "brief", grants } : { page: "brief", page_id: "p1", pages_version: 3, subjects }), { status: 200 })
+  return new Response(JSON.stringify(url.includes("/grants") ? { page: "brief", grants, recipient_levels: { u2: ["read","comment","write"], u3: ["read"] } } : { page: "brief", page_id: "p1", pages_version: 3, subjects }), { status: 200 })
 })
 
 it("says in plain words that sharing was refused, not in the server's", async () => {
@@ -411,4 +411,28 @@ it("keeps a late answer of a finished test out of the next one's store", async (
   await Promise.all([late, write])
   expect((await next).map(entry => entry.subjectType)).toEqual(["user", "workspace"])
   expect(localStorage.getItem("artifacts-sharing-mock:ws1")).toBeNull()
+})
+
+it("offers only Read for a shared version and resets a previous Edit selection", async () => {
+  flags.mock = false
+  serve([])
+  renderDialog(item({ projectBacked: true, native: false }))
+  await within(list()).findByText("You")
+  const person = screen.getByLabelText("Share with")
+  const level = screen.getByLabelText("Level") as HTMLSelectElement
+  fireEvent.change(person, { target: { value: "user:u2" } })
+  fireEvent.change(level, { target: { value: "write" } })
+  fireEvent.change(person, { target: { value: "user:u3" } })
+  expect([...level.options].map(o => o.value)).toEqual(["read"])
+  expect(screen.getByText("This person can only view the shared version.")).toBeTruthy()
+})
+
+it("blocks a recipient with no usable level", async () => {
+  flags.mock = false
+  flags.fetch.mockImplementation(async (url: string) => Response.json(url.includes("/grants") ? { grants: [], recipient_levels: { u3: [] } } : { subjects: [OWNER] }))
+  renderDialog()
+  await within(list()).findByText("You")
+  fireEvent.change(screen.getByLabelText("Share with"), { target: { value: "user:u3" } })
+  expect(screen.getByText("You can’t share this document with this person.")).toBeTruthy()
+  expect((screen.getByRole("button", { name: "Share" }) as HTMLButtonElement).disabled).toBe(true)
 })
