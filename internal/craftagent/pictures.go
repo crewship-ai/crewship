@@ -14,8 +14,8 @@ import (
 // The pictures one call may put into a document, for every application.
 const (
 	MaxPictureBytes  = 10 << 20
-	MaxPicturesBytes = 24 << 20 // of one call
-	MaxPicturePixels = 64 << 20 // of one call; an engine holds each picture unpacked
+	MaxPicturesBytes = 24 << 20   // of one call
+	MaxPicturePixels = 64_000_000 // of one call; an engine holds each picture unpacked
 )
 
 // PictureSource says in a tool's schema where a picture may come from. The
