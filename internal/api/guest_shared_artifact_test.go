@@ -270,21 +270,34 @@ func TestRestrictedSharedArtifactAdmission(t *testing.T) {
 func TestGuestRecipientChoicesMatchAdmission(t *testing.T) {
 	m := guestArtifactMatrix(t)
 	path := "/api/v1/pages/matrix/grants"
-	read := func() map[string][]string {
+	read := func(actor, id string) map[string][]string {
 		t.Helper()
-		rr := m.do("author", "GET", path+"?recipient_options=1", "")
+		rr := m.do(actor, "GET", path+"?recipient_options=1&recipient_id="+id, "")
 		var doc pageGrantsWire
 		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &doc) != nil || strings.Contains(rr.Body.String(), "access_mode") {
 			t.Fatalf("choices: %d %s", rr.Code, rr.Body)
 		}
 		return doc.RecipientLevels
 	}
-	choices := read()
+	m.tokens["limited"] = mintIngressScopedToken(t, m.f.db, "wsadmin", "recipientoptions000000000000", "agents:read")
+	for _, actor := range []string{"author", "limited"} {
+		if choices := read(actor, ""); len(choices) != 0 {
+			t.Fatalf("%s received bulk choices: %v", actor, choices)
+		}
+		if choices := read(actor, "bystander"); len(choices) != 1 || !slices.Equal(choices["bystander"], []string{"read"}) {
+			t.Fatalf("%s selected choices: %v", actor, choices)
+		}
+		if choices := read(actor, "missing"); len(choices) != 0 {
+			t.Fatalf("outside directory: %v", choices)
+		}
+	}
+	mustExec(t, m.f.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role,access_mode) VALUES('elsewhere','ws-new','member','MEMBER','restricted')`)
+	choices := read("wsadmin", "")
 	if !slices.Equal(choices["bystander"], []string{"read"}) || !slices.Contains(choices["member"], "comment") {
 		t.Fatalf("choices: %v", choices)
 	}
 	mustExec(t, m.f.db, `UPDATE artifact_version_heads SET shared_version=0 WHERE page_id=?`, m.page)
-	if len(read()["bystander"]) != 0 {
+	if len(read("author", "bystander")["bystander"]) != 0 {
 		t.Fatal("offered an unpinned version")
 	}
 	wantCode(t, m.do("author", "PUT", path, `{"subject_type":"user","subject_id":"bystander","level":"read"}`), 409, "no shared pin")

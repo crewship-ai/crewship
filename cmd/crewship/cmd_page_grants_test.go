@@ -295,10 +295,14 @@ func TestPageCLI_GrantSurfacesTheServersRefusal(t *testing.T) {
 
 func TestPageCLI_ReplaceUserGrant(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		added, removed bool
+		name                    string
+		added, removed          bool
+		putStatus, deleteStatus int
 	}{
-		{"lost removal response", true, true}, {"old level remains", true, false}, {"new level not live", false, false},
+		{"lost creation response", true, true, 502, 200},
+		{"lost removal response", true, true, 200, 502},
+		{"old level remains", true, false, 200, 502},
+		{"new level not live", false, false, 502, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := pageStub(t)
@@ -313,16 +317,21 @@ func TestPageCLI_ReplaceUserGrant(t *testing.T) {
 				raw, _ := json.Marshal(pageGrantsJSON{Page: pageGrantSlug, Grants: grants})
 				return 200, raw, "application/json"
 			})
-			stub.OnPut(pageGrantsRoute, func(_ *http.Request, _ []byte) (int, []byte, string) { return 200, []byte("{}"), "application/json" })
+			stub.OnPut(pageGrantsRoute, func(_ *http.Request, _ []byte) (int, []byte, string) {
+				return tc.putStatus, []byte("{}"), "application/json"
+			})
 			stub.OnDelete(pageGrantsRoute, func(r *http.Request, _ []byte) (int, []byte, string) {
 				if q := r.URL.Query(); q.Get("subject") != "u1" || q.Get("level") != "write" || q.Get("subject_type") != "user" {
 					t.Errorf("unexpected removal %s", r.URL)
 				}
-				return 502, []byte("{}"), "application/json"
+				return tc.deleteStatus, []byte("{}"), "application/json"
 			})
 			out, err := runPageGrantCLI(t, "page", "grant", pageGrantSlug, "--user", "u1", "--level", "read", "--replace")
 			if (err == nil) != tc.removed || tc.removed && !strings.Contains(out, "Verified direct read") {
 				t.Fatalf("output %s error %v", out, err)
+			}
+			if n := len(stub.CallsFor("PUT", pageGrantsRoute)); n != 1 {
+				t.Fatalf("puts %d", n)
 			}
 			if n := len(stub.CallsFor("DELETE", pageGrantsRoute)); (n == 1) != tc.added || n > 1 {
 				t.Fatalf("deletes %d", n)

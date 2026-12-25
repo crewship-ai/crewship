@@ -162,7 +162,7 @@ func (h *PageHandler) ListGrants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("recipient_options") == "1" {
-		levels, err := h.recipientLevels(r.Context(), read.tx, wsID, rec, "")
+		levels, err := h.recipientOptions(r.Context(), read.tx, wsID, rec, r.URL.Query().Get("recipient_id"))
 		if err != nil {
 			replyInternalError(w, h.logger, "load sharing choices", err)
 			return

@@ -437,7 +437,7 @@ func (h *PageHandler) GetFolderACL(w http.ResponseWriter, r *http.Request) {
 	}
 	out := h.folderACLDocument(r.Context(), wsID, f, acl, nil)
 	if r.URL.Query().Get("recipient_options") == "1" {
-		levels, err := h.recipientLevels(r.Context(), h.db, wsID, nil, "")
+		levels, err := h.recipientOptions(r.Context(), h.db, wsID, nil, r.URL.Query().Get("recipient_id"))
 		if err != nil {
 			replyInternalError(w, h.logger, "load folder sharing choices", err)
 			return

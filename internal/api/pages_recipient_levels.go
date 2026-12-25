@@ -5,6 +5,18 @@ import (
 	"slices"
 )
 
+// ListMembers exposes the workspace directory but only trusted administrators
+// can see access modes. Other callers can check one directory entry at a time.
+func (h *PageHandler) recipientOptions(ctx context.Context, q pageAuthQueryer, workspace string, page *pageRecord, selected string) (map[string][]string, error) {
+	if selected == "" {
+		allowed, err := callerReadsMemberAccess(ctx, q, workspace)
+		if err != nil || !allowed {
+			return nil, err
+		}
+	}
+	return h.recipientLevels(ctx, q, workspace, page, selected)
+}
+
 // Only expose the levels that work on this item. Membership access policy
 // remains private. A nil page denotes a folder.
 func (h *PageHandler) recipientLevels(ctx context.Context, q pageAuthQueryer, workspace string, page *pageRecord, only string) (map[string][]string, error) {
@@ -18,10 +30,15 @@ func (h *PageHandler) recipientLevels(ctx context.Context, q pageAuthQueryer, wo
 		}
 		shared = shared && h.artifactProjectEnabled(ctx)
 	}
-	rows, err := q.QueryContext(ctx, `SELECT wm.user_id, EXISTS(
-   SELECT 1 FROM workspace_members other WHERE other.user_id=wm.user_id AND other.access_mode='restricted')
-   FROM workspace_members wm JOIN users u ON u.id=wm.user_id
-   WHERE wm.workspace_id=? AND u.suspended_at IS NULL AND (?='' OR wm.user_id=?)`, workspace, only, only)
+	query := `SELECT wm.user_id, wm.access_mode='restricted'
+ FROM workspace_members wm JOIN users u ON u.id=wm.user_id
+ WHERE wm.workspace_id=? AND u.suspended_at IS NULL`
+	args := []any{workspace}
+	if only != "" {
+		query += " AND wm.user_id=?"
+		args = append(args, only)
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
