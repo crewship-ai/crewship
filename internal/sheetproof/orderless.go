@@ -30,9 +30,11 @@ func wordSet(words string) map[string]bool {
 var (
 	orderText  = regexp.MustCompile(`"(?:[^"]|"")*"`)
 	orderSheet = regexp.MustCompile(`'(?:[^']|'')*'!`)
-	bareSheet  = regexp.MustCompile(`(?i)[A-Z0-9_.]+!`)
-	orderToken = regexp.MustCompile(`(?i)([A-Z_][A-Z0-9_.]*)\(|(\$?[A-Z]{1,3}\$?[0-9]+:\$?[A-Z]{1,3}\$?[0-9]+|\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?[0-9]+:\$?[0-9]+)|(\$?[A-Z]{1,3}\$?[0-9]+)|([A-Z_\\][A-Z0-9_.\\]*)|[(),{}\[\]]`)
-	oneCell    = regexp.MustCompile(`(?i)^(?:'(?:[^']|'')*'!|[A-Z0-9_.]+!)?\$?[A-Z]{1,3}\$?[0-9]+$`)
+	bareSheet  = regexp.MustCompile(`[\pL\pN_.]+!`)
+	orderToken = regexp.MustCompile(`(?i)([\pL_][\pL\pN_.]*)\(|(\$?[A-Z]{1,3}\$?[0-9]+:\$?[A-Z]{1,3}\$?[0-9]+|\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?[0-9]+:\$?[0-9]+)|(\$?[A-Z]{1,3}\$?[0-9]+)|([\pL_\\][\pL\pN_.\\?]*)|[(),{}\[\]]`)
+	oneCell    = regexp.MustCompile(`(?i)^(?:'(?:[^']|'')*'!|[\pL\pN_.]+!)?\$?[A-Z]{1,3}\$?[0-9]+$`)
+	// orderSigns are the signs and numbers that may stand between the words.
+	orderSigns = regexp.MustCompile(`^[-+*/^&=<>%0-9.\s]*$`)
 )
 
 var errOrder = errors.New("reads the range in a way that may depend on the order of its rows")
@@ -77,7 +79,9 @@ func (b *book) anyOrderOf(text, own string, s *sheet, a Area) error {
 	}
 	end := 0
 	for _, m := range orderToken.FindAllStringSubmatchIndex(bare, -1) {
-		if between := strings.TrimSpace(bare[end:m[0]]); between != "" {
+		if between := strings.TrimSpace(bare[end:m[0]]); !orderSigns.MatchString(between) {
+			return errOrder
+		} else if between != "" {
 			note(between)
 		}
 		end = m[1]
@@ -131,6 +135,9 @@ func (b *book) anyOrderOf(text, own string, s *sheet, a Area) error {
 		default: // an array or a column of a table
 			return errOrder
 		}
+	}
+	if !orderSigns.MatchString(bare[end:]) {
+		return errOrder
 	}
 	return nil
 }

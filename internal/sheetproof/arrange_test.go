@@ -261,19 +261,31 @@ func TestSortsThatAreRefused(t *testing.T) {
 }
 
 func TestAnyOrder(t *testing.T) {
-	b := &book{names: []definedName{{name: "Rate", text: "S!$F$1"}, {name: "List", text: "S!$F$1:$F$9"}}}
+	b := &book{names: []definedName{{name: "Rate", text: "S!$F$1"}, {name: "List", text: "S!$F$1:$F$9"}, {name: "Řada", text: "S!$F$1:$F$9"}, {name: "Sazba_č", text: "Číselník!$A$1"}}}
 	s := &sheet{name: "S"}
 	a := Area{1, 2, 3, 9}
 	for text, yes := range map[string]bool{
 		"SUM(B2:B9)": true, "SUM(B1:B9)": true, "SUM(S!B:B)*Rate": true, "ROUND(SUM(B2:B9)/COUNT(B2:B9),2)": true, `COUNTIF(B2:B9,">0")`: true,
 		`SUMIF(A2:A9,"x (y)",C2:C9)`: true, "SUMPRODUCT(B2:B9,C2:C9)": true, "SUMPRODUCT((A2:A9=1)*C2:C9)": true, "INDEX(A2:A9,MATCH(MAX(C2:C9),C2:C9,0))": true,
 		`VLOOKUP("a",A2:C9,3,FALSE)`: true, "_xlfn.XLOOKUP(E1,A2:A9,B2:B9)": true, `IF(SUM(B2:B9)>1,"a","b")`: true, "SUM(B2:B9)+E1": true, "RANK(E1,B2:B9)": true,
+		"SUM(B2:B9)*Sazba_č": true, "SUM(B2:B9)+Číselník!A1": true, "SUM(B2:B9)+Řada": false, "SUM(B2:B9)+E1#": false, "SUM(B2:B9)-1.5%": true,
 		"SUM(B2:B8)": false, "SUM(B3:B9)": false, "B2": false, "SUM(B2,B3)": false, "SUM(B2:B9)/B2": false, "INDEX(A2:A9,3)": false, "INDEX(A2:A9,E1)": false,
 		`VLOOKUP("a",A2:C9,3)`: false, `VLOOKUP("a",A2:C9,3,TRUE)`: false, "MATCH(1,B2:B9)": false, "MATCH(1,B2:B9,1)": false, "XLOOKUP(E1,A2:A9,B2:B9,0,-1)": false,
 		`SUMIF(A2:A9,"x",C3:C10)`: false, `SUMIF(A2:A9,"x",E2:E9)`: false, `SUMIF(A2:A9,"x",Other!C2:C9)`: false, "SUMPRODUCT(B2:B9,List)": false, "SUM(B2:B9*T[n])": false, "SUM(B2:B9*{1;2})": false,
 		`TEXTJOIN(",",TRUE,A2:A9)`: false, "B2:B9": false, "ROUND(B2:B9,0)": false, "SUM(E1)+B2:B9": false, "LOOKUP(2,B2:B9)": false, "NEW(B2:B9)": false, "SUM(OFFSET(B2:B9,1,0))": false, "SUM(B2:C5,B6:C9)": false,
 	} {
 		if err := b.anyOrderOf(text, "S", s, a); (err == nil) != yes {
+			t.Errorf("%s: %v", text, err)
+		}
+	}
+}
+
+// The sheet a formula names may be called with any letters.
+func TestAnyOrderSheetNames(t *testing.T) {
+	for name, quoted := range map[string]string{"Rozpočet": "Rozpočet", "Řád 1": "'Řád 1'", "Žlutý.list": "Žlutý.list"} {
+		text := strings.ReplaceAll("INDEX(X!A2:A9,MATCH(MAX(X!C2:C9),X!C2:C9,0))", "X", quoted)
+		text = strings.ReplaceAll(strings.ReplaceAll(text, "INDE"+quoted, "INDEX"), "MA"+quoted, "MAX")
+		if err := (&book{}).anyOrderOf(text, "Souhrn", &sheet{name: name}, Area{1, 2, 3, 9}); err != nil {
 			t.Errorf("%s: %v", text, err)
 		}
 	}
