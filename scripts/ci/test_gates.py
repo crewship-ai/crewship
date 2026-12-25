@@ -252,8 +252,9 @@ class GateTests(unittest.TestCase):
         plan = {'code': 'true', 'go': 'true', 'release': 'true', 'craft': 'true', 'full': 'true', **{key: 'false' for key in PARITY.values()}}
         good = {name: {'result': 'success'} for name in ALWAYS | CODE | GO | CRAFT | {'release-rehearsal'}}
         good.update({name: {'result': 'skipped'} for name in PARITY})
-        for index in (1, 2):
-            good[f'craft-demo-{index}']['outputs'] = {'shard': f'{index}/2'}
+        good['craft-packages']['outputs'] = {'shard': 'editors'}
+        good['craft-concurrency']['outputs'] = {'shard': 'concurrency'}
+        good['craft-demo']['outputs'] = {'first': '1/2', 'second': '2/2'}
         good['changes']['outputs'] = plan
         self.assertEqual(failures(good), [])
         for result in ['failure', 'cancelled', 'skipped']:
@@ -430,8 +431,9 @@ class GateTests(unittest.TestCase):
         needs['release-rehearsal'] = {'result': 'skipped'}
         needs.update({name: {'result': 'success' if code == 'true' else 'skipped'} for name in CRAFT})
         if code == 'true':
-            for index in (1, 2):
-                needs[f'craft-demo-{index}']['outputs'] = {'shard': f'{index}/2'}
+            needs['craft-packages']['outputs'] = {'shard': 'editors'}
+            needs['craft-concurrency']['outputs'] = {'shard': 'concurrency'}
+            needs['craft-demo']['outputs'] = {'first': '1/2', 'second': '2/2'}
         for n in CODE if code == 'false' else []:
             needs[n]['result'] = 'skipped'
         for n in GO if go == 'false' else []:
@@ -469,7 +471,7 @@ class GateTests(unittest.TestCase):
     ]
 
     def test_craft_gate_runs_with_every_code_change(self):
-        self.assertEqual(CRAFT, {'craft-package', 'craft-packages-build', 'craft-packages', 'craft-demo-1', 'craft-demo-2'})
+        self.assertEqual(CRAFT, {'craft-package', 'craft-packages-build', 'craft-packages', 'craft-concurrency', 'craft-demo'})
         for path in self.GATE_PATHS:
             self.assertTrue(classify([path])['code'], path)
         # A host-only change is code: both jobs must succeed although nothing is rebuilt.
@@ -485,10 +487,12 @@ class GateTests(unittest.TestCase):
             bad = self.results()
             del bad[name]
             self.assertTrue(failures(bad), name)
-        for output in ({}, {'shard': '1/2'}):
-            bad = self.results()
-            bad['craft-demo-2']['outputs'] = output
-            self.assertTrue(failures(bad))
+        for job in ('craft-packages', 'craft-concurrency', 'craft-demo'):
+            for key in needs[job]['outputs']:
+                for wrong in ('', 'unexpected'):
+                    bad = self.results()
+                    bad[job]['outputs'][key] = wrong
+                    self.assertTrue(failures(bad), (job, key, wrong))
         # Skipped only without code; a plan without the craft key fails closed.
         self.assertEqual(failures(self.results('false', 'false')), [])
         del needs['changes']['outputs']['craft']

@@ -9,7 +9,9 @@ ordinary member, and fails when that person would see anything but its content.
 - The demo pages with panels must have data and must not wait for a container.
 - A refusal, *Nothing is shared here yet*, a script error or an answer 5xx fails the sample. Each leaves `seen.png` in the output.
 
-A failed CI shard publishes `demo-evidence-<job>-<attempt>` for three days.
+CI runs both required shards on one runner. Each starts a fresh server and seeds
+its own database. A failed shard publishes `demo-evidence-<shard>-<job>-<attempt>`
+for three days.
 Each failed sample has a `seen.png` when the browser could take a screenshot.
 Open `playwright-actions.zip` with `pnpm exec playwright show-trace` to see action
 timings. Use the job log for the error. The export omits request data, page

@@ -1183,7 +1183,7 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(cmd[cmd.index('-tags') + 1], 'real_craft_engines')
             self.assertFalse(any(arg.startswith(('-run', '-skip')) for arg in cmd))
 
-    def test_demo_walk_shards_run_identical_explicit_steps(self):
+    def test_demo_walk_shards_share_setup_and_report_separately(self):
         import yaml
         ci = self.text('ci.yml')
         jobs = yaml.safe_load(ci)['jobs']
@@ -1191,18 +1191,18 @@ class WorkflowContracts(unittest.TestCase):
             name for name, job in jobs.items() for step in job.get('steps', [])
             if 'seen.png' in str(step.get('with', {}).get('path', ''))
         }
-        self.assertEqual(uploaders, {'craft-demo-1', 'craft-demo-2'})
-        # The pinned actionlint requires a sequence at each job's steps key.
-        for job in ('craft-demo-1', 'craft-demo-2'):
-            self.assertIn('    steps:\n      - ', self.job(ci, job))
-        self.assertEqual(jobs['craft-demo-1']['steps'], jobs['craft-demo-2']['steps'])
+        self.assertEqual(uploaders, {'craft-demo'})
+        self.assertEqual(jobs['craft-demo']['outputs'], {
+            'first': '${{ steps.coverage.outputs.first }}',
+            'second': '${{ steps.coverage.outputs.second }}',
+        })
 
     def test_craft_cache_reuses_only_the_build_before_ci_result(self):
         import yaml
         jobs = yaml.safe_load(self.text('ci.yml'))['jobs']
         self.assertEqual(jobs['changes']['outputs']['craft'], '${{ steps.plan.outputs.craft }}')
         self.assertNotIn('verdict', str(jobs['changes']))
-        for name in ('craft-packages-build', 'craft-packages', 'craft-demo-1', 'craft-demo-2'):
+        for name in ('craft-packages-build', 'craft-packages', 'craft-concurrency', 'craft-demo'):
             self.assertEqual(jobs[name]['if'], "needs.changes.outputs.code == 'true'")
             self.assertIn(name, jobs['result']['needs'])
             self.assertNotIn('verdict', str(jobs[name]))
@@ -1215,29 +1215,52 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('craft-package', jobs['craft-packages-build']['needs'])
         self.assertIn('craft-packages-build', jobs['craft-packages']['needs'])
         self.assertEqual(jobs['craft-packages-build']['name'], 'Craft packages build')
-        self.assertEqual(jobs['craft-packages']['name'], 'Craft packages browser gate')
+        self.assertEqual(jobs['craft-packages']['name'], 'Craft packages browser gate (editors)')
         self.assertNotIn('continue-on-error', package)
         self.assertIs(package['strategy']['fail-fast'], False)
         recipe = json.loads((ROOT / 'tools/craft-components/components.json').read_text())
         self.assertEqual(package['strategy']['matrix'], {'app': sorted(c['application'] for c in recipe['components'])})
         parts, build, browser = (jobs[name]['steps'] for name in ('craft-package', 'craft-packages-build', 'craft-packages'))
-        self.assertEqual(browser[-1]['env']['CRAFT_GATE_ONLY'], 'packages')
-        for index in (1, 2):
-            demo = jobs[f'craft-demo-{index}']
-            self.assertEqual(demo['needs'], jobs['craft-packages']['needs'])
-            self.assertEqual(demo['env']['DEMO_WALK_SHARD'], f'{index}/2')
-            self.assertNotIn('continue-on-error', demo)
-            step, prepare, upload = demo['steps'][-3:]
-            self.assertEqual(step['id'], 'walk')
+        concurrency = jobs['craft-concurrency']['steps']
+        self.assertNotIn('TestReleaseCraftPackagesWordAgentProfiles', str(browser))
+        for name, shard in [('craft-packages', 'editors'), ('craft-concurrency', 'concurrency')]:
+            job = jobs[name]
+            self.assertEqual(job['needs'], jobs['craft-packages']['needs'])
+            self.assertEqual(job['outputs']['shard'], '${{ steps.browser.outputs.shard }}')
+            step = job['steps'][-1]
+            self.assertEqual(step['id'], 'browser')
+            self.assertEqual(step['env']['CRAFT_GATE_ONLY'], 'packages')
+            self.assertEqual(step['env']['CRAFT_PACKAGE_SHARD'], shard)
+        demo = jobs['craft-demo']
+        self.assertEqual(demo['needs'], jobs['craft-packages']['needs'])
+        self.assertNotIn('continue-on-error', demo)
+        self.assertGreaterEqual(demo['timeout-minutes'], sum(s['timeout-minutes'] for s in demo['steps']) + 3)
+        coverage = demo['steps'][-1]
+        self.assertEqual(coverage['id'], 'coverage')
+        self.assertNotIn('if', coverage)
+        self.assertIn('python3 scripts/ci/craft_browser_coverage.py demo craft-gate-results-1/demo-walk craft-gate-results-2/demo-walk', coverage['run'])
+        for proof in ('first=1/2', 'second=2/2'):
+            self.assertLess(coverage['run'].index('craft_browser_coverage.py'), coverage['run'].index(proof))
+        gate = (ROOT / 'scripts/ci/craft-package-gate.sh').read_text()
+        self.assertIn('lsof -nP -a -p "$server_pid" -iTCP:"$port" -sTCP:LISTEN', gate)
+        self.assertLess(gate.index('craft_browser_coverage.py packages'), gate.index('echo "shard=$CRAFT_PACKAGE_SHARD"'))
+        for index, group in enumerate((demo['steps'][-7:-4], demo['steps'][-4:-1]), 1):
+            step, prepare, upload = group
+            self.assertEqual(step['env']['CRAFT_GATE_PORT'], f'1848{index}')
+            self.assertEqual(step['env']['DEMO_WALK_SHARD'], f'{index}/2')
+            self.assertEqual(step['id'], f'walk{index}')
             for evidence in (prepare, upload):
-                self.assertEqual(evidence['if'], "failure() && steps.walk.outcome == 'failure'")
-            self.assertEqual(prepare['run'], 'python3 scripts/ci/demo_evidence.py craft-gate-results/demo-walk/playwright demo-evidence')
+                self.assertEqual(evidence['if'], f"failure() && steps.walk{index}.outcome == 'failure'")
+            self.assertEqual(prepare['run'], f'python3 scripts/ci/demo_evidence.py craft-gate-results-{index}/demo-walk/playwright demo-evidence-{index}')
             self.assertTrue(upload['uses'].startswith('actions/upload-artifact@'))
-            self.assertEqual(upload['with']['path'].splitlines(), ['demo-evidence/*/playwright-actions.zip', 'demo-evidence/*/seen.png'])
-            self.assertIn('${{ github.job }}', upload['with']['name'])
+            self.assertEqual(upload['with']['path'].splitlines(), [f'demo-evidence-{index}/*/playwright-actions.zip', f'demo-evidence-{index}/*/seen.png'])
+            self.assertIn(f'demo-evidence-{index}-', upload['with']['name'])
             self.assertEqual(step['env']['CRAFT_GATE_ONLY'], 'demo')
-            self.assertEqual(step['run'], browser[-1]['run'])
-            self.assertNotIn('if', step)
+            self.assertEqual(step['run'], browser[-1]['run'] + f'-{index}')
+            if index == 1:
+                self.assertNotIn('if', step)
+            else:
+                self.assertEqual(step['if'], "!cancelled() && (steps.walk1.outcome == 'success' || steps.walk1.outcome == 'failure')")
             self.assertNotIn('continue-on-error', step)
         # The packages travel under the commit's name and are assembled only under it.
         handed, = [s for s in parts if s.get('uses', '').startswith('actions/upload-artifact@')]
@@ -1269,7 +1292,8 @@ class WorkflowContracts(unittest.TestCase):
             (build, 'cmp build/craft-components/dist/catalog.txt', None),
             (build, 'bash scripts/check-craft-packages.sh', None),
             (build, '-run ReleaseCraftPackages', None),
-            (browser, 'TestReleaseCraftPackagesWordAgentProfiles', "env.CRAFT_GATE_RETAINED_WORD_DIR != ''"),
+            (concurrency, 'bash scripts/ci/craft-package-gate.sh', None),
+            (concurrency, 'TestReleaseCraftPackagesWordAgentProfiles', "env.CRAFT_GATE_RETAINED_WORD_DIR != ''"),
             (browser, 'bash scripts/ci/craft-package-gate.sh', None),
         ]:
             with self.subTest(command=command):
