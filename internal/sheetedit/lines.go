@@ -182,6 +182,22 @@ func (r Request) shifted(ctx context.Context, base []byte) (sheetproof.Outline, 
 	return book, moved, err
 }
 
+// placeOf is where the lines m puts in stand once all of the request's did.
+func placeOf(m sheetproof.Moved, all []sheetproof.Moved) sheetproof.Lines {
+	out := m.Lines
+	for _, x := range all {
+		if x.Columns != m.Columns || x.At >= m.At {
+			continue
+		}
+		if x.Delete {
+			out.At -= x.Count
+		} else {
+			out.At += x.Count
+		}
+	}
+	return out
+}
+
 // lines puts rows and columns in and takes them away.
 func (p *planner) lines(t *target, moved []sheetproof.Moved) error {
 	if len(t.entry.lines) == 0 {
@@ -230,7 +246,7 @@ func (p *planner) lines(t *target, moved []sheetproof.Moved) error {
 			p.Extended = append(p.Extended, s.String())
 		}
 		for _, s := range m.Short {
-			p.Short = append(p.Short, s.String())
+			p.Short = append(p.Short, fmt.Sprintf("%s does not include the new %s of sheet %s", s, placeOf(m, moved), strconv.Quote(t.name())))
 		}
 		for _, s := range m.Check {
 			p.Check = append(p.Check, s.String())

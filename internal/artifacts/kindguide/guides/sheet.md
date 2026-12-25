@@ -112,10 +112,11 @@ and columns as the sheet has them now; addresses in the rest of the call are
 those after them. Rows put in right under the last item and right above its
 total are counted by it, and the answer names every range that grew: tell the
 person. Everywhere else a total keeps to the cells it had: `not_counted` names
-formulas, charts and names that end right before the new cells and leave them
-out, `check_formulas` those that may mean other cells now, such as a running
-balance: write them again where they should change. It names no `SUM(B2,C2)`,
-so look at that yourself. Rows and columns that would change a result by
+formulas, charts and names that do not include the new cells, a running
+balance too, and `check_formulas` lookups by a column number: write them again
+where they should change, and tell the person by cell which you changed and
+which still leave the new cells out. It names no `SUM(B2,C2)` that
+stands further away, so look at that yourself. Rows and columns that would change a result by
 themselves are refused with the old and the new result; after deleting,
 `changed_results` lists what changed: tell the person. A new row right under the heading does not take the
 look of the list; give it in `formats`. One formula shared by several cells,

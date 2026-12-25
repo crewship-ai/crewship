@@ -60,10 +60,11 @@ type Moved struct {
 	// Cells to write again after that, by sheet.
 	Written map[string][]Cell
 	// Extended is what took the new rows in, Short the formulas over a list
-	// that the new rows or columns stand at the edge of and that leave them out.
+	// that the new rows or columns stand at the edge of and that leave them out,
+	// a balance that goes on from the row above them too.
 	Extended, Short []Spot
-	// Check are formulas that keep their cells and may still mean others now: a
-	// balance that goes on from the row above the new ones, a column by number.
+	// Check are formulas that keep their cells and may still mean others now,
+	// such as a lookup that names a column by its number.
 	Check []Spot
 	// Gone says what the lines taken away held.
 	Gone string
@@ -1083,6 +1084,7 @@ func (b *book) cellFormula(s, x *sheet, r, at ref, l Lines, m *Moved) error {
 	}
 	here := Area{at.col, at.row, at.col, at.row}
 	if !l.Delete {
+		// on: a running balance, or the last item read elsewhere.
 		short, on := !extended && b.tableTotal(s, x, r, c.formula.text, m.Lines), false
 		_, _ = eachRef(c.formula.text, x.name, func(sheet string, y *span) error {
 			if strings.EqualFold(sheet, s.name) {
@@ -1091,11 +1093,8 @@ func (b *book) cellFormula(s, x *sheet, r, at ref, l Lines, m *Moved) error {
 			}
 			return nil
 		})
-		if short {
+		if short || on {
 			m.Short = append(m.Short, Spot{"", x.name, here})
-		}
-		if on {
-			m.Check = append(m.Check, Spot{"still reads the line before the new ones, not them:", x.name, here})
 		}
 	}
 	if byNumber(l.Columns, c.formula.text, out) {

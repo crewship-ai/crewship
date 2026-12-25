@@ -18,8 +18,8 @@ func TestLinesAtTheEdgeOfWhatIsRead(t *testing.T) {
 		check   string
 		refused string
 	}{
-		"a balance goes on":            {formula: "C4+B5", l: Lines{At: 5, Count: 1}, check: "'Data'!C6"},
-		"a balance behind a column":    {formula: "B5+1", l: Lines{Columns: true, At: 3, Count: 1}, check: "'Data'!D5"},
+		"a balance goes on":            {formula: "C4+B5", l: Lines{At: 5, Count: 1}, short: "'Data'!C6"},
+		"a balance behind a column":    {formula: "B5+1", l: Lines{Columns: true, At: 3, Count: 1}, short: "'Data'!D5"},
 		"the row above, fixed":         {formula: "C$1+B5", l: Lines{At: 5, Count: 1}},
 		"a total on another sheet":     {formula: "SUM(Data!B2:B4)", other: true, l: Lines{At: 5, Count: 1}},
 		"beside each other, both grow": {formula: `SUMIF(A2:A4,"x",B2:B4)`, l: Lines{At: 5, Count: 1}},

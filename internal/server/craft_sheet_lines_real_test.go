@@ -248,7 +248,7 @@ func TestRealEngineTotalsMove(t *testing.T) {
 	if beside, err = editWorkbook(t, e, moved.File, `{"sheets":[{"sheet":"Data","insert_columns":[{"before":"D"}]}]}`); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(beside.Saved.Short, " "); got != "'Data'!E2 'Data'!E3" || !strings.Contains(beside.Saved.Tell, "not_counted") {
+	if got := strings.Join(beside.Saved.Short, " "); got != `'Data'!E2 does not include the new column D of sheet "Data" 'Data'!E3 does not include the new column D of sheet "Data"` || !strings.Contains(beside.Saved.Tell, "not_counted") {
 		t.Errorf("%q, %s", got, beside.Saved.Tell)
 	}
 }

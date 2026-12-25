@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +135,43 @@ func TestRealEngineLinesThatChangeResults(t *testing.T) {
 	}
 	if _, err := editWorkbook(t, e, wrong, `{"sheets":[{"sheet":"Sheet1","insert_columns":[{"before":"B"}]}]}`); !errors.As(err, &problem) || !strings.Contains(problem.Why, "'Sheet1'!G1 from 200 to 2") {
 		t.Errorf("a column inside a lookup with old results: %v", err)
+	}
+}
+
+// Where a new row is only left out no result changes, so the answer must name
+// the cell and the row, and have the agent tell the person.
+func TestRealEngineSaysWhatLeavesARowOut(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	set := func(at string, rows ...[]any) sheetedit.Command {
+		return sheetedit.Command{ID: "range.setValues", Params: map[string]any{"range": at, "parse": false, "values": rows}}
+	}
+	list := set("Sheet1!A1:B6", []any{"x", "n"}, []any{"x", 1}, []any{"y", 2}, []any{"x", 4}, []any{"y", 8}, []any{"x", 16})
+	for _, c := range []struct {
+		name     string
+		commands []sheetedit.Command
+		before   string
+		cell     string
+	}{
+		{"a running balance", []sheetedit.Command{list, set("Sheet1!D2:D6", []any{"=B2"}, []any{"=D2+B3"}, []any{"=D3+B4"}, []any{"=D4+B5"}, []any{"=D5+B6"})}, "4", "'Sheet1'!D5"},
+		{"a total elsewhere", []sheetedit.Command{list, set("Sheet1!D2", []any{"=SUM(B2:B6)"})}, "7", "'Sheet1'!D2"},
+		{"a total under a table", []sheetedit.Command{list, {ID: "insert.table", Params: map[string]any{"range": "Sheet1!A1:B6"}}, set("Sheet1!B7", []any{"=SUM(Table1[n])"})}, "7", "'Sheet1'!B8"},
+	} {
+		base, err := e.Run(t.Context(), blank, c.commands)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		got, err := editWorkbook(t, e, base, `{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":`+c.before+`}],"cells":[{"at":"B`+c.before+`","values":[[32]]}]}]}`)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		want := c.cell + ` does not include the new row ` + c.before + ` of sheet "Sheet1"`
+		if !slices.Contains(got.Saved.Short, want) || !strings.Contains(got.Saved.Tell, "What not_counted names does not include the new rows") || !strings.Contains(got.Saved.Tell, "tell the person, by cell") {
+			t.Errorf("%s: %q, %s", c.name, got.Saved.Short, got.Saved.Tell)
+		}
+		t.Logf("%s: %q", c.name, got.Saved.Short)
 	}
 }
 

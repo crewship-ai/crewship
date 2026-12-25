@@ -99,9 +99,9 @@ func TestShift(t *testing.T) {
 	}
 
 	// A new column right before a total of the row: the total does not count it,
-	// and the answer says so. A total further right, or one that names each cell,
-	// is not found; the guide says that too.
-	for formula, want := range map[string]string{`SUM(A5:B5)`: "'Data'!D5", `SUM($A$5:$B5)`: "'Data'!D5", `SUM(A5,B5)`: "", `SUM(B2:B3)`: "", `SUM(A5:A5)`: ""} {
+	// and the answer says so. A total further right is not
+	// found; the guide says that too.
+	for formula, want := range map[string]string{`SUM(A5:B5)`: "'Data'!D5", `SUM($A$5:$B5)`: "'Data'!D5", `SUM(A5,B5)`: "'Data'!D5", `SUM(B2:B3)`: "", `SUM(A5:A5)`: ""} {
 		_, moved, err := shift(edit(t, listBook(t), s1, `<f>1+6</f>`, `<f>`+formula+`</f>`), Lines{Columns: true, At: 3, Count: 1})
 		got := ""
 		if err == nil && len(moved[0].Short) > 0 {

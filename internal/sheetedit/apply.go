@@ -222,7 +222,7 @@ func saved(plan Plan, book sheetproof.Outline, changed []string, unchecked int) 
 		out.Tell = strings.TrimSpace(out.Tell + " Tell the person which ranges now take the new rows in, by name.")
 	}
 	if len(out.Short) > 0 {
-		out.Tell = strings.TrimSpace(out.Tell + " The formulas in not_counted read a list that the new rows or columns stand at the edge of and do not count them: write them again if they should, and tell the person.")
+		out.Tell = strings.TrimSpace(out.Tell + " What not_counted names does not include the new rows or columns. Write those formulas, charts or names again if they should; then tell the person, by cell, which you changed and which still leave the new ones out.")
 	}
 	if out.Changed = changed; len(changed) > 0 {
 		out.Tell = strings.TrimSpace(out.Tell + " Tell the person which results changed because of the rows and columns, see changed_results.")
