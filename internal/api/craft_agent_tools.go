@@ -52,6 +52,8 @@ type craftAgentToolsRequest struct {
 	App    string `json:"app,omitempty"`
 	Name   string `json:"name,omitempty"`
 	Source string `json:"source,omitempty"`
+	// FromDoc is a Word document of the run to make a PDF from.
+	FromDoc string `json:"from_doc,omitempty"`
 }
 
 // craftAgentDocumentsReply lists what the run may use. Names are untrusted.
@@ -72,6 +74,8 @@ type craftAgentDocumentLine struct {
 	Write        bool                   `json:"write"`
 	Handoff      craftagent.HandoffMode `json:"handoff"`
 	Enabled      bool                   `json:"enabled"`
+	// MadeFrom: the saved version of the Word document a PDF was made from.
+	MadeFrom *craftMadeFrom `json:"made_from,omitempty"`
 }
 
 func replyCraftAgentRefusal(w http.ResponseWriter, r *craftagent.Refusal) {

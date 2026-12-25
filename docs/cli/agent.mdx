@@ -1061,17 +1061,35 @@ Sharing stays with the person.
 ```bash
 crewship agent craft create word "Offer for the garden" --request-id c-1
 crewship agent craft create sheet "Costs" --source /output/anna/costs.xlsx --request-id c-2
+crewship agent craft create pdf "Offer for the garden" --from-doc cm4word0001 --request-id c-3
 ```
 
 | Flag | Description |
 |---|---|
 | `--request-id` | Required. A new id for each document; the same id returns the document it already made |
+| `--from-doc` | With `pdf`: make it from this Word document of the chat (its page id), without `--source` |
 | `--source` | Start from a file in `/output/<agent>/` or `/crew/shared/` instead of an empty document |
 | `--sidecar` | Local sidecar origin, `http://127.0.0.1:9119` by default; loopback only, so the run token never leaves the container |
 
 **Allow agent edits** on another document open beside the chat does not matter
 here: with it off the agent may still create a separate new document. A message
 sent with **Ask in chat** creates nothing.
+
+`--from-doc` draws the last saved version of the Word document as a PDF. The
+answer names that version in `made_from`, and so does `craft documents`, so a
+PDF older than its Word document can be told. The version is also in the audit
+log. `stored` says how many pages the PDF has, how many pieces of the Word
+document's text (paragraphs and table cells, in parts where a tab, a line break,
+a field or a picture divides them) were looked for in it, how many could not be
+verified, and what was not compared. A piece that could not be verified may still
+be there, for example with a word divided at the end of a line. Without any text to look for it says that
+nothing was compared. It also says what the PDF does not show: comments are left
+out, tracked changes are shown as accepted, and changes not saved in the editor
+are missing. A repeat of the same request returns the comparison again, without
+the comments, tracked changes and open editor, and only while the run may read
+both documents.
+A document the run may not read answers `not_bound`, whether it exists or not. A
+character no font can draw answers `not_savable` and nothing is created.
 
 The answer names `page_id`, `app`, `name`, `version` and `url`. Pass `page_id`
 as `<doc>` and `version` as `--base` to `craft call`. Refusals:

@@ -86,12 +86,19 @@ func (b *engineOutput) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
-// run executes one engine command line on the document in a fresh directory.
-// args gets the document's path in the engine's view; output names the file
-// a write saves to (empty for a read).
-func (a *Adapter) run(ctx context.Context, e craftengine.Engine, document []byte, args func(input, output string) []string, write bool) (stdout []byte, saved []byte, err error) {
+// execution is what one engine run left behind.
+type execution struct {
+	stdout, stderr, root string
+	failed               bool   // the engine refused, with its reason on stderr
+	file                 []byte // the output file, when the run made one
+}
+
+// exec executes one engine command line on the document in a fresh directory.
+// args gets the document's path in the engine's view and the path of the file
+// named output there.
+func (a *Adapter) exec(ctx context.Context, e craftengine.Engine, document []byte, output string, args func(input, output string) []string) (*execution, error) {
 	if len(document) == 0 || len(document) > MaxDocumentBytes || !json.Valid(document) {
-		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 	}
 	base := a.Timeout
 	if base <= 0 {
@@ -101,42 +108,58 @@ func (a *Adapter) run(ctx context.Context, e craftengine.Engine, document []byte
 	defer cancel()
 	dir, err := os.MkdirTemp("", "craft-agent-word-")
 	if err != nil {
-		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 	}
 	defer os.RemoveAll(dir)
 	if err = os.WriteFile(filepath.Join(dir, "document.json"), document, 0o600); err != nil {
-		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 	}
 	root := e.Root(dir)
-	input, output := root+"/document.json", root+"/result.json"
 	out := &engineOutput{limit: 8 << 20}
 	errOut := &engineOutput{limit: 64 << 10}
-	if err = e.Run(ctx, dir, args(input, output), out, errOut); err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, craftagent.Refuse(craftagent.ReasonBusy, nil)
-		}
+	err = e.Run(ctx, dir, args(root+"/document.json", root+"/"+output), out, errOut)
+	if err != nil && ctx.Err() != nil {
+		return nil, craftagent.Refuse(craftagent.ReasonBusy, nil)
+	}
+	x := &execution{stdout: out.String(), stderr: errOut.String(), root: root, failed: err != nil}
+	if x.failed {
+		return x, nil
+	}
+	path := filepath.Join(dir, output)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return x, nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > MaxDocumentBytes {
+		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+	}
+	if x.file, err = os.ReadFile(path); err != nil {
+		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+	}
+	return x, nil
+}
+
+// run is exec for a read (its answer on stdout) or a write, whose result is the
+// document the engine saved.
+func (a *Adapter) run(ctx context.Context, e craftengine.Engine, document []byte, args func(input, output string) []string, write bool) (stdout []byte, saved []byte, err error) {
+	x, err := a.exec(ctx, e, document, "result.json", args)
+	if err != nil {
+		return nil, nil, err
+	}
+	if x.failed {
 		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 	}
 	if !write {
-		if errOut.Len() != 0 {
+		if x.stderr != "" {
 			return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 		}
-		return out.Bytes(), nil, nil
+		return []byte(x.stdout), nil, nil
 	}
 	// One success line and nothing else: any warning refuses the write.
-	if !mooring.EngineWroteOnly(out.String(), errOut.String(), "wrote "+output+"\n") {
+	if !mooring.EngineWroteOnly(x.stdout, x.stderr, "wrote "+x.root+"/result.json\n") || !json.Valid(x.file) {
 		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 	}
-	path := filepath.Join(dir, "result.json")
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > MaxDocumentBytes {
-		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
-	}
-	result, err := os.ReadFile(path)
-	if err != nil || !json.Valid(result) {
-		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
-	}
-	return nil, result, nil
+	return nil, x.file, nil
 }
 
 // commands reads the pinned engine's own registry (`commands --json`) once

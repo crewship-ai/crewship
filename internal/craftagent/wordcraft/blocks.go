@@ -20,7 +20,7 @@ const (
 
 const blocksSchema = `{"type":"object","required":["after","blocks"],"additionalProperties":false,"properties":{` +
 	`"after":{"type":"integer","minimum":0,"description":"index of the paragraph to insert after; 0 in an empty document, whose empty paragraph the first block then fills"},` +
-	`"blocks":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","additionalProperties":false,"properties":{` +
+	`"blocks":{"type":"array","maxItems":100,"description":"empty when only page_header, page_footer or page_number is set","items":{"type":"object","additionalProperties":false,"properties":{` +
 	`"text":{"type":"string","minLength":1,"description":"a paragraph"},` +
 	`"items":{"type":"array","minItems":1,"items":{"type":"string","minLength":1},"description":"a list, one entry per item"},` +
 	`"rows":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"string"}},"description":"a table"},` +
@@ -28,7 +28,9 @@ const blocksSchema = `{"type":"object","required":["after","blocks"],"additional
 	`"align":{"enum":["left","center","right","justify"],"description":"for text"},` +
 	`"new_page":{"type":"boolean","description":"start this text on a new page"},` +
 	`"numbered":{"type":"boolean","description":"for items: numbers instead of bullets"},` +
-	`"header":{"type":"boolean","description":"for rows: the first row repeats on each page"}}}}}}`
+	`"header":{"type":"boolean","description":"for rows: the first row repeats on each page"},` +
+	`"columns":{"type":"array","minItems":1,"maxItems":20,"items":{"enum":["left","center","right"]},"description":"for rows: the alignment of each column; right for amounts and numbers"}}}},` +
+	pageSchema + `}}`
 
 type blockParams struct {
 	Text     string     `json:"text"`
@@ -39,11 +41,13 @@ type blockParams struct {
 	NewPage  bool       `json:"new_page"`
 	Numbered bool       `json:"numbered"`
 	Header   bool       `json:"header"`
+	Columns  []string   `json:"columns"`
 }
 
 type blocksParams struct {
 	After  *int          `json:"after"`
 	Blocks []blockParams `json:"blocks"`
+	pageParams
 }
 
 // newBlock is one body block the call has to produce.
@@ -56,6 +60,7 @@ type newBlock struct {
 	first   bool       // the first item of its list
 	rows    [][]string // a table
 	header  bool
+	columns []string // the alignment of its columns, or nil
 }
 
 // decode checks the request and returns the paragraph to insert after and the
@@ -64,8 +69,11 @@ func (p *blocksParams) decode(m *model, raw json.RawMessage) (int, []newBlock, e
 	if err := decodeParams(raw, p); err != nil {
 		return 0, nil, err
 	}
-	if p.After == nil || len(p.Blocks) == 0 || len(p.Blocks) > maxBlocks {
+	if p.After == nil || len(p.Blocks) == 0 && !p.set() || len(p.Blocks) > maxBlocks {
 		return 0, nil, invalid("after and 1 to 100 blocks are required")
+	}
+	if err := p.check(m); err != nil {
+		return 0, nil, err
 	}
 	if _, err := m.paragraph(*p.After); err != nil {
 		return 0, nil, err
@@ -86,8 +94,8 @@ func (p *blocksParams) decode(m *model, raw json.RawMessage) (int, []newBlock, e
 		if b.Text == "" && (b.Style != "" || b.Align != "" || b.NewPage) {
 			return 0, nil, wrong("style, align and new_page go with text")
 		}
-		if b.Numbered && b.Items == nil || b.Header && b.Rows == nil {
-			return 0, nil, wrong("numbered goes with items and header with rows")
+		if b.Numbered && b.Items == nil || (b.Header || b.Columns != nil) && b.Rows == nil {
+			return 0, nil, wrong("numbered goes with items, header and columns with rows")
 		}
 		switch {
 		case b.Text != "":
@@ -131,8 +139,16 @@ func (p *blocksParams) decode(m *model, raw json.RawMessage) (int, []newBlock, e
 			if err != nil {
 				return 0, nil, err
 			}
+			if b.Columns != nil && len(b.Columns) != len(b.Rows[0]) {
+				return 0, nil, wrong("columns needs one alignment for each column")
+			}
+			for _, align := range b.Columns {
+				if align != "left" && align != "center" && align != "right" {
+					return 0, nil, wrong("columns are left, center or right")
+				}
+			}
 			total += size
-			out = append(out, newBlock{rows: b.Rows, header: b.Header})
+			out = append(out, newBlock{rows: b.Rows, header: b.Header, columns: b.Columns})
 		}
 		table = b.Rows != nil
 	}
@@ -148,7 +164,8 @@ func (m *model) blank() bool {
 }
 
 func planBlocks(m *model, raw json.RawMessage) (plan, error) {
-	after, blocks, err := new(blocksParams).decode(m, raw)
+	var request blocksParams
+	after, blocks, err := request.decode(m, raw)
 	if err != nil {
 		return plan{}, err
 	}
@@ -158,11 +175,11 @@ func planBlocks(m *model, raw json.RawMessage) (plan, error) {
 	// filled: the only paragraph of a blank document, or the one Word keeps
 	// after a table.
 	at, open := after, m.blank()
-	if !open {
+	if !open && len(blocks) != 0 {
 		add("caret.set", map[string]any{"pos": pos(at, len(m.body[at].Text))})
 	}
-	inList := false
-	for _, b := range blocks {
+	inList, spaced := false, false
+	for i, b := range blocks {
 		if open {
 			add("caret.set", map[string]any{"pos": pos(at, 0)})
 		} else {
@@ -189,12 +206,30 @@ func planBlocks(m *model, raw json.RawMessage) (plan, error) {
 			params, warnings := m.tableParams(b.rows, b.header)
 			add("insert.spreadsheet", params)
 			p.warnings = append(p.warnings, warnings...)
+			for j, align := range b.columns {
+				if align != "left" {
+					add("caret.set", map[string]any{"pos": map[string]any{"story": "body", "path": []int{at, 0, j, 0}, "off": 0}})
+					add("table.selectColumn", map[string]any{})
+					add("para.align", map[string]any{"value": align})
+				}
+			}
 			at, open = at+1, true
 			continue
 		case b.first && b.list == "bullet":
 			add("para.bullets", map[string]any{})
 		case b.first:
 			add("para.numbering", map[string]any{})
+		}
+		// A table has no space of its own below it. A heading brings some.
+		switch {
+		case i > 0 && blocks[i-1].rows != nil && (b.list != "" || b.style == "Normal"):
+			add("para.spacing", map[string]any{"before": spaceAfterTable})
+			spaced = true
+		case spaced:
+			if b.list != "" && !b.first {
+				add("para.spacing", map[string]any{"before": 0}) // taken over from the item before
+			}
+			spaced = false
 		}
 		if b.align != "" {
 			add("para.align", map[string]any{"value": b.align})
@@ -204,14 +239,23 @@ func planBlocks(m *model, raw json.RawMessage) (plan, error) {
 		}
 		add("text.insert", map[string]any{"text": b.text, "raw": true})
 	}
+	request.commands(add)
 	first := after + 1
 	if m.blank() {
 		first = after
 	}
-	p.changes = []craftagent.Change{{Kind: "blocks_inserted", Target: target(first), Count: len(blocks)}}
-	p.stored = storedBlocks(first, blocks)
+	if len(blocks) != 0 {
+		p.changes = append(p.changes, craftagent.Change{Kind: "blocks_inserted", Target: target(first), Count: len(blocks)})
+	}
+	if request.set() {
+		p.changes = append(p.changes, craftagent.Change{Kind: "page_set", Target: "page"})
+	}
+	p.stored = storedBlocks(first, blocks, request.pageParams)
 	return p, nil
 }
+
+// spaceAfterTable is the space above the text that follows a table, in points.
+const spaceAfterTable = 12
 
 // maxStoredBytes bounds what the answer says about the inserted blocks.
 const maxStoredBytes = 1 << 10
@@ -231,7 +275,7 @@ type storedTable struct {
 // storedBlocks tells the agent what the saved document holds from index first
 // on. It names only what verifyBlocks compares with the result; a header row is
 // not among that. What would be too long is counted instead.
-func storedBlocks(first int, blocks []newBlock) json.RawMessage {
+func storedBlocks(first int, blocks []newBlock, page pageParams) json.RawMessage {
 	var pages []int
 	var lists []storedList
 	var tables []storedTable
@@ -252,12 +296,17 @@ func storedBlocks(first int, blocks []newBlock) json.RawMessage {
 			pages = append(pages, at)
 		}
 	}
-	last := first + len(blocks) - 1
 	out := map[string]any{"checked": "Text, styles, alignment, page starts, lists and table cells match the saved document. No need to read it again."}
-	if blocks[len(blocks)-1].rows != nil {
-		last++ // the empty paragraph Word keeps after a table
+	if len(blocks) != 0 {
+		last := first + len(blocks) - 1
+		if blocks[len(blocks)-1].rows != nil {
+			last++ // the empty paragraph Word keeps after a table
+		}
+		out["first"], out["last"] = first, last
 	}
-	out["first"], out["last"] = first, last
+	if page.set() {
+		out["page"] = map[string]bool{"header": page.Header != "", "footer": page.Footer != "", "number": page.Number != ""}
+	}
 	encode := func() json.RawMessage {
 		raw, err := json.Marshal(out)
 		if err != nil {
@@ -295,11 +344,15 @@ func verifyBlocks(params json.RawMessage, base, candidate []byte) error {
 	if err != nil {
 		return lostFidelity("result unreadable")
 	}
-	after, want, err := new(blocksParams).decode(a, params)
+	var request blocksParams
+	after, want, err := request.decode(a, params)
 	if err != nil {
 		return err
 	}
-	if want[len(want)-1].rows != nil {
+	if err := request.verify(a, b); err != nil {
+		return err
+	}
+	if len(want) != 0 && want[len(want)-1].rows != nil {
 		want = append(want, newBlock{style: "Normal"}) // Word keeps a paragraph after a table
 	}
 	var ab, bb []json.RawMessage
@@ -307,7 +360,7 @@ func verifyBlocks(params json.RawMessage, base, candidate []byte) error {
 		return lostFidelity("body unreadable")
 	}
 	from := after + 1
-	if a.blank() {
+	if a.blank() && len(want) != 0 {
 		ab, from = nil, 0
 	}
 	if len(bb) != len(ab)+len(want) {
@@ -369,7 +422,12 @@ func (w newBlock) differs(m *model, raw json.RawMessage) (num int, problem strin
 		} `json:"props"`
 		Rows []struct {
 			Cells []struct {
-				Blocks []block `json:"blocks"`
+				Blocks []struct {
+					block
+					Props struct {
+						Align string `json:"align"`
+					} `json:"props"`
+				} `json:"blocks"`
 			} `json:"cells"`
 		} `json:"rows"`
 	}
@@ -385,8 +443,12 @@ func (w newBlock) differs(m *model, raw json.RawMessage) (num int, problem strin
 				return -1, "not the table asked for"
 			}
 			for j, cell := range row {
-				if c := got.Rows[i].Cells[j].Blocks; len(c) != 1 || c[0].Kind != "para" || c[0].Text != cell || len(c[0].Objects) > 0 {
+				c := got.Rows[i].Cells[j].Blocks
+				if len(c) != 1 || c[0].Kind != "para" || c[0].Text != cell || len(c[0].Objects) > 0 {
 					return -1, "a table cell differs"
+				}
+				if w.columns != nil && w.columns[j] != c[0].Props.Align && !(w.columns[j] == "left" && c[0].Props.Align == "") {
+					return -1, "the alignment of a column differs"
 				}
 			}
 		}

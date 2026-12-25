@@ -1,7 +1,7 @@
 ---
 kind: word
 title: Word (native Craft)
-version: 2.0.0
+version: 2.1.0
 modes: [ask, propose, edit]
 task_commands: [read.text, apply.caretDocStart, apply.caretDocEnd, apply.textInsert]
 application: wordcraft
@@ -38,7 +38,10 @@ paragraph" is the second body paragraph after the title or heading, as
 To rewrite a paragraph and keep its formatting, send `runs` with one new text
 per run, in order; `text` gives the whole paragraph the first run's
 formatting. Send `expect` with the paragraph's text as read. Give headings a
-heading style, not bold text. A document whose original file had content the
+heading style, not bold text. In a table align the columns of amounts to the
+right with `columns`. An invoice, offer or letter gets its page header, footer
+and page number in the same `insert_blocks` call (`page_header`, `page_footer`,
+`page_number`). A document whose original file had content the
 editor can't keep reads `writable: false`; say so and stop.
 
 ## Limits

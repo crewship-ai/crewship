@@ -1031,6 +1031,26 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   The agent keeps changing it in later messages of the same chat, with no
   consent version, until the owner turns its edits off (`edits_off_at`); a newer
   version by the person still answers `version_moved`.
+  With `from_doc` a new PDF is drawn by the Word engine from the head version of
+  a Word document of the run (`from_doc` excludes `source`). The right to read it
+  is checked before it is read and in the transaction that stores the PDF; every
+  failure answers the same `not_bound`. `made_from` names the page and version in
+  the answer, in `craft_documents` and in the audit row of version 1, and the
+  PDF's description names the version without the document's name. The export
+  shows the final text without comments, and `stored` says so when there are any.
+  Each paragraph and table cell of the body, and the page header and footer when
+  the document has only one of each, is looked for in the PDF's text whole
+  (`craftagent.FindPDFText`); `stored` names what was compared and what was not.
+  A paragraph is looked for in parts where a tab, a line break, a field or a
+  picture divides it; a part without a letter or digit is left out, and a search
+  that ran out of its budget counts as not compared.
+  The counts are kept in the audit row of version 1 (`made_from_check`), so a
+  repeated request gets them again; comments, tracked changes and an open editor
+  are not kept and only the first answer tells them. A repeat answers
+  `not_bound` once the run may not read the PDF or the Word document any more.
+  `GET /api/v1/audit` leaves `made_from_*` out for a reader who would not see the
+  Word document's own rows, and `craft_documents` for a run without it. Of the engine's own message only the
+  code points it can't draw, and that a picture is missing, are passed on.
 - **Writes**: `base_version` and `request_id` are required. The Service checks
   the head (`version_moved`) and the consent version (`consent_stale`), runs the
   adapter on the base bytes, refuses any engine-reported loss or failed host

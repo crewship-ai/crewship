@@ -54,9 +54,13 @@ type agentCreatedPublication struct {
 	// from checks, in the transaction that stores the first version, the right
 	// to the document this one is made from, and records there what was made of
 	// it; refusal is its answer.
-	from    func(ctx context.Context, tx *sql.Tx, pageID string, version int64) error
+	from    craftCreateFrom
 	refusal error
 }
+
+// craftCreateFrom is agentCreatedPublication.from. It names the version the new
+// document was made from, for the audit, or nil.
+type craftCreateFrom func(ctx context.Context, tx *sql.Tx, pageID string, version int64) (*craftMadeFrom, error)
 
 // craftCreated is what the agent, the CLI and the chat card get.
 type craftCreated struct {
@@ -70,6 +74,10 @@ type craftCreated struct {
 	URL     string `json:"url"`
 	// Existing: this request had already made the document.
 	Existing bool `json:"existing,omitempty"`
+	// MadeFrom and Stored: the Word version a PDF was made from, and how the
+	// PDF compares with it.
+	MadeFrom *craftMadeFrom  `json:"made_from,omitempty"`
+	Stored   json.RawMessage `json:"stored,omitempty"`
 	// Start saves the agent the calls that would look the same things up; it is
 	// left out when the engine is not ready.
 	Start *craftCreateStart `json:"start,omitempty"`
@@ -293,6 +301,12 @@ func (m *craftNativeAgentManager) createCraftDocument(r *http.Request, a *artifa
 	if !craftagent.ValidRequestID(req.RequestID) {
 		return nil, craftCreateRefuse(craftagent.ReasonInvalid, map[string]string{"need": "request_id"})
 	}
+	if req.FromDoc != "" {
+		if app != craftapps.PDF || req.Source != "" || len(req.FromDoc) > 128 {
+			return nil, craftCreateRefuse(craftagent.ReasonInvalid, map[string]string{"need": "from_doc", "why": "from_doc makes a pdf from a Word document, without source"})
+		}
+		return m.createPDFFromWord(r, a, name, req)
+	}
 	paramsSHA := craftCreateParams(app, name, req.Source)
 
 	return m.makeCraftDocument(ctx, a, app, name, req.RequestID, paramsSHA, req.Source != "", nil, func() ([]byte, func(), error) {
@@ -314,16 +328,16 @@ func (h *craftAgentHost) CreateCopy(ctx context.Context, b craftagent.Binding, n
 	// The copy needs all that saving over the original needs, up to the
 	// transaction that stores it.
 	write := context.WithValue(ctx, craftNativeAgentDirectWriteKey{}, true)
-	original := func(ctx context.Context, tx *sql.Tx, pageID string, version int64) error {
+	original := func(ctx context.Context, tx *sql.Tx, pageID string, version int64) (*craftMadeFrom, error) {
 		if _, err := h.m.authorize(write, tx, h.e.grant.Scope, "write"); err != nil {
-			return craftAgentStoreRefusal(err)
+			return nil, craftAgentStoreRefusal(err)
 		}
 		answer.Copy = &craftagent.Copy{PageID: pageID, Slug: craftCreateSlug(pageID), Name: name, Version: version, URL: artifactProjectURL(pageID, b.WorkspaceID, 0)}
 		if err := craftAgentLedgerCopiedTx(ctx, tx, b, answer); err != nil {
 			slog.Error("craft agent copy: request not finished", "page_id", b.Document.PageID, "run_id", b.RunID, "error", err)
-			return craftagent.Refuse(craftagent.ReasonBusy, nil)
+			return nil, craftagent.Refuse(craftagent.ReasonBusy, nil)
 		}
-		return nil
+		return nil, nil
 	}
 	made, err := h.m.makeCraftDocument(ctx, &h.e.chat.authority, b.Document.App, name, "copy-"+hex.EncodeToString(id[:]), callSHA256, false, original, func() ([]byte, func(), error) {
 		return content, func() {}, nil
@@ -337,7 +351,7 @@ func (h *craftAgentHost) CreateCopy(ctx context.Context, b craftagent.Binding, n
 // makeCraftDocument makes the document and publishes its first version, which
 // content returns once the run is known to be allowed to create it. from is
 // agentCreatedPublication.from.
-func (m *craftNativeAgentManager) makeCraftDocument(ctx context.Context, a *artifactRunAuthority, app, name, requestID, paramsSHA string, fromFile bool, from func(ctx context.Context, tx *sql.Tx, pageID string, version int64) error, content func() ([]byte, func(), error)) (*craftCreated, error) {
+func (m *craftNativeAgentManager) makeCraftDocument(ctx context.Context, a *artifactRunAuthority, app, name, requestID, paramsSHA string, fromFile bool, from craftCreateFrom, content func() ([]byte, func(), error)) (*craftCreated, error) {
 	db := m.human.pages.db
 	source, err := m.craftCreateAllowed(ctx, a, app)
 	if err != nil {
@@ -646,8 +660,9 @@ func agentCreatedInitializeAllowed(ctx context.Context, db *sql.DB, workspaceID,
 func agentCreatedRecord(scope mooring.EditLeaseScope, app string, p *agentCreatedPublication) mooring.NativeRecord {
 	return func(ctx context.Context, tx *sql.Tx, r artifacts.VersionReceipt, native []byte) error {
 		a := &p.run
+		var source *craftMadeFrom
 		if p.from != nil {
-			if p.refusal = p.from(ctx, tx, scope.ArtifactID, r.Version); p.refusal != nil {
+			if source, p.refusal = p.from(ctx, tx, scope.ArtifactID, r.Version); p.refusal != nil {
 				return errCraftNativeAccess
 			}
 		}
@@ -659,8 +674,13 @@ func agentCreatedRecord(scope mooring.EditLeaseScope, app string, p *agentCreate
 			return err
 		}
 		if err := recordCraftSheetSaved(ctx, tx, craftSheetSaved{WorkspaceID: scope.WorkspaceID, PageID: scope.ArtifactID, Version: r.Version,
-			Source: craftSheetSavedByAgent, Application: app, UserID: a.HumanUserID, AgentID: a.AgentID, RunID: a.RunID, Native: native}); err != nil {
+			Source: craftSheetSavedByAgent, Application: app, UserID: a.HumanUserID, AgentID: a.AgentID, RunID: a.RunID, Native: native, MadeFrom: source}); err != nil {
 			return err
+		}
+		if source != nil {
+			if err := recordCraftMadeFrom(ctx, tx, scope.WorkspaceID, scope.ArtifactID, *source); err != nil {
+				return err
+			}
 		}
 		stamp := tsformat.Format(time.Now().UTC())
 		res, err := tx.ExecContext(ctx, `UPDATE craft_agent_created_documents SET state='ready',ready_at=? WHERE page_id=? AND workspace_id=? AND run_id=? AND state='preparing'
