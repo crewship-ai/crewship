@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -82,6 +81,9 @@ func (p *Provider) CreateSandbox(ctx context.Context, spec provider.SandboxSpec)
 	if err != nil {
 		return provider.SandboxRef{}, sandboxDenied("ServerVersion.Components")
 	}
+	if podman {
+		env = privateSandboxEnv(env)
+	}
 	created, err := dockerutil.CreateContainer(ctx, p.client, client.ContainerCreateOptions{
 		Name:       name,
 		Config:     &container.Config{Image: spec.ImageID, User: "1002:1002", Entrypoint: []string{"/bin/sleep"}, Cmd: []string{strconv.FormatInt(int64((spec.Lifetime+time.Second-1)/time.Second), 10)}, Env: env, WorkingDir: "/tmp", Healthcheck: &container.HealthConfig{Test: []string{"NONE"}}, Labels: map[string]string{resourcelifecycle.InstanceLabel: p.cfg.InstanceID, sandboxInstanceLabel: spec.ID, sandboxKindLabel: "offline-v1", sandboxAttemptLabel: attempt}},
@@ -127,6 +129,10 @@ func (p *Provider) CreateSandbox(ctx context.Context, spec provider.SandboxSpec)
 	}
 	if podman {
 		if err := p.auditRunningSandbox(ctx, ref, true); err != nil {
+			return provider.SandboxRef{}, err
+		}
+
+		if err := p.verifyPodmanExec(ctx, ref, true); err != nil {
 			return provider.SandboxRef{}, err
 		}
 	}
@@ -219,9 +225,96 @@ func (p *Provider) ExecSandbox(ctx context.Context, ref provider.SandboxRef, spe
 	if err := p.auditRunningSandbox(ctx, ref, podman); err != nil {
 		return provider.SandboxExecResult{}, err
 	}
+	dir := provider.SandboxHome
+	if podman {
+		if err := p.verifyPodmanExec(ctx, ref, false); err != nil {
+			return provider.SandboxExecResult{}, err
+		}
+		// The proof and tool are separate execs. Check the keeper again.
+		if err := p.auditRunningSandbox(ctx, ref, true); err != nil {
+			return provider.SandboxExecResult{}, err
+		}
+		spec.Env = privateSandboxEnv(spec.Env)
+		dir = privateSandboxHome
+	}
+	return p.runSandboxCommand(ctx, ref, spec, dir)
+}
+
+const privateSandboxHome = provider.SandboxHome + "/private"
+
+func privateSandboxEnv(env []string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		key, value, _ := strings.Cut(kv, "=")
+		if key == "HOME" {
+			continue
+		}
+		if strings.HasPrefix(key, "MISE_") && strings.HasPrefix(value, provider.SandboxHome+"/") {
+			kv = key + "=" + privateSandboxHome + strings.TrimPrefix(value, provider.SandboxHome)
+		}
+		out = append(out, kv)
+	}
+	return append(out, "HOME="+privateSandboxHome)
+}
+
+// The two tmpfs mounts may have been populated by Podman's tmpcopyup.
+// Check both before creating anything, including hidden files and symlinks.
+// The image supplies the same trusted base utilities as the lifetime keeper.
+const initializePodmanHome = `for root in . /tmp; do
+  first=$(/usr/bin/find "$root" -mindepth 1 -maxdepth 1 -print -quit)
+  [ -z "$first" ]
+done
+umask 077
+/bin/mkdir -m 0700 "$HOME"
+`
+const checkPodmanHome = `[ -d "$HOME" ] && [ ! -L "$HOME" ] || exit 1
+[ "$(/usr/bin/stat -c '%u:%g:%a' "$HOME")" = 1001:1001:700 ]
+exec /bin/cat /proc/self/status`
+
+// A runtime exec is not necessarily a descendant of the keeper. Exercise
+// the same user and exec transport before trusting it to run a CLI.
+func (p *Provider) verifyPodmanExec(ctx context.Context, ref provider.SandboxRef, initialize bool) error {
+	script := checkPodmanHome
+	dir := privateSandboxHome
+	if initialize {
+		script = initializePodmanHome + script
+		dir = provider.SandboxHome
+	}
+	result, err := p.runSandboxCommand(ctx, ref, provider.SandboxExec{
+		Command: []string{"/bin/sh", "-ec", script}, Env: privateSandboxEnv(nil), Timeout: 10 * time.Second, OutputLimit: 65536,
+	}, dir)
+	if err != nil {
+		return sandboxDenied("ExecStatus")
+	}
+	if result.ExitCode != 0 {
+		return sandboxDenied("ExecHome")
+	}
+	if err := auditKernelStatus([]byte(result.Output)); err != nil {
+		return err
+	}
+	for _, key := range []string{"Uid", "Gid"} {
+		found := false
+		for line := range strings.SplitSeq(result.Output, "\n") {
+			value, ok := strings.CutPrefix(line, key+":")
+			if !ok {
+				continue
+			}
+			if found || !slices.Equal(strings.Fields(value), []string{"1001", "1001", "1001", "1001"}) {
+				return sandboxDenied(key)
+			}
+			found = true
+		}
+		if !found {
+			return sandboxDenied(key)
+		}
+	}
+	return nil
+}
+
+func (p *Provider) runSandboxCommand(ctx context.Context, ref provider.SandboxRef, spec provider.SandboxExec, dir string) (provider.SandboxExecResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, spec.Timeout)
 	defer cancel()
-	created, err := p.client.ExecCreate(ctx, ref.RuntimeID, client.ExecCreateOptions{Cmd: spec.Command, Env: spec.Env, User: "1001:1001", WorkingDir: provider.SandboxHome, AttachStdout: true, AttachStderr: true})
+	created, err := p.client.ExecCreate(ctx, ref.RuntimeID, client.ExecCreateOptions{Cmd: spec.Command, Env: spec.Env, User: "1001:1001", WorkingDir: dir, AttachStdout: true, AttachStderr: true})
 	if err != nil {
 		return provider.SandboxExecResult{}, err
 	}
@@ -280,6 +373,10 @@ func (p *Provider) auditRunningSandbox(ctx context.Context, ref provider.Sandbox
 	if !sandboxContainerID(c, ref.RuntimeID) {
 		return sandboxDenied("Id")
 	}
+	started, err := time.Parse(time.RFC3339Nano, c.State.StartedAt)
+	if err != nil || started.IsZero() {
+		return sandboxDenied("State.StartedAt")
+	}
 	pid := c.State.Pid
 	if pid <= 0 {
 		return sandboxDenied("State.Pid")
@@ -330,11 +427,7 @@ func (p *Provider) localPodmanStatus(ctx context.Context, id string, pid int) ([
 	if c.ID != id || c.State == nil || !c.State.Running || c.State.Pid != pid {
 		return nil, sandboxDenied("LocalPodman.State.Pid")
 	}
-	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	if err != nil {
-		return nil, sandboxDenied("ProcStatus")
-	}
-	return status, nil
+	return readKeeperStatus(pid)
 }
 
 func auditKernelStatus(status []byte) error {

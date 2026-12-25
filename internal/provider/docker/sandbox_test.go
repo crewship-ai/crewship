@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -160,6 +164,10 @@ func TestOfflineSandboxAuditRejectsWeakenedConfiguration(t *testing.T) {
 		{"active healthcheck", func(c *container.InspectResponse) { c.Config.Healthcheck.Test = []string{"CMD", "true"} }},
 		{"host network", func(c *container.InspectResponse) { c.HostConfig.NetworkMode = "host" }},
 		{"capability", func(c *container.InspectResponse) { c.HostConfig.CapAdd = []string{"NET_ADMIN"} }},
+		{"disabled no-new-privileges", func(c *container.InspectResponse) { c.HostConfig.SecurityOpt = []string{"no-new-privileges:false"} }},
+		{"mixed security options", func(c *container.InspectResponse) {
+			c.HostConfig.SecurityOpt = []string{"no-new-privileges:true", "no-new-privileges:false"}
+		}},
 		{"missing no-new-privileges", func(c *container.InspectResponse) { c.HostConfig.SecurityOpt = nil }},
 		{"host pid", func(c *container.InspectResponse) { c.HostConfig.PidMode = "host" }},
 		{"implicit mount", func(c *container.InspectResponse) {
@@ -330,6 +338,8 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 		{"unavailable proc", true, false},
 		{"remote", true, false},
 		{"zero pid", true, false},
+		{"zero start", true, false}, {"missing start", true, false}, {"invalid start", true, false},
+		{"wrong uid", true, false}, {"wrong gid", true, false}, {"exec capability", true, false}, {"no exec status", true, false}, {"copyup", true, false},
 		{"changed pid", true, false},
 		{"changed ID", true, false},
 		{"stopped", true, false},
@@ -357,8 +367,8 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 				container.Config
 				HostConfig *container.HostConfig
 			}
-			var starts, reads, removed atomic.Int32
-			p, close := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+			var starts, reads, removed, proofs atomic.Int32
+			p := newCovProviderTCP(t, Config{InstanceID: "installation"}, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				enc := json.NewEncoder(w)
 				switch {
@@ -434,12 +444,60 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 					}
 					removed.Add(1)
 					w.WriteHeader(204)
+				case strings.HasSuffix(r.URL.Path, "/containers/"+id+"/exec"):
+					var opts container.ExecCreateRequest
+					if err := json.NewDecoder(r.Body).Decode(&opts); err != nil {
+						t.Error(err)
+					}
+					if len(opts.Cmd) > 0 && opts.Cmd[0] == "cli" {
+						if tc.name != "podman" || proofs.Load() != 2 || opts.User != "1001:1001" || opts.WorkingDir != privateSandboxHome || !slices.Contains(opts.Env, "HOME="+privateSandboxHome) || !slices.Contains(opts.Env, "MISE_CACHE_DIR="+privateSandboxHome+"/.cache/mise") {
+							t.Error("wrong CLI admission or HOME")
+						}
+						enc.Encode(map[string]string{"Id": "tool"})
+						return
+					}
+					proofs.Add(1)
+					if opts.User != "1001:1001" || !strings.Contains(strings.Join(opts.Cmd, " "), "/proc/self/status") || !strings.Contains(strings.Join(opts.Env, " "), "HOME=/crewship-sandbox-home/private") {
+						t.Error("wrong proof identity, home or command")
+					}
+					enc.Encode(map[string]string{"Id": "proof"})
+				case strings.HasSuffix(r.URL.Path, "/exec/tool/start"):
+					covHijackUpgrade(t, w, r, covStdcopyFrame(1, "cli version"))
+				case strings.HasSuffix(r.URL.Path, "/exec/tool/json"):
+					enc.Encode(map[string]any{"ExitCode": 0, "Running": false})
+				case strings.HasSuffix(r.URL.Path, "/exec/proof/start"):
+					status := emptyKernelCaps + "Uid:\t1001 1001 1001 1001\nGid:\t1001 1001 1001 1001\n"
+					switch tc.name {
+					case "wrong uid":
+						status = strings.Replace(status, "Uid:\t1001", "Uid:\t0", 1)
+					case "wrong gid":
+						status = strings.Replace(status, "Gid:\t1001", "Gid:\t0", 1)
+					case "exec capability":
+						status = strings.Replace(status, "0000000000000000", "0000000000000001", 1)
+					case "no exec status":
+						status = ""
+					}
+					covHijackUpgrade(t, w, r, covStdcopyFrame(1, status))
+				case strings.HasSuffix(r.URL.Path, "/exec/proof/json"):
+					exit := 0
+					if tc.name == "copyup" {
+						exit = 1
+					}
+					enc.Encode(map[string]any{"ExitCode": exit, "Running": false})
 				case strings.HasSuffix(r.URL.Path, "/start"):
 					starts.Add(1)
 					w.WriteHeader(204)
 				case strings.HasSuffix(r.URL.Path, "/containers/"+id+"/json"):
-					state := container.State{Running: starts.Load() > 0, Pid: 125, StartedAt: "initial"}
+					state := container.State{Running: starts.Load() > 0, Pid: 125, StartedAt: "2026-12-25T10:00:00Z"}
 					current := id
+					switch tc.name {
+					case "zero start":
+						state.StartedAt = "0001-01-01T00:00:00Z"
+					case "missing start":
+						state.StartedAt = ""
+					case "invalid start":
+						state.StartedAt = "invalid"
+					}
 					if tc.name == "zero pid" {
 						state.Pid = 0
 					}
@@ -452,7 +510,7 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 						case "stopped":
 							state.Running = false
 						case "restarted":
-							state.StartedAt = "new"
+							state.StartedAt = "2026-12-25T10:01:00Z"
 						}
 					}
 					enc.Encode(map[string]any{"Id": current, "Image": sandboxTestSpec().ImageID, "Config": created.Config, "HostConfig": created.HostConfig, "State": state, "EffectiveCaps": nil, "BoundingCaps": nil})
@@ -460,8 +518,7 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 					t.Errorf("unexpected request %s", r.URL.Path)
 				}
 			})
-			defer close()
-			p.cfg.InstanceID = "installation"
+
 			if tc.name != "remote" {
 				p.sandboxProcessStatus = func(_ context.Context, got string, pid int) ([]byte, error) {
 					if got != id || pid != 125 || starts.Load() != 1 {
@@ -474,7 +531,7 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 					if tc.name == "missing proof" || tc.name == "ALL without proof" {
 						return nil, nil
 					}
-					if tc.name == "nonzero" || n > 1 {
+					if tc.name == "nonzero" || (tc.name == "ALL" && n > 1) {
 						return []byte(strings.Replace(emptyKernelCaps, "CapBnd:\t0000000000000000", "CapBnd:\t0000000000000001", 1)), nil
 					}
 					return []byte(emptyKernelCaps), nil
@@ -491,13 +548,50 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 				if err != nil || removed.Load() != 0 || reads.Load() != 1 {
 					t.Fatalf("expected audited start: %v", err)
 				}
-				_, err = p.ExecSandbox(t.Context(), ref, provider.SandboxExec{Command: []string{"cli", "--version"}, Timeout: time.Second, OutputLimit: 128})
+				out, err := p.ExecSandbox(t.Context(), ref, provider.SandboxExec{Env: []string{"HOME=" + provider.SandboxHome, "MISE_CACHE_DIR=" + provider.SandboxHome + "/.cache/mise"}, Command: []string{"cli", "--version"}, Timeout: time.Second, OutputLimit: 128})
+				if tc.name == "podman" {
+					if err != nil || out.Output != "cli version" || reads.Load() != 3 {
+						t.Fatalf("expected checked CLI exec, got %v reads=%d", err, reads.Load())
+					}
+					return
+				}
 				var rejection *provider.SandboxError
 				if !errors.As(err, &rejection) || rejection.Field != "CapBnd" {
 					t.Fatalf("expected fresh proof before exec, got %v", err)
 				}
 			} else if !errors.Is(err, provider.ErrSandboxDenied) || (tc.name != "unknown engine" && removed.Load() != 1) {
 				t.Fatalf("expected denial and cleanup: %v removed=%d", err, removed.Load())
+			}
+		})
+	}
+}
+
+func TestSandboxPrivateHomeRejectsCopyup(t *testing.T) {
+	for _, entry := range []string{"", "home/.hidden", "tmp/file"} {
+		t.Run(entry, func(t *testing.T) {
+			base := t.TempDir()
+			for _, dir := range []string{"home", "tmp"} {
+				if err := os.Mkdir(filepath.Join(base, dir), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if entry != "" {
+				if err := os.Symlink("missing", filepath.Join(base, entry)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			home := filepath.Join(base, "home", "private")
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-ec", strings.Replace(initializePodmanHome, ". /tmp", ". ../tmp", 1))
+			cmd.Dir = filepath.Join(base, "home")
+			cmd.Env = []string{"HOME=" + home}
+			err := cmd.Run()
+			info, statErr := os.Stat(home)
+			if entry != "" {
+				if err == nil || !os.IsNotExist(statErr) {
+					t.Fatal("populated tmpfs accepted")
+				}
+			} else if err != nil || statErr != nil || info.Mode().Perm() != 0700 {
+				t.Fatalf("home setup: %v %v", err, statErr)
 			}
 		})
 	}
