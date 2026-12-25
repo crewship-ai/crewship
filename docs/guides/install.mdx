@@ -230,9 +230,10 @@ On a host with that user manager running, enable the socket and check that
 the service account can reach it.
 
 ```bash
-runtime_dir=/run/user/$(id -u crewship)
-sudo -u crewship env XDG_RUNTIME_DIR="$runtime_dir" systemctl --user enable --now podman.socket
-sudo -u crewship curl -fsS --unix-socket "$runtime_dir/podman/podman.sock" http://localhost/_ping
+service_user=crewship
+runtime_dir=/run/user/$(id -u "$service_user")
+sudo -u "$service_user" env XDG_RUNTIME_DIR="$runtime_dir" systemctl --user enable --now podman.socket
+sudo -u "$service_user" curl -fsS --unix-socket "$runtime_dir/podman/podman.sock" http://localhost/_ping
 printf 'DOCKER_HOST=unix://%s/podman/podman.sock\n' "$runtime_dir"
 ```
 
