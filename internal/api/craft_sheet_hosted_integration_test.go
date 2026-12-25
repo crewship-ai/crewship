@@ -451,7 +451,7 @@ func TestHostedGridcraftStructuralRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate, err := gridCraftMCPApplyPlan(t.Context(), writer, release, base, call, plan, nil)
+	candidate, err := gridCraftMCPApplyPlan(t.Context(), writer, release, base, call, plan, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +492,7 @@ func TestHostedGridcraftChartOnNewSheet(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			base, err = gridCraftMCPApplyPlan(t.Context(), writer, release, base, call, plan, nil)
+			base, err = gridCraftMCPApplyPlan(t.Context(), writer, release, base, call, plan, nil, nil)
 		} else {
 			run := &gridCraftStructuralRun{op: gridCraftStructuralOps[step.tool]}
 			call, e := gridCraftStructuralEngineCall(run.op, json.RawMessage(step.params))

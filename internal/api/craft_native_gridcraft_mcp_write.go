@@ -566,8 +566,11 @@ func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.HostedWrit
 	}
 	// Before the package check: a date read the wrong way can also fail that
 	// one, for the format it brings, and this reason says what to send.
-	if *told, err = gridCraftEntries(ctx, candidate, call, plan.address); err != nil {
-		return nil, err
+	// An undo puts back what was there and passes no told.
+	if told != nil {
+		if *told, err = gridCraftEntries(ctx, candidate, call, plan.address); err != nil {
+			return nil, err
+		}
 	}
 	var edits craftWorkbookEdits
 	if !edits.add(plan.address) {
