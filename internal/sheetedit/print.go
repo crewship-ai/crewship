@@ -16,7 +16,9 @@ var repeatedRows = regexp.MustCompile(`^\$?([1-9][0-9]{0,6})(?::\$?([1-9][0-9]{0
 
 var printedColumns = regexp.MustCompile(`^\$?([A-Za-z]{1,3}):\$?([A-Za-z]{1,3})$`)
 
-// maxRepeated: with more rows on every page there is no room for the others.
+// maxRepeated: with more rows on every page there is no room for the others. It
+// holds for what is asked for here only. Rows put in between repeated ones may
+// make them more: refusing the rows for that would help nobody.
 const maxRepeated = 20
 
 // print reads how a sheet's entry wants it printed.

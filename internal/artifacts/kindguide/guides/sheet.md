@@ -114,7 +114,7 @@ same `base_version` and report the proposal.
 
 If `craft_tools` offers `edit_workbook`, build or change a workbook with one
 call: sheets, values, formulas, formats, widths and charts together. Its
-answer lists what the saved file holds, so do not read it again to check. A
+answer lists what is saved: do not read it again to check. A
 refusal names the parameter to put right; nothing was saved. A chart
 takes its names from the first row and its labels from the first column of
 `data`; years are fine, dates must be text. Names in A and prices in D are
@@ -135,8 +135,8 @@ commas in its items, or with more than 255 characters in all, goes into cells
 named in `from`. A rule reads only its own sheet; a list may take its items
 from another.
 A row right under a table looks like the row above it, number format too. A
-column right beside a table takes the look but not the number format: give
-that in `formats`.
+column right beside one takes the look only: give the number format in
+`formats`.
 `filter` shows rows by whole values: `{"range":"A1:D20","show":[{"column":"B",
 "values":["Brno",null]}]}`; null is an empty cell, `{"delete":true}` takes it
 off. Tell the person that rows are hidden, not deleted.
@@ -145,22 +145,24 @@ off. Tell the person that rows are hidden, not deleted.
 list out of the range. A refusal says what depends on the order: tell the person.
 `insert_rows`, `insert_columns`, `delete_rows` and `delete_columns` name rows
 and columns as the sheet has them now; addresses in the rest of the call are
-those after them. Rows put in right under the last item and right above its
-total are counted by it; everywhere else a total keeps to the cells it had. The
+those after them. Rows put in between the last item and its total are counted;
+everywhere else a total keeps its cells. The
 answer names what grew (`extended`), what leaves the new cells out
 (`not_counted`; it misses a `SUM(B2,C2)` further away), lookups by a column
 number (`check_formulas`) and changed results
 (`changed_results`, `not_checked` for the time and random numbers): put right
 what should change and tell the person by cell. A new row right under the
-heading does not look like the list; use `formats`. Delete only
+heading needs `formats`. Delete only
 what the person asked for, and name to them every sheet, chart, row and
 column that went.
+In `print`, a list that will grow needs whole columns as its `area`: `A:F`.
+`not_printed` names what will not print.
 If no offered tool makes the change, say so first; it may need a newer Sheet
 from an administrator. Without `edit_workbook`, still write values with
-`write_range` if it is offered. Do not make a second file.
+`write_range` if it is offered. Make no second file.
 
-For a workbook another program made, `edit_workbook` takes only `formats`,
-`widths` and `freeze`: its schema says so.
+For a workbook another program made `edit_workbook` takes only
+`formats`, `widths` and `freeze`.
 Write values first, then format in one call.
 
 ### Attached in chat: GridCraft tools

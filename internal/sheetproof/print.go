@@ -1,7 +1,9 @@
 package sheetproof
 
 import (
+	"cmp"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,12 +68,7 @@ func (s SheetOutline) Printed() Printed {
 	if out.Area == "" {
 		return out
 	}
-	var areas []Area
-	for _, text := range strings.Split(out.Area, ",") {
-		if x, n := readSpan(text); n == len(text) && n > 0 {
-			areas = append(areas, x.Area)
-		}
-	}
+	areas := s.printAreas()
 	for r, c := range s.cells {
 		if (c.value != "" || c.formula != nil) && !slices.ContainsFunc(areas, func(a Area) bool { return a.holds(r) }) {
 			out.Outside = true
@@ -79,6 +76,55 @@ func (s SheetOutline) Printed() Printed {
 		}
 	}
 	return out
+}
+
+// Unprinted are those of the cells that hold something, as they were written, and
+// lie outside the sheet's print area, in runs along a row. A sheet without an
+// area prints them all.
+func (s SheetOutline) Unprinted(cells []Cell) []Area {
+	areas := s.printAreas()
+	if len(areas) == 0 {
+		return nil
+	}
+	var out []Area
+	at := map[ref]bool{}
+	for _, c := range cells {
+		r := ref{c.Col, c.Row}
+		if c.Value != nil && c.Value != "" && !slices.ContainsFunc(areas, func(a Area) bool { return a.holds(r) }) {
+			at[r] = true
+		}
+	}
+	list := slices.SortedFunc(maps.Keys(at), func(x, y ref) int { return cmp.Or(x.row-y.row, x.col-y.col) })
+	for _, r := range list {
+		if n := len(out) - 1; n >= 0 && out[n].Row1 == r.row && out[n].Col2 == r.col-1 {
+			out[n].Col2 = r.col
+			continue
+		}
+		out = append(out, Area{r.col, r.row, r.col, r.row})
+	}
+	// Rows under each other with the same columns are one area.
+	var tall []Area
+	for _, a := range out {
+		if i := slices.IndexFunc(tall, func(b Area) bool { return b.Col1 == a.Col1 && b.Col2 == a.Col2 && b.Row2 == a.Row1-1 }); i >= 0 {
+			tall[i].Row2 = a.Row2
+			continue
+		}
+		tall = append(tall, a)
+	}
+	return tall
+}
+
+// printAreas are the areas of the sheet's print area, none when it has none.
+func (s SheetOutline) printAreas() (areas []Area) {
+	if s.book == nil {
+		return nil
+	}
+	for _, text := range strings.Split(s.book.printed(s.sheet).Area, ",") {
+		if x, n := readSpan(text); n == len(text) && n > 0 {
+			areas = append(areas, x.Area)
+		}
+	}
+	return areas
 }
 
 func (b *book) printed(s *sheet) Printed {

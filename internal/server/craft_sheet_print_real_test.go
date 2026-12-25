@@ -129,6 +129,18 @@ func TestRealEnginePrintsAsAsked(t *testing.T) {
 		t.Errorf("a comma: %v", err)
 	}
 
+	// Not when the same call takes the area off.
+	bare, err := editWorkbook(t, e, set.File, `{"sheets":[{"sheet":"`+odd+`","name":"a, b","print":{"area":"none"}}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bare, err = editWorkbook(t, e, bare.File, `{"sheets":[{"sheet":"a, b","cells":[{"at":"A5","values":[[1]]}]}]}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := printedAs(t, bare.File, "a, b"); got.Area != "" || got.Titles != "1:1" || !got.Landscape {
+		t.Errorf("%+v", got)
+	}
+
 	// Whole columns take in rows added later, and the paper goes back.
 	columns, err := editWorkbook(t, e, set.File, `{"sheets":[{"sheet":"`+odd+`","print":{"area":"A:B","paper":"default"}}]}`)
 	if err != nil {
@@ -195,6 +207,82 @@ func TestRealEnginePrintSample(t *testing.T) {
 	if dir := os.Getenv("SHEET_SAMPLES_DIR"); dir != "" {
 		if err := os.WriteFile(filepath.Join(dir, "TEST-h-tisk.xlsx"), out.File, 0o600); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// The repeated rows and columns lose what is deleted out of them, and those of
+// another sheet stay. Rows put in between them may make them more than can be
+// asked for.
+func TestRealEngineRepeatedRowsChangeWithTheSheet(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	base, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","name":"A","cells":[{"at":"A1","values":[["a","b","c","d"],[1,2,3,4],[1,2,3,4],[1,2,3,4],[1,2,3,4],[1,2,3,4]]}]},{"name":"B","cells":[{"at":"A1","values":[["a","b","c","d"],[1,2,3,4]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commands []sheetedit.Command
+	for _, sheet := range []string{"A", "B"} {
+		commands = append(commands, sheetedit.Command{ID: "pageLayout.pageSetup", Params: map[string]any{"sheet": sheet, "titleRows": "2:5", "titleCols": "A:C"}})
+	}
+	made, err := e.Run(t.Context(), base.File, commands)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := editWorkbook(t, e, made, `{"sheets":[{"sheet":"A","delete_rows":["3:4"],"delete_columns":["B"]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := printedAs(t, out.File, "A"), printedAs(t, out.File, "B"); a.Titles != "A:B,2:3" || b.Titles != "A:C,2:5" {
+		t.Errorf("%+v %+v", a, b)
+	}
+	if out, err = editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"A","print":{"repeat_rows":"1:20"}}]}`); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = editWorkbook(t, e, out.File, `{"sheets":[{"sheet":"A","insert_rows":[{"before":10,"count":5}]}]}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := printedAs(t, out.File, "A"); got.Titles != "1:25" {
+		t.Errorf("%+v", got)
+	}
+}
+
+// Cells written where nothing is printed are named, on whatever sheet, and what
+// lay there before is not.
+func TestRealEngineSaysWhatIsNotPrinted(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	var sheets []string
+	for i := 1; i <= 21; i++ {
+		first := fmt.Sprintf(`"name":"L%d"`, i)
+		if i == 1 {
+			first = `"sheet":"Sheet1",` + first
+		}
+		sheets = append(sheets, `{`+first+`,"cells":[{"at":"A1","values":[["a","b"],[1,2]]},{"at":"H1","values":[["old note"]]}],"print":{"area":"A1:F40"}}`)
+	}
+	base, err := editWorkbook(t, e, blank, `{"sheets":[`+strings.Join(sheets, ",")+`]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(base.Saved.Unprinted); n != 20 || !strings.Contains(base.Saved.More, "1 more in not_printed") {
+		t.Errorf("%d, %s", n, base.Saved.More)
+	}
+	for name, tc := range map[string]struct{ request, want string }{
+		"under it":         {`{"sheet":"L1","cells":[{"at":"A41","values":[["x",1],["y","=B41"]]}]}`, "'L1'!A41:B42"},
+		"on the last one":  {`{"sheet":"L21","cells":[{"at":"A41","values":[["x"]]}]}`, "'L21'!A41"},
+		"inside":           {`{"sheet":"L1","cells":[{"at":"A3","values":[["x"]]}]}`, ""},
+		"emptied":          {`{"sheet":"L1","cells":[{"at":"H1","values":[[null]]}]}`, ""},
+		"whole columns":    {`{"sheet":"L1","print":{"area":"A:F"},"cells":[{"at":"A41","values":[["x"]]}]}`, ""},
+		"no area":          {`{"sheet":"L1","print":{"area":"none"},"cells":[{"at":"H41","values":[["x"]]}]}`, ""},
+		"after a row more": {`{"sheet":"L1","insert_rows":[{"before":3}],"cells":[{"at":"A41","values":[["x"]]},{"at":"A42","values":[["y"]]}]}`, "'L1'!A42"},
+	} {
+		out, err := editWorkbook(t, e, base.File, `{"sheets":[`+tc.request+`]}`)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := strings.Join(out.Saved.Unprinted, " "); got != tc.want || strings.Contains(out.Saved.Tell, "not_printed") != (tc.want != "") {
+			t.Errorf("%s: %q, want %q; %s", name, got, tc.want, out.Saved.Tell)
 		}
 	}
 }

@@ -459,3 +459,25 @@ func TestPrintedHeadingsMove(t *testing.T) {
 		}
 	}
 }
+
+// What is deleted out of the repeated rows is out of them, on the
+// sheet it was deleted from.
+func TestPrintedHeadingsShrink(t *testing.T) {
+	b, err := readBook(t.Context(), pack(t, edit(t, listBook(t), wb, `<definedName name="Trzby">`,
+		`<definedName name="_xlnm.Print_Titles" localSheetId="0">Data!$A:$C,Data!$6:$9</definedName><definedName name="_xlnm.Print_Titles" localSheetId="1">Přehled!$A:$C,Přehled!$6:$9</definedName><definedName name="Trzby">`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := b.shift(t.Context(), map[string][]Lines{"Data": {{Delete: true, At: 7, Count: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := moved["Data"]; *m[0].Titles != [2]string{"6:7", "A:C"} {
+		t.Errorf("%v", m[0].Titles)
+	}
+	for _, d := range b.names {
+		if want := map[string]string{"Data": "Data!$A:$C,Data!$6:$7", "Přehled": "Přehled!$A:$C,Přehled!$6:$9"}[d.sheet]; strings.EqualFold(d.name, printTitles) && d.text != want {
+			t.Errorf("%s: %s", d.sheet, d.text)
+		}
+	}
+}
