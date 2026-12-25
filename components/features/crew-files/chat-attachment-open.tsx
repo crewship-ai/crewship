@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react"
 import { ArrowLeft, Download, ExternalLink, History, Maximize2, Minimize2, Pencil, Share2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -21,7 +21,9 @@ import { ChatAttachmentPreview } from "./attachment-preview"
 import { fileKindIcon } from "./file-kind"
 import { hasReadableView, ReadableDocument } from "./readable-document"
 
-type Props = {
+type CloseRequest = { requestCloseRef?: Ref<(afterClose: () => void) => void> }
+
+type Props = CloseRequest & {
   att: ChatAttachment
   workspaceId: string
   agentId: string
@@ -57,7 +59,7 @@ export function sheetPanelFor(panel: SheetPanelValue | null, app: ChatCraftApp |
  * turned on; its line says that editing is what is off. The rest have no
  * Craft application.
  */
-export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
+export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
   const app = chatCraftApp(att.filename)
   const availability = useDocumentsAvailability(workspaceId)
   const ready = app?.opens ? craftAppReady(app, availability) : false
@@ -92,7 +94,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expande
   if (ready === false) return fallback(availability.isError ? `${app.label} couldn’t be confirmed — showing a preview` : `${app.label} isn’t turned on — showing a preview`)
   if (current?.reason) return fallback(current.reason)
   if (handTo) return <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>
-  return <ChatCraftDocument att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
+  return <ChatCraftDocument requestCloseRef={requestCloseRef} att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
     expanded={expanded} onExpandedChange={onExpandedChange} navigate={navigate} />
 }
 
@@ -100,7 +102,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expande
  * A document the agent made or changed in this chat, beside the chat: the same editor and leave routine as a
  * chat file's document. It has no chat file behind it, so it links to its place in Artifacts instead.
  */
-export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose }: { pageId: string; chatId: string; workspaceId: string; agentId: string; onClose: () => void }) {
+export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose, requestCloseRef }: CloseRequest & { pageId: string; chatId: string; workspaceId: string; agentId: string; onClose: () => void }) {
   const { page, loading, notFound } = usePage(workspaceId, `@${pageId}`)
   const app = craftApp(page?.nativeCraftApplication)
   if (!page || !app) return <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -109,11 +111,11 @@ export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose
     </header>
     <p role="status" className="p-4 text-sm text-muted-foreground">{loading && !notFound ? "Opening…" : "This document is not available."}</p>
   </div>
-  return <ChatCraftDocument name={page.name || page.slug || app.label} chatId={chatId} app={{ id: app.id, label: app.label }} workspaceId={workspaceId} agentId={agentId}
+  return <ChatCraftDocument requestCloseRef={requestCloseRef} name={page.name || page.slug || app.label} chatId={chatId} app={{ id: app.id, label: app.label }} workspaceId={workspaceId} agentId={agentId}
     pageId={pageId} onClose={onClose} expanded={false} navigate={href => window.location.assign(href)} />
 }
 
-function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageId, onClose, expanded, onExpandedChange, navigate }: {
+function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageId, onClose, requestCloseRef, expanded, onExpandedChange, navigate }: CloseRequest & {
   /** The chat file behind the document; absent for a document the agent made. */
   att?: ChatAttachment; name: string; chatId: string
   app: { id: string; label: string }; workspaceId: string; agentId: string; pageId?: string; onClose: () => void
@@ -148,20 +150,20 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
   // A version saved here, before the attachment list caught up: the original upload is then a separate download.
   const [savedHere, setSavedHere] = useState(false)
   const edited = Boolean(att?.modifiedAt) || savedHere
-  const back = async () => {
+  const back = async (closed = onClose) => {
     if (leaving) return
     setKept(null)
     const leave = leaveRef.current
     if (!leave) {
       if (dirty && !(await confirmLeaveUnsavedSheet(what))) return
-      onClose()
+      closed()
       return
     }
     setLeaving(true)
     let outcome: NativeLeaveOutcome
     try { outcome = await leave() } catch { outcome = { state: "unsaved", reason: "local-only" } } finally { setLeaving(false) }
     // Saved and released, or saved with the release left to a keepalive and the lease's expiry: close.
-    if (nativeLeaveCloses(outcome)) { onClose(); return }
+    if (nativeLeaveCloses(outcome)) { closed(); return }
     if (outcome.state === "busy") { setKept("Still finishing a change. The document stays open."); return }
     // Real unsaved work: the save was not confirmed, or a change exists only in this browser. The editor stays
     // with its local draft and the save state; leaving anyway is the person's explicit choice.
@@ -169,8 +171,10 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       : outcome.reason === "save-refused" ? "Not saved: the editor can’t save your last change, as its notice says. Leaving loses it. The document stays open."
       : outcome.reason === "not-saved-in-app" ? `Your changes are not saved yet. Save in ${app.label} to keep them, or leave without saving. The document stays open.`
       : "Some changes are only in this browser. The document stays open.")
-    if (await confirmLeaveUnsavedSheet(what)) { setKept(null); onClose() }
+    if (await confirmLeaveUnsavedSheet(what)) { setKept(null); closed() }
   }
+  // A refused switch must not run when the user closes the document later.
+  useImperativeHandle(requestCloseRef, () => closed => { void back(closed) })
   const share = async () => {
     if (!pageId || !att) return
     setSharing(true); setMessage(null)

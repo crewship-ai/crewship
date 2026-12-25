@@ -1657,7 +1657,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     : null
   const sheetChip = sheetForMessage && workspaceId
     ? <SheetMessageChip workspaceId={workspaceId} pageId={sheetForMessage} structuralEditsUnavailable={connectionStatus === "connected" && sheetAccess.structuralEditsUnavailable} allowed={sheetMessage.allowed} offline={Boolean(sheetStatus?.offlineText)} chosen={sheetMessage.chosen} blocked={sheetBlocked} checking={sheetAccess.checking || restoringSheetConsent} refusal={sheetAccess.refusal} warning={null} notice={sheetMessage.stale ? (savedRetryKey ? "The Sheet changed. Turn Allow agent edits on again, then send the saved message again." : SHEET_CONSENT_STALE_NOTICE) : null} seen={sheetTarget ? null : sheetAccess.seen} sending={isStreaming}
-        standing={sheetDefaultAllowed} stored={sheetAccess.editsOn !== undefined} onAllowedChange={setSheetAllowed} onRemove={() => { sheetMessage.setAllowed(false); setSheetDetached(sheetForMessage); focusComposer() }} /> : null
+        standing={sheetDefaultAllowed} stored={sheetAccess.editsOn !== undefined} onAllowedChange={setSheetAllowed} onRemove={() => { sheetMessage.setAllowed(false); setSheetDetached(sheetForMessage); setPhonePick(null); focusComposer() }} /> : null
   // Workbooks added to the message, each offered as a Sheet; another conversation starts with none.
   const [sheetOffers, setSheetOffers] = useState<(SheetOffer & { id: string; scope: string })[]>([])
   useEffect(() => {
@@ -1688,6 +1688,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [artifactScope, sheetIntakeOn, ensureSessionForSend, documentsAvailability.gridcraftWorkbook])
   const sheetDirty = useRef(false)
   const prepareSheetLeave = useRef<(() => Promise<boolean>) | null>(null)
+  const requestTopClose = useRef<((closed: () => void) => void) | null>(null)
+  const currentTop = useRef(v5AttachmentShown)
+  currentTop.current = v5AttachmentShown
   const sheetCurrent = useRef<string | null>(null)
   sheetCurrent.current = sheetTarget?.pageId ?? null
   const openSheet = useCallback((pageId: string, byPerson = true, file?: SheetChatFile) => {
@@ -1697,7 +1700,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       if (currentUserId && workspaceId && sessionId) rememberConversationSheet({ userId: currentUserId, workspaceId, chatId: sessionId }, pageId)
       return
     }
-    const show = () => {
+    const reveal = () => {
+      if (currentTop.current !== v5AttachmentShown) return
+      if (v5AttachmentShown) clearTopDocument()
       // Opened by the agent's change, the panel never takes the keyboard.
       sheetOpener.current = byPerson ? document.activeElement : null
       sheetKnown.current.add(pageId)
@@ -1705,7 +1710,12 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       // The same Sheet opened again (from a card, from Files) keeps its one editor and what it knows of its chat file.
       setSheet(previous => ({ pageId, scope: artifactScope, shown: true, file: file ?? (previous?.pageId === pageId && previous.scope === artifactScope ? previous.file : undefined) }))
       if (currentUserId && workspaceId && sessionId) rememberConversationSheet({ userId: currentUserId, workspaceId, chatId: sessionId }, pageId)
-      setSheetDetached(null)
+      if (byPerson) setSheetDetached(null)
+    }
+    const show = () => {
+      if (currentTop.current !== v5AttachmentShown) return
+      if (v5AttachmentShown && requestTopClose.current) requestTopClose.current(reveal)
+      else reveal()
     }
     // Replacing a Sheet with unsaved changes needs the same yes as closing it.
     if (sheetCurrent.current && sheetCurrent.current !== pageId && sheetDirty.current) {
@@ -1719,7 +1729,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
     // The Sheet takes the place of an open App, which may still be sending photos.
     if (navigationAllowed(show)) show()
-  }, [sheetSession, phoneSheetSession, artifactScope, currentUserId, workspaceId, sessionId])
+  }, [sheetSession, phoneSheetSession, artifactScope, currentUserId, workspaceId, sessionId, v5AttachmentShown, clearTopDocument])
   const sendAgain = (() => {
     if (!canChat || isStreaming || !notRunId) return undefined
     const turnId = `notrun-${notRunId}`
@@ -2341,9 +2351,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     content: <>
       {/* V15: the attachment lies on top; the viewers under it stay mounted in place (P14). */}
       {v5AttachmentShown && (v5AttachmentShown.craft && workspaceId && agentId
-        ? <ChatAttachmentOpen key={v5AttachmentShown.craft.id} att={v5AttachmentShown.craft} workspaceId={workspaceId} agentId={agentId} onClose={topDocumentClosed} />
+        ? <ChatAttachmentOpen requestCloseRef={requestTopClose} key={v5AttachmentShown.craft.id} att={v5AttachmentShown.craft} workspaceId={workspaceId} agentId={agentId} onClose={topDocumentClosed} />
         : v5AttachmentShown.page && workspaceId && agentId
-        ? <ChatPageDocument key={v5AttachmentShown.page.id} pageId={v5AttachmentShown.page.id} chatId={v5AttachmentShown.page.chatId} workspaceId={workspaceId} agentId={agentId} onClose={topDocumentClosed} />
+        ? <ChatPageDocument requestCloseRef={requestTopClose} key={v5AttachmentShown.page.id} pageId={v5AttachmentShown.page.id} chatId={v5AttachmentShown.page.chatId} workspaceId={workspaceId} agentId={agentId} onClose={topDocumentClosed} />
         : <V5AttachmentPreview target={v5AttachmentShown} onClose={topDocumentClosed} />)}
       <div className={v5AttachmentShown ? "hidden" : "flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1"}>
         {sheetShown || !viewerOpen ? null : viewerPanel}
