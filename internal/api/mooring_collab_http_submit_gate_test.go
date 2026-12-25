@@ -233,7 +233,10 @@ func TestMooringOriginalGateRotationOutlivesSubmission(t *testing.T) {
 	err := c.withOriginalGate(ctx, t.Context(), func(rotation context.Context) error {
 		rotations++
 		cancel()
-		return rotation.Err()
+		if err := rotation.Err(); err != nil {
+			t.Fatalf("rotation cancelled with its submission: %v", err)
+		}
+		return nil
 	}, func(mooring.DeliveryGrant) error {
 		sends++
 		return errOriginalGateObsolete
