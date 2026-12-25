@@ -9,7 +9,7 @@ import sys
 GO = {'cli-subprocess-race', 'go', 'go-test', 'go-race', 'go-race-backup', 'go-race-cli-shards', 'go-race-cli', 'go-race-api-template', 'go-race-api', 'go-race-api-shards', 'go-platforms', 'go-lint', 'go-shuffle', 'managed-environments'}
 CODE = {'mooring-actual', 'mooring', 'image', 'binary', 'frontend', 'frontend-test', 'frontend-test-types', 'frontend-test-shards', 'harness-pr', 'cli-command-smoke', 'onboarding-default-boots', 'pages-apps', 'playwright-pr', 'onboarding-journey'}
 # Word and Sheet packages and their browser gate (#5362): required with any code change.
-CRAFT = {'craft-package', 'craft-packages-build', 'craft-packages'}
+CRAFT = {'craft-package', 'craft-packages-build', 'craft-packages', 'craft-demo-1', 'craft-demo-2'}
 PARITY = {'go-parity': 'go_parity', 'frontend-parity': 'frontend_parity', 'docs-inventory': 'docs_inventory'}
 ALWAYS = {'changes', 'merge-conflict-markers', 'shell'}
 # Expensive lanes a pull request may skip (plan output full=false, #4752).
@@ -38,6 +38,11 @@ def failures(needs, event=None):
         actual = needs[name].get('result')
         if actual != expected:
             errors.append(f'{name}: expected {expected}, got {actual}')
+    if plan.get('code') == 'true':
+        for index in (1, 2):
+            job = f'craft-demo-{index}'
+            if needs.get(job, {}).get('outputs', {}).get('shard') != f'{index}/2':
+                errors.append(f'{job}: missing or wrong demo shard')
     return errors
 
 
@@ -59,8 +64,8 @@ def require_native_coverage(directory, expected_sha, run_id):
             and not any(c.isspace() for c in p) for p in values
         )
 
-    parts = []
     for platform in platforms:
+        parts = []
         shards = [json.loads(paths[platform, i].read_text()) for i in range(3)]
         inventory = shards[0]["inventory"]
         if (not valid_packages(inventory) or len(inventory) < 90 or len(set(inventory)) != len(inventory)
@@ -79,23 +84,23 @@ def require_native_coverage(directory, expected_sha, run_id):
                 raise ValueError(f"{platform}: inconsistent inventory or completion evidence")
             if shard["cli_build"] is not (cli in selected):
                 raise ValueError(f"{platform}: unexpected CLI build receipt")
-            if platform == "macos-arm64" and index in (0, 2):
+            if index in (0, 2):
                 part = shard.get("api")
-                if not isinstance(part, dict) or part.get("attempt") != shard["attempt"]:
-                    raise ValueError("missing macOS API part or inconsistent attempt")
+                if (not isinstance(part, dict) or part.get("platform") != platform
+                        or part.get("attempt") != shard["attempt"]):
+                    raise ValueError("missing or inconsistent native API part")
                 parts.append(part)
             elif "api" in shard:
                 raise ValueError("unexpected API part on native worker")
             seen.extend(selected)
-        if platform == "macos-arm64":
-            require_mac_api_coverage(parts, expected_sha, run_id, api)
-            seen.append(api)
+        require_native_api_coverage(parts, expected_sha, run_id, api, platform)
+        seen.append(api)
         if sorted(seen) != sorted(inventory):
             raise ValueError(f"{platform}: packages are missing or duplicated")
         print(f"{platform}: all {len(inventory)} packages covered exactly once")
 
 
-def require_mac_api_coverage(parts, expected_sha, run_id, api):
+def require_native_api_coverage(parts, expected_sha, run_id, api, platform):
     helper = shard_helpers()
     _, total = helper.validate_manifests(parts, 2, expected_sha, expected_package=api, run_id=run_id)
     names = [name for part in parts for name in part["selected"]]
@@ -107,10 +112,10 @@ def require_mac_api_coverage(parts, expected_sha, run_id, api):
                 or type(part["seconds"]) not in (int, float) or part["index"] != index
                 or part["selected"] != expected[index] or not isinstance(skips, list)
                 or len(skips) != len(set(skips)) or not set(skips) < set(part["selected"])):
-            raise ValueError("invalid macOS API assignment or outcomes")
+            raise ValueError("invalid native API assignment or outcomes")
         skipped += len(skips)
     slowest = max(part["seconds"] for part in parts)
-    print(f"macOS internal/api: {total} parents covered exactly once, {total - skipped} passed, "
+    print(f"{platform} internal/api: {total} parents covered exactly once, {total - skipped} passed, "
           f"{skipped} skipped, slowest part {slowest:.3f}s (target <=1080s)")
 
 
@@ -123,32 +128,41 @@ def shard_helpers():
 
 
 def require_database_coverage(directory, expected_sha, run_id):
+    require_plain_coverage(directory, expected_sha, run_id, 'database', (0, 4, 5))
+
+
+def require_plain_coverage(directory, expected_sha, run_id, package, workers):
     if not expected_sha or not run_id:
         raise ValueError('missing workflow identity')
     # One stable artifact per worker. A partial rerun replaces just its worker,
     # so successful peers can belong to an earlier attempt of this same run.
-    workers = (0, 4, 5)
-    paths = [directory / f'go-test-{worker}-{expected_sha}' / 'database/database-shard.json' for worker in workers]
-    if set(directory.rglob('database-shard.json')) != set(paths):
-        raise ValueError('expected database receipts from Go test workers 0, 4 and 5')
+    paths = [directory / f'go-test-{worker}-{expected_sha}' / f'{package}/{package}-shard.json' for worker in workers]
+    if set(directory.rglob(f'{package}-shard.json')) != set(paths):
+        raise ValueError(f'expected {package} receipts from Go test workers {workers}')
     receipts = [json.loads(path.read_text()) for path in paths]
     skipped = 0
     for index, row in enumerate(receipts):
         if (any(type(row[key]) is not int for key in ('index', 'count', 'attempt', 'inventory_count'))
                 or type(row['seconds']) not in (int, float)):
-            raise ValueError('invalid database shard metadata')
+            raise ValueError(f'invalid {package} shard metadata')
         if row['index'] != index or not 1 <= row['attempt'] <= int(os.environ['GITHUB_RUN_ATTEMPT']):
-            raise ValueError('wrong database shard or attempt')
+            raise ValueError(f'wrong {package} shard or attempt')
         skips = row['skipped']
         if (not isinstance(row['selected'], list) or not isinstance(skips, list)
-                or len(skips) != len(set(skips)) or not set(skips) <= set(row['selected'])):
-            raise ValueError('invalid database test outcomes')
+                or len(skips) != len(set(skips)) or not set(skips) < set(row['selected'])):
+            raise ValueError(f'invalid {package} test outcomes')
         skipped += len(skips)
     shard = shard_helpers()
+    path = shard.MODULE + '/internal/' + package
     _, total = shard.validate_manifests(receipts, len(workers), expected_sha,
-                                        expected_package=shard.MODULE + '/internal/database', run_id=run_id)
+                                        expected_package=path, run_id=run_id)
+    # The inventory fingerprint sorts all names, so it cannot bind a test to its worker.
+    inventory = '\n'.join(name for row in receipts for name in row['selected'])
+    _, expected = shard.plain_partition(inventory, len(workers), path)
+    if [row['selected'] for row in receipts] != expected:
+        raise ValueError(f'wrong {package} test assignment')
     slowest = max(row['seconds'] for row in receipts)
-    print(f'internal/database: {total} parents covered exactly once, {total - skipped} passed, '
+    print(f'internal/{package}: {total} parents covered exactly once, {total - skipped} passed, '
           f'{skipped} skipped, slowest shard {slowest:.3f}s (target <=720s)')
 
 
@@ -176,6 +190,8 @@ if __name__ == '__main__':
             try:
                 if job == 'go-test':
                     directory = Path(os.environ['RUNNER_TEMP']) / directory
+                    require_plain_coverage(directory, os.environ['GITHUB_SHA'], os.environ['GITHUB_RUN_ID'],
+                                           'api', range(6))
                 verify(Path(directory), os.environ['GITHUB_SHA'], os.environ['GITHUB_RUN_ID'])
             except (KeyError, OSError, TypeError, ValueError) as error:
                 errors.append(f'{job}: {error}')

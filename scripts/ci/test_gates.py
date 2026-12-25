@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 from plan import classify, changed_paths, craft_changed, full_matrix, release_changed
 from verdict import (ALWAYS, CODE, CRAFT, FULL, GO, PARITY, failures, require_backup_coverage,
-                     require_database_coverage, require_native_coverage)
+                     require_database_coverage, require_native_coverage, require_plain_coverage)
 from parity import TESTS, missing_tests
 
 
@@ -22,13 +22,13 @@ def native_receipts(directory):
     receipts = []
     for platform in ('linux-arm64', 'macos-arm64'):
         for index in range(3):
-            packages = inventory if platform == 'linux-arm64' else [p for p in inventory if p != api]
+            packages = [p for p in inventory if p != api]
             selected = packages[index::3]
             identity = dict(source_sha="reviewed", run_id="123", attempt=2 if index == 2 else 1)
             receipt = dict(**identity, platform=platform, index=index, count=3, inventory=inventory,
                            selected=selected, completed=selected, cli_build=cli in selected)
-            if platform == 'macos-arm64' and index in (0, 2):
-                receipt['api'] = dict(**identity, package=api, index=index // 2, count=2,
+            if index in (0, 2):
+                receipt['api'] = dict(**identity, platform=platform, package=api, index=index // 2, count=2,
                                       inventory_count=4, inventory_sha256=digest, seconds=17,
                                       selected=names[index:index+2], skipped=[] if index else ['FuzzAPI'])
             folder = directory / f'native-coverage-{platform}-{index}-reviewed'
@@ -51,7 +51,7 @@ def backup_receipts(directory):
 
 
 def database_receipts(directory):
-    names = ['ExampleDB', 'FuzzDB', 'TestA', 'TestAA']
+    names = ['ExampleDB', 'FuzzDB', 'TestA', 'TestAA', 'TestB']
     digest = hashlib.sha256('\n'.join(names).encode()).hexdigest()
     for index, worker in enumerate((0, 4, 5)):
         folder = directory / f'go-test-{worker}-reviewed' / 'database'
@@ -63,7 +63,54 @@ def database_receipts(directory):
         (folder / 'database-shard.json').write_text(json.dumps(receipt))
 
 
+def api_receipts(directory):
+    starts = json.loads(Path(__file__).with_name('api-test-cost-boundaries.json').read_text())['upper_starts']
+    parts = [['TestA'], *[[name] for name in starts]]
+    # The binary tests follow the anchor, even across a measured boundary.
+    parts[2].extend(['TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary',
+                     'TestPrivateArtifactConversationAudienceThroughBinary'])
+    names = sorted(name for part in parts for name in part)
+    digest = hashlib.sha256('\n'.join(names).encode()).hexdigest()
+    for index, selected in enumerate(parts):
+        folder = directory / f'go-test-{index}-reviewed' / 'api'
+        folder.mkdir(parents=True)
+        row = dict(source_sha='reviewed', run_id='123', attempt=1, index=index, count=6,
+                   package='github.com/crewship-ai/crewship/internal/api', inventory_count=len(names),
+                   inventory_sha256=digest, selected=selected, skipped=[], seconds=1)
+        (folder / 'api-shard.json').write_text(json.dumps(row))
+
+
 class DatabaseCoverageTests(unittest.TestCase):
+    def test_plain_api_needs_all_six_disjoint_parts(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_RUN_ATTEMPT='1'):
+            directory = Path(tmp)
+            api_receipts(directory)
+            require_plain_coverage(directory, 'reviewed', '123', 'api', range(6))
+            for path in directory.rglob('api-shard.json'):
+                original = path.read_text()
+                path.unlink()
+                with self.assertRaises(ValueError):
+                    require_plain_coverage(directory, 'reviewed', '123', 'api', range(6))
+                path.write_text(original)
+            last = directory / 'go-test-5-reviewed/api/api-shard.json'
+            last.write_text(json.dumps(dict(json.loads(last.read_text()), selected=['Test0'])))
+            with self.assertRaises(ValueError):
+                require_plain_coverage(directory, 'reviewed', '123', 'api', range(6))
+
+    def test_plain_api_rejects_all_skipped_and_swapped_parts(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_RUN_ATTEMPT='1'):
+            directory = Path(tmp)
+            api_receipts(directory)
+            paths = sorted(directory.rglob('api-shard.json'))
+            first, second = [json.loads(path.read_text()) for path in paths[:2]]
+            paths[0].write_text(json.dumps({**first, 'skipped': first['selected']}))
+            with self.subTest('all skipped'), self.assertRaises(ValueError):
+                require_plain_coverage(directory, 'reviewed', '123', 'api', range(6))
+            paths[0].write_text(json.dumps({**first, 'selected': second['selected']}))
+            paths[1].write_text(json.dumps({**second, 'selected': first['selected']}))
+            with self.subTest('swapped'), self.assertRaises(ValueError):
+                require_plain_coverage(directory, 'reviewed', '123', 'api', range(6))
+
     def test_partial_rerun_requires_an_exact_cover_from_this_run_and_revision(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_RUN_ATTEMPT='2'):
             directory = Path(tmp)
@@ -160,6 +207,16 @@ class NativeCoverageTests(unittest.TestCase):
             receipts = native_receipts(directory)
             paths = [directory / f"native-coverage-{r['platform']}-{r['index']}-reviewed/platform-shard.json"
                      for r in receipts]
+            # No Linux half may be missing, duplicated, wholly skipped, or
+            # supplied by the other platform even when both inventories match.
+            linux = receipts[2]
+            for part in (None, receipts[0]['api'], receipts[5]['api'],
+                         {**linux['api'], 'selected': receipts[0]['api']['selected']},
+                         {**linux['api'], 'skipped': linux['api']['selected']}):
+                paths[2].write_text(json.dumps({**linux, 'api': part}))
+                with self.subTest(linux_part=part), self.assertRaises(ValueError):
+                    require_native_coverage(directory, 'reviewed', '123')
+            paths[2].write_text(json.dumps(linux))
             first, last = receipts[3]['api'], receipts[5]['api']
             for change in (dict(index=0), dict(count=3), dict(index=True), dict(package='other'),
                            dict(attempt=1), dict(source_sha='other'), dict(run_id='other'),
@@ -177,7 +234,7 @@ class NativeCoverageTests(unittest.TestCase):
                 require_native_coverage(directory, 'reviewed', '123')
             paths[3].write_text(json.dumps(receipts[3]))
             paths[5].write_text(json.dumps(receipts[5]))
-            for i, change in [(0, {'api': first}), (4, {'api': first}), (3, {'cli_build': False}),
+            for i, change in [(0, {'api': first}), (1, {'api': first}), (4, {'api': first}), (3, {'cli_build': False}),
                               (1, {'attempt': 3}), (5, {'index': 0}),
                               (0, {'index': False}), (1, {'attempt': True}), (3, {'cli_build': 1})]:
                 paths[i].write_text(json.dumps({**receipts[i], **change}))
@@ -195,6 +252,8 @@ class GateTests(unittest.TestCase):
         plan = {'code': 'true', 'go': 'true', 'release': 'true', 'craft': 'true', 'full': 'true', **{key: 'false' for key in PARITY.values()}}
         good = {name: {'result': 'success'} for name in ALWAYS | CODE | GO | CRAFT | {'release-rehearsal'}}
         good.update({name: {'result': 'skipped'} for name in PARITY})
+        for index in (1, 2):
+            good[f'craft-demo-{index}']['outputs'] = {'shard': f'{index}/2'}
         good['changes']['outputs'] = plan
         self.assertEqual(failures(good), [])
         for result in ['failure', 'cancelled', 'skipped']:
@@ -370,6 +429,9 @@ class GateTests(unittest.TestCase):
         needs.update({name: {'result': 'skipped'} for name in PARITY})
         needs['release-rehearsal'] = {'result': 'skipped'}
         needs.update({name: {'result': 'success' if code == 'true' else 'skipped'} for name in CRAFT})
+        if code == 'true':
+            for index in (1, 2):
+                needs[f'craft-demo-{index}']['outputs'] = {'shard': f'{index}/2'}
         for n in CODE if code == 'false' else []:
             needs[n]['result'] = 'skipped'
         for n in GO if go == 'false' else []:
@@ -407,7 +469,7 @@ class GateTests(unittest.TestCase):
     ]
 
     def test_craft_gate_runs_with_every_code_change(self):
-        self.assertEqual(CRAFT, {'craft-package', 'craft-packages-build', 'craft-packages'})
+        self.assertEqual(CRAFT, {'craft-package', 'craft-packages-build', 'craft-packages', 'craft-demo-1', 'craft-demo-2'})
         for path in self.GATE_PATHS:
             self.assertTrue(classify([path])['code'], path)
         # A host-only change is code: both jobs must succeed although nothing is rebuilt.
@@ -423,6 +485,10 @@ class GateTests(unittest.TestCase):
             bad = self.results()
             del bad[name]
             self.assertTrue(failures(bad), name)
+        for output in ({}, {'shard': '1/2'}):
+            bad = self.results()
+            bad['craft-demo-2']['outputs'] = output
+            self.assertTrue(failures(bad))
         # Skipped only without code; a plan without the craft key fails closed.
         self.assertEqual(failures(self.results('false', 'false')), [])
         del needs['changes']['outputs']['craft']
@@ -765,6 +831,7 @@ class GateTests(unittest.TestCase):
             native_receipts(Path(tmp) / '.ci-native-platforms')
             backup_receipts(Path(tmp) / '.ci-backup-race')
             database_receipts(Path(tmp) / 'ci-database-tests')
+            api_receipts(Path(tmp) / 'ci-database-tests')
             env.update(GITHUB_SHA='reviewed', GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2', RUNNER_TEMP=tmp)
             for event, needs, code in [(None, reduced, 1), ('merge_group', reduced, 1),
                                        ('merge_group', self.results(), 0), ('push', self.results(), 0),
@@ -775,7 +842,7 @@ class GateTests(unittest.TestCase):
                 result = subprocess.run(['python3', str(script)], cwd=tmp, env=run_env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, code, (event, result.stdout))
                 if code == 0:
-                    self.assertIn('3 passed, 1 skipped, slowest shard 712.000s', result.stdout)
+                    self.assertIn('4 passed, 1 skipped, slowest shard 712.000s', result.stdout)
             # A reduced PR still needs the receipts. A planned Go skip does not.
             (Path(tmp) / 'ci-database-tests/go-test-4-reviewed/database/database-shard.json').unlink()
             for needs, code in [(reduced, 1), (self.results(go='false'), 0)]:

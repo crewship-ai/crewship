@@ -8,7 +8,41 @@ actual execution. The caller must also preserve the go process exit status.
 
 import argparse
 import json
+import re
 from pathlib import Path
+
+
+QUIET = "TestMooringHTTPActualLateRenewalReopensQuietRecipients"
+STAGES = frozenset("""
+    control.delivery control.output control.owner-acquire control.owner-renew control.ticket control.unknown
+    host.close management.decode management.frame management.joined-capture management.joined-complete
+    management.joined-queue management.mutation-queue management.next-control management.output-envelope
+    management.output-queue management.panic mutation.panic mutation.status mutation.submit mutation.unknown
+    output.frame output.joined-complete output.joined-continuation output.panic reader.child-id-reuse
+    reader.control-budget reader.read reader.reply-correlation reader.validate runtime.done runtime.failure
+""".split())
+
+
+def quiet_diagnostic(output, fields):
+    """Keep only closed categories and bounded numbers. Never echo Go output."""
+    if not isinstance(output, str) or len(output) > 1024:
+        return
+    match = re.fullmatch(r"mooring_collab_http_saved_actual_linux_test\.go:([0-9]{1,6}): (.+)", output.strip())
+    if not match:
+        return
+    fields["line"] = match[1]
+    text = match[2]
+    phase = re.fullmatch(r"phase (bootstrap|joined|SDK-originals-generated|original-groups-sent|receive-failed|socket-receipts-captured) elapsed=[0-9.hmsµ]+", text)
+    if phase:
+        fields["phase"] = phase[1]
+    if text.startswith("first host failure stage=") or text.startswith("runtime error="):
+        stage = text.rpartition(" stage=")[2]
+        if stage in STAGES:
+            fields["host" if text.startswith("first ") else "runtime"] = stage
+    receipt = re.fullmatch(r"actual receipt/peer original-(own|peer)-request updates=([0-9]{1,5}) submitsAccepted=([0-9]{1,5}): (.+)", text)
+    if receipt:
+        reason = "eof" if receipt[4] == "EOF" else "timeout" if receipt[4].endswith("i/o timeout") else "other"
+        fields.update(recipient=receipt[1], updates=receipt[2], accepted=receipt[3], reason=reason)
 
 
 def verify(lines, package, expected):
@@ -17,12 +51,18 @@ def verify(lines, package, expected):
     runs = {name: 0 for name in expected}
     passes = {name: 0 for name in expected}
     package_passes = 0
+    diagnostic = {}
     for line in lines:
         event = json.loads(line)
         if not isinstance(event, dict) or event.get("Package") != package:
             raise ValueError("unexpected Go event package")
         action = event.get("Action")
         name = event.get("Test")
+        if action == "output" and name == QUIET and QUIET in runs:
+            quiet_diagnostic(event.get("Output"), diagnostic)
+        if action == "fail" and name == QUIET and diagnostic:
+            detail = " ".join(f"{key}={value}" for key, value in diagnostic.items())
+            raise ValueError(f"non-execution or failure: {QUIET}: fail ({detail})")
         if action in {"fail", "skip"}:
             raise ValueError(f"non-execution or failure: {name or package}: {action}")
         if not name:

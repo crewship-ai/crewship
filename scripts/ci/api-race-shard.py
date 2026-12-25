@@ -201,6 +201,15 @@ def partition(inventory, count, *, adjacent=False, boundaries=None, package=PACK
     return names, shards
 
 
+def plain_partition(inventory, count, package):
+    """Use the same measured API assignment at selection and verdict time."""
+    measured = package == MODULE + '/internal/api' and count == 6
+    boundaries = None
+    if measured:
+        boundaries = json.loads((ROOT / 'scripts/ci/api-test-cost-boundaries.json').read_text())['upper_starts']
+    return partition(inventory, count, package=package, adjacent=measured, boundaries=boundaries)
+
+
 def selection_pattern(names, inventory=None):
     # Other package runners retain exact literal selection. The API runner can
     # compact only against its complete immutable Go-enumerated inventory.
@@ -246,7 +255,7 @@ def completed_seconds(directory, selected):
 
 
 def completed_tests(directory, selected, package):
-    """Verify all parents once, including explicit skips, and a passing binary."""
+    """Require exact parent coverage, a passing parent and a passing binary."""
     events = [json.loads(line) for line in (directory / 'go-test.jsonl').read_text().splitlines()]
     terminal = [e for e in events if e.get('Package') == package and e.get('Action') in ('pass', 'fail', 'skip')]
     if any(e['Action'] == 'fail' for e in terminal):
@@ -254,6 +263,8 @@ def completed_tests(directory, selected, package):
     parents = [e for e in terminal if e.get('Test') and '/' not in e['Test']]
     if sorted(e['Test'] for e in parents) != sorted(selected):
         raise ValueError('executed top-level tests do not match selected inventory')
+    if not any(e['Action'] == 'pass' for e in parents):
+        raise ValueError(f'no passing top-level test for {package}')
     results = [e for e in terminal if not e.get('Test')]
     if len(results) != 1 or results[0]['Action'] != 'pass':
         raise ValueError(f'missing successful package result for {package}')

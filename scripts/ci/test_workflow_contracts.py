@@ -179,11 +179,11 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('name: go-test-${{ matrix.shard }}-${{ github.sha }}', upload)
         self.assertIn('overwrite: true', upload)
         self.assertIn('if-no-files-found: error', upload)
-        for path in ('api/timings.json', 'packages/timings.json', 'database/timings.json', 'database/database-shard.json'):
+        for path in ('api/timings.json', 'api/api-shard.json', 'packages/timings.json', 'database/timings.json', 'database/database-shard.json'):
             self.assertIn('.ci-results/' + path, upload)
         read = self.step(self.job(ci, 'result'), 'Read database shard receipts')
         self.assertIn("if: needs.go-test.result == 'success'\n", read)
-        self.assertIn('pattern: go-test-[045]-${{ github.sha }}', read)
+        self.assertIn('pattern: go-test-[0-5]-${{ github.sha }}', read)
         self.assertIn('path: ${{ runner.temp }}/ci-database-tests', read)
 
     def test_go_platforms_require_all_native_packages_and_keep_timeouts(self):
@@ -1183,12 +1183,21 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(cmd[cmd.index('-tags') + 1], 'real_craft_engines')
             self.assertFalse(any(arg.startswith(('-run', '-skip')) for arg in cmd))
 
+    def test_demo_walk_shards_run_identical_explicit_steps(self):
+        import yaml
+        ci = self.text('ci.yml')
+        jobs = yaml.safe_load(ci)['jobs']
+        # The pinned actionlint requires a sequence at each job's steps key.
+        for job in ('craft-demo-1', 'craft-demo-2'):
+            self.assertIn('    steps:\n      - ', self.job(ci, job))
+        self.assertEqual(jobs['craft-demo-1']['steps'], jobs['craft-demo-2']['steps'])
+
     def test_craft_cache_reuses_only_the_build_before_ci_result(self):
         import yaml
         jobs = yaml.safe_load(self.text('ci.yml'))['jobs']
         self.assertEqual(jobs['changes']['outputs']['craft'], '${{ steps.plan.outputs.craft }}')
         self.assertNotIn('verdict', str(jobs['changes']))
-        for name in ('craft-packages-build', 'craft-packages'):
+        for name in ('craft-packages-build', 'craft-packages', 'craft-demo-1', 'craft-demo-2'):
             self.assertEqual(jobs[name]['if'], "needs.changes.outputs.code == 'true'")
             self.assertIn(name, jobs['result']['needs'])
             self.assertNotIn('verdict', str(jobs[name]))
@@ -1207,6 +1216,17 @@ class WorkflowContracts(unittest.TestCase):
         recipe = json.loads((ROOT / 'tools/craft-components/components.json').read_text())
         self.assertEqual(package['strategy']['matrix'], {'app': sorted(c['application'] for c in recipe['components'])})
         parts, build, browser = (jobs[name]['steps'] for name in ('craft-package', 'craft-packages-build', 'craft-packages'))
+        self.assertEqual(browser[-1]['env']['CRAFT_GATE_ONLY'], 'packages')
+        for index in (1, 2):
+            demo = jobs[f'craft-demo-{index}']
+            self.assertEqual(demo['needs'], jobs['craft-packages']['needs'])
+            self.assertEqual(demo['env']['DEMO_WALK_SHARD'], f'{index}/2')
+            self.assertNotIn('continue-on-error', demo)
+            step = demo['steps'][-1]
+            self.assertEqual(step['env']['CRAFT_GATE_ONLY'], 'demo')
+            self.assertEqual(step['run'], browser[-1]['run'])
+            self.assertNotIn('if', step)
+            self.assertNotIn('continue-on-error', step)
         # The packages travel under the commit's name and are assembled only under it.
         handed, = [s for s in parts if s.get('uses', '').startswith('actions/upload-artifact@')]
         self.assertEqual(handed['with']['name'], 'craft-package-${{ matrix.app }}-${{ github.sha }}')
