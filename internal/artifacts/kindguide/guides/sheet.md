@@ -112,10 +112,12 @@ and columns as the sheet has them now; addresses in the rest of the call are
 those after them. Rows put in right under the last item and right above its
 total are counted by it, and the answer names every range that grew: tell the
 person. Everywhere else a total keeps to the cells it had: `not_counted` names
-formulas that leave out a new first item, a new row under an empty one, or a
-new column at the edge of what they add up. It names no `SUM(B2,C2)`, no total
-further right, and no name or chart that starts below a new first item, so
-look at those yourself. A new row right under the heading does not take the
+formulas, charts and names that end right before the new cells and leave them
+out, `check_formulas` those that may mean other cells now, such as a running
+balance: write them again where they should change. It names no `SUM(B2,C2)`,
+so look at that yourself. Rows and columns that would change a result by
+themselves are refused with the old and the new result; after deleting,
+`changed_results` lists what changed: tell the person. A new row right under the heading does not take the
 look of the list; give it in `formats`. One formula shared by several cells,
 as Excel saves a formula filled down, anywhere in the workbook refuses rows
 and columns in all of it. Delete only what the
