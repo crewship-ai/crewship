@@ -36,7 +36,7 @@ export interface SheetPanelValue {
    */
   realtimeFiles?: boolean
   /** Opens the Sheet of a chat file in the side pane (or shows it, when it is there already). */
-  openFile?(pageId: string, file: SheetChatFile): void
+  openFile?(pageId: string, file: SheetChatFile): void | Promise<"close" | "superseded">
   /** Opens a document that is not a Sheet (Word, PDF, CAD, FigCraft, Presentation) beside the chat. */
   openDocument?(pageId: string): void
   /** The agent made or changed that document in the live turn: opens it once per document and conversation, never over unsaved work. */

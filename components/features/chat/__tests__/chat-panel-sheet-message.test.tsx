@@ -1,3 +1,4 @@
+import type { ChatAttachment } from "@/lib/crew-files/origins"
 import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
@@ -23,7 +24,7 @@ vi.mock("@/hooks/use-chat", () => ({ useChat: (options: { onSendRefused: (reason
 } }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "user-1" } } }), useSession: () => ({ data: { user: { id: "user-1" } } }) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-test" }) }))
-vi.mock("@/hooks/use-pages", async () => ({ ...await vi.importActual("@/hooks/use-pages"), usePage: () => ({ page: { id: "pg_1", name: "Quarterly plan", artifactKind: "sheet" }, loading: false, notFound: false }) }))
+vi.mock("@/hooks/use-pages", async () => ({ ...await vi.importActual("@/hooks/use-pages"), usePage: (_ws: string, slug: string) => ({ page: slug === "@word_2" ? { id: "word_2", name: "Brief", nativeCraftApplication: "wordcraft" } : { id: "pg_1", name: "Quarterly plan", artifactKind: "sheet" }, loading: false, notFound: false }) }))
 vi.mock("../right-rail", () => ({ RightRail: () => null }))
 vi.mock("../right-drawer", () => ({ RightDrawer: ({ children }: { children: ReactNode }) => children }))
 vi.mock("../right-panel", () => ({ RightPanel: () => null }))
@@ -56,6 +57,39 @@ vi.mock("../turn-renderer", async () => {
   const { useSheetPanel } = await import("../artifact-context/sheet/sheet-panel-context")
   return { TurnRenderer: () => { const panel = useSheetPanel(); return panel ? <><button type="button" onClick={() => panel.open("pg_1")}>Open Sheet</button><button type="button" onClick={() => panel.open("pg_2")}>Open second workbook</button><button type="button" onClick={() => panel.noteChanged("pg_2")}>Agent made a workbook</button></> : null } }
 })
+vi.mock("../v5/v5-chat-panel-surface", async () => {
+  const { useSheetPanel } = await import("../artifact-context/sheet/sheet-panel-context")
+  return { V5ChatPanelSurface: ({ composer, aboveComposer, rightPanel, onOpenDocument }: { onOpenDocument: (att: ChatAttachment) => void; composer: ReactNode; aboveComposer: ReactNode; rightPanel: ReactNode }) => {
+    const panel = useSheetPanel()
+    return <>{panel?.openDocument && <>
+      <button onClick={() => panel.open("pg_1")}>Open Sheet</button>
+      {panel.realtimeFiles && <button onClick={() => onOpenDocument({ id: "att-2", chatId: "sess-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "", storage: "output", path: "attachments/att-2" })}>Open file B</button>}
+      <button onClick={() => panel.openDocument?.("word_2")}>Open Word</button>
+    </>}{aboveComposer}{composer}{rightPanel}</>
+  } }
+})
+vi.mock("../v5/panel/chat-panel-region", () => ({
+  V5ChatPanelRegion: ({ openDocument }: { openDocument?: { content: ReactNode } }) => <div data-v5-document-host="">{openDocument?.content}</div>,
+}))
+vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ gridcraftWorkbook: true, wordcraftNative: true }) }))
+vi.mock("@/lib/crew-files/chat-document", async original => ({
+  ...await original<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: async () => ({ pageId: "pg_2" }),
+}))
+const word = vi.hoisted(() => ({ leave: vi.fn(), confirm: vi.fn() }))
+vi.mock("../artifact-context/sheet/confirm-unsaved-sheet", async original => ({
+  ...await original<typeof import("../artifact-context/sheet/confirm-unsaved-sheet")>(), confirmLeaveUnsavedSheet: word.confirm,
+}))
+vi.mock("@/components/features/crew-files/readable-document", () => ({ hasReadableView: () => false }))
+vi.mock("@/components/features/artifacts-library/native-editor", async () => {
+  const { useEffect } = await import("react")
+  return { ArtifactNativeEditor: ({ leaveRef, onStatus }: { leaveRef: { current: unknown }; onStatus: (value: unknown) => void }) => {
+    useEffect(() => {
+      leaveRef.current = word.leave
+      onStatus({ ...opened, version: "5", dirty: true })
+    }, []) // eslint-disable-line react-hooks/exhaustive-deps -- one opening
+    return <p>Word is open</p>
+  } }
+})
 vi.mock("sonner", () => ({ toast }))
 
 import { ChatPanel } from "../chat-panel"
@@ -65,6 +99,8 @@ installMemoryStorage()
 
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } })
 beforeEach(() => {
+  word.leave.mockReset().mockResolvedValue({ state: "released" })
+  word.confirm.mockReset().mockResolvedValue(false)
   sessionStorage.clear()
   extra.metadata = undefined
   access.value = { allowed: true, max_sheets: 1 }
@@ -96,6 +132,88 @@ const openSheet = async () => {
   return toggle
 }
 const send = () => fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+
+it("keeps a covered Sheet mounted without sending its edit consent with a Word message", async () => {
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByRole("button", { name: "Open Sheet" }))
+  await waitFor(() => expect(screen.getByRole("switch", { name: /Allow agent edits/ })).toBeChecked())
+  const sheet = screen.getByTestId("sheet-editor")
+  fireEvent.click(screen.getByRole("button", { name: "Open Word" }))
+  await screen.findByText("Word is open")
+  expect(sheet).toBeInTheDocument()
+  send()
+  await waitFor(() => expect(chat.sendMessage).toHaveBeenCalled())
+  expect(chat.sendMessage.mock.calls[0][1]).toEqual({
+    open_document: { page_id: "word_2", version: 5, format: "docx", view: "viewing" },
+  })
+})
+
+it.each(["saved", "refused", "another document"])("hands a workbook to a dirty Sheet panel after preparation: %s", async outcome => {
+  let finish!: (saved: boolean) => void
+  const prepare = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve }))
+  editor.dirty = true
+  editor.prepareLeave = prepare
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByRole("button", { name: "Open Sheet" }))
+  const first = await screen.findByTestId("sheet-editor")
+  fireEvent.click(await screen.findByRole("button", { name: "Open file B" }))
+  await waitFor(() => expect(prepare).toHaveBeenCalledOnce())
+  expect(first).toHaveAttribute("data-page-id", "pg_1")
+  if (outcome === "another document") {
+    fireEvent.click(screen.getByRole("button", { name: "Open Word" }))
+    await screen.findByText("Word is open")
+  }
+  await act(async () => finish(outcome !== "refused"))
+  expect(screen.queryByTestId("chat-attachment-opening")).toBeNull()
+  if (outcome === "saved") {
+    expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_2")
+  } else {
+    expect(first).toBeInTheDocument()
+    expect(first).toHaveAttribute("data-page-id", "pg_1")
+    if (outcome === "another document") expect(screen.getByText("Word is open")).toBeVisible()
+    else {
+      expect(word.confirm).toHaveBeenCalledOnce()
+      expect(screen.getByTestId("sheet-panel-state")).toHaveAttribute("data-dirty", "true")
+    }
+  }
+})
+
+async function coverDetachedSheet() {
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByRole("button", { name: "Open Sheet" }))
+  fireEvent.click(await screen.findByRole("button", { name: "Remove Quarterly plan from this message" }))
+  fireEvent.click(screen.getByRole("button", { name: "Open Word" }))
+  await screen.findByText("Word is open")
+}
+
+it("opens the same Sheet only after Word finishes saving", async () => {
+  await coverDetachedSheet()
+  let saved!: () => void
+  word.leave.mockImplementationOnce(() => new Promise(resolve => { saved = () => resolve({ state: "released" }) }))
+  fireEvent.click(screen.getByRole("button", { name: "Open Sheet" }))
+  expect(word.leave).toHaveBeenCalledOnce()
+  expect(screen.getByText("Word is open")).toBeVisible()
+  expect(screen.queryByRole("group", { name: "Sheet for this message" })).toBeNull()
+  await act(async () => saved())
+  expect(screen.queryByText("Word is open")).toBeNull()
+  expect(await screen.findByRole("group", { name: "Sheet for this message" })).toBeVisible()
+})
+
+it.each([false, true])("keeps the Sheet detached on uncover (refused switch: %s)", async refused => {
+  await coverDetachedSheet()
+  if (refused) {
+    word.leave.mockResolvedValueOnce({ state: "unsaved", reason: "local-only" })
+    fireEvent.click(screen.getByRole("button", { name: "Open Sheet" }))
+    await waitFor(() => expect(word.confirm).toHaveBeenCalled())
+    expect(screen.getByText("Word is open")).toBeVisible()
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Close document" }))
+  await waitFor(() => expect(screen.queryByText("Word is open")).toBeNull())
+  expect(screen.getByTestId("sheet-editor")).toBeVisible()
+  expect(screen.queryByRole("group", { name: "Sheet for this message" })).toBeNull()
+  send()
+  expect(chat.sendMessage).toHaveBeenCalledWith("Update it")
+})
 
 it("defaults to the visible Sheet version and lets the person turn agent edits off", async () => {
   const toggle = await openSheet()
@@ -248,6 +366,17 @@ describe("on a phone, where no Sheet is open beside the chat", () => {
     const chip = screen.getByRole("group", { name: "Sheet for this message" })
     expect(chip).toHaveTextContent(/Version 12, saved .* by Dana/)
     expect(within(chip).getByRole("link", { name: "View it first" }).getAttribute("href")).toContain("pg_1")
+  })
+
+  it("lets a phone user explicitly pick the same Sheet after removing it", async () => {
+    await choose()
+    fireEvent.click(screen.getByRole("button", { name: "Remove Quarterly plan from this message" }))
+    fireEvent.click(screen.getByRole("button", { name: "Use Quarterly plan with the next message" }))
+    await waitFor(() => expect(screen.getByRole("switch")).toBeEnabled())
+    expect(screen.getByRole("switch")).not.toBeChecked()
+    fireEvent.click(screen.getByRole("switch"))
+    send()
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "12" }] }))
   })
 
   it("sends the version shown", async () => {
