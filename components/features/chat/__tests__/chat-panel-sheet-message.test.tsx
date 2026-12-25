@@ -555,9 +555,16 @@ describe("on a phone, where no Sheet is open beside the chat", () => {
     chat.turns.push(note)
     let finish!: (ok: boolean) => void
     chat.resendNotRun.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const fetch = global.fetch
+    let verify!: (response: Response) => void
+    const profile = new Promise<Response>(resolve => { verify = resolve })
+    global.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes("/execution-profile") ? profile : fetch(input, init)) as typeof global.fetch
     try {
       render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
-      fireEvent.click(await screen.findByText("Review Sheet"))
+      expect(screen.queryByRole("button", { name: "Review Sheet" })).toBeNull()
+      await act(async () => verify(json({ mode: "trusted" })))
+      fireEvent.click(await screen.findByRole("button", { name: "Review Sheet" }))
       const toggle = await screen.findByRole("switch")
       await waitFor(() => expect(toggle).toBeEnabled())
       fireEvent.click(toggle)
@@ -566,7 +573,7 @@ describe("on a phone, where no Sheet is open beside the chat", () => {
       await act(async () => finish(accepted))
       expect(Boolean(screen.queryByRole("group", { name: "Sheet for this message" }))).toBe(!accepted)
       if (accepted) { send(); expect(chat.sendMessage.mock.calls[0][1]).toBeUndefined() }
-    } finally { chat.turns.pop() }
+    } finally { global.fetch = fetch; chat.turns.pop() }
   })
 
   it("sends the version shown", async () => {

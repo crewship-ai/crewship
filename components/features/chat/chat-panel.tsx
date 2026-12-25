@@ -1787,6 +1787,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     if (!canChat || isStreaming || !notRunId) return undefined
     const turnId = `notrun-${notRunId}`
     if (!staleRetryPage) return { turnId, run: () => { if (resendNotRun(notRunId)) setPinNonce((n) => n + 1) } }
+    // Until the profile is verified, openSheet cannot accept a selection.
+    if (!verifiedSheetSession) return undefined
     if (!savedRetryKey) return { turnId, label: "Review Sheet", run: () => openSheet(staleRetryPage) }
     const refs = sheetMessage.metadata()?.artifact_refs
     if (approvedSavedRetry !== savedRetryKey || !refs) return undefined
