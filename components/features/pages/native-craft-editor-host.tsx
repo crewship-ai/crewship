@@ -1154,10 +1154,12 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(!editorFrameSupported())throw new EditorBrowserUnsupportedError()
    const previous=current
    if(previous){if(previous.writable||previous.blocked||!previous.nativeReadOnly)throw Error('unsaved_editor_replacement');await previous.coordinator?.close();if(!previous.coordinator)await previous.journal?.close()
-    // A confirmed line action keeps its clean, read-only view until the new
-    // one paints. Ordinary background transitions retain the memory cap.
-    if(previous.ready&&live(previous)&&readable&&!offerStale&&concealed!==previous&&(actionReload||(snapshot.bytes.byteLength<=KEEP_VIEW_MAX_BYTES&&(previous.loadedBytes?.byteLength??0)<=KEEP_VIEW_MAX_BYTES))){dropOutgoing();outgoing=previous}
-    else detach(previous)}
+    const fits=snapshot.bytes.byteLength<=KEEP_VIEW_MAX_BYTES&&(previous.loadedBytes?.byteLength??0)<=KEEP_VIEW_MAX_BYTES
+    if(previous.ready&&live(previous)&&readable&&!offerStale&&concealed!==previous&&fits){dropOutgoing();outgoing=previous}
+    else {
+     if(actionReload&&!fits)setLineNote({text:'Saved. Opening the updated Sheet…'})
+     detach(previous)
+    }}
    if(dead||lifetime.signal.aborted){dropOutgoing();throw Error('retired')}
    const admission=client,admittedSession=sessionId
    const abort=new AbortController();let r:Runtime|undefined

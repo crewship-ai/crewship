@@ -1028,10 +1028,10 @@ describe('workbook file helpers',()=>{
 
 describe('saving a workbook file',()=>{
  const owned={...vacant,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'1',can_write:true,acquired_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:00:00Z'}
- it.each(['lease','chat','lost response','newer head','bad hash','protected','refused save','open failed','undo','unsaved cell','delete','later cell'])('personal line action with %s',async scenario=>{
+ it.each(['lease','chat','lost response','newer head','bad hash','protected','refused save','open failed','undo','unsaved cell','delete','large output','later cell'])('personal line action with %s',async scenario=>{
   entries.touched=[];opened.calculated=true;realtimeCapabilities=true
   let version='3'
-  const bytes=new Uint8Array([0x50,0x4b,3,4,8])
+  const bytes=scenario==='large output'?new Uint8Array(8*1024*1024+1):new Uint8Array([0x50,0x4b,3,4,8])
   const receipt={version:'4',baseVersion:'3',operationId:'lines:sha256:'+'1'.repeat(64),contentHash:'sha256:'+createHash('sha256').update(bytes).digest('hex')}
   const writes:unknown[]=[]
   lineHandler=async(_gen,_signal,request)=>{
@@ -1055,6 +1055,16 @@ describe('saving a workbook file',()=>{
   if(['lease','unsaved cell','later cell'].includes(scenario))await editing()
   else await mount('xlsx',undefined,'chat-1','1')
   const initialFrames=wires.length
+  const previous=document.querySelector('iframe')!
+  let overlap=false
+  if(scenario==='large output'){
+   const container=previous.parentElement!
+   const append=container.append.bind(container)
+   vi.spyOn(container,'append').mockImplementation((...nodes)=>{
+    overlap=previous.isConnected
+    append(...nodes)
+   })
+  }
   const button=screen.queryByRole('button',{name:'Rows & columns'})
   if(scenario==='protected'){expect(button).toBeNull();return}
   fireEvent.click(button!);await settle()
@@ -1085,6 +1095,7 @@ describe('saving a workbook file',()=>{
    return
   }
   expect(wires).toHaveLength(initialFrames+1)
+  if(scenario==='large output')expect(overlap).toBe(false)
   expect(sent.filter(m=>m.type==='gridcraft:set-access').at(-1)?.readOnly).toBe(false)
   expect(screen.getByText(/Saved. The Sheet reopened/)).toBeVisible()
   if(scenario==='undo'){
