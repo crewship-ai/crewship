@@ -2784,6 +2784,9 @@ jobs:
   # skip themselves when no daemon is present (macOS runners have none).
 
   go-platforms:
+    permissions:
+      contents: read
+      actions: read
     needs: [merge-conflict-markers, changes]
     if: needs.changes.outputs.go == 'true' && needs.changes.outputs.full == 'true'
     name: Go (${{ matrix.platform }}, shard ${{ matrix.shard }})
@@ -2815,7 +2818,28 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
           SHARD_INDEX: ${{ matrix.shard }}
         run: python3 scripts/ci/go-package-shard.py native "$PLATFORM" "$SHARD_INDEX" 3
+      # Run the same pinned uploader inside the retry boundary on macOS.
+      - name: Fetch pinned native coverage uploader
+        if: matrix.platform == 'macos-arm64'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: actions/upload-artifact
+          ref: cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          path: .ci-upload-action
+          sparse-checkout: dist/upload
+          persist-credentials: false
+      - name: Upload and reconcile exact macOS coverage
+        if: matrix.platform == 'macos-arm64'
+        timeout-minutes: 5
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8, Node 24
+        with:
+          script: |
+            await exec.exec('python3', ['scripts/ci/native_coverage_upload.py', process.execPath])
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHARD_INDEX: ${{ matrix.shard }}
       - name: Upload exact native package coverage
+        if: matrix.platform == 'linux-arm64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: native-coverage-${{ matrix.platform }}-${{ matrix.shard }}-${{ github.sha }}
