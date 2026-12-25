@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"encoding/xml"
 	"io"
 
 	"github.com/crewship-ai/crewship/internal/craftsession"
+	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
 // What a refusal for a lock tells the agent, by the engine class of its change.
@@ -12,7 +14,66 @@ var craftWorkbookLockWhy = map[string]string{
 	"add_charts": "The sheet is protected and its protection locks objects, so no chart can be added to it.",
 	"columns":    "The sheet is protected and its protection locks column widths.",
 	"rows":       "The sheet is protected and its protection locks row heights.",
+	"edit":       "The workbook is protected and its protection forbids this change.",
 	"sheets":     "The structure of the workbook is protected, so no sheet can be added to it.",
+}
+
+// craftWorkbookLocksKnown: every protection in the workbook says plainly whether
+// it is on. The engine writes into cells of a sheet where it does not.
+func craftWorkbookLocksKnown(base []byte) (bool, error) {
+	archive, parts, ok := craftWorkbookPartFiles(base)
+	if !ok {
+		return false, craftsession.ErrInvalidOutput
+	}
+	sheets, err := craftsession.WorkbookWorksheetParts(archive)
+	if err != nil {
+		return false, err
+	}
+	known := func(name, element, attribute string) (bool, error) {
+		file := parts[name]
+		if file == nil {
+			return false, craftsession.ErrInvalidOutput
+		}
+		r, err := file.Open()
+		if err != nil {
+			return false, err
+		}
+		defer r.Close()
+		raw, err := io.ReadAll(r)
+		if err != nil {
+			return false, err
+		}
+		if !bytes.Contains(raw, []byte(element)) {
+			return true, nil // most workbooks have none, and a sheet can be long
+		}
+		for dec := xml.NewDecoder(bytes.NewReader(raw)); ; {
+			token, err := dec.Token()
+			if err == io.EOF {
+				return true, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			el, ok := token.(xml.StartElement)
+			if !ok || el.Name.Local != element {
+				continue
+			}
+			for _, a := range el.Attr {
+				if a.Name == (xml.Name{Local: attribute}) && !sheetproof.Known(a.Value) {
+					return false, nil
+				}
+			}
+		}
+	}
+	if ok, err := known("xl/workbook.xml", "workbookProtection", "lockStructure"); !ok || err != nil {
+		return false, err
+	}
+	for name := range sheets {
+		if ok, err := known(name, "sheetProtection", "sheet"); !ok || err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // craftWorkbookLocked says which lock of the workbook a structural change would
@@ -83,13 +144,12 @@ func craftWorkbookLocked(base []byte, engineClass, kind, sheet string) (string, 
 			continue
 		}
 		set := func(name string, missing bool) bool {
-			switch craftWorkbookAttr(el, name) {
-			case "":
-				return missing
-			case "1", "true", "on":
-				return true
+			for _, a := range el.Attr {
+				if a.Name == (xml.Name{Local: name}) {
+					return !sheetproof.Off(a.Value)
+				}
 			}
-			return false
+			return missing
 		}
 		if element == "sheetProtection" && !set("sheet", false) || !set(attribute, missing) {
 			return "", nil

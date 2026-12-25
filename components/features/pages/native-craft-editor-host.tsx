@@ -55,7 +55,7 @@ import {NativeAppOffError,appDrainHolderText,appOffText,nativeAppOff} from "@/li
 import type {NATIVE_HISTORY_OFF,NativeVersionDocument,NativeVersionList} from "@/lib/mooring/native-versions"
 import {keptVersionText,readHistoryState,type VersionHistoryState} from "@/lib/mooring/version-history-text"
 import {SheetSavesNote} from "./sheet-saves-note"
-import {addressesKept,carryRows,changedCells} from "./sheet-carry-cells"
+import {addressesKept,addsSheet,carryRows,changedCells} from "./sheet-carry-cells"
 import {refusedChangeText,SHEET_SAVES_CELLS,SHEET_UNDO_REFUSED} from "./sheet-save-limits"
 import {datesTold,entryNoticeText,mergeEntries,newEntries,readEntries,withoutRanges,type SheetEntries} from "./sheet-entry-notice"
 import {arrayFormulaText,readArrayFormulas,type SheetArrayFormulas} from "./sheet-array-formulas"
@@ -761,7 +761,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(dead||signal.aborted||!r||!live(r)||!r.writable||r.blocked||!r.coordinator)return false
    const base=r.coordinator.currentBase()
    if(BigInt(base)>=BigInt(version))return true
-   if(![...told].some(([v,craft])=>craft?.mode==='adopt_bytes'&&BigInt(v)>BigInt(base)))return false
+   // `reload`: a whole workbook changed in one call; nothing takes it in place, so the version opens anew.
+   if(![...told].some(([v,craft])=>(craft?.mode==='adopt_bytes'||craft?.mode==='reload')&&BigInt(v)>BigInt(base)))return false
    const next=told.get(String(BigInt(base)+1n))
    if(next?.mode==='adopt_bytes'){
     const outcome=await gridAgent.take(next,signal)
@@ -843,7 +844,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
        transition=true;frozen=true;freezeInput(r)
        if(await cellOpen(r)===false)break
        transition=false;frozen=false;if(live(r))resumeViewing(r)
-      }else if(!waiting){waiting=waitsForCell=true;setAgentWorking(false);setSheetWaits([...told.values()].some(craft=>craft?.tool==='insert_sheet'&&BigInt(craft.version)>BigInt(r.version))?SHEET_WAITS_FOR_CELL:VERSION_WAITS_FOR_CELL)}
+      }else if(!waiting){waiting=waitsForCell=true;setAgentWorking(false);setSheetWaits([...told.values()].some(craft=>craft&&addsSheet(craft)&&BigInt(craft.version)>BigInt(r.version))?SHEET_WAITS_FOR_CELL:VERSION_WAITS_FOR_CELL)}
      }
      await pause(CARRY_ASK_MS)
     }

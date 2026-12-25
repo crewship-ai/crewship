@@ -612,6 +612,31 @@ describe('a Sheet stored as its workbook file',()=>{
     expect(discarded).not.toHaveBeenCalled();expect(kept.has('row-1')).toBe(true)
     expect(screen.getByRole('button',{name:'Restore my changes'})).toBeEnabled()
    })
+   // As edit_workbook announces it: the whole workbook, opened anew, with what it did to the addresses.
+   const workbook=(version:string,...changes:{kind:string;target?:string;count?:number}[])=>act(()=>publishAgentVersion({pageId:'diagnostic-page',version,craft:{type:'craft.agent_version',app:'gridcraft',pageId:'diagnostic-page',version,baseVersion:String(Number(version)-1),contentHash:hashOf(version),mode:'reload',tool:'edit_workbook',changes,agentId:'agent-1',runId:'run-1'}}))
+   const stays={kind:'addresses',target:'kept'},range={kind:'range',target:"'Costs'!A1:B5",count:10}
+   it('carries the cells over a workbook changed in one call that moved no cell',async()=>{
+    await start();edit('2');announce('4');workbook('4',stays,{kind:'sheet_added',target:'Costs'},range)
+    await settle(6000)
+    quiet();expect(opens()).toBe(2)
+    expect(written()).toEqual([[{command:'cell.set',params:{cell:"'Data'!B2",input:'=A2*2'}}]])
+    expect(rows().size).toBe(0)
+   })
+   it('opens such a workbook in an editor nobody touched without a word',async()=>{
+    entries.touched=[]
+    await start();announce('4');workbook('4',{kind:'addresses',target:'moved'},range)
+    await settle(6000)
+    quiet();expect(opens()).toBe(2);expect(written()).toEqual([])
+   })
+   it.each([
+    ['moved cells',[{kind:'addresses',target:'moved'},range]],
+    ['deleted a sheet',[stays,{kind:'sheet_deleted',target:'Old'},range]],
+    ['did not say',[range]],
+   ])('asks when a workbook changed in one call %s',async(_,changes)=>{
+    await start();const frame=document.querySelector('iframe');edit('2');announce('4');workbook('4',...changes)
+    await settle(9000)
+    asked(frame)
+   })
    it('offers the kept copy when the opened editor doesn\'t take the cells',async()=>{
     executed={code:'invalid',error:'refused'}
     await start();edit('2');orders.stream('4','sheet')

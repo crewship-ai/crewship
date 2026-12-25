@@ -67,6 +67,8 @@ type gridCraftStructuralKey struct{}
 type gridCraftStructuralRun struct {
 	op        gridCraftStructuralOp
 	footprint gridCraftStructuralFootprint
+	// edit is a change to the whole workbook, which has no single footprint.
+	edit *gridCraftWorkbookEdit
 	// saved finishes the craft_call ledger row (craft_agent_requests) in the transaction that
 	// saves version with the bytes' hash, so the version is announced to open editors and
 	// undoable across a restart, and a committed version is never left "pending".
@@ -275,12 +277,26 @@ func (g *gridCraftAgentAdapter) commitStructural(ctx context.Context, b craftage
 	if t.Upstream == "" {
 		op, ok = gridCraftStructuralOps[t.Name]
 	}
-	if !ok || g.structural == nil {
-		return craftagent.Outcome{}, craftagent.Refuse(craftagent.ReasonNotSavable, nil)
-	}
-	engineCall, err := gridCraftStructuralEngineCall(op, call.Params)
-	if err != nil {
-		return craftagent.Outcome{}, craftagent.Refuse(craftagent.ReasonInvalid, nil)
+	manager, mode := g.structural, craftagent.HandoffAdopt
+	run := &gridCraftStructuralRun{op: op}
+	var engineCall gridCraftMCPToolCall
+	var err error
+	if t.Name == gridCraftEditTool && g.edit != nil {
+		// A request that can't be read never claims its request_id.
+		run.edit, err = newGridCraftWorkbookEdit(g.edit, call.Params)
+		if err != nil {
+			return craftagent.Outcome{}, craftagent.Refuse(craftagent.ReasonInvalid, run.edit.detail(err))
+		}
+		// Sheets may be renamed or gone: the open editor loads the version anew.
+		manager, mode = g.manager, craftagent.HandoffReload
+		engineCall = gridCraftMCPToolCall{Name: gridCraftEditTool, Arguments: call.Params}
+	} else {
+		if !ok || g.structural == nil {
+			return craftagent.Outcome{}, craftagent.Refuse(craftagent.ReasonNotSavable, nil)
+		}
+		if engineCall, err = gridCraftStructuralEngineCall(op, call.Params); err != nil {
+			return craftagent.Outcome{}, craftagent.Refuse(craftagent.ReasonInvalid, nil)
+		}
 	}
 	ledger := &craftAgentDBLedger{m: g.m}
 	hash := craftAgentCallSHA(call)
@@ -297,24 +313,27 @@ func (g *gridCraftAgentAdapter) commitStructural(ctx context.Context, b craftage
 		return g.finishRefused(ctx, ledger, b, craftagent.Outcome{Status: craftagent.StatusRefused, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name,
 			BaseVersion: call.BaseVersion, RequestID: call.RequestID, AuditID: auditID, Refusal: r}), nil
 	}
-	run := &gridCraftStructuralRun{op: op}
 	saved := func(version int64, contentHash string) craftagent.Outcome {
 		changes := []craftagent.Change{{Kind: op.engineClass, Target: craftSheetRef(run.footprint.Sheet, run.footprint.Range), Count: 1}}
+		var stored json.RawMessage
+		if run.edit != nil {
+			changes, stored = run.edit.changes(), run.edit.stored()
+		}
 		return craftagent.Outcome{Status: craftagent.StatusSaved, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name,
-			Version: version, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Changes: changes,
+			Version: version, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Changes: changes, Stored: stored,
 			Editor: &craftagent.HandoffEvent{Type: craftagent.HandoffEventType, App: b.Document.App, PageID: b.Document.PageID,
 				Version: strconv.FormatInt(version, 10), BaseVersion: strconv.FormatInt(call.BaseVersion, 10), ContentHash: contentHash,
-				Mode: craftagent.HandoffAdopt, Tool: t.Name, RequestID: call.RequestID, Changes: changes, AgentID: b.AgentID, RunID: b.RunID}}
+				Mode: mode, Tool: t.Name, RequestID: call.RequestID, Changes: changes, AgentID: b.AgentID, RunID: b.RunID}}
 	}
 	run.saved = func(ctx context.Context, tx *sql.Tx, version int64, contentHash string) error {
 		out := saved(version, contentHash)
 		rec := craftagent.AuditRecord{Binding: b, Tool: t.Name, Class: t.Class, Access: t.Access, RequestID: call.RequestID,
-			BaseVersion: call.BaseVersion, Version: version, Status: craftagent.StatusSaved, Changes: out.Changes, ParamsSHA256: hash, Handoff: craftagent.HandoffAdopt}
+			BaseVersion: call.BaseVersion, Version: version, Status: craftagent.StatusSaved, Changes: out.Changes, ParamsSHA256: hash, Handoff: mode}
 		return craftAgentLedgerSavedTx(ctx, tx, rec, out)
 	}
 	ctx = context.WithValue(ctx, gridCraftMCPReceiverWriteKey{}, true)
 	ctx = context.WithValue(ctx, gridCraftStructuralKey{}, run)
-	reply, reason := g.m.gridCraftMCPWrite(ctx, g.e, g.qualified, g.structural, engineCall, call.BaseVersion, g.m.gridCraftAgentInvocation(ctx, g.e, g.store.EnginePin(), call.RequestID))
+	reply, reason := g.m.gridCraftMCPWrite(ctx, g.e, g.qualified, manager, engineCall, call.BaseVersion, g.m.gridCraftAgentInvocation(ctx, g.e, g.store.EnginePin(), call.RequestID))
 	if reason != "" {
 		return refused(gridCraftStructuralWhy(gridCraftAgentRefusal(reason), t.Name, call.Params, run.lock), "")
 	}
@@ -325,7 +344,12 @@ func (g *gridCraftAgentAdapter) commitStructural(ctx context.Context, b craftage
 			AuditID string `json:"audit_id"`
 		}
 		_ = json.Unmarshal([]byte(text), &r)
-		return refused(gridCraftStructuralWhy(gridCraftAgentRefusal(r.Reason), t.Name, call.Params, run.lock), r.AuditID)
+		refusal := gridCraftStructuralWhy(gridCraftAgentRefusal(r.Reason), t.Name, call.Params, run.lock)
+		if run.edit != nil && run.edit.failed != nil {
+			g.m.editFailures.note(b.Document.WorkspaceID, b.Document.PageID, call.BaseVersion, b.RunID, run.edit.failed)
+			refusal.Detail = run.edit.detail(run.edit.failed)
+		}
+		return refused(refusal, r.AuditID)
 	}
 	var result craftNativeChatApplyResult
 	if json.Unmarshal([]byte(text), &result) != nil {

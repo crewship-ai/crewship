@@ -237,6 +237,8 @@ func craftAgentOutcomeJSON(out craftagent.Outcome) (string, error) {
 				ev.Changes = out.Changes
 				out.Editor = &ev
 			}
+		case out.Stored != nil:
+			out.Stored = nil
 		default:
 			out.Changes, out.Editor = nil, nil
 		}

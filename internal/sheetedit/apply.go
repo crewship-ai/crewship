@@ -1,0 +1,248 @@
+package sheetedit
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/crewship-ai/crewship/internal/sheetproof"
+	"github.com/crewship-ai/crewship/internal/sheetresults"
+)
+
+// Engine is the Sheet engine. Each call is a process of its own, with a limit
+// on its memory, that ends with the call or with ctx.
+type Engine interface {
+	// Turn waits until no other workbook is being changed. The two calls below
+	// and all that is read between them belong to one turn, so that the server
+	// never holds the memory of two; release ends it.
+	Turn(ctx context.Context) (release func(), err error)
+	// Run opens file, runs the commands and returns the file saved after them.
+	// A command the engine refuses is a *StepError.
+	Run(ctx context.Context, file []byte, commands []Command) ([]byte, error)
+	// Calculate opens file anew, calculates it and returns it with the results
+	// the report asks for.
+	Calculate(ctx context.Context, file []byte, report sheetresults.Report) ([]byte, sheetresults.Written, error)
+}
+
+// StepError: the engine refused one command, counted from 1.
+type StepError struct {
+	Step int
+	Why  string
+}
+
+func (e *StepError) Error() string { return fmt.Sprintf("engine step %d: %s", e.Step, e.Why) }
+
+// ErrResults: a second calculation did not give the results the file held.
+var ErrResults = errors.New("the workbook's results could not be confirmed")
+
+// maxFile bounds the workbook file a request changes.
+const maxFile = 8 << 20
+
+// ErrWorkbookTooLarge: no change of this workbook can be made or checked in one
+// call, however small it is.
+var ErrWorkbookTooLarge = errors.New("this workbook is too large to change in one call")
+
+// Result is a workbook that holds exactly what was asked for.
+type Result struct {
+	File  []byte
+	Plan  Plan
+	Saved Saved
+}
+
+// Saved tells the caller what the file holds, read from the file itself.
+type Saved struct {
+	Checked string            `json:"checked"`
+	Sheets  []SavedSheet      `json:"sheets"`
+	Written []string          `json:"written,omitempty"`
+	Format  string            `json:"format,omitempty"`
+	Deleted []string          `json:"deleted,omitempty"`
+	Tell    string            `json:"tell,omitempty"`
+	Results map[string]string `json:"results,omitempty"`
+	More    string            `json:"more,omitempty"`
+}
+
+// SavedSheet is one sheet, in the workbook's order.
+type SavedSheet struct {
+	Name   string   `json:"name"`
+	Used   string   `json:"used,omitempty"`
+	Hidden bool     `json:"hidden,omitempty"`
+	Charts []string `json:"charts,omitempty"`
+}
+
+// Apply makes the change on base and proves it.
+func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result, error) {
+	if len(base) > maxFile {
+		return Result{}, ErrWorkbookTooLarge
+	}
+	release, err := engine.Turn(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer release()
+	before, err := sheetproof.Read(ctx, base)
+	if errors.Is(err, sheetproof.ErrTooLarge) {
+		return Result{}, ErrWorkbookTooLarge
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	plan, err := r.Plan(before)
+	if err != nil {
+		return Result{}, err
+	}
+	made, err := engine.Run(ctx, base, plan.Commands)
+	if err != nil {
+		var step *StepError
+		if errors.As(err, &step) && step.Step >= 1 && step.Step <= len(plan.Commands) {
+			return Result{}, problem(plan.Commands[step.Step-1].param, "the engine refused it: %s", step.Why)
+		}
+		return Result{}, err
+	}
+	// The engine leaves the points of the charts there were as they are.
+	if made, err = sheetproof.RefreshCharts(ctx, made); err != nil {
+		return Result{}, err
+	}
+	asking, err := sheetresults.RequestCalculation(made)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := sheetproof.Compare(ctx, base, asking, plan.Change); err != nil {
+		return Result{}, avoidable(err)
+	}
+	// The results so far are the ones the engine wrote beside the change. The
+	// file is opened again and every formula calculated from its cells. It is
+	// the same engine: a result left over from before shows, a mistake the
+	// engine makes twice does not.
+	report, err := sheetresults.Scan(asking)
+	if err != nil {
+		return Result{}, err
+	}
+	final := made
+	if report.Needed() {
+		var written sheetresults.Written
+		if final, written, err = engine.Calculate(ctx, asking, report); err != nil {
+			return Result{}, err
+		}
+		if len(written.Kept) > 0 {
+			return Result{}, problem("sheets", "the engine can't calculate %s, so its result would be missing", written.Kept[0])
+		}
+		if final, err = sheetproof.RefreshCharts(ctx, final); err != nil {
+			return Result{}, err
+		}
+		again, err := sheetresults.RequestCalculation(final)
+		if err != nil {
+			return Result{}, err
+		}
+		same := sheetproof.Change{}
+		for _, s := range plan.Change.Sheets {
+			same.Sheets = append(same.Sheets, sheetproof.Sheet{Name: s.Name, From: s.Name})
+		}
+		if err := sheetproof.Compare(ctx, asking, again, same); err != nil {
+			return Result{}, errors.Join(ErrResults, err)
+		}
+		if left, err := sheetresults.Scan(final); err != nil || left.Needed() {
+			return Result{}, errors.Join(ErrResults, err)
+		}
+	}
+	after, err := sheetproof.Read(ctx, final)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{File: final, Plan: plan, Saved: saved(plan, after)}, nil
+}
+
+// avoidable is the problem of the request, when that is all that differs.
+func avoidable(err error) error {
+	var all sheetproof.Differences
+	if !errors.As(err, &all) || len(all) == 0 {
+		return err
+	}
+	for _, d := range all {
+		if d.Ref == "" {
+			return err
+		}
+	}
+	return problem(all[0].Ref, "%s: %s", all[0].Where, all[0].What)
+}
+
+// How much an answer says. The caller pays for every word of it.
+const (
+	maxSaidSheets  = 20
+	maxSaidAreas   = 20
+	maxSaidResults = 20
+	maxSaidText    = 60
+	maxSaidTaken   = 6
+)
+
+func short(s string) string {
+	if r := []rune(s); len(r) > maxSaidText {
+		return string(r[:maxSaidText]) + "…"
+	}
+	return s
+}
+
+// result is what a formula gave, a number with the digits a workbook shows:
+// 11.55, not the 11.549999999999999 it is stored as.
+func result(s sheetproof.SheetOutline, col, row int) string {
+	shown := s.Shows(col, row)
+	if n, err := strconv.ParseFloat(shown, 64); err == nil && s.Number(col, row) {
+		return strconv.FormatFloat(n, 'g', keptDigits, 64)
+	}
+	return shown
+}
+
+func saved(plan Plan, book sheetproof.Outline) Saved {
+	out := Saved{Checked: "Compared with the saved file: what was asked for is in it and nothing else changed, so do not read it again. Results come from the Sheet engine; whether a formula is the right one is not checked.", Written: plan.Areas}
+	if n := len(plan.Taken); n > maxSaidTaken {
+		out.Format = strings.Join(plan.Taken[:maxSaidTaken], "; ") + fmt.Sprintf("; %d more", n-maxSaidTaken)
+	} else {
+		out.Format = strings.Join(plan.Taken, "; ")
+	}
+	// All of it, however long: the person must hear what is gone.
+	if out.Deleted = plan.Deleted; len(out.Deleted) > 0 {
+		out.Tell = "Tell the person what was deleted, by name, and that undo brings it back."
+	}
+	var more []string
+	if n := len(book.Sheets) - maxSaidSheets; n > 0 {
+		more = append(more, fmt.Sprintf("%d more sheets", n))
+	}
+	if n := len(out.Written) - maxSaidAreas; n > 0 {
+		out.Written = out.Written[:maxSaidAreas]
+		more = append(more, fmt.Sprintf("%d more ranges", n))
+	}
+	results := 0
+	for i, s := range book.Sheets {
+		if i < maxSaidSheets {
+			x := SavedSheet{Name: s.Name, Hidden: s.Hidden}
+			if s.Used != (sheetproof.Area{}) {
+				x.Used = s.Used.String()
+			}
+			for _, o := range s.Objects {
+				if o.Chart && len(x.Charts) < 10 {
+					x.Charts = append(x.Charts, short(o.Title))
+				}
+			}
+			out.Sheets = append(out.Sheets, x)
+		}
+		for _, c := range plan.Change.Sheets[i].Cells {
+			if _, formula := c.Value.(sheetproof.Formula); !formula {
+				continue
+			}
+			if results++; results > maxSaidResults {
+				continue
+			}
+			if out.Results == nil {
+				out.Results = map[string]string{}
+			}
+			area := sheetproof.Area{Col1: c.Col, Row1: c.Row, Col2: c.Col, Row2: c.Row}
+			out.Results[sheetproof.Quoted(s.Name, area.String())] = short(result(s, c.Col, c.Row))
+		}
+	}
+	if n := results - maxSaidResults; n > 0 {
+		more = append(more, fmt.Sprintf("%d more results", n))
+	}
+	out.More = strings.Join(more, ", ")
+	return out
+}

@@ -11,11 +11,21 @@ import { UNKNOWN, cellKey, conflictCells, conflictCommands, isNumber, readConfli
 // Tools that change the workbook but move no cell: an address means the same place after them.
 const KEEPS_ADDRESSES = new Set(["insert_sheet", "insert_chart", "set_column_width", "set_row_height"])
 
+// A whole workbook changed in one call says itself whether an address still means the same place. A sheet it deleted
+// may come back in a later version under the same name and even the same number, as another sheet. A sheet with another
+// name is not where a formula typed before looks for it.
+function saysKept(changes: CraftAgentVersionEvent["changes"]): boolean {
+  return changes[0]?.kind === "addresses" && changes[0].target === "kept" && !changes.some(change => change.kind === "sheet_deleted" || change.kind === "sheet_renamed")
+}
+
+/** Whether the change added a sheet, for the words that wait for the person's cell. */
+export const addsSheet = (craft: CraftAgentVersionEvent): boolean => craft.tool === "insert_sheet" || craft.changes.some(change => change.kind === "sheet_added")
+
 /** Whether every version after `base` up to `head` is known to leave each cell at its address. */
 export function addressesKept(told: ReadonlyMap<string, CraftAgentVersionEvent | undefined>, base: string, head: string): boolean {
   for (let v = BigInt(base) + 1n; v <= BigInt(head); v++) {
     const craft = told.get(String(v))
-    if (!craft || craft.undo || craft.mode !== "replay" && !KEEPS_ADDRESSES.has(craft.tool)) return false
+    if (!craft || craft.undo || craft.mode !== "replay" && !(craft.tool === "edit_workbook" ? saysKept(craft.changes) : KEEPS_ADDRESSES.has(craft.tool))) return false
   }
   return true
 }

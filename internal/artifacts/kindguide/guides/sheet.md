@@ -1,7 +1,7 @@
 ---
 kind: sheet
 title: Sheet (native Craft)
-version: 2.5.0
+version: 2.9.0
 modes: [ask, propose, edit]
 task_commands: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues]
 application: gridcraft
@@ -94,6 +94,21 @@ the sheet name in every write as `params.sheet` (sheet L, cell B8 is
 'L'!B8). Then call `craft_sheet_release`. If the apply returns
 `proposal_required`, send the same change with `craft_sheet_propose` over the
 same `base_version` and report the proposal.
+
+## A whole workbook in one call
+
+If `craft_tools` offers `edit_workbook`, build or change a workbook with one
+call: sheets, values, formulas, formats, widths and charts together. Its
+answer lists what the saved file holds, so do not read it again to check. A
+refusal names the parameter to put right; nothing was saved. A chart
+takes its names from the first row and its labels from the first column of
+`data`; years are fine, dates must be text. Names in A and prices in D are
+`A1:A6,D1:D6`. To add rows to a chart, give it new `data`.
+A row right under a table looks like the row above it, number format too. A
+column right beside a table takes the look but not the number format: give
+that in `formats`.
+Tell the person by name every sheet and chart it deleted. If it is not
+offered, tell the person what this workbook can't take before you start.
 
 ### Attached in chat: GridCraft tools
 

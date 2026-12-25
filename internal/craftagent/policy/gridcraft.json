@@ -21,6 +21,8 @@
     {"name": "set_row_height", "upstream": "home.rowHeight", "access": "write", "class": "structure", "formats": ["xlsx", "xlsm"],
      "note": "The structural worker (Allow::STRUCTURAL lines) and the host's craftWorkbookLinesLost"},
     {"name": "insert_sheet", "upstream": "home.insertSheet", "access": "write", "class": "structure", "formats": ["xlsx"]},
+    {"name": "edit_workbook", "access": "write", "class": "structure", "formats": ["xlsx"], "host": true,
+     "note": "Host tool: one run of the engine in a process of its own, compared with the request and the workbook before (sheetproof) and calculated anew. Only a workbook made in Crewship."},
     {"name": "format_range", "access": "write", "class": "format", "formats": ["xlsx"],
      "blocked": "the preserving package writer has no styles class yet",
      "note": "Requires a preserving writer for styles."}

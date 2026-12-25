@@ -235,7 +235,7 @@ func (s *Service) Tools(ctx context.Context, a Adapter, b Binding, q Query) (Sea
 		t, ok := c.Find(q.Tool)
 		if !ok {
 			if w, withheld := c.FindWithheld(q.Tool); withheld {
-				return SearchResult{}, Refuse(ReasonNotSavable, map[string]string{"tool": q.Tool, "withheld": w.Withheld})
+				return SearchResult{}, useInstead(Refuse(ReasonNotSavable, map[string]string{"tool": q.Tool, "withheld": w.Withheld}), w)
 			}
 			return SearchResult{}, Refuse(ReasonUnknownTool, nil)
 		}
@@ -333,14 +333,25 @@ func (s *Service) call(ctx context.Context, a Adapter, b Binding, call Call) Out
 			if w.Withheld == WithheldNoWrite {
 				reason = ReasonConsent
 			}
-			return s.refused(ctx, b, w, call, Refuse(reason, map[string]string{"withheld": w.Withheld}))
+			return s.refused(ctx, b, w, call, useInstead(Refuse(reason, map[string]string{"withheld": w.Withheld}), w))
 		}
 		return s.refused(ctx, b, none, call, Refuse(ReasonUnknownTool, nil))
 	}
 	if t.Access == AccessRead {
-		return s.read(ctx, a, b, t, call)
+		out := s.read(ctx, a, b, t, call)
+		c.next(b, t.Name, &out)
+		return out
 	}
 	return s.write(ctx, a, b, t, call)
+}
+
+// useInstead names the tool to call in place of one withheld for it.
+func useInstead(r *Refusal, w Tool) *Refusal {
+	if name, ok := strings.CutPrefix(w.Withheld, WithheldUse); ok {
+		r.Message = "This document has a better tool for that; nothing was changed."
+		r.Hint = "Call " + name + " instead, with a new request_id. craft_tools with tool " + name + " gives its schema."
+	}
+	return r
 }
 
 func (s *Service) read(ctx context.Context, a Adapter, b Binding, t Tool, call Call) Outcome {

@@ -47,6 +47,33 @@ type formulaNode struct {
 // the cell of another one, over any number of steps. Where a formula does not
 // say which cells it reads, it counts as reading one of them.
 func Uncalculated(ctx context.Context, file []byte, computed func(formula string, namesComputed bool) bool, without func(sheet, ref string) bool) (func(sheet, ref string) bool, error) {
+	return reached(ctx, file, computed, without, nil)
+}
+
+// Cell is one cell of a workbook, 1-based.
+type Cell struct {
+	Sheet       string
+	Column, Row int
+}
+
+// Reached finds the formulas whose result can differ after the cells changed:
+// those that read one of them over any number of steps, and those that give
+// another result on every calculation. A formula that does not say which cells
+// it reads counts as reading one of them.
+func Reached(ctx context.Context, file []byte, changed []Cell) (func(sheet, ref string) bool, error) {
+	steady := func(formula string, _ bool) bool {
+		for _, name := range Calls(formula) {
+			switch strings.TrimPrefix(strings.ToUpper(name), "_XLFN.") {
+			case "NOW", "TODAY", "RAND", "RANDBETWEEN", "RANDARRAY":
+				return false
+			}
+		}
+		return true
+	}
+	return reached(ctx, file, steady, func(string, string) bool { return false }, changed)
+}
+
+func reached(ctx context.Context, file []byte, computed func(formula string, namesComputed bool) bool, without func(sheet, ref string) bool, changed []Cell) (func(sheet, ref string) bool, error) {
 	book, err := openBook(file)
 	if err != nil {
 		return nil, err
@@ -115,6 +142,11 @@ func Uncalculated(ctx context.Context, file []byte, computed func(formula string
 		}, nil)
 		if err != nil {
 			return nil, err
+		}
+	}
+	for _, c := range changed {
+		if i, known := sheets[strings.ToLower(c.Sheet)]; known {
+			add(i, area{c.Column, c.Row, c.Column, c.Row})
 		}
 	}
 	all := func(string, string) bool { return true }

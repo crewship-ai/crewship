@@ -15,13 +15,18 @@ type startTools struct {
 	read string // reads the whole small document, without parameters
 	// batch writes many things in one call; single are the tools used when it
 	// is not offered. also comes with either.
-	batch        string
+	batch string
+	// first is shown before the tools that match a search as well.
+	first string
+	// next tells an agent that reads the document that one call of first does
+	// a whole change.
+	next         string
 	single, also []string
 }
 
 var startOf = map[string]startTools{
 	"wordcraft": {read: "read_document", batch: "insert_blocks", single: []string{"insert_paragraph", "insert_table", "set_paragraph_style"}},
-	"gridcraft": {read: "inspect_workbook", batch: "edit_workbook", single: []string{"write_range"}, also: []string{"insert_chart"}},
+	"gridcraft": {read: "inspect_workbook", batch: "edit_workbook", first: "edit_workbook", next: "To change this workbook call edit_workbook once: it writes values, formulas and formats (bold, number formats, colours, widths) and makes charts and sheets in one saved version. Do not write values with another tool first.", single: []string{"write_range"}, also: []string{"insert_chart"}},
 	"deckcraft": {read: "document.inspect", batch: "slides.insert", single: []string{"command.batch", "slide.new", "text.set"}},
 	"figcraft":  {read: "page.list", batch: "command.batch", also: []string{"node.create"}},
 	"cadcraft":  {read: "drawing.inspect", single: []string{"line", "pline", "circle", "mtext"}},
@@ -42,6 +47,21 @@ type Start struct {
 type StartSchema struct {
 	Description string          `json:"description,omitempty"`
 	InputSchema json.RawMessage `json:"input_schema"`
+}
+
+// next adds to the answer of a read how to make a change in one call, when this
+// run may make it. The read of the whole document also brings the tool's
+// schema, so nothing has to be looked up before the change.
+func (c Catalog) next(b Binding, read string, out *Outcome) {
+	want := startOf[c.App]
+	t, ok := c.Find(want.first)
+	if want.next == "" || !b.Write || !ok || out.Refusal != nil {
+		return
+	}
+	out.Next = &NextStep{Hint: want.next}
+	if read == want.read && len(t.InputSchema) != 0 {
+		out.Next.Schemas = map[string]StartSchema{t.Name: {Description: t.Description, InputSchema: t.InputSchema}}
+	}
 }
 
 // Start answers for a document that was just made. It changes nothing; an

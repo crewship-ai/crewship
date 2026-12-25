@@ -1,0 +1,1 @@
+- **A person's unsaved cells also survive an agent's change of the whole workbook in the chat**, when that change moves no cell. If it moved cells, deleted or renamed a sheet, or changed one of the same cells, nothing moves and the person decides as before.

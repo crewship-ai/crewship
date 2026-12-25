@@ -24,6 +24,10 @@ type sheetSessions struct {
 	budget   craftsession.WorkerBudget
 	managers map[string]*craftsession.Manager
 	adapters map[*craftsession.Manager]*goapi.CraftNativeSheetAgentAdapter
+	// editors run changes to a whole workbook, see craft_sheet_edit.go.
+	editors map[string]*sheetEditor
+	// editing holds one token: one workbook is changed at a time, whatever the engine.
+	editing chan struct{}
 	// dirs hold the engine modules of installed packages; removed on Close.
 	dirs []string
 	// closed: the server stops. A request still being answered starts no other
@@ -207,10 +211,13 @@ func (s *sheetSessions) Close() {
 	for _, m := range s.managers {
 		m.Close()
 	}
+	for _, e := range s.editors {
+		e.close()
+	}
 	for _, dir := range s.dirs {
 		_ = os.RemoveAll(dir)
 	}
-	s.managers, s.adapters, s.dirs, s.closed = nil, nil, nil, true
+	s.managers, s.adapters, s.editors, s.dirs, s.closed = nil, nil, nil, nil, true
 }
 
 // sheetEngine adapts a craftsession.Manager to the narrow interface the Sheet

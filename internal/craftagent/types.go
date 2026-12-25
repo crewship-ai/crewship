@@ -123,6 +123,9 @@ const (
 	WithheldBlocked      = "blocked"         // the policy blocks it (needs a rebuild, upstream work …)
 	WithheldNoWrite      = "no_write_access" // the binding allows reading only
 	WithheldHostDisabled = "host_disabled"   // a host pilot or switch keeps it off
+	// WithheldUse and the name of another offered tool: that one does the same
+	// and more, so this one is not shown beside it.
+	WithheldUse = "use_"
 )
 
 // Catalog is what one document offers one run right now.
@@ -321,6 +324,8 @@ type Outcome struct {
 	Tool   string `json:"tool"`
 	// Result is a read tool's answer, from the engine, bounded.
 	Result json.RawMessage `json:"result,omitempty"`
+	// Next says how to change what was read.
+	Next *NextStep `json:"next,omitempty"`
 	// Version is the version read, or the new version a write saved.
 	Version     int64    `json:"version,omitempty"`
 	BaseVersion int64    `json:"base_version,omitempty"`
@@ -350,6 +355,12 @@ type Outcome struct {
 	Losses []Loss `json:"losses,omitempty"`
 	// ProposalID names the proposal of a proposed write.
 	ProposalID string `json:"proposal_id,omitempty"`
+}
+
+// NextStep is what a read adds for the change that usually follows it.
+type NextStep struct {
+	Hint    string                 `json:"hint"`
+	Schemas map[string]StartSchema `json:"schemas,omitempty"`
 }
 
 // Confirmation is one pending question to the person: run this exact call
