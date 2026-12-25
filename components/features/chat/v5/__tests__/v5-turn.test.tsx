@@ -12,6 +12,12 @@ vi.mock("@/hooks/use-chat-decision-answer", () => ({ useChatDecisionAnswer: () =
 vi.mock("../thread/v5-turn-actions", () => ({ V5TurnActions: ({ onAnswerAgain, meta }: { onAnswerAgain?: () => void; meta?: string | null }) => <div data-testid="actions">{onAnswerAgain && <button type="button" onClick={onAnswerAgain}>Answer again</button>}{meta}</div> }))
 
 import { useCraftAgentActivity } from "@/lib/craft-agent-activity"
+vi.mock("../../run-preflight", () => ({ useChatRunPreflight: () => ({}) }))
+vi.mock("../composer/v5-composer", () => ({ V5Composer: () => null }))
+vi.mock("../thread/v5-thread-header", () => ({ V5ThreadHeader: () => null }))
+vi.mock("../thread/v5-routine-origin", () => ({ V5RoutineOrigin: () => null }))
+import { V5ChatPanelSurface, type V5ChatPanelSurfaceProps } from "../v5-chat-panel-surface"
+import { useAppPublishing } from "../../artifact-context/projects/app-activity"
 import { V5Turn } from "../thread/v5-turn"
 import { messagesToTurns } from "@/hooks/use-chat"
 import { composeMessageWithAttachments } from "@/lib/attachment-message"
@@ -22,13 +28,45 @@ const part = (p: Partial<TurnPart> & Pick<TurnPart, "id" | "type">): TurnPart =>
 const base = { isLast: true, agentId: "a1", agentName: "Ledger", chatId: "c1", workspaceId: "w1", executionProfile: "trusted" as const, onCopy: async () => true }
 const t = (extra: Partial<ChatTurn>): ChatTurn => ({ id: "t1", role: "assistant", parts: [], timestamp: at, ...extra } as ChatTurn)
 
+it("hides Word and App activity while disconnected even if the run keeps streaming", () => {
+  const turn = t({ isStreaming: true, parts: [
+    part({ id: "c", type: "tool_call", content: "craft_call", metadata: { tool_name: "craft_call", input: { doc: "doc", tool: "insert_table" } } }),
+    part({ id: "p", type: "tool_call", content: "artifact_publish", metadata: { input: { slug: "weekly", base_version: 2 } } }),
+  ] })
+  const props: V5ChatPanelSurfaceProps = {
+    ...base, agentSlug: "ledger", agentMeta: null, sessionId: "c1", sessionKind: "direct", currentUserId: "u",
+    canChat: true, isPrivate: true, turns: [turn], turnKeys: ["t1"], isStreaming: true, stopping: false,
+    historyLoading: false, historyDenied: false, virtual: false, pinNonce: 0, lastUserTurnId: null,
+    connectionStatus: "connected", runView: { kind: "working", label: "" }, onFileClick: vi.fn(),
+    renderEntityCards: () => null, resolveAuthorName: () => null, suggestions: [], onPickSuggestion: vi.fn(),
+    suggestionsDisabled: false, onCommands: vi.fn(), onExport: vi.fn(), credentialWillAnswerAfter: false,
+    verifiedChatReadScope: true, unavailable: null, sharedRestrictedChat: false, threadFooter: null,
+    aboveComposer: null, composer: null, overlays: null,
+  }
+  function Activity() {
+    const word = useCraftAgentActivity("doc", "wordcraft", "w1")
+    const app = useAppPublishing("w1", "weekly", 2, [], new Map())
+    return <span data-testid="activity">{word}{app}</span>
+  }
+  const show = (status: string) => <><Activity /><V5ChatPanelSurface {...props} connectionStatus={status} /></>
+  const view = render(show("connected"))
+  const activity = screen.getByTestId("activity")
+  expect(activity).toHaveTextContent("Ledger is adding a table")
+  expect(activity).toHaveTextContent("saving the app")
+  view.rerender(show("disconnected"))
+  expect(activity).toBeEmptyDOMElement()
+  view.rerender(show("connected"))
+  expect(activity).toHaveTextContent("Ledger is adding a table")
+  expect(activity).toHaveTextContent("saving the app")
+})
+
 describe("V5Turn", () => {
-  it.each(["interrupted", "stopped", "stopping", "offline"] as const)("clears the current step on %s even with stale streaming data", state => {
+  it.each(["interrupted", "stopped", "stopping"] as const)("clears the current step on %s even with stale streaming data", state => {
     const turn = t({ isStreaming: true, parts: [part({ id: "c", type: "tool_call", content: "craft_call",
       metadata: { tool_name: "craft_call", input: { doc: "doc", tool: "insert_table" } } })] })
     function Activity() { return <span data-testid="step">{useCraftAgentActivity("doc", "wordcraft", "w1")}</span> }
-    const show = (end: boolean) => <><Activity /><V5Turn {...base} turn={{ ...turn, isStreaming: !(end && state === "offline") }} stopping={end && state === "stopping"}
-      runView={end && (state === "stopped" || state === "interrupted") ? { kind: state, label: "" } : { kind: "working", label: "" }} /></>
+    const show = (end: boolean) => <><Activity /><V5Turn {...base} turn={turn} stopping={end && state === "stopping"}
+      runView={end && state === "interrupted" ? { kind: state, label: "", canContinue: false } : end && state === "stopped" ? { kind: state, label: "" } : { kind: "working", label: "" }} /></>
     const view = render(show(false))
     expect(screen.getByTestId("step")).toHaveTextContent("Ledger is adding a table")
     view.rerender(show(true))

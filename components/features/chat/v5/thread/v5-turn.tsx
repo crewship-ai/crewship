@@ -90,6 +90,7 @@ export interface V5TurnProps {
   runView?: RunStateView
   /** Stop was pressed and the server has not confirmed it yet. */
   stopping?: boolean
+  connected?: boolean
   /** When the thread saw the current run start (the working line's clock). */
   workingSince?: WorkingClock
   onOpenAttachment?: (path: string) => void
@@ -223,7 +224,7 @@ function AssistantTurn(props: V5TurnProps) {
   const partialSaved = runView?.kind === "interrupted" && !!runView.savedNote
   const onContinue = runView?.kind === "interrupted" && !runView.canContinue ? undefined : props.onContinue
   const streaming = !!turn.isStreaming
-  const activityLive = streaming && !stopping && runView?.kind !== "interrupted" && runView?.kind !== "stopped"
+  const activityLive = props.connected !== false && streaming && !stopping && runView?.kind !== "interrupted" && runView?.kind !== "stopped"
     && turn.turnState !== "interrupted" && turn.turnState !== "cancelled" && !turn.metadata?.interrupted
   const artifactCards = useArtifactToolCardsEnabled()
   const sheetCards = useSheetCardsWorkspace() !== null
