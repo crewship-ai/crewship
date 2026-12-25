@@ -133,6 +133,9 @@ func TestFiltersThatAreRefused(t *testing.T) {
 		"true":              {column(true, "b", "c"), "", pick("TRUE"), "write it the same way first"},
 		"hidden by hand":    {strings.Replace(column("a", "b", "c"), `<row r="3">`, `<row r="3" hidden="1">`, 1), "", pick("a"), "hidden by hand"},
 		"counts what shows": {column("a", "b", Formula("SUBTOTAL(9,B2:B3)")), "", pick("a"), "counts only rows that show"},
+		"as it is saved":    {column("a", "b", Formula("_xlfn.AGGREGATE(9,5,B2:B3)")), "", pick("a"), "counts only rows that show"},
+		"another prefix":    {column("a", "b", Formula("_xlfn._xlws.AGGREGATE(9,5,B2:B3)")), "", pick("a"), "counts only rows that show"},
+		"its own prefix":    {column("a", "b", Formula("1+_xlws.AGGREGATE(9,5,B2:B3)")), "", pick("a"), "counts only rows that show"},
 		"merged rows":       {column("a", "b", "c"), `<mergeCells count="1"><mergeCell ref="A2:A3"/></mergeCells>`, pick("a"), "merged area"},
 		"no filter to stop": {column("a", "b", "c"), "", Filter{Off: true}, "has no filter"},
 		"one row":           {column("a", "b", "c"), "", Filter{Area: Area{1, 1, 1, 1}}, "at least one row below"},
@@ -144,6 +147,14 @@ func TestFiltersThatAreRefused(t *testing.T) {
 		if err := o.Sheets[0].Filterable(c.filter, nil, nil, false); err == nil || !strings.Contains(err.Error(), c.why) {
 			t.Errorf("%s: %v, want %s", what, err, c.why)
 		}
+	}
+	// A count of what shows may sit in a name that formulas use.
+	o, err := Read(t.Context(), gridBook(t, column("a", "b", Formula("IF(Shown=2,1,2)")), "", wb, `</sheets>`, `</sheets><definedNames><definedName name="Shown">SUBTOTAL(103,Sheet1!$A$2:$A$3)</definedName></definedNames>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Sheets[0].Filterable(pick("a"), nil, nil, false); err == nil || !strings.Contains(err.Error(), `the name "Shown" counts only rows that show`) {
+		t.Errorf("a name: %v", err)
 	}
 	// What the same change writes is what the filter sees.
 	written := []Cell{{1, 1, "H"}, {1, 2, "a"}, {1, 3, 7.0}, {1, 4, Formula("1+1")}}

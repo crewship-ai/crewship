@@ -710,3 +710,123 @@ func rewriteSheet(t *testing.T, file []byte, change func(string) string) []byte 
 	}
 	return out.Bytes()
 }
+
+// A formula may choose its cells by a value that the same call writes. The lines
+// are checked with that value too, or nothing is saved.
+func TestRealEngineLinesWithTheValuesWritten(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	base, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A2","values":[[10],[20],[30],[40],[50]]},{"at":"D1","values":[[0,"=IF(D1=1,INDEX(A2:A6,3),40)","=IF(Other!A1=1,INDEX(A2:A6,3),40)","=SUM(A2:A6)","=D9*2"]]}]},{"name":"Other","cells":[{"at":"A1","values":[[0]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const refused = "Send what is written in a call of its own first"
+	for name, tc := range map[string]struct{ request, refused, sum, base string }{
+		"beside it":                {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D1","values":[[1]]}]}`, "'Sheet1'!E1 from 30 to 40", "", ""},
+		"by a formula":             {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D1","values":[["=3-2"]]}]}`, "'Sheet1'!E1 from 30 to 40", "", ""},
+		"on another sheet":         {`{"sheet":"Sheet1","delete_rows":["3"]},{"sheet":"Other","cells":[{"at":"A1","values":[[1]]}]}`, "'Sheet1'!F1 from 30 to 40", "", ""},
+		"on one with another name": {`{"sheet":"Sheet1","delete_rows":["3"]},{"sheet":"Other","name":"Next","cells":[{"at":"A1","values":[[1]]}]}`, "'Sheet1'!F1 from 30 to 40", "", ""},
+		"an error":                 {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D8","values":[["=1/0"]]}]}`, "gives #DIV/0!", "", ""},
+		"a row put in":             {`{"sheet":"Sheet1","insert_rows":[{"before":3}],"cells":[{"at":"D1","values":[[1]]}]}`, "'Sheet1'!E1 from 30 to 20", "", ""},
+		"a value of the list":      {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"A2","values":[[11]]}]}`, "", "131", ""},
+		"a value that moved":       {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D8","values":[[7]]}]}`, "", "130", ""},
+		"one nobody reads":         {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"K1","values":[["=1/0"]]}]}`, "", "130", ""},
+		"in the new row":           {`{"sheet":"Sheet1","insert_rows":[{"before":3}],"cells":[{"at":"A3","values":[[5]]}]}`, "", "155", ""},
+		// D1 gives 1 before and after, but the formula that was there would give 0 beside the new F1.
+		"a formula with the same result": {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D1","values":[["=F1"]]},{"at":"F1","values":[[1]]}]}`, "'Sheet1'!E1 from 30 to 40", "",
+			`"=1-F1","=IF(D1*F1=1,INDEX(A2:A6,3),40)",0`},
+		"the same, read by a sum": {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D1","values":[["=F1"]]},{"at":"F1","values":[[1]]}]}`, "", "131",
+			`"=1-F1","=D1*F1",0,"=SUM(A2:A6)+E1"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			start, file := time.Now(), base.File
+			if tc.base != "" {
+				made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A2","values":[[10],[20],[30],[40],[50]]},{"at":"D1","values":[[`+tc.base+`]]}]}]}`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				file = made.File
+			}
+			out, err := editWorkbook(t, e, file, `{"sheets":[`+tc.request+`]}`)
+			t.Log(time.Since(start).Round(time.Millisecond), err)
+			if tc.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refused) || !strings.Contains(err.Error(), refused) {
+					t.Errorf("%v, want %s", err, tc.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(columnShown(t, out.File, 0, 7)); !strings.Contains(got, tc.sum) {
+				t.Errorf("the total is %q, want %s", got, tc.sum)
+			}
+		})
+	}
+}
+
+// A filter changes what SUBTOTAL gives, and that may choose the cell another
+// formula reads. Such a filter is refused, with rows in the same call or alone.
+func TestRealEngineLinesWithAFilter(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	const show, rows = `"filter":{"range":"A1:A6","show":[{"column":"A","values":["k10","k20"]}]}`, `"delete_rows":["4"]`
+	for name, tc := range map[string]struct{ formulas, request, refused string }{
+		"a cell chosen by it":   {`"=SUBTOTAL(103,A2:A6)","=IF(D1<5,INDEX(A2:A6,4),40)"`, `{"sheet":"Sheet1",` + rows + `,` + show + `}`, "'Sheet1'!D1 counts only rows that show"},
+		"in one formula":        {`0,"=IF(SUBTOTAL(103,A2:A6)<5,INDEX(A2:A6,4),40)"`, `{"sheet":"Sheet1",` + rows + `,` + show + `}`, "'Sheet1'!E1 counts only rows that show"},
+		"rows of another sheet": {`"=SUBTOTAL(103,A2:A6)",0`, `{"sheet":"Sheet1",` + show + `},{"sheet":"Other","insert_rows":[{"before":1}]}`, "'Sheet1'!D1 counts only rows that show"},
+		"the filter alone":      {`"=SUBTOTAL(103,A2:A6)",0`, `{"sheet":"Sheet1",` + show + `}`, "'Sheet1'!D1 counts only rows that show"},
+		"written now":           {`0,0`, `{"sheet":"Sheet1",` + rows + `,` + show + `,"cells":[{"at":"D1","values":[["=SUBTOTAL(103,A2:A5)"]]}]}`, "counts only rows that show"},
+		"no such formula":       {`"=COUNTA(A2:A6)","=D1*2"`, `{"sheet":"Sheet1",` + rows + `,` + show + `}`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Code"],["k10"],["k20"],["k30"],["k40"],["k50"]]},{"at":"D1","values":[[`+tc.formulas+`]]}]},{"name":"Other","cells":[{"at":"A1","values":[["=Sheet1!D1"]]}]}]}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = editWorkbook(t, e, made.File, `{"sheets":[`+tc.request+`]}`)
+			if t.Log(err); tc.refused == "" && err != nil || tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
+				t.Errorf("%v, want %q", err, tc.refused)
+			}
+		})
+	}
+	// Taking off a filter that hides rows is one too, when a person wrote the formula since.
+	made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Code"],["k10"],["k20"],["k30"]]}],"filter":{"range":"A1:A4","show":[{"column":"A","values":["k10"]}]}}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := e.Run(t.Context(), made.File, []sheetedit.Command{{ID: "range.setValues", Params: map[string]any{"range": "'Sheet1'!D1", "parse": false, "values": [][]any{{"=AGGREGATE(3,5,A2:A4)"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = editWorkbook(t, e, file, `{"sheets":[{"sheet":"Sheet1","delete_rows":["3"],"filter":{"delete":true}}]}`); err == nil || !strings.Contains(err.Error(), "counts only rows that show") {
+		t.Errorf("taken off: %v", err)
+	}
+}
+
+// A count of what shows, written on another sheet by the call that filters, has
+// its result by then, and the lines are looked at with it.
+func TestRealEngineLinesWithACountOnAnotherSheet(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	const count = `{"at":"D1","values":[["=SUBTOTAL(103,Sheet1!A2:A5)"]]}`
+	for name, tc := range map[string]struct{ reads, other, cells string }{
+		"another count":                {"Other!D1<5", `5,0`, count},
+		"the same count":               {"Other!D1*Other!E1=2", `2,0`, count + `,{"at":"E1","values":[[1]]}`},
+		"the same count, by a formula": {"Other!D1*Other!E1=2", `"=2-E1",0`, count + `,{"at":"E1","values":[[1]]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Code"],["k10"],["k20"],["k30"],["k40"],["k50"]]}]},{"name":"Other","cells":[{"at":"D1","values":[[`+tc.other+`]]}]}]}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if made, err = editWorkbook(t, e, made.File, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"E1","values":[["=IF(`+tc.reads+`,INDEX(A2:A6,4),40)"]]}]}]}`); err != nil {
+				t.Fatal(err)
+			}
+			_, err = editWorkbook(t, e, made.File, `{"sheets":[{"sheet":"Sheet1","delete_rows":["4"],"filter":{"range":"A1:A6","show":[{"column":"A","values":["k10","k20"]}]}},{"sheet":"Other","cells":[`+tc.cells+`]}]}`)
+			if err == nil || !strings.Contains(err.Error(), `'Sheet1'!E1 from "k40" to "k50"`) {
+				t.Errorf("%v", err)
+			}
+		})
+	}
+}
