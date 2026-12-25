@@ -1154,23 +1154,30 @@ describe("a save of a Craft file that got no answer is checked on the server", (
     expect(screen.getByRole("button", { name: "Download my version" })).toBeInTheDocument()
   })
 
-  // The edit access ended while the save was unknown, and the person took it again under a new generation.
-  const lostThenTaken = async () => {
-    const view = await mounted()
+  // The edit access ended while the save was unknown, and the person takes it again under a new generation.
+  const lostThenTaken = async (head: { version: string; bytes: Uint8Array }, onSaved?: (version: string) => void) => {
+    const view = await mounted(true, onSaved)
+    m.confirmTake.mockReset().mockResolvedValue(false)
     m.client.save.mockRejectedValueOnce(LOST)
     press(view.send, 1)
     await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
     m.client.lease.mockResolvedValue(lease(false))
     await act(async () => { events!("lease") })
+    m.client.read.mockResolvedValue({ ...head, fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
     m.client.leaseAction.mockResolvedValue({ ...lease(true), generation: "7" })
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Edit" })) })
+    return { ...view, take: () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "Edit" })) }) }
+  }
+
+  const takenAgain = async () => {
+    const view = await lostThenTaken({ version: "1", bytes: new Uint8Array([48]) })
+    await view.take()
     await waitFor(() => expect(view.statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: true, version: "1" }))
     return view
   }
 
   it("saves again after the edit access was taken again, although the server can't tell about the old save", async () => {
     // The server rules nothing out for an access that ended: it answers so every time.
-    const { statuses, send } = await lostThenTaken()
+    const { statuses, send } = await takenAgain()
     for (const [byte, base] of [[2, "1"], [3, "2"], [4, "3"]] as const) {
       const version = String(Number(base) + 1)
       m.client.save.mockResolvedValueOnce({ version })
@@ -1179,10 +1186,11 @@ describe("a save of a Craft file that got no answer is checked on the server", (
       expect(m.client.save.mock.calls.at(-1)![0]).toMatchObject({ baseVersion: base, generation: "7", bytes: new Uint8Array([byte]) })
     }
     expect(m.client.save).toHaveBeenCalledTimes(4)
+    expect(m.confirmTake).not.toHaveBeenCalled()
   })
 
   it("keeps the changes and their file when the old save was stored after all and the server refuses the new one", async () => {
-    const { statuses, send } = await lostThenTaken()
+    const { statuses, send } = await takenAgain()
     m.client.save.mockRejectedValue(new NativeSaveError("conflict"))
     press(send, 2)
     await waitFor(() => expect(text()).toContain("Not saved: the document changed since you opened it."))
@@ -1209,7 +1217,7 @@ describe("a save of a Craft file that got no answer is checked on the server", (
   it("still sends nothing while the server does not answer about the old save, also under a new edit access", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
-      const { send } = await lostThenTaken()
+      const { send } = await takenAgain()
       m.client.reconcile.mockReset().mockRejectedValue(Error("offline"))
       press(send, 2)
       await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
@@ -1217,6 +1225,318 @@ describe("a save of a Craft file that got no answer is checked on the server", (
       expect(text()).toContain("couldn't confirm the save")
       expect(m.client.save).toHaveBeenCalledOnce()
     } finally { vi.useRealTimers() }
+  })
+
+  it("goes on from the person's own version when only the answer to its save was lost", async () => {
+    const saved = vi.fn()
+    const { statuses, send, take } = await lostThenTaken({ version: "2", bytes: new Uint8Array([1]) }, saved)
+    send({ type: "dirty", dirty: true })
+    m.client.reconcile.mockResolvedValue({ version: "2" })
+    await take()
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: true, version: "2" }))
+    // Nobody else changed the document, so nothing is asked and the app keeps the later changes.
+    expect(m.confirmTake).not.toHaveBeenCalled()
+    expect(posted("open")).toHaveLength(1)
+    expect(saved.mock.calls).toEqual([["2"]])
+    m.client.save.mockResolvedValueOnce({ version: "3" })
+    press(send, 2)
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "3" }))
+    expect(sent(1)).toMatchObject({ baseVersion: "2", generation: "7" })
+  })
+
+  it("asks before another person's version replaces the changes, also when the own save is under it", async () => {
+    const { statuses, take } = await lostThenTaken({ version: "3", bytes: new Uint8Array([99]) })
+    m.client.reconcile.mockResolvedValue({ version: "2" })
+    await take()
+    await waitFor(() => expect(m.confirmTake).toHaveBeenCalledWith("3"))
+    expect(statuses.at(-1)).toMatchObject({ dirty: true })
+    expect(m.client.leaseAction).not.toHaveBeenCalled()
+  })
+
+  it("replaces and takes nothing while the server does not say whose the newer version is", async () => {
+    const { statuses, take } = await lostThenTaken({ version: "2", bytes: new Uint8Array([1]) })
+    m.client.reconcile.mockRejectedValue(Error("offline"))
+    await take()
+    await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledTimes(2))
+    expect(m.confirmTake).not.toHaveBeenCalled()
+    expect(m.client.leaseAction).not.toHaveBeenCalled()
+    expect(statuses.at(-1)).toMatchObject({ dirty: true, version: "1" })
+  })
+
+  describe("while taking over waits", () => {
+    const file = (version: string) => ({ version, bytes: new Uint8Array([Number(version)]), fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+    const later = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r }); return { promise, resolve: (value: T) => act(async () => resolve(value)) } }
+    const edit = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "Edit" })) })
+    const noLease = async () => { m.client.lease.mockResolvedValue(lease(false)); await act(async () => { events!("lease") }) }
+    const acquires = () => m.client.leaseAction.mock.calls.filter(c => c[0] === "acquire").length
+
+    it("does not go back to the own version when its save ends and another version opens during the check", async () => {
+      const { statuses, send } = await mounted()
+      m.confirmTake.mockReset().mockResolvedValue(false)
+      m.client.save.mockRejectedValueOnce(LOST)
+      const saving = later<unknown>(), asked = later<unknown>()
+      m.client.reconcile.mockImplementationOnce(() => saving.promise).mockImplementationOnce(() => asked.promise)
+      press(send, 1)
+      await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledOnce())
+      await noLease()
+      m.client.read.mockResolvedValueOnce(file("2")).mockResolvedValue(file("3"))
+      m.client.leaseAction.mockResolvedValue({ ...lease(true), generation: "7" })
+      await edit()
+      await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledTimes(2))
+      await saving.resolve({ version: "2" })
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "2" }))
+      await act(async () => { publishAgentVersion({ pageId: "p", version: "3" }) })
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "3" }))
+      await asked.resolve({ version: "2" })
+      await waitFor(() => expect(acquires()).toBe(1))
+      await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+      expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "3", savedVersion: "3" })
+      expect(m.confirmTake).not.toHaveBeenCalled()
+    })
+
+    it("opens the version saved last when the save ends and another one arrives before the edit access", async () => {
+      const { statuses, send } = await mounted()
+      m.confirmTake.mockReset().mockResolvedValue(false)
+      m.client.save.mockRejectedValueOnce(LOST)
+      const saving = later<unknown>(), acquired = later<unknown>()
+      m.client.reconcile.mockImplementationOnce(() => saving.promise).mockResolvedValue({ version: "2" })
+      press(send, 1)
+      await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledOnce())
+      await noLease()
+      m.client.read.mockResolvedValueOnce(file("2")).mockResolvedValue(file("3"))
+      m.client.leaseAction.mockImplementation(() => acquired.promise)
+      await edit()
+      await waitFor(() => expect(acquires()).toBe(1))
+      await saving.resolve({ version: "2" })
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "2" }))
+      await acquired.resolve({ ...lease(true), generation: "7" })
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: false, version: "3", savedVersion: "3" }))
+      expect(m.confirmTake).not.toHaveBeenCalled()
+    })
+
+    it("asks again for another version than the one agreed to, and gives the edit access back on No", async () => {
+      const { statuses, take } = await lostThenTaken({ version: "3", bytes: new Uint8Array([3]) })
+      m.confirmTake.mockReset().mockResolvedValueOnce(true).mockResolvedValue(false)
+      m.client.leaseAction.mockImplementation(async (action: string) => {
+        if (action !== "acquire") return lease(false)
+        m.client.read.mockResolvedValue(file("4"))
+        return { ...lease(true), generation: "7" }
+      })
+      await take()
+      await waitFor(() => expect(m.confirmTake.mock.calls).toEqual([["3"], ["4"]]))
+      await waitFor(() => expect(m.client.leaseAction).toHaveBeenLastCalledWith("release", { generation: "7" }, expect.anything()))
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: false, dirty: true, version: "1" }))
+      expect(posted("open")).toHaveLength(1)
+    })
+
+    it("gives the edit access back when the document can't be read under it", async () => {
+      const { statuses, take } = await lostThenTaken({ version: "1", bytes: new Uint8Array([48]) })
+      m.client.leaseAction.mockImplementation(async (action: string) => {
+        if (action !== "acquire") return lease(false)
+        m.client.read.mockRejectedValue(Error("offline"))
+        return { ...lease(true), generation: "7" }
+      })
+      await take()
+      await waitFor(() => expect(m.client.leaseAction).toHaveBeenLastCalledWith("release", { generation: "7" }, expect.anything()))
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: false, dirty: true, version: "1" }))
+    })
+
+    // Generation 7 is got, and during the second read the stream reports the person's own generation 8.
+    const superseded = async () => {
+      const view = await lostThenTaken({ version: "1", bytes: new Uint8Array([48]) })
+      let answer!: (value: unknown) => void, fail!: (cause: unknown) => void
+      const second = new Promise((resolve, reject) => { answer = resolve; fail = reject })
+      m.client.leaseAction.mockImplementation(async (action: string) => {
+        if (action !== "acquire") return lease(false)
+        m.client.read.mockImplementation(() => second)
+        return { ...lease(true), generation: "7" }
+      })
+      const reads = m.client.read.mock.calls.length
+      await view.take()
+      await waitFor(() => expect(m.client.read).toHaveBeenCalledTimes(reads + 2))
+      return { ...view, answer: (value: unknown) => act(async () => answer(value)), fail: () => act(async () => fail(Error("offline"))), eight: async () => {
+        m.client.lease.mockResolvedValue({ ...lease(true), generation: "8" })
+        await act(async () => { events!("lease") })
+        await waitFor(() => expect(view.statuses.at(-1)).toMatchObject({ holderIsMe: true }))
+      } }
+    }
+    const releases = () => m.client.leaseAction.mock.calls.filter(c => c[0] === "release").map(c => (c[1] as { generation: string }).generation)
+    const settle = () => act(async () => { await new Promise(r => setTimeout(r, 20)) })
+
+    it("never gives back a later generation, and keeps it, when the person declines", async () => {
+      const { statuses, answer, eight } = await superseded()
+      const asked = later<boolean>()
+      m.confirmTake.mockReset().mockImplementation(() => asked.promise)
+      await answer(file("4"))
+      await waitFor(() => expect(m.confirmTake).toHaveBeenCalledWith("4"))
+      await eight()
+      await asked.resolve(false)
+      await settle()
+      expect(releases()).toEqual([])
+      expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: true, version: "1" })
+    })
+
+    it("never gives back a later generation, and keeps it, when the second read fails", async () => {
+      const { statuses, fail, eight } = await superseded()
+      await eight()
+      await fail()
+      await settle()
+      expect(releases()).toEqual([])
+      expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: true, version: "1" })
+    })
+
+    it("does not drop the changes on a Yes that comes after the generation changed", async () => {
+      const { statuses, answer, eight } = await superseded()
+      const asked = later<boolean>()
+      m.confirmTake.mockReset().mockImplementation(() => asked.promise)
+      await answer(file("4"))
+      await waitFor(() => expect(m.confirmTake).toHaveBeenCalledWith("4"))
+      await eight()
+      await asked.resolve(true)
+      await settle()
+      expect(statuses.at(-1)).toMatchObject({ dirty: true, version: "1" })
+      expect(posted("open")).toHaveLength(1)
+    })
+
+    it("gives the edit access back only once, also when that fails", async () => {
+      const { answer } = await superseded()
+      m.confirmTake.mockReset().mockResolvedValue(false)
+      m.client.leaseAction.mockRejectedValue(Error("offline"))
+      await answer(file("4"))
+      await settle()
+      expect(releases()).toEqual(["7"])
+    })
+
+    it("does not lay a late answer to giving back over a newer state", async () => {
+      const { statuses, answer, eight } = await superseded()
+      m.confirmTake.mockReset().mockResolvedValue(false)
+      const released = later<unknown>()
+      m.client.leaseAction.mockImplementation(() => released.promise)
+      await answer(file("4"))
+      await waitFor(() => expect(releases()).toEqual(["7"]))
+      await eight()
+      await released.resolve(lease(false))
+      await settle()
+      expect(statuses.at(-1)).toMatchObject({ holderIsMe: true })
+    })
+
+    it("asks nothing after the editor closed during the check of the own save", async () => {
+      const { take } = await lostThenTaken({ version: "3", bytes: new Uint8Array([3]) })
+      const asked = later<unknown>()
+      m.client.reconcile.mockImplementation(() => asked.promise)
+      await take()
+      await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledTimes(2))
+      cleanup()
+      await asked.resolve({ version: "2" })
+      await settle()
+      expect(m.confirmTake).not.toHaveBeenCalled()
+    })
+
+    // The answer to acquire (generation 7) is late; the stream reports `news` first.
+    const lateAcquire = async (news: Record<string, unknown>, then = news) => {
+      const view = await lostThenTaken({ version: "1", bytes: new Uint8Array([48]) })
+      m.confirmTake.mockReset().mockResolvedValue(true)
+      const acquired = later<unknown>()
+      m.client.leaseAction.mockImplementation((action: string) => action === "acquire" ? acquired.promise : Promise.resolve(lease(false)))
+      await view.take()
+      await waitFor(() => expect(acquires()).toBe(1))
+      m.client.read.mockResolvedValue(file("4"))
+      m.client.lease.mockResolvedValueOnce(news).mockResolvedValue(then)
+      await act(async () => { events!("lease") })
+      port.postMessage.mockClear()
+      await acquired.resolve({ ...lease(true), generation: "7" })
+      await settle()
+      return view
+    }
+    const anothers = (generation: string | null) => ({ ...lease(false), generation, holder: { display_name: "Eva", kind: "human" } })
+
+    it.each([["with its generation", "8"], ["without a generation", null]])("keeps the changes and grants no edit access when another person's lease was reported first, %s", async (_, generation) => {
+      const { statuses, send } = await lateAcquire(anothers(generation))
+      expect(statuses.at(-1)).toMatchObject({ holderIsMe: false, editing: false, dirty: true, version: "1" })
+      expect(posted("open")).toEqual([])
+      expect(posted("set-access").filter(x => x.readOnly === false)).toEqual([])
+      expect(m.confirmTake).not.toHaveBeenCalled()
+      // Nor can the app save: the server is not even asked.
+      send({ type: "save", bytes: new Uint8Array([5]).buffer })
+      await settle()
+      expect(m.client.save).toHaveBeenCalledOnce()
+    })
+
+    it("goes on when the server confirms the edit access after unclear news", async () => {
+      const { statuses } = await lateAcquire(lease(false), { ...lease(true), generation: "7" })
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: false, version: "4" }))
+      expect(m.confirmTake).toHaveBeenCalledWith("4")
+      expect(releases()).toEqual([])
+    })
+
+    // Held, but no longer allowed to write: the server reports the two apart.
+    const held = (canWrite: boolean) => ({ ...lease(true), generation: "7", can_write: canWrite, can_edit: canWrite })
+    const writes = () => posted("set-access").filter(x => x.readOnly === false)
+
+    it("keeps the changes and grants nothing when the right to write was lost before the late answer", async () => {
+      const { statuses } = await lateAcquire(held(false))
+      expect(statuses.at(-1)).toMatchObject({ editing: false, dirty: true, version: "1" })
+      expect(posted("open")).toEqual([])
+      expect(writes()).toEqual([])
+      expect(m.confirmTake).not.toHaveBeenCalled()
+      // It is held all the same, so it goes back.
+      expect(releases()).toEqual(["7"])
+    })
+
+    it("goes on when the server confirms the right to write after such news", async () => {
+      const { statuses } = await lateAcquire(held(false), held(true))
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, editing: true, dirty: false, version: "4" }))
+      expect(releases()).toEqual([])
+    })
+
+    const lostWhileAsked = async (then: Record<string, unknown>) => {
+      const view = await superseded()
+      const asked = later<boolean>()
+      m.confirmTake.mockReset().mockImplementation(() => asked.promise)
+      await view.answer(file("4"))
+      await waitFor(() => expect(m.confirmTake).toHaveBeenCalledWith("4"))
+      port.postMessage.mockClear()
+      m.client.lease.mockReset().mockResolvedValueOnce(held(false)).mockResolvedValue(then)
+      await act(async () => { events!("lease") })
+      await asked.resolve(true)
+      await settle()
+      return view
+    }
+
+    it("keeps the changes on a Yes that comes after the right to write was lost", async () => {
+      const { statuses } = await lostWhileAsked(held(false))
+      expect(statuses.at(-1)).toMatchObject({ editing: false, dirty: true, version: "1" })
+      expect(posted("open")).toEqual([])
+      expect(writes()).toEqual([])
+      expect(releases()).toEqual(["7"])
+    })
+
+    it("opens the version agreed to, without asking twice, when the server confirms the right to write", async () => {
+      const { statuses } = await lostWhileAsked(held(true))
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: false, version: "4" }))
+      expect(m.confirmTake).toHaveBeenCalledOnce()
+      expect(releases()).toEqual([])
+    })
+
+    it("takes over once on a double click, and keeps what is typed afterwards", async () => {
+      const { statuses, send } = await mounted()
+      await noLease()
+      m.client.read.mockResolvedValue(file("2"))
+      const first = later<unknown>(), second = later<unknown>()
+      m.client.leaseAction.mockImplementationOnce(() => second.promise).mockImplementationOnce(() => first.promise)
+      await edit(); await edit()
+      // Whichever request is answered first, the other one comes late.
+      await first.resolve({ ...lease(true), generation: "7" })
+      if (acquires() === 1) await second.resolve({ ...lease(true), generation: "7" })
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true }))
+      const opened = posted("open").length
+      send({ type: "dirty", dirty: true })
+      await second.resolve({ ...lease(true), generation: "7" })
+      await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+      expect(statuses.at(-1)).toMatchObject({ dirty: true, version: "2" })
+      expect(posted("open")).toHaveLength(opened)
+      expect(acquires()).toBe(1)
+    })
   })
 
   it("asks nothing after a clear refusal", async () => {
