@@ -2,6 +2,7 @@ package restrictedworkflow
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -292,19 +293,30 @@ func (s *Service) commitFailure(clean context.Context, j job, a dispatch.Assignm
 }
 func (s *Service) Result(ctx context.Context, user, workspace, id string) (Result, error) {
 	var result Result
-	j, err := s.loadReceipt(ctx, id)
-	if err != nil || j.Principal != user || j.Workspace != workspace {
+	j, err := s.load(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
 		return result, ErrDenied
+	}
+	if err != nil {
+		return result, err
+	}
+	if j.Principal != user || j.Workspace != workspace {
+		return result, ErrDenied
+	}
+	state, stateErr := s.receiptState(ctx, j)
+	if state == "needs_reconciliation" {
+		j.State = state
 	}
 	handle, err := encryption.Decrypt(j.Handle)
 	if err != nil || s.checkJob(ctx, s.db, j, handle) != nil {
 		return result, ErrDenied
 	}
-	result = Result{ID: j.ID, State: j.State, CreatedAt: j.Created, Outputs: map[string]string{}}
-	result.State, err = s.receiptState(ctx, j)
-	if err != nil {
-		return Result{}, err
+	// A temporary failure is distinguishable only after verifying ownership
+	// and current access. No cached output may escape without a receipt.
+	if stateErr != nil {
+		return result, stateErr
 	}
+	result = Result{ID: j.ID, State: state, CreatedAt: j.Created, Outputs: map[string]string{}}
 	if result.State == "completed" {
 		result.Outputs, err = s.readGraphOutputs(ctx, j)
 		if err != nil {

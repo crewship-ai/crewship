@@ -259,3 +259,79 @@ func TestOneTimeStartKeyScope(t *testing.T) {
 		}
 	}
 }
+
+func TestOneTimeStartConcurrentReplayAndConflict(t *testing.T) {
+	h, user, ws := newPipelineHandlerForCRUDTest(t)
+	newHandler := func() *PipelineHandler {
+		next := NewPipelineHandler(h.db, h.logger, nil, nil)
+		next.SetRunner(&stubRunner{output: "unused"})
+		next.SetRunStore(pipeline.NewRunStore(h.db))
+		return next
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	in := pipeline.SaveInput{WorkspaceID: ws, Slug: "overlap", Name: "Overlap", DefinitionJSON: `{"name":"overlap","agentless":true,"steps":[]}`, LastTestRunAt: &now, LastTestRunPassed: true}
+	if _, err := h.store.Save(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	at := now.Add(time.Hour)
+	post := func(handler *PipelineHandler, role, when, fields string) *httptest.ResponseRecorder {
+		body := `{"fire_at":"` + when + `"` + fields + `}`
+		r := withWorkspaceUser(httptest.NewRequest("POST", "/run", strings.NewReader(body)), user, ws, role)
+		r.SetPathValue("slug", in.Slug)
+		r.Header.Set("Idempotency-Key", "lost-response")
+		rec := httptest.NewRecorder()
+		handler.Run(rec, r)
+		return rec
+	}
+	when := at.Format(time.RFC3339)
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func(handler *PipelineHandler) { responses <- post(handler, "OWNER", when, "") }(newHandler())
+	}
+	first, second := <-responses, <-responses
+	if first.Code != 202 || second.Code != 202 || first.Body.String() != second.Body.String() {
+		t.Fatalf("concurrent starts: %d %s / %d %s", first.Code, first.Body, second.Code, second.Body)
+	}
+	var receipt struct {
+		ID string `json:"pending_id"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &receipt); err != nil || receipt.ID == "" {
+		t.Fatal("missing pending ID")
+	}
+	in.DefinitionJSON = `{"name":"overlap","agentless":true,"description":"new head","steps":[]}`
+	if _, err := h.store.Save(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newHandler()
+	check := func(role, stamp, fields string, want int) string {
+		t.Helper()
+		rec := post(restarted, role, stamp, fields)
+		if rec.Code != want {
+			t.Fatalf("%s %s: got %d %s, want %d", stamp, fields, rec.Code, rec.Body, want)
+		}
+		return rec.Body.String()
+	}
+	if got := check("OWNER", at.In(time.FixedZone("other", 3600)).Format(time.RFC3339), "", 202); got != first.Body.String() {
+		t.Fatalf("new receipt: %s", got)
+	}
+	check("MEMBER", when, "", 403)
+	check("OWNER", "bad", "", 400)
+	check("OWNER", when, `,"ttl_seconds":1`, 400)
+	check("OWNER", at.Add(time.Second).Format(time.RFC3339), "", 409)
+	for _, change := range []string{`,"inputs":{"x":1}`, `,"tags":["other"]`, `,"metadata":{"a":1}`, `,"tier_override":"fast"`, `,"priority":5`, `,"pinned_version":2`} {
+		check("OWNER", when, change, 409)
+	}
+	past := now.Add(-time.Hour).Format(time.RFC3339)
+	if _, err := h.db.ExecContext(t.Context(), `UPDATE pending_runs SET fire_at=?,status='fired',reason_code='recovery_unknown' WHERE id=?`, past, receipt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := check("OWNER", past, "", 202); !strings.Contains(got, "UNKNOWN") {
+		t.Fatalf("uncertain start: %s", got)
+	}
+	if _, err := h.db.ExecContext(t.Context(), `UPDATE pending_runs SET fired_run_id='run-done' WHERE id=?`, receipt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := check("OWNER", past, "", 200); !strings.Contains(got, "run-done") {
+		t.Fatalf("missing run link: %s", got)
+	}
+}

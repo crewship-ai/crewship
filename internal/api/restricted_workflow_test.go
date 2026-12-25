@@ -153,6 +153,17 @@ func TestRestrictedOrdinaryRoutineAndDeclaredPageUsePrivateQueue(t *testing.T) {
 			t.Fatalf("foreign list/count %d %s", list.Code, list.Body.String())
 		}
 	}
+	// A missing dispatch receipt cannot make an authorized result look revoked.
+	// Keep the foreign caller indistinguishable from an unknown job.
+	execOrFatal(t, db, `ALTER TABLE work_items RENAME TO unavailable_work_items`)
+	resultURL := "/api/v1/workspaces/" + workspace + "/restricted-routine-runs/" + jobs["wf-h1"]
+	for actor, want := range map[string]int{"wf-h1": 503, "wf-h2": 404} {
+		rec := request(actor, http.MethodGet, resultURL, "")
+		if rec.Code != want || strings.Contains(rec.Body.String(), "answer-") {
+			t.Fatalf("receipt outage for %s: %d %s", actor, rec.Code, rec.Body.String())
+		}
+	}
+	execOrFatal(t, db, `ALTER TABLE unavailable_work_items RENAME TO work_items`)
 	// Neither execution metadata nor a broad actor can be selected by task JSON.
 	for _, body := range []string{`{"inputs":{"task":"x"},"principal":"wf-h2"}`, `{"inputs":{"task":"x"},"metadata":{"handle":"fake"}}`, `{"inputs":{"task":"x"},"tier_override":"smart"}`} {
 		if rec := request("wf-h1", http.MethodPost, manualPath, body); rec.Code != 400 {
