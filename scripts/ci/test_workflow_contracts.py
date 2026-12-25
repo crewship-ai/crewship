@@ -1122,10 +1122,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(workflow['on']['push']['branches'], ['main'])
         for path in inputs(key):
             self.assertIn(path, paths)
-            # The release recipe itself is built and checked by ci.yml.
-            if path != 'tools/craft-components/**':
-                self.assertIn(path, checked)
-        self.assertIn('tools/craft-components/candidate/**', checked)
+            self.assertIn(path, checked)
         # Every later check runs in a pull request whether the package was cached or not.
         self.assertNotIn('if', workflow['jobs']['catalog'])
         self.assertEqual(workflow['jobs']['qualify']['if'], "github.event_name != 'push'")

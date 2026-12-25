@@ -14,7 +14,7 @@ on:
       - 'internal/api/sheet_recalculation_real_test.go'
       - 'internal/craftsession/recalculate*.go'
       - 'internal/sheetresults/**'
-      - 'tools/craft-components/candidate/**'
+      - 'tools/craft-components/**'
       - 'scripts/build-craft-components.py'
       - 'scripts/build-mooring-runtime.py'
       - 'scripts/check-craft-packages.sh'
