@@ -229,3 +229,64 @@ func TestPageBuildRetriesOnlyResult(t *testing.T) {
 		})
 	}
 }
+
+func TestPageBuildIsolatesUnwritableResult(t *testing.T) {
+	h, _, _, ws, user := newPagesFixture(t)
+	const other = "second-workspace"
+	mustExec(t, h.db, `INSERT INTO workspaces(id,name,slug) VALUES(?,'Second','second')`, other)
+	mustExec(t, h.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m2',?,?,'OWNER')`, other, user)
+	mustExec(t, h.db, `INSERT INTO crews(id,workspace_id,name,slug) VALUES('other-lookout',?,'Lookout','lookout')`, other)
+	h.SetProjectStore(&pages.ProjectStore{Directory: t.TempDir()})
+	worker := &testPageBuilder{release: make(chan struct{})}
+	h.SetBuildWorker(worker, &pagebuild.Store{Directory: t.TempDir()})
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	h.builds.resultCtx = ctx
+	for _, space := range []string{ws, other} {
+		pagesCreate(t, h, space, user, "health")
+		if w := projectPut(t, h, space, user, "OWNER", "health", 0, projectTestSource()); w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+	}
+	start := func(space string) string {
+		w := buildRequest(t, h, "POST", "/", space, user, "OWNER", `{"expected_revision":1}`)
+		var job pageBuildRecord
+		if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &job) != nil || job.ID == "" {
+			t.Fatalf("start %s: %d %s", space, w.Code, w.Body)
+		}
+		return job.ID
+	}
+	a := start(ws)
+	mustExec(t, h.db, `CREATE TABLE blocked_build(id TEXT)`)
+	mustExec(t, h.db, `INSERT INTO blocked_build VALUES(?)`, a)
+	mustExec(t, h.db, `CREATE TRIGGER blocked_result BEFORE UPDATE ON page_project_builds WHEN OLD.id IN (SELECT id FROM blocked_build) BEGIN SELECT RAISE(FAIL,'blocked result'); END`)
+	close(worker.release)
+	wait := func(check func() bool) {
+		deadline := time.Now().Add(4 * time.Second)
+		for !check() && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	wait(func() bool { return len(h.builds.slot) == 0 })
+	b := start(other)
+	state := func(id string) string {
+		var s string
+		if err := h.db.QueryRow("SELECT state FROM page_project_builds WHERE id=?", id).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	wait(func() bool { return state(b) == "ready" })
+	if state(b) != "ready" || state(a) != "running" || worker.calls.Load() != 2 {
+		t.Fatal("result retries interfered with another workspace")
+	}
+	stop()
+	mustExec(t, h.db, `UPDATE page_project_builds SET state='running' WHERE id=?`, b)
+	if err := h.recoverPageBuilds(t.Context()); err != nil || state(b) != "interrupted" || state(a) != "running" {
+		t.Fatalf("restart recovery failed: %v", err)
+	}
+	mustExec(t, h.db, `DROP TRIGGER blocked_result`)
+	if err := h.recoverPageBuilds(t.Context()); err != nil || state(a) != "interrupted" {
+		t.Fatalf("remaining row: %v", err)
+	}
+}
