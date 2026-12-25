@@ -409,6 +409,7 @@ POST /api/v1/pages/{slug}/artifact/proposals/{proposal} roleInline
 POST /api/v1/pages/{slug}/artifact/restore roleInline
 POST /api/v1/pages/{slug}/artifact/share roleInline
 POST /api/v1/pages/{slug}/artifact/versions roleInline
+POST /api/v1/pages/{slug}/craft/document/action roleSelf
 POST /api/v1/pages/{slug}/craft/document/calculation roleSelf
 POST /api/v1/pages/{slug}/craft/document/import roleSelf
 POST /api/v1/pages/{slug}/craft/document/migrate-workbook roleSelf
