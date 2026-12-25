@@ -244,3 +244,44 @@ it("keeps an automatic document hint queueable", () => {
   expect(sends()[0].queue_if_busy).toBe(true)
   expect(sends()[0].document_choice).toBeUndefined()
 })
+
+it.each(["late", "retry", "new text", "new document", "silent"])("tracks unconfirmed document sends by identity: %s", async mode => {
+  vi.useFakeTimers()
+  try {
+    const { result } = renderHook(() => useChat({ wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1" }))
+    const late = vi.fn()
+    const submit = (text: string, page: string, callback: () => void) => {
+      act(() => { result.current.sendMessage(text, { open_document: { page_id: page, view: "viewing" } }, callback) })
+    }
+    submit("Read", "budget", late)
+    const first = sends()[0]
+    expect(first.client_message_id).toEqual(expect.any(String))
+    act(() => { vi.advanceTimersByTime(16000) })
+    expect(late).not.toHaveBeenCalled()
+    expect(sends()).toHaveLength(1)
+    if (mode === "silent") {
+      act(() => { vi.advanceTimersByTime(60000) })
+      expect(sends()).toHaveLength(1)
+      expect(late).not.toHaveBeenCalled()
+      return
+    }
+    const next = vi.fn()
+    if (mode !== "late") {
+      submit(mode === "new text" ? "Summarize" : "Read", mode === "new document" ? "other" : "budget", next)
+      const second = sends()[1]
+      expect(second.receipt_id).not.toBe(first.receipt_id)
+      if (mode === "retry") {
+        expect(second.client_message_id).toBe(first.client_message_id)
+        act(() => transport.onMessage?.({ type: "message_accepted", channel: "session:chat-1", payload: {
+          session_id: "chat-1", duplicate: true, status: "saved", message_id: "m1", receipt_id: second.receipt_id, client_message_id: first.client_message_id,
+        } }))
+        expect(result.current.isStreaming).toBe(false)
+        expect(result.current.turns).toHaveLength(0)
+      } else expect(second.client_message_id).not.toBe(first.client_message_id)
+    }
+    act(() => transport.onMessage?.({ type: "sheet_send_accepted", channel: "session:chat-1", payload: { receipt_id: first.receipt_id } }))
+    expect(late).toHaveBeenCalledTimes(mode === "retry" ? 0 : 1)
+    expect(next).not.toHaveBeenCalled()
+    if (mode.startsWith("new")) expect(result.current.isStreaming).toBe(true)
+  } finally { vi.useRealTimers() }
+})

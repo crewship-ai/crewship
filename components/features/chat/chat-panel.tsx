@@ -692,7 +692,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     setProjectInputSelection({ scope: projectInputScope, ids })
   }, [projectInputScope])
   useEffect(() => { setProjectInputSelection({ scope: projectInputScope, ids: [] }) }, [projectInputScope])
-  const sendMessageWithPage = useCallback((text: string, metadata?: Record<string, unknown>, explicit = false) => {
+  const documentDraftRef = useRef<(() => () => boolean) | null>(null)
+  const sendMessageWithPage = useCallback((text: string, metadata?: Record<string, unknown>, explicit: boolean | (() => void) = false) => {
     if (!canChat || waitingForSignIn) return false
     // P1b: the document open beside this chat goes with the message (checked by the server, never a write grant).
     metadata = withOpenDocument(sessionId, metadata)
@@ -718,7 +719,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         if (pendingPageSendRef.current === pendingText) pendingPageSendRef.current = null
       }
       let sent
-      try { sent = explicit ? sendMessage(text, withPage, true) : sendMessage(text, withPage) }
+      try { sent = explicit ? sendMessage(text, withPage, explicit) : sendMessage(text, withPage) }
       catch (error) { clearPending(); throw error }
       if (sent instanceof Promise) return sent.then((accepted) => {
         if (!accepted) clearPending()
@@ -736,12 +737,12 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       const id = held && held.text === text ? held.id : randomUUIDv4()
       proposalSubmission.current = { text, id }
       const intent = { ...metadata, document_iteration_intent: proposalIntent(proposalRequest, id) }
-      const sent = explicit ? sendMessage(text, intent, true) : sendMessage(text, intent)
+      const sent = explicit ? sendMessage(text, intent, explicit) : sendMessage(text, intent)
       const settle = (accepted: boolean) => { if (accepted) setProposalRemoved(true); else toast.error(NOT_CONNECTED_KEPT); return accepted }
       if (sent instanceof Promise) return sent.then(settle)
       return settle(sent !== false)
     } else {
-      const sent = explicit ? sendMessage(text, metadata, true) : metadata ? sendMessage(text, metadata) : sendMessage(text)
+      const sent = explicit ? sendMessage(text, metadata, explicit) : metadata ? sendMessage(text, metadata) : sendMessage(text)
       if (sent === false) toast.error(NOT_CONNECTED_KEPT)
       return sent
     }
@@ -918,8 +919,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // Sheets of this message that could not be made, and the wait of a message held for them.
   const sheetsFailed = useRef(new Set<string>()), sheetHold = useRef<AbortController | null>(null), sheetOfferIds = useRef(new Set<string>())
   // Filled below, where the Sheet beside the chat is known; only the composer's own send reads it.
-  const attached = useRef<Pick<ReturnType<typeof useDocumentOffer>, "selected" | "consume"> | null>(null)
-  const sheetMessageRef = useRef<{ phone?: string; version?: string; consumePick(): void } & Pick<ReturnType<typeof useSheetMessage>, "metadata" | "sent" | "stale" | "requireConsent">>({
+  const attached = useRef<Pick<ReturnType<typeof useDocumentOffer>, "selected" | "selection" | "consume"> | null>(null)
+  const sheetMessageRef = useRef<{ phone?: string; pick?: object | null; version?: string; consumePick(): void } & Pick<ReturnType<typeof useSheetMessage>, "metadata" | "sent" | "stale" | "requireConsent">>({
     metadata: () => undefined, sent: () => {}, consumePick: () => {}, stale: false, requireConsent: () => {},
   })
   // The Sheet the message should carry, still opening: its version is not known yet, and nothing else stops it.
@@ -1047,7 +1048,17 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       }
     }
     recheckSheetConsent.current = refs ? sheet.requireConsent : null
-    const sent = outgoing ? sendMessageWithPage(text, outgoing, Boolean(selected || sheet.phone)) : sendMessageWithPage(text)
+    const explicit = Boolean(selected || sheet.phone)
+    const capture = explicit ? documentDraftRef.current : null
+    const clearDraft = capture?.()
+    const late = () => {
+      const current = sheetMessageRef.current
+      if (choice?.selection !== attached.current?.selection || current.pick !== sheet.pick ||
+        current.phone !== sheet.phone || current.version !== sheet.version ||
+        JSON.stringify(current.metadata()) !== JSON.stringify(refs)) return
+      if (clearDraft?.()) markSent()
+    }
+    const sent = outgoing ? sendMessageWithPage(text, outgoing, clearDraft ? late : explicit) : sendMessageWithPage(text)
     if (sent instanceof Promise) return sent.then((accepted) => {
       if (accepted) markSent()
       return accepted
@@ -1646,7 +1657,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const agentEditsError = agentEdits.error
   useEffect(() => { if (agentEditsError) toast.error(agentEditsError) }, [agentEditsError])
   attached.current = offer
-  sheetMessageRef.current = { ...sheetMessage, phone: phoneSheet && phoneSheet === sheetForMessage ? phoneSheet : undefined, version: sheetSeenVersion,
+  sheetMessageRef.current = { ...sheetMessage, pick: phonePick, phone: phoneSheet && phoneSheet === sheetForMessage ? phoneSheet : undefined, version: sheetSeenVersion,
     // A delayed acknowledgement belongs to the submitted pick, never its replacement.
     consumePick: () => {
       if (phonePick && phoneSheet === sheetForMessage && phoneSheet) setPhonePick(current => current === phonePick ? null : current)
@@ -1738,7 +1749,14 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       // The same Sheet opened again (from a card, from Files) keeps its one editor and what it knows of its chat file.
       setSheet(previous => ({ pageId, scope: artifactScope, shown: true, file: file ?? (previous?.pageId === pageId && previous.scope === artifactScope ? previous.file : undefined) }))
       if (currentUserId && workspaceId && sessionId) rememberConversationSheet({ userId: currentUserId, workspaceId, chatId: sessionId }, pageId)
-      if (byPerson) setSheetDetached(null)
+      if (byPerson) {
+        setSheetDetached(null)
+        if (design === "v5") {
+          const drawer = useDrawerStore.getState()
+          if (drawer.activeTab === "memory" || drawer.activeTab === "work") drawer.setActiveTab("artifacts")
+          drawer.setOpen(true)
+        }
+      }
     }
     const show = () => {
       if (currentTop.current !== v5AttachmentShown) return
@@ -1763,7 +1781,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
     // The Sheet takes the place of an open App, which may still be sending photos.
     if (navigationAllowed(show)) show()
-  }, [sheetSession, phoneSheetSession, artifactScope, currentUserId, workspaceId, sessionId, v5AttachmentShown, clearTopDocument])
+  }, [design, sheetSession, phoneSheetSession, artifactScope, currentUserId, workspaceId, sessionId, v5AttachmentShown, clearTopDocument])
   const sendAgain = (() => {
     if (!canChat || isStreaming || !notRunId) return undefined
     const turnId = `notrun-${notRunId}`
@@ -1773,7 +1791,6 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     if (approvedSavedRetry !== savedRetryKey || !refs) return undefined
     return { turnId, run: () => {
       const submitted = sheetMessageRef.current
-      const sent = resendNotRun(notRunId, refs, Boolean(submitted.phone))
       const finish = (accepted: boolean) => {
         if (!accepted) return
         submitted.consumePick()
@@ -1781,6 +1798,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         setApprovedSavedRetry(current => current === savedRetryKey ? null : current)
         if (seenSavedRefusal.current === savedRetryKey) seenSavedRefusal.current = null
       }
+      const sent = resendNotRun(notRunId, refs, submitted.phone ? () => finish(true) : false)
       if (sent instanceof Promise) void sent.then(finish)
       else finish(sent)
     } }
@@ -2518,7 +2536,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           <FollowUps prompts={[]} onPick={handleSuggestionClick} forms={askFormList} onPickForm={handleFormClick} disabled={creatingSession}
             show={canChat && !isStreaming && !hasStagedAttachment && turns.length > 0 && turns[turns.length - 1].role === "assistant"} />
         </>}
-        composer={canChat ? <ChatComposer
+        composer={canChat ? <ChatComposer documentDraftRef={documentDraftRef}
           agentId={agentId}
           sessionId={sessionId}
           agentName={agentName}
@@ -2652,7 +2670,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             {sheetChip}{docChip}{offer.chip}{resultAction}
             {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && <RunPreflight key={chatReadScope} chatId={sessionId} workspaceId={workspaceId} userId={currentUserId} enabled />}
           </div>
-          {canChat ? <ChatComposer
+          {canChat ? <ChatComposer documentDraftRef={documentDraftRef}
             agentId={agentId}
             sessionId={sessionId}
             agentName={agentName}
@@ -2800,7 +2818,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         {sheetFileRows}
         {sheetChip}{docChip}{offer.chip}{resultAction}
         {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && <RunPreflight key={chatReadScope} chatId={sessionId} workspaceId={workspaceId} userId={currentUserId} enabled />}
-        {canChat ? <ChatComposer
+        {canChat ? <ChatComposer documentDraftRef={documentDraftRef}
           agentId={agentId}
           sessionId={sessionId}
           agentName={agentName}

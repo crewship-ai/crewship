@@ -30,11 +30,13 @@ vi.mock("../right-drawer", () => ({ RightDrawer: ({ children }: { children: Reac
 vi.mock("../right-panel", () => ({ RightPanel: () => null }))
 vi.mock("../artifact/artifact-pane", () => ({ ArtifactPane: () => null }))
 vi.mock("../composer/slash-palette", () => ({ SlashPalette: () => null }))
+const lateDraft = vi.hoisted(() => ({ clear: vi.fn(), enabled: false }))
 const intake = vi.hoisted(() => ({ take: null as null | ((files: File[]) => File[]) }))
 vi.mock("../artifact-context/sheet/sheet-from-file", () => ({ SheetFromFileRow: ({ file }: { file: File }) => <p data-testid="sheet-offer">{file.name}</p> }))
 vi.mock("../composer/chat-composer", async () => {
   const { useSheetIntake } = await import("../artifact-context/sheet/sheet-intake")
-  return { ChatComposer: ({ sendMessage }: { sendMessage: (text: string, metadata?: Record<string, unknown>) => unknown }) => {
+  return { ChatComposer: ({ sendMessage, documentDraftRef }: { documentDraftRef: { current: (() => () => boolean) | null }; sendMessage: (text: string, metadata?: Record<string, unknown>) => unknown }) => {
+    documentDraftRef.current = lateDraft.enabled ? () => lateDraft.clear : null
     intake.take = useSheetIntake()
     return <button type="button" onClick={() => void (extra.metadata ? sendMessage("Update it", extra.metadata) : sendMessage("Update it"))}>Send message</button>
   } }
@@ -479,6 +481,25 @@ describe("on a phone, where no Sheet is open beside the chat", () => {
     expect(screen.getByRole("group", { name: "Sheet for this message" })).toBeVisible()
   })
 
+  it.each(["unchanged", "new text", "new selection", "no receipt"])("protects the mobile draft after timeout: %s", async mode => {
+    lateDraft.enabled = true
+    lateDraft.clear.mockReset().mockReturnValue(mode !== "new text")
+    try {
+      await choose()
+      chat.sendMessage.mockReturnValueOnce(Promise.resolve(false))
+      await act(async () => send())
+      const late = chat.sendMessage.mock.calls[0][2]
+      expect(late).toBeTypeOf("function")
+      if (mode === "new selection") {
+        fireEvent.click(screen.getByRole("button", { name: "Remove Quarterly plan from this message" }))
+        fireEvent.click(screen.getByRole("button", { name: "Use Quarterly plan with the next message" }))
+      }
+      if (mode !== "no receipt") act(() => late())
+      expect(lateDraft.clear).toHaveBeenCalledTimes(mode === "unchanged" || mode === "new text" ? 1 : 0)
+      expect(Boolean(screen.queryByRole("group", { name: "Sheet for this message" }))).toBe(mode !== "unchanged")
+    } finally { lateDraft.enabled = false }
+  })
+
   it("keeps a phone choice as read-only context when edits are off", async () => {
     const toggle = await choose()
     fireEvent.click(toggle)
@@ -631,4 +652,13 @@ it("keeps a dirty Sheet mounted until its draft is protected before opening anot
   openSecond()
   await act(async () => { finishCapture(true) })
   expect(shown()).toHaveAttribute("data-page-id", "pg_2")
+})
+
+it("opens the drawer when the person opens the same Sheet again", async () => {
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByText("Open Sheet"))
+  await screen.findByTestId("sheet-editor")
+  act(() => useDrawerStore.setState({ open: false, activeTab: "work" }))
+  fireEvent.click(screen.getByText("Open Sheet"))
+  await waitFor(() => expect(useDrawerStore.getState()).toMatchObject({ open: true, activeTab: "artifacts" }))
 })
