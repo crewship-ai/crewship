@@ -46,7 +46,7 @@ export function useV5SessionMemory({ sessionId, document, canRestore, restoreDoc
   const seen = useRef<{ session?: string | null; doc: string | null; visible: boolean }>({ doc: null, visible: false })
   const restored = useRef<string | null>(null)
   const docKey = document ? document.id : null
-  const onScreen = useDrawerStore(s => s.open && ["files", "artifacts"].includes(toV5Tab(s.activeTab)))
+  const onScreen = useDrawerStore(s => s.open && ["files", "artifacts"].includes(toV5Tab(s.activeTab))) && document?.visible !== false
   const docMemory = onScreen ? document?.memory ?? null : null
 
   useEffect(() => {
@@ -59,7 +59,11 @@ export function useV5SessionMemory({ sessionId, document, canRestore, restoreDoc
       restored.current = null
       return
     }
-    if (previous.doc !== docKey || (docKey && previous.visible !== onScreen)) remember(sessionId, { document: docMemory })
+    if (previous.doc !== docKey || (docKey && previous.visible !== onScreen)) {
+      // Opening from a card can switch away from Work without a tab click.
+      const tab = toV5Tab(useDrawerStore.getState().activeTab)
+      remember(sessionId, docMemory ? { document: docMemory, tab } : { document: null })
+    }
   }, [sessionId, docKey, onScreen]) // eslint-disable-line react-hooks/exhaustive-deps -- the id says when the document changed
 
   useEffect(() => {
@@ -127,8 +131,8 @@ function Region({ sessionId, agentId, agentName, crewName, executionProfile, wor
   const overlay = useV5PanelLayout() !== "desktop"
   const entering = useV5OverlayEntry(sessionId, overlay)
   // A remembered document opened again on entry is not the person opening it: over the thread it stays closed.
-  const restoring = useRef(false)
-  const restore = useCallback((doc: V5RememberedDocument) => { restoring.current = true; restoreDocument(doc) }, [restoreDocument])
+  const restoringOverThread = useRef(false)
+  const restore = useCallback((doc: V5RememberedDocument) => { restoringOverThread.current = overlay; restoreDocument(doc) }, [overlay, restoreDocument])
   const rememberTab = useV5SessionMemory({ sessionId, document: openDocument, canRestore: canRestoreDocument, restoreDocument: restore })
   const onTabChange = useCallback((tab: V5PanelTab) => { setTab(tab); rememberTab(tab) }, [setTab, rememberTab])
 
@@ -136,9 +140,10 @@ function Region({ sessionId, agentId, agentName, crewName, executionProfile, wor
   const docId = openDocument && openDocument.visible !== false ? openDocument.id : null
   useEffect(() => {
     if (!docId) return
-    const restored = restoring.current
-    restoring.current = false
-    if (restored) return
+    if (restoringOverThread.current) {
+      restoringOverThread.current = false
+      return
+    }
     const state = useDrawerStore.getState()
     if (!state.open) state.setOpen(true)
     if (toV5Tab(state.activeTab) !== "artifacts" && toV5Tab(state.activeTab) !== "files") state.setActiveTab("artifacts")
