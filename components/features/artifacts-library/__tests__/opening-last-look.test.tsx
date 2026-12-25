@@ -74,6 +74,27 @@ it("says that the latest version is still loading, and lets nobody click or type
   expect(screen.queryByText("Loading the latest version…")).toBeNull()
 })
 
+it("detaches the earlier image before the shared picture decodes", async () => {
+  open()
+  await questions(1)
+  await answer(pending("word", JPEG)())
+  await waitFor(() => expect(drawn()?.querySelector("img")).toBeInTheDocument())
+  const earlier = drawn()!.querySelector("img")
+  await questions(2)
+  await answer(Response.json({ state: "ready", kind: "word", version: "1", body: { ...JPEG, content: "BBBB" } }))
+  await waitFor(() => expect(drawn()?.querySelector("img")).toHaveAttribute("src", "data:image/jpeg;base64,BBBB"))
+  expect(earlier).not.toBeInTheDocument()
+})
+
+it("never displays an earlier PDF even if the response includes one", async () => {
+  open()
+  await questions(1)
+  await answer(pending("pdf", JPEG)())
+  await questions(2)
+  expect(drawn()).toBeNull()
+  expect(asked[1].url).not.toContain("held=")
+})
+
 // No event says so: the person may still read the shared version, so the answer stays a pending 200.
 it.each([
   ["nothing earlier any more", {}],

@@ -55,8 +55,8 @@ export function parseContentPreview(value: unknown): ContentPreview {
   const answer = value && typeof value === "object" ? value as Record<string, unknown> : {}
   if (answer.state === "pending") {
     const wait = typeof answer.retry_after_ms === "number" ? answer.retry_after_ms : 2000
-    const { version, body } = answer.last && typeof answer.last === "object" ? answer.last as Record<string, unknown> : {}
-    const before = body ? parseContentPreview({ state: "ready", kind: answer.kind, body }) : undefined
+    const { version, body } = answer.kind !== "pdf" && answer.last && typeof answer.last === "object" ? answer.last as Record<string, unknown> : {}
+    const before = typeof version === "string" && version && body ? parseContentPreview({ state: "ready", kind: answer.kind, body }) : undefined
     return { state: "pending", retryAfterMs: Math.min(Math.max(wait, 1000), 30_000), ...(typeof version === "string" && { lastVersion: version }), ...(before?.state === "ready" && { last: before }) }
   }
   const body = answer.body && typeof answer.body === "object" ? answer.body as Record<string, unknown> : {}

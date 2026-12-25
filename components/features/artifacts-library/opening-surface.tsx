@@ -57,6 +57,6 @@ function LastPreview({ workspaceId, pageId, humanId, waiting }: { workspaceId: s
   if ("sheet" in answer) return <><div aria-hidden="true" inert data-opening-preview="" className={look}><SheetCorner sheet={answer.sheet} /></div>{line}</>
   if (!("picture" in answer) || broken === answer.picture.src) return waiting
   return <><div aria-hidden="true" inert data-opening-preview="" className={look + " bg-muted p-3"}>
-    <img alt="" src={answer.picture.src} draggable={false} onError={() => setBroken(answer.picture.src)} className="size-full object-contain object-top" />
+    <img key={answer.picture.src} alt="" src={answer.picture.src} draggable={false} onError={() => setBroken(answer.picture.src)} className="size-full object-contain object-top" />
   </div>{line}</>
 }
