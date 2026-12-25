@@ -79,7 +79,15 @@ func TestMain(m *testing.M) {
 	// Test-scoped on purpose — main() still sorts, so `crewship --help` is
 	// unchanged for users. cobra_sort_parallel_guard_test.go is the guard.
 	cobra.EnableCommandSorting = false
-	os.Exit(m.Run())
+	code := m.Run()
+	// The CLI binary of the acceptance tests, about 160 MB. os.Exit runs no
+	// deferred call.
+	if modelBinDir != "" {
+		if err := os.RemoveAll(modelBinDir); err != nil {
+			fmt.Fprintln(os.Stderr, "remove the acceptance binary:", err)
+		}
+	}
+	os.Exit(code)
 }
 
 // covWarmupTarget picks the crew slug + warmup agent the production

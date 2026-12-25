@@ -562,6 +562,7 @@ func TestRenderModelList_TableRendersBareIDRows(t *testing.T) {
 
 var (
 	modelBinOnce sync.Once
+	modelBinDir  string // removed by TestMain
 	modelBinPath string
 	modelBinErr  error
 )
@@ -580,6 +581,7 @@ func buildCrewshipBinary(t *testing.T) string {
 			modelBinErr = err
 			return
 		}
+		modelBinDir = buildDir
 		out := filepath.Join(buildDir, "crewship")
 		args := []string{"build", "-o", out}
 		// Only the dedicated subprocess race lane opts in. The ordinary
