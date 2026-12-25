@@ -1023,6 +1023,13 @@ crewship crew provision <slug-or-id> --no-watch
 |------|------|---------|-------------|
 | `--no-watch` | `bool` | `false` | Do not watch progress; return immediately after triggering. |
 
+For scripts, use `-f json`, `-f yaml`, or `-f ndjson` with `crew provision`,
+`crew rebuild`, or `crew provision status --watch`. The command prints one
+final status record. A failed build includes the server's error and exits
+with a nonzero code. With `--no-watch`, provision and rebuild print the
+server's acknowledgement with `crew_id` and `status: started`. Check the
+build separately before using the image.
+
 <Warning>
 **Provision builds an image. It does not start a container.**
 

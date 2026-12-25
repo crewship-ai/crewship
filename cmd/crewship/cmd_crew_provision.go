@@ -98,23 +98,7 @@ Pass --no-watch to fire-and-forget; use 'crewship crew provision status
 			return err
 		}
 
-		resp, err := client.Post("/api/v1/crews/"+crewID+"/provision", nil)
-		if err != nil {
-			return err
-		}
-		if err := cli.CheckError(resp); err != nil {
-			return err
-		}
-		resp.Body.Close()
-
-		noWatch, _ := cmd.Flags().GetBool("no-watch")
-		if noWatch {
-			cli.PrintSuccess(fmt.Sprintf("Provisioning started for crew %q.", args[0]))
-			return nil
-		}
-
-		fmt.Fprintf(os.Stdout, "%sBuilding container image for %q…%s\n", cli.Bold, args[0], cli.Reset)
-		return watchProvision(cmd.Context(), client, crewID, args[0])
+		return startCrewBuild(cmd, client, crewID, args[0], "provision")
 	},
 }
 
@@ -298,23 +282,7 @@ var crewRebuildCmd = &cobra.Command{
 			return err
 		}
 
-		resp, err := client.Post("/api/v1/crews/"+crewID+"/rebuild", nil)
-		if err != nil {
-			return err
-		}
-		if err := cli.CheckError(resp); err != nil {
-			return err
-		}
-		resp.Body.Close()
-
-		noWatch, _ := cmd.Flags().GetBool("no-watch")
-		if noWatch {
-			cli.PrintSuccess(fmt.Sprintf("Rebuild started for crew %q; the previous image stays selected until the new build succeeds.", args[0]))
-			return nil
-		}
-
-		fmt.Fprintf(os.Stdout, "%sRebuilding container image for %q…%s\n", cli.Bold, args[0], cli.Reset)
-		return watchProvision(cmd.Context(), client, crewID, args[0])
+		return startCrewBuild(cmd, client, crewID, args[0], "rebuild")
 	},
 }
 
@@ -334,6 +302,7 @@ func watchProvision(ctx context.Context, client *cli.Client, crewID, slug string
 	watchCtx, cancel := context.WithTimeout(ctx, watchTimeout)
 	defer cancel()
 	client = client.WithContext(watchCtx)
+	f := newFormatter()
 	r := &checklistRenderer{}
 	timeouts := 0
 
@@ -360,7 +329,11 @@ func watchProvision(ctx context.Context, client *cli.Client, crewID, slug string
 				return err
 			}
 
-			r.render(&status)
+			if f.RoutesToHuman() && f.Format != "quiet" {
+				r.render(&status)
+			} else if status.Status == "completed" || status.Status == "failed" {
+				return writeBuildResult(f, status)
+			}
 
 			switch status.Status {
 			case "completed":
