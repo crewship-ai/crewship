@@ -443,8 +443,16 @@ crewship routine run nightly-report --expected-hash <sha256>
 
 # Fire and return the run id immediately; poll it later (or add --wait)
 crewship routine run nightly-report --async
-crewship routine run nightly-report --async --wait
+crewship routine run nightly-report --async --wait --idempotency-key "$launch_key"
 ```
+
+Choose a unique `launch_key` for each intended run. Keep that key and the same
+inputs if you need to repeat the request within the deduplication window.
+A synchronous request times out after ten minutes. Disconnecting before a
+human wait can cancel the run, and completed steps may already have taken
+effect. Check the run history before starting again. With `--async --wait`,
+the polling timeout leaves the run active. Continue watching it with
+`crewship wait --routine <run-id>`.
 
 | Flag | Description |
 |------|-------------|

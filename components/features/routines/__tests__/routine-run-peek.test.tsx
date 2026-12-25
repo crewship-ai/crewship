@@ -66,3 +66,7 @@ describe("run peek", () => {
     expect(screen.getByText(/1 of 3 could not finish/)).toBeInTheDocument()
   })
 })
+
+it("does not attribute every cancellation to a person", () => {
+  expect(runSentence({ status: "cancelled" })).not.toMatch(/someone/i)
+})
