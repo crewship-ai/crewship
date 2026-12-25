@@ -130,15 +130,11 @@ export function ScheduleStartDialog({
       setError("Choose a valid date and time. This local hour may not exist because of daylight saving time.")
       return
     }
-    if (at.getTime() <= Date.now()) {
-      setError("Choose a time in the future.")
-      return
-    }
     setSaving(true)
     setError(null)
     try {
-      await startRoutine(`${base}/pipelines/${encodeURIComponent(slug)}/run`, { fire_at: at.toISOString(), inputs })
-      toast.success(`Start planned · ${formatRoutineTime(at)}`)
+      const result = await startRoutine(`${base}/pipelines/${encodeURIComponent(slug)}/run`, { fire_at: at.toISOString(), inputs })
+      toast.success(result.kind === "run" ? "This routine has already started." : `Start planned · ${formatRoutineTime(at)}`)
       onScheduled()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))

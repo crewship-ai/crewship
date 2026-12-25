@@ -90,11 +90,13 @@ export function useCalendarItemActions({
     const { item } = run
     setRun((r) => r && { ...r, busy: true, error: null })
     try {
-      const runId = await startRoutine(`${base}/pipelines/${encodeURIComponent(item.slug)}/run`, { inputs }, item.entry.id)
+      const result = await startRoutine(`${base}/pipelines/${encodeURIComponent(item.slug)}/run`, { inputs }, item.entry.id)
       setRun(null)
       onDone()
-      toast.success(`${item.title} started`)
-      router.push(runHref(item.slug, runId))
+      if (result.kind === "run") {
+        toast.success(`${item.title} started`)
+        router.push(runHref(item.slug, result.id))
+      } else toast.success(`${item.title} is queued`)
     } catch (e) {
       setRun((r) => r && { ...r, busy: false, error: e instanceof Error ? e.message : String(e) })
     }

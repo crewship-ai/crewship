@@ -60,7 +60,8 @@ export function RoutineOnceSchedule({
     setBusy(true)
     setError(null)
     try {
-      await startRoutine(`${base}/pipelines/${encodeURIComponent(slug)}/run`, { fire_at: new Date(at).toISOString(), inputs })
+      const result = await startRoutine(`${base}/pipelines/${encodeURIComponent(slug)}/run`, { fire_at: new Date(at).toISOString(), inputs })
+      if (result.kind === "run") setError("This routine has already started.")
       setSpecs(null)
       setAt("")
       setPicking(false)
@@ -217,7 +218,7 @@ export function RoutineOnceSchedule({
                 onChange={setAt}
               />
               <Button
-                disabled={busy || !at || !(Date.parse(at) > Date.now())}
+                disabled={busy || !at}
                 onClick={prepare}
               >
                 Choose the answers

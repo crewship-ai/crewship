@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { beginRoutineAttempt } from "@/lib/routine-attempts"
 import { useRestrictedRun } from "@/hooks/use-restricted-run"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { apiFetch } from "@/lib/api-fetch"
@@ -31,16 +32,19 @@ function RoutineCatalog({ workspaceId, access }: Props) {
   const [catalog, setCatalog] = useState<Routine[]>([])
   const [selected, setSelected] = useState("")
   const [values, setValues] = useState<Record<string, string>>({})
-  const receipt = useRestrictedRun(workspaceId, "routine")
-  const { run, clear } = receipt
   const [error, setError] = useState("")
   const [catalogState, setCatalogState] = useState<RestrictedCatalogState>("loading")
   const [submitting, setSubmitting] = useState(false)
   // Bumped by "Check again" / "Try again" to re-read the catalog.
   const [reload, setReload] = useState(0)
-  const request = useRef<{ key: string; body: string; slug: string } | null>(null)
+  const receipt = useRestrictedRun(workspaceId, "routine", () => {
+    setError("This run is no longer available.")
+    setReload(n => n + 1)
+  })
+  const { run, clear } = receipt
+  const request = useRef<{ body: string; slug: string } | null>(null)
   const owner = useRef(workspaceId)
-  owner.current = workspaceId
+  useEffect(() => { owner.current = workspaceId; return () => { owner.current = "" } }, [workspaceId])
   const routine = catalog.find(item => item.slug === selected)
 
   const restoreRun = useEffectEvent((entries: Routine[]) => {
@@ -50,7 +54,7 @@ function RoutineCatalog({ workspaceId, access }: Props) {
 
   useEffect(() => {
     const controller = new AbortController()
-    setCatalog([]); setSelected(""); setValues({}); clear(); setError(""); setCatalogState("loading"); request.current = null
+    setCatalog([]); setSelected(""); setValues({}); clear(); setCatalogState("loading"); request.current = null
     void Promise.resolve().then(() => apiFetch(`/api/v1/workspaces/${requireApiPathSegment(workspaceId)}/restricted-routines`, { signal: controller.signal })).then(async response => {
       if (!response.ok) { const failure = await restrictedCatalogFailure(response); if (!controller.signal.aborted) setCatalogState(failure); return }
       const body = await response.json() as Routine[]
@@ -73,15 +77,19 @@ function RoutineCatalog({ workspaceId, access }: Props) {
           else if (field.type === "boolean") { if (!["true", "false"].includes(value)) throw new Error(`${field.name} requires true or false.`); inputs[field.name] = value === "true" }
           else { if (!value && field.required) throw new Error(`${field.name} is required.`); inputs[field.name] = value }
         }
-        request.current = { key: crypto.randomUUID(), slug: routine.slug, body: JSON.stringify({ inputs, expected_definition_hash: routine.definition_hash, expected_execution_hash: routine.execution_hash }) }
+        request.current = { slug: routine.slug, body: JSON.stringify({ inputs, expected_definition_hash: routine.definition_hash, expected_execution_hash: routine.execution_hash }) }
       }
       const attempt = request.current
-      const response = await apiFetch(`/api/v1/workspaces/${requireApiPathSegment(workspace)}/pipelines/${requireApiPathSegment(attempt.slug)}/run`, { method: "POST", headers: { "Content-Type": "application/json", Prefer: "respond-async", "Idempotency-Key": attempt.key }, body: attempt.body })
+      const url = `/api/v1/workspaces/${requireApiPathSegment(workspace)}/pipelines/${requireApiPathSegment(attempt.slug)}/run`
+      const saved = await beginRoutineAttempt(receipt.user, url, "guest-routine", attempt.body)
+      if (owner.current !== workspace) return
+      const response = await apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json", Prefer: "respond-async", "Idempotency-Key": saved.key }, body: attempt.body })
       const body = await response.json().catch(() => { throw new TypeError() })
       if (owner.current !== workspace) return
       if (response.status >= 500 || response.status === 408) throw new TypeError()
-      if (!response.ok) { request.current = null; throw new Error(body.error ?? "Routine unavailable.") }
+      if (!response.ok) { saved.finish(); request.current = null; throw new Error(body.error ?? "Routine unavailable.") }
       receipt.accept(attempt.slug, { run_id: body.run_id, status: body.status, step_outputs: {} })
+      saved.finish()
       request.current = null
     } catch (cause) {
       if (owner.current === workspace) setError(cause instanceof TypeError ? "Could not confirm the outcome. Retry sends the same request ID." : cause instanceof Error ? cause.message : "Routine unavailable.")
@@ -90,12 +98,11 @@ function RoutineCatalog({ workspaceId, access }: Props) {
   const active = submitting || receipt.pending
   const notice = catalogState === "runtime_missing" || catalogState === "unavailable" || (catalogState === "ready" && catalog.length === 0)
   return <div className="flex h-app-content flex-col bg-background">
-    <SubBar icon={Workflow} title="Private routines" ariaLabel="Private routines" description={catalogState === "ready" ? `${catalog.length} available to you` : "Restricted access"} actions={<SubBarSecondary icon={RotateCw} disabled={catalogState === "loading" || active || !!request.current} onClick={() => setReload(n => n + 1)}>Check again</SubBarSecondary>} />
+    <SubBar icon={Workflow} title="Private routines" ariaLabel="Private routines" description={catalogState === "ready" ? `${catalog.length} available to you` : "Restricted access"} actions={<SubBarSecondary icon={RotateCw} disabled={catalogState === "loading" || active || !!request.current} onClick={() => { setError(""); setReload(n => n + 1) }}>Check again</SubBarSecondary>} />
     <div className="min-h-0 flex-1 overflow-auto p-4">
     <div className={notice ? "space-y-5" : "mx-auto w-full max-w-3xl space-y-5"}>
     <RestrictedRoutineDefinitions key={workspaceId} workspaceId={workspaceId} />
     {!notice && <p className="text-sm text-muted-foreground">Run an allowed routine. Its results are visible to you.</p>}
-    {receipt.unavailable && <p role="alert" className="text-sm text-destructive">This run is no longer available.</p>}
     {receipt.interrupted && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
       <span>We couldn’t check the result. Your run may still be active.</span>
       <Button type="button" className="coarse:min-h-12" onClick={receipt.check}>Check status</Button>

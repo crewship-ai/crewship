@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import Link from "next/link"
+import { beginRoutineAttempt } from "@/lib/routine-attempts"
 import { useRestrictedRun } from "@/hooks/use-restricted-run"
 import { apiFetch } from "@/lib/api-fetch"
 import { askConfirm } from "@/components/ui/confirm-host"
@@ -53,15 +54,18 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
   const [catalog, setCatalog] = useState<GrantedArtifact[]>([])
   const [selected, setSelected] = useState("")
   const [values, setValues] = useState<Record<string, string>>({})
-  const receipt = useRestrictedRun(workspaceId, JSON.stringify(["action", focus, byId]))
-  const { run, clear } = receipt
   const [error, setError] = useState("")
   const [catalogState, setCatalogState] = useState<RestrictedCatalogState>("loading")
   const [submitting, setSubmitting] = useState(false)
   // Bumped by "Check again" / "Try again" to re-read the catalog.
   const [reload, setReload] = useState(0)
+  const receipt = useRestrictedRun(workspaceId, JSON.stringify(["action", focus, byId]), () => {
+    setError("This run is no longer available.")
+    setReload(n => n + 1)
+  })
+  const { run, clear } = receipt
   // The frozen request a retry resends, bound to the one action it was built for.
-  const request = useRef<{ action: string; key: string; body: string; url: string } | null>(null)
+  const request = useRef<{ action: string; body: string; url: string } | null>(null)
   const scope = JSON.stringify([workspaceId, focus, byId])
   // Late confirmations, submissions and polls belong only to the selection
   // that started them. An unchanged background read keeps that selection.
@@ -160,15 +164,19 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
         const path = `/api/v1/pages/${requireApiPathSegment(action.artifact.slug)}`
         const target = `${requireApiPathSegment(action.panel_id)}/${requireApiPathSegment(action.id)}`
         const published = !!action.artifact.publication
-        request.current = { action: action.key, key: crypto.randomUUID(), url: (published ? `${path}/application/actions/${target}` : `${path}/panels/${requireApiPathSegment(action.panel_id)}/actions/${requireApiPathSegment(action.id)}`) + `?workspace_id=${encodeURIComponent(workspace)}`, body: JSON.stringify(published ? { inputs, publication: action.artifact.publication, expected_intent_hash: action.intent_hash } : { inputs, expected_intent_hash: action.intent_hash }) }
+        request.current = { action: action.key, url: (published ? `${path}/application/actions/${target}` : `${path}/panels/${requireApiPathSegment(action.panel_id)}/actions/${requireApiPathSegment(action.id)}`) + `?workspace_id=${encodeURIComponent(workspace)}`, body: JSON.stringify(published ? { inputs, publication: action.artifact.publication, expected_intent_hash: action.intent_hash } : { inputs, expected_intent_hash: action.intent_hash }) }
       }
       const attempt = request.current
-      const response = await apiFetch(attempt.url, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": attempt.key }, body: attempt.body })
+      const url = attempt.url
+      const saved = await beginRoutineAttempt(receipt.user, url, attempt.action, attempt.body)
+      if (!current()) return
+      const response = await apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": saved.key }, body: attempt.body })
       const body = await response.json().catch(() => { throw new TypeError() })
       if (!current()) return
       if (response.status >= 500 || response.status === 408) throw new TypeError()
-      if (!response.ok) { request.current = null; throw new Error(body.error ?? "Action unavailable.") }
+      if (!response.ok) { saved.finish(); request.current = null; throw new Error(body.error ?? "Action unavailable.") }
       receipt.accept(attempt.action, { run_id: body.run_id, status: body.status, step_outputs: {} })
+      saved.finish()
       request.current = null
     } catch (cause) {
       if (current()) setError(cause instanceof TypeError ? "Could not confirm the outcome. Retry sends the same request ID." : cause instanceof Error ? cause.message : "Action unavailable.")
@@ -200,7 +208,6 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
     <SubBar icon={Library} title="Artifacts" ariaLabel="Artifacts" description={summary || "Restricted access"} actions={<SubBarSecondary icon={RotateCw} disabled={catalogState === "loading" || (locked && !catalogFailed)} onClick={reloadCatalog}>Check again</SubBarSecondary>} />
     <div className="min-h-0 flex-1 overflow-auto p-4">
     <div className={notice ? "space-y-5" : "mx-auto grid w-full max-w-5xl content-start gap-6"}>
-    {receipt.unavailable && <p role="alert" className="text-sm text-destructive">This run is no longer available.</p>}
     {receipt.interrupted && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
       <span>We couldn’t check the result. Your run may still be active.</span>
       <Button type="button" className="coarse:min-h-12" onClick={receipt.check}>Check status</Button>

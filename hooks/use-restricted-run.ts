@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useEffectEvent, useState } from "react"
+import { guestReceiptKey } from "@/lib/routine-attempts"
 import { apiFetch } from "@/lib/api-fetch"
 import { requireApiPathSegment } from "@/lib/api-path-segment"
 import { useSessionSafe } from "@/hooks/use-auth"
@@ -6,11 +7,11 @@ import { useSessionSafe } from "@/hooks/use-auth"
 interface Result { run_id: string; status: string; step_outputs: Record<string, string> }
 const active = (status?: string) => !!status && ["SCHEDULED", "IN_PROGRESS", "DEDUPED", "pending", "running"].includes(status)
 
-export function useRestrictedRun(workspaceId: string, scope: string) {
+export function useRestrictedRun(workspaceId: string, scope: string, onDenied: () => void) {
   const { data } = useSessionSafe()
-  const key = data?.user.id ? JSON.stringify(["crewship:guest-run", data.user.id, workspaceId, scope]) : null
+  const denied = useEffectEvent(onDenied)
+  const key = data?.user.id ? guestReceiptKey(data.user.id, workspaceId, scope) : null
   const [run, setRun] = useState<Result | null>(null)
-  const [unavailable, setUnavailable] = useState(false)
   const [interrupted, setInterrupted] = useState(false)
   const runId = run?.run_id
   const pending = active(run?.status)
@@ -18,13 +19,12 @@ export function useRestrictedRun(workspaceId: string, scope: string) {
   const clear = useCallback(() => {
     setRun(null)
     setInterrupted(false)
-    setUnavailable(false)
   }, [])
 
   const forget = useCallback((id: string) => {
     if (!key) return
     try {
-      if (JSON.parse(sessionStorage.getItem(key) ?? "null")?.id === id) sessionStorage.removeItem(key)
+      if (JSON.parse(localStorage.getItem(key) ?? "null")?.id === id) localStorage.removeItem(key)
     } catch { /* Storage is optional. */ }
   }, [key])
 
@@ -33,7 +33,8 @@ export function useRestrictedRun(workspaceId: string, scope: string) {
   const restore = (allowed: (selection: string) => boolean) => {
     if (!key || run) return
     try {
-      const saved = JSON.parse(sessionStorage.getItem(key) ?? "null")
+      const saved = JSON.parse(localStorage.getItem(key) ?? "null")
+      if (saved && !(saved.expires > Date.now())) { localStorage.removeItem(key); return }
       if (!saved || typeof saved.selection !== "string" || !allowed(saved.selection)) return
       const id = saved.id
       if (typeof id !== "string" || !requireApiPathSegment(id)) return
@@ -46,7 +47,7 @@ export function useRestrictedRun(workspaceId: string, scope: string) {
     const id = result.run_id
     if (typeof id !== "string" || !requireApiPathSegment(id) || !result.status) throw new TypeError()
     if (key && active(result.status)) {
-      try { sessionStorage.setItem(key, JSON.stringify({ selection, id })) } catch { /* Keep polling in memory. */ }
+      try { localStorage.setItem(key, JSON.stringify({ selection, id, expires: Date.now() + 86400000 })) } catch { /* Keep polling in memory. */ }
     }
     setRun(result)
   }
@@ -63,7 +64,7 @@ export function useRestrictedRun(workspaceId: string, scope: string) {
         if ([403, 404, 410].includes(response.status)) {
           forget(runId)
           setRun(null)
-          setUnavailable(true)
+          denied()
           return
         }
         if (!response.ok) throw new Error()
@@ -83,5 +84,5 @@ export function useRestrictedRun(workspaceId: string, scope: string) {
     return () => { controller.abort(); clearTimeout(timer) }
   }, [workspaceId, runId, pending, interrupted, forget])
 
-  return { run, pending, interrupted, unavailable, accept, restore, clear, check: () => setInterrupted(false) }
+  return { user: data?.user.id, run, pending, interrupted, accept, restore, clear, check: () => setInterrupted(false) }
 }

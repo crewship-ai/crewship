@@ -76,15 +76,11 @@ export function RoutineCalendarSchedule({
       )
       return
     }
-    if (at.getTime() <= Date.now()) {
-      setError("Choose a time in the future.")
-      return
-    }
     setSaving(true)
     setError(null)
     try {
-      await startRoutine(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(slug)}/run`, { fire_at: at.toISOString(), inputs })
-      toast.success(`Routine scheduled for ${formatRoutineTime(at)}`)
+      const result = await startRoutine(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(slug)}/run`, { fire_at: at.toISOString(), inputs })
+      toast.success(result.kind === "run" ? "This routine has already started." : `Routine scheduled for ${formatRoutineTime(at)}`)
       onScheduled()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))

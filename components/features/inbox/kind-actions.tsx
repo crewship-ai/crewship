@@ -848,13 +848,13 @@ export function KindActions({
                     `/api/v1/workspaces/${encodeURIComponent(item.workspace_id)}/pipelines/${encodeURIComponent(slug)}/run`,
                     { inputs, triggered_via: "manual" },
                     item.id,
+                    () => onResolve("retried"),
                   )
                 } catch (e) {
                   toast.error(e instanceof Error ? e.message : "We couldn’t confirm the start.")
                   return
                 }
                 toast.success(`Routine ${slug} re-queued — see /activity`)
-                await onResolve("retried")
               })
             }
             className="gap-1.5"

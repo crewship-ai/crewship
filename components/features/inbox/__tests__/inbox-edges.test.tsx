@@ -266,3 +266,22 @@ describe("the detail's own edges", () => {
     expect(screen.queryByRole("menuitem", { name: /Restore/ })).not.toBeInTheDocument()
   })
 })
+
+it("only retries resolving the Inbox item after a confirmed start", async () => {
+  localStorage.clear()
+  apiFetch.mockResolvedValueOnce(Response.json({ run_id: "r1" }))
+  onResolve.mockRejectedValueOnce(new Error("offline"))
+  const failed = item({ kind: "failed_run", payload: { pipeline_slug: "daily" } })
+  const view = mount(failed)
+  fireEvent.click(screen.getByRole("button", { name: /Retry/ }))
+  await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/mark this Inbox item resolved/), { duration: Infinity }))
+  view.unmount()
+  mount(failed)
+  fireEvent.click(screen.getByRole("button", { name: /Retry/ }))
+  await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(2))
+  expect(apiFetch).toHaveBeenCalledTimes(1)
+})
+
+// The suite-wide localStorage mock discards writes. Use the DOM storage
+// implementation here to exercise persistence across component mounts.
+vi.stubGlobal("localStorage", window.sessionStorage)
