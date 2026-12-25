@@ -21,6 +21,7 @@ func existingSetup(t *testing.T) *clitest.StubServer {
 }
 
 func TestRunSetupExistingAccess(t *testing.T) {
+	guardCLIState(t)
 	for _, paired := range []string{"true", "false"} {
 		t.Run(paired, func(t *testing.T) {
 			stub := existingSetup(t)
@@ -54,7 +55,7 @@ func TestRunSetupExistingAccessConflict(t *testing.T) {
 	var err error
 	out := covCaptureAll(t, func() { err = runSetup(setupCmd, nil) })
 	if out != "" || cli.ExitCodeFor(err) != cli.ExitConflict || !strings.Contains(err.Error(), "--crew-name") || len(stub.Calls()) != 1 {
-		t.Fatal("expected a recoverable conflict without replay")
+		t.Fatalf("expected a recoverable conflict without replay, got exit %d and %d requests: %v", cli.ExitCodeFor(err), len(stub.Calls()), err)
 	}
 }
 
@@ -77,6 +78,7 @@ func TestRunSetupExistingAccessIncomplete(t *testing.T) {
 }
 
 func TestRunSetupCodedConflict(t *testing.T) {
+	guardCLIState(t)
 	for _, tc := range []struct {
 		code  string
 		hints []string
