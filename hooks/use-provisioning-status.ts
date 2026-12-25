@@ -301,7 +301,7 @@ export function useProvisioningStatus(
           const hasConfig = Boolean(data.devcontainer_config)
           const hasImage = Boolean(data.cached_image)
           let status: ProvisioningCrewState["status"] = "idle"
-          if (data.status === "running") status = "running"
+          if (data.status === "running" || data.status === "pending") status = "running"
           else if (data.status === "failed") status = "failed"
           else if (hasConfig && !hasImage) status = "needs_provision"
           else if (hasImage) status = "completed"

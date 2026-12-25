@@ -1397,6 +1397,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 					"crew_slug", info.CrewSlug, "error", enqErr)
 				status = "failed"
 				queueState = "failed"
+			} else if res.Status == "pending" {
+				status = "pending"
+				queueState = "waiting"
 			} else if res.AlreadyRunning {
 				status = "running"
 				queueState = "already_running"
@@ -1459,6 +1462,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			var kept map[string]any
 			missing := errors.Is(enqErr, ErrEnvironmentMissing)
 			note := notRunProvisionReason
+			if errors.Is(enqErr, ErrBuildQueueFull) {
+				note = "Your message was saved but did not run. The workspace build queue is full. Send your message again later."
+			}
 			var noteMeta map[string]any
 			if missing {
 				// The note names the image that was gone, so a chat opened
@@ -1481,6 +1487,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 					evtContent = notRunEnvironmentMissing
 				}
 			}
+		} else if queueState == "waiting" {
+			evtContent = "Your workspace is waiting for a build slot. Your message will run automatically when the workspace is ready."
 		} else {
 			// Actionable, not alarming: this is the first time (or the first
 			// time since its cached image was pruned) that %s needs a build

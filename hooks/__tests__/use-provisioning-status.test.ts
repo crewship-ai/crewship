@@ -284,6 +284,25 @@ describe("useProvisioningStatus", () => {
     })
   }
 
+  it("shows a queued first build until live progress arrives", async () => {
+    const message = "Waiting for a build slot."
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes("/api/v1/crews?workspace_id=")) return singleCrewBuilding()(url)
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ status: "pending", message, devcontainer_config: '{"image":"x"}' }),
+      })
+    })
+    const { result } = renderHook(() => useProvisioningStatus("ws-queued"))
+    await act(async () => { await flushAsync() })
+    expect(result.current.needsProvision).toBe(0)
+    expect(result.current.detail[0]).toMatchObject({ status: "running", message })
+    act(() => {
+      realtimeCallbacks["provision.started"]?.({ payload: { crew_id: "c1", steps: ["Pulling base image"] } })
+    })
+    expect(result.current.detail[0].message).toBeUndefined()
+  })
+
   it("folds provision.event frames into a deduped, feature-granular step list", async () => {
     mockFetch.mockImplementation(singleCrewBuilding())
     const { result } = renderHook(() => useProvisioningStatus("ws-ev"))
