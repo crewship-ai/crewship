@@ -1,0 +1,1 @@
+Routine runs now explain missing permissions on screen and in the CLI. Read-only documents and unavailable links show how to ask for access, and editing requests explain what happens while an agent is working.

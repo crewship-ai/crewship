@@ -293,7 +293,7 @@ export function RestrictedArtifactGate({ homeHref }: { homeHref: string }) {
     <PageNoAccess
       area="Artifacts"
       title="This artifact isn’t part of your access"
-      description="You can open what was shared with you in this workspace."
+      description="Check your workspace or ask the sender for a link you can open."
       primary={{ label: "Go to Artifacts", href: homeHref }}
     />
   </div>

@@ -360,6 +360,7 @@ it.each([[403, "You can't open this artifact"], [404, "This artifact isn't avail
   state.snapshot = { data: undefined, isLoading: false, error: err(status, "forbidden"), refetch: vi.fn() }
   render(<ArtifactViewerPanel />)
   expect(screen.getByText(message)).toBeInTheDocument()
+  if (status === 404) expect(screen.getByText("Check your workspace or ask the sender for a link you can open.")).toBeVisible()
   expect(screen.queryByText("Launch site")).toBeNull()
 })
 

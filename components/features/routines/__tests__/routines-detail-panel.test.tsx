@@ -721,6 +721,7 @@ describe("routine Run permission", () => {
     h.access.role = "OWNER"
     h.serverRun = "denied"
     mockApi(); await renderPanel()
+    expect(screen.getByText("Ask a workspace admin for permission to run routines.")).toBeVisible()
     expect(screen.getByRole("button", { name: "Run" })).toBeDisabled()
     cleanup()
     h.access.role = "VIEWER"

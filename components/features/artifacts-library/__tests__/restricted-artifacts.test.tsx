@@ -322,6 +322,7 @@ it("opens only the catalog pin in the sandbox and removes the entire preview aft
   const visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
   fireEvent(document, new Event("visibilitychange"))
   await screen.findByText("This artifact isn’t part of your access")
+  expect(screen.getByText("Check your workspace or ask the sender for a link you can open.")).toBeVisible()
   expect(document.body.innerHTML).not.toContain(share.name)
   expect(document.querySelector("iframe")).toBeNull()
   expect(api.mock.calls.map(([url]) => url)).toEqual([directory, detail, directory])

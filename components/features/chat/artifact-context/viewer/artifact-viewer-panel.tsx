@@ -236,7 +236,7 @@ function ViewerBody({ workspaceId, target, onClose, className, variant, render, 
   // A 404 never says whether the artifact exists: archived and private look the same.
   if (snapshot.error && status === 404) {
     return shell(<div className="flex-1" />, <ViewerState icon={Search} title="This artifact isn't available"
-      text="It was archived, or the link points to a private version. We don't say which, so private work stays private."
+      text="Check your workspace or ask the sender for a link you can open."
       action={variant === "library" && <Button type="button" size="sm" variant="secondary" onClick={onClose}><ArrowLeft aria-hidden />All artifacts</Button>} />)
   }
   if (!data) {

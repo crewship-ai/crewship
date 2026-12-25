@@ -3,6 +3,16 @@ import {describe,it,expect,vi} from "vitest"
 import {NativeCraftLeaseBar,type NativeCraftLeaseView} from "../native-craft-lease-bar"
 const view:NativeCraftLeaseView={holder:{actor_id:"user:private-id",display_name:"Pavel",kind:"human"},mine:false,generation:"9007199254740995",can_write:false,acquired_at:null,handoff_requested_by:[]}
 describe("native Craft lease controls",()=>{
+ it.each([null,view.holder])("explains read-only access in the chat panel with holder %j",holder=>{
+  render(<NativeCraftLeaseBar variant="inline" view={{...view,holder}} mayEdit={false} onAction={vi.fn()}/>)
+  expect(screen.getByText("View only. Ask the owner for edit access.")).toBeVisible()
+  expect(screen.queryByRole("button")).toBeNull()
+ })
+ it("explains a request before the user asks an agent for editing",()=>{
+  render(<NativeCraftLeaseBar variant="inline" view={{...view,holder:{actor_id:"agent:one",display_name:"Jamie",kind:"agent"}}} mayEdit onAction={vi.fn()}/>)
+  expect(screen.getByText(/Requesting access won’t stop it/)).toBeVisible()
+  expect(screen.getByRole("button",{name:"Ask to take over"})).toBeEnabled()
+ })
  it("renders the same controls in the status popover, without the row chrome",()=>{
   const onAction=vi.fn()
   render(<NativeCraftLeaseBar variant="popover" view={{...view,acquired_at:"2026-11-08T10:20:00Z"}} mayEdit onAction={onAction}/>)

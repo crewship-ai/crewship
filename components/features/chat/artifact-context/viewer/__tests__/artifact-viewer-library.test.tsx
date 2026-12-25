@@ -164,7 +164,7 @@ it("404 does not say whether the artifact exists", () => {
   state.snapshot = { data: undefined, isLoading: false, error: err(404, "not_found"), refetch: vi.fn() }
   renderLibrary()
   expect(screen.getByRole("heading", { name: "This artifact isn't available" })).toBeInTheDocument()
-  expect(screen.getByText(/We don't say which, so private work stays private\./)).toBeInTheDocument()
+  expect(screen.getByText("Check your workspace or ask the sender for a link you can open.")).toBeVisible()
   expect(screen.queryByRole("button", { name: "Request access" })).toBeNull()
   fireEvent.click(screen.getByRole("button", { name: "All artifacts" }))
   expect(state.close).toHaveBeenCalled()
