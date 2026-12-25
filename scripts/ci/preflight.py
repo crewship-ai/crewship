@@ -50,24 +50,63 @@ def revision(ref):
     return output('git', 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}')
 
 
-def shell_commands(workflow):
-    """Only direct local scripts in Shell. Never evaluate arbitrary workflow blocks."""
+# These steps have local equivalents in preflight(). Match the actual
+# commands, not just a step title, so new commands cannot silently disappear.
+LOCAL_LINES = {
+    "go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck='' -pyflakes=''",
+    "python3 -m unittest discover -s scripts/ci -p 'test_*.py'",
+    'go run ./scripts/agents-invariants',
+    'go test ./scripts/host-paths -count=1',
+    'if [[ -n "$BASE_SHA" ]]; then',
+    'git fetch --no-tags --depth=1 origin "$BASE_SHA"',
+    'go run ./scripts/host-paths -base "$BASE_SHA"',
+    'else', 'go run ./scripts/host-paths', 'fi',
+    'set -euo pipefail',
+}
+
+
+def shell_commands(workflow, deferred=None):
+    """Run simple local scripts only. Account for other steps without evaluating YAML as shell."""
     import yaml
     steps = yaml.safe_load(workflow)['jobs']['shell']['steps']
     commands = []
-    for step in steps:
+    for index, step in enumerate(steps, 1):
+        action = step.get('uses', '').split('@')[0]
+        if action in ('actions/checkout', 'actions/setup-go'):
+            continue  # The disposable checkout and the local Go toolchain replace these.
+        reason = 'GitHub action' if action else None
         for line in step.get('run', '').splitlines():
-            if not re.match(r'^\s*(bash|python3)\s+scripts/', line):
+            line = line.strip()
+            if not line or line.startswith('#') or line in LOCAL_LINES:
+                continue
+            if line.startswith('python3 scripts/ci/prime-go-modules.py '):
+                reason = 'GitHub runner module cache setup'
+                continue
+            if not re.match(r'^(bash|python3)\s+scripts/', line):
+                reason = 'GitHub CODEOWNERS API' if 'codeowners/errors' in step['run'] else 'unmapped Shell command'
                 continue
             args = shlex.split(line, comments=True)
-            if args[1] == 'scripts/ci/prime-go-modules.py':
-                continue  # CI tool installation, not a check.
             if len(args) != 2 or not re.fullmatch(r'scripts/[\w/-]+\.(sh|py)', args[1]) or '..' in args[1]:
                 raise ValueError('review changed Shell invocation: ' + line)
             commands.append(args)
+        if reason and deferred is not None:
+            deferred.append((step.get('name') or action or f'Shell step {index}', reason))
     if not commands:
         raise ValueError('no local scripts in Shell')
     return commands
+
+
+def shell_inventory(checks, workflow):
+    deferred = []
+    commands = shell_commands(workflow, deferred)
+    for name, reason in deferred:
+        checks.record(name, 'CI', detail=reason)
+    budget = ['bash', 'scripts/skip-budget.sh']
+    if commands.count(budget) != 1:
+        raise ValueError('expected one Shell skip-budget check')
+    # Show a broken skip ratchet before slower harness tests start.
+    commands.remove(budget)
+    return [budget, *commands]
 
 
 def changelog_guard(base):
@@ -208,7 +247,7 @@ class Checks:
                 if result.returncode or (silent and log.tell()):
                     log.seek(0)
                     lines = log.read().decode(errors='replace').splitlines()
-                    failed = [s for s in lines if s.startswith(('--- FAIL', 'FAIL:', 'ERROR:'))]
+                    failed = [s for s in lines[:-20] if s.startswith(('--- FAIL', 'FAIL:', 'ERROR:', '✗'))]
                     raise ValueError('\n'.join(failed + lines[-20:]) or f'exit {result.returncode}')
         self.check(name, run)
 
@@ -280,7 +319,7 @@ def preflight(checks, paths, base):
     checks.check('Changelog Guard', lambda: changelog_guard(base))
     routing = plan.classify(paths)
     scripts = []
-    checks.check('Shell inventory', lambda: scripts.extend(shell_commands(Path('.github/workflows/ci.yml').read_text())))
+    checks.check('Shell inventory', lambda: scripts.extend(shell_inventory(checks, Path('.github/workflows/ci.yml').read_text())))
     fmt = ['./' + p for p in paths if p.endswith('.go') and Path(p).is_file()]
     with ThreadPoolExecutor(max_workers=3) as pool:
         pool.submit(checks.check, 'Required inventory', inventory)
@@ -308,8 +347,15 @@ def preflight(checks, paths, base):
         checks.check('Vitest selection', lambda: vitest(checks, paths))
 
 
+class PreflightParser(argparse.ArgumentParser):
+    def error(self, message):
+        # Exit 2 is reserved for a completed run with CI-only checks.
+        self.print_usage(sys.stderr)
+        self.exit(1, f'{self.prog}: error: {message}\n')
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = PreflightParser(description=__doc__)
     parser.add_argument('base', nargs='?', default='origin/main')
     parser.add_argument('--head', default='HEAD')
     args = parser.parse_args()

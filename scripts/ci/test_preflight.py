@@ -82,6 +82,42 @@ class Preflight(unittest.TestCase):
                                  [call(args[1], 'CI', detail=deferred[args[1]])
                                   for args in commands if args[1] in deferred])
 
+    def test_shell_accounts_for_remote_and_unmapped_steps(self):
+        workflow = Path('.github/workflows/ci.yml').read_text()
+        checks = Mock(spec=preflight.Checks)
+        commands = preflight.shell_inventory(checks, workflow)
+        self.assertEqual(commands[0], ['bash', 'scripts/skip-budget.sh'])
+        self.assertIn(['python3', 'scripts/api-contract/restricted_fixture_test.py'], commands)
+        self.assertEqual([c.kwargs['detail'] for c in checks.record.call_args_list],
+                         ['GitHub CODEOWNERS API', 'GitHub runner module cache setup'])
+        with self.assertRaisesRegex(ValueError, 'skip-budget'):
+            preflight.shell_inventory(checks, workflow.replace('bash scripts/skip-budget.sh', 'echo removed'))
+        deferred = []
+        preflight.shell_commands(workflow.replace('bash scripts/skip-budget.sh',
+                                                  'node scripts/new-gate.js'), deferred)
+        self.assertIn('unmapped Shell command', [reason for _, reason in deferred])
+
+    def test_shell_enforces_skip_budget_on_tracked_files(self):
+        script = Path('scripts/skip-budget.sh')
+        contents = script.read_bytes()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            subprocess.run(['git', 'init', '-q'], check=True)
+            script.parent.mkdir()
+            script.write_bytes(contents)
+            script.with_suffix('.txt').write_text('2\n')
+            test = Path('case_test.go')
+            test.write_text('t.Skip("one"); t.Skipf("two")\n')
+            Path('untracked_test.go').write_text('t.SkipNow()\n')
+            subprocess.run(['git', 'add', str(test)], check=True)
+            for extra, expected in [('', 0), ('t.SkipNow()\n', 1)]:
+                with self.subTest(extra=extra), contextlib.redirect_stdout(io.StringIO()) as out:
+                    test.write_text('t.Skip("one"); t.Skipf("two")\n' + extra)
+                    checks = preflight.Checks()
+                    preflight.run_shell(checks, [['bash', str(script)]], 'darwin')
+                    self.assertEqual(checks.summary(), expected, out.getvalue())
+                    if extra:
+                        self.assertIn('3 > 2', out.getvalue())
+
     def test_go_failure_includes_full_test_and_only_defers_confirmed_mac_mount(self):
         package = 'github.com/crewship-ai/crewship/internal/provider/docker'
         name = 'TestResilienceNetworkRecreate'
@@ -131,6 +167,14 @@ class Preflight(unittest.TestCase):
         self.assertIn(['bash', 'scripts/skip-budget.sh'], commands)
         self.assertEqual(len(commands), len({args[1] for args in commands}))
         preflight.inventory()
+
+    def test_invalid_input_is_not_ci_only(self):
+        for args in (['preflight', '--head'], ['preflight']):
+            with self.subTest(args=args), patch.object(preflight.sys, 'argv', args), \
+                    patch.object(preflight, 'output', return_value=' M file'), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+                preflight.main()
+            self.assertEqual(failure.exception.code, 1)
 
     def test_failures_dominate_missing_tools_and_do_not_stop_later_checks(self):
         checks = preflight.Checks()
