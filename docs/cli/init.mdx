@@ -22,6 +22,12 @@ This is the unauthenticated counterpart to `crewship setup`. Typical order on a 
 
 The CLI prompts for the code on a terminal if it cannot find it locally. A fresh server replaces the code at each restart. By default it remains valid for 30 minutes. Use the direct server URL. Redirects are refused.
 
+Run `crewship system setup-status -f json` before signing in to check
+`needs_bootstrap` and `allow_signup`. With `-f json`, `-f yaml` or `-f ndjson`,
+`init` prints only `user_id`, `email` and `workspace_id`. Quiet output prints
+only the user ID. These formats omit the CLI token from both output streams.
+Use `crewship login` to sign in afterwards.
+
 ## Flags
 
 | Flag | Default | Purpose |

@@ -45,13 +45,13 @@ Example:
 			return err
 		}
 		if password == "" {
-			fmt.Print("Password (min 8 chars): ")
+			fmt.Fprint(cmd.ErrOrStderr(), "Password (min 8 chars): ")
 			passwordBytes, err := term.ReadPassword(int(syscall.Stdin))
 			if err != nil {
 				return fmt.Errorf("read password: %w", err)
 			}
 			password = string(passwordBytes)
-			fmt.Println()
+			fmt.Fprintln(cmd.ErrOrStderr())
 		}
 
 		if len(password) < 8 {
@@ -97,6 +97,19 @@ Example:
 			return err
 		}
 
+		f := resolvedFormatter(cmd)
+		if !f.RoutesToHuman() {
+			// Only the interactive instructions include the one-time token.
+			return f.Machine(struct {
+				UserID      string `json:"user_id" yaml:"user_id"`
+				Email       string `json:"email" yaml:"email"`
+				WorkspaceID string `json:"workspace_id" yaml:"workspace_id"`
+			}{result.UserID, result.Email, result.WorkspaceID})
+		}
+		if f.Format == "quiet" {
+			_, err := fmt.Fprintln(f.Writer, result.UserID)
+			return err
+		}
 		cli.PrintSuccess("Crewship initialized!")
 		fmt.Fprintf(os.Stderr, "\n")
 		fmt.Fprintf(os.Stderr, "  Admin:     %s\n", result.Email)

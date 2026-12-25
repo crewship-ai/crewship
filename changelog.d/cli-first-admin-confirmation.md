@@ -1,0 +1,1 @@
+- **Scripts could not check first-admin setup before login, and structured initialization printed a token.** Use `system setup-status` to check registration and setup, and `init -f json` for a confirmation without credentials.
