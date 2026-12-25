@@ -81,3 +81,12 @@ it("lets a document of the agent close before the next one opens", () => {
   fireEvent.click(screen.getByRole("button"))
   expect(shown()).toBe("b.docx")
 })
+
+it("keeps the existing attachment editor when Open names its page", () => {
+  render(<Host />)
+  show("brief.docx")
+  act(() => api.bind("brief.docx", "pg_2"))
+  const editor = api.target
+  act(() => api.show({ path: "page:pg_2", name: "Brief", page: { id: "pg_2", chatId: "c1" }, contentType: "", src: "" }))
+  expect(api.target).toBe(editor)
+})

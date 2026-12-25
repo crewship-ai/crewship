@@ -448,7 +448,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
 
   const executionProfileRef = useRef<"trusted" | "restricted" | "pending">("pending")
   // Chat v5 · V15: a file the person sent, opened from its tile in the right panel's document host.
-  const { target: topDocument, show: showTopDocument, closed: topDocumentClosed, clear: clearTopDocument } = useTopDocument(sessionId)
+  const { target: topDocument, bind: bindAttachment, show: showTopDocument, closed: topDocumentClosed, clear: clearTopDocument } = useTopDocument(sessionId)
   const openFilePreview = useCallback((path: string) => {
     if (executionProfileRef.current !== "trusted") {
       toast.info("Use Output files to download files from this conversation.")
@@ -1855,6 +1855,10 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   useEffect(() => { if (documentPreview || linked || project) setSheet(previous => previous && previous.shown ? { ...previous, shown: false } : previous) }, [documentPreview, linked, project])
   // The same for any other document the agent made or changed; the person's Open always shows it.
   const documentPanel = design === "v5" && sheetSession && executionProfile === "trusted"
+  const rememberAttachment = useCallback((attachmentId: string, pageId: string) => {
+    documentKnown.current.add(pageId)
+    bindAttachment(attachmentId, pageId)
+  }, [bindAttachment])
   const openPageDocument = useCallback((pageId: string) => {
     if (!sessionId) return
     documentKnown.current.add(pageId)
@@ -1896,7 +1900,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const sheetPanelValue = sheetSession ? { open: openSheet, noteChanged: noteSheetChanged, activePageId: sheetShown && sheetTarget ? sheetTarget.pageId : null,
     editingPageId: sheetTarget && sheetStatus?.editing ? sheetTarget.pageId : null, chatId: sheetChat ?? null,
     mountedPageId: sheetTarget?.pageId ?? null, realtimeFiles, openFile: openSheetFile,
-    ...(documentPanel ? { openDocument: openPageDocument, noteDocument: notePageDocument, noteProject, mayOpenByItself } : {}) } : null
+    ...(documentPanel ? { openDocument: openPageDocument, rememberAttachment, noteDocument: notePageDocument, noteProject, mayOpenByItself } : {}) } : null
   const withProjects = (node: ReactNode) => <RememberDocument.Provider value={offer.remember}><SheetPanelProvider value={sheetPanelValue} pick={sheetPickValue} workspaceId={verifiedChatReadScope && workspaceId ? workspaceId : null}><SheetIntakeProvider value={sheetIntakeOn || sheetIntakeDraft ? takeSheetFiles : null}><ArtifactViewerProvider workspaceId={workspaceId ?? ""} enabled={artifactProjectsOn} target={projectTarget} onTargetChange={changeProject} sendToAgent={sendCommentToAgent}>{node}</ArtifactViewerProvider></SheetIntakeProvider></SheetPanelProvider></RememberDocument.Provider>
   // An expanded Sheet is the surface; the chat stays beside it as a narrow column that can be folded.
   const sheetBeside = sheetShown && documentExpanded

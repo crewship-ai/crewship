@@ -39,6 +39,8 @@ export interface SheetPanelValue {
   openFile?(pageId: string, file: SheetChatFile): void | Promise<"close" | "superseded">
   /** Opens a document that is not a Sheet (Word, PDF, CAD, FigCraft, Presentation) beside the chat. */
   openDocument?(pageId: string): void
+  /** An attachment opened here resolved to this page. Later versions belong to the same editor. */
+  rememberAttachment?(attachmentId: string, pageId: string): void
   /** The agent made or changed that document in the live turn: opens it once per document and conversation, only into an empty panel. */
   noteDocument?(pageId: string): void
   /** The agent made or changed that App in the live turn: opens it by the same rule as noteDocument. */

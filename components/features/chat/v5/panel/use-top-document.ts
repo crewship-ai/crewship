@@ -30,10 +30,21 @@ export function useTopDocument(sessionId: Session) {
   const next = useRef<{ sessionId: Session; target: V5AttachmentTarget; at: number } | null>(null)
   const target = top && top.sessionId === sessionId ? top.target : null
 
+  // The attachment ID and the page returned by the document endpoint address one editor.
+  const resolved = useRef(new Map<string, string>())
+  const bind = useCallback((attachment: string, pageId: string) => {
+    resolved.current.set(JSON.stringify([sessionId, attachment]), pageId)
+  }, [sessionId])
   const show = useCallback((wanted: V5AttachmentTarget) => {
     const drawer = useDrawerStore.getState()
     if (drawer.activeTab !== "files") drawer.setActiveTab("artifacts")
     drawer.setOpen(true)
+    const pageOf = (item: V5AttachmentTarget | null) => item?.page?.id ??
+      (item?.craft ? resolved.current.get(JSON.stringify([sessionId, item.craft.id])) : undefined)
+    if (pageOf(target) && pageOf(target) === pageOf(wanted)) {
+      next.current = null
+      return
+    }
     if (editorOf(target) && editorOf(target) !== editorOf(wanted)) {
       next.current = { sessionId, target: wanted, at: Date.now() }
       closePanelDocument()
@@ -51,5 +62,5 @@ export function useTopDocument(sessionId: Session) {
   }, [sessionId])
 
   const clear = useCallback(() => { next.current = null; setTop(null) }, [])
-  return { target, show, closed, clear }
+  return { target, show, closed, clear, bind }
 }

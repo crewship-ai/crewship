@@ -76,6 +76,10 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, request
   const current = result?.key === key ? result : null
   // P2a: the workbook goes to the Sheet panel beside the chat (one editor per document in this tab); Files closes.
   const panel = useSheetPanel()
+  const remember = panel?.chatId === att.chatId ? panel.rememberAttachment : undefined
+  useEffect(() => {
+    if (current?.pageId) remember?.(att.id, current.pageId)
+  }, [att.id, current?.pageId, remember])
   const handTo = sheetPanelFor(panel, app, att.chatId, current?.pageId)
   const handed = useRef<string | null>(null)
   useEffect(() => {

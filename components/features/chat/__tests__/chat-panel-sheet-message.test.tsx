@@ -66,6 +66,8 @@ vi.mock("../v5/v5-chat-panel-surface", async () => {
     return <>{panel?.openDocument && <>
       <button onClick={() => panel.open("pg_1")}>Open Sheet</button>
       {panel.realtimeFiles && <button onClick={() => onOpenDocument({ id: "att-2", chatId: "sess-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "", storage: "output", path: "attachments/att-2" })}>Open file B</button>}
+      <button onClick={() => onOpenDocument({ id: "att-3", chatId: "sess-1", filename: "Brief.docx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", createdAt: "", storage: "output", path: "attachments/att-3" })}>Open attachment</button>
+      <button onClick={() => panel.noteDocument?.("pg_2")}>Agent saved Brief</button>
       <button onClick={() => panel.openDocument?.("word_2")}>Open Word</button>
     </>}{aboveComposer}{composer}{rightPanel}</>
   } }
@@ -159,6 +161,20 @@ it.each(["close", "memory"] as const)("leaves a hidden Sheet mounted and offers 
   send()
   await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(4))
   expect(chat.sendMessage.mock.calls[3][1]).toBeUndefined()
+})
+
+it("recognizes an attachment by its resolved page even after manual close", async () => {
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByText("Open attachment"))
+  const editor = await screen.findByText("Word is open")
+  const update = screen.getByText("Agent saved Brief")
+  fireEvent.click(update)
+  expect(editor).toBeInTheDocument()
+  expect(screen.queryByText("Open document result")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+  await waitFor(() => expect(editor).not.toBeInTheDocument())
+  fireEvent.click(update)
+  expect(screen.queryByRole("button", { name: "Close document" })).toBeNull()
 })
 
 it("keeps a covered Sheet mounted without sending its edit consent with a Word message", async () => {
