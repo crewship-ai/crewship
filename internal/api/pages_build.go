@@ -106,7 +106,9 @@ func (h *PageHandler) recoverPageBuilds(ctx context.Context) error {
 	pending := recoverRows(ctx, ids)
 	if len(pending) > 0 && h.builds != nil && h.builds.resultCtx.Done() != nil {
 		lifetime := h.builds.resultCtx
+		finish := beginBackgroundWork()
 		go func() {
+			defer finish()
 			for len(pending) > 0 {
 				select {
 				case <-lifetime.Done():

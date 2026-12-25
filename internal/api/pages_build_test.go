@@ -382,3 +382,34 @@ func TestPageBuildRetryAllowsWorkspaceRetention(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestRecoverPageBuildsShutdownDrainsPendingRetry(t *testing.T) {
+	h, _, _, ws, user := newPagesFixture(t)
+	h.SetBuildWorker(&testPageBuilder{}, &pagebuild.Store{Directory: t.TempDir()})
+	pagesCreate(t, h, ws, user, "health")
+	mustExec(t, h.db, `INSERT INTO page_project_builds
+		(id, page_id, source_revision, source_digest, state, created_at)
+		SELECT 'pending', id, 1, ?, 'running', datetime('now') FROM pages WHERE workspace_id=? AND slug='health'`,
+		strings.Repeat("a", 64), ws)
+	mustExec(t, h.db, `CREATE TRIGGER blocked_recovery BEFORE UPDATE ON page_project_builds
+		BEGIN SELECT RAISE(FAIL, 'blocked recovery'); END`)
+
+	lifetime, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h.builds.resultCtx = lifetime
+	router := &Router{stopBuildResults: cancel}
+	if !waitForBackgroundWork(time.Second) {
+		t.Fatal("unexpected work before recovery")
+	}
+	if err := h.recoverPageBuilds(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if waitForBackgroundWork(20 * time.Millisecond) {
+		t.Fatal("pending recovery retry was not registered")
+	}
+	start := time.Now()
+	router.Shutdown()
+	if lifetime.Err() == nil || !waitForBackgroundWork(time.Second) || time.Since(start) > 2*time.Second {
+		t.Fatal("shutdown did not cancel and drain recovery before the retry timer")
+	}
+}
