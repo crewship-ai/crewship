@@ -586,15 +586,41 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     await expect(leaveRef.current!()).resolves.toEqual({ state: "unsaved", reason: "not-saved-in-app" })
   })
 
-  it.each(ENDS)("says nothing more about an agent at work: %s", async (_, cut) => {
-    await open()
+  describe("with an agent at work", () => {
     let end = () => {}
-    act(() => { end = noteCraftAgentBetween("p", "Alex") })
-    expect(screen.getByTestId("agent-working")).toHaveTextContent("Alex is working on this document…")
-    await act(async () => cut())
-    expect(frame()).toBeInTheDocument()
-    expect(screen.queryByTestId("agent-working")).toBeNull()
-    act(() => end())
+    afterEach(() => act(() => end()))
+    const agent = () => screen.queryByTestId("agent-working")
+    const works = () => {
+      act(() => { end = noteCraftAgentBetween("p", "Alex") })
+      expect(agent()).toHaveTextContent("Alex is working on this document…")
+    }
+
+    it.each(ENDS)("says no more about it: %s", async (_, cut) => {
+      await open()
+      works()
+      await act(async () => cut())
+      expect(frame()).toBeInTheDocument()
+      expect(agent()).toBeNull()
+    })
+
+    it.each(ENDS)("keeps the copy with the last changes when a save is on its way: %s", async (_, cut) => {
+      const { send } = await open()
+      m.client.save.mockImplementation(() => new Promise(() => {}))
+      send(save)
+      await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+      // Changed and saved in the app again before the first answer.
+      send({ type: "dirty", dirty: true })
+      send({ type: "save", bytes: new Uint8Array([4, 5, 6, 7]).buffer })
+      works()
+      await act(async () => cut())
+      expect(agent()).toBeNull()
+      expect(text()).toContain("The last save is not confirmed.")
+      let file: Blob | undefined
+      URL.createObjectURL = vi.fn(b => { file = b as Blob; return "blob:x" }); URL.revokeObjectURL = vi.fn()
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+      fireEvent.click(button("Download my version")!)
+      expect(new Uint8Array(await new Response(file!).arrayBuffer())).toEqual(new Uint8Array([4, 5, 6, 7]))
+    })
   })
 
   it("covers the editor and gives nothing out while the access is unclear, then shows it once the read is confirmed", async () => {
