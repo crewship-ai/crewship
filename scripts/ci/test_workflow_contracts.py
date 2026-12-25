@@ -1094,6 +1094,33 @@ class WorkflowContracts(unittest.TestCase):
         self.assertTrue(selected)
         self.assertFalse(selected.difference(paths))
 
+    def test_candidate_package_is_reused_only_for_the_same_inputs(self):
+        import yaml
+        workflow = yaml.load(self.text('craft-candidate.yml'), Loader=yaml.BaseLoader)
+        release = yaml.load(self.text('ci.yml'), Loader=yaml.BaseLoader)
+        inputs = lambda key: re.search(r'hashFiles\((.+)\)', key)[1]
+        steps = workflow['jobs']['package']['steps']
+        cache, = [s for s in steps if s.get('id') == 'package']
+        released, = [s for s in release['jobs']['craft-package']['steps'] if s.get('id') == 'packages']
+        self.assertEqual(cache['uses'], released['uses'])
+        self.assertEqual(inputs(cache['with']['key']), inputs(released['with']['key']))
+        self.assertNotIn('restore-keys', cache['with'])
+        rust, = [s for s in steps if 'rustup toolchain install' in s.get('run', '')]
+        build, = [s for s in steps if '--candidate-app' in s.get('run', '')]
+        version = re.search(r'toolchain install (\S+)', rust['run'])[1]
+        self.assertIn(f'-rust-{version}-', cache['with']['key'])
+        self.assertIn(f'--toolchain {version} ', build['run'])
+        for step in (rust, build):
+            self.assertEqual(step['if'], "steps.package.outputs.cache-hit != 'true'")
+        # Main saves a new package for every input the key covers.
+        paths = workflow['on']['push']['paths']
+        self.assertEqual(workflow['on']['push']['branches'], ['main'])
+        for path in re.findall(r"'([^']+)'", inputs(cache['with']['key'])):
+            self.assertIn(path, paths)
+        # Every later check runs in a pull request whether the package was cached or not.
+        self.assertNotIn('if', workflow['jobs']['catalog'])
+        self.assertEqual(workflow['jobs']['qualify']['if'], "github.event_name != 'push'")
+
     def test_candidate_browser_gate_reopens_only_the_verified_sheet_after_cli_install(self):
         gate = (ROOT / 'scripts/ci/craft-package-gate.sh').read_text()
         # A plain operator pin leaves new workbook pairs preview-only. Staging
