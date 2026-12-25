@@ -29,6 +29,11 @@ beforeEach(() => {
  setArtifactDraftStore({
   capture: async () => [], removeCaptured: async rows => { for(const row of rows) disk.delete(JSON.stringify(row.row)) },
   get: async key => disk.get(JSON.stringify(key)),
+  migrate: async (key, expected, text, _revision, current) => {
+   if (disk.get(JSON.stringify(key)) !== expected?.text || !current()) return false
+   disk.set(JSON.stringify(key), text)
+   return true
+  },
   put: (key, text) => new Promise<void>(resolve => { const done = () => { disk.set(JSON.stringify(key), text); resolve() }; if (hold) held.push(done); else done() }),
   delete: async key => { disk.delete(JSON.stringify(key)) },
   purge: async () => { disk.clear() },

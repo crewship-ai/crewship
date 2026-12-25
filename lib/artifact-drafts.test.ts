@@ -2,9 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 // Lane/storage tests use an identity cipher; actual cryptography and admission
 // are exercised in local-draft-seal and the real-browser retention tests.
+const decrypt = vi.hoisted(() => vi.fn(async (text: string) => text))
 vi.mock("./local-draft-seal", () => ({
  // The real cipher asks /pages/@<page>/draft-key, which accepts only this Page identity.
- createLocalDraftCipher: async (scope: { page: string }) => { if (!/^[A-Za-z0-9_-]{1,128}$/.test(scope.page)) throw new Error("draft-key 400: immutable Page reference required"); return { seal: async (text: string) => text, open: async (text: string) => text, close() {} } },
+ createLocalDraftCipher: async (scope: { page: string }) => { if (!/^[A-Za-z0-9_-]{1,128}$/.test(scope.page)) throw new Error("draft-key 400: immutable Page reference required"); return { seal: async (text: string) => text, open: decrypt, close() {} } },
  forgetLocalDraftPage() {}, isSealedLocalDraft: () => true,
  LocalDraftReadRevoked: class extends Error {},
 }))
@@ -17,6 +18,11 @@ function durableStore() {
   const pending: (() => void)[] = []
   const store = {
     disk,
+    migrate: async (row: Row, expected: { text: string } | undefined, text: string, _revision: string, current: () => boolean) => {
+      if (disk.get(JSON.stringify(row)) !== expected?.text || !current()) return false
+      await store.put(row, text)
+      return true
+    },
     capture: vi.fn(async () => []),
     removeCaptured: vi.fn(async () => {}),
     auto: true,
@@ -399,6 +405,12 @@ it("clearing a fallback copy also removes the older IndexedDB revision it replac
 function revisionStore() {
   const disk = new Map<string, { text: string; revision?: string }>()
   const store = {
+    migrate: async (row: Row, expected: { text: string; revision?: string } | undefined, text: string, revision: string, current: () => boolean) => {
+      const value = disk.get(JSON.stringify(row))
+      if (value?.revision !== expected?.revision || value?.text !== expected?.text || !current()) return false
+      await store.put(row, text, revision)
+      return true
+    },
     disk, refuse: false as boolean, beforeRefuse: undefined as undefined | (() => void), removeFails: false as boolean,
     capture: async () => [], purge: async () => {},
     get: async (row: Row) => disk.get(JSON.stringify(row))?.text,
@@ -537,5 +549,85 @@ it("reports removed read access at once and stops for good when closed", async (
     expect(store.get.mock.calls.length).toBe(asked)
     expect(failed).toHaveBeenCalledTimes(1)
     expect(read).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
+
+it("does not migrate a delayed local copy over another tab's newer draft", async () => {
+  const store = revisionStore()
+  const a = await load(); a.setArtifactDraftStore(store)
+  const b = await load(); b.setArtifactDraftStore(store)
+  const key = a.artifactDraftKey("artifact-comment", "alice", "w", "page")!
+  local.set("artifact-comment:alice:w:page", "old")
+  const paused = Promise.withResolvers<string>()
+  decrypt.mockImplementationOnce(() => paused.promise)
+  const reading = a.readArtifactDraft(key)
+  await vi.waitFor(() => expect(decrypt).toHaveReturnedWith(paused.promise))
+  expect(await b.loadArtifactDraft(key)).toBe("old")
+  await b.writeArtifactDraft(key, "new")
+  const newer = store.disk.get(ROW)
+  paused.resolve("old")
+  const result = await reading
+  expect(store.disk.get(ROW)).toEqual(newer)
+  expect(result).not.toBe("old")
+  expect(await a.loadArtifactDraft(key)).toBe("new")
+})
+
+it("pins a send acknowledgement to its original revision across a same-text reload", async () => {
+  const store = revisionStore()
+  const a = await load(); a.setArtifactDraftStore(store)
+  const b = await load(); b.setArtifactDraftStore(store)
+  const key = a.artifactDraftKey("artifact-comment", "alice", "w", "page")!
+  await a.writeArtifactDraft(key, "X")
+  const sent = a.artifactDraftRevision(key)
+  await b.writeArtifactDraft(key, "X")
+  const newer = store.disk.get(ROW)
+  const paused = Promise.withResolvers<string>()
+  decrypt.mockImplementationOnce(() => paused.promise)
+  const reading = a.loadArtifactDraft(key)
+  await vi.waitFor(() => expect(decrypt).toHaveReturnedWith(paused.promise))
+  paused.resolve("X")
+  expect(await reading).toBe("X")
+  await a.clearArtifactDraft(key, "X", sent)
+  expect(store.disk.get(ROW)).toEqual(newer)
+  await a.clearArtifactDraft(key, "X", a.artifactDraftRevision(key))
+  expect(store.disk.has(ROW)).toBe(false)
+})
+
+it("compares the database revision even when the local copy and stored text are unchanged", async () => {
+  const store = revisionStore()
+  const a = await load(); a.setArtifactDraftStore(store)
+  const key = a.artifactDraftKey("artifact-comment", "alice", "w", "page")!
+  local.set("artifact-comment:alice:w:page", "fallback")
+  store.disk.set(ROW, { text: "X", revision: "first" })
+  const paused = Promise.withResolvers<string>()
+  decrypt.mockImplementationOnce(() => paused.promise)
+  const reading = a.loadArtifactDraft(key)
+  await vi.waitFor(() => expect(decrypt).toHaveReturnedWith(paused.promise))
+  store.disk.set(ROW, { text: "X", revision: "second" })
+  paused.resolve("fallback")
+  await expect(reading).rejects.toThrow("changed")
+  expect(store.disk.get(ROW)).toEqual({ text: "X", revision: "second" })
+  expect(local.get("artifact-comment:alice:w:page")).toBe("fallback")
+})
+
+it("does not migrate after the field has stopped waiting for decryption", async () => {
+  vi.useFakeTimers()
+  try {
+    const store = revisionStore()
+    const a = await load(); a.setArtifactDraftStore(store)
+    const key = a.artifactDraftKey("artifact-comment", "alice", "w", "page")!
+    local.set("artifact-comment:alice:w:page", "old")
+    const paused = Promise.withResolvers<string>()
+    decrypt.mockImplementationOnce(() => paused.promise)
+    const read = vi.fn(), failed = vi.fn()
+    a.openArtifactDraft(key, { read, failed })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(decrypt).toHaveReturnedWith(paused.promise)
+    expect(failed.mock.calls).toEqual([[false]])
+    paused.resolve("old")
+    await vi.advanceTimersByTimeAsync(100)
+    expect(read).not.toHaveBeenCalled()
+    expect(store.disk.has(ROW)).toBe(false)
+    expect(local.get("artifact-comment:alice:w:page")).toBe("old")
   } finally { vi.useRealTimers() }
 })
