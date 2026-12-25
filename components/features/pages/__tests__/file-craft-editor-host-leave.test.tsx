@@ -1309,6 +1309,97 @@ describe("a save of a Craft file that got no answer is checked on the server", (
       await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: false, dirty: true, version: "1" }))
     })
 
+    // Generation 7 is got, and during the second read the stream reports the person's own generation 8.
+    const superseded = async () => {
+      const view = await lostThenTaken({ version: "1", bytes: new Uint8Array([48]) })
+      let answer!: (value: unknown) => void, fail!: (cause: unknown) => void
+      const second = new Promise((resolve, reject) => { answer = resolve; fail = reject })
+      m.client.leaseAction.mockImplementation(async (action: string) => {
+        if (action !== "acquire") return lease(false)
+        m.client.read.mockImplementation(() => second)
+        return { ...lease(true), generation: "7" }
+      })
+      const reads = m.client.read.mock.calls.length
+      await view.take()
+      await waitFor(() => expect(m.client.read).toHaveBeenCalledTimes(reads + 2))
+      return { ...view, answer: (value: unknown) => act(async () => answer(value)), fail: () => act(async () => fail(Error("offline"))), eight: async () => {
+        m.client.lease.mockResolvedValue({ ...lease(true), generation: "8" })
+        await act(async () => { events!("lease") })
+        await waitFor(() => expect(view.statuses.at(-1)).toMatchObject({ holderIsMe: true }))
+      } }
+    }
+    const releases = () => m.client.leaseAction.mock.calls.filter(c => c[0] === "release").map(c => (c[1] as { generation: string }).generation)
+    const settle = () => act(async () => { await new Promise(r => setTimeout(r, 20)) })
+
+    it("never gives back a later generation, and keeps it, when the person declines", async () => {
+      const { statuses, answer, eight } = await superseded()
+      const asked = later<boolean>()
+      m.confirmTake.mockReset().mockImplementation(() => asked.promise)
+      await answer(file("4"))
+      await waitFor(() => expect(m.confirmTake).toHaveBeenCalledWith("4"))
+      await eight()
+      await asked.resolve(false)
+      await settle()
+      expect(releases()).toEqual([])
+      expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: true, version: "1" })
+    })
+
+    it("never gives back a later generation, and keeps it, when the second read fails", async () => {
+      const { statuses, fail, eight } = await superseded()
+      await eight()
+      await fail()
+      await settle()
+      expect(releases()).toEqual([])
+      expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: true, version: "1" })
+    })
+
+    it("does not drop the changes on a Yes that comes after the generation changed", async () => {
+      const { statuses, answer, eight } = await superseded()
+      const asked = later<boolean>()
+      m.confirmTake.mockReset().mockImplementation(() => asked.promise)
+      await answer(file("4"))
+      await waitFor(() => expect(m.confirmTake).toHaveBeenCalledWith("4"))
+      await eight()
+      await asked.resolve(true)
+      await settle()
+      expect(statuses.at(-1)).toMatchObject({ dirty: true, version: "1" })
+      expect(posted("open")).toHaveLength(1)
+    })
+
+    it("gives the edit access back only once, also when that fails", async () => {
+      const { answer } = await superseded()
+      m.confirmTake.mockReset().mockResolvedValue(false)
+      m.client.leaseAction.mockRejectedValue(Error("offline"))
+      await answer(file("4"))
+      await settle()
+      expect(releases()).toEqual(["7"])
+    })
+
+    it("does not lay a late answer to giving back over a newer state", async () => {
+      const { statuses, answer, eight } = await superseded()
+      m.confirmTake.mockReset().mockResolvedValue(false)
+      const released = later<unknown>()
+      m.client.leaseAction.mockImplementation(() => released.promise)
+      await answer(file("4"))
+      await waitFor(() => expect(releases()).toEqual(["7"]))
+      await eight()
+      await released.resolve(lease(false))
+      await settle()
+      expect(statuses.at(-1)).toMatchObject({ holderIsMe: true })
+    })
+
+    it("asks nothing after the editor closed during the check of the own save", async () => {
+      const { take } = await lostThenTaken({ version: "3", bytes: new Uint8Array([3]) })
+      const asked = later<unknown>()
+      m.client.reconcile.mockImplementation(() => asked.promise)
+      await take()
+      await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledTimes(2))
+      cleanup()
+      await asked.resolve({ version: "2" })
+      await settle()
+      expect(m.confirmTake).not.toHaveBeenCalled()
+    })
+
     it("takes over once on a double click, and keeps what is typed afterwards", async () => {
       const { statuses, send } = await mounted()
       await noLease()

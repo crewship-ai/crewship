@@ -877,18 +877,23 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         if (taking) return
         retakeWanted = false; clearTimeout(retakeTimer)
         taking = true
-        let agreed: { version: string; edits: number } | undefined, acquired = false
+        let agreed: { version: string; edits: number } | undefined, returned = false
+        // The generation this take over got. When another one or another holder follows, its result no longer counts.
+        let got: string | null = null
+        const holds = () => Boolean(lease?.mine && lease.generation === got)
+        const over = () => dead || got !== null && !holds()
         // Changes the app holds and no save does (typed while the edit access went to an agent) are never dropped
         // silently: with the document unchanged they stay and become savable; a newer version replaces them only
         // after the person said so, to that version and those changes. A save may end, a version may open and the
         // person may type during every wait, so each one is followed by a fresh look.
         const decide = async (version: string): Promise<"open" | "keep" | "declined"> => {
-          while (!dead) {
+          while (!over()) {
             const shown = snapshot, work = edits
             if (shown && BigInt(version) <= BigInt(shown.version)) return "keep"
             if (!unsaved && !saving) return "open"
             if (agreed?.version === version && agreed.edits === work) return "open"
             const own = await ownSave(version)
+            if (over()) break
             if (snapshot !== shown || edits !== work || !unsaved && !saving) continue
             if (own) return "keep"
             if (!await confirmTakeOverUnsaved(version)) return "declined"
@@ -896,25 +901,34 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
           }
           return "declined"
         }
+        // Gives back only what this take over got, once. A late answer never replaces a newer state.
         const giveBack = async () => {
-          const generation = lease?.mine ? lease.generation : null
-          if (!dead && generation) showLease(leaseView(await client.leaseAction("release", { generation }, signal)))
+          if (dead || got === null || returned || lease?.mine && !holds()) return
+          returned = true
+          const held = lease
+          const current = () => !dead && (lease === held || holds())
+          try {
+            const view = leaseView(await client.leaseAction("release", { generation: got }, signal))
+            if (current()) showLease(view)
+          } catch { if (current() && lease) showLease(lease) }
         }
         void (async () => {
           const before = await client.read(signal)
           if (await decide(before.version) === "declined" || dead) return
-          lease = leaseView(await client.leaseAction("acquire", {}, signal))
-          acquired = true
+          const view = leaseView(await client.leaseAction("acquire", {}, signal))
+          if (dead) return
+          got = view.mine ? view.generation : null
+          if (got === null) { showLease(view); return }
+          // This answer may come after the news of a later generation.
+          if (!(lease?.mine && lease.generation && BigInt(lease.generation) > BigInt(got))) lease = view
           // Read again: only from now on nobody else can save.
           const next = await client.read(signal)
           const choice = await decide(next.version)
-          if (dead) return
-          if (choice === "declined") { await giveBack(); return }
+          if (over() || choice === "declined") { await giveBack(); return }
           if (choice === "open" || !unsaved && !saving && next.version === snapshot?.version) { snapshot = next; setVersion(next.version); setSavedVersion(next.version); markDirty(false); sendOpen() }
-          // The lease may have changed again since: the newest answer counts.
-          showLease(lease)
+          showLease(lease!)
         })().catch(async () => {
-          if (acquired) await giveBack().catch(() => { if (!dead && lease) showLease(lease) })
+          await giveBack()
           if (!dead) setError("Taking over editing did not finish.")
         }).finally(() => { taking = false })
       },
