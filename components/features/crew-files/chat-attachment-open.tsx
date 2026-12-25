@@ -81,8 +81,9 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, request
   useEffect(() => {
     if (!handTo?.openFile || !current?.pageId || handed.current === key) return
     handed.current = key
-    handTo.openFile(current.pageId, { chatId: att.chatId, attachmentId: att.id, filename: att.filename, agentId, edited: Boolean(att.modifiedAt) })
-    onClose()
+    const pending = handTo.openFile(current.pageId, { chatId: att.chatId, attachmentId: att.id, filename: att.filename, agentId, edited: Boolean(att.modifiedAt) })
+    if (pending) void pending.then(result => { if (result === "close") onClose() })
+    else onClose()
   }, [handTo, current?.pageId, key]) // eslint-disable-line react-hooks/exhaustive-deps -- once per file
 
   if (!app) return <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} />
@@ -93,7 +94,10 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, request
   if (ready === false && !availability.isError && isCraftFileApp(app.id) && availability.applications?.[app.id] === "open") return fallback(`${app.label} isn’t available on this server — showing a preview`)
   if (ready === false) return fallback(availability.isError ? `${app.label} couldn’t be confirmed — showing a preview` : `${app.label} isn’t turned on — showing a preview`)
   if (current?.reason) return fallback(current.reason)
-  if (handTo) return <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>
+  if (handTo) return <div className="flex items-center gap-2 p-4">
+    <Button type="button" variant="ghost" size="icon" aria-label="Close document" onClick={onClose} className="size-8 shrink-0 coarse:size-[44px]"><ArrowLeft className="size-4" aria-hidden /></Button>
+    <p role="status" data-testid="chat-attachment-opening" className="text-sm text-muted-foreground">Opening in {app.label}…</p>
+  </div>
   return <ChatCraftDocument requestCloseRef={requestCloseRef} att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
     expanded={expanded} onExpandedChange={onExpandedChange} navigate={navigate} />
 }

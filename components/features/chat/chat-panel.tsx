@@ -1721,11 +1721,17 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     if (sheetCurrent.current && sheetCurrent.current !== pageId && sheetDirty.current) {
       const previous = sheetCurrent.current
       const prepare = prepareSheetLeave.current
-      // Saved first when it can be; otherwise the same question as closing it.
-      void (prepare ? prepare().then(saved => saved || confirmLeaveUnsavedSheet()) : confirmLeaveUnsavedSheet()).then(ok => {
-        if (ok && sheetCurrent.current === previous && prepareSheetLeave.current === prepare) show()
-      })
-      return
+      // Keep the attachment in place until the previous editor has finished.
+      // A newer document owns its own Close, even if this save finishes later.
+      const current = () => currentTop.current === v5AttachmentShown && sheetCurrent.current === previous && prepareSheetLeave.current === prepare
+      return (async () => {
+        const saved = await prepare?.().catch(() => false)
+        if (!current()) return "superseded" as const
+        const leave = saved || await confirmLeaveUnsavedSheet()
+        if (!current()) return "superseded" as const
+        if (leave) show()
+        return "close" as const
+      })()
     }
     // The Sheet takes the place of an open App, which may still be sending photos.
     if (navigationAllowed(show)) show()

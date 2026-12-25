@@ -1,3 +1,4 @@
+import type { ChatAttachment } from "@/lib/crew-files/origins"
 import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
@@ -58,16 +59,21 @@ vi.mock("../turn-renderer", async () => {
 })
 vi.mock("../v5/v5-chat-panel-surface", async () => {
   const { useSheetPanel } = await import("../artifact-context/sheet/sheet-panel-context")
-  return { V5ChatPanelSurface: ({ composer, aboveComposer, rightPanel }: { composer: ReactNode; aboveComposer: ReactNode; rightPanel: ReactNode }) => {
+  return { V5ChatPanelSurface: ({ composer, aboveComposer, rightPanel, onOpenDocument }: { onOpenDocument: (att: ChatAttachment) => void; composer: ReactNode; aboveComposer: ReactNode; rightPanel: ReactNode }) => {
     const panel = useSheetPanel()
     return <>{panel?.openDocument && <>
       <button onClick={() => panel.open("pg_1")}>Open Sheet</button>
+      {panel.realtimeFiles && <button onClick={() => onOpenDocument({ id: "att-2", chatId: "sess-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "", storage: "output", path: "attachments/att-2" })}>Open file B</button>}
       <button onClick={() => panel.openDocument?.("word_2")}>Open Word</button>
     </>}{aboveComposer}{composer}{rightPanel}</>
   } }
 })
 vi.mock("../v5/panel/chat-panel-region", () => ({
-  V5ChatPanelRegion: ({ openDocument }: { openDocument?: { content: ReactNode } }) => openDocument?.content ?? null,
+  V5ChatPanelRegion: ({ openDocument }: { openDocument?: { content: ReactNode } }) => <div data-v5-document-host="">{openDocument?.content}</div>,
+}))
+vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ gridcraftWorkbook: true, wordcraftNative: true }) }))
+vi.mock("@/lib/crew-files/chat-document", async original => ({
+  ...await original<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: async () => ({ pageId: "pg_2" }),
 }))
 const word = vi.hoisted(() => ({ leave: vi.fn(), confirm: vi.fn() }))
 vi.mock("../artifact-context/sheet/confirm-unsaved-sheet", async original => ({
@@ -140,6 +146,36 @@ it("keeps a covered Sheet mounted without sending its edit consent with a Word m
   expect(chat.sendMessage.mock.calls[0][1]).toEqual({
     open_document: { page_id: "word_2", version: 5, format: "docx", view: "viewing" },
   })
+})
+
+it.each(["saved", "refused", "another document"])("hands a workbook to a dirty Sheet panel after preparation: %s", async outcome => {
+  let finish!: (saved: boolean) => void
+  const prepare = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve }))
+  editor.dirty = true
+  editor.prepareLeave = prepare
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByRole("button", { name: "Open Sheet" }))
+  const first = await screen.findByTestId("sheet-editor")
+  fireEvent.click(await screen.findByRole("button", { name: "Open file B" }))
+  await waitFor(() => expect(prepare).toHaveBeenCalledOnce())
+  expect(first).toHaveAttribute("data-page-id", "pg_1")
+  if (outcome === "another document") {
+    fireEvent.click(screen.getByRole("button", { name: "Open Word" }))
+    await screen.findByText("Word is open")
+  }
+  await act(async () => finish(outcome !== "refused"))
+  expect(screen.queryByTestId("chat-attachment-opening")).toBeNull()
+  if (outcome === "saved") {
+    expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_2")
+  } else {
+    expect(first).toBeInTheDocument()
+    expect(first).toHaveAttribute("data-page-id", "pg_1")
+    if (outcome === "another document") expect(screen.getByText("Word is open")).toBeVisible()
+    else {
+      expect(word.confirm).toHaveBeenCalledOnce()
+      expect(screen.getByTestId("sheet-panel-state")).toHaveAttribute("data-dirty", "true")
+    }
+  }
 })
 
 async function coverDetachedSheet() {
