@@ -2752,23 +2752,21 @@ jobs:
         # own setup/cleanup, plus the genuine migration bootstrap exactly once)
         # is not the unsplit 2026-09-14 package runtime (2291–2358 s) that the
         # partition timeout still uses. Measured baseline of this metric
-        # (re-measured 2026-12-03, #4761): median 5359 s over all 37 runs with
-        # every partition green on the current suite, 9 main push and 28
-        # merge_group runs 46301799909..47184510005 (2026-11-29 19:35 to
-        # 2026-12-03 19:23 UTC, 10124–10237 tests, 6 shards + bootstrap);
-        # mean 5443 s, sd 394 s, p95 6163 s, max 6300 s. The same commit
-        # measured 4528 s and 5909 s in two runs. The previous 4166 s median
-        # (2026-11-03/05, 9091–9164 tests) came from a fast window: the same
-        # suite measured 4981 s on 2026-11-01.
-        # Alarm 8575 s = 1.6 x baseline, the script's own erosion ratio
-        # (replaces the temporary 6000 s owner decision of 2026-11-14). It is
+        # (re-measured 2026-12-25): median 6477 s over all 8 runs with every
+        # partition green since 2026-12-24, 4 main push and 4 merge_group runs
+        # 51566588705..51785964464 (11292-11631 tests, 6 shards +
+        # bootstrap); mean 6830 s, sd 557 s, max 7584 s. The previous
+        # 5359 s median (2026-12-03, #4761) covered 10124-10237 tests. Tests
+        # common to main and the release batch cost the same in both; the
+        # growth is new tests, and one merge group ran on 14% slower runners.
+        # Alarm 10363 s = 1.6 x baseline, the script's own erosion ratio. It is
         # not a timeout: partition timeouts, the bootstrap deadline and job
         # caps are unchanged. The same alarm fails PRs, merge groups and main
         # pushes.
         env:
           API_BINARY_DIGEST: ${{ needs.go-race-api-template.outputs.binary_digest }}
-          RACE_COMBINED_ALARM_SECONDS: "8575"
-        run: python3 scripts/ci/api-race-shard.py report .ci-api-shards 6 5359 .ci-api-template
+          RACE_COMBINED_ALARM_SECONDS: "10363"
+        run: python3 scripts/ci/api-race-shard.py report .ci-api-shards 6 6477 .ci-api-template
 
 
   # ── Go: cross-platform test matrix ──
