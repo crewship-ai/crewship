@@ -1685,6 +1685,25 @@ describe('full native history',()=>{
  })
  // #5124: the session used to stay blocked after one refusal, so the work
  // typed meanwhile could only be downloaded, never saved.
+ it('offers Try again only after the slow server retires both attempts',async()=>{
+  mount();await ready();await acquire()
+  vi.useFakeTimers({shouldAdvanceTime:true})
+  try{
+   client.save.mockImplementationOnce(()=>new Promise(()=>{})).mockImplementationOnce(()=>new Promise(()=>{}))
+   client.reconcile.mockRejectedValue(new NativeSaveError('absent'))
+   act(()=>portOptions.at(-1)!.onChanged('slow-edit','doc'))
+   await waitFor(()=>expect(client.save).toHaveBeenCalledOnce())
+   await act(async()=>vi.advanceTimersByTimeAsync(15010))
+   await waitFor(()=>expect(client.save).toHaveBeenCalledTimes(2))
+   expect(screen.getByText('This is taking longer than usual.')).toBeVisible()
+   await act(async()=>vi.advanceTimersByTimeAsync(60100))
+   expect(screen.getByText('Not saved. The server took too long.')).toBeVisible()
+   expect(client.save).toHaveBeenCalledTimes(2)
+   fireEvent.click(screen.getByRole('button',{name:'Try again'}))
+   await screen.findByText('Saved')
+   expect(client.save).toHaveBeenCalledTimes(3)
+  }finally{vi.useRealTimers()}
+ })
  it('keeps the changes and saves them with "Save again" once space is free',async()=>{
   mount();await ready();await acquire()
   client.save.mockRejectedValueOnce(new NativeSaveError('quota')).mockRejectedValueOnce(new NativeSaveError('quota'))

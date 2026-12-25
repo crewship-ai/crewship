@@ -20,12 +20,12 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 const deferred = <T>() => { let resolve!: (value: T) => void, reject!: (cause: unknown) => void; const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail }); return { promise, resolve, reject } }
 const receipt = (r: NativeSaveRequest) => ({ ...r, bytes: undefined, attemptId: undefined, version: (BigInt(r.baseVersion) + 1n).toString(), durability: "node", issuedBy: "crewship", phase: "committed", candidateHash: r.contentHash })
 
-function rig(size = 1024) {
+function rig(size = 1024, applicationId = "wordcraft") {
   const journal = { persist: vi.fn().mockResolvedValue(undefined), confirm: vi.fn().mockResolvedValue(undefined), recovery: vi.fn().mockResolvedValue([]), onRetire: vi.fn(() => () => {}), close: vi.fn().mockResolvedValue(undefined), revokeRead: vi.fn().mockResolvedValue(undefined), discardRecovered: vi.fn().mockResolvedValue(undefined) } satisfies NativeDraftJournal
   const engine = { snapshot: vi.fn(async () => ({ bytes: new Uint8Array(size).fill(7), editorRevision: "doc:1:0" })), validate: vi.fn().mockResolvedValue(undefined) }
   const transport = { save: vi.fn(async (r: NativeSaveRequest, _signal: AbortSignal, _progress?: SaveProgress): Promise<unknown> => receipt(r)), reconcile: vi.fn(async (r: NativeSaveRequest): Promise<unknown> => receipt(r)) }
   const states: NativeSaveState[] = []
-  const controller = createSingleEditorSave({ workspaceId: "w", pageId: "p", applicationId: "wordcraft", enginePin: "engine-pin", generation: "1", sessionId: "tab-a", baseVersion: "1", journal, engine, transport, onState: state => { states.push(state) }, idleMs: 20 })
+  const controller = createSingleEditorSave({ workspaceId: "w", pageId: "p", applicationId, enginePin: "engine-pin", generation: "1", sessionId: "tab-a", baseVersion: "1", journal, engine, transport, onState: state => { states.push(state) }, idleMs: 20 })
   return { journal, engine, transport, states, controller, last: () => states.at(-1) }
 }
 
@@ -160,6 +160,33 @@ describe("uploadWithProgress", () => {
     answer(status: number, text: string, url = this.url) { this.status = status; this.response = new TextEncoder().encode(text).buffer as ArrayBuffer; this.responseURL = url; this.onload?.() }
   }
   beforeEach(() => { vi.stubGlobal("XMLHttpRequest", FakeXHR); vi.stubGlobal("location", { href: "https://crewship.example/chat" }) })
+
+  it("gives a retry a full minute after XHR finishes uploading", async () => {
+    vi.useFakeTimers()
+    const r = rig()
+    r.transport.save.mockImplementation(async (req, signal, progress) => {
+      await uploadWithProgress("/api/save", { method: "POST", headers: {}, body: "payload", signal }, progress!)
+      return receipt(req)
+    })
+    r.transport.reconcile.mockRejectedValueOnce(new NativeSaveError("absent"))
+    r.controller.edited()
+    await vi.advanceTimersByTimeAsync(50)
+    const first = FakeXHR.last
+    first.upload.onload?.()
+    await vi.advanceTimersByTimeAsync(16_000)
+    const second = FakeXHR.last
+    expect(second).not.toBe(first)
+    second.upload.onprogress?.({ loaded: 2, total: 7, lengthComputable: true })
+    await vi.advanceTimersByTimeAsync(12_000)
+    second.upload.onload?.()
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(r.transport.reconcile).toHaveBeenCalledOnce()
+    second.answer(200, "{}", "https://crewship.example/api/save")
+    await vi.advanceTimersByTimeAsync(0)
+    expect(r.last()?.phase).toBe("saved")
+    expect(r.transport.save).toHaveBeenCalledTimes(2)
+    await r.controller.close()
+  })
 
   it("reports the body's bytes as they leave and answers with the server's response", async () => {
     const seen: Array<[number, number]> = []
@@ -340,4 +367,94 @@ it("bounds a stalled large merge lookup and retains the original attempt for the
     expect(r.reconcile.mock.calls[1][0]).toBe(request)
     expect(r.save).toHaveBeenCalledOnce()
   } finally { await r.controller.close() }
+})
+
+describe("a slow server that retires a timed-out save", () => {
+  it.each(["wordcraft", "gridcraft", "pdfcraft", "cadcraft", "figcraft", "deckcraft"].flatMap(app => [true, false].map(xhr => ({ app, xhr }))))("allows one longer retry on $app then waits for the person (upload progress: $xhr)", async ({ app, xhr }) => {
+    vi.useFakeTimers()
+    const r = rig(1024, app), late = deferred<unknown>()
+    r.transport.save.mockImplementation((req, _signal, progress) => {
+      if (xhr) progress!(1024, 1024)
+      return req.editorRevision === "doc:1:0" ? late.promise : new Promise(() => {})
+    })
+    r.transport.reconcile.mockRejectedValue(new NativeSaveError("absent"))
+    r.controller.edited()
+    await vi.advanceTimersByTimeAsync(500)
+    r.engine.snapshot.mockResolvedValue({ bytes: new Uint8Array([8]), editorRevision: "doc:2:0" })
+    r.controller.edited()
+    await vi.advanceTimersByTimeAsync(16_000)
+    expect(r.transport.save).toHaveBeenCalledTimes(2)
+    const [first, next] = r.transport.save.mock.calls.map(([req]) => req)
+    expect(r.transport.reconcile.mock.calls[0][0].attemptId).toBe(first.attemptId)
+    expect(next.attemptId).not.toBe(first.attemptId)
+    expect(next.baseVersion).toBe(first.baseVersion)
+    expect(next.editorRevision).toBe("doc:2:0")
+    late.resolve(receipt(first))
+    await vi.advanceTimersByTimeAsync(58_000)
+    expect(r.transport.reconcile).toHaveBeenCalledOnce()
+    expect(r.last()).toMatchObject({ phase: "saving", reason: "slow_server" })
+    expect(r.journal.confirm).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(r.transport.reconcile.mock.calls[1][0].attemptId).toBe(next.attemptId)
+    expect(r.transport.save).toHaveBeenCalledTimes(2)
+    expect(r.last()).toMatchObject({ phase: "draft", dirty: true, reason: "server_timeout" })
+    const newest = { bytes: new Uint8Array([9]), editorRevision: "doc:3:0" }
+    r.engine.snapshot.mockResolvedValue(newest)
+    r.controller.edited()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(r.journal.persist).toHaveBeenLastCalledWith(expect.objectContaining(newest))
+    expect(r.transport.save).toHaveBeenCalledTimes(2)
+    r.transport.save.mockImplementationOnce(async (req, _, progress) => {
+      if (xhr) progress!(1, 1)
+      await new Promise(resolve => setTimeout(resolve, 20_000))
+      return receipt(req)
+    })
+    const manual = r.controller.save()
+    await vi.advanceTimersByTimeAsync(21_000)
+    await manual
+    expect(r.transport.save.mock.calls[2][0]).toMatchObject(newest)
+    expect(r.transport.reconcile).toHaveBeenCalledTimes(2)
+    expect(r.last()?.phase).toBe("saved")
+    await r.controller.close()
+  })
+
+  it.each([true, false])("remembers a slow success only for this session (progress: %s)", async xhr => {
+    vi.useFakeTimers()
+    const r = rig()
+    r.transport.reconcile.mockRejectedValue(new NativeSaveError("absent"))
+    r.transport.save.mockImplementation(async (req, _, progress) => {
+      if (xhr) progress!(1, 1)
+      await new Promise(resolve => setTimeout(resolve, 20_000))
+      return receipt(req)
+    })
+    r.controller.edited()
+    await vi.advanceTimersByTimeAsync(36_000)
+    expect(r.last()?.phase).toBe("saved")
+    r.engine.snapshot.mockResolvedValue({ bytes: new Uint8Array([8]), editorRevision: "doc:2:0" })
+    r.controller.edited()
+    await vi.advanceTimersByTimeAsync(14_000)
+    expect(r.last()).toEqual({ phase: "saving", dirty: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(r.last()?.reason).toBe("slow_server")
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(r.last()?.phase).toBe("saved")
+    expect(r.transport.save).toHaveBeenCalledTimes(3)
+    expect(r.transport.reconcile).toHaveBeenCalledOnce()
+    await r.controller.close()
+  })
+
+  it("only polls an uncertain attempt and surfaces a conflict on the next publication", async () => {
+    vi.useFakeTimers()
+    const r = rig()
+    r.transport.save.mockImplementationOnce(() => new Promise(() => {})).mockRejectedValueOnce(new NativeSaveError("conflict"))
+    r.transport.reconcile.mockRejectedValueOnce(new NativeSaveError("conflict")).mockRejectedValueOnce(new NativeSaveError("absent"))
+    r.controller.edited()
+    await vi.advanceTimersByTimeAsync(16_000)
+    expect(r.last()?.phase).toBe("uncertain")
+    expect(r.transport.save).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(r.transport.reconcile.mock.calls.map(([req]) => req.attemptId)).toEqual(Array(2).fill(r.transport.save.mock.calls[0][0].attemptId))
+    expect(r.last()).toMatchObject({ phase: "draft", reason: "conflict" })
+    await r.controller.close()
+  })
 })
