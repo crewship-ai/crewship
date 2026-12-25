@@ -1,0 +1,150 @@
+---
+title: "What an agent can do with your documents"
+description: "What an agent can change in Word, Sheet, PDF, CAD, FigCraft and presentation files, what it refuses and why, what happens to your unsaved work, and how to go back to an earlier version."
+icon: "file-check"
+stability: stable
+tag: Stable
+---
+
+An agent works on the document itself, in the same application you use. Every
+change it saves is a new **version**, and the versions before it stay. Only a
+presentation can lead to a new copy instead, when the change can't be saved in
+the original. The agent then tells you that it made a copy.
+
+This page covers documents that you work on with an agent in your private chat:
+Word documents, Sheets, PDFs, CAD drawings, FigCraft designs and presentations.
+Presentations need DeckCraft installed on the server. To edit a Word document or
+a Sheet yourself, see [Word and Sheet editing](/guides/artifacts/word-and-sheet).
+
+## When an agent may change a document
+
+| Document | What the agent may do |
+| --- | --- |
+| The agent created it for you in this chat | Read and change it, in this chat, until you turn **Allow agent edits** off. |
+| You opened it beside the chat or attached it | Read it. To let it change the document, turn on **Allow agent edits** before you send the message. This covers one message and the version you see. |
+| You gave the agent access in **Share** | With **Edit**, change it. With **Read** or **Can propose**, read it but not change it directly. See [Let an agent work with your document](/guides/artifacts/sharing-and-access#let-an-agent-work-with-your-document). |
+| It is shared with a crew | Suggest a change that a person accepts or rejects. No agent changes it directly. |
+
+A permission that you turned on for one message fits only the version you saw.
+If the document is saved again before the agent starts, Crewship asks you to
+allow the edits again. This doesn't concern **Edit** in **Share** or a document
+that the agent created in this chat.
+
+## What an agent can do
+
+| Document | Reads | Changes |
+| --- | --- | --- |
+| **Word** (`.docx`) | Paragraphs, headings and their formatting | Replaces text, rewrites and adds paragraphs, sets styles, text formatting, lists and page starts, adds tables |
+| **Sheet** (`.xlsx`, `.xlsm`) | Cells, formulas and the list of sheets | Writes and clears cells and formulas, replaces text in a range, sets column width and row height. In `.xlsx` also adds a sheet or a chart |
+| **PDF** | Text, form fields, comments, bookmarks, signatures and measurements | Adds comments and highlights, fills in and adds form fields, rotates, moves, duplicates and numbers pages, adds bookmarks and measurements, marks text for redaction. Changes to the original content need your confirmation, see below |
+| **CAD** (`.dxf`) | Layers, objects, labels, units, distances and areas | Moves, copies, rotates, scales, mirrors, stretches and erases objects, draws lines, arcs, circles and text, changes labels, layers, dimensions and blocks |
+| **FigCraft** | Pages, layers, components, styles and variables | Changes text, colours, size, position and layout, creates and deletes layers, creates components and their instances |
+| **Presentation** (`.pptx`) | Slides, their objects and speaker notes | Adds, duplicates, moves, hides and deletes slides, changes text and notes, adds tables, charts and pictures, changes the theme |
+
+The server decides which tools a document offers. An agent that has no tool for
+your request should tell you so.
+
+## When the agent has to ask you first
+
+Some changes to a PDF replace or remove what was there. For these the chat shows
+**The agent wants to change the original document** with **Confirm** and
+**Cancel**:
+
+- replacing or editing text, and adding text to a page;
+- deleting a page;
+- applying redactions;
+- changing or deleting a comment;
+- renaming, moving, restyling or deleting a bookmark;
+- changing the document's title and other properties.
+
+When you confirm, Crewship tries exactly that change once. You don't have to send
+another message. The change can still fail, for example when the document or
+your rights changed in the meantime. The card then says so. A question that you leave unanswered expires after 10
+minutes and nothing changes.
+
+The agent doesn't ask in a document that it created empty for you in this chat,
+as long as nobody else has saved a version of it.
+
+<Warning>
+Applying a redaction doesn't remove the text everywhere. Earlier versions in
+Crewship still hold it. The new PDF can hold the same text too, in its comments,
+bookmarks, attachments or metadata. The agent gets a warning when PdfCraft finds
+such places. Check them before you send the file to anybody.
+</Warning>
+
+## What an agent refuses, and why
+
+Before it saves, Crewship compares the result with the document as it was. When
+the save would lose or change something else, nothing is saved, and the agent
+tells you what stood in the way.
+
+| Situation | What happens |
+| --- | --- |
+| **Any document:** the change can't be saved without losing part of it | Refused. The document stays as it is. |
+| **Word:** the original file has content that the editor can't keep | The agent can read it but not change it. |
+| **Word:** a paragraph holds an object or tracked changes | The agent can't rewrite that paragraph. |
+| **Sheet:** a sheet or the workbook is protected | What the protection locks stays locked. Only you can lift the protection, in the program that set it. |
+| **Sheet:** the workbook has a digital signature, or a signature on its macros | Refused, because Crewship can't check that the signature would stay valid. |
+| **Sheet:** some formulas have no result | The agent can read the Sheet but not change it. You can open it and choose **Edit anyway**. |
+| **Sheet:** cell formatting, such as bold text or colours | Not offered yet. |
+| **PDF:** the change would break a signature | Refused. |
+| **PDF:** signing | Never done by an agent. Only you can sign. |
+| **CAD:** stretching would leave a hatch behind | Refused. The agent can move the object by itself instead. |
+| **FigCraft:** changing a main component | Refused unless you ask for it, because every instance would change. |
+| **Presentation:** the save would lose something, such as an animation | The original stays. The agent can make the change in a new copy and tells you what the copy lost. |
+| **Presentation:** it has a digital signature | Neither changed nor copied. |
+
+After an agent changes a presentation that was made elsewhere, look it over.
+Crewship compares what the slides hold, not how they look.
+
+## What happens to your unsaved work
+
+An agent doesn't save over your work. What you see depends on the document.
+
+**Sheet.** You and the agent can work at the same time. If you both changed the
+same cell, your value stays and the agent's whole change is refused. When the
+agent adds a sheet, cells that you haven't saved yet move into the new version.
+
+**Word, PDF, CAD, FigCraft and presentations.** One person or agent edits at a
+time. When the agent needs the document that you have open for editing:
+
+- If everything is saved, your editor hands the document over by itself and then
+  shows the agent's version.
+- If you have unsaved work, you see that the agent wants to edit. **Save and hand
+  over** saves first and then lets the agent in. In a PDF, drawing, design or
+  presentation, save with the application's own save command. **Keep editing**
+  keeps the document with you.
+
+The agent waits up to 15 seconds for each request. After that its change is
+refused and it can ask once more. Your work stays in the editor either way.
+
+If the document changed since the agent read it, the agent has to read it again
+before it can save.
+
+## Go back to an earlier version
+
+An agent's change is always a separate version, so you can return to the one
+before it. Nothing is deleted: going back saves the older content as a new
+version on top.
+
+- **Ask the agent** to undo its last change. This works while its version is
+  still the newest. If you saved something after it, the agent can't undo it, and
+  you compare the versions yourself.
+- **In a Sheet**, some changes have **Undo** on their card in the chat. It puts
+  back only the cells that nobody has touched since. The card says how many cells
+  it left as they are, and that can be all of them. Where the card says **Undo
+  unavailable**, use the history of the document.
+- **In the document**, open **History** and restore the version you want. You
+  need the right to edit.
+
+The list of versions is off by default. A workspace owner or admin turns it on;
+see [Version history and restore](/guides/artifacts/word-and-sheet#version-history-and-restore).
+While it is off, every version is still kept on the server, and asking the agent
+to undo works.
+
+## Related
+
+- [Word and Sheet editing](/guides/artifacts/word-and-sheet)
+- [Sharing and access](/guides/artifacts/sharing-and-access)
+- [Set up Sheets with an agent in chat](/guides/artifacts/sheet-agent-setup)
+- [Craft commands](/cli/craft)
