@@ -1,14 +1,16 @@
 {
   "source_runs": [
-    51723043338,
-    51785964464,
-    51791868191
+    51839711713,
+    51852164537,
+    51854081065
   ],
   "upper_starts": [
-    "TestChatStart_Auth",
-    "TestCraftAgentPrivateShareIsTheOwnersAlone",
-    "TestEndpointProxyAdmissionAuthority",
-    "TestMemberAddedPrivateSnapshotConsumers",
-    "TestRoutineStarterRevokedEndsHandedOnWork"
+    "TestAuthorizationAuditCapabilitiesRechecksCaller",
+    "TestCovCfgResolveAgentMCPServers",
+    "TestCredentialDelete_StoppedCrewIsClearedBeforeItRunsAgain",
+    "TestGDPRCascade_PurgesTheOperatorModelProvenance",
+    "TestMCPConfigJSON_KeepsHeaders",
+    "TestPrivateMetadataAuthorityBeforeWriter",
+    "TestSheetITAgentChangesOtherCells"
   ]
 }

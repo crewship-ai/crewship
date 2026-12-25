@@ -2642,7 +2642,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 1
-          # After expiry, rerun the producer and all six shards together.
+          # After expiry, rerun the producer and all eight shards together.
           retention-days: 7
       - name: Upload template and actual execution evidence
         if: always()
@@ -2666,7 +2666,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     # Preserve the existing 2x full-package hang bound while measuring the
     # new partitions. The hang bound keeps its own basis; the combined budget
     # is a separate measured limit over SUMMED durations in the go-race-api job.
@@ -2695,7 +2695,7 @@ jobs:
         env:
           API_BINARY_DIGEST: ${{ needs.go-race-api-template.outputs.binary_digest }}
           SHARD_INDEX: ${{ matrix.shard }}
-          SHARD_COUNT: "6"
+          SHARD_COUNT: "8"
           # Per-partition hang bound only (2 x the unsplit 2026-09-14 package
           # runtime). It is not the combined budget; see the go-race-api report.
           RACE_API_TIMEOUT_BASIS_SECONDS: "2300"
@@ -2748,7 +2748,7 @@ jobs:
           name: api-race-template-${{ github.sha }}
           path: .ci-api-template/
       - name: Verify complete API coverage and combined budget
-        # The combined metric (six partition package durations, each with its
+        # The combined metric (eight partition package durations, each with its
         # own setup/cleanup, plus the genuine migration bootstrap exactly once)
         # is not the unsplit 2026-09-14 package runtime (2291–2358 s) that the
         # partition timeout still uses. Measured baseline of this metric
@@ -2766,7 +2766,7 @@ jobs:
         env:
           API_BINARY_DIGEST: ${{ needs.go-race-api-template.outputs.binary_digest }}
           RACE_COMBINED_ALARM_SECONDS: "10363"
-        run: python3 scripts/ci/api-race-shard.py report .ci-api-shards 6 6477 .ci-api-template
+        run: python3 scripts/ci/api-race-shard.py report .ci-api-shards 8 6477 .ci-api-template
 
 
   # ── Go: cross-platform test matrix ──
@@ -3158,7 +3158,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/craft-parts/${{ matrix.app }}/crewship-craft-${{ matrix.app }}.craftpkg
-          key: craft-package-v1-${{ matrix.app }}-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
+          key: craft-package-v1-${{ matrix.app }}-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', '!tools/craft-components/README.md', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
       - name: Install pinned Rust and both WASM targets
         if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
         timeout-minutes: 5
@@ -3211,7 +3211,7 @@ jobs:
         with:
           lookup-only: true
           path: build/craft-parts/${{ matrix.app }}/crewship-craft-${{ matrix.app }}.craftpkg
-          key: craft-package-v1-${{ matrix.app }}-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
+          key: craft-package-v1-${{ matrix.app }}-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', '!tools/craft-components/README.md', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
       - name: Install pinned Rust and both WASM targets
         if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
         timeout-minutes: 5
@@ -3258,7 +3258,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/craft-parts/${{ matrix.app }}/crewship-craft-${{ matrix.app }}.craftpkg
-          key: craft-package-v1-${{ matrix.app }}-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
+          key: craft-package-v1-${{ matrix.app }}-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', '!tools/craft-components/README.md', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
       - name: Install pinned Rust and both WASM targets
         if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
         timeout-minutes: 5

@@ -505,6 +505,10 @@ class GateTests(unittest.TestCase):
                      'scripts/ci/plan.py', 'scripts/test_build_craft_components.py', '.github/workflows/release.yml']:
             self.assertTrue(craft_changed([path]), path)
             self.assertTrue(craft_changed(['scripts/ci/verdict.py', path]), path)
+        guide = 'tools/craft-components/README.md'
+        self.assertFalse(craft_changed([guide]))
+        self.assertTrue(craft_changed([guide, 'tools/craft-components/catalog.txt']))
+        self.assertTrue(craft_changed(['tools/craft-components/patches/README.md']))
         self.assertFalse(craft_changed(['components/button.tsx', 'docs/guide.mdx', 'internal/api/foo.go']))
 
     def craft_repo(self, root):
