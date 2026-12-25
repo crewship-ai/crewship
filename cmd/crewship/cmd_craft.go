@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -66,7 +68,7 @@ func newCraftCommand() *cobra.Command {
 	calculation.Flags().Bool("retry", false, "Calculate the Sheet again after a failure")
 	calculation.Flags().Bool("calculate-signed", false, "Calculate a digitally signed Sheet; the new version no longer matches the signature")
 	craft.AddCommand(calculation)
-	craft.AddCommand(&cobra.Command{Use: "connect <page>", Args: cobra.ExactArgs(1), Short: "Read bounded NDJSON actions; watch keeps the lease stream alive", Long: "Read bounded NDJSON actions; watch keeps the lease stream alive.\n\nThe first row has the session_id and page_id a snapshot takes. When an action fails, the command ends and gives the edit lease back.\n\nThe share action needs the page's owner: Edit rights or a workspace role exit 4. Each lease row says so in can_share.\n\nA Sheet with formulas Crewship cannot calculate: calculation says which, edit-anyway and share-anyway accept that for the version you name. Both hold only in this connection.\n\nA Sheet that could not be calculated cannot be edited, but an earlier version can be restored: acquire with purpose restore, then restore.", RunE: craftConnect})
+	craft.AddCommand(&cobra.Command{Use: "connect <page>", Args: cobra.ExactArgs(1), Short: "Read bounded NDJSON actions; watch keeps the lease stream alive", Long: "Read bounded NDJSON actions; watch keeps the lease stream alive.\n\nThe first row has the session_id and page_id a snapshot takes. When an action fails, the command ends and gives the edit lease back.\n\nThe share action needs the page's owner: Edit rights or a workspace role exit 4. Each lease row says so in can_share.\n\nA Sheet with formulas Crewship cannot calculate: calculation says which, edit-anyway and share-anyway accept that for the version you name. Both hold only in this connection.\n\nA Sheet that could not be calculated cannot be edited, but an earlier version can be restored: acquire with purpose restore, then restore.\n\nFor Sheets, undo takes operation_id and the generation held by this session. migrate-workbook reads an older Sheet, converts it if needed and reads it again. Plain read never converts.", RunE: craftConnect})
 	initialize := &cobra.Command{Use: "initialize <page>", Args: cobra.ExactArgs(1), Short: "Initialize an existing empty owned Page as native Word or Sheet; keep its admission in this process", RunE: craftInitialize}
 	initialize.Flags().String("application", "word", `Application to create: "word" or "sheet"`)
 	initialize.Flags().String("file", "", "Word native JSON or Sheet workbook (.xlsx/.xlsm), or - for stdin")
@@ -82,14 +84,17 @@ func newCraftCommand() *cobra.Command {
 	return craft
 }
 
+var craftUndoOperationID = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+
 type craftAction struct {
-	Action     string                 `json:"action" yaml:"action"`
-	Generation string                 `json:"generation,omitempty" yaml:"generation,omitempty"`
-	RequestID  string                 `json:"request_id,omitempty" yaml:"request_id,omitempty"`
-	Purpose    string                 `json:"purpose,omitempty" yaml:"purpose,omitempty"`
-	ProposalID string                 `json:"proposal_id,omitempty" yaml:"proposal_id,omitempty"`
-	Version    string                 `json:"version,omitempty" yaml:"version,omitempty"`
-	Snapshot   *craftDocumentSnapshot `json:"snapshot,omitempty" yaml:"snapshot,omitempty"`
+	OperationID string                 `json:"operation_id,omitempty" yaml:"operation_id,omitempty"`
+	Action      string                 `json:"action" yaml:"action"`
+	Generation  string                 `json:"generation,omitempty" yaml:"generation,omitempty"`
+	RequestID   string                 `json:"request_id,omitempty" yaml:"request_id,omitempty"`
+	Purpose     string                 `json:"purpose,omitempty" yaml:"purpose,omitempty"`
+	ProposalID  string                 `json:"proposal_id,omitempty" yaml:"proposal_id,omitempty"`
+	Version     string                 `json:"version,omitempty" yaml:"version,omitempty"`
+	Snapshot    *craftDocumentSnapshot `json:"snapshot,omitempty" yaml:"snapshot,omitempty"`
 }
 
 func craftConnect(cmd *cobra.Command, args []string) error {
@@ -160,7 +165,7 @@ func craftUseAdmission(cmd *cobra.Command, args []string, c *cli.Client, r *http
 	}
 	public, _ := json.Marshal(fields)
 	if e = craftEmit(cmd, public, token); e == nil {
-		e = craftActions(cmd, args, c, admission.ID, token, &held)
+		e = craftActions(cmd, args, c, admission.ID, token, admission.Application, &held)
 	}
 	if e != nil && held != "" {
 		// Nobody can use the lease once this process and its session end.
@@ -170,7 +175,7 @@ func craftUseAdmission(cmd *cobra.Command, args []string, c *cli.Client, r *http
 }
 
 // craftActions reads and runs the actions; held follows the session's lease.
-func craftActions(cmd *cobra.Command, args []string, c *cli.Client, sessionID, token string, held *string) error {
+func craftActions(cmd *cobra.Command, args []string, c *cli.Client, sessionID, token, application string, held *string) error {
 	var r *http.Response
 	var e error
 	scanner := bufio.NewScanner(cmd.InOrStdin())
@@ -191,6 +196,19 @@ func craftActions(cmd *cobra.Command, args []string, c *cli.Client, sessionID, t
 		var extra any
 		if d.Decode(&extra) != io.EOF {
 			return fmt.Errorf("invalid native action")
+		}
+		if a.Action == "undo" {
+			if application != "gridcraft" || !craftUndoOperationID.MatchString(a.OperationID) || a.RequestID != "" {
+				return fmt.Errorf("undo requires a Sheet and a valid operation_id")
+			}
+			if !craftPositiveVersion(a.Generation) || a.Generation != *held {
+				return fmt.Errorf("undo requires the current edit generation held by this session")
+			}
+		} else if a.OperationID != "" {
+			return fmt.Errorf("operation_id is only valid for undo")
+		}
+		if a.Action == "migrate-workbook" && (application != "gridcraft" || a.Generation != "" || a.RequestID != "") {
+			return fmt.Errorf("migrate-workbook requires a Sheet and takes no additional fields")
 		}
 		if craftDocumentMutation(a.Action) {
 			if e = craftValidateDocumentAction(a, sessionID); e != nil {
@@ -229,7 +247,9 @@ func craftActions(cmd *cobra.Command, args []string, c *cli.Client, sessionID, t
 			body["purpose"] = a.Purpose
 		}
 		switch a.Action {
-		case "read":
+		case "undo":
+			r, e = c.WithHeader("X-Craft-Generation", a.Generation).Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/document/undo", map[string]string{"operation_id": a.OperationID})
+		case "read", "migrate-workbook":
 			r, e = c.Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/document")
 		case "save":
 			r, e = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/document/save", a.Snapshot)
@@ -283,12 +303,23 @@ func craftActions(cmd *cobra.Command, args []string, c *cli.Client, sessionID, t
 			return fmt.Errorf("unknown native action")
 		}
 		limit := int64(64 << 10)
-		if a.Action == "read" || a.Action == "proposal" {
+		if a.Action == "read" || a.Action == "migrate-workbook" || a.Action == "proposal" {
 			limit = craftNativeJSONLimit
 		} else if a.Action == "versions" {
 			limit = craftNativeVersionsLimit
 		}
 		raw, e := craftResponseRaw(r, e, token, limit)
+		// The conversion is opt-in. Only an explicit legacy response permits
+		// one conversion and a single fresh read in the same human session.
+		var conflict *cli.APIError
+		if a.Action == "migrate-workbook" && errors.As(e, &conflict) && conflict.Status == http.StatusConflict && conflict.Extensions["code"] == "legacy_workbook" {
+			r, e = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/document/migrate-workbook", nil)
+			if _, err := craftResponseRaw(r, e, token, 64<<10); err != nil {
+				return err
+			}
+			r, e = c.Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/document")
+			raw, e = craftResponseRaw(r, e, token, limit)
+		}
 		if e != nil {
 			if craftLeaseAction(a.Action) {
 				return craftWithLeaseHolder(c, args[0], e, token)
