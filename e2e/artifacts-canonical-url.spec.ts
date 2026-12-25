@@ -82,8 +82,12 @@ test("an /artifacts/<slug> outside the catalog answers like one that does not ex
 })
 
 test("the public share address is not touched", async ({ page }) => {
+  await page.clock.install()
   await trustedSession(page, [])
-  await page.goto("/p/_")
-  await page.waitForTimeout(1_000)
+  await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/public/pages/_"),
+    page.goto("/p/_"),
+  ])
+  await page.clock.runFor(1_000)
   expect(new URL(page.url()).pathname).toMatch(/^\/p\//)
 })

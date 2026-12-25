@@ -222,6 +222,7 @@ for (const width of [1280, 390]) {
 
 for (const width of [1280, 390]) {
   test(`restricted member shell at ${width}px: no reconnect banner, no forbidden request`, async ({ page }) => {
+    await page.clock.install()
     await page.setViewportSize({ width, height: 900 })
     const forbidden: string[] = []
     const sockets: string[] = []
@@ -248,8 +249,8 @@ for (const width of [1280, 390]) {
 
     await page.goto("/routines")
     await expect(page.getByRole("heading", { name: "Private routines" })).toBeVisible()
-    // The realtime banner appears after 3 s of a dead socket; wait well past it.
-    await page.waitForTimeout(5_000)
+    // Exercise the 3 s reconnect timer and all intervening callbacks.
+    await page.clock.runFor(5_000)
     await expect(page.getByText(/Reconnecting|Connection lost/)).toHaveCount(0)
     expect(sockets).toEqual([])
     expect(forbidden).toEqual([])
@@ -258,7 +259,7 @@ for (const width of [1280, 390]) {
     await page.goto("/issues")
     // Harbor 2 G03: the No-access state names the screen and offers one way on.
     await expect(page.getByRole("heading", { name: "Issues isn’t part of your access" })).toBeVisible()
-    await page.waitForTimeout(1_000)
+    await page.clock.runFor(1_000)
     expect(forbidden).toEqual([])
   })
 }
@@ -698,6 +699,7 @@ test("restricted member's Artifacts lists the shared version without fetching it
 })
 
 test("restricted member's Artifacts shows exactly their old Pages catalog and authorized links", async ({ page }) => {
+  await page.clock.install()
   const { forbidden, seen, main } = await installRestrictedArtifactCatalog(page)
 
   // The catalog home: the same artifacts, each opening the same actions.
@@ -742,12 +744,13 @@ test("restricted member's Artifacts shows exactly their old Pages catalog and au
     await expect(page.getByText("Launch plan")).toHaveCount(0)
   }
 
-  await page.waitForTimeout(500)
+  await page.clock.runFor(500)
   expect([...seen].sort()).toEqual(EXPECTED_CATALOG.requests)
   expect(forbidden).toEqual([])
 })
 
 test("restricted member's Artifacts hides ungranted items and preserves the sidebar link", async ({ page }) => {
+  await page.clock.install()
   const { forbidden, seen, main } = await installRestrictedArtifactCatalog(page)
 
   // Prime the same browser with granted titles before following denied links.
@@ -779,7 +782,8 @@ test("restricted member's Artifacts hides ungranted items and preserves the side
     page.on("request", record)
     await page.goto(`/artifacts/${id}?workspace_id=ws-a`)
     await expect(page.getByRole("heading", { name: "This artifact isn’t part of your access" })).toBeVisible()
-    await page.waitForTimeout(300)
+    await expect.poll(() => [...new Set(sent)]).toEqual(EXPECTED_CATALOG.requests)
+    await page.clock.runFor(300)
     page.off("request", record)
     expect(api.some(url => url.includes(id)), id).toBe(false)
     expect([...new Set(sent)], id).toEqual(EXPECTED_CATALOG.requests)
@@ -792,14 +796,15 @@ test("restricted member's Artifacts hides ungranted items and preserves the side
     page.on("request", record)
     await page.goto(`/artifacts/${name}?workspace_id=ws-a`)
     await expect(page.getByRole("heading", { name: "This artifact isn’t part of your access" })).toBeVisible()
-    await page.waitForTimeout(300)
+    await expect.poll(() => asked.length).toBeGreaterThan(0)
+    await page.clock.runFor(300)
     page.off("request", record)
     expect([...new Set(asked)]).toEqual([`/api/v1/artifact-addresses/${name}`])
     gates.push(await main.innerHTML())
   }
   for (const gate of gates) expect(gate).toBe(gates[0])
 
-  await page.waitForTimeout(500)
+  await page.clock.runFor(500)
   expect([...seen].sort()).toEqual(EXPECTED_CATALOG.requests)
   expect(forbidden).toEqual([])
 
