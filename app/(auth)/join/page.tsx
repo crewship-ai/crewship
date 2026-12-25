@@ -7,7 +7,8 @@ import { AUTH_BUTTON, AuthBanner, AuthCard, AuthLink, AuthScreen } from "@/compo
 import { PageEmpty } from "@/components/layout/page-state"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
-import { refreshWorkspaceSettings } from "@/hooks/use-workspace"
+import { toast } from "@/lib/toast"
+import { refreshWorkspaceSettings, selectInvitedWorkspace } from "@/hooks/use-workspace"
 import { serverFetch } from "@/lib/server-base"
 import { captureInvitationProof, clearInvitationProof } from "@/lib/invitation-proof"
 
@@ -51,8 +52,14 @@ export default function JoinPage() {
         setStatus("error")
         return
       }
+      const accepted = await response.json().catch(() => null)
       clearInvitationProof()
       await refreshWorkspaceSettings()
+      if (typeof accepted?.workspace_id === "string" && accepted.workspace_id) {
+        const workspace = selectInvitedWorkspace(accepted.workspace_id)
+        if (workspace) toast.success(`Invitation accepted. You’re in ${workspace.name}.`)
+        else toast.warning("Invitation accepted. Refresh your workspace list to open the workspace.")
+      }
       router.replace("/")
     } catch {
       setStatus("error")

@@ -246,6 +246,27 @@ function moveAddressTo(id: string | null) {
   window.history.replaceState(state, "", url)
 }
 
+function setWorkspaceId(id: string | null) {
+  if (id !== null && !snapshot.workspaces.some((w) => w.id === id)) return
+  if (snapshot.currentId === id) return
+  // A surface holding unsaved work refuses here and asks the person itself,
+  // then calls this again once they agree. Switching workspaces is not a
+  // navigation and does not reload, so without this the editor was simply
+  // re-keyed and typed edits vanished with no prompt.
+  if (!navigationAllowed(() => setWorkspaceId(id))) return
+  persistId(id)
+  moveAddressTo(id)
+  setSnapshot({ ...snapshot, currentId: id })
+}
+
+/** Use only the freshly loaded directory to identify a workspace after acceptance. */
+export function selectInvitedWorkspace(id: string): WorkspaceData | null {
+  const workspace = snapshot.workspaces.find(row => row.id === id)
+  if (!workspace || snapshot.error) return null
+  setWorkspaceId(id)
+  return snapshot.currentId === id ? workspace : null
+}
+
 export function useWorkspace(): UseWorkspaceReturn {
   const state = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
 
@@ -253,19 +274,6 @@ export function useWorkspace(): UseWorkspaceReturn {
     if (!fetched && !inflight) {
       void loadWorkspaces()
     }
-  }, [])
-
-  const setWorkspaceId = useCallback(function setWorkspaceId(id: string | null) {
-    if (id !== null && !snapshot.workspaces.some((w) => w.id === id)) return
-    if (snapshot.currentId === id) return
-    // A surface holding unsaved work refuses here and asks the person itself,
-    // then calls this again once they agree. Switching workspaces is not a
-    // navigation and does not reload, so without this the editor was simply
-    // re-keyed and typed edits vanished with no prompt.
-    if (!navigationAllowed(() => setWorkspaceId(id))) return
-    persistId(id)
-    moveAddressTo(id)
-    setSnapshot({ ...snapshot, currentId: id })
   }, [])
 
   const refresh = useCallback(() => {
