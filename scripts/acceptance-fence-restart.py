@@ -199,11 +199,14 @@ def verify_restart(instance, helper, crew_path, crew_id, container, runtime, pee
     wait_for("baseline policy to become active", lambda: state_is("active"))
     require(proxy_result(container).endswith("\n403"), "baseline sidecar must deny the HTTP fixture")
 
-    # This non-daemon process survives a host server restart and exercises the
-    # real idle census. It waits for the harness to create an explicit marker.
-    docker("exec", "--detach", "--user", "1001:1001", container, "sh", "-c",
-           'printf "%s" "$$" > "$1"; while [ ! -e "$1.release" ]; do sleep 0.1; done',
-           "fence-fixture", PID_MARKER)
+    # Keep one process alive across the restart. Spawning sleep repeatedly can
+    # make a PID disappear between the idle census listing /proc and reading
+    # its status, which correctly makes that observation inconclusive.
+    docker("exec", "--detach", "--user", "1001:1001", container, "node", "-e",
+           'const fs = require("node:fs"), marker = process.argv[1]; '
+           'fs.writeFileSync(marker, String(process.pid), {flag: "wx"}); '
+           'setInterval(() => { if (fs.existsSync(marker + ".release")) process.exit(0) }, 100)',
+           PID_MARKER)
     occupant = wait_for("live synthetic process", lambda: docker("exec", "--user", "1001:1001", container,
                         "cat", PID_MARKER, check=False).stdout.strip())
     require(occupant.isdecimal(), "fixture did not record a process ID")
@@ -234,10 +237,30 @@ def verify_restart(instance, helper, crew_path, crew_id, container, runtime, pee
     # Read-only checks up to here: only the new server's reconciler can restore
     # fence state. Keep the fixture busy until we see that exact installation.
     wait_for("fence restoration by the new server", restored)
-    require(state_is("pending_idle") and instance.policy(crew_id) == (revision, "pending_idle"),
-            "same revision must still be pending while the fixture is busy")
-    docker("exec", "--user", "1001:1001", container, "sh", "-c", 'kill -0 "$1"', "fence-fixture", occupant)
-    require(proxy_result(container).endswith("\n403"), "policy became usable before the fixture released")
+
+    # The fence log precedes the process census and its database update.
+    # An inconclusive census leaves the old policy in force until the next
+    # pass. Never wait through an activation or a change of revision.
+    observed_at = time.monotonic()
+
+    def pending_while_busy():
+        api_state = instance.api("GET", crew_path).get("network_apply_state")
+        stored = instance.policy(crew_id)
+        print(f"fence restart +{time.monotonic() - observed_at:.3f}s: expected revision={revision} "
+              f"API={api_state} DB={stored}", flush=True)
+        allowed = ("pending_idle", "apply_failed")
+        require(stored and stored[0] == revision and stored[1] in allowed and api_state in allowed,
+                "same revision must still be pending while the fixture is busy")
+        return api_state == "pending_idle" and stored[1] == "pending_idle"
+
+    def require_busy_and_denied():
+        docker("exec", "--user", "1001:1001", container, "sh", "-c", 'kill -0 "$1"', "fence-fixture", occupant)
+        require(proxy_result(container).endswith("\n403"), "policy became usable before the fixture released")
+
+    pending_while_busy()
+    require_busy_and_denied()
+    wait_for("the original pending_idle revision in both API and DB after restart", pending_while_busy)
+    require_busy_and_denied()
 
     docker("exec", "--user", "1001:1001", container, "touch", PID_MARKER + ".release")
     wait_for("automatic pending_idle -> active", lambda: state_is("active"))
