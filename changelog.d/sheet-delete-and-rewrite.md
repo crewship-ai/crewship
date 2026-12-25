@@ -1,0 +1,1 @@
+- **An agent can delete rows under a count of different values.** It writes that formula again in the same change, so the workbook is never without it and one undo brings both back. Every other formula is checked as before, and the agent gets the old and the new formula with their results to tell the person.

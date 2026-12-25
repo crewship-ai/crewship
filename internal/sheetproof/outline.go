@@ -200,6 +200,12 @@ func (s SheetOutline) Holds(col, row int) bool {
 	return c != nil && (c.value != "" || c.formula != nil)
 }
 
+// Formula: the cell holds a formula.
+func (s SheetOutline) Formula(col, row int) bool {
+	c := s.cells[ref{col, row}]
+	return c != nil && c.formula != nil
+}
+
 // Plain: the cell is empty and nothing gives it a format.
 func (s SheetOutline) Plain(col, row int) bool {
 	c := s.cells[ref{col, row}]
