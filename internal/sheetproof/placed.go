@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -96,9 +97,9 @@ func placedCall(word, argument, own string, at ref, moved map[string][]Moved) (s
 	if argument == "" {
 		switch word {
 		case "ROW":
-			return fmt.Sprintf("(%d)", at.row), true
+			return strconv.Itoa(at.row), true
 		case "COLUMN":
-			return fmt.Sprintf("(%d)", at.col), true
+			return strconv.Itoa(at.col), true
 		}
 		return "", false
 	}
@@ -132,14 +133,14 @@ func placedCall(word, argument, own string, at ref, moved map[string][]Moved) (s
 	rows, columns = size()
 	switch word {
 	case "ROWS":
-		return fmt.Sprintf("(%d)", rows), true
+		return strconv.Itoa(rows), true
 	case "COLUMNS":
-		return fmt.Sprintf("(%d)", columns), true
+		return strconv.Itoa(columns), true
 	case "COUNTBLANK": // lines that come are empty, and so are the ones that go
 		return fmt.Sprintf("(COUNTBLANK(%s)+(%d))", argument, rows*columns-before), true
 	case "ROW":
-		return fmt.Sprintf("(%d)", y.Row1), !y.two
+		return strconv.Itoa(y.Row1), !y.two
 	default:
-		return fmt.Sprintf("(%d)", y.Col1), !y.two
+		return strconv.Itoa(y.Col1), !y.two
 	}
 }

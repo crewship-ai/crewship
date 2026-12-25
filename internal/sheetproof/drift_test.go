@@ -160,9 +160,9 @@ func TestPlaces(t *testing.T) {
 	const at = "D9"
 	in := Lines{At: 5, Count: 2}
 	for formula, want := range map[string]string{
-		"ROW()-1": "(11)-1", "row( )": "(11)", "COLUMN()": "(4)", "ROW(A4)": "(4)", "ROW(A5)": "(7)", "ROW($A$5)*2": "(7)*2", "COLUMN(S1!B2)": "(2)", "ROW('S1'!A5)": "(7)", "ROW(S2!A5)": "(5)",
-		"ROWS(A1:A9)": "(11)", "ROWS(A1:A4)": "(4)", "ROWS(S2!A1:A9)": "(9)", "COLUMNS(A1:C9)": "(3)", "ROWS(A:A)": "(1048576)",
-		"COUNTBLANK(A1:B9)": "(COUNTBLANK(A1:B9)+(4))", `"ROW()"&ROW()`: `"ROW()"&(11)`, "INDEX(A1:A9,ROW()-1)": "INDEX(A1:A9,(11)-1)", "'ROW(1)'!A1+ROW()": "'ROW(1)'!A1+(11)",
+		"ROW()-1": "11-1", "row( )": "11", "COLUMN()": "4", "ROW(A4)": "4", "ROW(A5)": "7", "ROW($A$5)*2": "7*2", "COLUMN(S1!B2)": "2", "ROW('S1'!A5)": "7", "ROW(S2!A5)": "5",
+		"ROWS(A1:A9)": "11", "ROWS(A1:A4)": "4", "ROWS(S2!A1:A9)": "9", "COLUMNS(A1:C9)": "3", "ROWS(A:A)": "1048576",
+		"COUNTBLANK(A1:B9)": "(COUNTBLANK(A1:B9)+(4))", `"ROW()"&ROW()`: `"ROW()"&11`, "INDEX(A1:A9,ROW()-1)": "INDEX(A1:A9,11-1)", "'ROW(1)'!A1+ROW()": "'ROW(1)'!A1+11",
 		"42+1": "", "ROW(A1:A3)": "", "ROW(Name)": "", "ROW(INDEX(A1:A3,2))": "", "S2!ROW()": "", "ROWS(T[n])": "", "ROW()+ROW(A1:A2)": "", "_xlfn.LET(ROW,1,ROW)+ROW()": "", `ROW("A1")`: "", `CELL("row",A5)`: "", "MYROW()": "", "ROWS()": "",
 	} {
 		cell := strings.ReplaceAll(at+" ="+formula, "\n", "") + " 1"

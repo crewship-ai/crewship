@@ -247,7 +247,7 @@ func TestRealEnginePlacesAndRandomNumbers(t *testing.T) {
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)
 	made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","name":"Data","cells":[
 		{"at":"A1","values":[["No","Item","Amount"],["=ROW()-1","a",10],["=ROW()-1","b",20],["=ROW()-1","c",null],["=ROW()-1","d",40]]},
-		{"at":"E1","values":[["=ROWS(A2:A5)"],["=COUNTBLANK(C2:C5)"],["=COLUMN(C1)"],["=INDEX(B1:B5,ROW(A3))"],["=A5*2"]]}]},
+		{"at":"E1","values":[["=ROWS(A2:A5)"],["=COUNTBLANK(C2:C5)"],["=COLUMN(C1)"],["=ROW(A3)*10"],["=A5*2"]]}]},
 		{"name":"Other","cells":[{"at":"A1","values":[["=1+1"],["=SUM(Data!C2:C5)"],["=Data!A5&\"!\""],[7]]}]}]}`)
 	if err != nil {
 		t.Fatal(err)
@@ -266,7 +266,7 @@ func TestRealEnginePlacesAndRandomNumbers(t *testing.T) {
 		"a column before it":        {`{"sheets":[{"sheet":"Data","insert_columns":[{"before":"B"}]}]}`, []string{"'Data'!F3 from 3 to 4"}},
 		"an empty row far below":    {`{"sheets":[{"sheet":"Data","delete_rows":["30"]}]}`, nil},
 		"a row nothing else reads":  {`{"sheets":[{"sheet":"Other","delete_rows":["4"]}]}`, nil},
-		"a row that a total counts": {`{"sheets":[{"sheet":"Data","delete_rows":["2"]}]}`, []string{"'Data'!E1 from 4 to 3", "'Data'!A4 from 4 to 3", "'Other'!A2 from 70 to 60"}},
+		"a row that a total counts": {`{"sheets":[{"sheet":"Data","delete_rows":["2"]}]}`, []string{"'Data'!E1 from 4 to 3", "'Data'!E3 from 30 to 20", "'Data'!A4 from 4 to 3", "'Other'!A2 from 70 to 60"}},
 	} {
 		got, err := editWorkbook(t, e, random, c.request)
 		if err != nil {
