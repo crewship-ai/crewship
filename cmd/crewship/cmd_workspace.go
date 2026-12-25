@@ -700,19 +700,8 @@ MANAGER, MEMBER, VIEWER.`,
 		if err != nil {
 			return err
 		}
-		resp, err := client.Patch("/api/v1/workspaces/"+wsID+"/members/"+memberID, map[string]string{
-			"role": role,
-		})
-		if err != nil {
-			return err
-		}
-		if err := cli.CheckError(resp); err != nil {
-			return err
-		}
-		resp.Body.Close()
-
-		cli.PrintSuccess(fmt.Sprintf("Member role changed to %s.", role))
-		return nil
+		path := "/api/v1/workspaces/" + wsID + "/members/" + memberID
+		return patchMemberRole(client, path, memberID, role, fmt.Sprintf("Member role changed to %s.", role))
 	},
 }
 

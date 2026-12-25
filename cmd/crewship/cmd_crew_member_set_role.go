@@ -8,8 +8,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-
-	"github.com/crewship-ai/crewship/internal/cli"
 )
 
 var crewMemberSetRoleCmd = &cobra.Command{
@@ -50,15 +48,11 @@ Examples:
 			return err
 		}
 		path := "/api/v1/crews/" + url.PathEscape(crewID) + "/members/" + member
-		if err := patchJSON(client, path, map[string]string{"role": role}, nil); err != nil {
-			return err
-		}
+		message := "Crew role set to " + role + "."
 		if clear {
-			cli.PrintSuccess("Crew role override cleared; member inherits the workspace role.")
-		} else {
-			cli.PrintSuccess("Crew role set to " + role + ".")
+			message = "Crew role override cleared; member inherits the workspace role."
 		}
-		return nil
+		return patchMemberRole(client, path, args[1], role, message)
 	},
 }
 

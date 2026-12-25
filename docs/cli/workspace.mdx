@@ -192,6 +192,8 @@ role. Change the mode with [`workspace member access set`](#crewship-workspace-m
 crewship workspace member role <member-id-or-user-id> <ROLE>
 ```
 
+Use `-f json` to print the confirmed `status`, `member_id` and `role`. When you supply a user ID, the confirmation identifies the resolved membership.
+
 `<ROLE>` is one of `OWNER`, `ADMIN`, `MANAGER`, `MEMBER`, `VIEWER`
 (case-insensitive). `MANAGER+` only, and subject to the server ladder:
 you can only grant a role below your own, cannot modify a member ranked
