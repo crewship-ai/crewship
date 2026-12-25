@@ -7,7 +7,7 @@ import { attribute, openWorkbook, plain, readPart, sheetName } from "./sheet-arr
  * goes nowhere but into the sentence shown to the person who typed it.
  */
 export type SheetEntry = { sheet: string; row: number; col: number } & (
-  | { kind: "number" | "percent" | "amount" | "date"; type: string }
+  | { kind: "number" | "percent" | "amount" | "date"; type: string; /** It can be a code as well. */ unsure?: true }
   | { kind: "swapped"; shown: string; other: string; type: string })
 export interface SheetEntries { found: SheetEntry[]; /** More were left out. */ more: boolean; /** The workbook has more than one sheet, so cells are named with theirs. */ sheets: boolean }
 
@@ -21,28 +21,30 @@ const two = (n: number) => String(n).padStart(2, "0")
 const iso = (y: number, m: number, d: number) => `${y}-${two(m)}-${two(d)}`
 
 // A comma with one or two digits, or after groups of three: 1,5 · 1 234,50 · 1.234,50. Without a comma "777 123 456"
-// is as likely a phone number, and a leading zero a code; 1 500 and 1 234 567 are hardly anything but a number.
+// is as likely a phone number, and a leading zero a code; 1 500 and 1 234 567 are mostly a number,
+// but can be a code too, so the advice for them has an "if".
 const DECIMAL = String.raw`[+-]?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+|[1-9]\d{0,2}(?:\.\d{3})+),\d+`
 const WHOLE = String.raw`[+-]?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+|[1-9]\d{0,2}(?:\.\d{3})+)(?:,-{1,2})?`
 const CURRENCY = String.raw`(?:Kč|CZK|€|EUR|zł|PLN)`
 const NUMBER = new RegExp(`^${DECIMAL}$`), PERCENT = new RegExp(`^(${DECIMAL})\\s?%$`)
 const AMOUNT = new RegExp(`^(?:(${DECIMAL}|${WHOLE})\\s?${CURRENCY}|${CURRENCY}\\s?(${DECIMAL}|${WHOLE}))$`)
 const DATE = /^(\d{1,2})(?:\.\s?(\d{1,2})\.\s?|\/(\d{1,2})\/|-(\d{1,2})-)(\d{4})$/
-const SPACED = /^[+-]?(?:[1-9]\d{0,2}[ \u00a0\u202f]\d{3}|[1-9](?:[ \u00a0\u202f]\d{3}){2,3})$/
+const SPACED = /^[+-]?(?:[1-9]\d{0,2}[ \u00a0\u202f]\d{3}|[1-9](?:[ \u00a0\u202f]\d{3}){2})$/
 // 99.90 Kč · Kč 1,234.50: the decimal point is right, only the currency keeps it text.
 const POINT = String.raw`[+-]?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)\.\d{1,2}`
 const POINT_AMOUNT = new RegExp(`^(?:(${POINT})\\s?${CURRENCY}|${CURRENCY}\\s?(${POINT}))$`)
 const canonical = (text: string) => text.replace(/,-+$/, "").replace(/[.\s\u00a0\u202f]/g, "").replace(",", ".")
 
 /** What a text was probably meant as and how to type it here; undefined unless it is clear. */
-export function europeanEntry(raw: string): { kind: "number" | "percent" | "amount" | "date"; type: string } | undefined {
+export function europeanEntry(raw: string): { kind: "number" | "percent" | "amount" | "date"; type: string; unsure?: true } | undefined {
   if (raw.length > 40) return undefined
   const text = raw.trim(), date = DATE.exec(text)
   if (date) {
     const d = Number(date[1]), m = Number(date[2] ?? date[3] ?? date[4]), y = Number(date[5])
     return y >= 1900 && y < 2200 && m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate() ? { kind: "date", type: iso(y, m, d) } : undefined
   }
-  if (NUMBER.test(text) || SPACED.test(text)) return { kind: "number", type: canonical(text) }
+  if (NUMBER.test(text)) return { kind: "number", type: canonical(text) }
+  if (SPACED.test(text)) return { kind: "number", type: canonical(text), unsure: true }
   const percent = PERCENT.exec(text)
   if (percent) return { kind: "percent", type: `${canonical(percent[1])}%` }
   const point = POINT_AMOUNT.exec(text)
@@ -179,10 +181,10 @@ export function entryNoticeText({ found, more, sheets }: SheetEntries): string {
   if (texts.length === 1 && !more) {
     const [e] = texts, meant = { number: "a number", percent: "a percentage", amount: "an amount", date: "a date" }[e.kind]
     const where = e.kind === "date" ? "In a cell with a date format, type" : e.kind === "percent" ? "In a cell with a percentage format, type" : "Type"
-    out.push(`${cell(e)} was saved as text, not as ${meant}. ${where} ${e.type} instead.`)
+    out.push(e.unsure ? `${cell(e)} was saved as text. If you meant a number, type ${e.type}.` : `${cell(e)} was saved as text, not as ${meant}. ${where} ${e.type} instead.`)
   } else if (texts.length) {
     const left = texts.length - 3
-    out.push(`${list([...texts.slice(0, 3).map(cell), ...(more ? ["more cells"] : left > 0 ? [`${left} more ${left === 1 ? "cell" : "cells"}`] : [])])} were saved as text, not as numbers or dates. Type numbers as 1.5, and dates as 2026-12-23 in cells with a date format.`)
+    out.push(`${list([...texts.slice(0, 3).map(cell), ...(more ? ["more cells"] : left > 0 ? [`${left} more ${left === 1 ? "cell" : "cells"}`] : [])])} were saved as text${texts.some(e => e.unsure) ? ". If you meant numbers or dates, type" : ", not as numbers or dates. Type"} numbers as 1.5, and dates as 2026-12-23 in cells with a date format.`)
   }
   return out.join(" ")
 }
