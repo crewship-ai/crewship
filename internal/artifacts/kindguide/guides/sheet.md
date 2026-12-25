@@ -88,6 +88,9 @@ Give a cell with a date or a time a number format. Write a date as
 month first. Not offered: `DATEVALUE`, the current date or time, random
 numbers, `INDIRECT`, `OFFSET`, links, macros, and functions that fill several
 cells, such as `FILTER`, `SORT` or `UNIQUE`.
+If `write_range` or `set_cell` answers `formula_not_allowed` to one of the
+functions above, such as `PMT` or `NETWORKDAYS`, write it with `edit_workbook`.
+If that is not offered, tell the person.
 
 ## Write order
 
