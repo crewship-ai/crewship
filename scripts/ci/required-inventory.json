@@ -1,11 +1,11 @@
 {
   "version": 1,
   "protected_files": {
-    ".github/workflows/ci.yml": "1ffe623a2b70c54754950dd5ef7b60adeb9ed5a50f58a80ee6d6b263752bc949",
+    ".github/workflows/ci.yml": "057d62013c18778c6bdac8c9fbbdc598408663bbf5a66c0bbd99d5e4014235c3",
     ".github/workflows/security.yml": "a901d911eb69bae336cf1ca7974b2eaa240221bb919ec49e9b43130df0991aff",
     ".github/workflows/codeql.yml": "204c474dc951a9aa3ab8b486e3d760e92589fcc8551259807773d12afbec6031",
-    "scripts/ci/plan.py": "39cb45051235b36e390430f54beedc22a3f9149a165ff16e4a37d30076e861e6",
-    "scripts/ci/verdict.py": "8cebf68b2139aa586f312062d3e7a610bcc6e69c748b4b4a3a81ad3f54c4743b"
+    "scripts/ci/plan.py": "f0809b4e11f1d39f869abd87227385371c45d69bdff0d15f06b7b9df8be3139c",
+    "scripts/ci/verdict.py": "89f2b89713592740a36d873d2800d3f87a0e9364ba9668d6ea32c2ddbbda0347"
   },
   "workflows": {
     ".github/workflows/ci.yml": {
@@ -15,8 +15,10 @@
         "changes",
         "cli-command-smoke",
         "cli-subprocess-race",
+        "craft-compile",
         "craft-concurrency",
         "craft-demo",
+        "craft-join",
         "craft-package",
         "craft-packages",
         "craft-packages-build",

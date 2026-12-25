@@ -6,10 +6,12 @@ import os
 from pathlib import Path
 import sys
 
+from plan import verified_reuse
+
 GO = {'cli-subprocess-race', 'go', 'go-test', 'go-race', 'go-race-backup', 'go-race-cli-shards', 'go-race-cli', 'go-race-api-template', 'go-race-api', 'go-race-api-shards', 'go-platforms', 'go-lint', 'go-shuffle', 'managed-environments'}
 CODE = {'mooring-actual', 'mooring', 'image', 'binary', 'frontend', 'frontend-test', 'frontend-test-types', 'frontend-test-shards', 'harness-pr', 'cli-command-smoke', 'onboarding-default-boots', 'pages-apps', 'playwright-pr', 'onboarding-journey'}
 # Word and Sheet packages and their browser gate (#5362): required with any code change.
-CRAFT = {'craft-package', 'craft-packages-build', 'craft-packages', 'craft-concurrency', 'craft-demo'}
+CRAFT = {'craft-package', 'craft-compile', 'craft-join', 'craft-packages-build', 'craft-packages', 'craft-concurrency', 'craft-demo'}
 PARITY = {'go-parity': 'go_parity', 'frontend-parity': 'frontend_parity', 'docs-inventory': 'docs_inventory'}
 ALWAYS = {'changes', 'merge-conflict-markers', 'shell'}
 # Expensive lanes a pull request may skip (plan output full=false, #4752).
@@ -25,6 +27,7 @@ def failures(needs, event=None):
         errors.append('missing or invalid change plan')
     if plan.get('full') == 'false' and event != 'pull_request':
         errors.append(f'reduced matrix is only allowed on pull_request, not {event}')
+    reused = verified_reuse(plan)
     for name in sorted(required & needs.keys()):
         expected = 'success'
         if (name in GO and plan.get('go') == 'false') or (name in CODE | CRAFT and plan.get('code') == 'false'):
@@ -34,6 +37,8 @@ def failures(needs, event=None):
         if name == 'release-rehearsal' and plan.get('release') == 'false':
             expected = 'skipped'
         if name in FULL and plan.get('full') == 'false':
+            expected = 'skipped'
+        if name in reused:
             expected = 'skipped'
         actual = needs[name].get('result')
         if actual != expected:

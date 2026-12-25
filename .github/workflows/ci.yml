@@ -180,12 +180,18 @@ jobs:
   # reaches main, and CI Result rejects a reduced plan on any other event.
   # To opt a PR in, add `full-ci` and push (re-runs reuse the old payload).
   changes:
+    permissions:
+      contents: read
+      actions: read
+      statuses: read
     name: CI change plan
     runs-on: ubuntu-latest
     timeout-minutes: 6
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
     outputs:
+      reuse_ui: ${{ steps.queue.outputs.reuse_ui }}
+      reuse_go: ${{ steps.queue.outputs.reuse_go }}
       migration_lint: ${{ steps.migration_lint.outcome }}
       code: ${{ steps.plan.outputs.code }}
       go: ${{ steps.plan.outputs.go }}
@@ -202,6 +208,12 @@ jobs:
           persist-credentials: false
       - id: plan
         run: python3 scripts/ci/plan.py
+      - name: Check merge queue coverage for this main commit
+        id: queue
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/plan.py --plan-reuse
 
       # Fail before fan-out on a changed registry, sibling Go helper or lint
       # tool. Compare the checked-out merge result with the exact event base.
@@ -928,7 +940,7 @@ jobs:
   # or live providers; the runner verifies named test execution, not only exit 0.
   managed-environments:
     needs: [merge-conflict-markers, changes]
-    if: needs.changes.outputs.go == 'true'
+    if: needs.changes.outputs.go == 'true' && needs.changes.outputs.reuse_go == ''
     name: Managed environment Docker conformance
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1114,7 +1126,7 @@ jobs:
   # the restricted member shell (#2861 part 1).
   playwright-pr:
     needs: [merge-conflict-markers, changes, binary]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.reuse_ui == ''
     name: Playwright PR subset
     runs-on: ubuntu-latest
     # Keep the original 40 minutes for browser checks plus 20 for restore.
@@ -1523,7 +1535,7 @@ jobs:
   mooring-actual:
     name: Mooring ALL actual native SQL and HTTP/WS cases
     needs: [merge-conflict-markers, changes]
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true' && needs.changes.outputs.reuse_ui == ''
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -1762,7 +1774,7 @@ jobs:
 
   frontend-test-types:
     needs: [merge-conflict-markers, changes]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.reuse_ui == ''
     name: Frontend test types and artifact security
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1796,7 +1808,7 @@ jobs:
 
   frontend-test-shards:
     needs: [merge-conflict-markers, changes]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.reuse_ui == ''
     name: Frontend Test (partition ${{ matrix.shard }})
     runs-on: ubuntu-latest
     strategy:
@@ -1844,7 +1856,7 @@ jobs:
 
   frontend-test:
     needs: [changes, frontend-test-types, frontend-test-shards]
-    if: always() && needs.changes.outputs.code == 'true'
+    if: always() && needs.changes.outputs.code == 'true' && needs.changes.outputs.reuse_ui == ''
     name: Frontend Test
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -2393,7 +2405,7 @@ jobs:
   cli-subprocess-race:
     name: CLI subprocess race boundaries
     needs: [merge-conflict-markers, changes]
-    if: needs.changes.outputs.go == 'true' && needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.go == 'true' && needs.changes.outputs.full == 'true' && needs.changes.outputs.reuse_go == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -2504,7 +2516,7 @@ jobs:
 
   go-race:
     needs: [merge-conflict-markers, changes]
-    if: needs.changes.outputs.go == 'true' && needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.go == 'true' && needs.changes.outputs.full == 'true' && needs.changes.outputs.reuse_go == ''
     name: Go Race (shard ${{ matrix.shard }})
     strategy:
       fail-fast: false
@@ -2608,6 +2620,9 @@ jobs:
     name: Go Race (internal/api template)
     runs-on: ubuntu-latest
     timeout-minutes: 85
+    outputs:
+      binary_digest: ${{ steps.build.outputs.binary_digest }}
+      binary_name: ${{ steps.build.outputs.binary_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2617,7 +2632,18 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           prime-modules: 'true'
       - name: Build and measure genuine race migration template
-        run: python3 scripts/ci/api-race-shard.py bootstrap .ci-api-template 4600
+        id: build
+        run: python3 scripts/ci/api-race-shard.py bootstrap .ci-api-template 4600 .ci-api-binary/api.test
+      - name: Upload this run's instrumented API binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.build.outputs.binary_name }}
+          path: .ci-api-binary/api.test
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 1
+          # After expiry, rerun the producer and all six shards together.
+          retention-days: 7
       - name: Upload template and actual execution evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2658,10 +2684,16 @@ jobs:
         with:
           name: api-race-template-${{ github.sha }}
           path: .ci-api-template/
+      - name: Download this run's instrumented API binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.go-race-api-template.outputs.binary_name }}
+          path: .ci-api-binary/
       - name: Go test (race, internal/api partition)
         # go-shuffle retains full-package order-dependence coverage. Each
         # race parent and its subtests execute in exactly one partition.
         env:
+          API_BINARY_DIGEST: ${{ needs.go-race-api-template.outputs.binary_digest }}
           SHARD_INDEX: ${{ matrix.shard }}
           SHARD_COUNT: "6"
           # Per-partition hang bound only (2 x the unsplit 2026-09-14 package
@@ -2676,7 +2708,7 @@ jobs:
             echo "::error::API race timeout plus overhead exceeds the job cap."
             exit 1
           fi
-          python3 scripts/ci/api-race-shard.py run "$SHARD_INDEX" "$SHARD_COUNT" "$timeout_s" .ci-api-template
+          python3 scripts/ci/api-race-shard.py run "$SHARD_INDEX" "$SHARD_COUNT" "$timeout_s" .ci-api-template .ci-api-binary/api.test
       - name: Upload test timings and partition evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2734,6 +2766,7 @@ jobs:
         # caps are unchanged. The same alarm fails PRs, merge groups and main
         # pushes.
         env:
+          API_BINARY_DIGEST: ${{ needs.go-race-api-template.outputs.binary_digest }}
           RACE_COMBINED_ALARM_SECONDS: "8575"
         run: python3 scripts/ci/api-race-shard.py report .ci-api-shards 6 5359 .ci-api-template
 
@@ -3077,7 +3110,7 @@ jobs:
   # or when plan.py's `craft` output says a recipe or CI control input changed
   # or there is no diff to compare. The catalog check and the server install
   # test run on every build, cached or not.
-  # One job per application of the release recipe, so the slowest one sets the time and not their sum.
+  # CAD, Fig and Grid build independently of the two split applications below.
   craft-package:
     needs: [merge-conflict-markers, changes]
     if: needs.changes.outputs.code == 'true'
@@ -3088,7 +3121,7 @@ jobs:
       # Every application prints its own pin, also when another one fails.
       fail-fast: false
       matrix:
-        app: [cadcraft, figcraft, gridcraft, pdfcraft, wordcraft]
+        app: [cadcraft, figcraft, gridcraft]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3127,9 +3160,121 @@ jobs:
           # A repeated job replaces its own part.
           overwrite: true
 
+  # Separate runners give each target its own Cargo lock and CPU budget.
+  # Only final packages enter the cache. Raw modules stay within this run.
+  craft-compile:
+    needs: [merge-conflict-markers, changes]
+    if: needs.changes.outputs.code == 'true'
+    name: Craft compile (${{ matrix.app }}, ${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      # Every application prints its own pin, also when another one fails.
+      fail-fast: false
+      matrix:
+        app: [pdfcraft, wordcraft]
+        target: [wasm32-wasip1, wasm32-unknown-unknown]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before the build and in every job, so neither a wrong pin nor another application's failure skips it.
+      - name: Test the build script and committed catalog
+        run: python3 -m unittest scripts/test_build_craft_components.py
+      # Keyed on the recipe inputs and the toolchain pin only, so a hit may have been built for another
+      # commit with the same inputs. craft-packages-build accepts it by the recipe and the pins in catalog.txt.
+      - name: Check for an existing package without downloading it
+        id: packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: build/craft-parts/${{ matrix.app }}/crewship-craft-${{ matrix.app }}.craftpkg
+          key: craft-package-v1-${{ matrix.app }}-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
+      - name: Install pinned Rust and both WASM targets
+        if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
+        timeout-minutes: 5
+        run: timeout --kill-after=15s 4m rustup toolchain install 1.99.1 --profile minimal --target wasm32-wasip1 --target wasm32-unknown-unknown
+      - name: Compile the raw module
+        if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
+        timeout-minutes: 90
+        env:
+          APP: ${{ matrix.app }}
+          TARGET: ${{ matrix.target }}
+        run: python3 scripts/build-craft-components.py --application "$APP" --compile-target "$TARGET" --rust-bin "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
+      - name: Hand the module and Cargo evidence to the packager
+        if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: craft-wasm-${{ matrix.app }}-${{ github.sha }}-${{ matrix.target }}
+          path: build/craft-wasm/${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  craft-join:
+    needs: [merge-conflict-markers, changes, craft-compile]
+    if: needs.changes.outputs.code == 'true'
+    name: Craft package (${{ matrix.app }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      # Every application prints its own pin, also when another one fails.
+      fail-fast: false
+      matrix:
+        app: [pdfcraft, wordcraft]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before the build and in every job, so neither a wrong pin nor another application's failure skips it.
+      - name: Test the build script and committed catalog
+        run: python3 -m unittest scripts/test_build_craft_components.py
+      # Keyed on the recipe inputs and the toolchain pin only, so a hit may have been built for another
+      # commit with the same inputs. craft-packages-build accepts it by the recipe and the pins in catalog.txt.
+      - name: Restore the package built from this recipe
+        id: packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/craft-parts/${{ matrix.app }}/crewship-craft-${{ matrix.app }}.craftpkg
+          key: craft-package-v1-${{ matrix.app }}-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
+      - name: Install pinned Rust and both WASM targets
+        if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
+        timeout-minutes: 5
+        run: timeout --kill-after=15s 4m rustup toolchain install 1.99.1 --profile minimal --target wasm32-wasip1 --target wasm32-unknown-unknown
+      - name: Collect wasm32-wasip1 for this commit
+        if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: craft-wasm-${{ matrix.app }}-${{ github.sha }}-wasm32-wasip1
+          path: build/craft-wasm/wasm32-wasip1
+      - name: Collect wasm32-unknown-unknown for this commit
+        if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: craft-wasm-${{ matrix.app }}-${{ github.sha }}-wasm32-unknown-unknown
+          path: build/craft-wasm/wasm32-unknown-unknown
+      # Fails on a pin other than the one in catalog.txt, after printing the built one.
+      - name: Build the package
+        if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
+        timeout-minutes: 90
+        env:
+          APP: ${{ matrix.app }}
+        run: python3 scripts/build-craft-components.py --application "$APP" --join-targets --rust-bin "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
+      # The name ties the hand-over to this run's commit. It does not say where the package was built.
+      - name: Hand the package over
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: craft-package-${{ matrix.app }}-${{ github.sha }}
+          path: build/craft-parts/${{ matrix.app }}/crewship-craft-${{ matrix.app }}.craftpkg
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          # A repeated job replaces its own part.
+          overwrite: true
+
   # Joins the packages into the exact release set, checks it and runs it through the server.
   craft-packages-build:
-    needs: [merge-conflict-markers, changes, craft-package]
+    needs: [merge-conflict-markers, changes, craft-package, craft-join]
     if: needs.changes.outputs.code == 'true'
     name: Craft packages build
     runs-on: ubuntu-latest
@@ -3453,9 +3598,13 @@ jobs:
   # `.github/workflows/e2e-devcontainer.yml`, triggered nightly + on demand
   # via `gh workflow run e2e-devcontainer.yml`.
   result:
+    permissions:
+      contents: read
+      actions: read
+      statuses: read
     name: CI Result
     if: always()
-    needs: [release-rehearsal, image, changes, mooring, mooring-actual, docs-inventory, go-parity, frontend-parity, merge-conflict-markers, shell, frontend, frontend-test-types, frontend-test-shards, frontend-test, binary, go, go-test, go-race, go-race-backup, go-race-cli-shards, go-race-cli, cli-subprocess-race, go-race-api-template, go-race-api-shards, go-race-api, go-platforms, go-lint, go-shuffle, managed-environments, harness-pr, cli-command-smoke, onboarding-default-boots, pages-apps, playwright-pr, onboarding-journey, craft-package, craft-packages-build, craft-packages, craft-concurrency, craft-demo]
+    needs: [release-rehearsal, image, changes, mooring, mooring-actual, docs-inventory, go-parity, frontend-parity, merge-conflict-markers, shell, frontend, frontend-test-types, frontend-test-shards, frontend-test, binary, go, go-test, go-race, go-race-backup, go-race-cli-shards, go-race-cli, cli-subprocess-race, go-race-api-template, go-race-api-shards, go-race-api, go-platforms, go-lint, go-shuffle, managed-environments, harness-pr, cli-command-smoke, onboarding-default-boots, pages-apps, playwright-pr, onboarding-journey, craft-package, craft-compile, craft-join, craft-packages-build, craft-packages, craft-concurrency, craft-demo]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -3483,6 +3632,7 @@ jobs:
       - name: Require every planned check
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/verdict.py
 
   release-rehearsal:
