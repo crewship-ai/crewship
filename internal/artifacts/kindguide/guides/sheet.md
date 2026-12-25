@@ -74,6 +74,21 @@ each tool's schema.
   edit lease runs out about 15 seconds after it was last renewed.
 - Formatting, new sheets and charts are not part of `craft_apply`.
 
+## Functions in formulas
+
+Formulas written in chat may use the usual functions for sums, conditions,
+lookups, text, dates, times, statistics and loans. A shift is
+`=(C2-B2-D2)*24` hours when B2, C2 and D2 are times; one that ends after
+midnight is `=MOD(C2-B2,1)*24`. A loan's monthly payment is
+`=PMT(rate/12,months,amount)`: what is paid comes out negative, so put a
+minus in front to show it as a positive number. `IPMT` and `PPMT` split it into
+interest and principal. `NETWORKDAYS` and `WORKDAY` take a range of holidays.
+Give a cell with a date or a time a number format. Write a date as
+`=DATE(2026,6,5)`: a text such as `"5.6.2026"` in a formula is read with the
+month first. Not offered: `DATEVALUE`, the current date or time, random
+numbers, `INDIRECT`, `OFFSET`, links, macros, and functions that fill several
+cells, such as `FILTER`, `SORT` or `UNIQUE`.
+
 ## Write order
 
 There is no index: a workbook is one file. Change only the cells the person

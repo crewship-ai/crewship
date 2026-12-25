@@ -13,7 +13,8 @@ import (
 // functions. It leaves out everything that reaches outside the workbook
 // (WEBSERVICE, HYPERLINK, DDE, RTD, CALL, REGISTER, FILTERXML, IMPORT*),
 // everything that reads the clock or randomness (NOW, TODAY, RAND*) and the
-// reflective ones (INDIRECT, OFFSET, INFO, CELL, FORMULATEXT).
+// reflective ones (INDIRECT, OFFSET, INFO, CELL, FORMULATEXT). DATEVALUE is out
+// too: the engine reads "5.6.2026" with the month first and does not say so.
 var nativeAgentFormulaFunctions = func() map[string]bool {
 	set := map[string]bool{}
 	for _, name := range strings.Fields(`
@@ -23,7 +24,12 @@ var nativeAgentFormulaFunctions = func() map[string]bool {
 		LARGE LEFT LEN LOWER MATCH MAX MAXIFS MEDIAN MID MIN MINIFS MOD MONTH NOT OR
 		POWER PRODUCT PROPER RANK RIGHT ROUND ROUNDDOWN ROUNDUP ROW ROWS SEARCH
 		SMALL SQRT SUBSTITUTE SUBTOTAL SUM SUMIF SUMIFS SUMPRODUCT SWITCH TEXT
-		TEXTJOIN TRIM TRUE UPPER VALUE VLOOKUP XLOOKUP XMATCH YEAR`) {
+		TEXTJOIN TRIM TRUE UPPER VALUE VLOOKUP XLOOKUP XMATCH YEAR
+
+		AVERAGEA CEILING CHAR DATEDIF DAYS FLOOR FV HOUR IPMT IRR ISERR ISEVEN
+		ISNA ISODD ISOWEEKNUM MINUTE MODE MROUND NETWORKDAYS NPER NPV PERCENTILE PMT PPMT
+		PV QUARTILE RATE REPLACE REPT SECOND SIGN STDEV TIME TIMEVALUE TRUNC VAR WEEKDAY
+		WEEKNUM WORKDAY`) {
 		set[name] = true
 	}
 	return set
