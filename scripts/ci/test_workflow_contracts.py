@@ -1098,25 +1098,34 @@ class WorkflowContracts(unittest.TestCase):
         import yaml
         workflow = yaml.load(self.text('craft-candidate.yml'), Loader=yaml.BaseLoader)
         release = yaml.load(self.text('ci.yml'), Loader=yaml.BaseLoader)
-        inputs = lambda key: re.search(r'hashFiles\((.+)\)', key)[1]
+        inputs = lambda key: re.findall(r"'([^']+)'", re.search(r'hashFiles\((.+)\)', key)[1])
         steps = workflow['jobs']['package']['steps']
         cache, = [s for s in steps if s.get('id') == 'package']
         released, = [s for s in release['jobs']['craft-package']['steps'] if s.get('id') == 'packages']
         self.assertEqual(cache['uses'], released['uses'])
-        self.assertEqual(inputs(cache['with']['key']), inputs(released['with']['key']))
+        key = cache['with']['key']
+        # What the release packages are made of, and the build command in this workflow itself.
+        self.assertCountEqual(inputs(key), ['.github/workflows/craft-candidate.yml', *inputs(released['with']['key'])])
+        for part in ('${{ matrix.app }}', '${{ runner.os }}', '${{ runner.arch }}', '${{ steps.tools.outputs.zstd }}'):
+            self.assertIn(part, key)
         self.assertNotIn('restore-keys', cache['with'])
         rust, = [s for s in steps if 'rustup toolchain install' in s.get('run', '')]
         build, = [s for s in steps if '--candidate-app' in s.get('run', '')]
         version = re.search(r'toolchain install (\S+)', rust['run'])[1]
-        self.assertIn(f'-rust-{version}-', cache['with']['key'])
+        self.assertIn(f'-rust-{version}-', key)
         self.assertIn(f'--toolchain {version} ', build['run'])
         for step in (rust, build):
             self.assertEqual(step['if'], "steps.package.outputs.cache-hit != 'true'")
-        # Main saves a new package for every input the key covers.
+        # A change of any input is checked in the pull request and saved again on main.
         paths = workflow['on']['push']['paths']
+        checked = workflow['on']['pull_request']['paths']
         self.assertEqual(workflow['on']['push']['branches'], ['main'])
-        for path in re.findall(r"'([^']+)'", inputs(cache['with']['key'])):
+        for path in inputs(key):
             self.assertIn(path, paths)
+            # The release recipe itself is built and checked by ci.yml.
+            if path != 'tools/craft-components/**':
+                self.assertIn(path, checked)
+        self.assertIn('tools/craft-components/candidate/**', checked)
         # Every later check runs in a pull request whether the package was cached or not.
         self.assertNotIn('if', workflow['jobs']['catalog'])
         self.assertEqual(workflow['jobs']['qualify']['if'], "github.event_name != 'push'")
