@@ -6,6 +6,18 @@ import install_glab
 
 
 class InstallGlabTests(unittest.TestCase):
+    def test_progress_url_does_not_make_compiler_eof_transient(self):
+        self.assertFalse(install_glab.transient(
+            'go: downloading https://example.org/a v1.0.0\ncompiler: unexpected EOF'))
+
+    def test_permanent_failure_prevents_retry_of_another_module(self):
+        missing = 'go: a: https://proxy.golang.org/a: 404 Not Found'
+        timeout = 'go: b: https://proxy.golang.org/b: i/o timeout'
+        for lines in ((missing, timeout), (timeout, missing)):
+            self.assertFalse(install_glab.transient('\n'.join(lines)))
+        self.assertTrue(install_glab.transient('go: downloading example.org/b v1.0.0\n' + timeout))
+        self.assertFalse(install_glab.transient('go: downloading example.org/b v1.0.0\n'))
+
     @patch('install_glab.time.sleep')
     @patch('install_glab.subprocess.run')
     def test_partial_transfer_retries_the_same_checksummed_install(self, run, sleep):

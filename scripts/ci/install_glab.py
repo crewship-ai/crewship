@@ -10,11 +10,23 @@ def transient(message):
     if re.search(r'checksum mismatch|SECURITY ERROR|does not match|invalid signature|'
                  r'verification failed|sumdb.*mismatch|invalid checksum|hash mismatch', message, re.I):
         return False
-    if not re.search(r'https?://|sum[.]golang[.]org|proxy[.]golang[.]org|git fetch', message):
-        return False
-    return bool(re.search(r'ETIMEDOUT|ECONNRESET|connection reset by peer|i/o timeout|TLS handshake timeout|'
-                          r'unexpected EOF|stream error: stream ID \d+; INTERNAL_ERROR|HTTP/2.*INTERNAL_ERROR',
-                          message, re.I))
+    # Go can fetch several modules concurrently. Only progress lines may
+    # accompany transport failures. An unknown diagnostic is terminal.
+    failures = 0
+    for line in message.splitlines():
+        line = line.strip()
+        if not line or re.fullmatch(r'go: downloading \S+ \S+', line):
+            continue
+        if not re.search(r'https?://|sum[.]golang[.]org|proxy[.]golang[.]org|git fetch', line):
+            return False
+        if re.search(r'\b[45]\d\d (?:[A-Z]|status)', line, re.I):
+            return False
+        if not re.search(r'ETIMEDOUT|ECONNRESET|connection reset by peer|i/o timeout|TLS handshake timeout|'
+                         r'unexpected EOF|stream error: stream ID \d+; INTERNAL_ERROR|HTTP/2.*INTERNAL_ERROR',
+                         line, re.I):
+            return False
+        failures += 1
+    return failures > 0
 
 
 def glab():
