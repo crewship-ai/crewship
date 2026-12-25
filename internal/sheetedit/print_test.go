@@ -52,7 +52,7 @@ func TestPrintRefusals(t *testing.T) {
 		`{"area":"Data!A1:B2"}`:      ".area",
 		`{"area":"D:A"}`:             ".area: no such columns",
 		`{"area":"1:4"}`:             ".area",
-		`{"paper":"Letter"}`:         ".paper",
+		`{"paper":"Letter"}`:         ".paper: Letter can't be saved in a workbook here. Give default",
 		`{"repeat_rows":"A"}`:        ".repeat_rows: rows are needed",
 		`{"repeat_rows":"3:1"}`:      ".repeat_rows: no such rows",
 		`{"repeat_rows":"1048577"}`:  ".repeat_rows: no such rows",
@@ -87,9 +87,9 @@ func TestPrintRefusals(t *testing.T) {
 
 func TestPrintedInWords(t *testing.T) {
 	for want, s := range map[string]sheetproof.Printed{
-		"portrait, on the paper of the program that prints":                                                                         {Fit: sheetproof.FitOff},
+		"portrait, paper set by the printer": {Fit: sheetproof.FitOff},
 		"landscape, A4, one page wide, only A1:D40, which leaves out cells that hold something: tell the person, on every page 1:1": {Landscape: true, Paper: "9", Fit: sheetproof.FitWidth, Area: "A1:D40", Titles: "1:1", Outside: true},
-		"portrait, another paper size, all on one page":                                                                             {Paper: "13", Fit: sheetproof.FitPage},
+		"portrait, another paper size, all on one page": {Paper: "13", Fit: sheetproof.FitPage},
 	} {
 		if got := prints(s); got != want {
 			t.Errorf("%q, want %q", got, want)

@@ -8,7 +8,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
-const printSchema = `"print":{"type":"object","additionalProperties":false,"description":"How the sheet prints. What you leave out stays.","properties":{"orientation":{"type":"string","enum":["portrait","landscape"]},"paper":{"type":"string","enum":["A3","A4","A5","Legal","default"],"description":"default: the paper of the program that prints. Letter can't be set."},"fit":{"type":"string","enum":["width","page","off"],"description":"width: as wide as one page and as many pages long as it takes. page: all on one page, which makes a long list tiny. off: at its own scale."},"area":{"type":"string","description":"The only cells to print: columns such as A:F, which take in rows added later, or cells such as A1:F40, which do not. none for the whole sheet. Leave it out unless something must stay off the paper."},"repeat_rows":{"type":"string","description":"The headings to repeat on every page: 1 or 1:2, or none."}}},`
+const printSchema = `"print":{"type":"object","additionalProperties":false,"description":"How the sheet prints. What you leave out stays.","properties":{"orientation":{"type":"string","enum":["portrait","landscape"]},"paper":{"type":"string","enum":["A3","A4","A5","Legal","default"],"description":"default: the paper set in the printer of whoever prints; tell the person so. Letter can't be saved: use default, and tell the person to choose Letter in the printer."},"fit":{"type":"string","enum":["width","page","off"],"description":"width: as wide as one page and as many pages long as it takes. page: all on one page, which makes a long list tiny. off: at its own scale."},"area":{"type":"string","description":"The only cells to print: columns such as A:F, which take in rows added later, or cells such as A1:F40, which do not. none for the whole sheet. Leave it out unless something must stay off the paper."},"repeat_rows":{"type":"string","description":"The headings to repeat on every page: 1 or 1:2, or none."}}},`
 
 const none = "none"
 
@@ -49,6 +49,9 @@ func (p *parser) print(at string, in rawSheet) (*sheetproof.Print, error) {
 	}
 	var err error
 	if raw.Paper != nil {
+		if strings.EqualFold(*raw.Paper, "Letter") {
+			return nil, problem(at+".paper", "Letter can't be saved in a workbook here. Give default: the printer then decides the paper. Tell the person to choose Letter in the printer when they print")
+		}
 		if out.Paper, err = oneOf(at+".paper", *raw.Paper, "A3", "A4", "A5", "Legal", sheetproof.PaperDefault); err != nil {
 			return nil, err
 		}
@@ -171,7 +174,7 @@ func prints(s sheetproof.Printed) string {
 		}
 	}
 	if paper == sheetproof.PaperDefault {
-		paper = "on the paper of the program that prints"
+		paper = "paper set by the printer"
 	}
 	out = append(out, paper)
 	switch s.Fit {
