@@ -89,8 +89,11 @@ function openDatabase(answerMs = OPEN_TIMEOUT_MS): Promise<IDBDatabase> {
   return attempt
 }
 
-async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T> | void, answerMs = OPEN_TIMEOUT_MS): Promise<T | undefined> {
+async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T> | void, answerMs?: number): Promise<T | undefined> {
+  const asked = performance.now()
   const db = await openDatabase(answerMs)
+  // A caller's own deadline covers opening and using the store together.
+  const left = answerMs === undefined ? OPEN_TIMEOUT_MS : Math.max(0, answerMs - (performance.now() - asked))
   return new Promise<T | undefined>((resolve, reject) => {
     let settled = false
     let request: IDBRequest<T> | void
@@ -101,7 +104,7 @@ async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectSt
       const error = new Error("Artifact draft storage is unavailable.")
       reject(late ? noAnswer(error) : error)
     }
-    const timer = setTimeout(() => { try { tx.abort() } catch { /* Already finished. */ } finish(false, true) }, answerMs)
+    const timer = setTimeout(() => { try { tx.abort() } catch { /* Already finished. */ } finish(false, true) }, left)
     // Strict: the transaction completes only after the browser flushed it to
     // disk, so a resolved write survives a killed browser process.
     const tx = db.transaction(STORE, mode, { durability: "strict" })

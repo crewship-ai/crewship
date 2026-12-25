@@ -9,16 +9,17 @@ import { AUTH_EVENT } from "@/lib/api-fetch"
 type Row = { key: unknown; [field: string]: unknown }
 const ARTIFACTS = "crewship-artifact-drafts", DOCUMENTS = "crewship-document-drafts"
 const disk = new Map<string, Map<string, Row>>()
-/** When an open is answered; `refuse` answers at once with an error. */
-let answersAt = 0, refuse = false
+/** When an open is answered and how long each takes at least; `refuse` answers at once with an error,
+ * `stuck`: the artifact store opens but never runs a transaction. */
+let answersAt = 0, refuse = false, stuck = false, openMs = 0
 const at = (key: unknown) => JSON.stringify(key)
 
 type Request = { result?: unknown; onsuccess?: (() => void) | null; onerror?: (() => void) | null }
-function transaction(rows: Map<string, Row>) {
+function transaction(rows: Map<string, Row>, stuck: boolean) {
   const tx: { oncomplete?: () => void; onabort?: () => void; abort(): void; objectStore(): object } = { abort() { over = true }, objectStore: () => store }
   let open = 0, over = false
-  const settle = () => setTimeout(() => { if (!over && !open) { over = true; tx.oncomplete?.() } })
-  const ask = (read: () => unknown) => { const request: Request = {}; open++; setTimeout(() => { open--; if (over) return; request.result = read(); request.onsuccess?.(); void settle() }); return request }
+  const settle = () => setTimeout(() => { if (!over && !open && !stuck) { over = true; tx.oncomplete?.() } })
+  const ask = (read: () => unknown) => { if (stuck) return {}; const request: Request = {}; open++; setTimeout(() => { open--; if (over) return; request.result = read(); request.onsuccess?.(); void settle() }); return request }
   const store = {
     get: (key: unknown) => ask(() => rows.get(at(key))),
     getAll: () => ask(() => [...rows.values()].filter(row => (row.key as string[])[0] === "sign-out")),
@@ -27,7 +28,7 @@ function transaction(rows: Map<string, Row>) {
     openCursor() {
       const keys = [...rows.keys()], request: Request = {}
       const step = () => { open++; setTimeout(() => { open--; if (over) return; let key = keys.shift(); while (key !== undefined && !rows.has(key)) key = keys.shift(); request.result = key === undefined ? null : { value: rows.get(key), key: rows.get(key)!.key, delete: () => rows.delete(key!), continue: step }; request.onsuccess?.(); void settle() }) }
-      step()
+      if (!stuck) step()
       return request
     },
   }
@@ -37,7 +38,7 @@ function transaction(rows: Map<string, Row>) {
 const indexedDb = { open(name: string) {
   const request: Request = {}
   if (refuse) setTimeout(() => request.onerror?.())
-  else if (answersAt !== Infinity) setTimeout(() => { request.result = { close() {}, transaction: () => transaction(disk.get(name)!) }; request.onsuccess?.() }, Math.max(0, answersAt - Date.now()))
+  else if (answersAt !== Infinity) setTimeout(() => { request.result = { close() {}, transaction: () => transaction(disk.get(name)!, stuck && name === ARTIFACTS) }; request.onsuccess?.() }, Math.max(openMs, answersAt - Date.now()))
   return request
 } }
 
@@ -49,6 +50,10 @@ const ALL = ["alice/kept", "alice/kept-doc", "bob/kept", "bob/kept-doc", "bob/pl
 const RETAINED = ALL.filter(name => !name.includes("plain"))
 
 let human: string | null
+let server: "up" | "busy" | "offline"
+let nameOf: (who: string) => string
+/** Runs after each answer about who is signed in. */
+let answered: () => void
 let channels: { onmessage: ((event: { data: unknown }) => void) | null }[]
 let leave: ReturnType<typeof vi.spyOn>
 const settled = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
@@ -69,16 +74,21 @@ async function openTab() {
 
 beforeEach(() => {
   vi.useFakeTimers()
-  answersAt = 0; refuse = false; human = "alice"; channels = []; localStorage.clear()
+  answersAt = 0; refuse = false; stuck = false; openMs = 0; server = "up"; nameOf = who => who; answered = () => {}; human = "alice"; channels = []; localStorage.clear()
   disk.set(ARTIFACTS, new Map()); disk.set(DOCUMENTS, new Map())
   artifact("alice", "kept", sealed); artifact("bob", "kept", sealed); artifact("bob", "plain", "Bob's words")
   page("alice", "kept-doc", sealed); page("bob", "kept-doc", sealed); page("bob", "plain-doc", "Bob's words")
   vi.stubGlobal("indexedDB", indexedDb)
   vi.stubGlobal("IDBKeyRange", { bound: () => null })
   vi.stubGlobal("BroadcastChannel", class { onmessage = null; postMessage() {} close() {} constructor() { channels.push(this) } })
-  vi.stubGlobal("fetch", vi.fn(async (url: unknown) => String(url).includes("refresh")
-    ? { ok: false, status: 401, json: async () => ({}) }
-    : { ok: true, status: 200, json: async () => human ? { user: { id: human, name: human, email: `${human}@example.test` }, expires: "2099-01-01" } : {} }))
+  vi.stubGlobal("fetch", vi.fn(async (url: unknown) => {
+    if (server === "offline") throw new TypeError("Failed to fetch")
+    if (server === "busy") return { ok: false, status: 503, json: async () => ({}) }
+    if (String(url).includes("refresh")) return { ok: false, status: 401, json: async () => ({}) }
+    const body = human ? { user: { id: human, name: nameOf(human), email: `${human}@example.test` }, expires: "2099-01-01" } : {}
+    answered()
+    return { ok: true, status: 200, json: async () => body }
+  }))
   leave = vi.spyOn(window.location, "replace").mockImplementation(() => {})
 })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
@@ -186,4 +196,61 @@ it("a page that already holds a person's work still asks after the storage's own
   await settled(2_300)
   expect(dialogs()).toBe(1)
   expect(tab.seen).not.toContain("bob")
+})
+
+it.each(["busy", "offline"] as const)("admits nobody while the server is %s after the wait, then only who is signed in", async trouble => {
+  answersAt = Date.now() + 5_000
+  const tab = await openTab()
+  await settled(3_000)
+  human = "bob"; server = trouble
+  await settled(20_000)
+  expect(tab.seen).toEqual(["loading"])
+  expect(tab.auth!.unreachable).toBeTruthy()
+  expect(dialogs()).toBe(0)
+  server = "up"
+  await settled(11_000)
+  expect(tab.seen).toEqual(["loading", "bob"])
+  expect(tab.auth!.unreachable).toBeFalsy()
+})
+
+it("checks again when the person changes twice without a word", async () => {
+  answersAt = Date.now() + 5_000
+  const tab = await openTab()
+  await settled(3_000)
+  human = "bob"
+  answered = () => { if (human === "bob") setTimeout(() => { human = "carol" }, 1) }
+  openMs = 500
+  await settled(6_000)
+  expect(tab.seen).toEqual(["loading", "carol"])
+  expect(stored()).toEqual(RETAINED)
+})
+
+it("after an outage, checks again when the person changes during a quick second cleanup", async () => {
+  answersAt = Date.now() + 5_000
+  const tab = await openTab()
+  await settled(3_000)
+  server = "busy"
+  await settled(20_000)
+  human = "bob"; server = "up"; openMs = 500
+  answered = () => { if (human === "bob") setTimeout(() => { human = "carol" }, 1) }
+  await settled(14_000)
+  expect(tab.seen).toEqual(["loading", "carol"])
+})
+
+it("opens with the session as it is after the wait", async () => {
+  answersAt = Date.now() + 5_000
+  const tab = await openTab()
+  await settled(3_000)
+  nameOf = () => "Alice Renamed"
+  await settled(2_500)
+  expect(tab.auth!.session?.user.name).toBe("Alice Renamed")
+})
+
+it("half a minute covers opening the storage and using it together", async () => {
+  stuck = true; openMs = 1_500
+  await openTab()
+  await settled(29_800)
+  expect(dialogs()).toBe(0)
+  await settled(400)
+  expect(dialogs()).toBe(1)
 })

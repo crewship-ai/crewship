@@ -55,12 +55,12 @@ export const sessionEndDraftRetry = { delaysMs: [500, 1500, 3000] }
  * page that holds nobody's work yet asks again with these longer deadlines, half a minute in all.
  * Nobody is admitted meanwhile. A storage that refuses is reported at once.
  */
-export const startDraftPatience = { answerMs: [4_000, 8_000, 16_000] }
+export const startDraftPatience = { answerMs: [2_000, 4_000, 8_000, 16_000] }
 
 async function admitWhenStorageAnswers(human: string | null, wanted: () => boolean): Promise<{ generation: number; waited: boolean }> {
   for (let attempt = 0; ; attempt++) {
-    try { return { generation: await preserveDraftsForIdentity(human, attempt ? startDraftPatience.answerMs[attempt - 1] : undefined), waited: attempt > 0 } }
-    catch (error) { if (!storageDidNotAnswer(error) || attempt >= startDraftPatience.answerMs.length || !wanted()) throw error }
+    try { return { generation: await preserveDraftsForIdentity(human, startDraftPatience.answerMs[attempt]), waited: attempt > 0 } }
+    catch (error) { if (!storageDidNotAnswer(error) || attempt >= startDraftPatience.answerMs.length - 1 || !wanted()) throw error }
   }
 }
 
@@ -203,6 +203,23 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+/** Asks who is signed in, backing off while the server cannot answer. Null once the attempts are used
+ *  up or `wanted` is over: then nobody knows. */
+async function askWhoIsSignedIn(wanted: () => boolean): Promise<{ session: AuthSession | null } | null> {
+  for (let attempt = 0; wanted(); attempt++) {
+    const result = await fetchSession()
+    if (result.kind === "settled") return result
+    // Transient failure: never downgrade the session here. Back off and
+    // retry up to the policy limit.
+    if (attempt >= sessionRetryPolicy.maxAttempts - 1) return null
+    await sleep(Math.min(
+      result.retryAfterMs ?? sessionRetryPolicy.baseMs * 2 ** attempt,
+      sessionRetryPolicy.capMs,
+    ))
+  }
+  return null
+}
+
 async function fetchCsrfToken(): Promise<string | null> {
   try {
      
@@ -248,29 +265,44 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const refreshGen = useRef(0)
   const signingOut = useRef(false)
 
-  const settle = useCallback(async function settle(next: AuthSession | null, gen: number): Promise<void> {
+  // Set once a start had to wait for the storage: the session read before that wait proves nothing,
+  // so nobody is admitted until the server names them again after the cleanup made for them.
+  const confirmPerson = useRef(false)
+  const probeRef = useRef<(gen: number) => Promise<void>>(async () => {})
+  const tryServerLater = useCallback((gen: number) => {
+    const ms = sessionRetryPolicy.unreachableRetryMs
+    setUnreachable({ retryAt: Date.now() + ms })
+    unreachableTimer.current = setTimeout(() => { void probeRef.current(gen) }, ms)
+  }, [])
+
+  const settle = useCallback(async (next: AuthSession | null, gen: number) => {
     if (gen !== refreshGen.current) return
     clearTimeout(unreachableTimer.current)
     unreachableTimer.current = undefined
-    purgeOtherE2Recovery(next?.user.id ?? null)
-    const human = next?.user.id ?? null
     let admission: number
-    try {
-      if (admitted.current?.human) admission = await preserveDraftsForIdentity(human)
-      else {
-        const start = await admitWhenStorageAnswers(human, () => gen === refreshGen.current)
-        admission = start.generation
-        if (start.waited) {
-          // Another person may have signed in, or this one out, during the wait.
-          const latest = await fetchSession()
-          if (gen !== refreshGen.current) return
-          if (latest.kind === "settled" && (latest.session?.user.id ?? null) !== human) { await settle(latest.session, gen); return }
+    for (;;) {
+      const human = next?.user.id ?? null
+      purgeOtherE2Recovery(human)
+      try {
+        if (admitted.current?.human) admission = await preserveDraftsForIdentity(human)
+        else {
+          const start = await admitWhenStorageAnswers(human, () => gen === refreshGen.current)
+          admission = start.generation
+          if (start.waited) confirmPerson.current = true
         }
       }
+      catch { if (gen === refreshGen.current) setDraftRecovery({ retry: () => retryDraftTransition.current() }); return }
+      await sweepSignOuts().catch(() => {})
+      if (gen !== refreshGen.current) return
+      if (admitted.current?.human || !confirmPerson.current) break
+      const latest = await askWhoIsSignedIn(() => gen === refreshGen.current)
+      if (gen !== refreshGen.current) return
+      if (!latest) { tryServerLater(gen); return }
+      next = latest.session
+      if ((next?.user.id ?? null) === human) break
+      // Somebody else: the cleanup was not made for them.
     }
-    catch { if (gen === refreshGen.current) setDraftRecovery({ retry: () => retryDraftTransition.current() }); return }
-    await sweepSignOuts().catch(() => {})
-    if (gen !== refreshGen.current) return
+    confirmPerson.current = false
     // The cold load and signed-out pages hold nothing of a person, so admitting
     // one there keeps the tree (and anything typed meanwhile) mounted.
     if (admitted.current?.human && admitted.current.generation !== admission) setDraftAdmission(admission)
@@ -281,7 +313,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     statusRef.current = next ? "authenticated" : "unauthenticated"
     setSession(next)
     setStatus(next ? "authenticated" : "unauthenticated")
-  }, [])
+  }, [tryServerLater])
 
   // A cold load that has never reached the backend: one attempt per
   // unreachableRetryMs until it answers. The status stays "loading" the whole
@@ -296,37 +328,18 @@ export function AuthProvider({ children }: AuthProviderProps) {
       await settle(result.session, gen)
       return
     }
-    const ms = sessionRetryPolicy.unreachableRetryMs
-    setUnreachable({ retryAt: Date.now() + ms })
-    unreachableTimer.current = setTimeout(() => { void probe(gen) }, ms)
-  }, [settle])
+    tryServerLater(gen)
+  }, [settle, tryServerLater])
+  useLayoutEffect(() => { probeRef.current = probe }, [probe])
 
   const refresh = useCallback(async () => {
     const gen = ++refreshGen.current
     clearTimeout(unreachableTimer.current)
     unreachableTimer.current = undefined
 
-    for (let attempt = 0; ; attempt++) {
-      if (gen !== refreshGen.current) return // superseded by a newer refresh
-      const result = await fetchSession()
-
-      if (result.kind === "settled") {
-        if (gen !== refreshGen.current) return
-        await settle(result.session, gen)
-        return
-      }
-
-      // Transient failure: never downgrade the session here. Back off and
-      // retry up to the policy limit.
-      if (attempt >= sessionRetryPolicy.maxAttempts - 1) break
-      const backoff = Math.min(
-        result.retryAfterMs ?? sessionRetryPolicy.baseMs * 2 ** attempt,
-        sessionRetryPolicy.capMs,
-      )
-      await sleep(backoff)
-    }
-
-    if (gen !== refreshGen.current) return
+    const answer = await askWhoIsSignedIn(() => gen === refreshGen.current)
+    if (gen !== refreshGen.current) return // superseded by a newer refresh
+    if (answer) { await settle(answer.session, gen); return }
     // Retries exhausted on transient failures only. Preserve an existing
     // authenticated session — a real outage must never force a logout. A
     // cold load that never once reached the backend used to settle on
@@ -334,10 +347,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
     // work either (#3787); it now stays "loading", reports `unreachable` (the
     // app shows "Crewship is restarting") and keeps trying.
     if (statusRef.current === "authenticated") return
-    const ms = sessionRetryPolicy.unreachableRetryMs
-    setUnreachable({ retryAt: Date.now() + ms })
-    unreachableTimer.current = setTimeout(() => { void probe(gen) }, ms)
-  }, [settle, probe])
+    tryServerLater(gen)
+  }, [settle, tryServerLater])
 
   useEffect(() => { retryDraftTransition.current = refresh }, [refresh])
 
