@@ -508,28 +508,30 @@ func TestRealEngineDeletionsUnderACondition(t *testing.T) {
 	}
 }
 
-// The way the refusal of a count of different values names: empty the cell first,
-// then delete and write it again in one call. Counts over a whole column need none.
+// Rows under a count of different values stay, and so does its formula. Counts over
+// a whole column are no obstacle.
 func TestRealEngineDeletionsWithACountOfDifferentValues(t *testing.T) {
 	e := realSheetEditor(t)
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)
-	made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Kód","Cena"],["A1",10],["B2",20],["A1",30],["C3",40],["D4",50]]},{"at":"D1","values":[["=SUMPRODUCT(1/COUNTIF(A2:A6,A2:A6))","=COUNTIF(A:A,\"A1\")","=SUMIF(A:A,\"A1\",B:B)","=COUNTIF(B:B,\">15\")"]]}]}]}`)
+	const different, whole = `"=SUMPRODUCT(1/COUNTIF(A2:A6,A2:A6))"`, `"=COUNTIF(A:A,\"A1\")","=SUMIF(A:A,\"A1\",B:B)","=COUNTIF(B:B,\">15\")"`
+	made := func(formulas string) []byte {
+		out, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Kód","Cena"],["A1",10],["B2",20],["A1",30],["C3",40],["D4",50]]},{"at":"D1","values":[[`+formulas+`]]}]}]}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.File
+	}
+	for _, more := range []string{"", `,"cells":[{"at":"D1","values":[["=SUMPRODUCT(1/COUNTIF(A2:A5,A2:A5))"]]}]`} {
+		_, err := editWorkbook(t, e, made(different), `{"sheets":[{"sheet":"Sheet1","delete_rows":["4"]`+more+`}]}`)
+		if err == nil || !strings.Contains(err.Error(), "leave the formula and what it counts as they are") {
+			t.Errorf("deleted with %q: %v", more, err)
+		}
+	}
+	done, err := editWorkbook(t, e, made(whole), `{"sheets":[{"sheet":"Sheet1","delete_rows":["4"]}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const again = `{"sheets":[{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D1","values":[["=SUMPRODUCT(1/COUNTIF(A2:A5,A2:A5))"]]}]}]}`
-	if _, err := editWorkbook(t, e, made.File, again); err == nil || !strings.Contains(err.Error(), "takes two calls") {
-		t.Errorf("in one call: %v", err)
-	}
-	emptied, err := editWorkbook(t, e, made.File, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"D1","values":[[null]]}]}]}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done, err := editWorkbook(t, e, emptied.File, `{"sheets":[{"sheet":"Sheet1","delete_rows":["4"],"cells":[{"at":"D1","values":[["=SUMPRODUCT(1/COUNTIF(A2:A5,A2:A5))"]]}]}]}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, want := range []string{"4", "1", "10", "3"} {
+	for i, want := range []string{"1", "10", "3"} {
 		if got := strings.TrimSpace(columnShown(t, done.File, 0, 4+i)); got != want {
 			t.Errorf("result %d is %q, want %s", i, got, want)
 		}

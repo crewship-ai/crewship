@@ -282,8 +282,14 @@ func (p *planner) filter(t *target, o *sheetproof.SheetOutline, f sheetproof.Fil
 	return nil
 }
 
-// sortedRight refuses a sort that gives a formula elsewhere another result.
-func (p Plan) sortedRight(ctx context.Context, engine Engine, base, final []byte) error {
+// maxSortRounds is how many totals may read one another.
+const maxSortRounds = 3
+
+// sortedRight refuses a sort that gives a formula another result, and gives the
+// formulas that differ only by how a total rounds: the total itself, and what the
+// engine makes of the workbook before with the new total in its place. Everything
+// else, a lookup too, has to be what it was to the last digit.
+func (p Plan) sortedRight(ctx context.Context, engine Engine, base, sorted []byte) (map[sheetproof.Place]bool, error) {
 	sorts, param := map[string]sheetproof.Sort{}, ""
 	for _, s := range p.Change.Sheets {
 		if s.Sort != nil {
@@ -291,18 +297,66 @@ func (p Plan) sortedRight(ctx context.Context, engine Engine, base, final []byte
 		}
 	}
 	if len(sorts) == 0 {
-		return nil
+		return nil, nil
 	}
 	if report, err := sheetresults.Scan(base); err != nil || report.Formulas == 0 {
-		return err
+		return nil, err
 	}
 	was, err := calculated(ctx, engine, base)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	wrong, err := sheetproof.SortDrift(ctx, was, final, sorts)
-	if err != nil || len(wrong) == 0 {
-		return err
+	wrong, totals, err := sheetproof.SortDrift(ctx, was, sorted, sorts)
+	if err != nil {
+		return nil, err
+	}
+	rounded, set := map[sheetproof.Place]bool{}, map[sheetproof.Place]float64{}
+	// A total that reads another total shows only once the first is in place.
+	for round := 0; len(wrong) > 0 && len(totals) > 0 && round < maxSortRounds; round++ {
+		for _, t := range totals {
+			set[t.At] = t.Now
+		}
+		if len(set) > maxPlacedCommands {
+			return nil, problem(param, "there are too many totals to check after the sort; tell the person")
+		}
+		var commands []Command
+		for at, value := range set {
+			area := sheetproof.Area{Col1: at.Col, Row1: at.Row, Col2: at.Col, Row2: at.Row}
+			commands = append(commands, Command{ID: "range.setValues", Params: map[string]any{"range": sheetproof.Quoted(at.Sheet, area.String()), "parse": false, "values": [][]any{{value}}}})
+		}
+		expected, err := engine.Run(ctx, was, commands)
+		if err != nil {
+			return nil, err
+		}
+		if expected, err = calculated(ctx, engine, expected); err != nil {
+			return nil, err
+		}
+		still, more, err := sheetproof.SortDrift(ctx, expected, sorted, sorts)
+		if err != nil {
+			return nil, err
+		}
+		left := map[sheetproof.Place]bool{}
+		for _, d := range still {
+			left[d.At] = true
+		}
+		var stay []sheetproof.Drifted
+		for _, d := range wrong {
+			if left[d.At] || !d.Slight() {
+				stay = append(stay, d)
+			} else {
+				rounded[d.At] = true
+			}
+		}
+		wrong, totals = stay, more
+	}
+	for at := range set {
+		rounded[at] = true
+	}
+	for _, t := range totals {
+		rounded[t.At] = true
+	}
+	if len(wrong) == 0 {
+		return rounded, nil
 	}
 	said := ""
 	for i, d := range wrong[:min(3, len(wrong))] {
@@ -314,5 +368,5 @@ func (p Plan) sortedRight(ctx context.Context, engine Engine, base, final []byte
 	if n := len(wrong) - 3; n > 0 {
 		said += fmt.Sprintf(" and %d more", n)
 	}
-	return problem(param, "sorting would change results elsewhere: %s; such a formula takes the first of several equal rows or counts places. Tell the person, and offer another column to sort by", said)
+	return nil, problem(param, "sorting would change results elsewhere: %s; such a formula takes the first of several equal rows or counts places. Tell the person, and offer another column to sort by", said)
 }

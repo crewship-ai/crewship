@@ -119,6 +119,70 @@ func TestRealEngineSortsAListWithATotal(t *testing.T) {
 	}
 }
 
+// Two rows with one name: after the sort a lookup finds the other one. That is seen
+// however close the two numbers are, and however large.
+func TestRealEngineSortsBesideALookup(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	for _, c := range []struct{ first, second string }{
+		{"1000000000000", "1000000000001"}, {"0.3", `"=0.1+0.2"`}, {"100", "100.01"}, {"1000000000", "1000000000.01"},
+	} {
+		for _, formula := range []string{`=VLOOKUP(\"x\",Data!A2:B3,2,FALSE)`, `=VLOOKUP(\"x\",Data!A2:B3,2,FALSE)*2`} {
+			base, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","name":"Data","cells":[{"at":"A1","values":[["Kód","Kč"],["x",`+c.first+`],["x",`+c.second+`]]}]},{"name":"Jinde","cells":[{"at":"A1","values":[["`+formula+`","=A1+1"]]}]}]}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Data","sort":{"range":"A1:B3","header":true,"by":[{"column":"B","order":"desc"}]}}]}`)
+			if err == nil || !strings.Contains(err.Error(), "sorting would change results elsewhere: 'Jinde'!A1") {
+				t.Errorf("%s of %s and %s: %v", formula, c.first, c.second, err)
+			}
+		}
+	}
+}
+
+// Amounts with fractions: 0.1 + 0.2 + 0.3 is 0.6000000000000001 and 0.3 + 0.2 + 0.1
+// is 0.6. The total changes with the sort, and with it the shares in the sorted
+// rows and what reads the total elsewhere.
+func TestRealEngineSortsAmountsWithFractions(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	base, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","name":"Data","cells":[{"at":"A1","values":[["Kód","Kč","Podíl"],["a",0.1,"=B2/B$5"],["b",0.2,"=B3/B$5"],["c",0.3,"=B4/B$5"],["Celkem","=SUM(B2:B4)","=SUM(C2:C4)"]]}]},{"name":"Souhrn","cells":[{"at":"A1","values":[["=Data!B5*1.21","=SUMIF(Data!A2:A4,\"<>x\",Data!B2:B4)","=AVERAGE(Data!B2:B4)"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sort = `{"sheets":[{"sheet":"Data","sort":{"range":"A1:C4","header":true,"by":[{"column":"B","order":"desc"}]}}]}`
+	sorted, err := editWorkbook(t, e, base.File, sort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := columnShown(t, sorted.File, 0, 1); got != "Kód c b a Celkem" {
+		t.Errorf("sorted: %s", got)
+	}
+	before, after := zipParts(t, base.File, "xl/worksheets/sheet1"), zipParts(t, sorted.File, "xl/worksheets/sheet1")
+	if !strings.Contains(before, "<v>0.6000000000000001</v>") || !strings.Contains(after, "<f>SUM(B2:B4)</f><v>0.6</v>") {
+		t.Errorf("the total does not round differently, so this shows nothing: %s\n%s", before, after)
+	}
+	last := func(file []byte) string {
+		return columnShown(t, file, 1, 1)[strings.LastIndex(columnShown(t, file, 1, 1), " ")+1:]
+	}
+	// What turns the last digit into another answer is refused.
+	for _, formula := range []string{"=IF(Data!B5=0.6,1,2)", "=IF(Data!B5>0.6,1,2)", "=(Data!B5-0.6)*1000000"} {
+		flips, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Souhrn","cells":[{"at":"A2","values":[["`+formula+`"]]}]}]}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done, err := editWorkbook(t, e, flips.File, sort)
+		if err == nil {
+			if was, now := last(flips.File), last(done.File); was != now {
+				t.Errorf("%s: saved, from %s to %s", formula, was, now)
+			}
+			t.Logf("%s keeps its result", formula)
+		} else if !strings.Contains(err.Error(), "'Souhrn'!A2") {
+			t.Errorf("%s: %v", formula, err)
+		}
+	}
+}
+
 // columnShown is what a column of a sheet shows, from its first row down.
 func columnShown(t *testing.T, file []byte, sheet, column int) string {
 	t.Helper()

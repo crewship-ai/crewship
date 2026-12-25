@@ -3,6 +3,7 @@ package sheetproof
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -288,5 +289,81 @@ func TestAnyOrderSheetNames(t *testing.T) {
 		if err := (&book{}).anyOrderOf(text, "Souhrn", &sheet{name: name}, Area{1, 2, 3, 9}); err != nil {
 			t.Errorf("%s: %v", text, err)
 		}
+	}
+}
+
+// After a sort only a total over all of its rows may round differently. Everything
+// else is held to the last digit, however large the numbers are.
+func TestSortDrift(t *testing.T) {
+	sorts := map[string]Sort{"S1": {Area: Area{1, 1, 2, 3}, Keys: []SortKey{{Col: 1}}}}
+	// refused: such a formula stands in the way of any sort.
+	const refused = "refused"
+	for _, c := range []struct{ formula, was, now, wrong, total string }{
+		{"SUM(S1!A1:A3)", "0.6", "0.6000000000000001", "", "0.6000000000000001"},
+		{"SUM(S1!A:A)", "0.6", "0.6000000000000001", "", "0.6000000000000001"},
+		{"SUMIF(S1!A1:A3,\">0\")", "0.6", "0.6000000000000001", "", "0.6000000000000001"},
+		{"AVERAGE(S1!A1:A3)", "0.2", "0.20000000000000004", "", "0.20000000000000004"},
+		{"SUM(S1!A1:A3)", "0.6", "0.600000000000001", "0.6 to 0.600000000000001", ""},
+		{"SUM(S1!A1:A3)", "0.6", "0.61", "0.6 to 0.61", ""},
+		{"SUM(S1!A1:A2)", "0.6", "0.6000000000000001", refused, ""},
+		{"SUM(S1!A1:A3)*1", "0.6", "0.6000000000000001", "0.6 to 0.6000000000000001", ""},
+		{"SUMIF(S1!A2:A4,\">0\",S1!A1:A3)", "0.6", "0.6000000000000001", refused, ""},
+		{"SUMIF(S1!A1:A3,S1!A1)", "0.6", "0.6000000000000001", refused, ""},
+		{"VLOOKUP(1,S1!A1:B3,1,FALSE)", "0.6", "0.6000000000000001", "0.6 to 0.6000000000000001", ""},
+		{"VLOOKUP(1,S1!A1:B3,1,FALSE)", "1000000000000", "1000000000001", "1000000000000 to 1000000000001", ""},
+	} {
+		before := resultsBook(t, "", []string{"A1 0.1", "A2 0.2", "A3 0.3", "B1 1", "B2 2", "B3 3"}, []string{"C1 =" + c.formula + " " + c.was})
+		after := resultsBook(t, "", []string{"A1 0.1", "A2 0.2", "A3 0.3", "B1 1", "B2 2", "B3 3"}, []string{"C1 =" + c.formula + " " + c.now})
+		wrong, totals, err := SortDrift(t.Context(), before, after, sorts)
+		said, total := "", ""
+		for _, d := range wrong {
+			said += d.Was + " to " + d.Now
+		}
+		for _, r := range totals {
+			total += strconv.FormatFloat(r.Now, 'g', -1, 64)
+		}
+		if c.wrong == refused {
+			if err == nil {
+				t.Errorf("%s was not refused", c.formula)
+			}
+			continue
+		}
+		if err != nil || said != c.wrong || total != c.total {
+			t.Errorf("%s from %s to %s: wrong %q, total %q, %v", c.formula, c.was, c.now, said, total, err)
+		}
+	}
+	// Amounts so large that a hundredth is within what rounding could do.
+	for _, now := range []string{"600000000000000.12", "600000000000000.01"} {
+		before := resultsBook(t, "", []string{"A1 100000000000000", "A2 200000000000000", "A3 300000000000000"}, []string{"C1 =SUM(S1!A1:A3) 600000000000000"})
+		after := resultsBook(t, "", []string{"A1 100000000000000", "A2 200000000000000", "A3 300000000000000"}, []string{"C1 =SUM(S1!A1:A3) " + now})
+		if wrong, totals, err := SortDrift(t.Context(), before, after, sorts); err != nil || len(totals) != 0 || len(wrong) != 1 && now != "600000000000000.01" {
+			t.Errorf("%s: %v %v %v", now, wrong, totals, err)
+		}
+	}
+}
+
+// What reads a rounded total may differ by a share of its own size, not by a
+// thousandth of whatever it is.
+func TestSlightIsAShareOfTheResult(t *testing.T) {
+	sorts := map[string]Sort{"S1": {Area: Area{1, 1, 1, 2}, Keys: []SortKey{{Col: 1}}}}
+	for _, c := range []struct {
+		was, now string
+		slight   bool
+	}{
+		{"0.0005", "0.0005000000000000001", true}, {"0.0005", "0.0006", false}, {"0.0005", "0.00050001", false}, {"0", "0.0000000000000002", false},
+		{"41610.3", "41610.30000000001", true}, {"41610.3", "41610.31", false}, {"1000000000000", "1000000000000.0001", true}, {"1000000000000", "1000000000000.01", false}, {"1000000000000", "1000000000001", false},
+	} {
+		before := resultsBook(t, "", []string{"A1 1", "A2 2"}, []string{"C1 =D1*2 " + c.was})
+		after := resultsBook(t, "", []string{"A1 1", "A2 2"}, []string{"C1 =D1*2 " + c.now})
+		wrong, _, err := SortDrift(t.Context(), before, after, sorts)
+		if err != nil || len(wrong) != 1 || wrong[0].Slight() != c.slight {
+			t.Errorf("%s to %s: %v %v, want slight %t", c.was, c.now, wrong, err, c.slight)
+		}
+	}
+	// A total of small numbers has a small bound too.
+	before := resultsBook(t, "", []string{"A1 0.0002", "A2 0.0003"}, []string{"C1 =SUM(S1!A1:A2) 0.0005"})
+	after := resultsBook(t, "", []string{"A1 0.0002", "A2 0.0003"}, []string{"C1 =SUM(S1!A1:A2) 0.000500000001"})
+	if wrong, totals, err := SortDrift(t.Context(), before, after, sorts); err != nil || len(wrong) != 1 || len(totals) != 0 {
+		t.Errorf("a small total: %v %v %v", wrong, totals, err)
 	}
 }

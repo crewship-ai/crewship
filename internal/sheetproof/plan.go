@@ -6,6 +6,9 @@ type Change struct {
 	// Sheets are the workbook's sheets after the change, in order. Nil: the same
 	// sheets, unchanged.
 	Sheets []Sheet
+	// Rounded are the formulas whose result may differ from the one before because
+	// a sort made a total add up in another order; SortDrift shows which.
+	Rounded map[Place]bool
 }
 
 // Sheet is one sheet after the change.

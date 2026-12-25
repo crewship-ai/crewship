@@ -229,8 +229,8 @@ func (c *comparer) cells(where string, x, y *sheet, want Sheet) {
 		case old.value != now.value && old.formula == nil && old.text != "" && old.text == now.text:
 			c.add(at, "a part of its text has a format of its own, and saving would change that")
 		case old.value != now.value:
-			if old.formula != nil && c.change.sorts() && nearResult(old, now) {
-				c.results = true // SortDrift holds the rest to what it was
+			if old.formula != nil && c.change.Rounded[Place{y.name, r.col, r.row}] {
+				c.results = true
 				break
 			}
 			if old.formula == nil || c.reached == nil || !c.reached(y.name, r.String()) || c.a.readsOutside(old.formula.text) {

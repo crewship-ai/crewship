@@ -66,3 +66,38 @@ func TestRealEngineConditionalFormatsAndValidations(t *testing.T) {
 		t.Errorf("not taken off: %s", sheet)
 	}
 }
+
+// A rule over several columns whose formula names its column without a dollar: each
+// cell is judged by its own column, also after a column and a row are put in.
+func TestRealEngineRuleWithARelativeColumn(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	base, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","name":"Data","cells":[{"at":"A1","values":[["Q1","Q2","Q3"],[100,200,300],[10,250,30]]}],"conditional_formats":[{"range":"A2:C3","when":"formula","value":"=A2>150","fill":"#FFC7CE"}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for change, want := range map[string]string{
+		"":                                  `sqref="A2:C3" A2`,
+		`"insert_columns":[{"before":"B"}]`: `sqref="A2:D3" A2`,
+		`"insert_columns":[{"before":"A"}]`: `sqref="B2:D3" B2`,
+		`"insert_rows":[{"before":3}]`:      `sqref="A2:C4" A2`,
+		`"delete_columns":["B"]`:            `sqref="A2:B3" A2`,
+	} {
+		file := base.File
+		if change != "" {
+			out, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Data",`+change+`}]}`)
+			if err != nil {
+				t.Errorf("%s: %v", change, err)
+				continue
+			}
+			file = out.File
+		}
+		area, first, _ := strings.Cut(want, " ")
+		if sheet := zipParts(t, file, "xl/worksheets/sheet1"); strings.Count(sheet, "<cfRule ") != 1 || !strings.Contains(sheet, area+"><cfRule ") || !strings.Contains(sheet, "<formula>"+first+"&gt;150</formula>") {
+			t.Errorf("%s: want %s, %s", change, want, sheet)
+		}
+	}
+	if _, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Data","conditional_formats":[{"range":"B2:B3","clear":true}]}]}`); err == nil {
+		t.Error("the rule was taken off one of its columns")
+	}
+}

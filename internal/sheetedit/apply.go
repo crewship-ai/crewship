@@ -125,13 +125,19 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 	if err != nil {
 		return Result{}, err
 	}
+	// Which result a sort would change is said before the files are compared. What
+	// else goes wrong there, the comparison names better.
+	rounded, unsorted := plan.sortedRight(ctx, engine, base, asking)
+	var why *Problem
+	if errors.As(unsorted, &why) || ctx.Err() != nil {
+		return Result{}, unsorted
+	}
+	plan.Change.Rounded = rounded
 	if err := sheetproof.Compare(ctx, base, asking, plan.Change); err != nil {
-		// Where a sort is the reason, say which result it would change.
-		var why *Problem
-		if errors.As(plan.sortedRight(ctx, engine, base, asking), &why) {
-			return Result{}, why
-		}
 		return Result{}, avoidable(err)
+	}
+	if unsorted != nil {
+		return Result{}, unsorted
 	}
 	refusal, texts, err := TextInsteadOfValue(ctx, asking, written(plan.Change))
 	if err != nil {
@@ -174,9 +180,6 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 		if left, err := sheetresults.Scan(final); err != nil || left.Needed() {
 			return Result{}, errors.Join(ErrResults, err)
 		}
-	}
-	if err := plan.sortedRight(ctx, engine, base, final); err != nil {
-		return Result{}, err
 	}
 	after, err := sheetproof.Read(ctx, final)
 	if err != nil {

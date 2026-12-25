@@ -7,7 +7,6 @@ import (
 	"math"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -164,59 +163,196 @@ func anyOrderChart(list []*node, s *sheet, a Area) error {
 	return nil
 }
 
-// SortDrift finds the formulas outside the sorted rows whose result is another one
-// after the sort: two rows are equal to a lookup, for example. Both files are
-// calculated. Left out are those shown to depend on the time or a random number.
-func SortDrift(ctx context.Context, before, after []byte, sorts map[string]Sort) ([]Drifted, error) {
+// Regrouped is a total whose numbers were added up in another order, with the
+// result it has now.
+type Regrouped struct {
+	At  Place
+	Now float64
+}
+
+// SortDrift finds the formulas whose result is another one after the sort, the ones
+// in the sorted rows too, each compared with its own row. Both files are calculated.
+// Every result must be the same to the last digit. Totals that differ by no more
+// than adding the same numbers in another order can do are not in wrong but in
+// totals; what reads them may then differ as well, and is in wrong. Left out are
+// formulas shown to depend on the time or a random number.
+func SortDrift(ctx context.Context, before, after []byte, sorts map[string]Sort) (wrong []Drifted, totals []Regrouped, err error) {
 	x, err := readBook(ctx, before)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	y, err := readBook(ctx, after)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	time, err := ofTime(ctx, after)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []Drifted
+	if len(x.sheets) != len(y.sheets) {
+		return nil, nil, errOtherSheets
+	}
 	for i, s := range x.sheets {
-		if i >= len(y.sheets) || y.sheets[i].name != s.name {
-			return nil, errors.New("the sheets are not the same")
+		if y.sheets[i].name != s.name {
+			return nil, nil, errOtherSheets
 		}
-		sort, sorted := sorts[s.name]
+		if q, sorted := sorts[s.name]; sorted {
+			order, err := x.sorted(s, q)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := x.reorder(s, q, order); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	for i, s := range x.sheets {
 		for r, old := range s.cells {
-			if old.formula == nil && !s.arrayPart(r) || sorted && sort.rows().holds(r) || time(s.name, r.String()) {
+			if old.formula == nil && !s.arrayPart(r) || time(s.name, r.String()) {
 				continue
 			}
 			now := y.sheets[i].cells[r]
 			if now == nil {
 				now = &cell{}
 			}
-			if !sameResult(old, now) && !nearResult(old, now) {
-				d := Drifted{At: Place{s.name, r.col, r.row}}
-				d.Was, d.Now = apart(old, now, (*cell).result)
-				out = append(out, d)
+			if sameResult(old, now) {
+				continue
 			}
+			at := Place{s.name, r.col, r.row}
+			if y.regrouped(at, old, now, sorts) {
+				value, _ := now.number()
+				totals = append(totals, Regrouped{at, value})
+				continue
+			}
+			d := Drifted{At: at}
+			d.Was, d.Now = apart(old, now, (*cell).result)
+			if p, ok := old.number(); ok {
+				if q, ok := now.number(); ok {
+					d.slight = math.Abs(p-q) <= min(maxRounding, 1e-9*max(math.Abs(p), math.Abs(q)))
+				}
+			}
+			wrong = append(wrong, d)
 		}
 	}
-	slices.SortFunc(out, func(p, q Drifted) int {
-		return cmp.Or(strings.Compare(p.At.Sheet, q.At.Sheet), p.At.Row-q.At.Row, p.At.Col-q.At.Col)
-	})
-	return out, nil
+	order := func(p, q Place) int {
+		return cmp.Or(strings.Compare(p.Sheet, q.Sheet), p.Row-q.Row, p.Col-q.Col)
+	}
+	slices.SortFunc(wrong, func(p, q Drifted) int { return order(p.At, q.At) })
+	slices.SortFunc(totals, func(p, q Regrouped) int { return order(p.At, q.At) })
+	return wrong, totals, nil
 }
 
-func (c Change) sorts() bool {
-	return slices.ContainsFunc(c.Sheets, func(s Sheet) bool { return s.Sort != nil })
-}
+var errOtherSheets = errors.New("the sheets are not the same")
 
-// nearResult: numbers added up in another order may differ in the last digits.
-func nearResult(x, y *cell) bool {
-	if x.kind() != "n" || y.kind() != "n" {
+// total is a formula that is one of these functions and nothing else.
+var total = regexp.MustCompile(`(?i)^\s*(SUM|AVERAGE|SUMIFS?)\s*\((.*)\)\s*$`)
+
+// maxRounding is the most a total may differ for any reason: a hundredth is always
+// a change of the amount.
+const maxRounding = 0.001
+
+// regrouped: the formula, itself not in a sorted row, is a total over all of the
+// sorted rows, and its two results are no further apart than rounding makes them
+// when the same numbers are added in another order. Each of n-1 additions is off by
+// at most half a unit in the last place of what is added up so far, which is never
+// more than the sum of the sizes; twice that for two results.
+func (b *book) regrouped(at Place, old, now *cell, sorts map[string]Sort) bool {
+	if old.formula == nil || now.formula == nil {
 		return false
 	}
-	p, errP := strconv.ParseFloat(strings.TrimPrefix(x.value, "n:"), 64)
-	q, errQ := strconv.ParseFloat(strings.TrimPrefix(y.value, "n:"), 64)
-	return errP == nil && errQ == nil && math.Abs(p-q) <= 1e-12*max(math.Abs(p), math.Abs(q))
+	if q, sorted := sorts[at.Sheet]; sorted && q.rows().holds(ref{at.Col, at.Row}) {
+		return false
+	}
+	p, okP := old.number()
+	q, okQ := now.number()
+	m := total.FindStringSubmatch(now.formula.text)
+	if !okP || !okQ || m == nil || strings.ContainsAny(inQuotes.ReplaceAllString(m[2], ""), "(){}[]") {
+		return false
+	}
+	name, arguments := strings.ToUpper(m[1]), splitArguments(m[2])
+	adds, lists, conditions := arguments[0], []string(nil), []string(nil)
+	switch name {
+	case "SUMIF":
+		if len(arguments) != 2 && len(arguments) != 3 {
+			return false
+		}
+		adds, lists, conditions = arguments[len(arguments)-1], arguments[:1], arguments[1:2]
+		if len(arguments) == 2 {
+			adds = arguments[0]
+		}
+	case "SUMIFS":
+		if len(arguments) < 3 || len(arguments)%2 == 0 {
+			return false
+		}
+		for i := 1; i < len(arguments); i += 2 {
+			lists, conditions = append(lists, arguments[i]), append(conditions, arguments[i+1])
+		}
+	default:
+		if len(arguments) != 1 {
+			return false
+		}
+	}
+	on, area, ok := plainSpan(strings.Trim(adds, blanks), at.Sheet)
+	if !ok || !area.two || area.rows {
+		return false
+	}
+	for _, s := range b.sheets {
+		if !strings.EqualFold(s.name, on) {
+			continue
+		}
+		sort, sorted := sorts[s.name]
+		rows := sort.rows()
+		if !sorted || area.Row1 > rows.Row1 || area.Row2 < rows.Row2 || area.Col2 < rows.Col1 || area.Col1 > rows.Col2 {
+			return false
+		}
+		// A list of another height, or a condition that is itself sorted, picks others.
+		for _, text := range lists {
+			sheet, list, ok := plainSpan(strings.Trim(text, blanks), at.Sheet)
+			if !ok || !strings.EqualFold(sheet, on) || list.Row1 != area.Row1 || list.Row2 != area.Row2 {
+				return false
+			}
+		}
+		for _, text := range conditions {
+			text = strings.Trim(text, blanks)
+			if constant.MatchString(text) {
+				continue
+			}
+			sheet, one, ok := plainSpan(text, at.Sheet)
+			if !ok || one.two || strings.EqualFold(sheet, on) && rows.holds(ref{one.Col1, one.Row1}) {
+				return false
+			}
+		}
+		count, size := 0.0, 0.0
+		for r, c := range s.cells {
+			if v, number := c.number(); number && area.holds(r) {
+				count, size = count+1, size+math.Abs(v)
+			}
+		}
+		most := 2 * (count - 1) * size * 0x1p-53
+		if name == "AVERAGE" {
+			most = most/count + math.Abs(p)*0x1p-52 // the division rounds as well
+		}
+		return math.Abs(p-q) <= min(maxRounding, most)
+	}
+	return false
+}
+
+// constant is one text or one number.
+var constant = regexp.MustCompile(`^(?:"(?:[^"]|"")*"|-?[0-9.]+)$`)
+
+// splitArguments cuts at the commas that are not in quotes.
+func splitArguments(text string) []string {
+	var out []string
+	from := 0
+	for i := 0; i < len(text); {
+		n := 1
+		switch text[i] {
+		case '"', '\'':
+			n = max(1, quotedLen(text[i:]))
+		case ',':
+			out, from = append(out, text[from:i]), i+1
+		}
+		i += n
+	}
+	return append(out, text[from:])
 }
