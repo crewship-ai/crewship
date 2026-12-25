@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/crewship-ai/crewship/internal/writerlease"
 )
 
@@ -101,16 +102,8 @@ func clearCommandAttempt(path, status string) error {
 // The caller holds lockCommandAttempt. Atomically replace the warning
 // so a crash cannot leave a confirmed repeat with no marker.
 func saveCommandAttempt(path string, value any) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".attempt-")
-	if err != nil {
-		return errAttemptState
-	}
-	defer os.Remove(f.Name())
-	if json.NewEncoder(f).Encode(value) != nil || f.Sync() != nil {
-		f.Close()
-		return errAttemptState
-	}
-	if f.Close() != nil || os.Rename(f.Name(), path) != nil {
+	data, err := json.Marshal(value)
+	if err != nil || memory.WriteFileDurable(path, append(data, '\n'), 0600) != nil {
 		return errAttemptState
 	}
 	return nil
