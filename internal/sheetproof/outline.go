@@ -33,6 +33,8 @@ type SheetOutline struct {
 	// row or column; zero is the number of that format.
 	plain func(ref) bool
 	zero  int
+	book  *book
+	sheet *sheet
 }
 
 // Locks of a protected sheet. The zero value is a sheet without protection.
@@ -134,7 +136,7 @@ func (b *book) outline() Outline {
 	}
 	for _, s := range b.sheets {
 		zero, rows, cols := b.xfs[0], s.rows, s.cols
-		o := SheetOutline{Name: s.name, Hidden: s.state != "", Locks: b.locks(s), cells: s.cells, zero: zero, plain: func(r ref) bool {
+		o := SheetOutline{Name: s.name, Hidden: s.state != "", Locks: b.locks(s), cells: s.cells, zero: zero, book: b, sheet: s, plain: func(r ref) bool {
 			if x := rows[r.row]; x != nil && x.styled && x.format != zero {
 				return false
 			}

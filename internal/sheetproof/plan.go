@@ -97,7 +97,7 @@ type Chart struct {
 	At *Area
 	// Title is its title; nil stays.
 	Title *string
-	// Type is column, bar, line, pie, doughnut or area.
+	// Type is column, bar, line, pie, doughnut or area; "" stays.
 	Type string
 	// Data are the cells a new chart shows, on the sheet named so afterwards.
 	// With them a chart there was shows these cells from now on.

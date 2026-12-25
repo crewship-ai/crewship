@@ -348,6 +348,9 @@ func (p *planner) oldCharts(t *target) error {
 		if c.number > 0 && c.sheet != "" {
 			t.objects[at].Ref = c.param + ".data"
 		}
+		if err := p.chartKind(t, c, i, at); err != nil {
+			return err
+		}
 		if !c.delete && c.title == nil {
 			continue
 		}

@@ -1,0 +1,1 @@
+- **An agent can change the type of a chart in a Sheet.** With `edit_workbook` a column, bar, line, area, pie or doughnut chart becomes another of these in place, with its data, title and position. A chart with settings that the new type does not have, and several series in a pie, are refused with the reason.

@@ -124,7 +124,7 @@ const Schema = `{"type":"object","additionalProperties":false,"required":["sheet
 	`"charts":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"chart":{"type":"integer","minimum":1,"description":"Which existing chart of this sheet. Leave out for a new chart."},"type":{"type":"string","enum":["column","bar","line","pie","doughnut","area"]},"title":{"type":"string","description":"Required for a new chart."},"data":{"type":"string","description":"The labels and values with their headings, on any sheet: 'Data'!A1:B5. Columns that are not beside each other: A1:A6,D1:D6. Its first row holds the names, its first column the labels, which may be years. Dates there must be text. With chart it is the new data of that chart, which keeps its place, size and title."},"at":{"type":"string","description":"The cell under its upper left corner."},"move_to":{"type":"string","description":"The sheet to move an existing chart to."},"delete":{"type":"boolean"}}}}}}}}}`
 
 // Description says what the tool does and what it leaves to others.
-const Description = "Build or change a workbook in one call and one saved version: name, add, move, hide and delete sheets, write values and formulas, format cells, set column widths, merge cells, put in and delete rows and columns, freeze rows, and add, move, rename or delete charts on any sheet, or show other data in one. Put everything the person asked for into one call. A row written right under a table, or a column right beside it, takes the look of the cells next to it; a row also takes their number format, a column does not: give it in formats. What you give in formats wins. Only for a workbook made in Crewship. It keeps to the workbook's protection and is stricter than Excel: where a sheet locks objects it changes no chart, also not one unlocked by itself. Put in rows and columns with insert_rows and insert_columns: formulas, charts, names and formats move along. Rows put in right under a list and above its total are counted by the total, and the answer names every range that grew; write the formulas of the new rows yourself. Delete rows and columns only when the person asked for it. A workbook with a pivot table, a formula that spills over several cells or one shared by several cells takes neither. It adds conditional formats and data validation: a drop-down list, limits on numbers, dates and text length. The first conditional format listed wins, and new ones win over those the sheet has. A validation replaces the one its cells had and does not check what is in them already. It makes no icon sets or data bars. It does not sort, filter, change a chart's type or make pivot tables. The answer lists what is saved, checked against the saved file: do not read it again to check it. What it deletes is listed by name: tell the person. stored_as_text names texts that look like numbers: send the number itself if one was meant. A refusal names the parameter and the reason; nothing was saved then."
+const Description = "Build or change a workbook in one call and one saved version: name, add, move, hide and delete sheets, write values and formulas, format cells, set column widths, merge cells, put in and delete rows and columns, freeze rows, and add, move, rename or delete charts on any sheet, or show other data in one. Put everything the person asked for into one call. A row written right under a table, or a column right beside it, takes the look of the cells next to it; a row also takes their number format, a column does not: give it in formats. What you give in formats wins. Only for a workbook made in Crewship. It keeps to the workbook's protection and is stricter than Excel: where a sheet locks objects it changes no chart, also not one unlocked by itself. Put in rows and columns with insert_rows and insert_columns: formulas, charts, names and formats move along. Rows put in right under a list and above its total are counted by the total, and the answer names every range that grew; write the formulas of the new rows yourself. Delete rows and columns only when the person asked for it. A workbook with a pivot table, a formula that spills over several cells or one shared by several cells takes neither. It adds conditional formats and data validation: a drop-down list, limits on numbers, dates and text length. The first conditional format listed wins, and new ones win over those the sheet has. A validation replaces the one its cells had and does not check what is in them already. It makes no icon sets or data bars. It changes the type of a chart in place. It does not sort, filter or make pivot tables. The answer lists what is saved, checked against the saved file: do not read it again to check it. What it deletes is listed by name: tell the person. stored_as_text names texts that look like numbers: send the number itself if one was meant. A refusal names the parameter and the reason; nothing was saved then."
 
 // InPlaceSchema and InPlaceDescription are the tool for a workbook another
 // program made: only what is written into its own file (internal/sheetpatch).
@@ -752,10 +752,14 @@ func (p *parser) chart(at string, raw json.RawMessage, sheet string) (chartEntry
 		return out, problem(at+".chart", "1 is the first chart of this sheet")
 	}
 	if in.Type != nil {
-		return out, problem(at+".type", "the type of an existing chart can't be changed; delete it and add a new one")
+		kind, err := oneOf(at+".type", *in.Type, chartTypes...)
+		if err != nil {
+			return out, err
+		}
+		out.kind = *kind
 	}
 	if out.delete = in.Delete; out.delete {
-		if in.Title != nil || in.At != nil || in.MoveTo != nil || in.Data != nil {
+		if in.Type != nil || in.Title != nil || in.At != nil || in.MoveTo != nil || in.Data != nil {
 			return out, problem(at+".delete", "a deleted chart takes no other change")
 		}
 		return out, nil
@@ -765,8 +769,8 @@ func (p *parser) chart(at string, raw json.RawMessage, sheet string) (chartEntry
 			return out, problem(at+".at", "say where on the other sheet the chart goes, such as E2")
 		}
 	}
-	if in.Title == nil && in.At == nil && in.Data == nil {
-		return out, problem(at, "it changes nothing; give data, title, at, move_to or delete")
+	if in.Type == nil && in.Title == nil && in.At == nil && in.Data == nil {
+		return out, problem(at, "it changes nothing; give type, data, title, at, move_to or delete")
 	}
 	if in.Data != nil {
 		return out, p.chartData(at, *in.Data, entry, &out)

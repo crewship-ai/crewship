@@ -127,6 +127,8 @@ where a formula reads it and lists the others in `stored_as_text`.
 `write_range` and `set_cell` do the same, name the others in `warnings`, and
 refuse `"5.6.2026"` where it would be saved as 6 May.
 In a condition write a date as `">=2026-06-05"`.
+`{"chart":1,"type":"line"}` changes the type of a chart that is there. A pie or
+doughnut shows one series.
 `conditional_formats` colours cells by a rule, `validations` limits what can be
 typed: `{"range":"C2:C50","allow":"list","items":["Yes","No"]}`. A list with
 commas in its items, or with more than 255 characters in all, goes into cells

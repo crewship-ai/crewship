@@ -122,7 +122,7 @@ func (c *comparer) charts(where string, y *sheet, want Sheet) {
 			used[key] = true
 		}
 		old, now := list[w.Index], objects[i]
-		if w.At == nil && w.Title == nil && w.DataSheet == "" {
+		if w.At == nil && w.Title == nil && w.DataSheet == "" && w.Type == "" {
 			if why := c.sameNode(p, numbered(old), part, numbered(now)); why != "" && !(c.resizes(want) && c.sameObject(p, old, part, now) && keepsSize(y, old, now)) {
 				c.add(at, why)
 			}
@@ -151,6 +151,14 @@ func (c *comparer) charts(where string, y *sheet, want Sheet) {
 			if why != "" {
 				c.add(at, why)
 			}
+		}
+		if w.Type != "" {
+			if why := c.otherKind(x, z, w); strings.HasPrefix(why, keepsType) && w.Ref != "" {
+				c.ask(w.Ref, at, why)
+			} else if why != "" {
+				c.chartDiffers(at, why, w)
+			}
+			continue
 		}
 		if w.DataSheet != "" {
 			if why := c.otherData(x, z, w); why != "" {
