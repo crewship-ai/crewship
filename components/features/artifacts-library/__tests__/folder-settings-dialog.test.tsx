@@ -395,3 +395,15 @@ it("excludes people who cannot open folders", async () => {
   expect(within(picker).queryByText("Bo Lind")).toBeNull()
   expect(screen.getByText(/Guests can’t open folders/)).toBeTruthy()
 })
+
+it("checks one selected folder recipient without filtering the member directory", async () => {
+  flags.mock = false
+  flags.fetch.mockImplementation(async url => Response.json(url.includes("recipient_id=u3") ? { acl: [], recipient_levels: { u3: [] } } : { acl: [] }))
+  renderDialog()
+  const picker = await screen.findByLabelText("Add person or everyone")
+  expect(within(picker).getByText("Bo Lind")).toBeTruthy()
+  expect(screen.queryByText(/can’t open folders/)).toBeNull()
+  fireEvent.change(picker, { target: { value: "user:u3" } })
+  expect(await screen.findByText(/This person can’t open folders/)).toBeVisible()
+  expect(screen.getByRole("button", { name: "Add" })).toBeDisabled()
+})

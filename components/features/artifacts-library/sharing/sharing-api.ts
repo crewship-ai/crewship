@@ -822,6 +822,29 @@ export function useSharingApi(workspaceId: string): SharingApi {
 /** The server is asked only for a known human; the in-browser mock needs none. */
 const canRead = (api: SharingApi, humanId: string | null) => api.mock || Boolean(humanId)
 
+/** Without a bulk directory, request choices only for the selected member. */
+export function useRecipientChoices(workspaceId: string, slug: string, kind: "page" | "folder", id: string, directory?: RecipientLevels | null) {
+  const { humanId } = useSharingHuman()
+  const api = useSharingApi(workspaceId)
+  const check = !api.mock && Boolean(id) && directory !== null && directory?.[id] === undefined
+  const query = useQuery({
+    queryKey: [...sharingKeys.all(workspaceId), "recipient", humanId, kind, slug, id],
+    enabled: check && Boolean(humanId),
+    gcTime: 0, retry: false,
+    queryFn: async ({ signal }) => {
+      const path = kind === "page" ? `pages/${encodeURIComponent(slug)}/grants` : `page-folders/${encodeURIComponent(slug)}/acl`
+      const params = new URLSearchParams({ workspace_id: workspaceId, recipient_options: "1", recipient_id: id })
+      const body = await send(`/api/v1/${path}?${params}`, { signal })
+      return recipientLevels(body)[id] ?? []
+    },
+  })
+  return {
+    levels: check ? query.error ? [] : query.data : directory?.[id],
+    loading: check && query.isPending,
+    error: check && query.isError,
+  }
+}
+
 export function useAccess(workspaceId: string, item: LibraryItem | null) {
   const api = useSharingApi(workspaceId)
   const { humanId } = useSharingHuman()

@@ -436,3 +436,15 @@ it("blocks a recipient with no usable level", async () => {
   expect(screen.getByText("You can’t share this document with this person.")).toBeTruthy()
   expect((screen.getByRole("button", { name: "Share" }) as HTMLButtonElement).disabled).toBe(true)
 })
+
+it("requests levels only for the selected person when there is no bulk directory", async () => {
+  flags.mock = false
+  flags.fetch.mockImplementation(async (url: string) => Response.json(url.includes("recipient_id=u3")
+    ? { grants: [], recipient_levels: { u3: ["read"] } } : { grants: [], subjects: [OWNER] }))
+  renderDialog()
+  await within(list()).findByText("You")
+  expect(flags.fetch.mock.calls.some(([url]) => url.includes("recipient_id="))).toBe(false)
+  fireEvent.change(screen.getByLabelText("Share with"), { target: { value: "user:u3" } })
+  expect(await screen.findByText("This person can only view the shared version.")).toBeVisible()
+  expect([...(screen.getByLabelText("Level") as HTMLSelectElement).options].map(o => o.value)).toEqual(["read"])
+})
