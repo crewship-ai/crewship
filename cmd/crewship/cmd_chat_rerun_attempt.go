@@ -40,10 +40,11 @@ func runVersionedChat(cmd *cobra.Command, client *cli.Client, chatID, text strin
 	}
 	override, _ := cmd.Flags().GetString("agent")
 	kind := cmd.Name()
-	path, err := commandAttemptPath(client, "chat", chatID, kind, key)
+	path, lease, err := lockCommandAttempt(client, "chat", chatID, kind, key)
 	if err != nil {
 		return err
 	}
+	defer lease.Close()
 	var a chatRerunAttempt
 	raw, err := os.ReadFile(path)
 	fresh := errors.Is(err, os.ErrNotExist)
@@ -72,7 +73,9 @@ func runVersionedChat(cmd *cobra.Command, client *cli.Client, chatID, text strin
 		if err := saveCommandAttempt(path, a); err != nil {
 			return err
 		}
-	case err != nil || json.Unmarshal(raw, &a) != nil || a.Revision == nil || a.Agent == "" || a.Target == "" || a.Binding != a.binding(client, path, override, key, text):
+	case err != nil || json.Unmarshal(raw, &a) != nil || a.Revision == nil || a.Agent == "" || a.Target == "" || a.Started.IsZero() || a.Binding == "" || (key == "") != (a.GeneratedKey != ""):
+		return invalidCommandAttempt(path)
+	case a.Binding != a.binding(client, path, override, key, text):
 		return errors.New("saved chat attempt does not match; use the original credential and arguments or choose a new --idempotency-key for a new attempt")
 	case time.Since(a.Started) < 0 || time.Since(a.Started) >= 24*time.Hour:
 		return errors.New("chat retry window expired; inspect chat history before choosing a new --idempotency-key")
@@ -96,7 +99,9 @@ func runVersionedChat(cmd *cobra.Command, client *cli.Client, chatID, text strin
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout {
 		if key == "" && fresh {
-			_ = os.Remove(path)
+			if err := clearCommandAttempt(path, "chat request refused"); err != nil {
+				return err
+			}
 		}
 		return fmt.Errorf("chat request refused (HTTP %d); inspect chat history before starting a new attempt", resp.StatusCode)
 	}
@@ -108,7 +113,7 @@ func runVersionedChat(cmd *cobra.Command, client *cli.Client, chatID, text strin
 		return err
 	}
 	if key == "" {
-		_ = os.Remove(path)
+		return clearCommandAttempt(path, "chat request accepted")
 	}
 	return nil
 }
