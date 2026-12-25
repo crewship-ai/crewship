@@ -1074,10 +1074,13 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   the agent itself saved to its output folder; the agent's guides forbid that. A repeated request
   leaves out `files` the run may no longer read, and then `warnings`.
   `craftagent.ReadPictures`
-  takes whole PNG and JPEG files, 10 MiB each, 24 MiB and 64,000,000 pixels in
-  one call. A JPEG with an EXIF orientation is turned upright and stored again
-  (quality 92, or 80 when that is over the limit; the colour profile stays, other
-  camera notes do not). WordCraft compares the embedded file byte for byte.
+  accepts PNG and JPEG files up to 10 MiB each and 64,000,000 pixels per call.
+  The 24 MiB total applies independently to source files and prepared copies.
+  Location and camera data are removed. JPEG copies omit APP1 (EXIF and XMP)
+  and APP13 (IPTC). PNG copies omit eXIf, tEXt, zTXt and iTXt chunks.
+  Only JPEGs requiring an EXIF transform are re-encoded (quality 92, then 80
+  if necessary). The ICC profile is preserved. WordCraft compares the embedded
+  file byte for byte with the prepared copy. Source files are unchanged.
 - **Writes**: `base_version` and `request_id` are required. The Service checks
   the head (`version_moved`) and the consent version (`consent_stale`), runs the
   adapter on the base bytes, refuses any engine-reported loss or failed host

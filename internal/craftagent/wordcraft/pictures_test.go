@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"hash/crc32"
 	"image"
 	"image/png"
 	"slices"
@@ -87,7 +89,13 @@ func TestPictureBlocksArePlanned(t *testing.T) {
 
 func TestThePictureSavedIsTheOneAskedFor(t *testing.T) {
 	logo, other := testPicture(t, 40, 20), testPicture(t, 41, 20)
-	ctx := pictureFiles(t, map[string][]byte{"attachment:a1": logo})
+	// The attachment has a private PNG text chunk. Only its cleaned copy may be saved.
+	text := []byte("tEXtLocation\x00Private")
+	source := binary.BigEndian.AppendUint32(bytes.Clone(logo[:33]), uint32(len(text)-4))
+	source = append(source, text...)
+	source = binary.BigEndian.AppendUint32(source, crc32.ChecksumIEEE(text))
+	source = append(source, logo[33:]...)
+	ctx := pictureFiles(t, map[string][]byte{"attachment:a1": source})
 	const params = `{"after":1,"blocks":[{"picture":"attachment:a1","alt":"Logo","width":5}]}`
 	const width = 141.73
 	result := func(change func(d, object map[string]any)) []byte {
@@ -119,6 +127,9 @@ func TestThePictureSavedIsTheOneAskedFor(t *testing.T) {
 		t.Errorf("narrower: %+v", err)
 	}
 	for name, change := range map[string]func(d, o map[string]any){
+		"unsanitized source": func(d, _ map[string]any) {
+			d["media"].(map[string]any)["image9.png"] = base64.StdEncoding.EncodeToString(source)
+		},
 		"other bytes": func(d, _ map[string]any) {
 			d["media"].(map[string]any)["image9.png"] = base64.StdEncoding.EncodeToString(other)
 		},

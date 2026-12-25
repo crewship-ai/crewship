@@ -1,7 +1,7 @@
 ---
 kind: presentation
 title: Presentation (native Craft)
-version: 1.6.0
+version: 1.6.1
 modes: [ask, propose, edit]
 application: deckcraft
 start_note: "Write all slides in one slides.insert; it chooses layouts and replaces the empty first slide. Slides count from 1."
@@ -30,7 +30,7 @@ lists. Slides count from 1. Put changes that belong together in one
 and title. `insert.picture` takes a picture the person attached to
 this chat (`attachment:<id>`) or one from your output folder or `/crew/shared/`,
 and `files` in the answer says which; `alt` says what it shows. It takes only PNG and JPEG, so
-convert a GIF, WebP or any other picture first. On `needs_confirmation` the chat
+convert a GIF, WebP or any other picture first. Location and camera data are removed. On `needs_confirmation` the chat
 asks the person whether workspace owners and administrators may see an attached file: end your turn.
 When an attachment is refused
 because others can open the presentation, tell the person: only they may put it

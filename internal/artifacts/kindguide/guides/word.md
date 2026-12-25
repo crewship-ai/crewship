@@ -1,7 +1,7 @@
 ---
 kind: word
 title: Word (native Craft)
-version: 2.2.0
+version: 2.2.1
 modes: [ask, propose, edit]
 task_commands: [read.text, apply.caretDocStart, apply.caretDocEnd, apply.textInsert]
 application: wordcraft
@@ -43,7 +43,7 @@ right with `columns`. An invoice, offer or letter gets its page header, footer
 and page number in the same `insert_blocks` call (`page_header`, `page_footer`,
 `page_number`). A logo or a photo is a `picture` block there: `attachment:<id>`
 of a file the person attached to this chat, or a file in your output folder or
-`/crew/shared/`. `alt` says what it shows. Look for the company's logo in
+`/crew/shared/`. `alt` says what it shows. Location and camera data are removed. Look for the company's logo in
 `/crew/shared/` first and otherwise ask the person to attach it; never use a web
 address or draw a logo of your own. `files` in the answer says where each
 picture came from; tell the person. On `needs_confirmation` the chat asks the

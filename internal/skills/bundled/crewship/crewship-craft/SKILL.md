@@ -1,7 +1,7 @@
 ---
 name: crewship-craft
 display_name: Crewship Craft
-version: 1.16.0
+version: 1.16.1
 category: WRITING
 license: Apache-2.0
 runtime: INSTRUCTIONS
@@ -120,6 +120,8 @@ own Craft application (GridCraft, WordCraft, CadCraft, FigCraft, PdfCraft, DeckC
    (`needs_confirmation`, step 3). Refused with
    `document_has_more_readers`, tell the person why; only they may share the
    file, with **Copy to Crew shared** in Files.
+   Word documents and presentations use a copy of each inserted JPEG or PNG.
+   Location and camera data are removed. The original file stays unchanged.
 7. With no editor open, a message that names the file (for example
    "In sales.xlsx, …") is about that document; check
    `craft_documents` for read access. Naming a file does not grant edits.

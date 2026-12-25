@@ -14,6 +14,7 @@ import (
 
 // The pictures of insert_blocks: read through the host, put next to the
 // document for the engine, and compared with the saved document byte for byte.
+// Both insertion and verification use the same cleaned, oriented copy.
 
 func pictureName(n int) string { return "picture" + strconv.Itoa(n) }
 

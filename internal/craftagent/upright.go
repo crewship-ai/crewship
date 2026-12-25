@@ -13,31 +13,83 @@ import (
 // it. The engines draw it as it is stored, so it is turned here. The same file
 // always gives the same bytes: a saved picture is compared with them.
 
-// jpegSegments calls each for the segments before the picture's data.
-func jpegSegments(b []byte, each func(marker byte, segment, content []byte)) {
-	if len(b) < 4 || b[0] != 0xff || b[1] != 0xd8 {
-		return
-	}
-	for i := 2; i+4 <= len(b) && b[i] == 0xff && b[i+1] != 0xda; {
-		n := int(binary.BigEndian.Uint16(b[i+2:]))
-		if n < 2 || i+2+n > len(b) {
-			return
-		}
-		each(b[i+1], b[i:i+2+n], b[i+4:i+2+n])
-		i += 2 + n
-	}
+type jpegPhoto struct {
+	data, profile []byte
+	orientation   int
 }
 
-// jpegOrientation is the EXIF orientation, 1 to 8; 1 is upright, also without
-// any note.
-func jpegOrientation(b []byte) int {
-	found := 0
-	jpegSegments(b, func(marker byte, _, content []byte) {
-		if exif, ok := bytes.CutPrefix(content, []byte("Exif\x00\x00")); ok && marker == 0xe1 && found == 0 {
-			found = exifOrientation(exif)
+// cleanJPEG removes APP1 (EXIF/XMP) and APP13 (IPTC) even between scans.
+// Copy compressed data verbatim, including stuffed bytes and restart markers.
+// Reject broken segment lengths instead of passing unchecked bytes through.
+func cleanJPEG(b []byte) jpegPhoto {
+	if len(b) < 2 || b[0] != 0xff || b[1] != 0xd8 {
+		return jpegPhoto{}
+	}
+	var photo jpegPhoto
+	var parts [256]bool
+	var count, total int
+	start := 0
+	inScan, sawScan := false, false
+	for i := 2; i < len(b); {
+		if inScan {
+			skip := bytes.IndexByte(b[i:], 0xff)
+			if skip < 0 {
+				break
+			}
+			i += skip
 		}
-	})
-	return max(found, 1)
+		markerStart := i
+		for i < len(b) && b[i] == 0xff {
+			i++
+		}
+		if i == markerStart || i == len(b) {
+			break
+		}
+		marker := b[i]
+		i++
+		if inScan && (marker == 0 || marker >= 0xd0 && marker <= 0xd7) {
+			continue
+		}
+		if marker == 0xd9 {
+			if !sawScan || count != total {
+				break
+			}
+			photo.data = append(photo.data, b[start:i]...)
+			photo.orientation = max(1, photo.orientation)
+			return photo
+		}
+		if marker < 0xc0 || marker >= 0xd0 && marker <= 0xd8 || len(b)-i < 2 {
+			break
+		}
+		n := int(binary.BigEndian.Uint16(b[i:]))
+		if n < 2 || n > len(b)-i {
+			break
+		}
+		content := b[i+2 : i+n]
+		i += n
+		inScan = marker == 0xda
+		sawScan = sawScan || inScan
+		switch marker {
+		case 0xe1, 0xed:
+			if exif, ok := bytes.CutPrefix(content, []byte("Exif\x00\x00")); ok && marker == 0xe1 && photo.orientation == 0 {
+				photo.orientation = exifOrientation(exif)
+			}
+			photo.data = append(photo.data, b[start:markerStart]...)
+			start = i
+		case 0xe2:
+			if icc, ok := bytes.CutPrefix(content, []byte("ICC_PROFILE\x00")); ok {
+				// A split profile needs exactly one copy of each numbered part.
+				if len(icc) < 3 || icc[0] == 0 || icc[0] > icc[1] || parts[icc[0]] || count > 0 && int(icc[1]) != total {
+					return jpegPhoto{}
+				}
+				parts[icc[0]] = true
+				total = int(icc[1])
+				count++
+				photo.profile = append(photo.profile, b[markerStart:i]...)
+			}
+		}
+	}
+	return jpegPhoto{}
 }
 
 func exifOrientation(t []byte) int {
@@ -45,16 +97,18 @@ func exifOrientation(t []byte) int {
 		return 1
 	}
 	var order binary.ByteOrder = binary.BigEndian
-	if t[0] == 'I' {
+	if string(t[:4]) == "II\x2a\x00" {
 		order = binary.LittleEndian
+	} else if string(t[:4]) != "MM\x00\x2a" {
+		return 1
 	}
 	at := int64(order.Uint32(t[4:]))
-	if at+2 > int64(len(t)) {
+	if at < 8 || at+2 > int64(len(t)) {
 		return 1
 	}
 	entries := t[at+2:]
 	for n := int(order.Uint16(t[at:])); n > 0 && len(entries) >= 12; n, entries = n-1, entries[12:] {
-		if order.Uint16(entries) == 0x0112 {
+		if order.Uint16(entries) == 0x0112 && order.Uint16(entries[2:]) == 3 && order.Uint32(entries[4:]) == 1 {
 			if v := order.Uint16(entries[8:]); v >= 1 && v <= 8 {
 				return int(v)
 			}
@@ -72,27 +126,22 @@ var errNotTurned = errors.New("craftagent: the photo can't be turned")
 // uprightJPEG is the photo turned as its orientation says, of at most limit
 // bytes. Its colour profile stays; the camera's other notes, such as the place,
 // do not.
-func uprightJPEG(ctx context.Context, b []byte, orientation int, limit int64) ([]byte, error) {
+func uprightJPEG(ctx context.Context, photo jpegPhoto, limit int64) ([]byte, error) {
 	select {
 	case turning <- struct{}{}:
 		defer func() { <-turning }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	decoded, err := jpeg.Decode(bytes.NewReader(b))
+	decoded, err := jpeg.Decode(bytes.NewReader(photo.data))
 	if err != nil {
 		return nil, err
 	}
-	turned := turnedImage(decoded, orientation)
+	turned := turnedImage(decoded, photo.orientation)
 	if turned == nil {
 		return nil, errNotTurned
 	}
-	var profile []byte
-	jpegSegments(b, func(marker byte, segment, content []byte) {
-		if marker == 0xe2 && bytes.HasPrefix(content, []byte("ICC_PROFILE\x00")) {
-			profile = append(profile, segment...)
-		}
-	})
+	profile := photo.profile
 	for _, quality := range []int{92, 80} {
 		var out bytes.Buffer
 		if err := jpeg.Encode(&out, turned, &jpeg.Options{Quality: quality}); err != nil {
