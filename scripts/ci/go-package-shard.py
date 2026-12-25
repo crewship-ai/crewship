@@ -37,7 +37,7 @@ PREFIX = "github.com/crewship-ai/crewship/"
 API = PREFIX + "internal/api"
 DATABASE = PREFIX + "internal/database"
 DATABASE_SHARDS = (0, 4, 5)
-MAC_API_WORKERS = (0, 2)
+NATIVE_API_WORKERS = (0, 2)
 SHUFFLE_BLOCK = 16
 # Too long for one shuffle partition: directory and worker name -> package.
 SHUFFLE_SPLIT = {"api": API, "database": DATABASE}
@@ -92,7 +92,12 @@ def split_plan(packages, api_listing, count, costs, default):
     for package in (API, DATABASE):
         if packages.count(package) != 1:
             raise ValueError(f"go list must contain {package} exactly once")
-    names, slices = _api_race_shard().partition(api_listing, count)
+    # Normal and race runs have different costs. Only the six-worker CI
+    # layout has measured boundaries. Always enumerate the current binary.
+    boundaries = None
+    if count == 6:
+        boundaries = json.loads((ROOT / "scripts/ci/api-test-cost-boundaries.json").read_text())["upper_starts"]
+    names, slices = _api_race_shard().partition(api_listing, count, adjacent=count == 6, boundaries=boundaries)
     selected = [name for chunk in slices for name in chunk]
     if len(selected) != len(set(selected)) or sorted(selected) != sorted(names):
         raise ValueError("internal/api slices do not cover its tests exactly once")
@@ -212,6 +217,8 @@ def run(index, count, extra, split_api=False):
         receipt = db_dir / "database-shard.json"
         # A failed enumeration or invocation must not leave evidence from a retry.
         receipt.unlink(missing_ok=True)
+        api_receipt = results / "api/api-shard.json"
+        api_receipt.unlink(missing_ok=True)
         for directory in (results / "api", results / "packages", db_dir):
             directory.mkdir(parents=True, exist_ok=True)
             for name in ("go-test.jsonl", "timings.json"):
@@ -226,11 +233,10 @@ def run(index, count, extra, split_api=False):
               f"(estimated weight {totals[index]:.0f}).", flush=True)
         return subprocess.run(["bash", "scripts/ci/go-test.sh", *groups[index], *extra], cwd=ROOT).returncode
 
-    if index in DATABASE_SHARDS:
-        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-        if sha != os.environ.get("GITHUB_SHA") or not os.environ.get("GITHUB_RUN_ID"):
-            raise ValueError("database shard checkout does not match the workflow identity")
-        attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if sha != os.environ.get("GITHUB_SHA") or not os.environ.get("GITHUB_RUN_ID"):
+        raise ValueError("Go shard checkout does not match the workflow identity")
+    attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
     # Same build configuration as the run (no -race), so build-tagged tests match.
     listing = subprocess.run(["go", "test", "./internal/api", "-list", "."], cwd=ROOT, text=True,
                              stdout=subprocess.PIPE, check=True).stdout
@@ -241,7 +247,7 @@ def run(index, count, extra, split_api=False):
           f"(inventory sha256 {race.fingerprint(names)}; estimated weight {totals[index]:.0f}).", flush=True)
     commands = {
         "packages": [*groups[index], *extra],
-        "api": [API, *extra, "-run", race.selection_pattern(slices[index])],
+        "api": [API, *extra, "-run", race.selection_pattern(slices[index], names)],
     }
     if index in DATABASE_SHARDS:
         # Enumerate independently after the API build has warmed shared dependencies.
@@ -254,7 +260,13 @@ def run(index, count, extra, split_api=False):
     code = run_partitions(index, started, results, commands)
     if code:
         return code
-    verify_slice(race, API, slices[index], results / "api")
+    seconds, skipped = verify_slice(race, API, slices[index], results / "api")
+    api_receipt.write_text(json.dumps({
+        "package": API, "source_sha": sha, "run_id": os.environ["GITHUB_RUN_ID"],
+        "attempt": attempt, "index": index, "count": count,
+        "inventory_count": len(names), "inventory_sha256": race.fingerprint(names),
+        "selected": slices[index], "skipped": skipped, "seconds": seconds,
+    }) + "\n")
     if index in DATABASE_SHARDS:
         seconds, skipped = verify_slice(race, DATABASE, selected, db_dir)
         receipt.write_text(json.dumps({
@@ -266,7 +278,7 @@ def run(index, count, extra, split_api=False):
     return 0
 
 
-def run_mac_part(index, started, results, selected, flags, identity):
+def run_native_part(index, started, results, selected, flags, identity):
     """Run one native API half alongside the worker's existing package list."""
     for directory in (results / "packages", results / "api"):
         directory.mkdir(exist_ok=True)
@@ -274,8 +286,8 @@ def run_mac_part(index, started, results, selected, flags, identity):
             (directory / name).unlink(missing_ok=True)
     race = _api_race_shard()
     listing = subprocess.check_output(["go", "test", "./internal/api", "-list", "."], cwd=ROOT, text=True)
-    part = MAC_API_WORKERS.index(index)
-    names, halves = race.partition(listing, len(MAC_API_WORKERS), adjacent=True)
+    part = NATIVE_API_WORKERS.index(index)
+    names, halves = race.partition(listing, len(NATIVE_API_WORKERS), adjacent=True)
     parents = halves[part]
     commands = {
         "packages": [*selected, *flags],
@@ -294,7 +306,7 @@ def run_mac_part(index, started, results, selected, flags, identity):
         raise subprocess.CalledProcessError(code, "native Go partitions")
     seconds, skipped = verify_slice(race, API, parents, results / "api")
     if len(skipped) == len(parents):
-        raise ValueError("all macOS API parents skipped")
+        raise ValueError("all native API parents skipped")
     return {
         **identity, "package": API, "index": part, "count": len(halves),
         "inventory_count": len(names), "inventory_sha256": race.fingerprint(names),
@@ -324,14 +336,13 @@ def run_platform(platform, index, count):
     inventory = subprocess.check_output(["go", "list", "./..."], cwd=ROOT, text=True).split()
     groups, _ = partition(inventory, count, baseline["platforms"][platform], baseline["default_seconds"])
     selected = groups[index]
-    if goos == "darwin":
-        # Preserve the measured placement of every other package, including
-        # the database on worker 1 and CLI on worker 2.
-        if API not in inventory:
-            raise ValueError("missing internal/api in native macOS inventory")
-        selected = [package for package in selected if package != API]
-        if not selected:
-            raise ValueError("empty native macOS package assignment")
+    # Partition first so the database stays on worker 1 and CLI on worker 2.
+    # Workers 0 and 2 run disjoint API halves alongside their other packages.
+    if API not in inventory:
+        raise ValueError("missing internal/api in native inventory")
+    selected = [package for package in selected if package != API]
+    if not selected:
+        raise ValueError("empty native package assignment")
     cli_build = PREFIX + "cmd/crewship" in selected
     started = time.monotonic()
     if cli_build:
@@ -340,9 +351,10 @@ def run_platform(platform, index, count):
     flags = ["-count=1", "-timeout", "30m"]
     packages_dir = results
     evidence = {}
-    if goos == "darwin" and index in MAC_API_WORKERS:
+    if index in NATIVE_API_WORKERS:
         packages_dir = results / "packages"
-        evidence["api"] = run_mac_part(index, started, results, selected, flags, identity)
+        evidence["api"] = run_native_part(index, started, results, selected, flags, identity)
+        evidence["api"]["platform"] = platform
     else:
         subprocess.run(["bash", "scripts/ci/go-test.sh", *selected, *flags],
                        cwd=ROOT, env=dict(os.environ, CI_RESULTS_DIR=str(results)), check=True)

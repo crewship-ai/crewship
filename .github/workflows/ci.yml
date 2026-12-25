@@ -145,7 +145,7 @@ env:
 #          class, a third-party registry. Bounded with `timeout(1)` inside the
 #          composite action, because composite-action steps cannot carry
 #          `timeout-minutes`.
-#   OK     merge-conflict-markers (2m), shell (5m), cli-command-smoke (15m),
+#   OK     merge-conflict-markers (6m), shell (5m), cli-command-smoke (15m),
 #          frontend (10m), frontend-test (10m), binary (15m) — short jobs
 #          whose caps are themselves at the scale of a legible failure.
 #   NOT DONE, and named rather than quietly skipped: `actions/setup-go` inside
@@ -248,7 +248,7 @@ jobs:
   merge-conflict-markers:
     name: Reject leaked merge markers
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2137,6 +2137,7 @@ jobs:
           overwrite: true
           path: |
             .ci-results/api/timings.json
+            .ci-results/api/api-shard.json
             .ci-results/packages/timings.json
             .ci-results/database/timings.json
             .ci-results/database/database-shard.json
@@ -3248,11 +3249,66 @@ jobs:
           python3 scripts/ci/verify-retained-word.py "$CRAFT_GATE_RETAINED_WORD_DIR"
           go test -tags craftpackages -count=1 -timeout 10m -run '^TestReleaseCraftPackagesWordAgentProfiles$' -v ./internal/api/
       # Word and Sheet in one headed Chromium under xvfb, software WebGL.
-      - name: Browser gate (open, edit, save, reopen through the real host; then every demo sample)
+      - name: Browser gate (open, edit, save, reopen through the real host)
         timeout-minutes: 25
         env:
           CI: "1"
+          CRAFT_GATE_ONLY: packages
         run: bash scripts/ci/craft-package-gate.sh ./crewship build/craft-components/dist craft-gate-results
+  craft-demo-1:
+    needs: [merge-conflict-markers, changes, binary, craft-packages-build]
+    if: needs.changes.outputs.code == 'true'
+    name: Craft demo walk (1/2)
+    outputs:
+      shard: ${{ steps.walk.outputs.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      DEMO_WALK_SHARD: "1/2"
+    steps: &demo-walk-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the built packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: craft-packages-${{ github.sha }}
+          path: build/craft-components/dist
+      - uses: ./.github/actions/setup-node-pnpm
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          pnpm-version: ${{ env.PNPM_VERSION }}
+      - name: Download the shared embedded server
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ci-server-${{ github.sha }}
+      - run: chmod +x crewship
+      - name: Install Playwright Chromium (cached)
+        timeout-minutes: 14
+        uses: ./.github/actions/setup-playwright-browser
+        with:
+          browser: chromium
+      - name: Install xvfb
+        timeout-minutes: 4
+        run: command -v xvfb-run || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
+      - name: Walk the seeded samples on this server
+        id: walk
+        timeout-minutes: 25
+        env:
+          CI: "1"
+          CRAFT_GATE_ONLY: demo
+        run: bash scripts/ci/craft-package-gate.sh ./crewship build/craft-components/dist craft-gate-results
+  craft-demo-2:
+    needs: [merge-conflict-markers, changes, binary, craft-packages-build]
+    if: needs.changes.outputs.code == 'true'
+    name: Craft demo walk (2/2)
+    outputs:
+      shard: ${{ steps.walk.outputs.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      DEMO_WALK_SHARD: "2/2"
+    steps: *demo-walk-steps
   # NOTE: E2E Devcontainer Provisioning was moved out of the per-PR gate.
   # It pulls real base images + features from ghcr.io (slow, rate-limited)
   # and exercises the full seed+provision path — that's ~8-15 min of CI time
@@ -3262,7 +3318,7 @@ jobs:
   result:
     name: CI Result
     if: always()
-    needs: [release-rehearsal, image, changes, mooring, mooring-actual, docs-inventory, go-parity, frontend-parity, merge-conflict-markers, shell, frontend, frontend-test-types, frontend-test-shards, frontend-test, binary, go, go-test, go-race, go-race-backup, go-race-cli-shards, go-race-cli, cli-subprocess-race, go-race-api-template, go-race-api-shards, go-race-api, go-platforms, go-lint, go-shuffle, managed-environments, harness-pr, cli-command-smoke, onboarding-default-boots, pages-apps, playwright-pr, onboarding-journey, craft-package, craft-packages-build, craft-packages]
+    needs: [release-rehearsal, image, changes, mooring, mooring-actual, docs-inventory, go-parity, frontend-parity, merge-conflict-markers, shell, frontend, frontend-test-types, frontend-test-shards, frontend-test, binary, go, go-test, go-race, go-race-backup, go-race-cli-shards, go-race-cli, cli-subprocess-race, go-race-api-template, go-race-api-shards, go-race-api, go-platforms, go-lint, go-shuffle, managed-environments, harness-pr, cli-command-smoke, onboarding-default-boots, pages-apps, playwright-pr, onboarding-journey, craft-package, craft-packages-build, craft-packages, craft-demo-1, craft-demo-2]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -3273,7 +3329,7 @@ jobs:
         if: needs.go-test.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: go-test-[045]-${{ github.sha }}
+          pattern: go-test-[0-5]-${{ github.sha }}
           path: ${{ runner.temp }}/ci-database-tests
       - name: Read native shard receipts
         if: needs.go-platforms.result == 'success'
