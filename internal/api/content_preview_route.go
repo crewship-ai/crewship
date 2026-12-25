@@ -364,7 +364,7 @@ const contentPreviewLastVersions = 200
 
 // lastPreviewQuery walks the versions back by the primary key and looks each
 // one's own document up by the previews' primary key.
-const lastPreviewQuery = `SELECT d.version,p.body FROM (
+const lastPreviewQuery = `SELECT d.version,p.source_sha256,p.body FROM (
 		SELECT v.version,v.workspace_id,(SELECT json_extract(f.value,'$.hash') FROM json_each(v.manifest_json,'$.files') f WHERE f.key=json_extract(v.manifest_json,'$.entry_point')) AS sha
 		FROM artifact_versions v WHERE v.workspace_id=? AND v.page_id=? AND v.version<? AND v.version>=? ORDER BY v.version DESC) d
 	CROSS JOIN content_previews p ON p.workspace_id=d.workspace_id AND p.source_sha256=d.sha AND p.renderer=? AND p.state='ready'
@@ -374,16 +374,16 @@ const lastPreviewQuery = `SELECT d.version,p.body FROM (
 // nil. The caller has checked that the reader may read every version.
 func lastPreview(ctx context.Context, tx *sql.Tx, maker *contentPreviewMaker, workspaceID, pageID, renderer string, before int64) (*contentPreviewLast, error) {
 	var version int64
-	var body string
-	err := tx.QueryRowContext(ctx, lastPreviewQuery, workspaceID, pageID, before, before-contentPreviewLastVersions, renderer).Scan(&version, &body)
+	var previewSHA, body string
+	err := tx.QueryRowContext(ctx, lastPreviewQuery, workspaceID, pageID, before, before-contentPreviewLastVersions, renderer).Scan(&version, &previewSHA, &body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	// Only a version that stores this kind of document counts.
-	if sha, err := maker.versionSHA256(ctx, tx, workspaceID, pageID, version); err != nil || sha == "" {
+	// The preview must match the document as read by the version parser.
+	if sha, err := maker.versionSHA256(ctx, tx, workspaceID, pageID, version); err != nil || sha == "" || sha != previewSHA {
 		return nil, err
 	}
 	return &contentPreviewLast{strconv.FormatInt(version, 10), json.RawMessage(body)}, nil

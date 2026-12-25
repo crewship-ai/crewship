@@ -279,6 +279,25 @@ func TestContentPreviewLastKnownLookOfAPrivateDocument(t *testing.T) {
 	}
 }
 
+func TestContentPreviewLastKnownLookRequiresMatchingDigest(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	craftNativeEnableVersionHistory(t, rig.db, true)
+	rig.ready(t, rig.owner, "2", "private")
+	rig.save(t, 2, contentPreviewBook(t, "third"))
+	if code, out := rig.last(rig.owner, ""); code != 200 || out.Last == nil || out.Last.Version != "2" {
+		t.Fatalf("expected the prepared preview: %d %+v", code, out)
+	}
+	// SQLite reads the exact "hash" key. Go also accepts a later "Hash"
+	// field, so this manifest makes the two document lookups disagree.
+	mustExec(t, rig.db, `UPDATE artifact_versions SET manifest_json=json_set(manifest_json,
+		'$.files."workbook.xlsx".Hash', ?) WHERE page_id='native-page' AND version=2`, strings.Repeat("a", 64))
+	for _, held := range []string{"", "2"} {
+		if code, out := rig.last(rig.owner, held); code != 200 || out.State != "pending" || out.Last != nil {
+			t.Errorf("mismatched digest with held=%q: %d %+v", held, code, out)
+		}
+	}
+}
+
 // With many versions and no preview of any, the read stays short: it goes
 // through both primary keys and never through every preview.
 func TestContentPreviewLastKnownLookReadsByKey(t *testing.T) {
@@ -311,8 +330,8 @@ func TestContentPreviewLastKnownLookReadsByKey(t *testing.T) {
 	started := time.Now()
 	for range 20 {
 		var version int64
-		var body string
-		if err := rig.db.QueryRowContext(t.Context(), lastPreviewQuery, args...).Scan(&version, &body); !errors.Is(err, sql.ErrNoRows) {
+		var sha, body string
+		if err := rig.db.QueryRowContext(t.Context(), lastPreviewQuery, args...).Scan(&version, &sha, &body); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("version %d: %v", version, err)
 		}
 	}
