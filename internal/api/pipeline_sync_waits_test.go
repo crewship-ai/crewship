@@ -608,4 +608,8 @@ func TestSyncWait_DisconnectBetweenWaitpointAndSignalCancelsAndClosesTheCard(t *
 	if rig.actions.executed() != 0 {
 		t.Fatal("the action ran")
 	}
+	var reason string
+	if err := rig.db.QueryRow("SELECT COALESCE(error_message,'') FROM pipeline_runs WHERE pipeline_id='pln_held' AND status='cancelled'").Scan(&reason); err != nil || !strings.Contains(reason, "client disconnected") || !strings.Contains(reason, "--async --wait --idempotency-key") {
+		t.Fatalf("missing disconnect reason %q: %v", reason, err)
+	}
 }

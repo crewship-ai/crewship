@@ -201,3 +201,31 @@ func TestPageBuildCompilerErrorSurvivesMaintenanceAndCompletedBuildWaits(t *test
 		})
 	}
 }
+
+func TestPageBuildRetriesOnlyResult(t *testing.T) {
+	for _, state := range []string{"ready", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			h, _, _, ws, user := newPagesFixture(t)
+			h.SetProjectStore(&pages.ProjectStore{Directory: t.TempDir()})
+			worker := &testPageBuilder{fail: state == "failed"}
+			h.SetBuildWorker(worker, &pagebuild.Store{Directory: t.TempDir()})
+			pagesCreate(t, h, ws, user, "health")
+			if w := projectPut(t, h, ws, user, "OWNER", "health", 0, projectTestSource()); w.Code != 200 {
+				t.Fatal(w.Body.String())
+			}
+			// FAIL retains the captured first attempt without applying the UPDATE.
+			mustExec(t, h.db, `CREATE TABLE first_attempt AS SELECT * FROM page_project_builds WHERE 0`)
+			mustExec(t, h.db, `CREATE TRIGGER fail_first BEFORE UPDATE ON page_project_builds WHEN NOT EXISTS (SELECT 1 FROM first_attempt)
+ BEGIN INSERT INTO first_attempt(id,state,error,artifact_digest,completed_at) VALUES(NEW.id,NEW.state,NEW.error,NEW.artifact_digest,NEW.completed_at);
+ SELECT RAISE(FAIL,'temporary write failure'); END`)
+			if w := buildRequest(t, h, "POST", "/", ws, user, "OWNER", `{"expected_revision":1}`); w.Code != 202 {
+				t.Fatal(w.Body.String())
+			}
+			awaitPageBuild(t, h, state)
+			var same int
+			if err := h.db.QueryRow(`SELECT count(*) FROM first_attempt f JOIN page_project_builds b USING(id,state,completed_at) WHERE b.artifact_digest IS f.artifact_digest AND b.error IS f.error`).Scan(&same); err != nil || same != 1 || worker.calls.Load() != 1 {
+				t.Fatalf("same result %d, builds %d, error %v", same, worker.calls.Load(), err)
+			}
+		})
+	}
+}
