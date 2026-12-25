@@ -540,11 +540,11 @@ func pageEffectiveUserLevel(client *cli.Client, path, id string) string {
 		}
 		var doc struct {
 			Subjects []struct {
-				Type        string                             `json:"subject_type"`
-				ID          string                             `json:"subject_id"`
-				Permissions struct{ Read, Comment, Edit bool } `json:"effective_permissions"`
-			} `json:"subjects"`
-			Next string `json:"next_cursor"`
+				Type        string                             `json:"subject_type" yaml:"subject_type"`
+				ID          string                             `json:"subject_id" yaml:"subject_id"`
+				Permissions struct{ Read, Comment, Edit bool } `json:"effective_permissions" yaml:"effective_permissions"`
+			} `json:"subjects" yaml:"subjects"`
+			Next string `json:"next_cursor" yaml:"next_cursor"`
 		}
 		err = pageCheckError(resp)
 		if err == nil {
