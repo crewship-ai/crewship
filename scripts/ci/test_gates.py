@@ -51,7 +51,7 @@ def backup_receipts(directory):
 
 
 def database_receipts(directory):
-    names = ['ExampleDB', 'FuzzDB', 'TestA', 'TestAA']
+    names = ['ExampleDB', 'FuzzDB', 'TestA', 'TestAA', 'TestB']
     digest = hashlib.sha256('\n'.join(names).encode()).hexdigest()
     for index, worker in enumerate((0, 4, 5)):
         folder = directory / f'go-test-{worker}-reviewed' / 'database'
@@ -64,14 +64,19 @@ def database_receipts(directory):
 
 
 def api_receipts(directory):
-    names = [f'Test{i}' for i in range(6)]
+    starts = json.loads(Path(__file__).with_name('api-test-cost-boundaries.json').read_text())['upper_starts']
+    parts = [['TestA'], *[[name] for name in starts]]
+    # The binary tests follow the anchor, even across a measured boundary.
+    parts[2].extend(['TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary',
+                     'TestPrivateArtifactConversationAudienceThroughBinary'])
+    names = sorted(name for part in parts for name in part)
     digest = hashlib.sha256('\n'.join(names).encode()).hexdigest()
-    for index, name in enumerate(names):
+    for index, selected in enumerate(parts):
         folder = directory / f'go-test-{index}-reviewed' / 'api'
         folder.mkdir(parents=True)
         row = dict(source_sha='reviewed', run_id='123', attempt=1, index=index, count=6,
-                   package='github.com/crewship-ai/crewship/internal/api', inventory_count=6,
-                   inventory_sha256=digest, selected=[name], skipped=[], seconds=1)
+                   package='github.com/crewship-ai/crewship/internal/api', inventory_count=len(names),
+                   inventory_sha256=digest, selected=selected, skipped=[], seconds=1)
         (folder / 'api-shard.json').write_text(json.dumps(row))
 
 
@@ -90,6 +95,20 @@ class DatabaseCoverageTests(unittest.TestCase):
             last = directory / 'go-test-5-reviewed/api/api-shard.json'
             last.write_text(json.dumps(dict(json.loads(last.read_text()), selected=['Test0'])))
             with self.assertRaises(ValueError):
+                require_plain_coverage(directory, 'reviewed', '123', 'api', range(6))
+
+    def test_plain_api_rejects_all_skipped_and_swapped_parts(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_RUN_ATTEMPT='1'):
+            directory = Path(tmp)
+            api_receipts(directory)
+            paths = sorted(directory.rglob('api-shard.json'))
+            first, second = [json.loads(path.read_text()) for path in paths[:2]]
+            paths[0].write_text(json.dumps({**first, 'skipped': first['selected']}))
+            with self.subTest('all skipped'), self.assertRaises(ValueError):
+                require_plain_coverage(directory, 'reviewed', '123', 'api', range(6))
+            paths[0].write_text(json.dumps({**first, 'selected': second['selected']}))
+            paths[1].write_text(json.dumps({**second, 'selected': first['selected']}))
+            with self.subTest('swapped'), self.assertRaises(ValueError):
                 require_plain_coverage(directory, 'reviewed', '123', 'api', range(6))
 
     def test_partial_rerun_requires_an_exact_cover_from_this_run_and_revision(self):
@@ -823,7 +842,7 @@ class GateTests(unittest.TestCase):
                 result = subprocess.run(['python3', str(script)], cwd=tmp, env=run_env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, code, (event, result.stdout))
                 if code == 0:
-                    self.assertIn('3 passed, 1 skipped, slowest shard 712.000s', result.stdout)
+                    self.assertIn('4 passed, 1 skipped, slowest shard 712.000s', result.stdout)
             # A reduced PR still needs the receipts. A planned Go skip does not.
             (Path(tmp) / 'ci-database-tests/go-test-4-reviewed/database/database-shard.json').unlink()
             for needs, code in [(reduced, 1), (self.results(go='false'), 0)]:

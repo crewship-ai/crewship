@@ -442,7 +442,8 @@ sys.exit(8 if fail == kind else 0)
             race = SHARD._api_race_shard()
             self.events(directory, passed + subtest + result)
             self.assertEqual(race.completed_seconds(Path(directory), selected), 12.5)
-            for bad in (passed[1:] + result,                     # a selected test never ran
+            for bad in ([dict(event, Action="skip") for event in passed] + subtest + result,
+                        passed[1:] + result,                     # a selected test never ran
                         passed + passed[:1] + result,
                         passed + [dict(subtest[0], Action="fail")] + result,
                         passed + [dict(passed[0], Test="TestZ")] + result,  # an unselected one did

@@ -149,12 +149,18 @@ def require_plain_coverage(directory, expected_sha, run_id, package, workers):
             raise ValueError(f'wrong {package} shard or attempt')
         skips = row['skipped']
         if (not isinstance(row['selected'], list) or not isinstance(skips, list)
-                or len(skips) != len(set(skips)) or not set(skips) <= set(row['selected'])):
+                or len(skips) != len(set(skips)) or not set(skips) < set(row['selected'])):
             raise ValueError(f'invalid {package} test outcomes')
         skipped += len(skips)
     shard = shard_helpers()
+    path = shard.MODULE + '/internal/' + package
     _, total = shard.validate_manifests(receipts, len(workers), expected_sha,
-                                        expected_package=shard.MODULE + '/internal/' + package, run_id=run_id)
+                                        expected_package=path, run_id=run_id)
+    # The inventory fingerprint sorts all names, so it cannot bind a test to its worker.
+    inventory = '\n'.join(name for row in receipts for name in row['selected'])
+    _, expected = shard.plain_partition(inventory, len(workers), path)
+    if [row['selected'] for row in receipts] != expected:
+        raise ValueError(f'wrong {package} test assignment')
     slowest = max(row['seconds'] for row in receipts)
     print(f'internal/{package}: {total} parents covered exactly once, {total - skipped} passed, '
           f'{skipped} skipped, slowest shard {slowest:.3f}s (target <=720s)')

@@ -92,12 +92,7 @@ def split_plan(packages, api_listing, count, costs, default):
     for package in (API, DATABASE):
         if packages.count(package) != 1:
             raise ValueError(f"go list must contain {package} exactly once")
-    # Normal and race runs have different costs. Only the six-worker CI
-    # layout has measured boundaries. Always enumerate the current binary.
-    boundaries = None
-    if count == 6:
-        boundaries = json.loads((ROOT / "scripts/ci/api-test-cost-boundaries.json").read_text())["upper_starts"]
-    names, slices = _api_race_shard().partition(api_listing, count, adjacent=count == 6, boundaries=boundaries)
+    names, slices = _api_race_shard().plain_partition(api_listing, count, API)
     selected = [name for chunk in slices for name in chunk]
     if len(selected) != len(set(selected)) or sorted(selected) != sorted(names):
         raise ValueError("internal/api slices do not cover its tests exactly once")
