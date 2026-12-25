@@ -407,6 +407,19 @@ describe("on a phone, where no Sheet is open beside the chat", () => {
     await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "12" }] }))
   })
 
+  it("keeps a failed phone pick and consumes it on the first accepted message", async () => {
+    await choose()
+    chat.sendMessage.mockReturnValueOnce(false)
+    send()
+    expect(screen.getByRole("group", { name: "Sheet for this message" })).toBeVisible()
+    send()
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2))
+    expect(chat.sendMessage.mock.calls[1][1]).toEqual({ artifact_refs: [{ page_id: "pg_1", version: "12" }] })
+    expect(screen.queryByRole("group", { name: "Sheet for this message" })).toBeNull()
+    send()
+    expect(chat.sendMessage.mock.calls[2][1]).toBeUndefined()
+  })
+
   it("sends the version shown", async () => {
     await choose()
     send()

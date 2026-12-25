@@ -918,8 +918,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const sheetsFailed = useRef(new Set<string>()), sheetHold = useRef<AbortController | null>(null), sheetOfferIds = useRef(new Set<string>())
   // Filled below, where the Sheet beside the chat is known; only the composer's own send reads it.
   const attached = useRef<Pick<ReturnType<typeof useDocumentOffer>, "selected" | "consume"> | null>(null)
-  const sheetMessageRef = useRef<Pick<ReturnType<typeof useSheetMessage>, "metadata" | "sent" | "stale" | "requireConsent">>({
-    metadata: () => undefined, sent: () => {}, stale: false, requireConsent: () => {},
+  const sheetMessageRef = useRef<{ consumePick(): void } & Pick<ReturnType<typeof useSheetMessage>, "metadata" | "sent" | "stale" | "requireConsent">>({
+    metadata: () => undefined, sent: () => {}, consumePick: () => {}, stale: false, requireConsent: () => {},
   })
   // The Sheet the message should carry, still opening: its version is not known yet, and nothing else stops it.
   const sheetOpeningRef = useRef(false)
@@ -1024,6 +1024,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
     const markSent = () => {
       if (choice?.selected) choice.consume()
+      sheet.consumePick()
       artifactMarkSent(text, prepared.intent)
       if (refs) {
         const pageId = refs.artifact_refs[0]?.page_id
@@ -1635,6 +1636,10 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   useEffect(() => { if (agentEditsError) toast.error(agentEditsError) }, [agentEditsError])
   attached.current = offer
   sheetMessageRef.current = { ...sheetMessage,
+    // A delayed acknowledgement belongs to the submitted pick, never its replacement.
+    consumePick: () => {
+      if (phonePick && phoneSheet === sheetForMessage && phoneSheet) setPhonePick(current => current === phonePick ? null : current)
+    },
     metadata: () => sheetMessage.metadata() ?? docConsent.metadata(),
     sent: () => { sheetMessage.sent(); docConsent.sent() },
     requireConsent: () => {
