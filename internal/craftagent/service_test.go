@@ -698,7 +698,7 @@ func (a refusing) Write(context.Context, craftagent.Document, craftagent.Call, [
 // What an adapter writes for the agent reaches it; the cause of a failure it did not explain stays inside.
 func TestAnAdaptersOwnAdviceReachesTheAgent(t *testing.T) {
 	own := func(reason string) error {
-		r := craftagent.Refuse(reason, map[string]string{"error": "why"})
+		r := craftagent.Refuse(reason, map[string]string{"error": "/tmp/x: failed"})
 		r.Message, r.Hint = "What happened.", "What to do."
 		return r
 	}
@@ -709,7 +709,7 @@ func TestAnAdaptersOwnAdviceReachesTheAgent(t *testing.T) {
 		detail  bool
 	}{
 		"parameters":          {own(craftagent.ReasonInvalid), "What happened.", "What to do.", true},
-		"engine":              {own(craftagent.ReasonEngine), "What happened.", "What to do.", true},
+		"engine":              {own(craftagent.ReasonEngine), "What happened.", "What to do.", false},
 		"engine, unexplained": {craftagent.Refuse(craftagent.ReasonEngine, "/tmp/x: failed"), craftagent.Refuse(craftagent.ReasonEngine, nil).Message, craftagent.Refuse(craftagent.ReasonEngine, nil).Hint, false},
 		"any other error":     {errors.New("/tmp/x: failed"), craftagent.Refuse(craftagent.ReasonEngine, nil).Message, craftagent.Refuse(craftagent.ReasonEngine, nil).Hint, false},
 	} {
