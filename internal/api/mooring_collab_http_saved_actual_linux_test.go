@@ -388,6 +388,7 @@ func runMooringHTTPActualSDK(t *testing.T, peerDelete bool, grantChange ...strin
 	}
 	late := &mooringLateRenewal{release: make(chan struct{})}
 	var disconnectPeer atomic.Pointer[func()]
+	peerClosed := make(chan struct{})
 	if lateRenewal {
 		// Same barrier as the late-ticket fixture below: installed before any Open.
 		document.mu.Lock()
@@ -441,7 +442,9 @@ func runMooringHTTPActualSDK(t *testing.T, peerDelete bool, grantChange ...strin
 								break
 							}
 						}
-						time.Sleep(100 * time.Millisecond) // Let teardown reach its decision.
+						if !peer.tearingDown.Load() {
+							t.Error("peer teardown did not start while the reopen ticket was held")
+						}
 					}
 				}
 				return originalTicket(ctx, token, q)
@@ -570,6 +573,28 @@ func runMooringHTTPActualSDK(t *testing.T, peerDelete bool, grantChange ...strin
 	}
 	a, b := join(first, rig.adminID), join(second, rig.userID)
 	phase("joined")
+	var peerSocket *collaborationHTTPConnection
+	if disconnectDuringReopen {
+		document.mu.Lock()
+		peerSocket = document.connections[second.Ref]
+		document.mu.Unlock()
+		if peerSocket == nil {
+			t.Fatal("peer already absent after join")
+		}
+		defer func() {
+			if t.Failed() {
+				for role, c := range map[string]*collaborationHTTPConnection{"survivor": original, "peer": peerSocket} {
+					document.mu.Lock()
+					registered := document.connections[c.ref] == c
+					document.mu.Unlock()
+					c.mu.Lock()
+					t.Logf("recipient=%s registered=%v joined=%v bound=%v reopening=%v pending=%v teardown=%v closed=%v commits=%d",
+						role, registered, c.joinedDelivered, c.participantBinding != nil, c.transition != nil, c.participantPending != nil, c.tearingDown.Load(), c.closed, late.commits.Load())
+					c.mu.Unlock()
+				}
+			}
+		}()
+	}
 
 	read := func(ws *websocket.Conn, o opening) protocol.Checkpoint {
 		t.Helper()
@@ -775,7 +800,17 @@ process.stdout.write(JSON.stringify(changes));`
 		send(a, first, "original-own-request", own)
 		send(b, second, "original-peer-request", peer)
 		if disconnectDuringReopen {
-			disconnect := func() { _ = b.Close() }
+			disconnect := func() {
+				// Close writes its own frame. The submit deadline may have
+				// elapsed while waiting for the native leases to lapse.
+				if err := b.SetWriteDeadline(time.Now().Add(8 * time.Second)); err != nil {
+					t.Errorf("peer close deadline: %v", err)
+				}
+				if err := b.Close(); err != nil {
+					t.Errorf("peer socket close: %v", err)
+				}
+				close(peerClosed)
+			}
 			disconnectPeer.Store(&disconnect)
 		}
 		leasesLapsed()
@@ -877,16 +912,19 @@ process.stdout.write(JSON.stringify(changes));`
 	openings := []opening{first, second}
 	if disconnectDuringReopen {
 		openings = openings[:1]
-		// The other recipient can finish first; the peer's reopen is on its own clock.
-		for start := time.Now(); disconnectPeer.Load() != nil && time.Since(start) < mooringActualFrameDeadline; {
-			time.Sleep(50 * time.Millisecond)
+		// Claiming the ticket precedes both commits and the actual socket close.
+		// On a live document the WS handler cancels its operation context only
+		// after its deferred close has finished retiring the participant.
+		peerSocket.mu.Lock()
+		retired := peerSocket.request.Context().Done()
+		peerSocket.mu.Unlock()
+		ctx, cancel := context.WithTimeout(t.Context(), mooringActualFrameDeadline)
+		defer cancel()
+		if err := waitMooringPeerDeparture(ctx, peerClosed, retired, original, peerSocket); err != nil {
+			t.Fatal(err)
 		}
-		if disconnectPeer.Load() != nil {
-			t.Fatal("the peer's reopen never reached its ticket, so nothing was disconnected")
-		}
-		time.Sleep(time.Second) // Long enough for the leaving socket's reopen to land.
-		if err := document.cell.runtime.Err(); err != nil || document.ctx.Err() != nil {
-			t.Fatal("one recipient's disconnect ended the session", err, document.ctx.Err())
+		if err := document.cell.runtime.Err(); err != nil {
+			t.Fatal("one recipient's disconnect ended the runtime", err)
 		}
 	}
 	for _, o := range openings {

@@ -13,7 +13,9 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +60,37 @@ def capture_go_test(command, env, events):
     with events.open("w") as log, events.with_name("go-test.stderr.log").open("w") as diagnostics:
         return subprocess.run(command, cwd=ROOT, env=env, stdout=log,
                               stderr=diagnostics).returncode
+
+
+def verify_case(events, package, name, returncode):
+    try:
+        with events.open() as log:
+            qualification = results.verify(log, package, [name])
+        if returncode != 0:
+            raise ValueError(f"actual Go process failed: {name}: exit {returncode}")
+        return qualification
+    except Exception:
+        # The public fixture may print text resembling Actions commands.
+        token = secrets.token_hex(24)
+        print(f"::stop-commands::{token}", file=sys.stderr)
+        try:
+            with events.open(errors="replace") as log:
+                for line in log:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        event = None
+                    output = event.get("Output") if isinstance(event, dict) else None
+                    if isinstance(output, str):
+                        sys.stderr.write(output)
+                    elif not isinstance(event, dict):
+                        sys.stderr.write(line)
+            diagnostics = events.with_name("go-test.stderr.log")
+            if diagnostics.exists():
+                sys.stderr.write(diagnostics.read_text(errors="replace"))
+        finally:
+            print(f"\n::{token}::", file=sys.stderr, flush=True)
+        raise
 
 
 def main():
@@ -135,10 +168,7 @@ def main():
         print(f"actual integration: {package} {name}", flush=True)
         events = case_dir / "go-test.jsonl"
         returncode = capture_go_test(command, env, events)
-        with events.open() as log:
-            qualification = results.verify(log, MODULE + package, [name])
-        if returncode != 0:
-            raise ValueError(f"actual Go process failed: {name}: exit {returncode}")
+        qualification = verify_case(events, MODULE + package, name, returncode)
         completed.append(qualification)
         (output / "completed.json").write_text(json.dumps(completed, indent=2) + "\n")
     if len(completed) != len(declared):

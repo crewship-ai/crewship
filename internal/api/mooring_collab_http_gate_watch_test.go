@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/mooring"
@@ -294,5 +295,73 @@ func TestCollaborationOutputBindingFailureStillEndsDocument(t *testing.T) {
 		if err != errCollaborationHTTP || d.ctx.Err() == nil || stage == nil || *stage != "transition.binding" {
 			t.Fatalf("closed=%v err=%v document=%v stage=%v", closed, err, d.ctx.Err(), stage)
 		}
+	}
+}
+
+// A claimed disconnect can still be waiting for outstanding submissions.
+// Observe both ends of the connection before checking the remaining socket.
+func waitMooringPeerDeparture(ctx context.Context, closed, retired <-chan struct{}, survivor, peer *collaborationHTTPConnection) error {
+	d := survivor.document
+	for _, step := range []struct {
+		done    <-chan struct{}
+		failure string
+	}{{closed, "peer socket did not close during reopen"}, {retired, "peer handler did not finish teardown"}} {
+		select {
+		case <-step.done:
+		case <-d.ctx.Done():
+			return errors.New("peer disconnect ended the document")
+		case <-ctx.Done():
+			return errors.New(step.failure)
+		}
+	}
+	d.mu.Lock()
+	present := d.connections[survivor.ref] == survivor
+	gone := d.connections[peer.ref] != peer
+	d.mu.Unlock()
+	peer.mu.Lock()
+	finished := peer.closed && peer.tearingDown.Load()
+	peer.mu.Unlock()
+	if !gone || !finished {
+		return errors.New("departing socket was not retired")
+	}
+	survivor.mu.Lock()
+	defer survivor.mu.Unlock()
+	if !present || survivor.closed || survivor.tearingDown.Load() || d.ctx.Err() != nil {
+		return errors.New("peer disconnect also disconnected the other recipient")
+	}
+	return nil
+}
+
+func TestMooringPeerDepartureRequiresBothClosesAndLiveSurvivor(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			d := &collaborationHTTPDocument{ctx: t.Context()}
+			survivor := &collaborationHTTPConnection{document: d, ref: "survivor"}
+			peer := &collaborationHTTPConnection{document: d, ref: "peer"}
+			d.connections = map[string]*collaborationHTTPConnection{survivor.ref: survivor, peer.ref: peer}
+			physical, retired := make(chan struct{}), make(chan struct{})
+			result := make(chan error, 1)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			go func() { result <- waitMooringPeerDeparture(ctx, physical, retired, survivor, peer) }()
+			// The ticket has been claimed, but both commits are still in flight.
+			time.Sleep(5 * time.Second)
+			if len(result) != 0 {
+				t.Fatal("returned before physical close")
+			}
+			close(physical)
+			peer.tearingDown.Store(true)
+			synctest.Wait()
+			if len(result) != 0 {
+				t.Fatal("returned before server teardown")
+			}
+			peer.closed = true
+			delete(d.connections, peer.ref)
+			survivor.tearingDown.Store(lost)
+			close(retired)
+			if err := <-result; (err != nil) != lost {
+				t.Fatalf("survivor leaving=%v: %v", lost, err)
+			}
+		})
 	}
 }
