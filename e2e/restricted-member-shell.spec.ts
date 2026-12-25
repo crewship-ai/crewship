@@ -223,6 +223,28 @@ for (const width of [1280, 390]) {
 for (const width of [1280, 390]) {
   test(`restricted member shell at ${width}px: no reconnect banner, no forbidden request`, async ({ page }) => {
     await page.clock.install()
+    // Observe from document creation, including a banner mounted and removed
+    // in the same turn. Keep the observation across both navigations.
+    await page.addInitScript(() => {
+      if (window !== window.top) return
+      const selector = '[data-testid="realtime-banner"]'
+      const observer = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of [...record.addedNodes, ...record.removedNodes, record.target]) {
+            if (record.oldValue === "realtime-banner" || (node instanceof Element && (node.matches(selector) || node.querySelector(selector)))) {
+              sessionStorage.setItem("test-realtime-banner-seen", "true")
+              observer.disconnect()
+              return
+            }
+          }
+        }
+      })
+      observer.observe(document, { childList: true, subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["data-testid"] })
+    })
+    const expectNoBanner = async () => {
+      expect(await page.evaluate(() => sessionStorage.getItem("test-realtime-banner-seen"))).toBeNull()
+      await expect(page.getByTestId("realtime-banner")).toHaveCount(0)
+    }
     await page.setViewportSize({ width, height: 900 })
     const forbidden: string[] = []
     const sockets: string[] = []
@@ -249,9 +271,9 @@ for (const width of [1280, 390]) {
 
     await page.goto("/routines")
     await expect(page.getByRole("heading", { name: "Private routines" })).toBeVisible()
-    // Exercise the 3 s reconnect timer and all intervening callbacks.
+    // Exercise the 4 s reconnect timer and all intervening callbacks.
     await page.clock.runFor(5_000)
-    await expect(page.getByText(/Reconnecting|Connection lost/)).toHaveCount(0)
+    await expectNoBanner()
     expect(sockets).toEqual([])
     expect(forbidden).toEqual([])
 
@@ -260,6 +282,8 @@ for (const width of [1280, 390]) {
     // Harbor 2 G03: the No-access state names the screen and offers one way on.
     await expect(page.getByRole("heading", { name: "Issues isn’t part of your access" })).toBeVisible()
     await page.clock.runFor(1_000)
+    await expectNoBanner()
+    expect(sockets).toEqual([])
     expect(forbidden).toEqual([])
   })
 }
@@ -750,8 +774,15 @@ test("restricted member's Artifacts shows exactly their old Pages catalog and au
 })
 
 test("restricted member's Artifacts hides ungranted items and preserves the sidebar link", async ({ page }) => {
-  await page.clock.install()
   const { forbidden, seen, main } = await installRestrictedArtifactCatalog(page)
+
+  const requests: string[] = []
+  // Keep the listener for the entire test. A late request from an
+  // earlier link must still fail the scenario after the next navigation.
+  page.on("request", request => {
+    const { pathname, search } = new URL(request.url())
+    if (pathname.startsWith("/api/")) requests.push(`${request.method()} ${pathname}${search}`)
+  })
 
   // Prime the same browser with granted titles before following denied links.
   await page.goto("/artifacts?workspace_id=ws-a")
@@ -771,47 +802,46 @@ test("restricted member's Artifacts hides ungranted items and preserves the side
   // No existence oracle: a never-granted, a nonexistent, a deleted and an
   // action-less ID render the same gate after the same ID-free catalog read.
   const gates: string[] = []
-  for (const id of ["csecret0000000000000005", "cnever00000000000000006", "cdeleted000000000000007", "csilent0000000000000003"]) {
-    const sent: string[] = []
-    const api: string[] = []
-    const record = (request: { url: () => string; method: () => string }) => {
-      const url = new URL(request.url())
-      if (url.pathname.startsWith("/api/")) api.push(url.pathname + url.search)
-      if (url.pathname.startsWith("/api/v1/workspaces/")) sent.push(`${request.method()} ${url.pathname}${url.search}`)
-    }
-    page.on("request", record)
-    await page.goto(`/artifacts/${id}?workspace_id=ws-a`)
+  const ids = ["csecret0000000000000005", "cnever00000000000000006", "cdeleted000000000000007", "csilent0000000000000003"]
+  const names = ["secret-plan", "never-existed"]
+  const visitGate = async (address: string, expected: string, status: number) => {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => {
+        const { pathname, search } = new URL(r.url())
+        return `${r.request().method()} ${pathname}${search}` === expected
+      }),
+      page.goto(`/artifacts/${address}?workspace_id=ws-a`),
+    ])
+    expect(response.status()).toBe(status)
+    await response.json()
     await expect(page.getByRole("heading", { name: "This artifact isn’t part of your access" })).toBeVisible()
-    await expect.poll(() => [...new Set(sent)]).toEqual(EXPECTED_CATALOG.requests)
-    await page.clock.runFor(300)
-    page.off("request", record)
-    expect(api.some(url => url.includes(id)), id).toBe(false)
-    expect([...new Set(sent)], id).toEqual(EXPECTED_CATALOG.requests)
+    // Observe real network activity after rendering, including follow-up
+    // requests that advancing the browser timer cannot deliver.
+    await page.waitForTimeout(300)
     gates.push(await main.innerHTML())
   }
-  // A name may be a short address, so the server is asked about that name alone; the gate stays the same.
-  for (const name of ["secret-plan", "never-existed"]) {
-    const asked: string[] = []
-    const record = (request: { url: () => string }) => { const { pathname } = new URL(request.url()); if (pathname.includes(name) && pathname.startsWith("/api/")) asked.push(pathname) }
-    page.on("request", record)
-    await page.goto(`/artifacts/${name}?workspace_id=ws-a`)
-    await expect(page.getByRole("heading", { name: "This artifact isn’t part of your access" })).toBeVisible()
-    await expect.poll(() => asked.length).toBeGreaterThan(0)
-    await page.clock.runFor(300)
-    page.off("request", record)
-    expect([...new Set(asked)]).toEqual([`/api/v1/artifact-addresses/${name}`])
-    gates.push(await main.innerHTML())
+  for (const id of ids) {
+    const start = requests.length
+    await visitGate(id, EXPECTED_CATALOG.requests[0], 200)
+    const sent = requests.slice(start).filter(key => key.includes(" /api/v1/workspaces/"))
+    expect([...new Set(sent)], id).toEqual(EXPECTED_CATALOG.requests)
+  }
+  // A name may be a short address. Only its resolution endpoint may receive it.
+  for (const name of names) {
+    await visitGate(name, `GET /api/v1/artifact-addresses/${name}`, 404)
   }
   for (const gate of gates) expect(gate).toBe(gates[0])
-
-  await page.clock.runFor(500)
-  expect([...seen].sort()).toEqual(EXPECTED_CATALOG.requests)
-  expect(forbidden).toEqual([])
 
   // The sidebar's Artifacts row is /artifacts, never /pages.
   await page.goto("/routines")
   const rows = page.getByRole("link", { name: "Artifacts", exact: true })
   await expect(rows.first()).toBeVisible()
   for (const link of await rows.all()) await expect(link).toHaveAttribute("href", "/artifacts")
+  for (const id of ids) expect(requests.filter(key => key.includes(id)), id).toEqual([])
+  for (const name of names) {
+    const asked = requests.filter(key => key.includes(name))
+    expect([...new Set(asked)]).toEqual([`GET /api/v1/artifact-addresses/${name}`])
+  }
+  expect([...seen].sort()).toEqual(EXPECTED_CATALOG.requests)
   expect(forbidden).toEqual([])
 })

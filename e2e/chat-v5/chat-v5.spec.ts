@@ -248,7 +248,6 @@ test.describe("Chat v5 browser contract", () => {
   })
 
   test("V12: reading further up while a reply streams keeps the place; at the bottom it follows", async ({ page }) => {
-    await page.clock.install()
     const chat = new FakeChat(scope)
     const long = Array.from({ length: 12 }, (_, i) => `Line ${i + 1} of a long answer.`).join("\n\n")
     for (let i = 0; i < 20; i++) chat.exchange(`Question ${i + 1}`, `Answer ${i + 1}.\n\n${long}`)
@@ -257,6 +256,15 @@ test.describe("Chat v5 browser contract", () => {
     await send(page, "Write a long summary")
     await expect.poll(() => chat.running).toBe(true)
 
+    // The reply itself is virtualized while the reader is away. An ordered
+    // non-text event flushes buffered text in useChat. Wait for its rendered
+    // value outside the virtual list before measuring the reader's position.
+    const waitForContext = async (tokens: number) => {
+      chat.reportContext(tokens)
+      await expect(page.getByTestId("v5-context-meter-label")).toHaveText(String(tokens))
+      await afterPaint(page)
+    }
+    await waitForContext(100)
     const scroller = thread(page).locator(":scope > div").first()
     const metrics = () => scroller.evaluate(el => ({ top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight }))
     // Scroll up with the wheel, the way a reader does, so the thread lets go of the bottom.
@@ -266,14 +274,9 @@ test.describe("Chat v5 browser contract", () => {
     const held = (await metrics()).top
     for (let i = 0; i < 8; i++) {
       chat.streamText(`Summary paragraph ${i + 1}. ${long}\n\n`)
-      await page.clock.runFor(120)
+      await waitForContext(101 + i)
       expect(Math.abs((await metrics()).top - held)).toBeLessThanOrEqual(2)
     }
-    // The long thread is a virtual list: the reply grows out of view and is not
-    // drawn while the reader is up here. What must hold is the reader's place.
-    await page.clock.runFor(300)
-    expect(Math.abs((await metrics()).top - held)).toBeLessThanOrEqual(2)
-
     await page.getByTestId("v5-jump-to-latest").click()
     await expect.poll(async () => (await metrics()).gap, { timeout: 10_000 }).toBeLessThan(8)
     await expect(thread(page).getByText("Summary paragraph 8.")).toBeAttached({ timeout: 20_000 })
