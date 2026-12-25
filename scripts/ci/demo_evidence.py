@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 import zipfile
 
@@ -124,4 +125,9 @@ if __name__ == '__main__':
     parser.add_argument('root', type=Path)
     parser.add_argument('destination', type=Path)
     args = parser.parse_args()
-    export(args.root, args.destination, actions_only=args.actions_only)
+    try:
+        export(args.root, args.destination, actions_only=args.actions_only)
+    except Exception:
+        # ZIP and OS exceptions can include untrusted filenames in the public log.
+        print('Could not sanitize Playwright evidence.', file=sys.stderr)
+        sys.exit(1)

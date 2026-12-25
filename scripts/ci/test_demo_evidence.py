@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -100,3 +102,27 @@ class DemoEvidenceTests(unittest.TestCase):
             with self.assertRaises(zipfile.BadZipFile):
                 export(root, out, actions_only=True)
             self.assertFalse(out.exists())
+
+    def test_cli_hides_corrupt_zip_header_in_both_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, 'playwright')
+            failed = root / 'failed'
+            failed.mkdir(parents=True)
+            trace = failed / 'trace.zip'
+            with zipfile.ZipFile(trace, 'w') as archive:
+                archive.writestr('test.trace', '{}')
+            # Keep the central directory intact so the exporter opens the bad local header.
+            trace.write_bytes(trace.read_bytes().replace(b'test.trace', b'secret-key', 1))
+            with zipfile.ZipFile(trace) as archive, self.assertRaisesRegex(zipfile.BadZipFile, 'secret-key'):
+                archive.read('test.trace')
+            for flags in ([], ['--actions-only']):
+                with self.subTest(flags=flags):
+                    out = Path(tmp, 'out')
+                    result = subprocess.run(
+                        [sys.executable, '-B', Path(__file__).with_name('demo_evidence.py'), *flags, root, out],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, '')
+                    self.assertEqual(result.stderr, 'Could not sanitize Playwright evidence.\n')
+                    self.assertFalse(out.exists())
