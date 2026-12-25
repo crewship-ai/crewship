@@ -838,3 +838,11 @@ func TestAcceptance_ModelList_JSONErrorEnvelope(t *testing.T) {
 		t.Errorf("envelope exit_code = %d, want %d", env.Error.ExitCode, cli.ExitNotFound)
 	}
 }
+
+// parallelCLIStub is for tests with a private server, config and child
+// process. Finish the shared build before any command deadlines start.
+func parallelCLIStub(t *testing.T) {
+	t.Helper()
+	buildCrewshipBinary(t)
+	t.Parallel()
+}

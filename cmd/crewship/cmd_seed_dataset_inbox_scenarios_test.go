@@ -15,6 +15,7 @@ import (
 )
 
 func TestSeedDatasetInboxScenarios(t *testing.T) {
+	t.Parallel()
 	for _, absent := range []bool{false, true} {
 		var inputCalls atomic.Int32
 		var decided atomic.Bool

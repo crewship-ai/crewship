@@ -290,9 +290,9 @@ func TestSmokeTestAgent_EmptyOutput(t *testing.T) {
 }
 
 func TestSmokeTestAgent_Timeout(t *testing.T) {
-	// The subprocess sleeps; CommandContext kills it when the 50ms
-	// timeout expires, so the test itself stays fast.
-	bin := covWriteScript(t, `sleep 5`)
+	// Replace the shell so CommandContext kills the sleeper itself.
+	// A surviving child can keep the output pipe open for five seconds.
+	bin := covWriteScript(t, `exec sleep 5`)
 	res := smokeTestAgent(context.Background(), bin, "viktor", "eng", "http://localhost:0", 50*time.Millisecond)
 	if !res.Timeout {
 		t.Fatalf("expected timeout, got %+v", res)
