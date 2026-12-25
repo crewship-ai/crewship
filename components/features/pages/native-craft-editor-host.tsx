@@ -1,5 +1,6 @@
 "use client"
 
+import { AgentActivityLine } from "./agent-activity-line"
 import { SheetLineActions } from "./sheet-line-actions"
 import { ActionRefused, offeredActions, submitSheetAction, type SheetActions, type SheetAction, type SheetActionReceipt } from "@/lib/mooring/sheet-actions"
 import { createNativeAgentPresence } from "@/lib/mooring/native-agent-presence"
@@ -33,7 +34,7 @@ import {NATIVE_ADMISSION_DEADLINE_MS,NATIVE_DETECTION_BOUND_MS,NATIVE_REAUTHORIZ
 import {createEditorFrame,editorFrameSupported} from "./workbook-editor-host"
 import {createAgentVersionPace} from "./agent-version-pace"
 import {AGENT_CHANGE_NOTE_MS,craftAgentChangeNote,type CraftAgentChangeNote,type CraftAgentDocument} from "@/lib/craft-agent-change"
-import {craftActivitySaved,useCraftAgentLabel} from "@/lib/craft-agent-activity"
+import {craftActivitySaved,useCraftAgentActivity,useCraftAgentLabel} from "@/lib/craft-agent-activity"
 import {EDITOR_BROWSER_REQUIREMENT,EditorBrowserUnsupportedError} from "@/lib/mooring/editor-browser"
 import {downloadNativeExport} from "@/lib/mooring/native-export-download"
 import type {EarlyOpen} from "./native-early-open"
@@ -2734,8 +2735,14 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   info={openedFile?<>{savedValues&&<p>{SAVED_VALUES_HINT}</p>}<p>{SHEET_SAVES_CELLS}</p></>:undefined} infoLabel={savedValues?SAVED_VALUES:'What saving keeps'} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
  // A running tool names the change. Otherwise keep the live presence or the editor's opening notice.
  const openingNotice=agentWorking?agentSaved??(applicationId==='wordcraft'?'The agent changed the document. Opening the new version…':'The agent is changing the Sheet…'):undefined
- const agentLabel=useCraftAgentLabel(pageId,applicationId,realtimeSheet?presenceNotice:openingNotice)
+ const agentLabel=useCraftAgentLabel(pageId,applicationId,realtimeSheet?presenceNotice:openingNotice,workspaceId)
  const shownChange=readVerified&&!connectionRetired&&!offerWithdrawn&&!accessCheck&&!editorHidden?agentChange:undefined
+ const word=applicationId==='wordcraft'
+ const wordVisible=word&&readVerified&&view!==vacant&&!connectionRetired&&!offerWithdrawn&&!accessCheck&&!editorHidden&&!error&&!hostRetiring
+ const wordActivity=wordVisible&&view.can_edit===true
+ const readerVersion=wordVisible&&!wordActivity&&openedVersion?`Showing version ${openedVersion}`:undefined
+ const runningWord=useCraftAgentActivity(pageId,wordActivity?'wordcraft':undefined,workspaceId)
+ const wordLine=<AgentActivityLine key={identityKey} text={wordActivity?runningWord??shownChange?.text??agentLabel:readerVersion} saved={wordActivity&&!runningWord&&!!shownChange}/>
  const shownPresence=realtimeSheet&&readVerified&&!connectionRetired
   ?sheetWaits??agentLabel??(agentActive?`${agentName?.trim()||'The agent'} is editing…`:undefined)
   :undefined
@@ -2753,7 +2760,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {!realtimeSheet&&reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button size="sm" disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}
   {lineButton}
   {/* What the agent just changed takes the place of "is editing…": one line, so the row keeps its height. */}
-  <span aria-live="polite" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{shownChange&&<span data-testid="agent-change-note" title={shownChange.text}>{shownChange.text}</span>}</span>
+  {word?wordLine:<span aria-live="polite" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{shownChange&&<span data-testid="agent-change-note" title={shownChange.text}>{shownChange.text}</span>}</span>}
   {shownPresence&&!shownChange&&<span role="status" data-testid="sheet-agent-presence" className="flex min-w-0 items-center gap-1 truncate text-xs text-muted-foreground"><Bot aria-hidden className="size-3.5 shrink-0"/>{shownPresence}</span>}
   <SheetCalculationMark state={calculation.state}/>
   {/* No badges in the bar; the note about saved values is in the menu, and only until the Sheet is recalculated. */}
@@ -2840,7 +2847,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {legacySource&&<Button type="button" variant="outline" className="mx-3 self-start" onClick={()=>downloadOriginalWorkbook.current()}>Download original Sheet</Button>}
   {handover&&<HandoverBar name={handover.name} kind={handover.kind} pending={busy} onHandOver={()=>control.current(handover.action,handover.action==='handoff'?{generation:handover.generation,request_id:handover.requestId}:{generation:handover.generation})} onKeepEditing={()=>{setKeptEditing(kept=>new Set(kept).add(handover.requestId));if(waitingAgent)void lastClient.current?.leaseAction('renew',{generation:waitingAgent.generation,agent_answer:'keep_editing'},new AbortController().signal).catch(()=>{})}}/>}
   {applicationId==='wordcraft'&&<WordImportDroppedNotice dropped={importDropped}/>}
-  {!realtimeSheet&&agentNotice&&<p role="status" data-testid="agent-changed-notice" className="px-3 py-2">{agentNotice}</p>}
+  {!realtimeSheet&&view.can_edit===true&&agentNotice&&<p role="status" data-testid="agent-changed-notice" className="px-3 py-2">{agentNotice}</p>}
   {rebaseNote&&<RebaseNote key={`${rebaseNote.kind}:${rebaseNote.kind==='layout'?rebaseNote.head:rebaseNote.kind==='rebased'?rebaseNote.version:''}`} note={rebaseNote} savedVersion={savedVersion} historyHref={historyHref} loadHistory={readHistory} onDismiss={()=>setRebaseNote(undefined)} onKeepMine={layout=>{const c=keepMine.current;return Boolean(c&&keepLocalOver(layout,c))}}/>}
   {error&&<p role="alert" className="px-3 py-2">{error}{mismatch&&error===mismatch.message&&<> <a className="underline" href={mismatch.address+window.location.pathname+window.location.search+window.location.hash} rel="noopener noreferrer">Open at {mismatch.address}</a></>}</p>}
   {(shownProposals.length>0||shownRecoveries.length>0)&&<div data-craft-banner={shownProposals.length>0?'proposal':'draft'} className={'mx-2 my-1.5 grid gap-0.5 rounded-lg border p-1 text-sm '+(shownProposals.length>0?'border-chip-violet-fg/30 bg-chip-violet-bg':'border-warn/40 bg-warn/10')}>
@@ -2871,9 +2878,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {/* What the agent does, below the document and never over it. Always there at the same height, so the document does not move;
       a screen reader hears each text once. Beside the chat the panel's bar says it. */}
   {!bar&&!editorHidden&&<div data-testid="agent-line" className="h-7 shrink-0 truncate border-t px-3 text-xs leading-7 text-muted-foreground">
+   {word?wordLine:<>
    {shownPresence&&!shownChange&&<span role="status" data-testid="sheet-agent-presence">{shownPresence}</span>}
    {!realtimeSheet&&readVerified&&!connectionRetired&&agentLabel&&!shownChange&&<span role="status" data-testid="agent-working">{agentLabel}</span>}
    <span aria-live="polite">{shownChange&&<span data-testid="agent-change-note" title={shownChange.text}>{shownChange.text}</span>}</span>
+   </>}
   </div>}
  </section>
 }

@@ -4,7 +4,7 @@ import { useLongWait } from "@/hooks/use-long-wait"
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react"
 import { ArrowLeft, Download, ExternalLink, History, Maximize2, Minimize2, Pencil, Share2 } from "lucide-react"
 
-import { useCraftAgentLabel } from "@/lib/craft-agent-activity"
+import { AgentActivityLine } from "@/components/features/pages/agent-activity-line"
 import { Button } from "@/components/ui/button"
 import { useDocumentsAvailability } from "@/hooks/use-documents-availability"
 import { usePage } from "@/hooks/use-pages"
@@ -127,11 +127,6 @@ export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose
     pageId={pageId} onClose={onClose} expanded={false} navigate={href => window.location.assign(href)} />
 }
 
-function ReaderActivity({ pageId, app }: { pageId: string; app: string }) {
-  const label = useCraftAgentLabel(pageId, app, undefined)
-  return <div role="status" aria-label="Document activity" title={label} className="h-7 shrink-0 truncate px-3 text-xs leading-7 text-muted-foreground">{label}</div>
-}
-
 function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageId, onClose, requestCloseRef, expanded, onExpandedChange, navigate }: CloseRequest & {
   /** The chat file behind the document; absent for a document the agent made. */
   att?: ChatAttachment; name: string; chatId: string
@@ -238,7 +233,9 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       <span className="min-w-0 flex-1">{kept}</span>
       <Button type="button" size="xs" variant="outline" disabled={leaving} onClick={() => void back()} className="coarse:min-h-[44px]">Try again</Button>
     </div>}
-    {reading && pageId && <ReaderActivity pageId={pageId} app={app.id} />}
+    {reading && pageId && <div role="group" aria-label="Document activity" className="h-7 shrink-0 truncate px-3 py-1">
+      <AgentActivityLine key={pageId} text={versionNumber(readVersion) ? `Showing version ${readVersion}` : undefined} />
+    </div>}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
       {pageId && reading
         ? <ReadableDocument key={pageId} workspaceId={workspaceId} pageId={pageId} applicationId={app.id} name={name} onVersion={setReadVersion} onUnavailable={() => setReading(false)} />

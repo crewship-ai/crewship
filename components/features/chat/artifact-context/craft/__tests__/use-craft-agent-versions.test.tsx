@@ -62,6 +62,8 @@ it("one label stays from the first step to the end of the turn; only its words c
     rerender({ tools: [first], live: true })
     act(() => { vi.advanceTimersByTime(CRAFT_AGENT_BETWEEN_MS) })
     expect(shown.current).toBeUndefined()
+    rerender({ tools: [{ call: step("failed"), result: { ...saved, metadata: { is_error: true } } as TurnPart }], live: true })
+    expect(shown.current).toBeUndefined()
     // Without the chat only versions are known: the last one is said until the next.
     rerender({ tools: [], live: false, opening: "The agent added a table. Opening the new version…" })
     rerender({ tools: [], live: false })
@@ -90,4 +92,34 @@ it("a craft_call is said while it runs, in the document it names, and only from 
   expect(shown.current[0]).toBeDefined()
   rerender({ tools: [{ call: step(comment, "c3") }], live: false })
   expect(shown.current[0]).toBeUndefined()
+})
+
+it("tracks simultaneous calls per workspace and document and clears each finished step", () => {
+  const step = (id: string, doc: string) => ({ id, type: "tool_call", content: "craft_call", metadata: { input: { doc, tool: "rewrite_paragraph", params: { paragraph: 0 } } } }) as unknown as TurnPart
+  const a = { call: step("a", "first") }, b = { call: step("b", "second") }
+  const running = "Alex is rewriting block 1…"
+  const { result: shown, rerender } = renderHook(({ tools, live }) => {
+    useRunningCraftCall(tools, live, "Alex", "work")
+    return [useCraftAgentActivity("first", "wordcraft", "work"), useCraftAgentActivity("second", "wordcraft", "work"), useCraftAgentActivity("first", "wordcraft", "other")]
+  }, { initialProps: { tools: [a, b], live: true } })
+  expect(shown.current).toEqual([running, running, undefined])
+  rerender({ tools: [b], live: true })
+  expect(shown.current).toEqual([undefined, running, undefined])
+  rerender({ tools: [b], live: false })
+  expect(shown.current).toEqual([undefined, undefined, undefined])
+})
+
+it("finishing Y does not promote an older call on X over another agent", () => {
+  const step = (id: string, doc: string) => ({ call: { id, type: "tool_call", content: "craft_call", metadata: { input: { doc, tool: "rewrite_paragraph", params: { paragraph: 0 } } } } as unknown as TurnPart })
+  const x = step("x", "X"), y = step("y", "Y"), other = step("x", "X")
+  const first = renderHook(({ tools }) => useRunningCraftCall(tools, true, "Alex", "w"), { initialProps: { tools: [x, y] } })
+  const second = renderHook(() => useRunningCraftCall([other], true, "Bea", "w"))
+  const { result: label } = renderHook(() => useCraftAgentActivity("X", "wordcraft", "w"))
+  expect(label.current).toMatch(/^Bea /)
+  first.rerender({ tools: [x] })
+  expect(label.current).toMatch(/^Bea /)
+  second.unmount()
+  expect(label.current).toMatch(/^Alex /)
+  first.unmount()
+  expect(label.current).toBeUndefined()
 })

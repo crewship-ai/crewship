@@ -1,4 +1,6 @@
 "use client"
+import { AgentActivityLine } from "@/components/features/pages/agent-activity-line"
+import { useAppPublishing } from "../projects/app-activity"
 import dynamic from "next/dynamic"
 import Link from "next/link"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -700,7 +702,13 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
   // An interactive project is an App whatever data it declares (kinds.ts): its own screens, which need no data read.
   const staticPreview = !data.manifest.files.some(file => file.path === "interactive.json") && parseDashboardManifest(data.manifest.files) ? boundPreview : filePreview
   const inertReason = staticReason({ data, previewKind })
-  const preview = appKit ? <FramedApp check={appKit} pageId={data.page_id} files={data.manifest.files} source={versionFiles} screen={screen} onScreen={setScreenPath} access={accessTo(canWrite, shown, latest, sharedVersion)} onChanged={refetch} sharing={{ version: sharedVersion, ...(canShare && { ask: () => setConfirmShare(true) }) }} />
+  const publishing = useAppPublishing(workspaceId, data.slug ?? target.slug, shown, appKit && canWrite && !viewingOld ? data.manifest.files : undefined, labels)
+  const preview = appKit ? <div className="flex h-full min-h-0 flex-col">
+    <div className="min-h-0 flex-1"><FramedApp check={appKit} pageId={data.page_id} files={data.manifest.files} source={versionFiles} screen={screen} onScreen={setScreenPath} access={accessTo(canWrite, shown, latest, sharedVersion)} onChanged={refetch} sharing={{ version: sharedVersion, ...(canShare && { ask: () => setConfirmShare(true) }) }} /></div>
+    <div className="h-7 shrink-0 border-t px-3 py-1">
+      <AgentActivityLine text={publishing ?? `Showing version ${shown}`} />
+    </div>
+  </div>
         : slidesMode === "unsupported" ? <div className="flex h-full flex-col"><p role="alert" className="px-3 py-2 text-sm">This Slides format is unsupported, so it is shown as plain pages.</p><div className="relative min-h-0 flex-1">{filePreview}</div></div>
         : slidesMode === "slides" ? <ArtifactSlidesPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} artifactKind={data.artifact_kind} path={screenPath ?? ""} title={`Preview of ${labelOf(screen)}`} selectMode={canComment && selectMode && !viewingOld} onSelect={select} onNavigate={setScreenPath} pinnedFiles={pinned?.files} pinnedTheme={slideTheme} />
         // Select mode keeps the static preview so comments anchor to inert markup.
