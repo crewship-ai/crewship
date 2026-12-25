@@ -9,6 +9,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/sheetedit"
+	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
 // A list is sorted and filtered; every row stays whole, and what programs do
@@ -24,9 +25,11 @@ func TestRealEngineSortsAndFilters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sheet := zipParts(t, sorted.File, "xl/worksheets/sheet1")
-	if a, b, c := strings.Index(sheet, "Petr"), strings.Index(sheet, "Adam"), strings.Index(sheet, "Eva"); a < 0 || a > b || b > c || !strings.Contains(sheet, "C2*2") {
-		t.Errorf("not sorted: %s", sheet)
+	if got := columnShown(t, sorted.File, 0, 1); got != "Jméno Petr Adam Jan Eva" {
+		t.Errorf("not sorted: %s", got)
+	}
+	if got := columnShown(t, sorted.File, 0, 4); got != "Dvojnásobek 10 6 4 2" {
+		t.Errorf("the formulas did not follow: %s", got)
 	}
 	filtered, err := editWorkbook(t, e, sorted.File, `{"sheets":[{"sheet":"Sheet1","filter":{"range":"A1:D5","show":[{"column":"B","values":["Brno"]}]}}]}`)
 	if err != nil {
@@ -53,4 +56,19 @@ func TestRealEngineSortsAndFilters(t *testing.T) {
 	if _, err := editWorkbook(t, e, czech.File, `{"sheets":[{"sheet":"Sheet1","sort":{"range":"A1:A5","header":true,"by":[{"column":"A"}]}}]}`); !errors.As(err, &problem) || !strings.Contains(problem.Why, "programs disagree which comes first") {
 		t.Errorf("names with accents: %v", err)
 	}
+}
+
+// columnShown is what a column of a sheet shows, from its first row down.
+func columnShown(t *testing.T, file []byte, sheet, column int) string {
+	t.Helper()
+	book, err := sheetproof.Read(t.Context(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := book.Sheets[sheet]
+	var out []string
+	for row := 1; row <= s.Used.Row2; row++ {
+		out = append(out, s.Shows(column, row))
+	}
+	return strings.Join(out, " ")
 }
