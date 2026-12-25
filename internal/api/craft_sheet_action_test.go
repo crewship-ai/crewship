@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/craftapps"
@@ -94,6 +95,68 @@ func TestSheetPersonLines(t *testing.T) {
 			a.Attempt = "unique-2345"
 			if w := s.lineAction(token, gen, "", &a); w.Code != 409 || engine.runs != 1 || s.head() != 3 {
 				t.Fatalf("stale request %d runs %d", w.Code, engine.runs)
+			}
+			a.Action, a.Range, a.Sheet, a.UndoOf, a.Base = "undo", "", "", got.Operation, "3"
+			if tc.name == "insert_columns" {
+				s.savedBy("agent:later", 3)
+				a.Base = "4"
+				if w := s.lineAction(token, gen, "", &a); w.Code != 409 || s.head() != 4 {
+					t.Fatalf("undo over agent %d %s", w.Code, w.Body)
+				}
+				return
+			}
+			undo := s.lineAction(token, gen, "", &a)
+			if undo.Code != 201 || s.head() != 4 || !bytes.Contains(undo.Body.Bytes(), []byte(craftContentHash(personLineBook(t, "2", "B")))) {
+				t.Fatalf("undo %d %s", undo.Code, undo.Body)
+			}
+			var audits int
+			if err := s.f.rig.db.QueryRow("SELECT count(*) FROM audit_logs WHERE entity_id='sheet-own' AND action=? AND json_extract(metadata,'$.version') IN ('3','4')", auditActionCraftSheetSaved).Scan(&audits); err != nil || audits != 2 {
+				t.Fatalf("audits %d %v", audits, err)
+			}
+
+		})
+	}
+}
+
+func TestSheetPersonRefusesUnsafeChanges(t *testing.T) {
+	for _, name := range []string{"import", "protected", "agent", "wrong output", "wrong session", "revoked"} {
+		t.Run(name, func(t *testing.T) {
+			before := personLineBook(t, "2", "B")
+			if name == "protected" {
+				before = craftRezip(t, before, craftReplaceIn("xl/worksheets/sheet1.xml", "</sheetData>", `</sheetData><sheetProtection sheet="1"/>`), nil)
+			}
+			engine := &lineTestEngine{next: personLineBook(t, "3", "B")}
+			fixture := editScenarioMadeHere
+			if name == "import" {
+				fixture = editScenario
+			}
+			s, _, b, _ := fixture(t, before, engine)
+			s.m.config.SheetEdit = func(CraftNativeDocumentProfile) sheetedit.Engine { return engine }
+			adm := s.realtimeAdmission()
+			token := adm.SessionToken
+			entry := s.m.human.sessionsByHash[sha256.Sum256([]byte(token))]
+			a := sheetActionRequest{Session: entry.id, Pin: mooring.NewNativeStore(nil, s.store).EnginePin(), Base: strconv.FormatInt(b.Document.Head, 10), Attempt: "attempt-0001", Action: "insert_rows", Sheet: "Sheet1", Range: "1"}
+			want, head := 422, b.Document.Head
+			switch name {
+			case "import", "protected":
+				if w := s.lineAction(token, "1", "", nil); w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"available":false`)) {
+					t.Fatalf("availability %d %s", w.Code, w.Body)
+				}
+			case "agent":
+				engine.during = func() { s.savedBy("agent:other", 2) }
+				want, head = 409, 3
+			case "wrong output":
+				engine.next = personLineBook(t, "4", "B")
+			case "wrong session":
+				a.Session = "other"
+				want = 400
+			case "revoked":
+				engine.during = func() { s.m.human.mu.Lock(); defer s.m.human.mu.Unlock(); delete(s.m.human.sessionsByID, entry.id) }
+				want = 403
+			}
+			w := s.lineAction(token, "1", "", &a)
+			if w.Code != want || s.head() != head {
+				t.Fatalf("got %d %s head %d", w.Code, w.Body, s.head())
 			}
 		})
 	}

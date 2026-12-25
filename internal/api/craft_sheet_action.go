@@ -13,6 +13,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/sheetedit"
+	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
 type sheetActionRequest struct {
@@ -23,12 +24,19 @@ type sheetActionRequest struct {
 	Action  string `json:"action"`
 	Sheet   string `json:"sheet"`
 	Range   string `json:"range"`
+	UndoOf  string `json:"undoOf,omitempty"`
 	Count   *int   `json:"count,omitempty"`
 }
 
 var sheetLineActions = [...]string{"insert_rows", "delete_rows", "insert_columns", "delete_columns"}
 
 func (a sheetActionRequest) plan() (sheetedit.Request, error) {
+	if a.Action == "undo" && strings.HasPrefix(a.UndoOf, "lines:sha256:") && a.Range == "" && a.Sheet == "" && a.Count == nil {
+		return sheetedit.Request{}, nil
+	}
+	if a.UndoOf != "" {
+		return sheetedit.Request{}, mooring.ErrInvalid
+	}
 	var item any
 	switch a.Action {
 	case "insert_rows", "insert_columns":
@@ -207,58 +215,95 @@ func (d *craftNativeDocumentsHTTP) sheetAction(w http.ResponseWriter, r *http.Re
 		}
 	}
 	if !post {
+		var sheets []string
+		if reason == "" {
+			book, err := sheetproof.Read(ctx, f.Content)
+			if err == nil && book.Fixed == "" {
+				for _, sheet := range book.Sheets {
+					if !sheet.Hidden && !sheet.Locks.On {
+						sheets = append(sheets, sheet.Name)
+					}
+				}
+			}
+			if len(sheets) == 0 {
+				reason = "No visible, unprotected sheet supports row or column changes."
+			}
+		}
 		actions := map[string]any{}
 		for _, name := range sheetLineActions {
 			actions[name] = map[string]any{"available": reason == "", "reason": reason}
 		}
-		writeJSON(w, 200, map[string]any{"version": strconv.FormatInt(state.LatestVersion, 10), "actions": actions})
+		writeJSON(w, 200, map[string]any{"version": strconv.FormatInt(state.LatestVersion, 10), "actions": actions, "sheets": sheets})
 		return
 	}
 	if reason != "" {
 		replyCode(w, 422, "action_unavailable", reason)
 		return
 	}
-	active, cancel := context.WithTimeout(ctx, craftNativeChatRunEngineWindow)
-	defer cancel()
-	result, err := plan.Apply(active, engine, f.Content)
-	if err != nil {
-		var problem *sheetedit.Problem
-		if errors.As(err, &problem) {
-			replyCode(w, 422, "action_refused", problem.Why)
-		} else {
-			replyCode(w, 422, "action_refused", "The workbook change could not be verified.")
+	source := craftSheetSavedByEditor
+	var candidate []byte
+	if a.Action == "undo" {
+		// Only the predecessor of this person's own action, still at the head.
+		var previous int64
+		err = d.human.pages.db.QueryRowContext(ctx, `SELECT base_version FROM craft_version_ops WHERE workspace_id=? AND page_id=? AND version=? AND actor_kind='human' AND actor_id=? AND operation_id=? AND engine_pin=?`, e.scope.WorkspaceID, e.scope.ArtifactID, base, e.source.UserID, a.UndoOf, s.EnginePin()).Scan(&previous)
+		if errors.Is(err, sql.ErrNoRows) {
+			craftNativeDocumentError(w, artifacts.ErrVersionConflict)
+			return
 		}
-		return
+		if err != nil {
+			craftNativeDocumentError(w, err)
+			return
+		}
+		candidate, ok = craftWorkbookVersionFile(ctx, s, e, previous)
+		if !ok {
+			replyCode(w, 409, "cannot_undo", "The preceding version is unavailable.")
+			return
+		}
+		source = craftSheetSavedByUndo
+	} else {
+		active, cancel := context.WithTimeout(ctx, craftNativeChatRunEngineWindow)
+		defer cancel()
+		result, err := plan.Apply(active, engine, f.Content)
+		if err != nil {
+			var problem *sheetedit.Problem
+			if errors.As(err, &problem) {
+				replyCode(w, 422, "action_refused", problem.Why)
+			} else {
+				replyCode(w, 422, "action_refused", "The workbook change could not be verified.")
+			}
+			return
+		}
+		candidate = result.File
 	}
-	hash := craftContentHash(result.File)
+	hash := craftContentHash(candidate)
 	if hash == craftContentHash(f.Content) {
 		replyCode(w, 422, "unchanged", "The action would not change the workbook.")
 		return
 	}
-	upload, err := s.ReserveUpload(ctx, e.scope, craftNativeReservation(int64(len(result.File))))
+	upload, err := s.ReserveUpload(ctx, e.scope, craftNativeReservation(int64(len(candidate))))
 	if err != nil {
 		craftNativeDocumentError(w, err)
 		return
 	}
 	defer upload.Close()
 	record := func(ctx context.Context, tx *sql.Tx, rc artifacts.VersionReceipt, native []byte) error {
-		if err := craftSheetRecord(e.scope, e.application, e.source.UserID, craftSheetSavedByEditor)(ctx, tx, rc, native); err != nil {
+		if err := craftSheetRecord(e.scope, e.application, e.source.UserID, source)(ctx, tx, rc, native); err != nil {
 			return err
 		}
 		return recordCraftVersionOps(ctx, tx, craftVersionOps{WorkspaceID: e.scope.WorkspaceID, PageID: e.scope.ArtifactID, Version: rc.Version, BaseVersion: base, ActorKind: "human", ActorID: e.source.UserID, ChatID: e.chatID, OperationID: op, EnginePin: s.EnginePin(), Calculate: "calculated", Ops: craftWorkbookTouchedUnknown(), Digest: digest})
 	}
 	var saved mooring.NativeSaveReceipt
 	if e.chatID != "" {
-		saved, err = s.SaveConcurrentWorkbook(upload.Context(ctx), l, base, op, hash, result.File, record, nil)
+		saved, err = s.SaveConcurrentWorkbook(upload.Context(ctx), l, base, op, hash, candidate, record, nil)
 	} else {
-		saved, err = s.SaveAttemptRecorded(upload.Context(ctx), l, base, op, hash, result.File, attempt, record)
+		saved, err = s.SaveAttemptRecorded(upload.Context(ctx), l, base, op, hash, candidate, attempt, record)
 	}
 	if err != nil {
 		craftNativeDocumentError(w, err)
 		return
 	}
-	if d.computed != nil {
-		d.computed(profile, result.File)
+	if source == craftSheetSavedByEditor && d.computed != nil {
+		d.computed(profile, candidate)
 	}
 	writeJSON(w, 201, sheetActionReceipt{saved.Version, a.Base, hash, op})
 }
