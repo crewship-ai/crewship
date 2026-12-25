@@ -266,26 +266,29 @@ func TestLimitsOfScalesFollowTheirSheet(t *testing.T) {
 // A text can name a sheet wherever the workbook holds a formula. Such a formula
 // is as it was after a sheet got another name, and reads nothing.
 func TestRenamingRefusesIndirectEverywhere(t *testing.T) {
-	const reads = `INDIRECT("Přehled!$B$3")`
 	renamed := Change{Sheets: []Sheet{{Name: "Data", From: "Data"}, {Name: "Souhrn", From: "Přehled"}}}
 	rename := []string{wb, `name="Přehled"`, `name="Souhrn"`}
 	const setup = `<pageSetup orientation="landscape"/>`
-	for name, with := range map[string][]string{
-		"a cell":                {s2, `<f>IF(1,"Data!B5","")</f>`, `<f>` + reads + `</f>`},
-		"a conditional format":  {s1, setup, `<conditionalFormatting sqref="B2:B4"><cfRule type="expression" dxfId="0" priority="9"><formula>` + reads + `</formula></cfRule></conditionalFormatting>` + setup},
-		"a validation":          {s1, `</dataValidations>`, `<dataValidation type="list" sqref="E2:E4"><formula1>` + reads + `</formula1></dataValidation></dataValidations>`},
-		"a validation's end":    {s1, `</dataValidations>`, `<dataValidation type="whole" sqref="E2:E4"><formula1>1</formula1><formula2>` + reads + `</formula2></dataValidation></dataValidations>`},
-		"a defined name":        {wb, `</definedNames>`, `<definedName name="Zdroj">` + reads + `</definedName></definedNames>`},
-		"a chart":               {"xl/charts/chart1.xml", `<c:f>Data!$B$1</c:f>`, `<c:f>` + reads + `</c:f>`},
-		"a column of a table":   {"xl/tables/table1.xml", `</tableColumns>`, `<tableColumn id="9" name="X"><calculatedColumnFormula>` + reads + `</calculatedColumnFormula></tableColumn></tableColumns>`},
-		"the total of a column": {"xl/tables/table1.xml", `</tableColumns>`, `<tableColumn id="9" name="X"><totalsRowFormula>` + reads + `</totalsRowFormula></tableColumn></tableColumns>`},
-	} {
-		base := pack(t, edit(t, simpleBook(t), with...))
-		if err := Compare(t.Context(), base, base, Change{}); err != nil {
-			t.Errorf("%s, nothing changed: %v", name, err)
-		}
-		if Compare(t.Context(), base, pack(t, edit(t, edit(t, simpleBook(t), with...), rename...)), renamed) == nil {
-			t.Errorf("%s: a sheet was renamed under INDIRECT", name)
+	// A program may leave blanks before the bracket, and the call is still one.
+	for _, reads := range []string{`INDIRECT("Přehled!$B$3")`, `INDIRECT  ("Přehled!$B$3")`} {
+		for name, with := range map[string][]string{
+			"a cell":                {s2, `<f>IF(1,"Data!B5","")</f>`, `<f>` + reads + `</f>`},
+			"a conditional format":  {s1, setup, `<conditionalFormatting sqref="B2:B4"><cfRule type="expression" dxfId="0" priority="9"><formula>` + reads + `</formula></cfRule></conditionalFormatting>` + setup},
+			"a limit of a scale":    {s1, setup, colourScale(strings.ReplaceAll(reads, `"`, `&quot;`))},
+			"a validation":          {s1, `<dataValidations count="1">`, `<dataValidations count="2">`, s1, `</dataValidations>`, `<dataValidation type="list" sqref="E2:E4"><formula1>` + reads + `</formula1></dataValidation></dataValidations>`},
+			"a validation's end":    {s1, `<dataValidations count="1">`, `<dataValidations count="2">`, s1, `</dataValidations>`, `<dataValidation type="whole" sqref="E2:E4"><formula1>1</formula1><formula2>` + reads + `</formula2></dataValidation></dataValidations>`},
+			"a defined name":        {wb, `</definedNames>`, `<definedName name="Zdroj">` + reads + `</definedName></definedNames>`},
+			"a chart":               {"xl/charts/chart1.xml", `<c:f>Data!$B$1</c:f>`, `<c:f>` + reads + `</c:f>`},
+			"a column of a table":   {"xl/tables/table1.xml", `</tableColumns>`, `<tableColumn id="9" name="X"><calculatedColumnFormula>` + reads + `</calculatedColumnFormula></tableColumn></tableColumns>`},
+			"the total of a column": {"xl/tables/table1.xml", `</tableColumns>`, `<tableColumn id="9" name="X"><totalsRowFormula>` + reads + `</totalsRowFormula></tableColumn></tableColumns>`},
+		} {
+			base := pack(t, edit(t, simpleBook(t), with...))
+			if err := Compare(t.Context(), base, base, Change{}); err != nil {
+				t.Errorf("%s with %s, nothing changed: %v", name, reads, err)
+			}
+			if Compare(t.Context(), base, pack(t, edit(t, edit(t, simpleBook(t), with...), rename...)), renamed) == nil {
+				t.Errorf("%s: a sheet was renamed under %s", name, reads)
+			}
 		}
 	}
 }
