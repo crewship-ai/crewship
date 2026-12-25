@@ -273,8 +273,8 @@ func TestRenamingRefusesIndirectEverywhere(t *testing.T) {
 	for name, with := range map[string][]string{
 		"a cell":                {s2, `<f>IF(1,"Data!B5","")</f>`, `<f>` + reads + `</f>`},
 		"a conditional format":  {s1, setup, `<conditionalFormatting sqref="B2:B4"><cfRule type="expression" dxfId="0" priority="9"><formula>` + reads + `</formula></cfRule></conditionalFormatting>` + setup},
-		"a validation":          {s1, setup, `<dataValidations count="1"><dataValidation type="list" sqref="D2:D4"><formula1>` + reads + `</formula1></dataValidation></dataValidations>` + setup},
-		"a validation's end":    {s1, setup, `<dataValidations count="1"><dataValidation type="whole" sqref="D2:D4"><formula1>1</formula1><formula2>` + reads + `</formula2></dataValidation></dataValidations>` + setup},
+		"a validation":          {s1, `</dataValidations>`, `<dataValidation type="list" sqref="E2:E4"><formula1>` + reads + `</formula1></dataValidation></dataValidations>`},
+		"a validation's end":    {s1, `</dataValidations>`, `<dataValidation type="whole" sqref="E2:E4"><formula1>1</formula1><formula2>` + reads + `</formula2></dataValidation></dataValidations>`},
 		"a defined name":        {wb, `</definedNames>`, `<definedName name="Zdroj">` + reads + `</definedName></definedNames>`},
 		"a chart":               {"xl/charts/chart1.xml", `<c:f>Data!$B$1</c:f>`, `<c:f>` + reads + `</c:f>`},
 		"a column of a table":   {"xl/tables/table1.xml", `</tableColumns>`, `<tableColumn id="9" name="X"><calculatedColumnFormula>` + reads + `</calculatedColumnFormula></tableColumn></tableColumns>`},
