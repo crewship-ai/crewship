@@ -1,0 +1,1 @@
+- **A reader could silently show an older document during an outage.** PDF, CAD, Fig and App now identify the retained version when updates fail. PDF and CAD switch pages and report the new version to chat only after drawing finishes.

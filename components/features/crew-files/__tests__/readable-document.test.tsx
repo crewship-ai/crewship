@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 const m = vi.hoisted(() => ({
   fetch: vi.fn<(url: string) => Promise<Response>>(),
   application: "cadcraft",
+  delay: false,
+  finish: undefined as (() => void) | undefined,
   failed: undefined as (() => void) | undefined,
 }))
 vi.mock("@/lib/api-fetch", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api-fetch")>(), apiFetch: (url: string) => m.fetch(url) }))
@@ -13,7 +15,11 @@ vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await im
 vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: { id: "page-1", name: "Site plan", nativeCraftApplication: m.application }, loading: false, notFound: false }) }))
 vi.mock("@/components/features/chat/files/authenticated-download", () => ({ AuthenticatedDownload: (p: { children: React.ReactNode }) => <a>{p.children}</a> }))
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({ ArtifactNativeEditor: () => <div data-testid="native-editor" /> }))
-vi.mock("@/components/features/chat/files/pdf-canvas", () => ({ PdfCanvas: (p: { bytes: Uint8Array; onFailed?: () => void }) => { m.failed = p.onFailed; return <div data-testid="pdf">{new TextDecoder().decode(p.bytes)}</div> } }))
+vi.mock("@/components/features/chat/files/pdf-canvas", () => ({ PdfCanvas: (p: { bytes: Uint8Array; onFailed?: () => void; onRendered?: () => void }) => {
+  m.failed = p.onFailed
+  m.finish = p.onRendered
+  if (!m.delay) queueMicrotask(() => p.onRendered?.())
+  return <div data-testid="pdf">{new TextDecoder().decode(p.bytes)}</div> } }))
 
 import { ChatAttachmentOpen, ChatPageDocument } from "../chat-attachment-open"
 import { FIRST_VIEW_MS } from "../readable-document"
@@ -33,7 +39,7 @@ const file = (filename: string) => ({ id: "att-1", chatId: "chat-1", filename, s
 const openFile = (filename: string) => wrap(<ChatAttachmentOpen att={file(filename)} workspaceId="w" agentId="a" onClose={() => {}} />)
 const openPage = (application: string, onClose = vi.fn()) => { m.application = application; wrap(<ChatPageDocument pageId="page-1" chatId="chat-1" workspaceId="w" agentId="a" onClose={onClose} />); return onClose }
 
-beforeEach(() => { m.fetch.mockReset(); m.failed = undefined; resetOpenDocumentsForTest() })
+beforeEach(() => { m.delay = false; m.fetch.mockReset(); m.failed = undefined; resetOpenDocumentsForTest() })
 
 describe("a PDF, a drawing or a design beside the chat", () => {
   for (const [what, open] of [["a chat file", () => openFile("Form.pdf")], ["the agent's document", () => openPage("pdfcraft")]] as const) {
@@ -112,6 +118,31 @@ describe("a PDF, a drawing or a design beside the chat", () => {
     expect(screen.queryByTestId("native-editor")).toBeNull()
   })
 
+  it("reports the painted version to chat while the new PDF is rendering", async () => {
+    serve(1)
+    openPage("cadcraft")
+    await waitFor(() => expect(currentOpenDocument("chat-1")?.version).toBe(1))
+    m.delay = true
+    serve(2)
+    act(() => publishAgentVersion({ pageId: "page-1", version: "2" }))
+    await waitFor(() => expect(screen.getByTestId("pdf")).toHaveTextContent("version 2"))
+    expect(currentOpenDocument("chat-1")?.version).toBe(1)
+    expect(screen.getByTestId("readable-document")).toHaveAttribute("data-version", "1")
+    act(() => m.finish?.())
+    await waitFor(() => expect(currentOpenDocument("chat-1")?.version).toBe(2))
+  })
+
+  it("accepts a new version with the same PDF without waiting for another draw", async () => {
+    serve(1)
+    openPage("pdfcraft")
+    await waitFor(() => expect(currentOpenDocument("chat-1")?.version).toBe(1))
+    m.delay = true
+    serve(2, { pdf: digest(1) })
+    act(() => publishAgentVersion({ pageId: "page-1", version: "2" }))
+    await waitFor(() => expect(currentOpenDocument("chat-1")?.version).toBe(2))
+    expect(m.fetch.mock.calls.filter(([url]) => url.includes("pdf="))).toHaveLength(1)
+  })
+
   it("keeps what it shows through a failed request, and gives way when access ends", async () => {
     serve(1)
     openPage("pdfcraft")
@@ -119,6 +150,7 @@ describe("a PDF, a drawing or a design beside the chat", () => {
     m.fetch.mockResolvedValue(json({}, 500))
     await act(async () => { publishAgentVersion({ pageId: "page-1", version: "2" }) })
     expect(screen.getByTestId("pdf")).toHaveTextContent("version 1")
+    expect(await screen.findByText(/Showing version 1.*Retrying/)).toBeVisible()
     m.fetch.mockResolvedValue(json({}, 404))
     await act(async () => { publishAgentVersion({ pageId: "page-1", version: "3" }) })
     expect(await screen.findByTestId("native-editor")).toBeInTheDocument()

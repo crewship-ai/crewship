@@ -401,6 +401,9 @@ it("keeps the last project through a transient refresh failure", async () => {
   state.snapshot = { data: snap(), isLoading: false, error: err(0, "unavailable"), refetch: vi.fn() }
   render(<ArtifactViewerPanel />)
   expect(screen.getByTitle(/Preview of/)).toBeInTheDocument()
+  expect(screen.getByText(/Updates paused.*version 3/)).toBeVisible()
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(state.snapshot.refetch).toHaveBeenCalledOnce()
 })
 
 for (const phase of ["working", "answered"] as const) {

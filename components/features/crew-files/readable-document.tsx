@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 
 import { PdfCanvas } from "@/components/features/chat/files/pdf-canvas"
@@ -153,24 +153,29 @@ export function ReadableDocument({ workspaceId, pageId, applicationId, name, rev
   // editor: the server says itself when it gives up.
   const unavailable = broken || error instanceof ViewRefused || data?.state === "none" || (waiting && (Boolean(error) || (late && data?.state !== "pending")))
   const sinks = useRef({ onVersion, onUnavailable })
-  useEffect(() => { sinks.current = { onVersion, onUnavailable } })
+  useLayoutEffect(() => { sinks.current = { onVersion, onUnavailable } })
   useEffect(() => { if (unavailable) sinks.current.onUnavailable() }, [unavailable])
-  const version = shown?.version
-  useEffect(() => { sinks.current.onVersion(version) }, [version])
+  const [painted, setPainted] = useState<Extract<Shown, { pdf: string }>>()
+  // Equal digests reuse the canvas. Until a different PDF finishes, keep its
+  // predecessor’s version and drawing warnings together.
+  const visible = shown && "pdf" in shown && painted?.pdf !== shown.pdf ? painted : shown
+  const version = unavailable ? undefined : visible?.version
+  useLayoutEffect(() => { sinks.current.onVersion(version) }, [version])
 
   if (unavailable || !shown) return <p role="status" className="p-4 text-sm text-muted-foreground">Preparing the document…{late && !unavailable && " It shows here by itself. To work in it now, choose Edit."}</p>
   const drawing = applicationId === "cadcraft" ? WORDS.en.drawing : null
-  const notes = drawing && "pdf" in shown ? [drawing.check,
-    shown.missing.length > 0 ? `${drawing.lacks} ${shown.missing.map(([kind, n]) => `${drawing.missing[kind] ?? drawing.missing.other} (${n})`).join(", ")}.` : "",
-    shown.unchecked > 0 ? drawing.unsure(String(shown.unchecked)) : ""].filter(Boolean) : []
+  const notes = drawing && visible && "pdf" in visible ? [drawing.check,
+    visible.missing.length > 0 ? `${drawing.lacks} ${visible.missing.map(([kind, n]) => `${drawing.missing[kind] ?? drawing.missing.other} (${n})`).join(", ")}.` : "",
+    visible.unchecked > 0 ? drawing.unsure(String(visible.unchecked)) : ""].filter(Boolean) : []
   const deck = "deck" in shown ? shown.deck : undefined
   if (deck?.hidden) notes.push(deck.hidden === 1 ? "1 hidden slide is not shown here." : `${deck.hidden} hidden slides are not shown here.`)
   if (deck?.more) notes.push(`The first ${deck.slides} slides are shown.`)
   return <div data-testid="readable-document" data-version={version} className="flex min-h-0 flex-1 flex-col">
-    {data?.state === "pending" && <p role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground">A newer version is being prepared. It shows here by itself.</p>}
+    {error && version && <p role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground">Showing version {version}. We couldn’t check for updates. Retrying…</p>}
+    {!error && data?.state === "pending" && <p role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground">A newer version is being prepared. It shows here by itself.</p>}
     {notes.length > 0 && <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">{notes.join(" ")}</p>}
     {"pdf" in shown
-      ? <PdfCanvas bytes={shown.bytes} words={FILE_WORDS} onFailed={() => setBroken(true)} />
+      ? <PdfCanvas bytes={shown.bytes} words={FILE_WORDS} onRendered={() => setPainted(shown)} onFailed={() => setBroken(true)} />
       : deck
       ? <ol aria-label="Slides" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         <li><img src={shown.picture} alt={`${name}, slide 1`} className={SLIDE} onError={() => setBroken(true)} /></li>
