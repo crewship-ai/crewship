@@ -158,18 +158,20 @@ export function craftActivitySaved(event: Pick<CraftAgentVersionEvent, "app" | "
 // --- The chat beside the document knows the call that runs; the editor of that document shows it. ---
 export interface CraftAgentCall { tool: string; params: Record<string, unknown>; agentName?: string }
 
-const running = new Map<string, Map<string, CraftAgentCall>>()
+const keyOf = (workspaceId: string | undefined, pageId: string) => JSON.stringify([workspaceId, pageId])
+const running = new Map<string, Map<symbol, CraftAgentCall>>()
 const listeners = new Set<() => void>()
 
 /** A call to the document started; the answer ends it. */
-export function noteCraftAgentCall(pageId: string, callId: string, call: CraftAgentCall): () => void {
+export function noteCraftAgentCall(pageId: string, callId: string, call: CraftAgentCall, workspaceId?: string): () => void {
+  pageId = keyOf(workspaceId, pageId)
+  const token = Symbol(callId)
   let calls = running.get(pageId)
   if (!calls) running.set(pageId, calls = new Map())
-  calls.set(callId, call)
+  calls.set(token, call)
   listeners.forEach(tell => tell())
   return () => {
-    if (calls.get(callId) !== call) return
-    calls.delete(callId)
+    calls.delete(token)
     if (calls.size === 0 && running.get(pageId) === calls) running.delete(pageId)
     listeners.forEach(tell => tell())
   }
@@ -180,7 +182,8 @@ export const CRAFT_AGENT_BETWEEN_MS = 20_000
 const between = new Map<string, { agentName?: string }>()
 
 /** The agent's turn goes on and its last step was in this document. Ends with the turn, a step elsewhere, or the time above. */
-export function noteCraftAgentBetween(pageId: string, agentName?: string): () => void {
+export function noteCraftAgentBetween(pageId: string, agentName?: string, workspaceId?: string): () => void {
+  pageId = keyOf(workspaceId, pageId)
   const entry = { agentName }
   const end = () => {
     clearTimeout(timer)
@@ -197,11 +200,11 @@ export function noteCraftAgentBetween(pageId: string, agentName?: string): () =>
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 
 /** The newest running call to this document that has words, as a sentence. */
-export function useCraftAgentActivity(pageId: string, app: string | undefined): string | undefined {
+export function useCraftAgentActivity(pageId: string, app: string | undefined, workspaceId?: string): string | undefined {
   const read = useCallback(() => {
     if (!app) return undefined
-    return [...(running.get(pageId)?.values() ?? [])].map(call => craftActivityRunning(app, call.tool, call.params, call.agentName)).findLast(Boolean)
-  }, [pageId, app])
+    return [...(running.get(keyOf(workspaceId, pageId))?.values() ?? [])].map(call => craftActivityRunning(app, call.tool, call.params, call.agentName)).findLast(Boolean)
+  }, [workspaceId, pageId, app])
   return useSyncExternalStore(subscribe, read, () => undefined)
 }
 
@@ -213,16 +216,16 @@ export const CRAFT_AGENT_LINGER_MS = 4_000
  * One label for as long as the agent works on the document; only its words change. The running step comes first,
  * then the version on its way (`opening`), then that the agent is between two steps, and at the end what it did last.
  */
-export function useCraftAgentLabel(pageId: string, app: string | undefined, opening: string | undefined): string | undefined {
-  const call = useCraftAgentActivity(pageId, app)
+export function useCraftAgentLabel(pageId: string, app: string | undefined, opening: string | undefined, workspaceId?: string): string | undefined {
+  const call = useCraftAgentActivity(pageId, app, workspaceId)
   const pausing = useSyncExternalStore(subscribe, useCallback(() => {
-    const entry = between.get(pageId)
+    const entry = between.get(keyOf(workspaceId, pageId))
     return entry && `${named(entry.agentName)} is working on this ${app === "gridcraft" ? "Sheet" : "document"}…`
-  }, [pageId, app]), () => undefined)
+  }, [workspaceId, pageId, app]), () => undefined)
   const now = call ?? opening ?? pausing
   const last = useRef<string | undefined>(undefined)
   const [lingering, setLingering] = useState<string>()
-  useLayoutEffect(() => { last.current = undefined; setLingering(undefined) }, [pageId])
+  useLayoutEffect(() => { last.current = undefined; setLingering(undefined) }, [workspaceId, pageId, app])
   useLayoutEffect(() => {
     if (call) last.current = undefined
     if (opening) last.current = opening.endsWith(OPENING) ? opening.slice(0, -OPENING.length) : undefined

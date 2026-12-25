@@ -223,16 +223,16 @@ describe('agent presence in a chat workbook',()=>{
   const call={tool:'insert_chart',params:{},agentName:'Morgan'}
   let end=()=>{},other=()=>{}
   try{
-   act(()=>{other=noteCraftAgentCall('other-page','other',call)})
+   act(()=>{other=noteCraftAgentCall('other-page','other',call, "diagnostic-workspace")})
    expect(label()).toHaveTextContent('Morgan is editing…')
-   act(()=>{end=noteCraftAgentCall('diagnostic-page','chart',call)})
+   act(()=>{end=noteCraftAgentCall('diagnostic-page','chart',call, "diagnostic-workspace")})
    expect(label()).toHaveTextContent('Morgan is adding a chart…')
    act(()=>receive('sheet_agent_presence',presenceEvent('write-1','B8','write')))
    expect(label()).toHaveTextContent('Morgan is adding a chart…')
    expect(presenceFrames().at(-1)).toMatchObject({actors:[{activityId:'write-1'}]})
    act(()=>end())
    expect(label()).toHaveTextContent('Morgan is editing…')
-   act(()=>{end=noteCraftAgentCall('diagnostic-page','cell',{...call,tool:'set_cell'})})
+   act(()=>{end=noteCraftAgentCall('diagnostic-page','cell',{...call,tool:'set_cell'}, "diagnostic-workspace")})
    expect(label()).toHaveTextContent('Morgan is writing a cell…')
    await act(async()=>receive('session_retired',{delivery:'stopped',draft:'purge',reason:'read_revoked'}))
    expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()

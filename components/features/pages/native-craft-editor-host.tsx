@@ -2735,11 +2735,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   info={openedFile?<>{savedValues&&<p>{SAVED_VALUES_HINT}</p>}<p>{SHEET_SAVES_CELLS}</p></>:undefined} infoLabel={savedValues?SAVED_VALUES:'What saving keeps'} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
  // A running tool names the change. Otherwise keep the live presence or the editor's opening notice.
  const openingNotice=agentWorking?agentSaved??(applicationId==='wordcraft'?'The agent changed the document. Opening the new version…':'The agent is changing the Sheet…'):undefined
- const agentLabel=useCraftAgentLabel(pageId,applicationId,realtimeSheet?presenceNotice:openingNotice)
+ const agentLabel=useCraftAgentLabel(pageId,applicationId,realtimeSheet?presenceNotice:openingNotice,workspaceId)
  const shownChange=readVerified&&!connectionRetired&&!offerWithdrawn&&!accessCheck&&!editorHidden?agentChange:undefined
  const word=applicationId==='wordcraft'
  const wordActivity=word&&readVerified&&view.can_edit===true&&!connectionRetired&&!offerWithdrawn&&!accessCheck&&!editorHidden&&!error&&!hostRetiring
- const runningWord=useCraftAgentActivity(pageId,wordActivity?'wordcraft':undefined)
+ const runningWord=useCraftAgentActivity(pageId,wordActivity?'wordcraft':undefined,workspaceId)
  const wordLine=<AgentActivityLine key={identityKey} text={wordActivity?runningWord??shownChange?.text??agentLabel:undefined} saved={!runningWord&&!!shownChange}/>
  const shownPresence=realtimeSheet&&readVerified&&!connectionRetired
   ?sheetWaits??agentLabel??(agentActive?`${agentName?.trim()||'The agent'} is editing…`:undefined)

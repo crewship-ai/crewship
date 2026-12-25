@@ -234,7 +234,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
   const [agentNote, setAgentNote] = React.useState<string>()
   // What the agent changed in the version that is on its way here.
   const [agentSaved, setAgentSaved] = React.useState<string>()
-  const agentLabel = useCraftAgentLabel(pageId, applicationId, agentSaved)
+  const agentLabel = useCraftAgentLabel(pageId, applicationId, agentSaved, workspaceId)
   const control = React.useRef<{ take: () => void; release: () => void; download: () => void; original: () => void; mine: (file: Uint8Array) => void; present: () => void; endShow: () => void; handOver: () => void; keepEditing: () => void
     versions: (signal: AbortSignal) => ReturnType<NativeDocumentClient["versions"]>; restore: (version: string) => void; downloadVersion: (version: string) => void } | null>(null)
   const leave = React.useRef<() => Promise<NativeLeaveOutcome>>(async () => ({ state: "left" }))

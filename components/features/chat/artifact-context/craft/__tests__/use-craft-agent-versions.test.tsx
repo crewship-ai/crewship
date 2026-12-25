@@ -93,3 +93,18 @@ it("a craft_call is said while it runs, in the document it names, and only from 
   rerender({ tools: [{ call: step(comment, "c3") }], live: false })
   expect(shown.current[0]).toBeUndefined()
 })
+
+it("tracks simultaneous calls per workspace and document and clears each finished step", () => {
+  const step = (id: string, doc: string) => ({ id, type: "tool_call", content: "craft_call", metadata: { input: { doc, tool: "rewrite_paragraph", params: { paragraph: 0 } } } }) as unknown as TurnPart
+  const a = { call: step("a", "first") }, b = { call: step("b", "second") }
+  const running = "Alex is rewriting block 1…"
+  const { result: shown, rerender } = renderHook(({ tools, live }) => {
+    useRunningCraftCall(tools, live, "Alex", "work")
+    return [useCraftAgentActivity("first", "wordcraft", "work"), useCraftAgentActivity("second", "wordcraft", "work"), useCraftAgentActivity("first", "wordcraft", "other")]
+  }, { initialProps: { tools: [a, b], live: true } })
+  expect(shown.current).toEqual([running, running, undefined])
+  rerender({ tools: [b], live: true })
+  expect(shown.current).toEqual([undefined, running, undefined])
+  rerender({ tools: [b], live: false })
+  expect(shown.current).toEqual([undefined, undefined, undefined])
+})

@@ -33,27 +33,28 @@ export function useOpenChangedDocument(tools: readonly { call: TurnPart; result?
   }, [last?.pageId, last?.version, panel?.noteChanged, panel?.noteDocument]) // eslint-disable-line react-hooks/exhaustive-deps -- once per saved change
 }
 
-/** The craft_call that runs now is said in the open editor of the document it names. */
-export function useRunningCraftCall(tools: readonly { call: TurnPart; result?: TurnPart }[], live: boolean, agentName?: string) {
-  const call = live ? tools.findLast(({ call, result }) => isTool(toolName(call), "craft_call") && !toolOutcomeOf(call, result)
-    && (!call.activity || call.activity.state === "running"))?.call : undefined
-  const input = call && toolInputOf(call)
-  // Without doc the call names no document here; copy_as leaves this one as it is.
-  const step = input && typeof input.doc === "string" && typeof input.tool === "string" && !input.copy_as
-    ? { doc: input.doc, tool: input.tool, params: input.params && typeof input.params === "object" ? input.params as Record<string, unknown> : {} } : undefined
-  const key = step && JSON.stringify([call!.id, step.doc, step.tool, step.params.page, step.params.slide, step.params.paragraph, step.params.after, agentName])
+/** Each active call belongs to its own document, even within a single turn. */
+export function useRunningCraftCall(tools: readonly { call: TurnPart; result?: TurnPart }[], live: boolean, agentName?: string, workspaceId?: string) {
+  const steps = live ? tools.flatMap(({ call, result }) => {
+    if (!isTool(toolName(call), "craft_call") || toolOutcomeOf(call, result) || (call.activity && call.activity.state !== "running")) return []
+    const { doc, tool, params, copy_as } = toolInputOf(call)
+    if (typeof doc !== "string" || !doc || typeof tool !== "string" || copy_as) return []
+    const { page, slide, paragraph, after } = (params ?? {}) as Record<string, unknown>
+    return [{ id: call.id, doc, tool, params: { page, slide, paragraph, after } }]
+  }) : []
+  const key = JSON.stringify(steps)
   useEffect(() => {
-    if (step && call) return noteCraftAgentCall(step.doc, call.id, { tool: step.tool, params: step.params, agentName })
-  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps -- once per running call
-  // A step just ended and the turn goes on: the agent is still at the document of its last step.
-  const pair = live && !call ? tools.findLast(({ call }) => call.type === "tool_call") : undefined
+    const ends = steps.map(step => noteCraftAgentCall(step.doc, step.id, { tool: step.tool, params: step.params, agentName }, workspaceId))
+    return () => ends.forEach(end => end())
+  }, [key, workspaceId, agentName]) // eslint-disable-line react-hooks/exhaustive-deps -- key contains only the displayed step fields
+  const pair = live && !steps.length ? tools.findLast(({ call }) => call.type === "tool_call") : undefined
   const outcome = pair && toolOutcomeOf(pair.call, pair.result)
   const last = outcome && !outcome.isError && toolResultJSON(outcome)?.status === "saved" ? pair?.call : undefined
   const at = last && isTool(toolName(last), "craft_call") ? toolInputOf(last) : undefined
   const doc = at && typeof at.doc === "string" && typeof at.tool === "string" && !at.copy_as ? at.doc : undefined
   useEffect(() => {
-    if (doc) return noteCraftAgentBetween(doc, agentName)
-  }, [doc, last?.id, agentName])
+    if (doc) return noteCraftAgentBetween(doc, agentName, workspaceId)
+  }, [doc, last?.id, agentName, workspaceId])
 }
 
 export function useCraftAgentVersions(tools: readonly { call: TurnPart; result?: TurnPart }[]) {

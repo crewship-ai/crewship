@@ -2162,7 +2162,7 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   await waitFor(()=>expect(within(toolbar).getByRole("button",{name:"Edit"})).toBeEnabled())
   let end=()=>{}
   try{
-   act(()=>{end=noteCraftAgentCall('p','running',{tool:'rewrite_paragraph',params:{paragraph:2},agentName:'Alex'})})
+   act(()=>{end=noteCraftAgentCall('p','running',{tool:'rewrite_paragraph',params:{paragraph:2},agentName:'Alex'}, "w")})
    await waitFor(()=>expect(toolbar.querySelector('[data-testid="agent-working"]')).toHaveTextContent('Alex is rewriting block 3…'))
   }finally{act(()=>end())}
   expect(toolbar).not.toHaveTextContent('rewriting')
@@ -2171,10 +2171,10 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   mount();await ready()
   const pill=()=>screen.queryByTestId('agent-working')
   let end=()=>{}
-  act(()=>{end=noteCraftAgentCall('p','call-1',{tool:'insert_paragraph',params:{},agentName:'Alex'})})
+  act(()=>{end=noteCraftAgentCall('p','call-1',{tool:'insert_paragraph',params:{},agentName:'Alex'}, "w")})
   expect(pill()).toHaveTextContent('Alex is adding a paragraph…')
   act(()=>end());expect(pill()).toBeNull()
-  act(()=>{end=noteCraftAgentCall('p','call-2',{tool:'read_document',params:{},agentName:'Alex'})})
+  act(()=>{end=noteCraftAgentCall('p','call-2',{tool:'read_document',params:{},agentName:'Alex'}, "w")})
   expect(pill()).toBeNull();act(()=>end())
   const create=m.createPort.getMockImplementation()!
   m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(new Promise(()=>{}));return port})

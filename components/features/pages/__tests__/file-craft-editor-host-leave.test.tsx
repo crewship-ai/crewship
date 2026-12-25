@@ -591,7 +591,7 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     afterEach(() => act(() => end()))
     const agent = () => screen.queryByTestId("agent-working")
     const works = () => {
-      act(() => { end = noteCraftAgentBetween("p", "Alex") })
+      act(() => { end = noteCraftAgentBetween("p", "Alex", "w") })
       expect(agent()).toHaveTextContent("Alex is working on this document…")
     }
 

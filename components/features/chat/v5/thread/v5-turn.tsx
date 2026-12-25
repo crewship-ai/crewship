@@ -239,7 +239,7 @@ function AssistantTurn(props: V5TurnProps) {
   useRunningAppPublish(grouped.flatMap(node => node.kind === "artifact" ? [node.tool] : node.kind === "activity" ? node.tools : []), workspaceId, streaming && !stopping)
   useCraftAgentVersions(craftTools)
   useOpenChangedDocument(craftTools, streaming)
-  useRunningCraftCall(craftTools, streaming, agentName)
+  useRunningCraftCall(craftTools, streaming && !stopping, agentName, workspaceId)
   const { runId } = turn
   useEffect(() => { if (streaming && runId) noteLiveRun(runId) }, [streaming, runId])
 
