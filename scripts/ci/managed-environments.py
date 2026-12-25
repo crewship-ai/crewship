@@ -196,13 +196,16 @@ CLEANUP_TEST = 'TestCrewCredentialRemovalGateDockerReplay'
 REQUIRED.add((PREFIX + 'internal/api', CLEANUP_TEST))
 HOST_UID = 65534
 CHAT_TEST = 'TestNativeChatJournalDocker'
+RESTART_TEST = 'TestRestartCrewAgents_RealDocker'
 REQUIRED.add((PREFIX + 'internal/api', CHAT_TEST))
+REQUIRED.add((PREFIX + 'internal/api', RESTART_TEST))
 
 
 def chat_command(go_binary='go'):
-    # The test executes its own static binary in the preloaded Alpine image.
+    # Both use the preloaded Alpine image. Reuse the static API binary
+    # the chat test already needs instead of compiling the package twice.
     return ['env', 'CGO_ENABLED=0', go_binary, 'test', '-tags', 'artifact_project_browser,native_chat',
-            '-p', '1', '-count=1', '-timeout=3m', '-json', '-run', '^' + CHAT_TEST + '$', './internal/api']
+            '-p', '1', '-count=1', '-timeout=3m', '-json', '-run', '^(' + CHAT_TEST + '|' + RESTART_TEST + ')$', './internal/api']
 
 
 def cleanup_command(go_binary='go'):
@@ -393,11 +396,12 @@ def main():
         run_suite([export_command(go_binary)])
         chat = read_suite([chat_command(go_binary)])
         collect(chat)
-        actions = [e['Action'] for e in chat[0]
-                   if (e.get('Package'), e.get('Test')) == (PREFIX + 'internal/api', CHAT_TEST)]
-        if actions != ['run', 'pass']:
-            print(f'ERROR: expected run then pass from the {CHAT_TEST} process', file=sys.stderr)
-            code = 1
+        for name in (CHAT_TEST, RESTART_TEST):
+            actions = [e['Action'] for e in chat[0]
+                       if (e.get('Package'), e.get('Test')) == (PREFIX + 'internal/api', name)]
+            if actions != ['run', 'pass']:
+                print(f'ERROR: expected run then pass for {name} from the managed API process', file=sys.stderr)
+                code = 1
         run_suite(commands(go_binary))
         with prepared_host_commands(go_binary) as suite:
             run_suite(suite)
