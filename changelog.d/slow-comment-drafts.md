@@ -1,0 +1,1 @@
+- **"Private draft could not be opened" on a busy computer.** A stored comment that took longer than two seconds to read showed an error, also to people who had no draft, and locked the comment field until the page was reopened. Crewship now keeps reading quietly and explains only after half a minute why comments cannot be written yet.

@@ -4,7 +4,8 @@ vi.mock("@/lib/local-draft-seal", () => ({
  forgetLocalDraftPage() {}, isSealedLocalDraft: () => true, LocalDraftReadRevoked: class extends Error {},
 }))
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { setArtifactDraftStore } from "@/lib/artifact-drafts"
 import * as Y from "yjs"
 import { DesignEditor } from "../design-editor"
 import { designNodes, upsertDesignNode } from "../design-document"
@@ -519,4 +520,26 @@ describe("Design conflict notice",()=>{
   render(<DesignEditor workspaceId="workspace" slug="shop"/>)
   expect(screen.getByRole("button",{name:"Restore this text"})).toBeDisabled()
  })
+})
+
+it("opens a stored comment that is slow to read instead of locking the field for good", async () => {
+ vi.useFakeTimers(); state.user = true
+ let slow = true
+ setArtifactDraftStore({
+  capture: async () => [], removeCaptured: async () => {}, put: async () => {}, delete: async () => {}, purge: async () => {},
+  get: async row => { if (slow) throw new Error("too slow"); return row[1] === "design-comment" ? "Stored comment" : undefined },
+ })
+ const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+ try {
+  render(<DesignEditor workspaceId="workspace" slug="shop" />)
+  await wait(3_000)
+  expect(screen.getByLabelText("Comment for agent")).toBeDisabled()
+  expect(screen.queryByText(/could not be opened|written here yet/)).toBeNull()
+  await wait(28_000)
+  expect(screen.getByText(/Comments can't be written here yet/)).toBeInTheDocument()
+  slow = false
+  await wait(20_000)
+  expect(screen.getByLabelText("Comment for agent")).toHaveValue("Stored comment")
+  expect(screen.queryByText(/written here yet/)).toBeNull()
+ } finally { setArtifactDraftStore(undefined); vi.useRealTimers() }
 })

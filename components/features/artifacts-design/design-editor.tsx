@@ -6,7 +6,7 @@ import { ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronLeft, ChevronRight,
 import * as Y from "yjs"
 import { useArtifactAgentDispatch } from "@/hooks/use-artifact-agent-dispatch"
 import { useSessionSafe } from "@/hooks/use-auth"
-import { artifactDraftKey, loadArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision } from "@/lib/artifact-drafts"
+import { artifactDraftKey, openArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision } from "@/lib/artifact-drafts"
 import { artifactsDesignHideLock, artifactsDesignPrototype, artifactsDesignShapeStyle, artifactsDesignTextStyle } from "@/lib/feature-flags"
 import { Button } from "@/components/ui/button"
 import { CreateSurface, CreateSurfaceBody, CreateSurfaceField, CreateSurfaceFooter, CreateSurfaceHeader } from "@/components/layout/create-surface"
@@ -104,9 +104,9 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  useEffect(()=>{continueEpoch.current++;setContinueOpen(false);setContinuing(false);setContinued(null);setContinueError("");return()=>{continueEpoch.current++}},[continueScope])
  const agent = useArtifactAgentDispatch(workspaceId, design.query.data?.page_id, design.query.data?.origin, Boolean(design.query.data?.can_edit && !design.query.isError), "design")
  useEffect(() => {
-  let active = true
-  if (commentKey) void loadArtifactDraft(commentKey).then(text => { if (active) setDraftState({ key: commentKey, text }) }, () => { if (active) setCommentError("Private draft could not be opened. Your stored copy is retained; reconnect and reopen.") })
-  return () => { active = false }
+  if (!commentKey) return
+  return openArtifactDraft(commentKey, { read: text => { setCommentError(""); setDraftState({ key: commentKey, text }) },
+   failed: () => setCommentError("Comments can't be written here yet: the drafts stored in this browser did not open. Nothing was deleted, and Crewship keeps trying.") })
  }, [commentKey])
  const changeDraft = (value: string) => {
   if (!commentKey || draftState.key !== commentKey) return

@@ -6,7 +6,7 @@ vi.mock("@/lib/local-draft-seal", () => ({
 import { act, cleanup, fireEvent, render as renderPlain, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { ReactElement } from "react"
-import { purgeOtherArtifactDrafts, setArtifactDraftStore } from "@/lib/artifact-drafts"
+import { purgeOtherArtifactDrafts, setArtifactDraftStore, suspendOtherArtifactDrafts } from "@/lib/artifact-drafts"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "../../projects/types"
 import type { ArtifactViewerTarget } from "../../projects/artifact-viewer-context"
@@ -895,4 +895,60 @@ it("draws what the entry point names, never HTML that lies beside app.json", asy
   const own = show("index.html", app, html("index.html"))
   await waitFor(() => expect(own.container.querySelector("iframe")).not.toBeNull())
   expect(screen.queryByText(/^App (Houses|refused)$/)).toBeNull()
+})
+
+it("opens a stored comment that is slow to read without a word, for its own author only", async () => {
+  vi.useFakeTimers()
+  const mine = JSON.stringify(["author", "artifact-viewer-comment", "ws1", "p1"])
+  const disk = new Map([[mine, "Stored comment"]])
+  let slow = true
+  setArtifactDraftStore({
+    capture: async () => [], removeCaptured: async () => {},
+    get: async row => { if (slow) throw new Error("too slow"); return disk.get(JSON.stringify(row)) },
+    put: async (row, text) => { disk.set(JSON.stringify(row), text) },
+    delete: async row => { disk.delete(JSON.stringify(row)) }, purge: async () => { disk.clear() },
+  })
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const signIn = async (person: string) => { state.userId = person; await suspendOtherArtifactDrafts(person) }
+  const box = () => screen.getByRole("textbox", { name: "Comment" })
+  const words = /Comments can't be written here yet/
+  try {
+    await signIn("author")
+    const view = render(<ArtifactViewerPanel />)
+    await wait(3_000)
+    expect(screen.queryByText(/could not be opened|written here yet/)).toBeNull()
+    selectHero()
+    expect(box()).toBeDisabled()
+    await wait(28_000)
+    expect(screen.getByText(words)).toBeInTheDocument()
+    expect(box()).toBeDisabled()
+    // Someone else signs in while the read is still being repeated.
+    await signIn("next-person")
+    view.rerender(<ArtifactViewerPanel />)
+    expect(screen.queryByText(words)).toBeNull()
+    slow = false
+    await wait(30_000)
+    view.unmount()
+    const next = render(<ArtifactViewerPanel />)
+    await wait(1_000)
+    selectHero()
+    expect(box()).toHaveValue("")
+    await signIn("author")
+    next.unmount()
+    render(<ArtifactViewerPanel />)
+    await wait(1_000)
+    expect(box()).toHaveValue("Stored comment")
+    expect([...disk]).toEqual([[mine, "Stored comment"]])
+  } finally { setArtifactDraftStore(undefined); vi.useRealTimers(); await suspendOtherArtifactDrafts("user-me") }
+})
+
+it("a person who cannot comment is not told about comment drafts", async () => {
+  vi.useFakeTimers()
+  setArtifactDraftStore({ capture: async () => [], removeCaptured: async () => {}, get: async () => { throw new Error("too slow") }, put: async () => {}, delete: async () => {}, purge: async () => {} })
+  state.snapshot.data = snap({ can_write: false, can_comment: false, can_send_to_agent: false })
+  try {
+    render(<ArtifactViewerPanel />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+    expect(screen.queryByText(/written here yet/)).toBeNull()
+  } finally { setArtifactDraftStore(undefined); vi.useRealTimers() }
 })

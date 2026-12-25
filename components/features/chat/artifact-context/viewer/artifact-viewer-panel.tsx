@@ -15,8 +15,7 @@ import { fmtSize } from "@/lib/file-format"
 import { ShareVersionConfirm } from "@/components/features/artifacts-library/sharing/share-files"
 import { timeAgo } from "@/lib/time"
 import { useSessionSafe } from "@/hooks/use-auth"
-import { LocalDraftReadRevoked } from "@/lib/local-draft-seal"
-import { artifactDraftKey, loadArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision } from "@/lib/artifact-drafts"
+import { artifactDraftKey, openArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision } from "@/lib/artifact-drafts"
 import { useArtifactAgentDispatch } from "@/hooks/use-artifact-agent-dispatch"
 import { cn } from "@/lib/utils"
 import { artifactDesignSystem } from "@/lib/feature-flags"
@@ -327,10 +326,10 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   currentDraft.current = { key: draftKey, text: draft, anchor }
   useEffect(() => {
     if (!draftKey) return
-    let live = true
-    // Text typed while the stored draft loads wins over the stored copy.
-    void loadArtifactDraft(draftKey).then(text => { if (live) setDraftState(previous => previous.key === draftKey ? previous : { key: draftKey, text }) }, error => { if(live)setDraftReadError({key:draftKey,revoked:error instanceof LocalDraftReadRevoked}) })
-    return () => { live = false }
+    return openArtifactDraft(draftKey, {
+      read: text => { setDraftReadError(undefined); setDraftState(previous => previous.key === draftKey ? previous : { key: draftKey, text }) },
+      failed: revoked => setDraftReadError({ key: draftKey, revoked }),
+    })
   }, [draftKey])
   const setDraft = (text: string) => {
     if (!draftKey || draftState.key !== draftKey) return
@@ -769,6 +768,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   const waitingCount = data.comments.filter(c => c.status === "pending").length
   const tabCount = (n: number) => n > 0 && <span aria-hidden className="ml-1.5 font-mono text-micro text-muted-foreground">{n}</span>
 
+  const draftUnread = canComment && draftReadError?.key === draftKey && <p role="alert" className="p-3">Comments can&apos;t be written here yet: the drafts stored in this browser did not open. Nothing was deleted, and Crewship keeps trying.</p>
   if(draftReadError?.key===draftKey&&draftReadError.revoked)return shell(header,<p role="alert" className="p-6">Page read access was removed. The local draft has been deleted where this browser could reach it.</p>)
   if (render) {
     // The server anchors a comment to an element of an HTML file; an App made of blocks has none.
@@ -783,7 +783,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
           : <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground"><Info className="size-3.5" aria-hidden />Nothing on this screen can take a comment yet: comments anchor to parts with an id, and this screen has none. Ask the agent in chat to add them.</p>) },
       preview, staticPreview, pinCard, canvasRef,
       banners: <>
-        {draftReadError?.key===draftKey&&<p role="alert" className="p-3">Private draft could not be opened. Reconnect and reopen; the stored copy is retained.</p>}
+        {draftUnread}
         {banners}
       </>,
       notice: notice.text,
@@ -796,7 +796,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
     if (laidOut !== undefined) return laidOut
   }
   return shell(header, <>
-    {draftReadError?.key===draftKey&&<p role="alert" className="p-3">Private draft could not be opened. Reconnect and reopen; the stored copy is retained.</p>}
+    {draftUnread}
     {library && <div role="tablist" aria-label="Artifact detail" className="flex gap-1 border-b px-3 py-2" onKeyDown={event => {
       const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
       const index = tabs.indexOf(event.target as HTMLButtonElement)
