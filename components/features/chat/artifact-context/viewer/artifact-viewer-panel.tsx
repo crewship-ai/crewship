@@ -233,7 +233,7 @@ function ViewerBody({ workspaceId, target, onClose, className, variant, render, 
 
   const status = errorOf(snapshot.error).status
   // Lost access wins over the cached copy: a background 403/404 must not leave the old preview on screen.
-  if (snapshot.error && status === 403) return shell(<div className="flex-1" />, <NoAccess slug={target.slug} />)
+  if (snapshot.error && (status === 401 || status === 403)) return shell(<div className="flex-1" />, <NoAccess slug={target.slug} />)
   // A 404 never says whether the artifact exists: archived and private look the same.
   if (snapshot.error && status === 404) {
     return shell(<div className="flex-1" />, <ViewerState icon={Search} title="This artifact isn't available"
@@ -251,13 +251,14 @@ function ViewerBody({ workspaceId, target, onClose, className, variant, render, 
       <Skeleton className="h-8 w-full" /><Skeleton className="min-h-40 flex-1" />
     </div>)
   }
-  const props = { data, target, setViewing, refetch: () => void snapshot.refetch({ cancelRefetch: false }), workspaceId, shell, fullscreen, writeEnabled: !snapshot.error && data.can_write === true, commentEnabled: !snapshot.error && (data.can_write === true || data.can_comment === true), readForRetry: async () => { const fresh = await snapshot.refetch(); return fresh && !fresh.error ? fresh.data : undefined }, render, onSection }
+  const props = { data, target, updatesPaused: Boolean(snapshot.error), setViewing, refetch: () => void snapshot.refetch({ cancelRefetch: false }), workspaceId, shell, fullscreen, writeEnabled: !snapshot.error && data.can_write === true, commentEnabled: !snapshot.error && (data.can_write === true || data.can_comment === true), readForRetry: async () => { const fresh = await snapshot.refetch(); return fresh && !fresh.error ? fresh.data : undefined }, render, onSection }
   return variant === "library"
     ? <LibraryLoadedViewer {...props} dispatchEnabled={props.writeEnabled && data.can_send_to_agent === true} />
     : <LoadedViewer {...props} />
 }
 
 interface LoadedProps {
+  updatesPaused: boolean
   data: ArtifactProjectSnapshot
   target: ArtifactViewerTarget
   setViewing: (version: number | undefined) => void
@@ -282,7 +283,7 @@ function LibraryLoadedViewer(props: LoadedProps & { dispatchEnabled: boolean }) 
   return <LoadedViewer {...props} library sendToOrigin={data.origin && dispatchEnabled ? request => agent.dispatch(request.comment) : undefined} />
 }
 
-function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspaceId, shell, fullscreen, writeEnabled, commentEnabled, library = false, sendToOrigin, render, onSection }: LoadedProps) {
+function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, refetch, workspaceId, shell, fullscreen, writeEnabled, commentEnabled, library = false, sendToOrigin, render, onSection }: LoadedProps) {
   const me = useSessionSafe()?.data?.user?.id
   const canWrite = writeEnabled && data.can_write === true
   const mayShare=canWrite && data.can_share === true
@@ -618,6 +619,10 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   const quota = data.quota
   const pct = quota && quota.limit_bytes > 0 ? Math.min(100, Math.round(quota.used_bytes / quota.limit_bytes * 100)) : 100
   const banners = <>
+    {updatesPaused && <div role="status" className="flex flex-wrap items-center gap-2 text-xs">
+      <span>Updates paused. You’re viewing version {shown}.{data.can_write && " Editing will return when we reconnect."}</span>
+      <Button type="button" size="sm" variant="outline" onClick={refetch}>Retry</Button>
+    </div>}
     {artifactDesignSystem() && !hasDesignSystemFile(data.manifest.files) && <LibraryPinNotice pageId={data.page_id} canWrite={canWrite} />}
     {banner === "conflict" && <ViewerBanner tone="warn" title="Changed meanwhile" action={<Button type="button" size="sm" variant="secondary" className="h-7 shrink-0" onClick={() => void reapply()}>Reload and reapply</Button>}>
       <span>Someone saved a newer version while you were working. Nothing was overwritten. Your comment and selection are kept; Reload and reapply puts them on the newest version.</span>
