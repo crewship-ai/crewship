@@ -901,6 +901,16 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(screen.getByRole('button',{name:'Download my changes'})).toBeEnabled()
   expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','draft')
  })
+ it('names dropped workbook parts and shows one general warning before editing',async()=>{
+  opened.warnings=['import_notice','vba_dropped','slicer_dropped','unknown_warning'].map(code=>({code,count:1}))
+  await mount('xlsm')
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}))
+  const dialog=screen.getByRole('alertdialog',{name:'Before you edit this workbook'})
+  expect(dialog).toHaveTextContent('Macros (VBA) could not be loaded. Saving here leaves them out.')
+  expect(dialog).toHaveTextContent('Slicers could not be loaded. Saving here leaves them out.')
+  expect(dialog.textContent?.match(/Some parts of this workbook may be missing when you save it here/g)).toHaveLength(1)
+  expect(dialog).not.toHaveTextContent(/import_notice|vba_dropped|slicer_dropped|unknown_warning/)
+ })
  it('asks before the first edit what saving here would change, and takes over only when the person says so',async()=>{
   opened.warnings=[{code:'vba_preserved',count:1},{code:'unsupported_function_held',count:12}];await mount('xlsm')
   fireEvent.click(screen.getByRole('button',{name:'Edit'}))
@@ -991,8 +1001,8 @@ describe('workbook file helpers',()=>{
   expect(fidelityPartsText([{code:'pivot_formats',count:4},{code:'pivot_formats',count:1}])).toBe('4 pivot table formats, 1 pivot table format')
   expect(fidelityPartsText([{code:'vba_project',count:1},{code:'vba_signature',count:1}])).toBe('the macros (VBA), the digital signature of the macros')
  })
- it('says an unknown warning by its code only',()=>{
-  for(const code of ['import_notice','vba_dropped','slicer_dropped'])expect(sheetWarningText(code,1)).toBe('Some parts of this workbook may look different here, or may not be kept exactly when you save.')
+ it('warns of possible loss without showing unknown codes',()=>{
+  for(const code of ['import_notice','unknown_warning'])expect(sheetWarningText(code,1)).toBe('Some parts of this workbook may be missing when you save it here.')
   expect(sheetWarningText('encrypted_part_dropped',1)).toBe('1 encrypted part cannot be kept. Saving here leaves it out.')
  })
 })
