@@ -9,6 +9,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 	"github.com/moby/moby/client"
 )
 
@@ -100,5 +101,71 @@ func TestProvisioningContinuousEditsHaveBoundedRetries(t *testing.T) {
 	}
 	if h.rateLimiter.running[wsID] != 0 {
 		t.Fatal("build slot leaked")
+	}
+}
+
+func TestProvisioningLatestWaitsForCapacity(t *testing.T) {
+	h, ws, id := covProvRig(t, &covCommitClient{}, `{"image":"ubuntu:24.04"}`)
+	previous := &ProvisionJob{CrewID: id, Status: "completed"}
+	h.jobs[id] = previous
+	h.rateLimiter.running[ws] = ratelimitcfg.Int(ratelimitcfg.KeyProvMaxConcurrentWS)
+	h.prepareLatestCrew(id, ws, `{"image":"ubuntu:22.04"}`, "", "", previous)
+	h.mu.RLock()
+	queued := h.jobs[id] != previous && h.jobs[id].Status == "pending"
+	h.mu.RUnlock()
+	if !queued {
+		t.Fatal("updated definition lost while workspace at capacity")
+	}
+	res, err := h.EnqueueForCrew(context.Background(), id, ws)
+	if err != nil || !res.AlreadyRunning || res.Status != "pending" {
+		t.Errorf("duplicate: %+v %v", res, err)
+	}
+	h.rateLimiter.mu.Lock()
+	h.rateLimiter.running[ws] = 0
+	h.rateLimiter.mu.Unlock()
+	if !waitForBackgroundWork(5 * time.Second) {
+		t.Fatal("build did not drain")
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if j := h.jobs[id]; j.Status != "completed" || len(h.rateLimiter.recentStarts[ws]) != 1 {
+		t.Fatalf("expected one successful build, got %s %s", j.Status, j.Error)
+	}
+}
+
+func TestProvisioningLatestIndependentCrewsStopWhileRateLimited(t *testing.T) {
+	h, ws, first := covProvRig(t, &covCommitClient{}, `{"image":"ubuntu:24.04"}`)
+	second := seedCrewRow(t, h.db, "crew-other", ws, "Other", "other")
+	ids := []string{first, second}
+	for range ratelimitcfg.Int(ratelimitcfg.KeyProvMaxStartsPerMin) {
+		h.rateLimiter.recentStarts[ws] = append(h.rateLimiter.recentStarts[ws], time.Now())
+	}
+	for _, id := range ids {
+		h.jobs[id] = &ProvisionJob{CrewID: id, Status: "completed"}
+	}
+	for _, id := range ids {
+		h.mu.RLock()
+		previous := h.jobs[id]
+		h.mu.RUnlock()
+		h.prepareLatestCrew(id, ws, `{"image":"old"}`, "", "", previous)
+	}
+	h.mu.RLock()
+	for _, id := range ids {
+		if job := h.jobs[id]; job.Status != "pending" {
+			t.Errorf("%s status %s, want pending", id, job.Status)
+		}
+	}
+	h.mu.RUnlock()
+	h.Stop()
+	if !waitForBackgroundWork(5 * time.Second) {
+		t.Fatal("pending builds did not stop")
+	}
+	for _, id := range ids {
+		if job := h.jobs[id]; job.Status != "failed" || !strings.Contains(job.Error, "canceled") {
+			t.Errorf("%s: %s %s", id, job.Status, job.Error)
+		}
+	}
+	if h.rateLimiter.running[ws] != 0 {
+		t.Fatal("acquired a slot during shutdown")
 	}
 }
