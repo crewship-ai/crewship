@@ -50,7 +50,6 @@ POST /api/v1/pages/{slug}/craft/document/migrate-workbook  editor startup calls 
 /api/v1/templates                                  legacy alias of /workflow-templates over the same table; frontend still uses it (`crewship workflow` drives /workflow-templates)
 /api/v1/templates/{templateId}                     legacy alias of /workflow-templates over the same table; frontend still uses it (`crewship workflow` drives /workflow-templates)
 /api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}  the card in the chat; only the owner, signed in on the web, decides this; a token, which an agent may hold, is refused (403 content_needs_session)
-POST /api/v1/pages/{slug}/artifact/client-preview  a screen for the owner in Share, drawn from this answer; `crewship page artifact clients release` lists what can be approved
 GET /api/v1/pages/{slug}/artifact/client-preview/files/{sha256}  pictures and files of that screen; `crewship page artifact files get` reads the files of the App
 PUT /api/v1/pages/{slug}/artifact/content-access  only the owner, signed in on the web, decides this; a token, which an agent may hold, is refused (403 content_needs_session)
 PUT /api/v1/pages/{slug}/artifact/public-link  only the owner, signed in on the web, decides this; a token, which an agent may hold, is refused (403 public_link_sign_in)

@@ -84,6 +84,17 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat room activity <room-id>` | Show, or as the creator set, whether a channel receives issue and routine lifecycle events. |
 | `chat room continue <room-id>` | Start a fresh group or channel from a DM or private group; private history is never copied. |
 
+## `crewship chat content-request <agent-id> <chat-id> <request-id>`
+
+Read an agent's request to add content in your private chat. The response
+shows the decision state, eligible pages and collections, and whether an
+earlier permission is still active. The server requires page read access.
+Allow or decline on the request card while signed in to the web app.
+
+```bash
+crewship chat content-request "$agent_id" "$chat_id" "$request_id"
+```
+
 ## `crewship chat artifact-refs <chat-id>`
 
 List artifacts attached to chat messages, Sheets opened from uploads and
