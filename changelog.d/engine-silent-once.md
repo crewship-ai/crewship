@@ -1,0 +1,1 @@
+- **Starting a crew gives up sooner when a rootless Podman with SELinux stops answering.** The server asked the engine about the image three times, dropped the failure and then tried three more times to create the container, about two minutes in all. It now stops after the first three attempts and says that the engine did not answer.

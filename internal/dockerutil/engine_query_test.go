@@ -50,7 +50,7 @@ func TestQueryEngine(t *testing.T) {
 				if !errors.Is(err, tt.want) || time.Since(start) != tt.took || calls != len(tt.answers) {
 					t.Fatalf("err=%v after %s in %d calls", err, time.Since(start), calls)
 				}
-				if tt.want == context.DeadlineExceeded && !strings.Contains(err.Error(), "did not answer after 3 attempts") {
+				if tt.want == context.DeadlineExceeded && (!errors.Is(err, ErrEngineSilent) || !strings.Contains(err.Error(), "did not answer after 3 attempts")) {
 					t.Fatalf("unclear error: %v", err)
 				}
 			})

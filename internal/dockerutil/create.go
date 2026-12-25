@@ -71,7 +71,10 @@ func sharedCrewRelabel(bind string) bool {
 // It also keeps the image from passing reserved labels on to the container
 // (withoutImageReservedLabels), for every container Crewship creates.
 func CreateContainer(ctx context.Context, cli containerCreator, opts client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
-	opts = withoutImageReservedLabels(ctx, cli, opts)
+	opts, err := withoutImageReservedLabels(ctx, cli, opts)
+	if err != nil {
+		return client.ContainerCreateResult{}, err
+	}
 	daemon, ok := cli.(interface{ DaemonHost() string })
 	if !ok || (opts.HostConfig != nil && opts.HostConfig.OomScoreAdj != 0) {
 		return cli.ContainerCreate(ctx, opts)
