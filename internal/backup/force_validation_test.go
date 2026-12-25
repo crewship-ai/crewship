@@ -4,7 +4,6 @@ package backup_test
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -21,6 +20,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
 // Each bundle has a valid outer checksum. Failures must be discovered by
@@ -109,14 +109,7 @@ func TestForceValidationRejectsInvalidSnapshot(t *testing.T) {
 
 func TestForceValidationMigratesOlderDatabase(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", instKeyV1)
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "old.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if err := database.MigrateBefore(t.Context(), db, slog.New(slog.NewTextHandler(io.Discard, nil)), "convert_waitpoint_identities"); err != nil {
-		t.Fatal(err)
-	}
+	db := testutil.BeforeWaitpointIdentities(t)
 	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
