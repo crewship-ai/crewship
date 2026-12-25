@@ -65,9 +65,9 @@ each tool's schema.
 - `generation`, `base_version` and `version` are decimal strings such as
   `"3"`. `request_id` is your own ID for one edit: 1 to 128 characters from
   `A-Z a-z 0-9 _ . : -`. At most 64 different `request_id` values per task.
-- A task lasts at most one hour and the person can stop it at any time. The
+- A task lasts at most one hour. The
   edit lease runs out about 15 seconds after it was last renewed.
-- Formatting, new sheets and charts are not part of `craft_apply`.
+- No formats, new sheets or charts.
 
 ## Functions in formulas
 
@@ -96,7 +96,7 @@ asked for, in as few writes as you can.
 
 ## Read before write
 
-Each path has its own order. Follow the one for the tools in this run.
+Follow the order of the path this run uses.
 
 ### Attached in chat: craft_sheet tools
 
@@ -164,7 +164,7 @@ that read instead of rewriting the cells. If the person asked for another
 change and `write_range`, `set_cell` or `clear_range` is offered, send one
 bounded write with the `read_receipt` from that read. A value beginning
 with `=` is a formula: keep its references and never replace it with its
-displayed value. The saved result is the confirmation. If no write tool is
+displayed value. If no write tool is
 offered, or the server refuses the write, tell the person that the Sheet
 was not changed and why.
 
@@ -193,7 +193,7 @@ offered. The CLI equivalents are `crewship agent craft documents` and
 `crewship agent craft tools --limit 50 --withheld`. Follow `next_offset`
 with `--offset N`. For an exact schema use `tools --tool NAME`. Use the
 offered name and schema with `craft_call` or `crewship agent craft call`.
-Keep the same document, read version and permissions throughout. Give each
+Give each
 new write a fresh `request_id`. Reuse it only for an identical retry.
 
 Without `edit_workbook`, look up `insert_sheet`, `insert_chart`,
@@ -219,9 +219,7 @@ write only with the same arguments and `request_id`.
 The host sets the mode for the run, and the server enforces it on every
 call. Ask: read only. Propose: send the change as a proposal; the Sheet
 does not change until a person accepts it. Edit: change the Sheet directly
-while the run's tools and the server allow it. Without a confirmed native
-Craft task the `craft_*` tools do not work, and without an attachment in
-this message the chat tools refuse the Sheet.
+while the run's tools and the server allow it.
 
 ## Verification
 
