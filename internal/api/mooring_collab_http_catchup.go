@@ -252,7 +252,11 @@ func (c *collaborationHTTPConnection) sendSavedChainWith(ctx context.Context, ch
 				if short, ok := err.(*collaborationShortGate); ok && attempt == 0 && short.remaining > 0 {
 					// Subscribe before unlocking so a concurrent renewal cannot be missed.
 					wake = make(chan struct{})
-					c.savedWake = wake
+					c.savedWake.Store(&wake)
+					// Teardown may have raced registration without taking mu.
+					if c.tearingDown.Load() {
+						c.wakeSaved()
+					}
 				}
 				return err
 			}()
@@ -268,11 +272,13 @@ func (c *collaborationHTTPConnection) sendSavedChainWith(ctx context.Context, ch
 			}
 			// No SQL writer or recipient lock is held during the one bounded wait.
 			if wake != nil {
-				if err := c.waitSavedGate(ctx, short.until, wake); err != nil {
+				waitErr := c.waitSavedGate(ctx, short.until, wake)
+				c.savedWake.CompareAndSwap(&wake, nil)
+				if waitErr != nil {
 					if c.tearingDown.Load() {
 						return nil
 					}
-					return err
+					return waitErr
 				}
 			}
 			// Re-enter with the original context. The wait budget must never
@@ -298,10 +304,9 @@ func (c *collaborationHTTPConnection) waitSavedGate(ctx context.Context, until t
 	return nil
 }
 
-func (c *collaborationHTTPConnection) wakeSavedLocked() {
-	if c.savedWake != nil {
-		close(c.savedWake)
-		c.savedWake = nil
+func (c *collaborationHTTPConnection) wakeSaved() {
+	if wake := c.savedWake.Swap(nil); wake != nil {
+		close(*wake)
 	}
 }
 
@@ -310,15 +315,13 @@ func (c *collaborationHTTPConnection) deliveryRenewedLocked(nonce string) {
 	// without extending the SQL deadline.
 	if nonce != c.lastDeliveryNonce {
 		c.lastDeliveryNonce = nonce
-		c.wakeSavedLocked()
+		c.wakeSaved()
 	}
 }
 
 func (c *collaborationHTTPConnection) beginSocketTeardown() {
 	c.tearingDown.Store(true)
-	c.mu.Lock()
-	c.wakeSavedLocked()
-	c.mu.Unlock()
+	c.wakeSaved()
 }
 
 func (c *collaborationHTTPConnection) sendSavedFrameLocked(ctx context.Context, frame collaborationSavedFrame, sendLocked func(*http.Request, []byte) error) error {

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -128,7 +130,7 @@ func TestMooringSavedHorizonWaiting(t *testing.T) {
 				if !c.document.originals.mu.TryLock() {
 					t.Fatal("cursor lock held during wait")
 				}
-				if len(c.document.originals.sources[c].observed) != 1 || attempts != 1 || writes != 0 || c.savedWake == nil {
+				if len(c.document.originals.sources[c].observed) != 1 || attempts != 1 || writes != 0 || c.savedWake.Load() == nil {
 					t.Fatal("frame did not wait before write and observe")
 				}
 				c.document.originals.mu.Unlock()
@@ -295,4 +297,76 @@ func TestMooringSavedHorizonOrderedRecipients(t *testing.T) {
 			t.Fatal(writes)
 		}
 	})
+}
+
+func TestMooringSavedHorizonTeardownWithoutLocks(t *testing.T) {
+	c, _ := savedHorizonFixture(t)
+	c.deliveryMu.Lock()
+	defer c.deliveryMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	wake := make(chan struct{})
+	c.savedWake.Store(&wake)
+	go c.beginSocketTeardown()
+	select {
+	case <-wake:
+	case <-time.After(2 * time.Second):
+		t.Fatal("teardown waited for writer")
+	}
+	c.beginSocketTeardown()
+	c.deliveryRenewedLocked("new")
+}
+
+func TestMooringSavedHorizonBlockedWrite(t *testing.T) {
+	c, chain := savedHorizonFixture(t)
+	c.document.ctx, c.document.cancel = context.WithCancel(t.Context())
+	defer c.document.cancel()
+	writer, peer := net.Pipe()
+	defer writer.Close()
+	defer peer.Close()
+	entered := make(chan struct{})
+	result := make(chan error, 1)
+	attempts := 0
+	go func() {
+		result <- c.sendSavedChainWith(t.Context(), chain, func(context.Context, bool) error { return nil }, func(_ *http.Request, raw []byte) error {
+			attempts++
+			if attempts == 1 {
+				close(entered)
+			}
+			if err := writer.SetWriteDeadline(time.Now().Add(collaborationHTTPSendDeadline)); err != nil {
+				return err
+			}
+			_, err := writer.Write(raw)
+			return err
+		})
+	}()
+	select {
+	case <-entered:
+	case err := <-result:
+		t.Fatal("write skipped", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("write never started")
+	}
+	done := make(chan struct{}, 2)
+	go func() { c.close(); done <- struct{}{} }()
+	go func() { c.document.cancel(); c.close(); done <- struct{}{} }()
+	timeout := time.After(3 * time.Second)
+	select {
+	case err := <-result:
+		if !errors.Is(err, os.ErrDeadlineExceeded) || attempts != 1 {
+			t.Fatal(err, attempts)
+		}
+	case <-timeout:
+		t.Fatal("writer stuck")
+	}
+	for range 2 {
+		select {
+		case <-done:
+		case <-timeout:
+			t.Fatal("close stuck")
+		}
+	}
+	if !c.closed || len(c.document.originals.sources[c].observed) != 1 {
+		t.Fatal("failed write advanced cursor or close incomplete")
+	}
 }
