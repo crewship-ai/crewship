@@ -81,6 +81,9 @@ status is the server's error, exit code included: 401 is a wrong secret, 404
 an unknown or disabled token (or the wrong profile suffix), 409 the same
 delivery id with a different body, 413 an oversized body, 429/503 a retry.
 
+If the connection drops or the receipt is incomplete, repeat the same body
+with the printed --delivery-id. A fresh delivery id can start another run.
+
 Examples:
   crewship routine webhooks fire https://crewship.example.com/api/v1/webhooks/<token> \
       --secret "$SECRET" --body '{"event":"deploy"}' --delivery-id deploy-2026-09-15
@@ -175,10 +178,14 @@ Examples:
 
 		resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 		if err != nil {
-			return fmt.Errorf("fire webhook: %w", err)
+			// A transport error may contain the public URL and its token.
+			return cli.WithExitCode(uncertainWebhookDelivery(deliveryID), cli.ExitConnection)
 		}
 		defer resp.Body.Close()
 		if err := cli.CheckError(resp); err != nil {
+			if resp.StatusCode >= 500 {
+				return fmt.Errorf("%w. %v", err, uncertainWebhookDelivery(deliveryID))
+			}
 			return err
 		}
 		var answer struct {
@@ -188,9 +195,22 @@ Examples:
 			Duplicate  bool   `json:"duplicate" yaml:"duplicate"`
 			Reason     string `json:"reason" yaml:"reason"`
 		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-		if err := json.Unmarshal(raw, &answer); err != nil {
-			return fmt.Errorf("webhook answered %d but the body is not the dispatch receipt: %w", resp.StatusCode, err)
+		const maxReceipt = 64 << 10
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxReceipt+1))
+		if err != nil || len(raw) > maxReceipt || json.Unmarshal(raw, &answer) != nil {
+			return uncertainWebhookDelivery(deliveryID)
+		}
+		switch resp.StatusCode {
+		case http.StatusAccepted:
+			if answer.RunID == "" || answer.DeliveryID == "" || (answer.Status != "PENDING" && answer.Status != "DEDUPED") {
+				return uncertainWebhookDelivery(deliveryID)
+			}
+		case http.StatusOK:
+			if answer.Status != "IGNORED" && answer.Status != "DELIVERED" {
+				return uncertainWebhookDelivery(deliveryID)
+			}
+		default:
+			return uncertainWebhookDelivery(deliveryID)
 		}
 		result := webhookFireResult{
 			HTTPStatus:       resp.StatusCode,
@@ -222,6 +242,10 @@ Examples:
 			}
 		})
 	},
+}
+
+func uncertainWebhookDelivery(id string) error {
+	return fmt.Errorf("webhook delivery unconfirmed. The server may have accepted it. Retry the same body at the same endpoint with --delivery-id %s", shellArg(id))
 }
 
 // routineWebhookFireURL resolves the positional argument: an absolute URL is

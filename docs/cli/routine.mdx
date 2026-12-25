@@ -2200,6 +2200,11 @@ Template keys that collide with `event`, `raw` or `headers` are dropped on a rea
 
 ### `webhooks fire`
 
+If the connection drops or the receipt is incomplete, the webhook may
+already have fired. Retry the same endpoint, profile and exact body with
+the `--delivery-id` printed in the error. For GitHub use the original ID
+without the `github:` prefix. A new ID may start a second run.
+
 ```bash
 crewship routine webhooks fire <public-url|token> --secret <signing-secret> --body <text|@file|->
 ```
