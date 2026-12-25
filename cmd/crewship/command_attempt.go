@@ -65,7 +65,8 @@ func clearCommandAttempt(path, status string) error {
 	return nil
 }
 
-// Publish a complete record without clobbering another CLI's attempt.
+// The caller holds lockCommandAttempt. Atomically replace the warning
+// so a crash cannot leave a confirmed repeat with no marker.
 func saveCommandAttempt(path string, value any) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".attempt-")
 	if err != nil {
@@ -76,7 +77,7 @@ func saveCommandAttempt(path string, value any) error {
 		f.Close()
 		return errAttemptState
 	}
-	if f.Close() != nil || os.Link(f.Name(), path) != nil {
+	if f.Close() != nil || os.Rename(f.Name(), path) != nil {
 		return errAttemptState
 	}
 	return nil

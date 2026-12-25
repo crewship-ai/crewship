@@ -24,7 +24,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/crewship-ai/crewship/internal/cli"
-	"github.com/crewship-ai/crewship/internal/writerlease"
 )
 
 var (
@@ -151,13 +150,9 @@ bookkeeping is skipped).`,
 // A step has no server-side run record. Keep a local marker even across a
 // crash, without persisting inputs, upstream outputs or model responses.
 func runLiveStep(client *cli.Client, slug, step, confirm string, run func() (*cli.StepRunResult, error)) (*cli.StepRunResult, error) {
-	path, err := commandAttemptPath(client, "step-run", slug, step)
+	path, lease, err := lockCommandAttempt(client, "step-run", slug, step)
 	if err != nil {
 		return nil, err
-	}
-	lease, err := writerlease.Acquire(path + ".lock")
-	if err != nil {
-		return nil, errors.New("cannot lock this step attempt; check for another live execution")
 	}
 	defer lease.Close()
 	var previous string
@@ -168,10 +163,10 @@ func runLiveStep(client *cli.Client, slug, step, confirm string, run func() (*cl
 			return nil, errors.New("no matching unresolved step attempt; nothing executed")
 		}
 	case err != nil || json.Unmarshal(raw, &previous) != nil || len(previous) != 32:
-		return nil, errAttemptState
+		return nil, invalidCommandAttempt(path)
 	default:
 		if _, err := hex.DecodeString(previous); err != nil {
-			return nil, errAttemptState
+			return nil, invalidCommandAttempt(path)
 		}
 		if previous != confirm {
 			return nil, unknownStepOutcome(previous)
@@ -180,32 +175,34 @@ func runLiveStep(client *cli.Client, slug, step, confirm string, run func() (*cl
 	var nonce [16]byte
 	rand.Read(nonce[:])
 	id := hex.EncodeToString(nonce[:])
-	if previous == "" {
-		if err := saveCommandAttempt(path, id); err != nil {
-			return nil, err
-		}
-	} else {
-		// Replace atomically so a crash cannot clear the previous warning.
-		next := path + "." + id
-		if err := saveCommandAttempt(next, id); err != nil {
-			return nil, err
-		}
-		if os.Rename(next, path) != nil {
-			_ = os.Remove(next)
-			return nil, errAttemptState
-		}
+	if err := saveCommandAttempt(path, id); err != nil {
+		return nil, err
 	}
 	result, err := run()
+	var mismatch *cli.ServerMismatchError
+	var missing *cli.WorkspaceNotFoundError
 	var apiErr *cli.APIError
-	if errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != 408 && previous == "" {
-		_ = os.Remove(path)
+	local := errors.As(err, &mismatch) || errors.As(err, &missing)
+	refused := errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != 408
+	if local || refused {
+		// A refusal says nothing about an earlier, uncertain execution.
+		if previous != "" {
+			if restoreErr := saveCommandAttempt(path, previous); restoreErr != nil {
+				return nil, fmt.Errorf("step refused; unable to restore the previous warning in %q; check external effects before proceeding", path)
+			}
+		} else if cleanupErr := clearCommandAttempt(path, "step refused"); cleanupErr != nil {
+			return nil, cleanupErr
+		}
+		if local {
+			return nil, err
+		}
 		return nil, fmt.Errorf("step-run refused (HTTP %d)", apiErr.Status)
 	}
 	if err != nil || result == nil || result.StepID != step || result.StepType == "" {
 		return nil, unknownStepOutcome(id)
 	}
-	if os.Remove(path) != nil {
-		return nil, errors.New("live step completed but its local marker remains; do not repeat")
+	if err := clearCommandAttempt(path, "live step completed"); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
