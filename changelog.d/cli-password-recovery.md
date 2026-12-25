@@ -1,0 +1,1 @@
+- **Forgotten passwords required a browser or administrator.** Use `auth forgot` to request an email and `auth reset` to enter the token and new password privately.
