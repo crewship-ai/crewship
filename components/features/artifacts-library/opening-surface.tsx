@@ -53,7 +53,7 @@ function LastPreview({ workspaceId, pageId, humanId, waiting }: { workspaceId: s
   const [broken, setBroken] = useState("")
   if (answer?.state !== "ready") return waiting
   const look = "absolute inset-x-0 bottom-0 " + (earlier ? "top-9" : "top-0")
-  const line = !earlier ? waiting : <p role="status" className="absolute inset-x-0 top-0 flex h-9 items-center border-b bg-background px-3 text-sm text-muted-foreground">Loading the latest version…</p>
+  const line = !earlier ? waiting : <p role="status" className="absolute inset-x-0 top-0 flex h-9 items-center border-b bg-background px-3 text-sm text-muted-foreground">Earlier preview – loading the latest version…</p>
   if ("sheet" in answer) return <><div aria-hidden="true" inert data-opening-preview="" className={look}><SheetCorner sheet={answer.sheet} /></div>{line}</>
   if (!("picture" in answer) || broken === answer.picture.src) return waiting
   return <><div aria-hidden="true" inert data-opening-preview="" className={look + " bg-muted p-3"}>

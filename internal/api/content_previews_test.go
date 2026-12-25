@@ -274,7 +274,7 @@ func TestContentPreviewLastKnownLookOfAPrivateDocument(t *testing.T) {
 		}
 	}
 	mustExec(t, rig.db, `UPDATE workspace_members SET access_mode='restricted' WHERE user_id=?`, UserFromContext(reader).ID)
-	if code, out := rig.last(reader, "2"); out.Last != nil {
+	if code, out := rig.last(reader, "2"); code != http.StatusNotFound || out.Last != nil {
 		t.Fatalf("guest: %d %+v", code, out)
 	}
 }

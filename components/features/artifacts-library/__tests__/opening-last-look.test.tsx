@@ -58,10 +58,10 @@ it("says that the latest version is still loading, and lets nobody click or type
   await questions(1)
   await screen.findByText("Opening…")
   await answer(pending("word", JPEG)())
-  expect(await screen.findByText("Loading the latest version…")).toHaveAttribute("role", "status")
+  expect(await screen.findByText("Earlier preview – loading the latest version…")).toHaveAttribute("role", "status")
   expect(screen.queryByText("Opening…")).toBeNull()
   expect(drawn()).toHaveAttribute("inert")
-  expect(drawn()!.contains(screen.getByText("Loading the latest version…"))).toBe(false)
+  expect(drawn()!.contains(screen.getByText("Earlier preview – loading the latest version…"))).toBe(false)
   // The picture of the latest version is asked for soon, and the one before is not sent again.
   await questions(2)
   expect(asked[0].url).not.toContain("held=")
@@ -71,7 +71,7 @@ it("says that the latest version is still loading, and lets nobody click or type
   expect(drawn()).not.toBeNull()
   await answer(Response.json({ state: "ready", kind: "word", version: "3", body: { ...JPEG, content: "BBBB" } }))
   await waitFor(() => expect(drawn()!.querySelector("img")).toHaveAttribute("src", "data:image/jpeg;base64,BBBB"))
-  expect(screen.queryByText("Loading the latest version…")).toBeNull()
+  expect(screen.queryByText("Earlier preview – loading the latest version…")).toBeNull()
 })
 
 it("detaches the earlier image before the shared picture decodes", async () => {
@@ -108,7 +108,7 @@ it.each([
   expect(drawn()).not.toBeNull()
   await answer(Response.json({ state: "pending", kind: "word", version: "1", retry_after_ms: 2000, ...rest }))
   await waitFor(() => expect(drawn()).toBeNull())
-  expect(screen.queryByText("Loading the latest version…")).toBeNull()
+  expect(screen.queryByText("Earlier preview – loading the latest version…")).toBeNull()
   await questions(3)
   expect(asked[2].url).not.toContain("held=")
   await answer(pending("word", undefined)())
