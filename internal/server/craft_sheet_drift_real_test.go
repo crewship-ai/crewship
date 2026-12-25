@@ -5,7 +5,9 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -95,33 +97,95 @@ func TestRealEngineResultsAfterLines(t *testing.T) {
 func TestRealEngineLinesThatChangeResults(t *testing.T) {
 	e := realSheetEditor(t)
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)
-	base, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["x",1,100],["y",2,200],["z",4,300],["Celkem","=SUM(B1:B3)"]]},{"at":"F1","values":[["=VLOOKUP(\"y\",A1:C3,3,FALSE)"],["=NOW()"],["=F2+1"],["=ROW()"],["=TEXT(F4,\"0\")"],["=B2*2"]]}]}]}`)
+	set := func(at string, rows ...[]any) sheetedit.Command {
+		return sheetedit.Command{ID: "range.setValues", Params: map[string]any{"range": at, "parse": false, "values": rows}}
+	}
+	base, err := e.Run(t.Context(), blank, []sheetedit.Command{
+		set("Sheet1!A1:C4", []any{"x", 1, 100}, []any{"y", 2, 200}, []any{"z", 4, 300}, []any{"Celkem", "=SUM(B1:B3)", nil}),
+		set("Sheet1!F1:F6", []any{`=VLOOKUP("y",A1:C3,3,FALSE)`}, []any{"=NOW()"}, []any{"=F2+1"}, []any{"=ROW()"}, []any{`=TEXT(F4,"0")`}, []any{"=B2*2"}),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var problem *sheetedit.Problem
-	if _, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Sheet1","insert_columns":[{"before":"B"}]}]}`); !errors.As(err, &problem) || problem.Param != "sheets[0].insert_columns[0]" || !strings.Contains(problem.Why, "'Sheet1'!G1 from 200 to 2") {
+	if _, err := editWorkbook(t, e, base, `{"sheets":[{"sheet":"Sheet1","insert_columns":[{"before":"B"}]}]}`); !errors.As(err, &problem) || problem.Param != "sheets[0].insert_columns[0]" || !strings.Contains(problem.Why, "'Sheet1'!G1 from 200 to 2") {
 		t.Errorf("a column inside a lookup: %v", err)
 	}
-	got, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":3}],"cells":[{"at":"A3","values":[["w",8,250]]}]}]}`)
+	got, err := editWorkbook(t, e, base, `{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":3}],"cells":[{"at":"A3","values":[["w",8,250]]}]}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if all := strings.Join(got.Saved.Changed, "; "); !strings.Contains(all, "'Sheet1'!F5 from 4 to 5") || !strings.HasPrefix(got.Saved.Unchecked, "2 formulas") {
 		t.Errorf("%q, %q", all, got.Saved.Unchecked)
 	}
-	gone, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Sheet1","delete_rows":["3"]}]}`)
+	gone, err := editWorkbook(t, e, base, `{"sheets":[{"sheet":"Sheet1","delete_rows":["3"]}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if all := strings.Join(gone.Saved.Changed, "; "); !strings.Contains(all, "'Sheet1'!B3 from 7 to 3") {
 		t.Errorf("deleted: %q", all)
 	}
-	// A result in the file that is not the engine's own is no reason to refuse.
-	stale := strings.NewReplacer("<v>7</v>", "<v>70</v>")
-	wrong := rewriteSheet(t, base.File, stale.Replace)
+	// A result in the file that is not the engine's own is no reason to refuse,
+	// and none to be silent where the lines change it.
+	wrong := rewriteSheet(t, base, strings.NewReplacer("<v>7</v>", "<v>70</v>", "<v>200</v></c></row><row r=\"2\"", "<v>2</v></c></row><row r=\"2\"").Replace)
 	if again, err := editWorkbook(t, e, wrong, `{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":3}]}]}`); err != nil || strings.Contains(strings.Join(again.Saved.Changed, "; "), "!B5") {
 		t.Errorf("an old result: %v %v", again.Saved.Changed, err)
+	}
+	if _, err := editWorkbook(t, e, wrong, `{"sheets":[{"sheet":"Sheet1","insert_columns":[{"before":"B"}]}]}`); !errors.As(err, &problem) || !strings.Contains(problem.Why, "'Sheet1'!G1 from 200 to 2") {
+		t.Errorf("a column inside a lookup with old results: %v", err)
+	}
+}
+
+// timedEngine says how long each step of a change takes.
+type timedEngine struct {
+	sheetedit.Engine
+	steps *[]string
+}
+
+func (e timedEngine) Run(ctx context.Context, file []byte, commands []sheetedit.Command) ([]byte, error) {
+	started := time.Now()
+	defer func() {
+		*e.steps = append(*e.steps, fmt.Sprintf("run %v", time.Since(started).Round(100*time.Millisecond)))
+	}()
+	return e.Engine.Run(ctx, file, commands)
+}
+
+func (e timedEngine) Calculate(ctx context.Context, file []byte, report sheetresults.Report) ([]byte, sheetresults.Written, error) {
+	started := time.Now()
+	defer func() {
+		*e.steps = append(*e.steps, fmt.Sprintf("calculate %v", time.Since(started).Round(100*time.Millisecond)))
+	}()
+	return e.Engine.Calculate(ctx, file, report)
+}
+
+// The first calculation and the first run are the comparison of results.
+func TestRealEngineTimeOfRows(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	for _, n := range []int{10, 1000, 5000} {
+		rows := make([][]any, n)
+		for i := range rows {
+			rows[i] = []any{fmt.Sprintf("Položka %d", i), i, float64(i) + 0.5, fmt.Sprintf("=B%d*C%d", i+1, i+1)}
+		}
+		base, err := e.Run(t.Context(), blank, []sheetedit.Command{
+			{ID: "range.setValues", Params: map[string]any{"range": fmt.Sprintf("Sheet1!A1:D%d", n), "parse": false, "values": rows}},
+			{ID: "range.setValues", Params: map[string]any{"range": fmt.Sprintf("Sheet1!D%d", n+1), "parse": false, "values": [][]any{{fmt.Sprintf("=SUM(D1:D%d)", n)}}}},
+		})
+		if err != nil {
+			t.Logf("%d rows: %v", n, err)
+			continue
+		}
+		request, err := sheetedit.Parse([]byte(`{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":5}],"cells":[{"at":"A5","values":[["nová",2,3,"=B5*C5"]]}]}]}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var steps []string
+		started := time.Now()
+		_, err = request.Apply(t.Context(), timedEngine{e, &steps}, base)
+		t.Logf("%d rows, %d kB: %v in all: %s; %v", n, len(base)>>10, time.Since(started).Round(100*time.Millisecond), strings.Join(steps, ", "), err)
+		if err != nil {
+			t.Errorf("%d rows: %v", n, err)
+		}
 	}
 }
 

@@ -26,16 +26,14 @@ func (p Plan) drift(ctx context.Context, engine Engine, base []byte) (changed []
 		return nil, 0, err
 	}
 	param := p.alone[len(p.alone)-1].param
-	made, err := engine.Run(ctx, base, p.alone)
+	// From here on every result is the engine's own, so it calculates again
+	// just what the lines touch and saves it.
+	now, err := engine.Run(ctx, was, p.alone)
 	if err != nil {
 		var step *StepError
 		if errors.As(err, &step) && step.Step >= 1 && step.Step <= len(p.alone) {
 			return nil, 0, problem(p.alone[step.Step-1].param, "the engine refused it: %s", step.Why)
 		}
-		return nil, 0, err
-	}
-	now, err := calculated(ctx, engine, made)
-	if err != nil {
 		return nil, 0, err
 	}
 	all, unchecked, err := sheetproof.Drift(ctx, was, now, p.moved)
