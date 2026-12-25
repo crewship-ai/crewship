@@ -174,7 +174,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   </div>
   if (state === "loading") return surface(null)
   if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return surface(<><DocumentLeaveGuard key={scope} leaveRef={leaveRef}>{guard =>
-    <FileCraftEditorHost workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} fileName={fileName} onSaved={onSaved} onStatus={next => { reportOpening(next); guard.onStatus(next); onStatus?.(next) }} leaveRef={guard.leaveRef} placeHistory={history} earlyOpen={early} openingShown />}
+    <FileCraftEditorHost workspaceId={workspaceId} pageId={pageId} humanId={humanId} applicationId={fileApp} fileName={fileName} onSaved={onSaved} onStatus={next => { reportOpening(next); guard.onStatus(next); onStatus?.(next) }} leaveRef={guard.leaveRef} placeHistory={history} earlyOpen={early} openingShown />}
   </DocumentLeaveGuard>{state === "enabled" && asEditMode(<p className="text-xs text-muted-foreground">{FILE_AGENT_NOTE}</p>, "note")}</>)
   // The host's UI and draft journal are remounted for every person and document.
   if (state === "enabled") return surface(<DocumentLeaveGuard key={scope} leaveRef={leaveRef} off={Boolean(prepareLeaveRef)}>{guard => <NativeCraftEditorHost workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled realtimeChatId={realtimeChatId} agentName={agentName} agentActive={agentActive} fileName={fileName} earlyOpen={early} openingShown

@@ -5,9 +5,12 @@ import type { NativeCraftHostStatus, NativeLeaveOutcome } from "../native-craft-
 
 // A Craft file application (CAD here) reports its save and lock state and answers Back the way Sheet and Word
 // do: nothing unsaved in the app leaves the editor without the person's choice.
-const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>>, confirmStop: vi.fn<() => Promise<boolean>>(), confirmTake: vi.fn<(version: string) => Promise<boolean>>() }))
+const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>>, confirmStop: vi.fn<() => Promise<boolean>>(), confirmTake: vi.fn<(version: string) => Promise<boolean>>(),
+  read: vi.fn<() => Promise<"revoked" | "readable" | "unknown">>() }))
 vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet", () => ({ confirmStopEditingUnsaved: m.confirmStop, confirmTakeOverUnsaved: m.confirmTake }))
-vi.mock("@/lib/mooring/native-document-client", () => ({ createNativeDocumentClient: () => m.client }))
+vi.mock("@/lib/mooring/native-document-client", () => ({ createNativeDocumentClient: () => m.client, NativeMetadataTransportError: class extends Error {} }))
+vi.mock("@/lib/local-draft-seal", () => ({ nativeDraftRead: m.read }))
+vi.mock("@/lib/api-fetch", async original => ({ ...await original<object>(), tryRefresh: async () => "ok" }))
 vi.mock("@/lib/mooring/channel", () => ({ verifyEditorHello: () => "accept" }))
 vi.mock("@/lib/mooring/craft-apps", () => ({
   craftApp: () => ({ format: "file", label: "CAD" }),
@@ -28,6 +31,7 @@ vi.mock("../workbook-editor-host", () => ({
 import { FileCraftEditorHost } from "../file-craft-editor-host"
 import { routeCraftAgentStreamEvent } from "@/lib/mooring/craft-agent-tools"
 import { NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
+import { NativeMetadataTransportError } from "@/lib/mooring/native-document-client"
 import { NativeSaveError, type NativeSaveFailure } from "@/lib/mooring/single-editor-save"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
 
@@ -50,6 +54,7 @@ beforeEach(() => {
     releaseOnExit: vi.fn(() => true),
   }
   m.confirmStop.mockReset()
+  m.read.mockReset().mockResolvedValue("unknown")
   port = { onmessage: null, postMessage: vi.fn(), start: () => {}, close: () => {} }
   vi.stubGlobal("MessageChannel", class { port1 = port; port2 = {} })
   const add = window.addEventListener.bind(window)
@@ -63,7 +68,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 async function mounted(editing = true) {
   const statuses: NativeCraftHostStatus[] = []
   const leaveRef: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null> = { current: null }
-  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="cadcraft" onStatus={s => statuses.push(s)} leaveRef={leaveRef} />)
+  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="cadcraft" onStatus={s => statuses.push(s)} leaveRef={leaveRef} />)
   const frame = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
   act(() => windowMessage!({ source: frame.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
   const send = (data: Record<string, unknown>) => act(() => port.onmessage!({ data: { protocol: 1, ...data } }))
@@ -337,7 +342,7 @@ describe("the document stream's agent events in a Craft file editor", () => {
     m.client.lease.mockResolvedValue(lease(false))
     m.client.leaseAction.mockResolvedValue(lease(false))
     const statuses: NativeCraftHostStatus[] = []
-    const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="cadcraft" onStatus={s => statuses.push(s)} />)
+    const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="cadcraft" onStatus={s => statuses.push(s)} />)
     const first = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
     act(() => windowMessage!({ source: first.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
     const send = (data: Record<string, unknown>) => act(() => port.onmessage!({ data: { protocol: 1, ...data } }))
@@ -422,7 +427,7 @@ describe("changes typed during an automatic hand-over", () => {
 })
 
 describe("opening a file without Edit", () => {
-  const show = () => render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="cadcraft" />)
+  const show = () => render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="cadcraft" />)
 
   it("tells a person with Read to ask the owner for edit access", async () => {
     m.client.read = vi.fn(async () => { throw new Error("native_private_read_refused") })
@@ -549,6 +554,9 @@ describe("a save of a Craft file that did not become a version", () => {
 })
 
 describe("the connection of a Craft file ends while the app holds unsaved changes", () => {
+  const LOST = new NativeMetadataTransportError("native_stream_unavailable")
+  const CHECKING = "Your changes are kept in this window. Crewship is checking your access before it shows them."
+  const access = () => port.postMessage.mock.calls.map(c => c[0]).filter(x => x.type === "set-access").at(-1)
   let close: (cause: unknown) => void
   const open = async (dirty = true) => {
     m.client.events.mockImplementation((_signal: unknown, onEvent: typeof events) => { events = onEvent; return new Promise((_, reject) => { close = reject }) })
@@ -561,7 +569,7 @@ describe("the connection of a Craft file ends while the app holds unsaved change
   const text = () => screen.getByRole("status").textContent
   const save = { type: "save", bytes: new Uint8Array([7, 8, 9]).buffer }
   const ENDS: [string, () => void, string][] = [
-    ["the stream closes", () => close(Error("native_stream_unavailable")), "The connection was closed."],
+    ["the network is lost", () => close(LOST), "The connection was closed."],
     ["the session is retired and the draft may stay", () => events!("session_retired", { delivery: "stopped", reason: "write_revoked", draft: "retain" }), "The editing session ended."],
   ]
 
@@ -575,20 +583,125 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     await expect(leaveRef.current!()).resolves.toEqual({ state: "unsaved", reason: "not-saved-in-app" })
   })
 
-  it("keeps the editor when the access is not confirmed", async () => {
+  it("covers the editor and gives nothing out while the access is unclear, then shows it once the read is confirmed", async () => {
+    let answer!: (read: "readable") => void
+    m.read.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    const { send } = await open()
+    await act(async () => close(Error("native_stream_unavailable")))
+    expect(frame()).toBeInTheDocument()
+    expect(frame()!.parentElement).toHaveAttribute("inert")
+    expect(text()).toBe(`The connection was closed. ${CHECKING}`)
+    expect(access()).toMatchObject({ readOnly: true })
+    expect(leaveWarns()).toBe(true)
+    // A save and a copy that were already on their way from the app.
+    URL.createObjectURL = vi.fn(() => "blob:x")
+    send(save)
+    send({ ...save, saveAs: true })
+    expect(button("Download my version")).toBeNull()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    await act(async () => answer("readable"))
+    expect(m.read).toHaveBeenCalledWith({ human: "h", workspace: "w", page: "p" }, expect.anything())
+    expect(frame()!.parentElement).not.toHaveAttribute("inert")
+    expect(access()).toMatchObject({ readOnly: false })
+    expect(text()).toBe("The connection was closed. Your changes are only in this window. Download your version before you leave.")
+    expect(button("Download my version")).not.toBeNull()
+  })
+
+  it("does not take a lost network for an answer about an access that was unclear", async () => {
+    await open()
+    await act(async () => close(Error("refused")))
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false)
+    m.client.reauthorize.mockRejectedValue(LOST)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+    expect(text()).toContain(CHECKING)
+    expect(access()).toMatchObject({ readOnly: true })
+  })
+
+  const reauthorizeFails = async (cause: Error) => {
+    m.client.reauthorize.mockRejectedValue(cause)
+    await act(async () => { await vi.advanceTimersByTimeAsync(NATIVE_REAUTHORIZE_INTERVAL_MS) })
+  }
+  const timed = (run: () => Promise<void>) => async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      await open()
-      m.client.reauthorize.mockRejectedValue(Error("native_session_unavailable"))
-      await act(async () => { await vi.advanceTimersByTimeAsync(NATIVE_REAUTHORIZE_INTERVAL_MS) })
-      expect(frame()).toBeInTheDocument()
-      expect(text()).toContain("Editor access was not confirmed. Your changes are only in this window.")
-    } finally { vi.useRealTimers() }
+    try { await run() } finally { vi.useRealTimers() }
+  }
+
+  it("cuts the editor off when the check of the access finds no network", timed(async () => {
+    await open()
+    await reauthorizeFails(LOST)
+    expect(text()).toBe("Editor access was not confirmed. Your changes are only in this window. Save in the app, then download your version.")
+    expect(access()).toMatchObject({ readOnly: false })
+  }))
+
+  it("covers the editor when the check of the access is refused, and still takes the server's word from the stream", timed(async () => {
+    const { send } = await open()
+    await reauthorizeFails(Error("native_session_unavailable"))
+    expect(text()).toBe(`Editor access was not confirmed. ${CHECKING}`)
+    send(save)
+    expect((m.client.events.mock.calls[0]![0] as AbortSignal).aborted).toBe(false)
+    await act(async () => events!("session_retired", { delivery: "stopped", reason: "write_revoked", draft: "retain" }))
+    expect(text()).toContain("Download your version before you leave.")
+    expect(button("Download my version")).not.toBeNull()
+    // The stream keeps the lease alive, so it ends here.
+    expect((m.client.events.mock.calls[0]![0] as AbortSignal).aborted).toBe(true)
+  }))
+
+  const GONE = "You can no longer open this document. The editor is closed, and the changes that were not saved are gone."
+  const gone = () => {
+    expect(frame()).toBeNull()
+    expect(screen.getByRole("alert")).toHaveTextContent(GONE)
+    expect(button("Download my version")).toBeNull()
+    expect(leaveWarns()).toBe(false)
+  }
+
+  it("closes an editor that was cut off when the stream reports the loss of read after the check was refused", timed(async () => {
+    const { send, leaveRef } = await open()
+    await reauthorizeFails(Error("native_session_unavailable"))
+    send(save)
+    await act(async () => events!("session_retired", { delivery: "stopped", reason: "read_revoked", draft: "purge" }))
+    gone()
+    await expect(leaveRef.current!()).resolves.toEqual({ state: "left" })
+    // Nothing the app still says brings the file back.
+    URL.createObjectURL = vi.fn(() => "blob:x")
+    send({ ...save, saveAs: true })
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+  }))
+
+  it("closes an editor that was cut off by the network once the server reports the loss of read", timed(async () => {
+    const { send } = await open()
+    await act(async () => close(LOST))
+    send(save)
+    expect(button("Download my version")).not.toBeNull()
+    m.read.mockResolvedValue("revoked")
+    await act(async () => { await vi.advanceTimersByTimeAsync(NATIVE_REAUTHORIZE_INTERVAL_MS) })
+    gone()
+  }))
+
+  it("closes the editor on a loss of read while a save is on its way, and the late answer brings nothing back", async () => {
+    const { send, statuses } = await open()
+    let finish!: (value: unknown) => void
+    m.client.save.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    send(save)
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    await act(async () => events!("session_retired", { delivery: "stopped", reason: "read_revoked", draft: "purge" }))
+    gone()
+    await act(async () => finish({ version: "2" }))
+    gone()
+    expect(statuses.at(-1)).not.toMatchObject({ savedVersion: "2" })
+  })
+
+  it("keeps the changes when only the write is refused: that says nothing about the read", async () => {
+    const { send } = await open()
+    m.client.save.mockRejectedValueOnce(new NativeSaveError("write_revoked"))
+    await act(async () => send(save))
+    await waitFor(() => expect(button("Download my version")).not.toBeNull())
+    expect(frame()).toBeInTheDocument()
+    expect(m.read).not.toHaveBeenCalled()
   })
 
   it("hands over the file of the app's own Save, sends nothing, and drops it after another edit", async () => {
     const { send } = await open()
-    await act(async () => close(Error("closed")))
+    await act(async () => close(LOST))
     expect(port.postMessage.mock.calls.map(c => c[0]).filter(x => x.type === "set-access").at(-1)).toMatchObject({ readOnly: false })
     expect(button("Download my version")).toBeNull()
     send(save)
@@ -612,14 +725,14 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     m.client.save.mockImplementationOnce(() => new Promise(() => {}))
     send(save)
     await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
-    await act(async () => close(Error("closed")))
+    await act(async () => close(LOST))
     expect(text()).toBe("The connection was closed. The last save is not confirmed. Your changes are only in this window. Download your version before you leave.")
     expect(button("Download my version")).not.toBeNull()
   })
 
   it("gives nothing of the server's any more: no newer version, no history, no saved file", async () => {
     await open()
-    await act(async () => close(Error("closed")))
+    await act(async () => close(LOST))
     const before = m.client.read.mock.calls.length
     await act(async () => { publishAgentVersion({ pageId: "p", version: "9" }); events!("lease") })
     expect(m.client.read).toHaveBeenCalledTimes(before)
@@ -632,12 +745,12 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     await open()
     await act(async () => events!("session_retired", { delivery: "stopped", reason: "read_revoked", draft: "purge" }))
     expect(frame()).toBeNull()
-    expect(screen.getByRole("alert")).toHaveTextContent("The editing session ended. Reload the page to continue.")
+    gone()
   })
 
   it("closes an editor without unsaved changes, as before", async () => {
     await open(false)
-    await act(async () => close(Error("closed")))
+    await act(async () => close(LOST))
     expect(frame()).toBeNull()
     expect(screen.getByRole("alert")).toHaveTextContent("The connection was closed. Reload the page to continue.")
   })

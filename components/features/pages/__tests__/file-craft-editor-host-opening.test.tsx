@@ -15,7 +15,7 @@ vi.mock("../workbook-editor-host", () => ({ editorFrameSupported: () => m.suppor
 
 import { FileCraftEditorHost } from "../file-craft-editor-host"
 
-const show = () => render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="figcraft" />)
+const show = () => render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="figcraft" />)
 beforeEach(() => { vi.useFakeTimers(); m.supported = true; m.refused = false; m.created.mockClear() })
 afterEach(() => { cleanup(); vi.useRealTimers() })
 

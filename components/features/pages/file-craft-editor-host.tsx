@@ -2,11 +2,14 @@
 
 import * as React from "react"
 import type { EarlyOpen } from "./native-early-open"
-import { createNativeDocumentClient, type NativeDocumentClient, type NativeDocumentSnapshot } from "@/lib/mooring/native-document-client"
+import { createNativeDocumentClient, NativeMetadataTransportError, type NativeDocumentClient, type NativeDocumentSnapshot } from "@/lib/mooring/native-document-client"
+import { nativeDraftRead } from "@/lib/local-draft-seal"
+import { tryRefresh } from "@/lib/api-fetch"
+import { getAuthMode } from "@/lib/server-base"
 import { FileNeedsEdit } from "./file-needs-edit"
 import { verifyEditorHello } from "@/lib/mooring/channel"
 import { craftApp, craftFileKind } from "@/lib/mooring/craft-apps"
-import { NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
+import { NATIVE_REAUTHORIZE_DEADLINE_MS, NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
 import { NativeSaveError } from "@/lib/mooring/single-editor-save"
 import { createAgentVersionPace } from "./agent-version-pace"
 import { craftActivitySaved, useCraftAgentLabel } from "@/lib/craft-agent-activity"
@@ -133,6 +136,14 @@ export function statusText(phase: Phase, holder: Holder | null, error?: string, 
   }
 }
 
+/** The connection ended and the server did not say whether the person may still read the document. */
+export function accessCheckText(reason: string): string {
+  return `${reason} Your changes are kept in this window. Crewship is checking your access before it shows them.`
+}
+
+/** How soon an unclear answer about the person's access is asked for again, as in Word and Sheet. */
+export const ACCESS_CHECK_MS = 5_000
+
 /** The dot of the Craft status bar for a phase: who edits and whether the last save held. */
 export function statusTone(phase: Phase, holder: Holder | null): CraftStatusTone {
   if (phase === "failed") return "error"
@@ -140,7 +151,9 @@ export function statusTone(phase: Phase, holder: Holder | null): CraftStatusTone
   return "editing"
 }
 
-export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileName, onSaved, onStatus, leaveRef, placeHistory, earlyOpen, openingShown = false }: { workspaceId: string; pageId: string; applicationId: string
+export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationId, fileName, onSaved, onStatus, leaveRef, placeHistory, earlyOpen, openingShown = false }: { workspaceId: string; pageId: string; applicationId: string
+  /** The signed-in person, whose read of the document is asked for once the connection is over. */
+  humanId: string
   /** The opening the surroundings already started for this document; the first start continues it. */
   earlyOpen?: EarlyOpen
   /** The surroundings show the opening, so this host does not say "Connecting…" under it. */
@@ -188,6 +201,9 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   const [unconfirmed, setUnconfirmed] = React.useState(0)
   // Why the connection ended, while the editor stays only for the changes it holds.
   const [ended, setEnded] = React.useState<string>()
+  // The connection ended without saying whether the person may still read the document: the editor is covered and
+  // gives nothing out until the server says so.
+  const [checkingAccess, setCheckingAccess] = React.useState(false)
   const [mine, setMine] = React.useState(false)
   const [canEdit, setCanEdit] = React.useState(false)
   const [version, setVersion] = React.useState<string>()
@@ -247,24 +263,80 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
       return !saving && !taking
     }
     let stoppingNow = false
-    const stop = (reason: string, hint = "") => { if (dead) return; dead = true; setFatal(`${reason}${hint && ` ${hint}`}`); lifetime.abort() }
+    const stop = (reason: string, hint = "") => { if (dead) return; dead = true; setFatal(`${reason}${hint && ` ${hint}`}`); lifetime.abort(); stream.abort(); watch.abort() }
     // The connection is over. An editor with changes no version holds stays, cut off from the server: nothing is read
     // or saved any more, and the person can take out only what the app holds. Any other editor goes.
-    let cutOff = false
-    const end = (reason: string, hint = "") => {
-      if (dead) return
+    // `retained`: the server said the person may still read the document. `network`: only the transport failed, which
+    // leaves their access as it was. `unclear`: nobody said, so the changes stay protected but covered, and nothing
+    // is given out before the server confirms the read.
+    let cutOff = false, unclear = false, gone = false
+    // Outlives the cut-off: a loss of read that comes later still closes the editor.
+    const watch = new AbortController()
+    // The document stream: it also keeps this editor's lease alive, so it ends once the access is known.
+    const stream = new AbortController()
+    const giveOut = () => {
+      if (!cutOff || !unclear) return
+      unclear = false
+      stream.abort()
+      setCheckingAccess(false)
+      post({ type: "set-access", requestId: requestId(), readOnly: false })
+    }
+    // The person may not read the document any more: nothing of it stays here, whatever state the editor is in.
+    const purge = () => {
+      if (gone || dead && !cutOff) return
+      const lost = unsaved || saving || asking
+      gone = dead = true
+      cutOff = unclear = false
+      waiting = current = snapshot = undefined
+      closeShow()
+      port?.close()
+      host.current?.replaceChildren()
+      markDirty(false)
+      setPhase("failed"); setMine(false); setCanTake(false); setEnded(undefined); setCheckingAccess(false)
+      setFatal(lost ? "You can no longer open this document. The editor is closed, and the changes that were not saved are gone." : "The editing session ended. Reload the page to continue.")
+      lifetime.abort(); stream.abort(); watch.abort()
+    }
+    const watchAccess = async () => {
+      let refresh = false
+      while (!watch.signal.aborted) {
+        const ask = new AbortController(), abort = () => ask.abort()
+        watch.signal.addEventListener("abort", abort, { once: true })
+        const deadline = setTimeout(abort, NATIVE_REAUTHORIZE_DEADLINE_MS)
+        // The check itself never renews an expired sign-in, so an unclear answer renews it before the next one.
+        if (refresh && getAuthMode() !== "bearer") await tryRefresh().catch(() => {})
+        const read = await nativeDraftRead({ human: humanId, workspace: workspaceId, page: pageId }, ask.signal).catch(() => "unknown" as const)
+        clearTimeout(deadline)
+        watch.signal.removeEventListener("abort", abort)
+        if (watch.signal.aborted) return
+        if (read === "revoked") { purge(); return }
+        if (read === "readable") giveOut()
+        refresh = read === "unknown"
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, unclear ? ACCESS_CHECK_MS : NATIVE_REAUTHORIZE_INTERVAL_MS)
+          watch.signal.addEventListener("abort", () => { clearTimeout(timer); resolve() }, { once: true })
+        })
+      }
+    }
+    const end = (reason: string, hint: string, access: "retained" | "network" | "unclear") => {
+      if (dead) { if (access === "retained") giveOut(); return }
       if (!unsaved && !saving && !asking) { stop(reason, hint); return }
       const file = waiting ?? (saving || asking ? current : undefined)
       cutOff = dead = true
+      unclear = access === "unclear"
       keepUnsaved()
       if (file) setUnsavedFile(file.carried === edits ? file.bytes : undefined)
-      setEnded(saving ? `${reason} The last save is not confirmed.` : reason)
+      setEnded(saving ? `${reason} The last save is not confirmed.` : reason); setCheckingAccess(unclear)
       setError(undefined); setPhase("failed"); setMine(false); setCanTake(false); setHandover(undefined); setAgentNote(undefined); setAgentSaved(undefined)
       closeShow()
       // The app hands its file over only while it may be edited. It goes to this window, not to the server.
-      post({ type: "set-access", requestId: requestId(), readOnly: false })
+      post({ type: "set-access", requestId: requestId(), readOnly: unclear })
+      if (reauthorize) clearInterval(reauthorize)
       lifetime.abort()
+      if (!unclear) stream.abort()
+      void watchAccess()
     }
+    // Only a failed network leaves the person's access as it was; any other failure says nothing about it.
+    const networkFailed = (cause: unknown) => cause instanceof NativeMetadataTransportError || typeof navigator !== "undefined" && navigator.onLine === false
     const onCutOffPort = (m: Record<string, unknown>) => {
       if (m.type === "dirty" && m.dirty === true) { edits++; setUnsavedFile(undefined); setError(undefined) }
       if (m.type === "save" && m.bytes instanceof ArrayBuffer) {
@@ -477,7 +549,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
       setUnsavedFile(file && file.carried === edits ? file.bytes : undefined)
     }
     const save = async (bytes: Uint8Array, id?: string, carried = edits) => {
-      if (!snapshot || !lease?.generation || !writable()) { post({ type: "save-refused", ...(id ? { id } : {}) }); return }
+      if (dead || !snapshot || !lease?.generation || !writable()) { post({ type: "save-refused", ...(id ? { id } : {}) }); return }
       if (!craftFileKind(app, bytes)) { keepUnsaved(); failSave(app.refusedKind ?? `Not saved: the app did not produce a ${app.label} file.`); return }
       if (asking || saving) { waiting = { bytes, id, carried }; return }
       current = { bytes, id, carried }
@@ -498,7 +570,11 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
       setPhase("saving"); setError(undefined); setUnsavedFile(undefined)
       saving = true
       try {
-        const value = await client.save({ workspaceId, pageId, applicationId, enginePin: snapshot.enginePin, baseVersion: snapshot.version, generation: lease.generation, sessionId, editorRevision: String(++revision), bytes, contentHash: await contentHash(bytes) }, signal)
+        const hash = await contentHash(bytes)
+        // The connection may end while the file is being read: then nothing is sent.
+        if (dead) return
+        const value = await client.save({ workspaceId, pageId, applicationId, enginePin: snapshot.enginePin, baseVersion: snapshot.version, generation: lease.generation, sessionId, editorRevision: String(++revision), bytes, contentHash: hash }, signal)
+        if (dead) return
         if (!object(value) || typeof value.version !== "string" || !/^[1-9]\d{0,18}$/.test(value.version)) throw Error("invalid_receipt")
         snapshot = { ...snapshot, version: value.version, bytes }
         if (id) post({ type: "saved", id })
@@ -556,11 +632,11 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
     }
     const onPort = (event: MessageEvent) => {
       const m = event.data
-      if (!object(m) || m.protocol !== 1 || typeof m.type !== "string") return
+      if (gone || !object(m) || m.protocol !== 1 || typeof m.type !== "string") return
       if (m.type === "ready") { editorReady = true; sendOpen(); return }
       if (m.type === "opened" && firstRequest !== undefined && m.requestId === firstRequest) { firstRequest = undefined; clearTimeout(drawnTimer); drawnTimer = setTimeout(() => setDrawn(true), DRAW_MS); return }
       if (m.type === "opened" && openRequest !== undefined && m.requestId === openRequest) { openRequest = undefined; clearTimeout(swapTimer); swapTimer = setTimeout(showFrame, DRAW_MS); return }
-      if (m.type === "save" && m.bytes instanceof ArrayBuffer && app.copies && m.saveAs === true) { downloadFile(typeof m.name === "string" ? m.name : "document", new Uint8Array(m.bytes)); return }
+      if (m.type === "save" && m.bytes instanceof ArrayBuffer && app.copies && m.saveAs === true) { if (!unclear) downloadFile(typeof m.name === "string" ? m.name : "document", new Uint8Array(m.bytes)); return }
       if (cutOff) { onCutOffPort(m); return }
       if (m.type === "save" && m.bytes instanceof ArrayBuffer) { void save(new Uint8Array(m.bytes), typeof m.id === "string" ? m.id : undefined); return }
       if (m.type === "save-refused" && m.reason === "too_large" && writable()) { keepUnsaved(); failSave("Not saved: the file is over 32 MiB."); return }
@@ -606,7 +682,10 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
         lease = view
         showAsk()
         setHolder(view.holder); setCanTake(view.canEdit && !view.mine); setMine(view.mine); setCanEdit(view.canEdit)
-        void client.events(signal, (event, value) => {
+        // It outlives a cut-off that left the access unclear: a loss of read must still arrive.
+        void client.events(stream.signal, (event, value) => {
+          // "purge": the person may not read the document any more, so nothing of it stays here, as in Word and Sheet.
+          if (event === "session_retired") { if (object(value) && value.draft === "purge") purge(); else end("The editing session ended.", "Reload the page to continue.", "retained"); return }
           if (dead) return
           if (event === "lease") void client.lease(signal).then(raw => {
             if (dead) return
@@ -616,11 +695,9 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
             if (view.holder && !view.mine && view.holder.kind !== "agent") retakeWanted = false
             if (retakeWanted && retakeDue && !view.holder) retake()
           }).catch(() => {})
-          // "purge": the person may not read the document any more, so nothing of it stays here, as in Word and Sheet.
-          if (event === "session_retired") (object(value) && value.draft === "purge" ? stop : end)("The editing session ended.", "Reload the page to continue.")
-        }).catch(() => { if (typeof navigator !== "undefined" && navigator.onLine === false) end("Offline · the connection was lost.", "Reload the page when the network is back.")
-          else end("The connection was closed.", "Reload the page to continue.") })
-        reauthorize = setInterval(() => { void client.reauthorize(signal).catch(() => end("Editor access was not confirmed.")) }, NATIVE_REAUTHORIZE_INTERVAL_MS)
+        }).catch(cause => { if (typeof navigator !== "undefined" && navigator.onLine === false) end("Offline · the connection was lost.", "Reload the page when the network is back.", "network")
+          else end("The connection was closed.", "Reload the page to continue.", networkFailed(cause) ? "network" : "unclear") })
+        reauthorize = setInterval(() => { void client.reauthorize(signal).catch(cause => end("Editor access was not confirmed.", "", networkFailed(cause) ? "network" : "unclear")) }, NATIVE_REAUTHORIZE_INTERVAL_MS)
         if (!mountFrame()) throw Error("editor_frame")
       } catch (cause) {
         if (!dead && cause instanceof Error && cause.message === "native_private_read_refused") setNeedsEdit(true)
@@ -685,6 +762,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
         downloadFile(craftDownloadName(nameRef.current, snapshot.fileFormat ?? kind?.extension ?? "bin"), snapshot.bytes, kind?.mediaType)
       },
       mine: file => {
+        if (gone || unclear) return
         const kind = craftFileKind(app, file)
         downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", " (my version)"), file, kind?.mediaType)
       },
@@ -795,11 +873,11 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
       document.removeEventListener("fullscreenchange", onFullscreen)
       closeShow()
       port?.close()
-      lifetime.abort()
+      lifetime.abort(); stream.abort(); watch.abort()
       if (!held) client.close()
       control.current = null
     }
-  }, [workspaceId, pageId, applicationId]) // eslint-disable-line react-hooks/exhaustive-deps -- app derives from applicationId
+  }, [workspaceId, pageId, humanId, applicationId]) // eslint-disable-line react-hooks/exhaustive-deps -- app derives from applicationId
 
   React.useEffect(() => {
     statusSink.current?.({ ready: phase !== "connecting" && !fatal, ...(!fatal && !drawn ? { opening: phase === "connecting" && slow ? "noted" as const : true } : {}), phase, savedVersion, dirty, canEdit, editing: mine && phase !== "viewing" && phase !== "connecting",
@@ -811,7 +889,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   if (canTake) actions.push({ key: "take", label: holder ? "Take over" : "Edit", variant: "primary", onClick: () => control.current?.take() })
   if (!cut && phase !== "viewing" && phase !== "connecting") actions.push({ key: "release", label: "Stop editing", variant: "outline", disabled: stopping, onClick: () => control.current?.release() })
   if (canPresent) actions.push({ key: "present", label: "Present", variant: "outline", disabled: presenting, onClick: () => control.current?.present() })
-  if (phase === "failed" && dirty && unsavedFile) actions.push({ key: "mine", label: "Download my version", variant: "outline", onClick: () => control.current?.mine(unsavedFile) })
+  if (phase === "failed" && dirty && unsavedFile && !checkingAccess) actions.push({ key: "mine", label: "Download my version", variant: "outline", onClick: () => control.current?.mine(unsavedFile) })
   if (phase === "failed" && (cut || /Reload/.test(error ?? ""))) actions.push({ key: "reload", label: "Reload", variant: "outline", onClick: () => window.location.reload() })
   const history = version && !fatal && !cut ? <NativeCraftVersionHistory embedded={Boolean(placeHistory)} place={placeHistory} refreshKey={`${version}:${unconfirmed}`}
     load={async signal => control.current?.versions(signal) ?? null} pending={restoring || phase === "saving"}
@@ -834,13 +912,14 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
       {slow === "stuck" && <Button size="sm" variant="outline" className="ml-auto" onClick={() => window.location.reload()}>Reload</Button>}
     </div>}
     {agentNote && !handover && <p role="status" aria-live="polite" data-testid="craft-agent-version-note" className="border-b px-3 py-1.5 text-sm text-muted-foreground">{agentNote}</p>}
-    <CraftStatusBar tone={statusTone(phase, holder)} text={openingShown && phase === "connecting" ? "" : cut ? connectionEndedText(ended, unsavedFile !== undefined, error) : statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole
+    <CraftStatusBar tone={statusTone(phase, holder)} text={openingShown && phase === "connecting" ? "" : cut ? checkingAccess ? accessCheckText(ended) : connectionEndedText(ended, unsavedFile !== undefined, error) : statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole
       className={phase === "failed" ? "[&_[data-slot=craft-status-text]]:whitespace-normal" : undefined}
       menu={cut ? [] : [{ key: "download", label: dirty ? `Download saved version ${version}, without your unsaved changes` : extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() },
         ...(app?.firstSave && version && version !== "1" ? [{ key: "original", label: "Download the original (version 1)", onSelect: () => control.current?.original() }] : [])]} />
     {history}
     <div ref={stage} data-testid="file-craft-stage" className={presenting ? "fixed inset-0 z-50 flex flex-col bg-black" : "relative flex flex-1 flex-col"}>
-      <div ref={host} className="relative flex-1" />
+      {/* Opacity, not visibility: a hidden frame stops rendering (#5060). */}
+      <div ref={host} className={checkingAccess ? "relative flex-1 opacity-0" : "relative flex-1"} inert={checkingAccess} aria-hidden={checkingAccess || undefined} />
       {agentLabel && phase !== "connecting" && !presenting && <div className="pointer-events-none absolute inset-x-2 top-2 z-10 flex justify-center text-sm">
         <p role="status" data-testid="agent-working" className="max-w-full rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">{agentLabel}</p>
       </div>}
