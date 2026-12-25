@@ -1922,6 +1922,7 @@ func verifySidecarIsLinuxELF(path string) error {
 // DaemonStorageInfo describes storage reported by the daemon. DockerRootDir
 // does not identify the containerd content/snapshot filesystem.
 type DaemonStorageInfo struct {
+	PodmanSocket    string `json:"-"`
 	RootDir         string
 	OperatingSystem string
 	Driver          string
@@ -1956,7 +1957,11 @@ func DaemonStorage(ctx context.Context, cli *client.Client) (DaemonStorageInfo, 
 	if err != nil {
 		return DaemonStorageInfo{}, err
 	}
-	return DaemonStorageInfo{RootDir: info.Info.DockerRootDir, OperatingSystem: info.Info.OperatingSystem,
+	var socket string
+	if info.Info.Driver == "overlay" && dockerutil.LocalPodmanSocket(cli.DaemonHost()) {
+		socket = cli.DaemonHost()
+	}
+	return DaemonStorageInfo{PodmanSocket: socket, RootDir: info.Info.DockerRootDir, OperatingSystem: info.Info.OperatingSystem,
 		Driver: info.Info.Driver, DriverStatus: info.Info.DriverStatus}, nil
 }
 

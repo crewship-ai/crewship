@@ -22,6 +22,7 @@ type ProvisioningHandler struct {
 	gcClock                    func() time.Time // nil uses the system clock
 	lastCompleteReferenceSweep time.Time        // protected by mu
 	gcWake                     chan struct{}
+	storageWarning             sync.Once
 	reclaimMu                  sync.Mutex // one reclaim pass at a time (crew_image_reclaim.go)
 	// imageStorageUsage measures the image store for reclaim; nil uses
 	// imageStorageRoot with diskusage.Usage. Tests substitute it.

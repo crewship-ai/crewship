@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -139,9 +140,17 @@ func TestImageReclaimKeepsForeignTaggedImages(t *testing.T) {
 
 func TestImageReclaimSkipsUnmeasurableStorage(t *testing.T) {
 	rig := newReclaimRig(t, 48*time.Hour)
+	var logs strings.Builder
+	rig.h.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	defer func() {
+		if strings.Count(logs.String(), "level=WARN") != 1 {
+			t.Errorf("want one warning, got %s", logs.String())
+		}
+	}()
 	rig.h.imageStorageUsage = func(context.Context) (diskusage.Stats, error) {
-		return diskusage.Stats{}, errors.New("remote daemon")
+		return diskusage.Stats{}, errPodmanCapacity
 	}
+	rig.h.reclaimImageStorage(t.Context())
 	if got := rig.h.reclaimImageStorage(t.Context()); got.Ran || len(rig.fake.removedImages) != 0 {
 		t.Fatalf("result %+v, removed %v", got, rig.fake.removedImages)
 	}

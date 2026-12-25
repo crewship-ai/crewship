@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/diskusage"
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
 )
 
@@ -117,6 +118,7 @@ func (c buildStorageCheck) measure(ctx context.Context) error {
 
 const podmanGraphRoot = "/var/lib/containers/storage"
 
+var errPodmanCapacity = errors.New("Podman capacity unknown")
 var errPrivatePodmanRoot = errors.New("Podman graph root inaccessible")
 
 // The mount table describes this process's namespace. A hidden symlink or a
@@ -263,11 +265,28 @@ func (h *ProvisioningHandler) imageStorageRoot(ctx context.Context) (string, err
 	if h.docker == nil {
 		return "", errors.New("no Docker client; image storage measurement unsupported")
 	}
-	return measurableDockerRoot(ctx, h.docker.DaemonHost(),
+	var info dockerprovider.DaemonStorageInfo
+	root, err := measurableDockerRoot(ctx, h.docker.DaemonHost(),
 		func(ctx context.Context) (dockerprovider.DaemonStorageInfo, error) {
-			return dockerprovider.DaemonStorage(ctx, h.docker)
+			var e error
+			info, e = dockerprovider.DaemonStorage(ctx, h.docker)
+			return info, e
 		},
 		func(p string) error { _, err := os.Stat(p); return err })
+	if info.PodmanSocket != "" && info.ClassicImageStore() && (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)) {
+		st, probeErr := dockerutil.PodmanDisk(ctx, info.PodmanSocket, info.RootDir)
+		if probeErr != nil {
+			return "", fmt.Errorf("%w; %w: %w", err, errPodmanCapacity, probeErr)
+		}
+		return st.Path, nil
+	}
+	return root, err
+}
+
+func (h *ProvisioningHandler) warnStorageUnknown(err error) {
+	h.storageWarning.Do(func() {
+		h.logger.Warn("image storage unknown; skipping image build space check and pressure reclaim", "reason", err)
+	})
 }
 
 // EnableBuildStoragePreflight makes the provisioner check free disk space
@@ -302,6 +321,10 @@ func (h *ProvisioningHandler) EnableBuildStoragePreflight() {
 		usage:         diskusage.Usage,
 		dockerMinFree: floor,
 		unknown: func(volume string, err error) {
+			if errors.Is(err, errPodmanCapacity) {
+				h.warnStorageUnknown(err)
+				return
+			}
 			h.logger.Warn("build storage check unknown; continuing without this measurement", "volume", volume, "reason", err)
 		},
 	}

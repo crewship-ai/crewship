@@ -10,8 +10,16 @@ import (
 // its parents. It reads only the mount table, so it answers for a directory
 // this process may not enter. "" when path is not absolute or nothing covers it.
 func CoveringMount(mountinfo, path string) string {
+	mount, _ := MountDevice(mountinfo, path)
+	return mount
+}
+
+// MountDevice also returns the major:minor identity of the covering mount.
+// A stacked mount with conflicting devices is ambiguous across namespaces.
+func MountDevice(mountinfo, path string) (string, string) {
+	device := ""
 	if !filepath.IsAbs(path) {
-		return ""
+		return "", ""
 	}
 	path = filepath.Clean(path)
 	best := ""
@@ -28,10 +36,12 @@ func CoveringMount(mountinfo, path string) string {
 			continue
 		}
 		if len(mount) > len(best) {
-			best = mount
+			best, device = mount, fields[2]
+		} else if mount == best && device != fields[2] {
+			device = ""
 		}
 	}
-	return best
+	return best, device
 }
 
 // unescapeMountPath decodes the octal escapes mountinfo uses for space, tab,

@@ -24,6 +24,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -123,7 +124,11 @@ func (h *ProvisioningHandler) reclaimImageStorage(ctx context.Context) imageRecl
 	defer h.reclaimMu.Unlock()
 	before, err := h.measureImageStorage(ctx)
 	if err != nil {
-		h.logger.Debug("image reclaim: image storage not measurable", "error", err)
+		if errors.Is(err, errPodmanCapacity) {
+			h.warnStorageUnknown(err)
+		} else {
+			h.logger.Debug("image reclaim: image storage not measurable", "error", err)
+		}
 		return imageReclaimResult{}
 	}
 	floor, invalid := imageReclaimFloor(before.TotalBytes)
