@@ -290,3 +290,95 @@ func TestPageBuildIsolatesUnwritableResult(t *testing.T) {
 		t.Fatalf("remaining row: %v", err)
 	}
 }
+
+type distinctPageBuilder struct{ testPageBuilder }
+
+func (b *distinctPageBuilder) Build(ctx context.Context, p *pages.SourceProject) (*pagebuild.Artifact, error) {
+	a, err := b.testPageBuilder.Build(ctx, p)
+	if err == nil && b.calls.Load() > 1 {
+		a.CSS = "body{color:red}"
+	}
+	return a, err
+}
+
+func TestPageBuildRetryAllowsWorkspaceRetention(t *testing.T) {
+	h, _, _, ws, user := newPagesFixture(t)
+	h.SetProjectStore(&pages.ProjectStore{Directory: t.TempDir()})
+	worker := &distinctPageBuilder{testPageBuilder{release: make(chan struct{})}}
+	h.SetBuildWorker(worker, &pagebuild.Store{Directory: t.TempDir()})
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	h.builds.resultCtx = ctx
+	for _, slug := range []string{"health", "second"} {
+		pagesCreate(t, h, ws, user, slug)
+		if w := projectPut(t, h, ws, user, "OWNER", slug, 0, projectTestSource()); w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+	}
+	start := func(slug string) string {
+		t.Helper()
+		r := pagesRequest(t, "POST", "/", ws, user, "OWNER", `{"expected_revision":1}`)
+		r.SetPathValue("slug", slug)
+		w := httptest.NewRecorder()
+		parent, done := context.WithTimeout(r.Context(), 5*time.Second)
+		defer done()
+		h.BuildProject(w, r.WithContext(parent))
+		var job pageBuildRecord
+		if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &job) != nil || job.ID == "" {
+			t.Fatalf("start %s: %d %s", slug, w.Code, w.Body)
+		}
+		return job.ID
+	}
+	a := start("health")
+	mustExec(t, h.db, `CREATE TABLE blocked_build(id TEXT)`)
+	mustExec(t, h.db, `INSERT INTO blocked_build VALUES(?)`, a)
+	mustExec(t, h.db, `CREATE TRIGGER blocked_result BEFORE UPDATE ON page_project_builds WHEN OLD.id IN (SELECT id FROM blocked_build) BEGIN SELECT RAISE(FAIL,'blocked result'); END`)
+	close(worker.release)
+	waitIdle := func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for len(h.builds.slot) != 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("compiler slot remained busy")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	waitIdle()
+	artifact, _ := (&testPageBuilder{}).Build(ctx, nil)
+	_, digest, err := artifact.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.pageArtifacts.Get(ctx, ws, digest); err != nil {
+		t.Fatal(err)
+	}
+	// Two draft revisions plus 190 older entries force retention on admission.
+	mustExec(t, h.db, `WITH RECURSIVE seq(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM seq WHERE n<191)
+		INSERT INTO page_project_revisions(page_id,revision,source_digest,created_at,git_commit,spec_json)
+		SELECT v.page_id,n,v.source_digest,v.created_at,v.git_commit,v.spec_json FROM page_project_revisions v CROSS JOIN seq
+		WHERE v.revision=1 AND v.page_id=(SELECT page_id FROM page_project_builds WHERE id=?)`, a)
+	b := start("second")
+	waitIdle()
+	var state string
+	if err := h.db.QueryRow("SELECT state FROM page_project_builds WHERE id=?", b).Scan(&state); err != nil || state != "ready" {
+		t.Fatalf("second build: %s %v", state, err)
+	}
+	if _, err := h.pageArtifacts.Get(ctx, ws, digest); err == nil {
+		t.Fatal("unreferenced artifact survived retention")
+	}
+	mustExec(t, h.db, `DROP TRIGGER blocked_result`)
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		var absent bool
+		if err := h.db.QueryRow("SELECT state,artifact_digest IS NULL FROM page_project_builds WHERE id=?", a).Scan(&state, &absent); err != nil {
+			t.Fatal(err)
+		}
+		if state == "failed" && absent {
+			break
+		}
+		if state != "running" || time.Now().After(deadline) {
+			t.Fatalf("pruned build: state=%s digest absent=%t", state, absent)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
