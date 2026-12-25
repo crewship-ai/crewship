@@ -1150,6 +1150,15 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(cmd[cmd.index('-tags') + 1], 'real_craft_engines')
             self.assertFalse(any(arg.startswith(('-run', '-skip')) for arg in cmd))
 
+    def test_demo_walk_shards_run_identical_explicit_steps(self):
+        import yaml
+        ci = self.text('ci.yml')
+        jobs = yaml.safe_load(ci)['jobs']
+        # The pinned actionlint requires a sequence at each job's steps key.
+        for job in ('craft-demo-1', 'craft-demo-2'):
+            self.assertIn('    steps:\n      - ', self.job(ci, job))
+        self.assertEqual(jobs['craft-demo-1']['steps'], jobs['craft-demo-2']['steps'])
+
     def test_craft_cache_reuses_only_the_build_before_ci_result(self):
         import yaml
         jobs = yaml.safe_load(self.text('ci.yml'))['jobs']
