@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"sort"
 	"strconv"
 
@@ -207,6 +208,12 @@ func (c *collaborationHTTPConnection) savedCatchupPlanLocked() ([]collaborationS
 // frames so serial management can renew/rotate; each send+observe remains atomic
 // with checkpoint load/send/observe and rechecks the CURRENT SQL reader gate.
 func (c *collaborationHTTPConnection) sendSavedChain(ctx context.Context, chain []collaborationSavedFrame) error {
+	return c.sendSavedChainWith(ctx, chain, c.ensureCurrentGateForOutput, c.checkedSendRequestLocked)
+}
+
+func (c *collaborationHTTPConnection) sendSavedChainWith(ctx context.Context, chain []collaborationSavedFrame,
+	ensure func(context.Context, bool) error, sendLocked func(*http.Request, []byte) error,
+) error {
 	for _, frame := range chain {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -217,7 +224,7 @@ func (c *collaborationHTTPConnection) sendSavedChain(ctx context.Context, chain 
 		if deferred {
 			return nil
 		}
-		if err := c.ensureCurrentGateForOutput(ctx, true); err != nil {
+		if err := ensure(ctx, true); err != nil {
 			if err == errCollaborationRecipientDenied {
 				return nil
 			}
@@ -262,7 +269,7 @@ func (c *collaborationHTTPConnection) sendSavedChain(ctx context.Context, chain 
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err = c.checkedSendRequestLocked(c.request.WithContext(operation), raw); err != nil {
+			if err = sendLocked(c.request.WithContext(operation), raw); err != nil {
 				return err
 			}
 			return l.observe(c, frame.observed)

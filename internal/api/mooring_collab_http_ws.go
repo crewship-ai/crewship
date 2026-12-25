@@ -493,11 +493,8 @@ func (c *collaborationHTTPConnection) checkedSendRequestLocked(request *http.Req
 			if closed {
 				return d.humans.logAdmissionDenial(c.admission, "send_gate_closed", errCollaborationHTTP)
 			}
-			if int64(now) >= expires {
-				return d.humans.logAdmissionDenial(c.admission, "send_gate_expired", errCollaborationHTTP)
-			}
-			if expires-int64(now) < int64(collaborationHTTPSendDeadline) {
-				return d.humans.logAdmissionDenial(c.admission, "send_gate_horizon", errCollaborationHTTP)
+			if check, err := collaborationSendGateTime(now, expires); err != nil {
+				return d.humans.logAdmissionDenial(c.admission, check, err)
 			}
 			var ownerBoot string
 			var ownerExpires int64
@@ -520,6 +517,16 @@ func (c *collaborationHTTPConnection) checkedSendRequestLocked(request *http.Req
 		})
 	})
 }
+func collaborationSendGateTime(now time.Duration, expires int64) (string, error) {
+	if int64(now) >= expires {
+		return "send_gate_expired", errCollaborationHTTP
+	}
+	if expires-int64(now) < int64(collaborationHTTPSendDeadline) {
+		return "send_gate_horizon", errCollaborationHTTP
+	}
+	return "", nil
+}
+
 func (d *collaborationHTTPDocument) output(ctx context.Context, q protocol.SessionParticipantOutput) error {
 	if q.Scope != d.wireScope() || q.SessionID != protocol.Identifier(d.activation.SessionID()) || q.RuntimeRef != protocol.Identifier(d.cell.runtime.RuntimeRef()) || q.Fence != d.wireFence() {
 		return errCollaborationHTTP
