@@ -1,5 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, cleanup, render, screen } from "@testing-library/react"
+import { useRunningAppPublish } from "../../projects/app-activity"
+import type { TurnPart } from "@/hooks/use-chat"
+import { act, cleanup, render, renderHook, screen } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import { ArtifactViewerProvider } from "../../projects/artifact-viewer-context"
 import { artifactProjectKeys } from "../../projects/use-artifact-project-data"
@@ -43,15 +45,30 @@ it("updates the open App from Read to Edit and clears its form and snapshot on r
   expect(await screen.findByText("Visit schedule", {}, { timeout: 5000 })).toBeVisible()
   expect(screen.queryByLabelText("House")).toBeNull()
   expect(screen.queryByRole("button", { name: "Save visit" })).toBeNull()
+  const call = { type: "tool_call", id: "c1", content: "artifact_publish",
+    metadata: { input: { slug: "weekly", base_version: 2, manifest: "PRIVATE" } } } as unknown as TurnPart
+  const publishing = renderHook(({ workspace, live }) => useRunningAppPublish([{ call }], workspace, live),
+    { initialProps: { workspace: "team", live: true } })
+  expect(document.body.innerHTML).not.toMatch(/PRIVATE|saving the app/)
+  expect(screen.getByTestId("agent-working")).toHaveTextContent("Showing version 2")
   access = "edit"
   await refresh()
   expect(await screen.findByLabelText("House")).toBeEnabled()
   expect(screen.getByRole("button", { name: "Save visit" })).toBeEnabled()
+  const count = request.mock.calls.length
+  expect(screen.getByTestId("agent-working")).toHaveTextContent("The agent is saving the app…")
+  publishing.rerender({ workspace: "other", live: true })
+  expect(document.body.innerHTML).not.toMatch(/PRIVATE|saving the app/)
+  publishing.rerender({ workspace: "team", live: false })
+  expect(document.body.innerHTML).not.toMatch(/PRIVATE|saving the app/)
+  publishing.rerender({ workspace: "team", live: true })
+  expect(request.mock.calls).toHaveLength(count)
   access = "revoked"
   await refresh()
   expect(await screen.findByText("You can't open this artifact")).toBeVisible()
   expect(screen.queryByLabelText("House")).toBeNull()
   expect(screen.queryByText("Visit schedule")).toBeNull()
+  expect(document.body.innerHTML).not.toMatch(/PRIVATE|saving the app|Showing version/)
   expect(client.getQueriesData({ queryKey }).some(([, data]) => data !== undefined)).toBe(false)
   // Opening the editor can request a local draft key by POST. No App mutation is needed.
   const writes = request.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")

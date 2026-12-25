@@ -33,6 +33,7 @@ import { V5TurnActions } from "./v5-turn-actions"
 import type { V5VersionSwitchProps } from "./v5-version-switch"
 import { V5Working, type WorkingClock } from "./v5-working"
 import { V5EditBox, V5EditButton } from "./v5-user-edit"
+import { useRunningAppPublish } from "../../artifact-context/projects/app-activity"
 import { useCraftAgentVersions, useOpenChangedDocument, useRunningCraftCall } from "../../artifact-context/craft/use-craft-agent-versions"
 import { noteLiveRun } from "./live-runs"
 import { activityRows, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
@@ -235,6 +236,7 @@ function AssistantTurn(props: V5TurnProps) {
 
   // A change the agent saved reaches the open editor, and opens the document when none is open.
   const craftTools = grouped.flatMap(node => node.kind === "activity" ? node.tools : node.kind === "part" ? [{ call: node.part }] : [])
+  useRunningAppPublish(grouped.flatMap(node => node.kind === "artifact" ? [node.tool] : node.kind === "activity" ? node.tools : []), workspaceId, streaming && !stopping)
   useCraftAgentVersions(craftTools)
   useOpenChangedDocument(craftTools, streaming)
   useRunningCraftCall(craftTools, streaming, agentName)
