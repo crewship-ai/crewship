@@ -1,0 +1,1 @@
+- **A crew start waits longer for a busy container engine when it secures its image.** The checks around it ended after 30 seconds without a second try. They are now repeated like the other checks of a start, up to three times with 20 seconds each. Creating the container that holds the image is still sent only once.
