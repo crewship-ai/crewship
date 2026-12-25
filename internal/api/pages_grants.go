@@ -37,7 +37,7 @@ package api
 //     revoke is how a grant becomes impossible to remove.
 //
 //  4. EVERY CHANGE IS JOURNALLED, actor and subject recorded (§7.1b) — an ACL
-//     nobody can audit is not a security control. One entry per row changed,
+//     nobody can audit is not a security control. One entry per operation for replacement, otherwise per row,
 //     so a revoke that removed three levels reads as three facts rather than
 //     one summary a reviewer has to interpret.
 //
@@ -55,6 +55,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -122,11 +123,12 @@ type pageCreatorAgent struct {
 // so with a 400 rather than storing a scope that would read to a reviewer as a
 // scope while the code ignored it.
 type pageGrantWriteRequest struct {
-	SubjectType string   `json:"subject_type"`
-	Subject     string   `json:"subject"`
-	SubjectID   string   `json:"subject_id"`
-	Level       string   `json:"level"`
-	Panels      []string `json:"panels"`
+	ReplaceLevels json.RawMessage `json:"replace_levels,omitempty"`
+	SubjectType   string          `json:"subject_type"`
+	Subject       string          `json:"subject"`
+	SubjectID     string          `json:"subject_id"`
+	Level         string          `json:"level"`
+	Panels        []string        `json:"panels"`
 }
 
 // ── 1. List — GET /api/v1/pages/{slug}/grants ──────────────────────────────
@@ -370,6 +372,51 @@ func (h *PageHandler) PutGrant(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "read previous page grant", err)
 		return
 	}
+	var replaced []pageGrantSnapshot
+	if req.ReplaceLevels != nil {
+		var want []string
+		if json.Unmarshal(req.ReplaceLevels, &want) != nil || len(want) == 0 || len(want) > 3 || req.Level == pageGrantProduce {
+			replyError(w, 400, "replace_levels requires existing direct access levels and a non-producer target")
+			return
+		}
+		slices.Sort(want)
+		for i, level := range want {
+			if !validPageGrantLevel(level) || level == pageGrantProduce || (level == pageGrantPropose && req.SubjectType != pageSubjectAgent) || (level == pageGrantComment && req.SubjectType == pageSubjectAgent) || (i > 0 && want[i-1] == level) {
+				replyError(w, 400, "invalid or duplicate replacement level")
+				return
+			}
+		}
+		// readPageGrantSubject orders by level within a subject.
+		var held []string
+		for _, g := range before {
+			if g.SubjectType == req.SubjectType && g.SubjectID == subjectID && g.Level != pageGrantProduce {
+				held = append(held, g.Level)
+				replaced = append(replaced, g)
+			}
+		}
+		if len(held) == 1 && held[0] == req.Level {
+			out, ok := h.grantsDocument(w, r, wsID, rec, 0)
+			if !ok {
+				return
+			}
+			for _, g := range out.Grants {
+				if g.SubjectType == req.SubjectType && g.SubjectID == subjectID && g.Level == req.Level && g.Live {
+					writeJSON(w, 200, out)
+					return
+				}
+			}
+		}
+		if !slices.Equal(held, want) {
+			replyError(w, 409, "Direct access changed. Check the current levels before trying again.")
+			return
+		}
+		if slices.Contains(held, pageGrantWrite) && req.Level != pageGrantWrite {
+			if err := releaseReplacedGrantLease(r.Context(), tx, rec.ID, req.SubjectType, subjectID); err != nil {
+				replyInternalError(w, h.logger, "release replaced editor grant", err)
+				return
+			}
+		}
+	}
 	result, err := tx.ExecContext(r.Context(), `
 		INSERT INTO page_grants (page_id, subject_type, subject_id, level, panel_ids, granted_by_user_id, granted_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -389,17 +436,31 @@ func (h *PageHandler) PutGrant(w http.ResponseWriter, r *http.Request) {
 		after.PanelIDs = sql.NullString{String: panelJSON.(string), Valid: true}
 	}
 	var previous *pageGrantSnapshot
-	expected := append([]pageGrantSnapshot{}, before...)
-	for i := range expected {
-		if expected[i].SubjectType == req.SubjectType && expected[i].SubjectID == subjectID && expected[i].Level == req.Level {
-			old := expected[i]
-			previous = &old
-			expected = append(expected[:i], expected[i+1:]...)
-			break
+	expected := make([]pageGrantSnapshot, 0, len(before)+1)
+	changed := 1
+	for _, g := range before {
+		if g.SubjectType == req.SubjectType && g.SubjectID == subjectID {
+			if g.Level == req.Level {
+				previous = &g
+				continue
+			}
+			if replaced != nil && g.Level != pageGrantProduce {
+				result, err := tx.ExecContext(r.Context(), `DELETE FROM page_grants WHERE page_id=? AND subject_type=? AND subject_id=? AND level=?`, rec.ID, g.SubjectType, g.SubjectID, g.Level)
+				if err := requirePageGrantRows(result, err, 1); err != nil {
+					replyInternalError(w, h.logger, "replace page grant", err)
+					return
+				}
+				changed++
+				continue
+			}
 		}
+		expected = append(expected, g)
 	}
 	expected = append(expected, after)
 	entry := pageGrantChangeEntry(journal.EntryPageGrantAdded, wsID, user, rec, req.SubjectType, subjectID, subjectRef, req.Level, panels)
+	if len(replaced) > 0 {
+		entry.Payload["previous_grants"] = replaced
+	}
 	if err := h.commitPageGrantMutation(r.Context(), tx, rec, user.ID, "", "", expected, []pageGrantChange{{entry, previous, &after}}); err != nil {
 		if errors.Is(err, errPageGrantIssuerNotCurrent) {
 			replyError(w, http.StatusForbidden, pageGrantAdminRefusal)
@@ -410,7 +471,7 @@ func (h *PageHandler) PutGrant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	r = r.WithContext(context.WithValue(r.Context(), pageAuthReaderKey{}, (*sql.Tx)(nil)))
-	out, ok := h.grantsDocument(w, r, wsID, rec, 1)
+	out, ok := h.grantsDocument(w, r, wsID, rec, changed)
 	if !ok {
 		return
 	}

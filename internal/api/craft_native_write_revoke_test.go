@@ -105,6 +105,7 @@ func TestCraftNativeWriteRevokeKeepsOnlyAFreshReadAdmission(t *testing.T) {
 		revoke   string
 		readKept bool
 	}{
+		{name: "replace edit with read", readKept: true},
 		{name: "edit to read", revoke: `UPDATE page_grants SET level='read' WHERE page_id='native-page' AND subject_id='native-scope-writer'`, readKept: true},
 		{name: "edit to none", revoke: `DELETE FROM page_grants WHERE page_id='native-page' AND subject_id='native-scope-writer'`},
 	} {
@@ -148,7 +149,21 @@ func TestCraftNativeWriteRevokeKeepsOnlyAFreshReadAdmission(t *testing.T) {
 				t.Fatalf("calibration stream: %s %v", event, first)
 			}
 
-			mustExec(t, f.db, test.revoke)
+			if test.revoke != "" {
+				mustExec(t, f.db, test.revoke)
+			} else {
+				rr := pagesGrantCall(t, m.pages, "PUT", "/api/v1/pages/native-page/grants", f.wsID, f.userID, "OWNER", "native-page", `{"subject_type":"user","subject":"native-scope-writer","level":"read","replace_levels":["write"]}`)
+				if rr.Code != 200 {
+					t.Fatalf("replace: %d %s", rr.Code, rr.Body)
+				}
+				var released bool
+				if err := f.db.QueryRow(`SELECT actor_id='' AND session_id='' AND expires_ns=0 FROM mooring_edit_leases WHERE page_id='native-page'`).Scan(&released); err != nil || !released {
+					t.Fatalf("editor lease not released: %v", err)
+				}
+				if w := craftNativeDocumentCall(t, d, ctx, oldToken, "save", body(oldID, lease.Generation, "2", "10:2:1")); w.Code != 403 && w.Code != 409 {
+					t.Fatalf("stale save before stream tick: %d", w.Code)
+				}
+			}
 
 			// The stream retires the admission at its next check and says why,
 			// and whether the local draft may stay.
