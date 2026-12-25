@@ -261,13 +261,13 @@ func TestArtifactProjectComments_AdministratorsRunReadsAsAMember(t *testing.T) {
 }
 
 func TestArtifactCommentKey(t *testing.T) {
-	h, page, _, editor, _ := commentGrantFixture(t, "write")
+	h, page, owner, editor, _ := commentGrantFixture(t, "write")
 	var ws string
 	if err := h.db.QueryRow("SELECT workspace_id FROM pages WHERE id=?", page).Scan(&ws); err != nil {
 		t.Fatal(err)
 	}
 	token := mintTokenFor(t, h.db, editor, "retry-editor")
-	post := func(text string, want int) artifactProjectComment {
+	post := func(editor, token, text string) *httptest.ResponseRecorder {
 		t.Helper()
 		r := pagesRequest(t, "POST", "/api/v1/pages/three-screens/artifact/comments", ws, editor, "MEMBER", `{"version":2,"path":"index.html","selector":"#hero","quote":"Private two","text":"`+text+`","send_to_agent":true}`)
 		r = r.WithContext(context.WithValue(r.Context(), ctxAuthKind, AuthKindCLIToken))
@@ -276,19 +276,48 @@ func TestArtifactCommentKey(t *testing.T) {
 		r.Header.Set("Idempotency-Key", "one-comment")
 		w := httptest.NewRecorder()
 		h.CreateArtifactProjectComment(w, r)
+		return w
+	}
+	read := func(w *httptest.ResponseRecorder, want int) artifactProjectComment {
+		t.Helper()
 		var out artifactProjectComment
 		if w.Code != want || json.Unmarshal(w.Body.Bytes(), &out) != nil {
 			t.Fatalf("post: %d %s", w.Code, w.Body)
 		}
 		return out
 	}
-	a, b := post("task", 201), post("task", 201)
-	if a.ID == "" || a.TaskID == "" || a.ID != b.ID || a.TaskID != b.TaskID {
-		t.Fatal("duplicate comment or task")
+	replies := make(chan *httptest.ResponseRecorder, 4)
+	start := make(chan struct{})
+	for range cap(replies) {
+		go func() { <-start; replies <- post(editor, token, "task") }()
 	}
-	post("different", 409)
+	close(start)
+	var results []*httptest.ResponseRecorder
+	for range cap(replies) {
+		results = append(results, <-replies)
+	}
+	a := read(results[0], 201)
+	for _, r := range results[1:] {
+		b := read(r, 201)
+		if a.ID == "" || a.TaskID == "" || a.ID != b.ID || a.TaskID != b.TaskID {
+			t.Fatal("duplicate comment or task")
+		}
+	}
+	read(post(editor, token, "different"), 409)
+	const second = "second-editor"
+	secondToken := seedRoleMemberToken(t, h.db, ws, second, "MEMBER", "second-editor")
+	mustExec(t, h.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES(?,'user',?,'write',?)`, page, second, owner)
+	other := read(post(second, secondToken, "task"), 201)
+	if other.ID == "" || other.TaskID == "" || a.ID == other.ID || a.TaskID == other.TaskID {
+		t.Fatal("editors shared a receipt")
+	}
+	mustExec(t, h.db, `UPDATE page_grants SET level='comment' WHERE page_id=? AND subject_id=?`, page, editor)
+	denied := post(editor, token, "task")
+	if denied.Code != 403 || strings.Contains(denied.Body.String(), a.TaskID) || strings.Contains(denied.Body.String(), a.ID) {
+		t.Fatalf("revoked receipt: %d %s", denied.Code, denied.Body)
+	}
 	var n int
-	if err := h.db.QueryRow("SELECT count(*) FROM artifact_project_comment_tasks WHERE page_id=?", page).Scan(&n); err != nil || n != 1 {
+	if err := h.db.QueryRow("SELECT count(*) FROM artifact_project_comment_tasks WHERE page_id=?", page).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("tasks=%d err=%v", n, err)
 	}
 }
