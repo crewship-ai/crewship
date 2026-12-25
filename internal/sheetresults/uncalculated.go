@@ -246,13 +246,6 @@ type references struct {
 	// exact leaves out nothing that is unsure: a name of one sheet asked for from
 	// another, the cells two ranges share.
 	exact bool
-	// columns are where the columns of tables are, by "table[column]" in lower case.
-	// nil: a formula that names one is not followed.
-	columns map[string]sheetArea
-	// whole takes an area only where every cell of it is read for certain: inside a
-	// function that reads all it is given, and with no other function in the
-	// formula. inside is that for a name, from the formula that uses it.
-	whole, inside bool
 	// called are the functions called, in names too.
 	called []string
 }
@@ -270,7 +263,6 @@ func (r *references) read(text string, depth int) bool {
 	}
 	at, qualified := r.sheet, false
 	after := false // a reference, and nothing but blanks since
-	open, called := []bool{r.inside}, false
 	for i := 0; i < len(text); {
 		c := text[i]
 		if r.exact && strings.IndexByte(" \t\r\n", c) < 0 {
@@ -317,16 +309,6 @@ func (r *references) read(text string, depth int) bool {
 				i++
 				continue
 			}
-			if column, _, closed := strings.Cut(text[i:], "]"); next == '[' && closed && !qualified {
-				if a, known := r.columns[strings.ToLower(word+column+"]")]; known {
-					if r.whole && !open[len(open)-1] {
-						return false
-					}
-					r.areas, after = append(r.areas, a), true
-					i += len(column) + 1
-					continue
-				}
-			}
 			last := word
 			if next == ':' {
 				last = nextWord(text[i+1:])
@@ -335,26 +317,12 @@ func (r *references) read(text string, depth int) bool {
 					return false
 				}
 			} else if !qualified && r.harmless(word, next) {
-				if r.whole && next == '(' {
-					name := strings.TrimPrefix(strings.ToUpper(word), "_XLFN.")
-					if !readsAll[name] && !readsEach[name] {
-						return false
-					}
-					called = readsAll[name]
-				}
 				continue
 			}
 			if next == '(' || next == '[' {
 				return false
 			}
 			a, fixed, ok := r.area(word, last, next == ':')
-			if r.whole && !open[len(open)-1] && ok && a != (area{a.left, a.top, a.left, a.top}) {
-				return false
-			}
-			if r.whole && !ok {
-				defer func(was bool) { r.inside = was }(r.inside)
-				r.inside = open[len(open)-1]
-			}
 			switch {
 			case ok && (depth == 0 || fixed && qualified):
 				r.areas, after = append(r.areas, sheetArea{at, a}), true
@@ -366,13 +334,6 @@ func (r *references) read(text string, depth int) bool {
 		case strings.IndexByte(" \t\r\n+-*/^&=<>(),;{}%@", c) >= 0:
 			if qualified {
 				return false
-			}
-			if c == '(' {
-				open, called = append(open, called || open[len(open)-1]), false
-			} else if c == ')' {
-				if open = open[:len(open)-1]; len(open) == 0 {
-					return false
-				}
 			}
 			i++
 			continue

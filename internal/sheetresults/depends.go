@@ -15,43 +15,6 @@ import (
 // that is not one of them may still depend on the function; one that is, does by
 // its text.
 func Depending(ctx context.Context, file []byte, named func(name string) bool) (func(sheet, ref string) bool, error) {
-	return depending(ctx, file, named, nil, nil, false)
-}
-
-// Column is one column of a table, without its heading and its total.
-type Column struct {
-	Table, Name              string
-	Sheet                    string
-	Left, Top, Right, Bottom int
-}
-
-// readsAll are functions that read every cell of the areas they are given.
-var readsAll = nameSet(`SUM SUMIF SUMIFS SUMPRODUCT SUMSQ PRODUCT AVERAGE AVERAGEA AVERAGEIF AVERAGEIFS COUNT COUNTA
-	COUNTIF COUNTIFS COUNTBLANK MIN MINA MINIFS MAX MAXA MAXIFS MEDIAN STDEV STDEV.S STDEV.P VAR VAR.S VAR.P`)
-
-// readsEach are functions that read all of their arguments and choose none.
-var readsEach = nameSet(`ABS INT ROUND ROUNDUP ROUNDDOWN TRUNC SIGN SQRT POWER MOD ISEVEN ISODD ISBLANK ISNUMBER ISTEXT N VALUE
-	LEN TRIM UPPER LOWER EXACT DATE YEAR MONTH DAY WEEKDAY`)
-
-func nameSet(names string) map[string]bool {
-	set := map[string]bool{}
-	for _, name := range strings.Fields(names) {
-		set[name] = true
-	}
-	return set
-}
-
-// Naming finds the cells shown to read one of these cells: their formula names it
-// as a single cell, or in an area given to a function that reads all of it, or it
-// names a cell that does so, over any number of steps. Defined names and columns
-// of tables count too. It says no to a formula with any function that may choose
-// what it reads, such as INDEX, VLOOKUP or IF, to one that can't be followed, and
-// where the work is too much.
-func Naming(ctx context.Context, file []byte, cells []Cell, columns []Column) (func(sheet, ref string) bool, error) {
-	return depending(ctx, file, func(string) bool { return false }, cells, columns, true)
-}
-
-func depending(ctx context.Context, file []byte, named func(name string) bool, seeds []Cell, columns []Column, whole bool) (func(sheet, ref string) bool, error) {
 	book, err := openBook(file)
 	if err != nil {
 		return nil, err
@@ -123,17 +86,6 @@ func depending(ctx context.Context, file []byte, named func(name string) bool, s
 			return nil, err
 		}
 	}
-	for _, c := range seeds {
-		if i, known := sheets[strings.ToLower(c.Sheet)]; known {
-			add(i, area{c.Column, c.Row, c.Column, c.Row})
-		}
-	}
-	tables := map[string]sheetArea{}
-	for _, c := range columns {
-		if i, known := sheets[strings.ToLower(c.Sheet)]; known {
-			tables[strings.ToLower(c.Table+"["+c.Name+"]")] = sheetArea{i, area{c.Left, c.Top, c.Right, c.Bottom}}
-		}
-	}
 	cells := map[cellKey][]int{} // who names a cell
 	wide := make([][]sheetArea, len(book.sheets))
 	readers := map[sheetArea][]int{}
@@ -142,7 +94,7 @@ func depending(ctx context.Context, file []byte, named func(name string) bool, s
 		if binds(called) {
 			continue
 		}
-		r := references{sheets: sheets, names: names[n.sheet], sheet: n.sheet, right: n.right, down: n.down, exact: true, columns: tables, whole: whole}
+		r := references{sheets: sheets, names: names[n.sheet], sheet: n.sheet, right: n.right, down: n.down, exact: true}
 		read := r.read(n.text, 0)
 		if binds(r.called) {
 			continue

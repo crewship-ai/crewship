@@ -19,7 +19,8 @@ type Expected struct {
 	// give what it gives without them.
 	Empty map[string][]Area
 	// Cells are the formulas that call ROW, ROWS, COLUMN, COLUMNS or COUNTBLANK. The
-	// call gives way to the number it has after the lines.
+	// call gives way to the number it has after the lines. So does a COUNTIF of one
+	// range that loses cells: emptied ones may still count.
 	Cells map[string][]Cell
 	// Unsure are the formulas, by their place after the lines, that tell of places in
 	// a way that can't be worked out. Neither a new result nor the old one is known
@@ -29,7 +30,8 @@ type Expected struct {
 
 // Places works out what the results before must become when lines only move cells
 // and take some away. Nothing else changes a result: an emptied cell and one that is
-// gone are the same to a formula, but for the few of countsEmpty.
+// gone are the same to a formula. One that counts empty cells some other way gives
+// more here than after the lines, and is found to differ.
 func Places(ctx context.Context, before []byte, moved map[string][]Moved) (Expected, error) {
 	b, err := readBook(ctx, before)
 	if err != nil {
@@ -41,10 +43,11 @@ func Places(ctx context.Context, before []byte, moved map[string][]Moved) (Expec
 		if c.formula == nil {
 			return nil
 		}
-		text, tells, ok := placedFormula(c.formula.text, s.name, to, moved, names)
+		plain := c.formula.get("t") == "" || c.formula.get("t") == "normal"
+		text, tells, ok := placedFormula(c.formula.text, s.name, to, moved, names, plain)
 		switch {
 		case !tells:
-		case !ok || c.formula.get("t") != "" && c.formula.get("t") != "normal":
+		case !ok || !plain:
 			out.Unsure = append(out.Unsure, Place{s.name, to.col, to.row})
 		default:
 			out.Cells[s.name] = append(out.Cells[s.name], Cell{Col: was.col, Row: was.row, Value: Formula(text)})
@@ -65,7 +68,7 @@ func (b *book) placeNames() map[string]bool {
 			if out[name] {
 				continue
 			}
-			if _, tells, _ := placedFormula(d.text, "", ref{}, nil, out); tells || slices.Contains(placeWords, name) {
+			if _, tells, _ := placedFormula(d.text, "", ref{}, nil, out, false); tells || slices.Contains(placeWords, name) {
 				out[name], more = true, true
 			}
 		}
@@ -81,11 +84,12 @@ var cellAsks = regexp.MustCompile(`^\(\s*"[^"]*"\s*[,)]`)
 // placedFormula is the formula with its calls of placeWords replaced. tells is
 // false when nothing in it tells of a place. ok is false when something does that
 // can't be worked out: a call that is not plain, one beside LET or LAMBDA, where a
-// word may be a name of its own, or one of these names.
-func placedFormula(formula, own string, at ref, moved map[string][]Moved, names map[string]bool) (text string, tells, ok bool) {
+// word may be a name of its own, or one of these names. counts also takes the cells that
+// go out of a COUNTIF, where that can be done; elsewhere the call stays as it is.
+func placedFormula(formula, own string, at ref, moved map[string][]Moved, names map[string]bool, counts bool) (text string, tells, ok bool) {
 	var b strings.Builder
 	ok = true
-	binds := false
+	binds, counted := false, false
 	for i := 0; i < len(formula); {
 		rest := formula[i:]
 		n := 0
@@ -116,6 +120,14 @@ func placedFormula(formula, own string, at ref, moved map[string][]Moved, names 
 					tells, ok = true, false
 				}
 			}
+			if counts && (word == "COUNTIF" || word == "COUNTIFS") {
+				if text, size := countedCall(word, after, own, moved, names); size > 0 && (i == 0 || formula[i-1] != '!') {
+					counted = true
+					b.WriteString(text)
+					i += n + len(rest[n:]) - len(after) + size
+					continue
+				}
+			}
 			if !slices.Contains(placeWords, word) {
 				break
 			}
@@ -138,7 +150,153 @@ func placedFormula(formula, own string, at ref, moved map[string][]Moved, names 
 		b.WriteString(rest[:n])
 		i += n
 	}
-	return b.String(), tells, ok && !(tells && binds)
+	if !tells && binds {
+		return "", false, ok
+	}
+	return b.String(), tells || counted, ok && !(tells && binds)
+}
+
+// countedCall is a COUNTIF of one range and one condition without the cells that
+// go: what the emptied ones add is taken off, whatever the condition is. rest
+// starts with its bracket, size is how much of rest the call takes, 0 when it is
+// not such a call, loses nothing, or can't be read.
+func countedCall(word, rest, own string, moved map[string][]Moved, names map[string]bool) (text string, size int) {
+	depth, comma, end := 0, 0, 0
+	for i := 0; i < len(rest) && end == 0; {
+		n := 1
+		switch rest[i] {
+		case '"', '\'':
+			n = quotedLen(rest[i:])
+		case '[':
+			n = bracketLen(rest[i:])
+		case '{', '}':
+			return "", 0
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				end = i
+			}
+		case ',':
+			if depth == 1 {
+				if comma > 0 {
+					return "", 0
+				}
+				comma = i
+			}
+		}
+		if n == 0 {
+			return "", 0
+		}
+		i += n
+	}
+	if comma == 0 || end == 0 {
+		return "", 0
+	}
+	address, condition := strings.Trim(rest[1:comma], blanks), rest[comma+1:end]
+	// A condition that is worked out may tell of a place or count itself.
+	if strings.Contains(inQuotes.ReplaceAllString(condition, ""), "(") {
+		return "", 0
+	}
+	for rest := inQuotes.ReplaceAllString(condition, " "); rest != ""; {
+		n := max(wordLen(rest), 1)
+		if names[strings.ToUpper(rest[:n])] {
+			return "", 0
+		}
+		rest = rest[n:]
+	}
+	on, y, ok := plainSpan(address, own)
+	if !ok || y.rows || y.cols {
+		return "", 0 // a whole row or column is as long as before
+	}
+	prefix := address[:strings.LastIndexByte(address, '!')+1]
+	gone := goneParts(y.Area, movedOn(moved, on))
+	if len(gone) == 0 {
+		return "", 0
+	}
+	text = "(" + word + rest[:end+1]
+	for _, a := range gone {
+		text += "-" + word + "(" + prefix + a.String() + "," + condition + ")"
+	}
+	return text + ")", end + 1
+}
+
+// goneParts are the parts of an area that lines take away; none when rows and
+// columns both do, or it is too long to go through.
+func goneParts(a Area, list []Moved) []Area {
+	var out []Area
+	for _, columns := range []bool{false, true} {
+		var some []Moved
+		for _, m := range list {
+			if m.Columns == columns {
+				some = append(some, m)
+			}
+		}
+		first, last := a.Row1, a.Row2
+		if columns {
+			first, last = a.Col1, a.Col2
+		}
+		if last-first > maxCounted {
+			return nil
+		}
+		before := len(out)
+		for n := first; n <= last; n++ {
+			from := n
+			for n <= last {
+				if _, stays := after(ref{n, n}, some); stays {
+					break
+				}
+				n++
+			}
+			if n == from {
+				continue
+			}
+			part := a
+			if columns {
+				part.Col1, part.Col2 = from, n-1
+			} else {
+				part.Row1, part.Row2 = from, n-1
+			}
+			out = append(out, part)
+		}
+		if columns && before > 0 && len(out) > before || len(out) > maxCountedParts {
+			return nil
+		}
+	}
+	return out
+}
+
+const (
+	maxCounted      = 100_000 // rows or columns of one range
+	maxCountedParts = 20
+)
+
+func movedOn(moved map[string][]Moved, sheet string) []Moved {
+	for name, list := range moved {
+		if strings.EqualFold(name, sheet) {
+			return list
+		}
+	}
+	return nil
+}
+
+// plainSpan reads one reference and the sheet it is on.
+func plainSpan(text, own string) (string, span, bool) {
+	on, address := own, text
+	if text == "" {
+		return "", span{}, false
+	}
+	if text[0] == '\'' {
+		n := quotedLen(text)
+		if n < 3 || n >= len(text) || text[n] != '!' {
+			return "", span{}, false
+		}
+		on, address = strings.ReplaceAll(text[1:n-1], "''", "'"), text[n+1:]
+	} else if n := wordLen(text); n > 0 && n < len(text) && text[n] == '!' {
+		on, address = text[:n], text[n+1:]
+	}
+	y, n := readSpan(address)
+	return on, y, n > 0 && n == len(address) && y.Row1 <= y.Row2 && y.Col1 <= y.Col2
 }
 
 // placedCall is what one call gives after the lines.
@@ -152,18 +310,8 @@ func placedCall(word, argument, own string, at ref, moved map[string][]Moved) (s
 		}
 		return "", false
 	}
-	on, address := own, argument
-	if argument[0] == '\'' {
-		n := quotedLen(argument)
-		if n < 3 || n >= len(argument) || argument[n] != '!' {
-			return "", false
-		}
-		on, address = strings.ReplaceAll(argument[1:n-1], "''", "'"), argument[n+1:]
-	} else if n := wordLen(argument); n > 0 && n < len(argument) && argument[n] == '!' {
-		on, address = argument[:n], argument[n+1:]
-	}
-	y, n := readSpan(address)
-	if n == 0 || n != len(address) || y.Row1 > y.Row2 || y.Col1 > y.Col2 {
+	on, y, ok := plainSpan(argument, own)
+	if !ok {
 		return "", false
 	}
 	size := func() (rows, columns int) { return y.Row2 - y.Row1 + 1, y.Col2 - y.Col1 + 1 }

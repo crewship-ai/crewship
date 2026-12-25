@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 
 	"github.com/crewship-ai/crewship/internal/sheetproof"
@@ -73,6 +74,11 @@ func (r Request) puts() Request {
 	return out
 }
 
+var (
+	pairs = regexp.MustCompile(`(?i)\b(COUNTIFS?|SUMIFS?|AVERAGEIFS?|MINIFS|MAXIFS|SUMPRODUCT)\s*\(`)
+	joins = regexp.MustCompile(`(?i)\bTEXTJOIN\s*\(`)
+)
+
 // compare refuses the plan's lines for a result they must not change. was is
 // calculated.
 func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
@@ -108,6 +114,12 @@ func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
 	missing := ""
 	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return d.Now == "#N/A" }) {
 		missing = " Where the result would be #N/A, a formula looks up what would be gone: change or delete that formula first, or ask the person what it should give."
+	}
+	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return pairs.MatchString(d.Formula) }) {
+		missing += " Ranges that one formula goes through side by side must lose the same rows or columns: let them start and end in the same ones. A condition that an empty cell meets, such as \"<>Done\", counts what goes: add a second one, as in COUNTIFS(A2:A9,\"<>Done\",A2:A9,\"<>\")."
+	}
+	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return joins.MatchString(d.Formula) }) {
+		missing += " TEXTJOIN leaves empty cells out with TRUE as its second argument."
 	}
 	more := ""
 	if n := len(wrong) - 3; n > 0 {

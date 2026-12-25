@@ -16,6 +16,8 @@ type Drifted struct {
 	Was, Now string
 	// Right is what it must give, when that is known and is not Was.
 	Right string
+	// Formula is the one before, "" for a cell without.
+	Formula string
 	// Broken: it gives an error now and did not before, or nothing at all, or it
 	// is no formula and holds something else.
 	Broken bool
@@ -102,74 +104,6 @@ func (b *book) goneAreas(moved map[string][]Moved) map[string][]Area {
 	return out
 }
 
-// countsEmpty are functions that may count a cell that is empty and not one that is
-// gone. What the workbook with emptied cells gives is not known to be right there.
-var countsEmpty = []string{"COUNTIF", "COUNTIFS", "SUMPRODUCT"}
-
-// counted finds the cells shown to read one the lines take away, that held
-// something, and to depend on a function of countsEmpty.
-func (b *book) counted(ctx context.Context, file []byte, moved map[string][]Moved) (func(sheet, ref string) bool, error) {
-	var gone []sheetresults.Cell
-	for _, s := range b.sheets {
-		if !slices.ContainsFunc(moved[s.name], func(m Moved) bool { return m.Delete }) {
-			continue
-		}
-		for r, c := range s.cells {
-			if _, stays := after(r, moved[s.name]); !stays && (c.formula != nil || c.value != "" || s.arrayPart(r)) {
-				gone = append(gone, sheetresults.Cell{Sheet: s.name, Column: r.col, Row: r.row})
-			}
-		}
-	}
-	if len(gone) == 0 {
-		return func(string, string) bool { return false }, nil
-	}
-	reads, err := sheetresults.Naming(ctx, file, gone, b.tableColumns())
-	if err != nil {
-		return nil, err
-	}
-	counts, err := sheetresults.Depending(ctx, file, func(name string) bool { return slices.Contains(countsEmpty, strings.ToUpper(name)) })
-	if err != nil {
-		return nil, err
-	}
-	return func(sheet, ref string) bool { return reads(sheet, ref) && counts(sheet, ref) }, nil
-}
-
-// tableColumns are the columns of the tables that a formula can name plainly, as
-// in Table1[Price].
-func (b *book) tableColumns() []sheetresults.Column {
-	var out []sheetresults.Column
-	for _, s := range b.sheets {
-		if s.part == nil {
-			continue
-		}
-		for _, rel := range s.part.rels {
-			if strings.TrimPrefix(rel.kind, relDoc) != "table" || b.parts[rel.target] == nil || b.parts[rel.target].doc == nil {
-				continue
-			}
-			doc := b.parts[rel.target].doc
-			a, ok := ParseArea(doc.get("ref"))
-			if !ok {
-				continue
-			}
-			if doc.get("headerRowCount") != "0" {
-				a.Row1++
-			}
-			a.Row2 -= atoi(doc.get("totalsRowCount"))
-			var list []*node
-			doc.find(nsMain, "tableColumn", &list)
-			if a.Row1 > a.Row2 || len(list) != a.Col2-a.Col1+1 {
-				continue
-			}
-			for i, c := range list {
-				if name := c.get("name"); !strings.ContainsAny(name, "[]#'@,:\n") {
-					out = append(out, sheetresults.Column{Table: doc.get("displayName"), Name: name, Sheet: s.name, Left: a.Col1 + i, Right: a.Col1 + i, Top: a.Row1, Bottom: a.Row2})
-				}
-			}
-		}
-	}
-	return out
-}
-
 // survivors gives each cell that lines leave in the workbook, with what it held
 // before and where it is now, sheet by sheet and row by row.
 func (b *book) survivors(moved map[string][]Moved, each func(s *sheet, was, now ref, c *cell) error) error {
@@ -203,8 +137,7 @@ func (b *book) survivors(moved map[string][]Moved, each func(s *sheet, was, now 
 // nil for the workbook before itself. So a result that had to change and did not is
 // found too, and so is a formula that chooses another cell after a deletion.
 //
-// Left out are formulas shown to depend on the time or a random number, and those
-// shown to count a deleted cell with a function that counts empty ones, too.
+// Left out are formulas shown to depend on the time or a random number.
 // Results tells of all that differ.
 func Drift(ctx context.Context, before, after, expected []byte, moved map[string][]Moved) (all []Drifted, err error) {
 	a, err := readBook(ctx, before)
@@ -229,10 +162,6 @@ func Drift(ctx context.Context, before, after, expected []byte, moved map[string
 	if err != nil {
 		return nil, err
 	}
-	counted, err := a.counted(ctx, before, moved)
-	if err != nil {
-		return nil, err
-	}
 	deletes := len(a.goneAreas(moved)) > 0
 	now := map[string]*sheet{}
 	for _, s := range b.sheets {
@@ -252,11 +181,14 @@ func Drift(ctx context.Context, before, after, expected []byte, moved map[string
 			return nil
 		}
 		d := Drifted{At: Place{s.name, to.col, to.row}}
+		if x.formula != nil {
+			d.Formula = x.formula.text
+		}
 		d.Was, d.Now = apart(x, y, (*cell).result)
 		switch {
 		case !stays && (y.kind() == "e" || y.kind() == "" || x.formula == nil && !s.arrayPart(was)):
 			d.Broken = true
-		case fits, time(s.name, at), counted(s.name, at):
+		case fits, time(s.name, at):
 			return nil
 		}
 		if !d.Broken && !sameResult(want, x) && (stays || !deletes) {

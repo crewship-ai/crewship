@@ -154,9 +154,8 @@ func TestDriftOfDeletions(t *testing.T) {
 		"another item by its number":           {before: list("C1 =INDEX(A1:A4,2) 2", "D1 =C1+1 3"), after: gone("C1 =INDEX(A1:A3,2) 4", "D1 =C1+1 5"), right: emptied("C1 =INDEX(A1:A4,2) 0", "D1 =C1+1 1"), found: "C1 from 2 to 4; D1 from 3 to 5"},
 		"the first item, which stayed":         {before: list("C1 =INDEX(A1:A4,1) 1"), after: gone("C1 =INDEX(A1:A3,1) 4"), right: emptied("C1 =INDEX(A1:A4,1) 1"), found: "C1 from 1 to 4"},
 		"looked up by what it is":              {before: list("C1 =VLOOKUP(8,A1:A4,1,FALSE) 8"), after: gone("C1 =VLOOKUP(8,A1:A3,1,FALSE) 8"), right: emptied("C1 =VLOOKUP(8,A1:A4,1,FALSE) 8")},
-		"a count of all but one":               {before: list("C1 =COUNTIF(A1:A4,\"<>8\") 3", "D1 =C1*2 6"), after: gone("C1 =COUNTIF(A1:A3,\"<>8\") 2", "D1 =C1*2 4"), right: emptied("C1 =COUNTIF(A1:A4,\"<>8\") 3", "D1 =C1*2 6")},
-		"such a count and an item":             {before: list("C1 =COUNTIF(A1:A4,\"<>8\")+INDEX(A1:A4,2) 5"), after: gone("C1 =COUNTIF(A1:A3,\"<>8\")+INDEX(A1:A3,2) 6"), right: emptied("C1 =COUNTIF(A1:A4,\"<>8\")+INDEX(A1:A4,2) 3"), found: "C1 from 5 to 6"},
-		"a reader that chooses":                {before: list("C1 =COUNTIF(A1:A4,\"<>8\") 3", "D1 =IF(C1>0,1,0) 1"), after: gone("C1 =COUNTIF(A1:A3,\"<>8\") 2", "D1 =IF(C1>0,1,0) 0"), right: emptied("C1 =COUNTIF(A1:A4,\"<>8\") 3", "D1 =IF(C1>0,1,0) 1"), found: "D1 from 1 to 0"},
+		"pairs that shift":                     {before: list("B3 10", "C1 =SUMPRODUCT(A1:A2,B2:B3) 20", "D1 =C1*2 40"), after: gone("B2 10", "C1 =SUMPRODUCT(A1:A1,B2:B2) 10", "D1 =C1*2 20"), right: emptied("B3 10", "C1 =SUMPRODUCT(A1:A2,B2:B3) 0", "D1 =C1*2 0"), found: "C1 from 20 to 10; D1 from 40 to 20"},
+		"a count of empty cells too":           {before: list("C1 =COUNTIFS(A1:A4,\"<>8\",A1:A4,\"<>1\") 2", "D1 =C1*2 4"), after: gone("C1 =COUNTIFS(A1:A3,\"<>8\",A1:A3,\"<>1\") 1", "D1 =C1*2 2"), right: emptied("C1 =COUNTIFS(A1:A4,\"<>8\",A1:A4,\"<>1\") 2", "D1 =C1*2 4"), found: "C1 from 2 to 1; D1 from 4 to 2"},
 		"random elsewhere excuses none":        {before: list("C1 =OFFSET(A1,1,0) 2", "D1 =RAND() 0.5"), after: gone("C1 =OFFSET(A1,1,0) 4", "D1 =RAND() 0.6"), right: emptied("C1 =OFFSET(A1,1,0) 0", "D1 =RAND() 0.5"), found: "C1 from 2 to 4"},
 		"an error in what reads it":            {before: list("C1 =A1/A2 0.5"), after: gone("C1 =A1/#REF! #REF!"), right: emptied("C1 =A1/A2 #DIV/0!"), found: "C1 from 0.5 to #REF!"},
 		"another sheet's name called the same": {names: twins, before: list(), after: gone(), right: emptied(), other: []string{"A1 5", "C1 =Rate*2 10", "D1 =C1+1 11"}, otherAfter: []string{"A1 5", "C1 =Rate*2 12", "D1 =C1+1 13"}, found: "'S2'!C1 from 10 to 12; 'S2'!D1 from 11 to 13"},
@@ -281,6 +280,46 @@ func TestReads(t *testing.T) {
 	} {
 		if reads, ok := Reads(formula, "Data", "Data", Lines{At: 6, Count: 1}); reads != want[0] && ok || ok != want[1] {
 			t.Errorf("%s: %v %v, want %v", formula, reads, ok, want)
+		}
+	}
+}
+
+// A count of one range is right without the emptied cells, whatever they are to it.
+func TestPlacesCounts(t *testing.T) {
+	const names = `<definedName name="Number">ROW()-1</definedName><definedName name="Rate">S1!$A$1</definedName>`
+	rows := func(at, count int) Moved { return Moved{Lines: Lines{Delete: true, At: at, Count: count}} }
+	for _, c := range []struct {
+		formula, want string
+		moved         []Moved
+	}{
+		{`COUNTIF(A2:A9,"<>x")`, `(COUNTIF(A2:A9,"<>x")-COUNTIF(A4:A5,"<>x"))`, []Moved{rows(4, 2)}},
+		{`COUNTIF( $A$2:$B$9 , C1 )*2`, `(COUNTIF( $A$2:$B$9 , C1 )-COUNTIF(A4:B4, C1 ))*2`, []Moved{rows(4, 1)}},
+		{`COUNTIF('S1'!A2:A9,"a),(")+COUNTIFS(A2:A9,"")`, `(COUNTIF('S1'!A2:A9,"a),(")-COUNTIF('S1'!A2:A3,"a),(")-COUNTIF('S1'!A8:A9,"a),("))+(COUNTIFS(A2:A9,"")-COUNTIFS(A2:A3,"")-COUNTIFS(A8:A9,""))`, []Moved{rows(8, 3), rows(1, 3)}},
+		{`COUNTIF(A2:C9,Rate)`, `(COUNTIF(A2:C9,Rate)-COUNTIF(B2:B9,Rate))`, []Moved{{Lines: Lines{Columns: true, Delete: true, At: 2, Count: 1}}}},
+		{`COUNTIF(A2:A9,"<>x")+ROW()`, `(COUNTIF(A2:A9,"<>x")-COUNTIF(A4,"<>x"))+19`, []Moved{rows(4, 1)}},
+		{`COUNTIF(A2:A3,"<>x")`, "", []Moved{rows(4, 1)}},
+		{`COUNTIF(S2!A2:A9,"<>x")`, "", []Moved{rows(4, 1)}},
+		{`COUNTIF(A:A,"<>x")`, "", []Moved{rows(4, 1)}},
+		{`COUNTIF(T[n],"<>x")`, "", []Moved{rows(4, 1)}},
+		{`COUNTIF(A2:A9,Number)`, "unsure", []Moved{rows(4, 1)}},
+		{`COUNTIF(A2:A9,LEFT(C1,1))`, "", []Moved{rows(4, 1)}},
+		{`COUNTIF(A2:A9,{"a","b"})`, "", []Moved{rows(4, 1)}},
+		{`COUNTIFS(A2:A9,"x",B2:B9,"y")`, "", []Moved{rows(4, 1)}},
+		{`SUMPRODUCT(A2:A9,B2:B9)`, "", []Moved{rows(4, 1)}},
+		{`_xlfn.LET(x,1,COUNTIF(A2:A9,x))`, "", []Moved{rows(4, 1)}},
+		{`"COUNTIF(A2:A9,1)"`, "", []Moved{rows(4, 1)}},
+		{`COUNTIF(A2:B9,"<>x")`, "", []Moved{rows(4, 1), {Lines: Lines{Columns: true, Delete: true, At: 2, Count: 1}}}},
+	} {
+		out, err := Places(t.Context(), resultsBook(t, names, []string{"D20 =" + c.formula + " 1"}, []string{"A1 1"}), map[string][]Moved{"S1": c.moved})
+		got := ""
+		if len(out.Cells["S1"]) == 1 {
+			f, _ := out.Cells["S1"][0].Value.(Formula)
+			got = string(f)
+		} else if len(out.Unsure) > 0 {
+			got = "unsure"
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%s gives %q, want %q (%v)", c.formula, got, c.want, err)
 		}
 	}
 }

@@ -382,6 +382,81 @@ func TestRealEngineDeletionsAndWhatReadsThem(t *testing.T) {
 	}
 }
 
+// Ranges side by side that do not lose the same lines pair other values afterwards,
+// though each result is a number like the one before. What counts an empty cell
+// counts the ones that go, except in a count of one range.
+func TestRealEngineDeletionsBesideEachOther(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	set := func(at string, rows ...[]any) sheetedit.Command {
+		return sheetedit.Command{ID: "range.setValues", Params: map[string]any{"range": at, "parse": false, "values": rows}}
+	}
+	base, err := e.Run(t.Context(), blank, []sheetedit.Command{
+		set("Sheet1!A2:B6", []any{1, nil}, []any{2, 10}, []any{4, 20}, []any{8, 40}, []any{nil, 80}),
+		set("Sheet1!K1:P2", []any{1, 2, 4, 8, nil, nil}, []any{nil, 10, 20, 40, 80, nil}),
+		{ID: "home.insertSheet", Params: map[string]any{"name": "Table"}},
+		set("Table!A1:B6", []any{"k", "n"}, []any{"x", 1}, []any{"y", 2}, []any{"x", 4}, []any{"y", 8}, []any{"x", 16}),
+		{ID: "insert.table", Params: map[string]any{"range": "Table!A1:B6"}},
+		{ID: "home.insertSheet", Params: map[string]any{"name": "Out"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const row, column, inTable = `{"sheets":[{"sheet":"Sheet1","delete_rows":["4"]}]}`, `{"sheets":[{"sheet":"Sheet1","delete_columns":["M"]}]}`, `{"sheets":[{"sheet":"Table","delete_rows":["4"]}]}`
+	for _, c := range []struct{ formula, request, refused, changed string }{
+		{"=SUMPRODUCT(Sheet1!A2:A5,Sheet1!B3:B6)", row, "'Out'!A1 from 850 to 730, 'Out'!B1 from 1700 to 1460", ""},
+		{"=SUMPRODUCT(Sheet1!K1:N1,Sheet1!L2:O2)", column, "'Out'!A1 from 850 to 730", ""},
+		{"=SUMPRODUCT(Sheet1!A3:A5,Sheet1!B3:B5)", row, "", "'Out'!A1 from 420 to 340"},
+		{"=COUNTIFS(Sheet1!A2:A5,\">1\",Sheet1!B3:B6,\">30\")", row, "side by side", ""},
+		{"=COUNTIFS(Sheet1!A3:A5,\">1\",Sheet1!B3:B5,\">10\")", row, "", "'Out'!A1 from 2 to 1"},
+		{"=SUMIFS(Table!B2:B5,Table!A3:A6,\"y\")", inTable, "side by side", ""},
+		{"=SUMPRODUCT(Table1[n],Table!B2:B6)", inTable, "", "'Out'!A1 from 341 to 325"},
+		{"=SUMPRODUCT(Table1[n],Sheet1!A2:A6)", inTable, "'Out'!A1", ""},
+		{"=COUNTIF(Table!A2:A6,\"<>x\")", inTable, "", ""},
+		{"=COUNTIF(Table!A2:A6,\"<>y\")", inTable, "", "'Out'!A1 from 3 to 2"},
+		{"=COUNTIFS(Table!A2:A6,\"<>y\")", inTable, "", "'Out'!A1 from 3 to 2"},
+		{"=COUNTIF(Table!A2:A6,\"\")", inTable, "", ""},
+		{"=COUNTIF(Table1[k],\"x\")", inTable, "", "'Out'!A1 from 3 to 2"},
+		{"=COUNTIF(Table1[k],\"<>y\")", inTable, "a condition that an empty cell meets", ""},
+		{"=COUNTIFS(Table!A2:A6,\"<>y\",Table!B2:B6,\"<>1\")", inTable, "a condition that an empty cell meets", ""},
+		{"=COUNTIFS(Table!A2:A6,\"<>y\",Table!B2:B6,\"<>1\",Table!A2:A6,\"<>\")", inTable, "", "'Out'!A1 from 2 to 1"},
+		{"=TEXTJOIN(\"-\",TRUE,Table!A2:A6)", inTable, "", "'Out'!A1 from \"x-y-x-y-x\" to \"x-y-y-x\""},
+		{"=TEXTJOIN(\"-\",FALSE,Table!A2:A6)", inTable, "leaves empty cells out with TRUE", ""},
+	} {
+		file, err := e.Run(t.Context(), base, []sheetedit.Command{set("Out!A1", []any{c.formula}), set("Out!B1", []any{"=A1*2"})})
+		if err != nil {
+			t.Fatal(c.formula, err)
+		}
+		got, err := editWorkbook(t, e, file, c.request)
+		if c.refused != "" {
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(c.refused)) {
+				t.Errorf("%s: %v %q", c.formula, err, got.Saved.Changed)
+			}
+			continue
+		}
+		if err != nil || c.changed != "" && !slices.Contains(got.Saved.Changed, c.changed) || c.changed == "" && len(got.Saved.Changed) > 0 {
+			t.Errorf("%s: %v %q", c.formula, err, got.Saved.Changed)
+		}
+	}
+	// SUBTOTAL leaves out what a filter hides, before the deletion and after it.
+	for name, c := range map[string]struct {
+		hide    []sheetedit.Command
+		changed []string
+	}{
+		"a filter": {[]sheetedit.Command{{ID: "sheet.activate", Params: map[string]any{"sheet": "Sheet1"}}, set("Sheet1!A1:B1", []any{"a", "b"}), {ID: "data.filter", Params: map[string]any{"range": "A1:B6"}}, {ID: "data.filterBy", Params: map[string]any{"column": "A", "values": []any{"1", "4", "8"}}}}, []string{"'Out'!A1 from 60 to 40", "'Out'!A2 from 60 to 40"}},
+		"none":     {nil, []string{"'Out'!A1 from 150 to 130", "'Out'!A2 from 150 to 130"}},
+	} {
+		file, err := e.Run(t.Context(), base, append(c.hide, set("Out!A1:A2", []any{"=SUBTOTAL(9,Sheet1!B2:B6)"}, []any{"=SUBTOTAL(109,Sheet1!B2:B6)"})))
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		got, err := editWorkbook(t, e, file, row)
+		if err != nil || !slices.Equal(got.Saved.Changed, c.changed) {
+			t.Errorf("SUBTOTAL with %s: %q %v", name, got.Saved.Changed, err)
+		}
+	}
+}
+
 // A column goes from the middle of a table that VLOOKUP reads by number. IFERROR
 // would hide that nothing is found there.
 func TestRealEngineDeletedColumnOfALookup(t *testing.T) {
