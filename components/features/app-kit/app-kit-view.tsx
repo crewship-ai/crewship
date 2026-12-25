@@ -9,6 +9,8 @@ import { useMemberSource } from "./member-source"
 
 export interface AppKitViewProps extends Omit<AppFrameProps, "app" | "source"> {
   /** checkApp of `files`; an App is never drawn from a file that was not checked. */
+  /** Guests can read attached files, but have no access to live data or actions. */
+  guest?: boolean
   check: AppCheck
   pageId: string
   files: ArtifactFile[]
@@ -28,7 +30,7 @@ export default function AppKitView({ check, ...props }: AppKitViewProps) {
   </div>
 }
 
-function MemberApp({ pageId, files, source, ...props }: Omit<AppKitViewProps, "check"> & { app: App }) {
-  const member = useMemberSource(source, pageId, files, props.app.lang)
+function MemberApp({ pageId, files, source, guest, ...props }: Omit<AppKitViewProps, "check"> & { app: App }) {
+  const member = useMemberSource(source, pageId, files, props.app.lang, guest)
   return <AppFrame {...props} source={member} adding={useAddFile({ ...props, source: member })} />
 }

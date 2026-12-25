@@ -1,6 +1,7 @@
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "guest" } } }) }))
 import { SharedArtifactPreview } from "../shared-artifact-preview"
 import React from "react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { RestrictedArtifacts } from "../restricted-artifacts"
@@ -8,7 +9,7 @@ import PagesPage from "@/app/(dashboard)/pages/page"
 import { answerConfirm, mountConfirmHost } from "@/components/ui/__tests__/confirm-test-utils"
 
 const api = vi.hoisted(() => vi.fn())
-vi.mock("@/lib/api-fetch", () => ({ apiFetch: api, broadcastSessionExpired: vi.fn() }))
+vi.mock("@/lib/api-fetch", () => ({ apiFetch: api, AUTH_EVENT: "test-auth", broadcastSessionExpired: vi.fn() }))
 const workspace = vi.hoisted(() => ({ mode: "restricted" }))
 vi.mock("@/hooks/use-workspace", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/hooks/use-workspace")>(),
@@ -411,12 +412,28 @@ it("checks an interrupted run after reload without another submission", async ()
   expect(JSON.stringify(sessionStorage)).not.toContain("resume-me")
 })
 
-it.each([true, false])("explains read-only Apps without naming hidden controls (full=%s)", async full => {
-  const app = { schema_version: 1, title: "Work", screens: [{ id: "week", title: "Week", blocks: [{ id: "intro", type: "text", content: [{ paragraph: "Welcome" }] }] }] }
+it.each([true, false])("opens a shared App with read-only questions and no writes (full=%s)", async full => {
+  const app = { schema_version: 1, title: "Work", screens: [{ id: "week", title: "Week", blocks: [
+    { id: "intro", type: "text", content: [{ paragraph: "Welcome" }] },
+    { id: "visit", type: "form", title: "New visit", collection: "rows", submit: "Save visit", fields: [{ name: "house", label: "House", kind: "text" }] },
+    { id: "wishes", type: "form", title: "Wishes", answers: true, fields: [{ name: "style", label: "Style", kind: "text" }] },
+  ] }] }
+  if (!full) api.mockResolvedValueOnce(response([share]))
   api.mockResolvedValueOnce(response({ ...pinned, manifest: { version: 2, entrypoint: "app.json", files: [
     { path: "app.json", media_type: "application/json", content: JSON.stringify(app) },
+    { path: "dashboard.json", media_type: "application/json", content: JSON.stringify({ schema_version: 1, collections: ["rows"] }) },
   ] } }))
-  render(<SharedArtifactPreview workspaceId="workspace" id={share.id} name={share.name} version={2} full={full} onDenied={vi.fn()} />)
+  render(<QueryClientProvider client={new QueryClient()}>
+    {full ? <SharedArtifactPreview workspaceId="workspace" id={share.id} name={share.name} version={2} full onDenied={vi.fn()} /> : guest(share.id)}
+  </QueryClientProvider>)
   expect(await screen.findByText("You can view this App. You can’t submit answers here.")).toBeVisible()
   expect(screen.getByText("Read only · Version 2")).toBeVisible()
+  const question = await screen.findByLabelText("Style", {}, { timeout: 5000 })
+  expect(question).toBeDisabled()
+  expect(screen.getByText("Welcome")).toBeVisible()
+  expect(screen.queryByText(/your client|New visit|House/i)).toBeNull()
+  expect(screen.queryByRole("button", { name: /save|send|submit/i })).toBeNull()
+  fireEvent.keyDown(question, { key: "Enter" })
+  expect(screen.queryByText(/^(saved|sent|submitted)[.!]?$/i)).toBeNull()
+  expect(api.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(full ? ["GET"] : ["GET", "GET"])
 })

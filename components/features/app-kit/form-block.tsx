@@ -27,9 +27,9 @@ export function FormView({ block, id }: { block: FormBlock; id: string }) {
 
 /** For a member: what a client is asked. Only the client's own answers belong here, so nothing can be written. */
 function OnlyQuestions({ block, id }: { block: FormBlock; id: string }) {
-  const { words } = useAppKit()
+  const { words, source } = useAppKit()
   return <div className="app-form">
-    <p className="app-note">{words.form.own.preview}</p>
+    {!source.guest && <p className="app-note">{words.form.own.preview}</p>}
     {block.fields.map((field, index) => <Question key={field.name} field={field} id={`${id}_${index}`} index={index} value="" disabled words={words} onChange={() => {}} />)}
   </div>
 }
