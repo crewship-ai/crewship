@@ -14,6 +14,10 @@ export default defineConfig({
   reporter: [["list"], ["json", { outputFile: `${process.env.DEMO_WALK_OUTPUT ?? "test-results/demo-walk"}/report.json` }]],
   use: {
     headless: false,
+    // Only the isolated CI seed exports diagnostics. Raw trace archives stay on the runner.
+    trace: process.env.DEMO_WALK_SHARD
+      ? { mode: "retain-on-failure", snapshots: false, screenshots: false, sources: false, attachments: false }
+      : "off",
     actionTimeout: 15_000,
     launchOptions: { args: process.platform === "darwin" && !process.env.CI ? [] : ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] },
   },

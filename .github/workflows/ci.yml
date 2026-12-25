@@ -3298,6 +3298,19 @@ jobs:
           CI: "1"
           CRAFT_GATE_ONLY: demo
         run: bash scripts/ci/craft-package-gate.sh ./crewship build/craft-components/dist craft-gate-results
+      - name: Prepare demo failure evidence
+        if: failure() && steps.walk.outcome == 'failure'
+        run: python3 scripts/ci/demo_evidence.py craft-gate-results/demo-walk/playwright demo-evidence
+      - name: Upload failed demo screenshots and action traces
+        if: failure() && steps.walk.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: demo-evidence-${{ github.job }}-${{ github.run_attempt }}
+          path: |
+            demo-evidence/*/playwright-actions.zip
+            demo-evidence/*/seen.png
+          retention-days: 3
+          if-no-files-found: warn
   craft-demo-2:
     needs: [merge-conflict-markers, changes, binary, craft-packages-build]
     if: needs.changes.outputs.code == 'true'
@@ -3341,6 +3354,19 @@ jobs:
           CI: "1"
           CRAFT_GATE_ONLY: demo
         run: bash scripts/ci/craft-package-gate.sh ./crewship build/craft-components/dist craft-gate-results
+      - name: Prepare demo failure evidence
+        if: failure() && steps.walk.outcome == 'failure'
+        run: python3 scripts/ci/demo_evidence.py craft-gate-results/demo-walk/playwright demo-evidence
+      - name: Upload failed demo screenshots and action traces
+        if: failure() && steps.walk.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: demo-evidence-${{ github.job }}-${{ github.run_attempt }}
+          path: |
+            demo-evidence/*/playwright-actions.zip
+            demo-evidence/*/seen.png
+          retention-days: 3
+          if-no-files-found: warn
   # NOTE: E2E Devcontainer Provisioning was moved out of the per-PR gate.
   # It pulls real base images + features from ghcr.io (slow, rate-limited)
   # and exercises the full seed+provision path — that's ~8-15 min of CI time

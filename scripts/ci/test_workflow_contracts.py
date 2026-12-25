@@ -1222,7 +1222,14 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(demo['needs'], jobs['craft-packages']['needs'])
             self.assertEqual(demo['env']['DEMO_WALK_SHARD'], f'{index}/2')
             self.assertNotIn('continue-on-error', demo)
-            step = demo['steps'][-1]
+            step, prepare, upload = demo['steps'][-3:]
+            self.assertEqual(step['id'], 'walk')
+            for evidence in (prepare, upload):
+                self.assertEqual(evidence['if'], "failure() && steps.walk.outcome == 'failure'")
+            self.assertIn('demo_evidence.py', prepare['run'])
+            self.assertTrue(upload['uses'].startswith('actions/upload-artifact@'))
+            self.assertEqual(upload['with']['path'].splitlines(), ['demo-evidence/*/playwright-actions.zip', 'demo-evidence/*/seen.png'])
+            self.assertIn('${{ github.job }}', upload['with']['name'])
             self.assertEqual(step['env']['CRAFT_GATE_ONLY'], 'demo')
             self.assertEqual(step['run'], browser[-1]['run'])
             self.assertNotIn('if', step)
