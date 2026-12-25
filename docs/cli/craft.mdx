@@ -52,6 +52,9 @@ JSON of a legacy Sheet. It reads
 `GET /api/v1/pages/{slug}/craft/document/original-workbook` under a read-only
 admission, without a lease. The server requires private Page read access.
 The default is raw stdout. `--output FILE` writes a private file atomically.
+Neither undo nor restore can reverse the format conversion. After conversion,
+you can still download the exact original JSON with
+`crewship craft original-workbook <page> --output FILE`.
 
 To download a Sheet and inspect recent changes, use the following commands.
 All three require private Page read access and take no edit lease.
@@ -140,6 +143,8 @@ refusal bodies can describe a private runtime, but exit with the same codes.
 | `reauthorize` | `POST /api/v1/pages/{slug}/craft/sessions/reauthorize` |
 | `watch` | `GET /api/v1/pages/{slug}/craft/events` |
 | `read` | `GET /api/v1/pages/{slug}/craft/document` |
+| `undo` | `POST /api/v1/pages/{slug}/craft/document/undo` |
+| `migrate-workbook` | `POST /api/v1/pages/{slug}/craft/document/migrate-workbook` only after a legacy Sheet response |
 | `versions` | `GET /api/v1/pages/{slug}/craft/document/versions` |
 | `save` | `POST /api/v1/pages/{slug}/craft/document/save` |
 | `import` | `POST /api/v1/pages/{slug}/craft/document/import` |
@@ -150,6 +155,29 @@ refusal bodies can describe a private runtime, but exit with the same codes.
 | `proposal` | `GET /api/v1/pages/{slug}/craft/proposals/{proposal_id}` |
 | `accept-proposal` | `POST /api/v1/pages/{slug}/craft/proposals/{proposal_id}/accept` |
 | `reject-proposal` | `POST /api/v1/pages/{slug}/craft/proposals/{proposal_id}/reject` |
+
+To undo one agent change in a Sheet, acquire editing and use the generation
+returned in that same connection. Replace the example ID and generation with
+the operation you want to undo and the generation you hold.
+
+```json
+{"action":"acquire"}
+{"action":"undo","operation_id":"change-42","generation":"7"}
+{"action":"release","generation":"7"}
+```
+
+Check the receipt’s `restored` and `skipped` counts. Cells changed since the
+agent’s edit may be skipped. If the undo response is lost, do not repeat the
+POST blindly. Check the result with the same `operation_id` using
+`crewship craft undo-receipt <page> <operation-id>`. Read the Sheet again for the current version.
+
+Use `{"action":"migrate-workbook"}` to open an older Sheet with conversion.
+It reads first. Only a `409 legacy_workbook` response triggers conversion,
+which needs edit access. On success it reads the document again and prints
+that result. A plain `read` leaves the original unchanged.
+Neither undo nor restore can reverse the format conversion. After conversion,
+you can still download the exact original JSON with
+`crewship craft original-workbook <page> --output FILE`.
 
 A Read grantee can open `connect`, but only `status`, `watch` and `reauthorize`
 answer: they report who holds the lease, never content. `read`, `versions`,
