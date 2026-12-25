@@ -3,15 +3,17 @@
  * Supply PLAYWRIGHT_BASE_URL, OUTAGE_WORKSPACE_ID, OUTAGE_EMAIL, OUTAGE_PASSWORD,
  * TEST_EXPECTED_ORIGIN, TEST_EXPECTED_WORKSPACE_SLUG and TEST_LEDGER_DIR.
  * For interrupted runs see fixtures/test-page-ledger.ts. OUTAGE_SCRATCHPAD is optional. Use one test owner on a disposable workspace.
- * Word and Sheet use the native save coordinator. File-editor fallback and
- * the chat workbook's separate read-only offline policy are outside this test.
+ * Word and Sheet use the native save coordinator. File editors use explicit Save.
+ * The chat workbook's separate read-only offline policy is outside this test.
  */
 import { test as base, expect, type BrowserContext, type Page } from "@playwright/test"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { inflateSync } from "node:zlib"
+import { unzipSync } from "fflate"
 import { loginStorageState } from "./acceptance/prd/auth"
 import { APPLICATIONS, NativePage, type NativeApplication } from "./acceptance/prd/craft-lease/native"
 import { initializeNative, testContent } from "./fixtures/native-test-content"
-import { acquire, frameOf, typeMarker, VIEWPORT, workbookResponse } from "./acceptance/prd/outage-lostack/native"
+import { acquire, editorURL, frameOf, readDocument, sha256, typeMarker, VIEWPORT, workbookResponse } from "./acceptance/prd/outage-lostack/native"
 
 import { cleanupTrackedPage, createTrackedPage, required, target } from "./fixtures/test-page-ledger"
 
@@ -207,4 +209,155 @@ for (const { application, label } of APPLICATIONS) {
       })
     }
   })
+}
+
+const files = [
+  ["pdfcraft", "pdf", "form.pdf"],
+  ["cadcraft", "dxf", "apartment.dxf"],
+  ["figcraft", "figcraft", "glass-and-vectors.figcraft"],
+] as const
+
+for (const [app, format, sample] of files) {
+  for (const duringSave of [true, false]) {
+    test(app + (duringSave ? " interrupted save" : " unsaved edit"), async ({ profile }, info) => {
+      test.setTimeout(120_000)
+      const api = profile.request
+      const workspaceId = required("OUTAGE_WORKSPACE_ID")
+      const page = await profile.newPage()
+      const { id, file } = await createTrackedPage(api, "outage")
+      const craft = "/api/v1/pages/@" + id + "/craft/"
+      const query = "?" + new URLSearchParams({ workspace_id: workspaceId })
+      const shot = async (stage: string) => page.screenshot({ path: info.outputPath(stage + ".png"), timeout: 5000 })
+      console.log("Evidence", info.outputDir)
+      try {
+        const original = await readFile("public/craft-samples/" + sample)
+        const init = await api.post(craft + "initialize" + query, {
+          data: { application_id: app, bytes: original.toString("base64") },
+        })
+        expect(init.status(), "initialize " + app).toBe(201)
+        const { session_token, generation, version } = await init.json()
+        const release = await api.post(craft + "lease/release" + query, {
+          headers: { "X-Craft-Session": session_token }, data: { generation },
+        })
+        expect(release.status()).toBe(200)
+        const ref = { workspaceId, pageId: id, initVersion: version }
+        await page.goto(editorURL(ref))
+        const host = page.getByTestId("file-craft-editor")
+        const bar = host.getByRole("status").first()
+        await expect(bar).toHaveText(/^Editing/, { timeout: 45_000 })
+        const canvas = host.frameLocator("iframe").locator("canvas")
+        const paint = () => canvas.evaluate(() => new Promise<void>(resolve =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+        const ready = async () => {
+          await expect(canvas).toBeVisible()
+          await expect(page.getByTestId("opening-surface")).toBeHidden({ timeout: 20_000 })
+          await paint()
+        }
+        await ready()
+        await shot("opened")
+        if (app === "pdfcraft") {
+          // The name field of form.pdf at the fixed test viewport.
+          await canvas.click({ position: { x: 200, y: 250 } })
+          await page.keyboard.type("TESTdraft", { delay: 65 })
+          await page.keyboard.press("Tab")
+        } else if (app === "cadcraft") {
+          await canvas.click({ position: { x: 530, y: 420 } })
+          // Keep the line visible below the bedroom label after reopening. The second point is relative.
+          for (const command of ["line", "8500,1000", "2000,1800"]) {
+            await page.keyboard.type(command, { delay: 45 })
+            await page.keyboard.press("Enter")
+          }
+          await page.keyboard.press("Escape")
+        } else if (app === "figcraft") {
+          await canvas.click({ position: { x: 530, y: 420 } })
+          await paint()
+          await page.keyboard.press("r")
+          await paint()
+          const box = await canvas.boundingBox()
+          if (!box) throw Error("FigCraft canvas disappeared")
+          const x = box.x + box.width / 2 - 140
+          const y = box.y + box.height / 2 - 60
+          await page.mouse.move(x, y)
+          await page.mouse.down()
+          await page.mouse.move(x + 110, y + 120, { steps: 10 })
+          await page.mouse.up()
+        }
+        await expect(bar).toHaveText(/Unsaved changes/)
+        const read = () => readDocument(api, ref, format)
+        const unchanged = async () => {
+          const head = await read()
+          expect(head.version).toBe(String(version))
+          expect(sha256(head.raw)).toBe(sha256(original))
+        }
+        if (duringSave) {
+          let interrupted = false
+          await page.route(url => decodeURIComponent(url.pathname) === craft + "document/save", async route => {
+            await profile.setOffline(true)
+            await route.abort("internetdisconnected")
+            interrupted = true
+          }, { times: 1 })
+          await page.keyboard.press("ControlOrMeta+s")
+          await expect.poll(() => interrupted).toBe(true)
+          await expect(bar).toHaveText(/Checking the save/)
+        } else {
+          await profile.setOffline(true)
+          await page.waitForFunction(() => !navigator.onLine)
+          await expect(bar).toHaveText(/Unsaved changes/)
+        }
+        expect(await page.evaluate(() => navigator.onLine)).toBe(false)
+        await unchanged()
+        await expect(bar).toHaveText(duringSave ? /Checking the save/ : /Unsaved changes/)
+        await shot("offline")
+        await profile.setOffline(false)
+        if (!duringSave) await page.keyboard.press("ControlOrMeta+s")
+        await expect(bar).toHaveText("Saved", { timeout: 35_000 })
+        const saved = await read()
+        expect(BigInt(saved.version)).toBe(BigInt(version) + 1n)
+        expect(sha256(saved.raw)).not.toBe(sha256(original))
+        if (app === "pdfcraft") {
+          // PdfCraft writes the sample form field into a compressed object stream.
+          const pdf = saved.raw.toString("latin1")
+          const streams = [...pdf.matchAll(/\/ObjStm[^\r\n]*\/FlateDecode[^\r\n]*\r?\nstream\r?\n([\s\S]*?)endstream/g)]
+          const content = streams.map(([, data]) =>
+            inflateSync(Buffer.from(data, "latin1"), { maxOutputLength: 1 << 20 }).toString("latin1"))
+          expect(content.some(text => /\/V\s*\(TESTdraft\)/.test(text))).toBe(true)
+        } else if (app === "figcraft") {
+          const rectangles = (data: Buffer) => {
+            const nodes: Record<string, { type: string; width: number; height: number }> =
+              JSON.parse(Buffer.from(unzipSync(data)["document.json"]).toString()).nodes
+            return Object.values(nodes).filter(n => n.type === "rectangle" && n.width > 0 && n.height > 0)
+          }
+          expect(rectangles(saved.raw)).toHaveLength(rectangles(original).length + 1)
+        } else {
+          const lines = saved.raw.toString("ascii").split(/\r?\n\s*0\r?\nLINE\r?\n/)
+          expect(lines.slice(1).filter(line => {
+            const values = line.trim().split(/\r?\n/).map(x => x.trim())
+            const fields = new Map<string, number>()
+            for (let i = 0; i < values.length && values[i] !== "0"; i += 2) fields.set(values[i], Number(values[i + 1]))
+            return ["10", "20", "11", "21"].map(key => fields.get(key)).join(",") === "8500,1000,10500,2800"
+          })).toHaveLength(1)
+        }
+        await shot("saved")
+        const loading = page.waitForResponse(r => r.request().method() === "GET" &&
+          decodeURIComponent(new URL(r.url()).pathname) === craft + "document" && r.status() === 200)
+        const [response] = await Promise.all([loading, page.reload()])
+        const reopened = await response.json()
+        expect(String(reopened.version)).toBe(saved.version)
+        expect(sha256(Buffer.from(reopened.bytes, "base64"))).toBe(sha256(saved.raw))
+        await expect(bar).toHaveText(/^Editing|^View only/, { timeout: 45_000 })
+        await ready()
+        await shot("reopened")
+      } catch (error) {
+        await shot("failure").catch(() => {})
+        throw error
+      } finally {
+        try {
+          await profile.setOffline(false)
+          await page.close()
+        } finally {
+          await cleanupTrackedPage(api, file)
+        }
+      }
+    })
+  }
 }
