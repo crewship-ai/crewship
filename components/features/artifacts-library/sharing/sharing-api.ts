@@ -84,6 +84,7 @@ export interface AccessEntry {
   /** The crew whose membership opens it (via `crew`). */
   crew?: string
   /** A grant the server keeps but does not honour today, and why. */
+  directLevels?: AccessLevel[]
   effective?: ShareLevel
   produce?: boolean
   inactive?: string
@@ -150,7 +151,7 @@ export interface BulkItemResult {
 }
 export interface BulkResult { dryRun: boolean; items: BulkItemResult[] }
 
-export interface ShareInput { subjectType: ShareSubjectType | "agent"; subjectId: string; label: string; level: AccessLevel }
+export interface ShareInput { expectedLevels?: AccessLevel[]; subjectType: ShareSubjectType | "agent"; subjectId: string; label: string; level: AccessLevel }
 
 /** Archive and test state the list needs before the page fields arrive. */
 export interface LibraryState { archived: ReadonlySet<string>; test: ReadonlySet<string>; deleted?: ReadonlySet<string>; moved?: ReadonlyMap<string, { slug: string; name: string } | null> }
@@ -296,14 +297,16 @@ function accessRows(subjects: unknown[], folder: LibraryItem["folder"]) {
 /** One row per subject that holds a grant: its strongest live level, or the inert one and why. */
 function directGrants(grants: WireGrant[], labels: Map<string, string>): AccessEntry[] {
   const best = new Map<string, WireGrant>()
+  const levels = new Map<string, AccessLevel[]>()
   const better = (a: WireGrant, b: WireGrant) => a.live !== b.live ? a.live : levelRank(a.level) > levelRank(b.level)
   for (const g of grants) {
     const key = `${g.subject_type}:${g.subject_id}`
+    levels.set(key, [...(levels.get(key) ?? []), g.level])
     const held = best.get(key)
     if (!held || better(g, held)) best.set(key, g)
   }
   return [...best.entries()].map(([key, g]) => ({
-    subjectType: g.subject_type, subjectId: g.subject_id, level: g.level, via: "grant" as const,
+    directLevels: levels.get(key), subjectType: g.subject_type, subjectId: g.subject_id, level: g.level, via: "grant" as const,
     label: g.subject_type === "workspace" ? EVERYONE : labels.get(key) ?? (g.subject || g.subject_id),
     ...(g.live ? {} : { inactive: g.inert_reason || "Not in effect" }),
   }))
@@ -393,11 +396,17 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
     access, accessDetails,
     async share(item, input) {
       const { subjectType, subjectId, level } = input
-      const held = heldLevels(await readGrants(item.slug), subjectType, subjectId)
+      const conflict = () => new SharingError("Access changed while sharing was open. Check the latest levels before trying again.", 409)
+      // Check older servers before sending anything. The conditional PUT also
+      // fences changes made between this read and the write on newer servers.
+      const currentLevels = heldLevels(await readGrants(item.slug), subjectType, subjectId)
+      const held = input.expectedLevels ?? currentLevels
+      if (held.length !== currentLevels.length || held.some(level => !currentLevels.includes(level))) throw conflict()
       try {
         await put(item.slug, subjectType, subjectId, level, held)
         if (!held.length) return
       } catch (error) {
+        if (error instanceof SharingError && error.status === 409 && held.length) throw conflict()
         if (error instanceof SharingError && error.status < 500 && error.status !== 408) throw error
       }
       // A lost response can follow a commit. Older servers may ignore replace_levels.

@@ -92,6 +92,7 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
   const failed = members.error || (mayAddAgents && directory.error)
   const loading = members.loading || (mayAddAgents && directory.loading)
   const access = useAccess(workspaceId, item)
+  const [expectedLevels, setExpectedLevels] = useState<AccessLevel[]>([])
   const [subject, setSubject] = useState("")
   const personLevel: AccessLevel = opensOnlyWithEdit(item) ? "write" : "read"
   const [level, setLevel] = useState<AccessLevel>(personLevel)
@@ -111,11 +112,13 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
   const choose = (next: string) => {
     // People and agents have different levels, so each starts at its own.
     if (next.startsWith("agent:") !== toAgent || !offered(next).some(l => l === level)) setLevel(next.startsWith("agent:") ? "read" : personLevel)
+    const direct = access.data?.entries.find(entry => entry.via === "grant" && entryKey(entry) === next)
+    setExpectedLevels(direct ? direct.directLevels ?? [direct.level] : [])
     setSubject(next)
   }
   const add = useSharingMutation<ShareInput, void>(workspaceId, (api, input) => api.share(item, input), item.slug)
   const change = useSharingMutation<RowChange, CreatorAgent | null>(workspaceId, (api, { entry, level }) => level
-    ? api.share(item, { subjectType: entry.subjectType, subjectId: entry.subjectId, label: entry.label, level }).then(() => null)
+    ? api.share(item, { subjectType: entry.subjectType, subjectId: entry.subjectId, label: entry.label, level, expectedLevels: entry.directLevels ?? [entry.level] }).then(() => null)
     : api.revoke(item, entry.subjectType, entry.subjectId), item.slug)
   const queryClient = useQueryClient()
   const [stillEdits, setStillEdits] = useState<StillEdits | null>(null)
@@ -145,7 +148,7 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
     else if (person) input = { subjectType: "user", subjectId: person.id, label: person.name, level }
     else if (subject === EVERYONE) input = { subjectType: "workspace", subjectId: "", label: "Everyone in this workspace", level }
     else return
-    add.mutate(input, { onSuccess: () => { choose(""); if (agent && agent.id === stillEdits?.agentId) setStillEdits(null) } })
+    add.mutate({ ...input, expectedLevels }, { onSuccess: () => { choose(""); if (agent && agent.id === stillEdits?.agentId) setStillEdits(null) } })
   }
 
   return <div className="flex min-w-0 flex-col gap-4">

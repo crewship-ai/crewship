@@ -451,3 +451,26 @@ it("requests levels only for the selected person when there is no bulk directory
   expect(await screen.findByText("This person can only view the shared version.")).toBeVisible()
   expect([...(screen.getByLabelText("Level") as HTMLSelectElement).options].map(o => o.value)).toEqual(["read"])
 })
+
+it.each(["revoked", "changed", "conflict"])("keeps the original direct levels when access is %s", async scenario => {
+  flags.mock = false
+  const direct = (level: string) => ({ subject_type: "user", subject: "ada@example.test", subject_id: "u2", level, live: true })
+  const grants = [direct("write"), direct("comment"), direct("produce")]
+  const replaceElsewhere = () => grants.splice(0, 2, ...(scenario === "revoked" ? [] : [direct("comment")]))
+  serve(grants, () => {
+    if (scenario === "conflict") replaceElsewhere()
+    return Response.json({ error: "changed" }, { status: 409 })
+  })
+  renderDialog()
+  await within(list()).findByText("ada@example.test")
+  if (scenario !== "conflict") replaceElsewhere()
+  fireEvent.change(within(row("ada@example.test")).getByRole("combobox"), { target: { value: "read" } })
+  expect((await screen.findByRole("alert")).textContent).toMatch(/access changed/i)
+  const puts = flags.fetch.mock.calls.filter(([, init]) => init?.method === "PUT")
+  expect(puts).toHaveLength(scenario === "conflict" ? 1 : 0)
+  if (puts.length) expect(JSON.parse(puts[0][1].body).replace_levels).toEqual(["write", "comment"])
+  await waitFor(() => {
+    if (scenario === "revoked") expect(within(list()).queryByText("ada@example.test")).toBeNull()
+    else expect((within(row("ada@example.test")).getByRole("combobox") as HTMLSelectElement).value).toBe("comment")
+  })
+})

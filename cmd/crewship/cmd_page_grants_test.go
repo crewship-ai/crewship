@@ -340,3 +340,14 @@ func TestPageCLI_ReplaceUserGrant(t *testing.T) {
 		})
 	}
 }
+
+func TestPageCLI_ReplaceRefusesMissingDirectAccess(t *testing.T) {
+	stub := pageStub(t)
+	stub.OnGet(pageGrantsRoute, func(_ *http.Request, _ []byte) (int, []byte, string) {
+		return 200, []byte(`{"grants":[{"subject_type":"user","subject_id":"u1","level":"produce","live":true}]}`), "application/json"
+	})
+	_, err := runPageGrantCLI(t, "page", "grant", pageGrantSlug, "--user", "u1", "--level", "read", "--replace")
+	if err == nil || !strings.Contains(err.Error(), "no direct grant") || len(stub.CallsFor("PUT", pageGrantsRoute)) != 0 {
+		t.Fatalf("missing direct level must stop before PUT: %v", err)
+	}
+}
