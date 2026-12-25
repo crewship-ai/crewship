@@ -95,7 +95,7 @@ func TestCompileCacheEntryIsVerifiedAndAChangedOneFallsBackSilently(t *testing.T
 	if err := p.materialize(false); err != nil {
 		t.Fatal(err)
 	}
-	entry, rel, hash, ok := activeCompileCache().entry(p.sha, p.path)
+	entry, rel, hash, ok := activeCompileCache().entry(p.sha, p.path, 1)
 	if !ok {
 		t.Fatal("no entry")
 	}

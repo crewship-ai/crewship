@@ -40,6 +40,21 @@ import (
 // MaxCompileCacheEntry bounds one compiled module (gridcraft 0.12.1: 44 MB).
 const MaxCompileCacheEntry = 256 << 20
 
+// maxManyWorkersModule is the largest module compiled with more than one
+// worker. More workers need more memory: a 42 MB module took 475 MB with one
+// and 624 MB with four, still less than the 810 MB the largest module (Word,
+// 104 MB) takes with one at every start. A 47 MB module already took 875 MB
+// with four (measured on an arm64 Mac).
+const maxManyWorkersModule = 42 << 20
+
+// workersFor is how many of the allowed workers compile a module of size bytes.
+func workersFor(size, allowed int) int {
+	if size > maxManyWorkersModule {
+		return 1
+	}
+	return allowed
+}
+
 // CompileCache is the server's directory of compiled engine modules.
 type CompileCache struct {
 	// Serialize cold builds across applications. A Word or PDF compiler can
@@ -125,8 +140,8 @@ func cacheKey(moduleSHA string) string {
 }
 
 // entry returns the compiled module of modulePath (whose SHA-256 is moduleSHA), compiling it
-// once in this process. ok is false when there is no usable entry.
-func (c *CompileCache) entry(moduleSHA, modulePath string) (path, rel, hash string, ok bool) {
+// once in this process with that many workers. ok is false when there is no usable entry.
+func (c *CompileCache) entry(moduleSHA, modulePath string, workers int) (path, rel, hash string, ok bool) {
 	if c == nil || len(moduleSHA) != 64 {
 		return "", "", "", false
 	}
@@ -138,13 +153,13 @@ func (c *CompileCache) entry(moduleSHA, modulePath string) (path, rel, hash stri
 		c.entries[key] = e
 	}
 	c.mu.Unlock()
-	e.once.Do(func() { e.path, e.rel, e.hash = c.fill(key, moduleSHA, modulePath) })
+	e.once.Do(func() { e.path, e.rel, e.hash = c.fill(key, moduleSHA, modulePath, workers) })
 	return e.path, e.rel, e.hash, e.path != ""
 }
 
 // fill compiles the module with wazero's file cache in a fresh directory and keeps the one
 // entry it wrote. Any failure leaves no entry (workers then compile on their own).
-func (c *CompileCache) fill(key, moduleSHA, modulePath string) (string, string, string) {
+func (c *CompileCache) fill(key, moduleSHA, modulePath string, workers int) (string, string, string) {
 	c.compile.Lock()
 	defer c.compile.Unlock()
 	module, err := os.ReadFile(modulePath)
@@ -167,10 +182,11 @@ func (c *CompileCache) fill(key, moduleSHA, modulePath string) (string, string, 
 	if err = os.Mkdir(dir, 0o700); err != nil {
 		return "", "", ""
 	}
-	// One compilation worker, explicitly: this compile runs in the background
-	// (craftengine.Warm) next to people's requests and must stay gentle. Cold
+	// The number of workers is always explicit: one in the background
+	// (craftengine.Warm), next to people's requests, a few when a request waits
+	// for this engine (compileWorkers). The compiled entry is the same. Cold
 	// builds are also serialised across applications (c.compile above).
-	ctx := experimental.WithCompilationWorkers(context.Background(), 1)
+	ctx := experimental.WithCompilationWorkers(context.Background(), workersFor(len(module), workers))
 	cache, err := wazero.NewCompilationCacheWithDir(dir)
 	if err != nil {
 		_ = os.RemoveAll(dir)
@@ -231,7 +247,13 @@ func copyEntry(w io.Writer, path string) (string, error) {
 
 // workerCacheArgs are the worker flags naming the compiled entry of the module, or nil.
 func workerCacheArgs(moduleSHA, modulePath string) []string {
-	path, rel, hash, ok := activeCompileCache().entry(moduleSHA, modulePath)
+	return workerCacheArgsWith(moduleSHA, modulePath, 1)
+}
+
+// workerCacheArgsWith is workerCacheArgs with the number of compile workers for
+// a module that is not compiled yet.
+func workerCacheArgsWith(moduleSHA, modulePath string, workers int) []string {
+	path, rel, hash, ok := activeCompileCache().entry(moduleSHA, modulePath, workers)
 	if !ok {
 		return nil
 	}
