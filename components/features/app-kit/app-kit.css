@@ -73,9 +73,9 @@
 
 .app-bar { display: flex; flex: none; align-items: center; gap: 0.5rem; border-bottom: 1px solid var(--border); padding: 0 clamp(0.5rem, 3vw, 2rem); }
 .app-nav { position: relative; display: flex; min-width: 0; flex: 1; gap: 0.25rem; overflow-x: auto; }
-/* On its own colour: a logo is usually drawn for a white page. */
-.app-logo { display: flex; flex: none; align-items: center; min-height: 2.75rem; padding: 0.375rem 0.25rem; }
-.app-logo img { width: auto; max-width: min(9rem, 34vw); height: 2rem; border-radius: 4px; object-fit: contain; object-position: left; }
+/* Reserve the logo slot before the image arrives so the navigation stays put. */
+.app-logo { display: flex; flex: none; box-sizing: content-box; width: min(9rem, 34vw, 34%); align-items: center; min-height: 2rem; padding: 0.375rem 0.25rem; }
+.app-logo img { width: auto; max-width: 100%; height: 2rem; border-radius: 4px; object-fit: contain; object-position: left; }
 .app-logo .app-image-missing { height: auto; padding: 0; }
 .app-kit[data-app-mode="dark"] .app-logo img, .dark .app-kit[data-app-mode="auto"] .app-logo img { background: #ffffff; padding: 0.125rem 0.375rem; }
 .app-nav button, .app-tabs [role="tab"] {
