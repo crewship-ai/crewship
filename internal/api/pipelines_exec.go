@@ -167,7 +167,7 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 		opts.id = scheduledStartID(workspaceID, p.ID, callerID, key)
 		unlock := h.queuedKeys.lock(opts.id)
 		defer unlock()
-		if h.replayScheduledStart(w, r, workspaceID, opts.id, body) {
+		if h.replayScheduledStart(w, r, workspaceID, p.ID, opts.id, body) {
 			return
 		}
 	}
