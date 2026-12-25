@@ -1,0 +1,1 @@
+- **An agent learns when this server lacks a tool.** If the installed editor or a setting does not offer it, the answer says so and what to tell the person, instead of blaming the format of the document.
