@@ -682,6 +682,16 @@ saved message's note names the full server; `--queue-if-busy` queues it.
 crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx
 ```
 
+If the connection drops, repeat the start with the same agent, message,
+files and options. Copy the `--request-id` from the error. Keep that ID
+also when a message is still being sent (`409 in_progress`) or the server
+has created the chat but has no free slot (`429`). For example,
+if the ID was `cli-42ac`, retry the command above with
+
+```bash
+crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx --request-id cli-42ac
+```
+
 ### `chat stop <chat-id>`
 
 | Flag | Default | Effect |
