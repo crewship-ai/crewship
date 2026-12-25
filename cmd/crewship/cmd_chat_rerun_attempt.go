@@ -91,7 +91,13 @@ func runVersionedChat(cmd *cobra.Command, client *cli.Client, chatID, text strin
 	if wireKey == "" {
 		wireKey = a.GeneratedKey
 	}
-	resp, err := client.WithContext(cmd.Context()).WithSinglePost().WithHeader("Idempotency-Key", wireKey).Post("/api/v1/agents/"+url.PathEscape(a.Agent)+"/chats/"+url.PathEscape(chatID)+"/"+kind, body)
+	submit := client.WithContext(cmd.Context()).WithSinglePost().WithHeader("Idempotency-Key", wireKey)
+	var resp *http.Response
+	if kind == "edit-last" {
+		resp, err = submit.Post("/api/v1/agents/"+url.PathEscape(a.Agent)+"/chats/"+url.PathEscape(chatID)+"/edit-last", body)
+	} else {
+		resp, err = submit.Post("/api/v1/agents/"+url.PathEscape(a.Agent)+"/chats/"+url.PathEscape(chatID)+"/answer-again", body)
+	}
 	unknown := errors.New("chat outcome unknown; repeat the identical command here within 24 hours to reuse its original key, message and revision")
 	if err != nil {
 		return unknown
