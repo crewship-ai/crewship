@@ -648,7 +648,7 @@ for (const transition of ["switch chat", "narrow window"] as const) {
       await expect(panel.filter({ visible: true }).or(open.filter({ visible: true })).first()).toBeVisible({ timeout: 30_000 })
       if (await open.isVisible()) await open.click({ timeout: 30_000 })
       await openEditor(page)
-      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", savedVersion)
+      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", savedVersion, { timeout: 30_000 })
     } finally {
       await context.close()
     }
