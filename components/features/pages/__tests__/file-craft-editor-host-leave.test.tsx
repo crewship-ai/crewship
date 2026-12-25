@@ -5,8 +5,8 @@ import type { NativeCraftHostStatus, NativeLeaveOutcome } from "../native-craft-
 
 // A Craft file application (CAD here) reports its save and lock state and answers Back the way Sheet and Word
 // do: nothing unsaved in the app leaves the editor without the person's choice.
-const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>>, confirmStop: vi.fn<() => Promise<boolean>>(), confirmTake: vi.fn<(version: string) => Promise<boolean>>() }))
-vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet", () => ({ confirmStopEditingUnsaved: m.confirmStop, confirmTakeOverUnsaved: m.confirmTake }))
+const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>>, confirmStop: vi.fn<() => Promise<boolean>>(), confirmTake: vi.fn<(version: string) => Promise<boolean>>(), confirmReload: vi.fn<(copy: boolean) => Promise<boolean> | null>() }))
+vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet", () => ({ confirmStopEditingUnsaved: m.confirmStop, confirmTakeOverUnsaved: m.confirmTake, confirmReloadUnsaved: m.confirmReload }))
 vi.mock("@/lib/mooring/native-document-client", () => ({ createNativeDocumentClient: () => m.client }))
 vi.mock("@/lib/mooring/channel", () => ({ verifyEditorHello: () => "accept" }))
 vi.mock("@/lib/mooring/craft-apps", () => ({
@@ -27,6 +27,7 @@ vi.mock("../workbook-editor-host", () => ({
 
 import { FileCraftEditorHost } from "../file-craft-editor-host"
 import { routeCraftAgentStreamEvent } from "@/lib/mooring/craft-agent-tools"
+import { NativeSaveError, type NativeSaveFailure } from "@/lib/mooring/single-editor-save"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
 
 const lease = (mine: boolean) => ({ can_edit: true, mine, can_write: mine, generation: mine ? "5" : null, holder: mine ? { display_name: "Me", kind: "human" } : null })
@@ -47,7 +48,7 @@ beforeEach(() => {
     close: vi.fn(),
     releaseOnExit: vi.fn(() => true),
   }
-  m.confirmStop.mockReset()
+  m.confirmStop.mockReset(); m.confirmReload.mockReset()
   port = { onmessage: null, postMessage: vi.fn(), start: () => {}, close: () => {} }
   vi.stubGlobal("MessageChannel", class { port1 = port; port2 = {} })
   const add = window.addEventListener.bind(window)
@@ -432,5 +433,115 @@ describe("opening a file without Edit", () => {
     m.client.read = vi.fn(async () => { throw new Error("native_document_unavailable") })
     show()
     expect(await screen.findByRole("alert")).toHaveTextContent("The CAD document could not be opened.")
+  })
+})
+
+describe("a save of a Craft file that did not become a version", () => {
+  const failed = async (cause: unknown) => {
+    const view = await mounted()
+    m.client.save.mockRejectedValueOnce(cause)
+    view.send({ type: "dirty", dirty: true })
+    view.send({ type: "save", bytes: new Uint8Array([7, 8, 9]).buffer, id: "s1" })
+    await waitFor(() => expect(screen.getByTestId("craft-status-bar")).toHaveAttribute("data-tone", "error"))
+    return view
+  }
+  const text = () => screen.getByRole("status").textContent
+  const button = (name: string) => screen.queryByRole("button", { name })
+  const reloads = () => {
+    const reload = vi.fn()
+    vi.stubGlobal("location", { origin: "https://crewship.test", reload })
+    return reload
+  }
+
+  it("says after a conflict where the changes are and that Reload discards them", async () => {
+    await failed(new NativeSaveError("conflict"))
+    expect(text()).toBe("Not saved: the document changed since you opened it. Your changes are only in this window, and Reload discards them.")
+  })
+
+  it("gives the person the file of the refused save", async () => {
+    await failed(new NativeSaveError("conflict"))
+    let file: Blob | undefined, name = ""
+    URL.createObjectURL = vi.fn(b => { file = b as Blob; return "blob:x" }); URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { name = this.download })
+    fireEvent.click(button("Download my version")!)
+    expect(name).toBe("document (my version).dxf")
+    expect(file!.size).toBe(3)
+  })
+
+  it("does not offer a file that lacks a change made while the save was on its way", async () => {
+    const { send } = await mounted()
+    let refuse!: (cause: unknown) => void
+    m.client.save.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+    send({ type: "dirty", dirty: true })
+    send({ type: "save", bytes: new Uint8Array([7]).buffer })
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    send({ type: "dirty", dirty: true })
+    await act(async () => refuse(new NativeSaveError("conflict")))
+    await waitFor(() => expect(button("Reload")).not.toBeNull())
+    expect(button("Download my version")).toBeNull()
+  })
+
+  it("reloads only after the person agreed to lose the changes, and the browser does not ask again", async () => {
+    await failed(new NativeSaveError("conflict"))
+    let asks: boolean | undefined
+    const reload = reloads().mockImplementation(() => { asks = leaveWarns() })
+    m.confirmReload.mockReturnValueOnce(Promise.resolve(false))
+    await act(async () => { fireEvent.click(button("Reload")!) })
+    expect(m.confirmReload).toHaveBeenCalledWith(true)
+    expect(reload).not.toHaveBeenCalled()
+    expect(leaveWarns()).toBe(true)
+    m.confirmReload.mockReturnValueOnce(Promise.resolve(true))
+    await act(async () => { fireEvent.click(button("Reload")!) })
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    expect(asks).toBe(false)
+  })
+
+  it("leaves the question to the browser where the page has no dialog of its own", async () => {
+    await failed(new NativeSaveError("conflict"))
+    let asks: boolean | undefined
+    const reload = reloads().mockImplementation(() => { asks = leaveWarns() })
+    m.confirmReload.mockReturnValueOnce(null)
+    await act(async () => { fireEvent.click(button("Reload")!) })
+    expect(reload).toHaveBeenCalledOnce()
+    expect(asks).toBe(true)
+  })
+
+  it("does not claim that a save without an answer failed, and does not send the person to Reload", async () => {
+    await failed(Error("native_snapshot_unconfirmed"))
+    expect(text()).toBe("Crewship couldn't confirm the save. Check Version history before you save again.")
+    expect(button("Reload")).toBeNull()
+    expect(button("Download my version")).not.toBeNull()
+  })
+
+  it.each<[NativeSaveFailure, string]>([
+    ["quota", "Not saved: the document's version history is full."],
+    ["too_large", "Not saved: the file is too large."],
+    ["storage_headroom", "The server doesn't have enough space to save. Nothing was changed."],
+    ["write_revoked", "Not saved: your edit access ended. Take over editing, then save again."],
+    ["busy", "Not saved. Try saving again."],
+  ])("names the reason of a refused save: %s", async (reason, said) => {
+    await failed(new NativeSaveError(reason))
+    expect(text()).toBe(said)
+  })
+
+  it("keeps saying so when the lease is read again, until the next edit", async () => {
+    const { send } = await failed(new NativeSaveError("conflict"))
+    await act(async () => { events!("lease") })
+    expect(m.client.lease).toHaveBeenCalledTimes(2)
+    expect(button("Download my version")).not.toBeNull()
+    send({ type: "dirty", dirty: true })
+    await waitFor(() => expect(text()).toBe("Unsaved changes · save in the app"))
+    expect(button("Download my version")).toBeNull()
+  })
+
+  it("says that the menu's download does not hold the unsaved changes", async () => {
+    const { send } = await mounted()
+    const open = () => fireEvent.keyDown(screen.getByRole("button", { name: "More" }), { key: "Enter" })
+    open()
+    expect(await screen.findByRole("menuitem", { name: "Download as .dxf" })).toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" })
+    send({ type: "dirty", dirty: true })
+    open()
+    expect(await screen.findByRole("menuitem", { name: "Download saved version 1, without your unsaved changes" })).toBeInTheDocument()
   })
 })

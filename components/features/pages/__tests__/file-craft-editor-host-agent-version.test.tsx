@@ -25,6 +25,7 @@ vi.mock("../workbook-editor-host", () => ({
   },
 }))
 
+import { NativeSaveError } from "@/lib/mooring/single-editor-save"
 import { FileCraftEditorHost } from "../file-craft-editor-host"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
 import { publishCraftAgentVersion, routeCraftAgentStreamEvent } from "@/lib/mooring/craft-agent-tools"
@@ -311,12 +312,22 @@ describe("the version history of a file document", () => {
 
   it("keeps the document and says so when the server refuses", async () => {
     const { statuses } = await open()
-    m.client.restore.mockRejectedValue(Error("conflict"))
+    m.client.restore.mockRejectedValue(new NativeSaveError("conflict"))
     fireEvent.click(screen.getByRole("button", { name: "Restore" }))
     fireEvent.click(screen.getByRole("button", { name: "Restore as a new version" }))
     await waitFor(() => expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("Version 1 was not restored. Nothing changed."))
     expect(statuses.at(-1)).toMatchObject({ version: "2", editing: true })
     expect(port.postMessage.mock.calls.map(c => c[0]).filter(x => x.type === "set-access").at(-1)).toMatchObject({ readOnly: false })
+  })
+
+  it("does not claim that nothing changed when the restore got no answer, and reads the versions again", async () => {
+    await open()
+    const listed = m.client.versions.mock.calls.length
+    m.client.restore.mockRejectedValue(Error("native_restore_unconfirmed"))
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }))
+    fireEvent.click(screen.getByRole("button", { name: "Restore as a new version" }))
+    await waitFor(() => expect(screen.getByTestId("craft-agent-version-note").textContent).toBe("Crewship couldn't confirm that version 1 was restored. Check Version history before you try again."))
+    await waitFor(() => expect(m.client.versions.mock.calls.length).toBeGreaterThan(listed))
   })
 
   it("downloads any version", async () => {

@@ -12,8 +12,9 @@ import { createAgentVersionPace } from "./agent-version-pace"
 import { craftActivitySaved, useCraftAgentLabel } from "@/lib/craft-agent-activity"
 import { createEditorFrame, editorFrameSupported } from "./workbook-editor-host"
 import { nativeCraftFrameURL, type NativeCraftHostStatus, type NativeLeaveOutcome } from "./native-craft-editor-host"
+import { STORAGE_HEADROOM_MESSAGE } from "@/lib/api-error"
 import { useLeaveGuard } from "@/lib/editor-lifecycle/use-leave-guard"
-import { confirmFirstFileSave, confirmStopEditingUnsaved, confirmTakeOverUnsaved } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
+import { confirmFirstFileSave, confirmReloadUnsaved, confirmStopEditingUnsaved, confirmTakeOverUnsaved } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
 import { CraftStatusBar, type CraftStatusAction, type CraftStatusTone } from "./craft-status-bar"
 import { Button } from "@/components/ui/button"
 import { subscribeAgentVersions } from "@/lib/mooring/native-agent-version"
@@ -50,6 +51,27 @@ export const FILE_HANDOVER = {
   waiting: "Save in the app to hand over",
   handOver: "Save and hand over",
   keepEditing: "Keep editing",
+}
+
+/** Why a save did not become a version. Without an answer from the server that is not known, so it is not claimed. */
+export const FILE_SAVE_FAILED = {
+  conflict: "Not saved: the document changed since you opened it. Your changes are only in this window, and Reload discards them.",
+  unconfirmed: "Crewship couldn't confirm the save. Check Version history before you save again.",
+  revoked: "Not saved: your edit access ended. Take over editing, then save again.",
+  quota: "Not saved: the document's version history is full.",
+  tooLarge: "Not saved: the file is too large.",
+  refused: "Not saved. Try saving again.",
+}
+function saveFailedText(cause: unknown): string {
+  if (!(cause instanceof NativeSaveError)) return FILE_SAVE_FAILED.unconfirmed
+  switch (cause.reason) {
+    case "conflict": case "moved": return FILE_SAVE_FAILED.conflict
+    case "write_revoked": case "read_revoked": return FILE_SAVE_FAILED.revoked
+    case "quota": return FILE_SAVE_FAILED.quota
+    case "too_large": return FILE_SAVE_FAILED.tooLarge
+    case "storage_headroom": return STORAGE_HEADROOM_MESSAGE
+    default: return FILE_SAVE_FAILED.refused
+  }
 }
 
 const object = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v)
@@ -155,6 +177,11 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   const [extension, setExtension] = React.useState<string>()
   // Changes the app reported and no confirmed save holds yet.
   const [dirty, setDirty] = React.useState(false)
+  // The file of the last save that is not known to be a version, while it holds everything the person did.
+  const [unsavedFile, setUnsavedFile] = React.useState<Uint8Array>()
+  const [reloading, setReloading] = React.useState(false)
+  // Saves and restores the server did not confirm: the version list is read again after each.
+  const [unconfirmed, setUnconfirmed] = React.useState(0)
   const [mine, setMine] = React.useState(false)
   const [canEdit, setCanEdit] = React.useState(false)
   const [version, setVersion] = React.useState<string>()
@@ -176,7 +203,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   // What the agent changed in the version that is on its way here.
   const [agentSaved, setAgentSaved] = React.useState<string>()
   const agentLabel = useCraftAgentLabel(pageId, applicationId, agentSaved)
-  const control = React.useRef<{ take: () => void; release: () => void; download: () => void; original: () => void; present: () => void; endShow: () => void; handOver: () => void; keepEditing: () => void
+  const control = React.useRef<{ take: () => void; release: () => void; download: () => void; original: () => void; mine: (file: Uint8Array) => void; giveUp: () => void; present: () => void; endShow: () => void; handOver: () => void; keepEditing: () => void
     versions: (signal: AbortSignal) => ReturnType<NativeDocumentClient["versions"]>; restore: (version: string) => void; downloadVersion: (version: string) => void } | null>(null)
   const leave = React.useRef<() => Promise<NativeLeaveOutcome>>(async () => ({ state: "left" }))
   React.useEffect(() => {
@@ -187,6 +214,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   }, [leaveRef])
   // Reload and tab close ask while a change exists only in the app, or a save is on its way.
   useLeaveGuard(dirty || phase === "saving")
+  // After the guard above: the person already said yes, so the browser does not ask again.
+  React.useEffect(() => { if (reloading) window.location.reload() }, [reloading])
 
   React.useEffect(() => {
     if (!app || app.format !== "file" || !host.current) { setFatal("This application cannot be opened here."); return }
@@ -301,13 +330,15 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
       showAsk()
     }
     const showLease = (view: LeaseView) => {
+      const same = Boolean(lease?.mine && view.mine && lease.generation === view.generation)
       lease = view
       showAsk()
       setHolder(view.holder)
       setCanTake(view.canEdit && !view.mine)
       setMine(view.mine); setCanEdit(view.canEdit)
       post({ type: "set-access", requestId: requestId(), readOnly: !writable() })
-      setPhase(p => p === "saving" || p === "connecting" && !editorReady ? p : writable() ? (p === "saved" ? "saved" : "editing") : "viewing")
+      // A failed save stays said while the same lease goes on: its way to keep the changes is offered beside it.
+      setPhase(p => p === "saving" || p === "connecting" && !editorReady || p === "failed" && same && writable() ? p : writable() ? (p === "saved" ? "saved" : "editing") : "viewing")
     }
     // An app opens a document once per instance: CAD adds a second drawing on a second open, so a later
     // version (take over, stop editing, an agent's version) goes to a fresh instance of the editor instead.
@@ -411,6 +442,10 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
     type WaitingSave = { bytes: Uint8Array; id?: string; carried: number }
     let waiting: WaitingSave | undefined
     const takeWaiting = () => { const next = waiting; waiting = undefined; return next }
+    const failSave = (message: string, file?: WaitingSave) => {
+      setPhase("failed"); setError(message)
+      setUnsavedFile(file && file.carried === edits ? file.bytes : undefined)
+    }
     const save = async (bytes: Uint8Array, id?: string, carried = edits) => {
       if (!snapshot || !lease?.generation || !writable()) { post({ type: "save-refused", ...(id ? { id } : {}) }); return }
       if (!craftFileKind(app, bytes)) { keepUnsaved(); setPhase("failed"); setError(app.refusedKind ?? `Not saved: the app did not produce a ${app.label} file.`); return }
@@ -426,10 +461,10 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
         const newer = takeWaiting()
         if (dead || !yes) return
         if (newer) ({ bytes, id, carried } = newer)
-        if (snapshot.version !== base) { setPhase("failed"); setError("Not saved: the document changed since you opened it. Reload to continue."); return }
-        if (!writable()) { setPhase("failed"); setError("Not saved: your edit access ended. Take over editing, then save again."); return }
+        if (snapshot.version !== base) { failSave(FILE_SAVE_FAILED.conflict, { bytes, id, carried }); return }
+        if (!writable()) { failSave(FILE_SAVE_FAILED.revoked, { bytes, id, carried }); return }
       }
-      setPhase("saving"); setError(undefined)
+      setPhase("saving"); setError(undefined); setUnsavedFile(undefined)
       saving = true
       try {
         const value = await client.save({ workspaceId, pageId, applicationId, enginePin: snapshot.enginePin, baseVersion: snapshot.version, generation: lease.generation, sessionId, editorRevision: String(++revision), bytes, contentHash: await contentHash(bytes) }, signal)
@@ -443,11 +478,9 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
         savedSink.current?.(value.version)
       } catch (cause) {
         if (dead) return
-        const reason = cause instanceof NativeSaveError ? cause.message : ""
-        setPhase("failed")
         keepUnsaved()
-        waiting = undefined
-        setError(/conflict|moved/.test(reason) ? "Not saved: the document changed since you opened it. Reload to continue." : /revoked/.test(reason) ? "Not saved: your edit access ended." : /quota|too_large|headroom/.test(reason) ? "Not saved: the file is too large for the space left." : "Not saved. Try saving again.")
+        if (!(cause instanceof NativeSaveError)) setUnconfirmed(n => n + 1)
+        failSave(saveFailedText(cause), takeWaiting() ?? { bytes, id, carried })
       } finally {
         saving = false
         const next = dead ? undefined : takeWaiting()
@@ -617,6 +650,11 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
         const kind = craftFileKind(app, snapshot.bytes)
         downloadFile(craftDownloadName(nameRef.current, snapshot.fileFormat ?? kind?.extension ?? "bin"), snapshot.bytes, kind?.mediaType)
       },
+      mine: file => {
+        const kind = craftFileKind(app, file)
+        downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", " (my version)"), file, kind?.mediaType)
+      },
+      giveUp: () => markDirty(false),
       original: () => {
         void client.version("1", signal).then(first => {
           const kind = craftFileKind(app, first.bytes)
@@ -641,7 +679,13 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
           let restored: string
           try {
             restored = (await client.restore({ workspaceId, pageId, applicationId, enginePin: from.enginePin, sessionId, generation, baseVersion: from.version, targetVersion: target }, signal)).version
-          } catch { if (!dead) setAgentNote(`Version ${target} was not restored. Nothing changed. Reload the page and try again.`); return }
+          } catch (cause) {
+            if (dead) return
+            if (cause instanceof NativeSaveError) { setAgentNote(`Version ${target} was not restored. Nothing changed. Reload the page and try again.`); return }
+            setUnconfirmed(n => n + 1)
+            setAgentNote(`Crewship couldn't confirm that version ${target} was restored. Check Version history before you try again.`)
+            return
+          }
           if (dead) return
           savedSink.current?.(restored)
           const changed = `Version ${target} is restored as version ${restored}.`
@@ -728,12 +772,22 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
       holder: holder ? { kind: holder.kind === "agent" ? "agent" : "human", name: holder.display_name } : null, holderIsMe: mine, openProposals: 0, recoveredDrafts: 0, version })
   }, [phase, fatal, drawn, slow, savedVersion, dirty, canEdit, mine, holder, version])
 
+  const reload = async () => {
+    if (dirty) {
+      const yes = confirmReloadUnsaved(unsavedFile !== undefined)
+      if (!yes) { window.location.reload(); return } // the browser asks
+      if (!await yes) return
+      control.current?.giveUp()
+    }
+    setReloading(true)
+  }
   const actions: CraftStatusAction[] = []
   if (canTake) actions.push({ key: "take", label: holder ? "Take over" : "Edit", variant: "primary", onClick: () => control.current?.take() })
   if (phase !== "viewing" && phase !== "connecting") actions.push({ key: "release", label: "Stop editing", variant: "outline", disabled: stopping, onClick: () => control.current?.release() })
   if (canPresent) actions.push({ key: "present", label: "Present", variant: "outline", disabled: presenting, onClick: () => control.current?.present() })
-  if (phase === "failed" && /Reload/.test(error ?? "")) actions.push({ key: "reload", label: "Reload", variant: "outline", onClick: () => window.location.reload() })
-  const history = version && !fatal ? <NativeCraftVersionHistory embedded={Boolean(placeHistory)} place={placeHistory} refreshKey={version}
+  if (phase === "failed" && dirty && unsavedFile) actions.push({ key: "mine", label: "Download my version", variant: "outline", onClick: () => control.current?.mine(unsavedFile) })
+  if (phase === "failed" && /Reload/.test(error ?? "")) actions.push({ key: "reload", label: "Reload", variant: "outline", onClick: () => void reload() })
+  const history = version && !fatal ? <NativeCraftVersionHistory embedded={Boolean(placeHistory)} place={placeHistory} refreshKey={`${version}:${unconfirmed}`}
     load={async signal => control.current?.versions(signal) ?? null} pending={restoring || phase === "saving"}
     canRestore={mine && canEdit && !dirty && phase !== "viewing" && phase !== "connecting"}
     restoreHint={dirty ? "Save your changes in the app before you restore a version." : !canEdit ? "You need permission to edit this document to restore a version." : phase === "connecting" ? "You can restore a version when the document is open." : "Choose Edit to restore a version."}
@@ -755,7 +809,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
     </div>}
     {agentNote && !handover && <p role="status" aria-live="polite" data-testid="craft-agent-version-note" className="border-b px-3 py-1.5 text-sm text-muted-foreground">{agentNote}</p>}
     <CraftStatusBar tone={statusTone(phase, holder)} text={openingShown && phase === "connecting" ? "" : statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole
-      menu={[{ key: "download", label: extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() },
+      className={phase === "failed" ? "[&_[data-slot=craft-status-text]]:whitespace-normal" : undefined}
+      menu={[{ key: "download", label: dirty ? `Download saved version ${version}, without your unsaved changes` : extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() },
         ...(app?.firstSave && version && version !== "1" ? [{ key: "original", label: "Download the original (version 1)", onSelect: () => control.current?.original() }] : [])]} />
     {history}
     <div ref={stage} data-testid="file-craft-stage" className={presenting ? "fixed inset-0 z-50 flex flex-col bg-black" : "relative flex flex-1 flex-col"}>

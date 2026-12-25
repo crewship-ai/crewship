@@ -112,3 +112,16 @@ it("says nothing under the reply to somebody who was not asked", async () => {
   await waitFor(() => expect(screen.queryByRole("group")).toBeNull())
   expect(last()).toBeNull()
 })
+
+it.each([
+  ["the answer given there", reply({ state: "declined" }), "Cancelled. Nothing was changed."],
+  ["that it was answered, when the answer cannot be read", reply({}, 503), "This question was already answered in another window."],
+])("shows %s once another window answered, and asks no more", async (_, now, text) => {
+  api.fetch.mockResolvedValueOnce(reply({ state: "pending" })).mockResolvedValueOnce(reply({ code: "confirmation_answered" }, 409)).mockResolvedValueOnce(now)
+  show()
+  fireEvent.click(await screen.findByRole("button", { name: "Confirm" }))
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe(text))
+  await waitFor(() => expect(api.fetch).toHaveBeenCalledTimes(3))
+  expect(screen.queryByRole("button")).toBeNull()
+  expect(screen.queryByRole("alert")).toBeNull()
+})

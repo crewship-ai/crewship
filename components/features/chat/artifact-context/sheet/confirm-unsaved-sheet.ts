@@ -44,6 +44,23 @@ export function confirmStopEditingUnsaved(): Promise<boolean> {
 }
 
 /**
+ * Asks, in the app's own dialog, whether to reload a page whose Craft file has changes no saved
+ * version holds; `copy`: the editor offers them as a download. Null without the shell's
+ * confirmation host: the browser's own question is then the only one.
+ */
+export function confirmReloadUnsaved(copy: boolean): Promise<boolean> | null {
+  if (!confirmHostMounted()) return null
+  return askConfirm({
+    title: "Reload and lose your changes?",
+    description: "Your changes that are not saved yet are only in this window.",
+    consequences: [{ tone: "lost", text: `They are lost if you reload now.${copy ? " To keep them, go back and choose Download my version first." : ""}` }],
+    confirmLabel: "Reload without saving",
+    cancelLabel: "Keep my changes",
+    destructive: true,
+  })
+}
+
+/**
  * Asks, in the app's own dialog, whether taking over editing of a Craft file (PDF, CAD, FigCraft)
  * may open the newer saved `version` in place of changes the app holds but no save does (typed while
  * the edit access went to an agent). Without the shell's confirmation host nothing is replaced.

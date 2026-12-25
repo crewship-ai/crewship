@@ -23,11 +23,12 @@ export function craftConfirmationOfTool(call: TurnPart, result?: TurnPart): Craf
   return content === undefined ? undefined : craftAgentConfirmationFromToolResult(content)
 }
 
-const STATE_TEXT: Record<Exclude<CraftAgentConfirmationState, "pending">, string> = {
+const STATE_TEXT: Record<Exclude<CraftAgentConfirmationState, "pending"> | "answered", string> = {
   confirmed: "Confirmed. The change is being made.",
   used: "Confirmed and done.",
   declined: "Cancelled. Nothing was changed.",
   expired: "This question expired. Nothing was changed.",
+  answered: "This question was already answered in another window.",
 }
 
 const POLL_MS = 3000
@@ -54,7 +55,7 @@ export function CraftConfirmationCard({ confirmation, workspaceId, agentId, chat
   group?: string
 }) {
   const path = craftAgentConfirmationPath({ workspaceId, agentId, chatId, id: confirmation.id })
-  const [state, setState] = useState<CraftAgentConfirmationState | "unavailable" | undefined>()
+  const [state, setState] = useState<CraftAgentConfirmationState | "answered" | "unavailable" | undefined>()
   const [result, setResult] = useState<{ version?: number; message?: string }>({})
   const [busy, setBusy] = useState<"confirm" | "cancel" | null>(null)
   const panel = useSheetPanel()
@@ -104,8 +105,17 @@ export function CraftConfirmationCard({ confirmation, workspaceId, agentId, chat
       const res = await apiFetch(path, { method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision }) })
       const body = await res.json().catch(() => undefined)
       const next = parseCraftAgentConfirmationState(body)
+      const code = res.status === 409 && body && typeof body === "object" ? (body as Record<string, unknown>).code : undefined
       if (res.ok && next) { setState(next); setResult(resultOf(body)) }
-      else if (res.status === 409 && body && typeof body === "object" && (body as Record<string, unknown>).code === "confirmation_expired") setState("expired")
+      else if (code === "confirmation_expired") setState("expired")
+      else if (code === "confirmation_answered") {
+        // Another window gave the other answer: that one counts, so the card shows it and asks no more.
+        answered.current = false
+        setState("answered")
+        const now = await apiFetch(path, { cache: "no-store" }).then(r => r.ok ? r.json() : undefined).catch(() => undefined)
+        const given = parseCraftAgentConfirmationState(now)
+        if (given && given !== "pending") { setState(given); setResult(resultOf(now)) }
+      }
       else setError("Your answer could not be saved. Try again.")
     } catch {
       setError("Your answer could not be saved. Try again.")
