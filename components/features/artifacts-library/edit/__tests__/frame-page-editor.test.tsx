@@ -88,3 +88,23 @@ it("asks before leaving with unsaved work, and leaves only on Discard", () => {
   expect(onLeave).toHaveBeenCalledWith("done")
   expect(result.current.dirty).toBe(false)
 })
+
+it("explains a member's Edit attempt, opens after a grant and closes on revocation", () => {
+  const editor = () => <FramePageEditor workspaceId="ws1" pageId="page-weekly" onLeave={vi.fn()} />
+  state.wire = page({ can_edit: false, reach: ["read"] })
+  const view = render(editor())
+  expect(screen.getByRole("status")).toHaveTextContent("Editing needs Edit access, which its owner or a workspace admin gives in Share.")
+  expect(state.grants).toEqual([])
+  expect(screen.queryByTestId("shell")).toBeNull()
+
+  state.wire = page({ can_edit: true, reach: ["write"] })
+  view.rerender(editor())
+  expect(screen.getByTestId("shell")).toHaveAttribute("data-slug", "weekly")
+  expect(screen.queryByText(/Editing needs Edit access/)).toBeNull()
+
+  state.denied = true
+  view.rerender(editor())
+  expect(screen.queryByTestId("shell")).toBeNull()
+  expect(screen.getByRole("alert")).toHaveTextContent("Nothing was changed.")
+  expect(screen.queryByText(/weekly/i)).toBeNull()
+})
