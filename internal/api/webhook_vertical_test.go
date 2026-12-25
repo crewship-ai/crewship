@@ -22,6 +22,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/testutil"
 	"github.com/crewship-ai/crewship/internal/webhook"
 	"github.com/crewship-ai/crewship/internal/work"
 )
@@ -208,6 +209,7 @@ type verticalRig struct {
 
 	wsID, crewID, agentID, secret string
 
+	queries        *testutil.SQLCounter
 	stopDispatcher func()
 	closeOnce      sync.Once
 }
@@ -218,7 +220,49 @@ type verticalRig struct {
 func newVerticalRig(t *testing.T) *verticalRig {
 	t.Helper()
 	setTestEncryptionKey(t)
-	db := setupTestDB(t)
+	return buildVerticalRig(t, setupTestDB(t))
+}
+
+func newObservedVerticalRig(t *testing.T) *verticalRig {
+	t.Helper()
+	setTestEncryptionKey(t)
+	resetCapabilityCache()
+	base := testutil.MigratedDB(t)
+	db, queries := testutil.CountingSQLDB(t, base.Path(), base.DB.Stats().MaxOpenConnections)
+	drainBackgroundWork(t)
+	rig := buildVerticalRig(t, db)
+	rig.queries = queries
+	return rig
+}
+
+// Hints and timer ticks wake the same serial dispatcher loop. The start of
+// the fourth claimPendingQuery proves three scans finished after the change.
+// The lost-hint test separately exercises the timer without any hints.
+func (rig *verticalRig) awaitClaimScans() {
+	rig.t.Helper()
+	scans := make(chan struct{}, 1)
+	rig.queries.BeforeQuery(func(query string) {
+		if strings.HasPrefix(query, "SELECT CASE") && strings.Contains(query, "FROM work_items") && strings.Contains(query, "deadline_at IS NOT NULL") {
+			select {
+			case scans <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer rig.queries.BeforeQuery(nil)
+	deadline := time.After(30 * time.Second)
+	for i := 0; i < 4; i++ {
+		rig.router.webhookHandler.dispatchHint("scan")
+		select {
+		case <-scans:
+		case <-deadline:
+			rig.t.Fatalf("dispatcher started only %d of 4 claim scans", i)
+		}
+	}
+}
+
+func buildVerticalRig(t *testing.T, db *sql.DB) *verticalRig {
+	t.Helper()
 
 	userID := seedTestUser(t, db)
 	wsID := seedTestWorkspace(t, db, userID)
@@ -351,6 +395,53 @@ func (rig *verticalRig) waitForState(workID string, want ...work.State) *work.It
 	}
 	rig.t.Fatalf("work %s is %q after 30s, want one of %v", workID, last, want)
 	return nil
+}
+
+// A claim commits its start intent before the supervisor goroutine runs.
+// Inspect the ledger even when the fake runtime has seen no calls yet.
+type verticalAttempt struct {
+	runID      string
+	generation int64
+}
+
+func (rig *verticalRig) onlyAttempt(workID string) verticalAttempt {
+	rig.t.Helper()
+	var a verticalAttempt
+	if n := rig.count("SELECT count(*) FROM work_attempts WHERE work_id = ?", workID); n != 1 {
+		rig.t.Fatalf("work %s has %d attempts, want exactly one", workID, n)
+	}
+	if err := rig.db.QueryRow("SELECT run_id, generation FROM work_attempts WHERE work_id = ?", workID).Scan(&a.runID, &a.generation); err != nil {
+		rig.t.Fatal(err)
+	}
+	return a
+}
+
+func (rig *verticalRig) assertStillCancelled(workID string, original verticalAttempt) {
+	rig.t.Helper()
+	if got := rig.onlyAttempt(workID); got != original {
+		rig.t.Fatalf("work %s attempt changed from %+v to %+v", workID, original, got)
+	}
+	it, err := rig.store.Get(context.Background(), workID)
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	if it.State != work.StateCancelled {
+		rig.t.Fatalf("work %s state after scans = %q, want cancelled", workID, it.State)
+	}
+}
+
+func (rig *verticalRig) assertNoAttempt(workID string) {
+	rig.t.Helper()
+	if n := rig.count("SELECT count(*) FROM work_attempts WHERE work_id = ?", workID); n != 0 {
+		rig.t.Fatalf("work %s has %d attempts, want none", workID, n)
+	}
+}
+
+func (rig *verticalRig) assertNoStart(workID string) {
+	rig.t.Helper()
+	if n := rig.count("SELECT count(*) FROM work_attempts WHERE work_id = ? AND runtime_phase <> 'planned'", workID); n != 0 {
+		rig.t.Fatalf("work %s has %d attempts past planning, want none", workID, n)
+	}
 }
 
 // attemptRunID returns the run id of the work's single attempt.
@@ -541,7 +632,7 @@ func TestVerticalServer_ADuplicateDeliveryDoesNotCreateASecondRun(t *testing.T) 
 // it: the attempt is burned, the item moves out of `queued`, and the producer
 // that could have run it never sees it again.
 func TestVerticalServer_TheDispatcherDoesNotClaimAnotherProducersWork(t *testing.T) {
-	rig := newVerticalRig(t)
+	rig := newObservedVerticalRig(t)
 	rig.startDispatcher()
 
 	ctx := context.Background()
@@ -563,8 +654,8 @@ func TestVerticalServer_TheDispatcherDoesNotClaimAnotherProducersWork(t *testing
 		t.Fatal(err)
 	}
 
-	// Long enough for several poll ticks (PollInterval is 2s in production).
-	time.Sleep(5 * time.Second)
+	rig.awaitClaimScans()
+	rig.assertNoAttempt(other.WorkID)
 
 	it, err := rig.store.Get(ctx, other.WorkID)
 	if err != nil {
@@ -598,7 +689,7 @@ func TestVerticalServer_NoRouteMeansNoDispatcher(t *testing.T) {
 // Nothing was created, so the stop is confirmed rather than requested — and the
 // dispatcher that starts afterwards must not execute it.
 func TestVerticalServer_CancelBeforeAnyStartPreventsExecution(t *testing.T) {
-	rig := newVerticalRig(t) // deliberately no dispatcher yet
+	rig := newObservedVerticalRig(t) // deliberately no dispatcher yet
 
 	rec := rig.deliver(verticalBody)
 	if rec.Status != http.StatusAccepted {
@@ -615,7 +706,8 @@ func TestVerticalServer_CancelBeforeAnyStartPreventsExecution(t *testing.T) {
 	}
 
 	rig.startDispatcher()
-	time.Sleep(5 * time.Second)
+	rig.awaitClaimScans()
+	rig.assertNoAttempt(rec.WorkID)
 
 	it, err := rig.store.Get(context.Background(), rec.WorkID)
 	if err != nil {
@@ -1065,16 +1157,16 @@ func TestVerticalServer_WhatIsRecheckedAtDispatchAndWhatIsNot(t *testing.T) {
 	// waits for it. Failing it would repeat the mistake refuseHeldAgent
 	// documents: the approval arrives at something that already gave up.
 	t.Run("a held agent waits for approval instead of failing", func(t *testing.T) {
-		rig := newVerticalRig(t)
+		rig := newObservedVerticalRig(t)
 		rec := rig.deliver(verticalBody)
 		if _, err := rig.db.Exec(`UPDATE agents SET status = 'PENDING_REVIEW' WHERE id = ?`,
 			rig.agentID); err != nil {
 			t.Fatal(err)
 		}
+		holdStart := time.Now()
 		rig.startDispatcher()
-
-		// Long enough for many poll ticks and several deferrals.
-		time.Sleep(6 * time.Second)
+		rig.awaitClaimScans()
+		rig.assertNoStart(rec.WorkID)
 
 		it, err := rig.store.Get(context.Background(), rec.WorkID)
 		if err != nil {
@@ -1098,7 +1190,8 @@ func TestVerticalServer_WhatIsRecheckedAtDispatchAndWhatIsNot(t *testing.T) {
 		// The wait is long on purpose — it is waiting on a person, and checking
 		// more often buys nothing while costing a claim each time. Assert that
 		// rather than sitting through it.
-		if wait := time.Until(it.EligibleAt); wait < 20*time.Second {
+		// Retain the original six-second observation window plus 20s remaining.
+		if wait := it.EligibleAt.Sub(holdStart); wait < 26*time.Second || time.Until(it.EligibleAt) < 20*time.Second {
 			t.Errorf("the deferral comes back in %s; a hold on an operator must not spin", wait)
 		}
 
@@ -1150,7 +1243,7 @@ func TestVerticalServer_WhatIsRecheckedAtDispatchAndWhatIsNot(t *testing.T) {
 // the fix removed: the cancel had landed on a queued row. A guard that depends
 // on luck is not one.
 func TestVerticalServer_CancelOverHTTPSurvivesAHeldAgentsDeferral(t *testing.T) {
-	rig := newVerticalRig(t)
+	rig := newObservedVerticalRig(t)
 	rec := rig.deliver(verticalBody)
 	if _, err := rig.db.Exec(`UPDATE agents SET status = 'PENDING_REVIEW' WHERE id = ?`, rig.agentID); err != nil {
 		t.Fatal(err)
@@ -1175,6 +1268,7 @@ func TestVerticalServer_CancelOverHTTPSurvivesAHeldAgentsDeferral(t *testing.T) 
 		t.Fatal("the authorizer was never held open")
 	}
 
+	original := rig.onlyAttempt(rec.WorkID)
 	// The attempt is live and the authorizer is mid-decision. Cancel over HTTP.
 	token := rig.sessionToken(t)
 	req, err := http.NewRequest(http.MethodPost,
@@ -1213,7 +1307,9 @@ func TestVerticalServer_CancelOverHTTPSurvivesAHeldAgentsDeferral(t *testing.T) 
 	if _, err := rig.db.Exec(`UPDATE agents SET status = 'IDLE' WHERE id = ?`, rig.agentID); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(5 * time.Second)
+	rig.awaitClaimScans()
+	rig.assertStillCancelled(rec.WorkID, original)
+	rig.assertNoStart(rec.WorkID)
 	again, err := rig.store.Get(context.Background(), rec.WorkID)
 	if err != nil {
 		t.Fatal(err)
