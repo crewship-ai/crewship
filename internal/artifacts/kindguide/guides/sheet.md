@@ -22,24 +22,21 @@ copy of the file with Python or another tool instead.
 
 ## Which path this run uses
 
-The host decides how your run reaches a Sheet, and the tools in this run
-show which path it chose. The run's own instruction names the exact Sheet
-and what you may do; follow it. Check the tools offered for this document.
+The tools in this run show how it reaches the Sheet. The run's own instruction
+names the exact Sheet and what you may do; follow it.
 
 - `craft_tools` and `craft_call`: a Sheet you created in this chat, or one the
   person opened to you. See "A Sheet in chat: craft_call".
 - `craft_sheet_*` tools: the person attached the Sheet to this chat message.
-- GridCraft tools such as `inspect_workbook` and `read_range`: the person
-  attached the Sheet to this chat message, and the run edits it through the
-  Sheet engine's own tools.
+- GridCraft tools such as `inspect_workbook` and `read_range`: attached too,
+  edited through the Sheet engine's own tools.
 - The `crewship-craft` server with `craft_*` tools (`craft_read`,
   `craft_acquire`, `craft_renew`, `craft_apply`, `craft_propose`,
   `craft_release`): a person confirmed a native Craft task for this Sheet,
   in apply or propose mode.
 
-The older native task tools (`craft_read`, `craft_apply`) set plain values
-only. That says nothing about the chat tools, which also write formulas and
-more: their own list and schemas decide.
+The native task tools set plain values only; the chat tools do more, as their
+own list and schemas say.
 
 ## Data shape
 
@@ -55,8 +52,6 @@ In a native task, `craft_read` takes one query and `craft_apply` and
   and `{"command":"range.setValues","params":{"range":"A1:B2","values":[[1,"a"],[2,null]]}}`
   (at most 1000 rows by 200 columns). Values are numbers, booleans, null
   or literal text.
-
-In chat, the craft_sheet and GridCraft tools describe their own arguments.
 
 ## Limits
 
@@ -201,16 +196,10 @@ offered name and schema with `craft_call` or `crewship agent craft call`.
 Keep the same document, read version and permissions throughout. Give each
 new write a fresh `request_id`. Reuse it only for an identical retry.
 
-For a new worksheet, check for `insert_sheet`. Invoke it only if explicitly
-requested and available. Verify the saved sheet name before the next write.
-A sheet that exists only in the editor may be unsaved. Avoid creating a duplicate.
-
-For a chart, inspect the source range including headers, then look up
-`insert_chart`. For dimensions look up `set_column_width` or
-`set_row_height`. Only invoke an operation returned for this workbook.
-If it is missing there, report the limitation without changing source cells or
-creating a replacement workbook. The attached Sheet paths above apply
-only when the run offers those tools.
+Without `edit_workbook`, look up `insert_sheet`, `insert_chart`,
+`set_column_width` or `set_row_height`, and add a sheet only when asked. If the
+one you need is not offered, tell the person; do not change source cells or make
+a replacement workbook.
 
 ## Conflicts
 
@@ -218,8 +207,7 @@ In a native task, a `409` from `craft_acquire` other than
 `proposal_required` names a `holder_kind`: someone else holds the workbook.
 Do not loop: propose the change, or tell the person it is being edited.
 Another `409` from `craft_apply` means the version or lease changed: read
-again and plan the edit against the new cells; never copy the newer version
-into `base_version` and resend. A `503` with an uncertain outcome is retried
+again and plan the edit anew; never just resend with the newer version. A `503` with an uncertain outcome is retried
 only with the exact same arguments and `request_id`.
 
 In chat, for any refusal other than the `proposal_required` fallback above,
