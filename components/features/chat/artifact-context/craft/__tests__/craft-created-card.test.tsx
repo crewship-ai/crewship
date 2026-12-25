@@ -75,6 +75,35 @@ describe("the card of a document the agent created", () => {
     expect(apiFetch).toHaveBeenCalledWith("/api/v1/pages/%40page-1/craft/agent-access?workspace_id=ws", expect.objectContaining({ method: "PUT", body: JSON.stringify({ chat_id: "chat-1", allowed: false }) }))
   })
 
+  it("retries a failed document read without presenting it as denied", () => {
+    const refetch = vi.fn()
+    page.value = { page: null, error: "internal detail", accessDenied: false, refetch }
+    show(true)
+    expect(screen.queryByText("Not available")).toBeNull()
+    expect(screen.queryByText("internal detail")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    expect(refetch).toHaveBeenCalledOnce()
+    expect(noteChanged).not.toHaveBeenCalled()
+  })
+
+  it.each([403, 404])("keeps a %i response generic", status => {
+    page.value = { page: null, error: "private", accessDenied: true, notFound: status === 404 }
+    show(true)
+    expect(screen.getByText("Not available")).toBeVisible()
+    expect(screen.queryByRole("button")).toBeNull()
+  })
+
+  it("shows unknown edit access until a fresh check succeeds", async () => {
+    apiFetch.mockRejectedValueOnce(new Error("network"))
+    show(false)
+    const retry = await screen.findByRole("button", { name: "Check now" })
+    expect(screen.queryByRole("switch")).toBeNull()
+    expect(screen.getByRole("button", { name: "Open Costs" })).toBeVisible()
+    fireEvent.click(retry)
+    expect(await screen.findByRole("switch")).toBeChecked()
+    expect(apiFetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false)
+  })
+
   it("names nothing to a reader without access", () => {
     page.value = { page: null, loading: false, notFound: true }
     show(true)

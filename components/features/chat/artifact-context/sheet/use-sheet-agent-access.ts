@@ -58,7 +58,12 @@ export function seenVersion(value: unknown): SeenVersion | null {
 }
 
 /** The server's advice for one Sheet in one chat, read again on focus and every few seconds while shown. */
-export function useSheetAgentAccess(workspaceId: string | null | undefined, pageId: string | null, chatId: string | null | undefined, editingHere: boolean) {
+export function useSheetAgentAccess(workspaceId: string | null | undefined, pageId: string | null, chatId: string | null | undefined, editingHere: boolean): AgentAccessAdvice & {
+  checking: boolean
+  refreshing: boolean
+  seen: SeenVersion | null
+  checkAgain?: () => void
+} {
   const enabled = Boolean(workspaceId && pageId && chatId)
   const query = useQuery({
     queryKey: sheetAgentAccessKey(workspaceId, pageId, chatId),
@@ -76,6 +81,7 @@ export function useSheetAgentAccess(workspaceId: string | null | undefined, page
   })
   if (!enabled) return { editsOn: undefined, checking: false, refreshing: false, refusal: null, handOver: false, seen: null }
   if (query.isPending) return { editsOn: undefined, checking: true, refreshing: true, refusal: null, handOver: false, seen: null }
-  if (query.isError) return { editsOn: undefined, checking: false, refreshing: false, refusal: UNCHECKED, handOver: false, seen: null }
-  return { editsOn: undefined, checking: false, refreshing: query.isFetching, ...agentAccessAdvice(query.data, editingHere), seen: seenVersion(query.data) }
+  const advice = agentAccessAdvice(query.data, editingHere)
+  if (query.isError || advice.refusal === UNCHECKED) return { checkAgain: query.refetch, editsOn: undefined, checking: false, refreshing: false, refusal: UNCHECKED, handOver: false, seen: null }
+  return { editsOn: undefined, checking: false, refreshing: query.isFetching, ...advice, seen: seenVersion(query.data) }
 }

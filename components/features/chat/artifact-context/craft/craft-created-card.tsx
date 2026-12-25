@@ -41,7 +41,7 @@ const KIND: Record<string, string> = { gridcraft: "Sheet", wordcraft: "Word docu
  */
 export function CraftCreatedCard({ pageId, workspaceId, chatId, live }: { pageId: string; workspaceId: string; chatId?: string | null; /** Made in the turn running now. */ live: boolean }) {
   const id = useId()
-  const { page, loading, notFound } = usePage(workspaceId, `@${pageId}`)
+  const { page, loading, notFound, error, accessDenied, refetch } = usePage(workspaceId, `@${pageId}`)
   const panel = useSheetPanel()
   const access = useSheetAgentAccess(workspaceId, page ? pageId : null, chatId, false)
   const edits = useSetAgentEdits(workspaceId, chatId)
@@ -58,6 +58,12 @@ export function CraftCreatedCard({ pageId, workspaceId, chatId, live }: { pageId
     return <div className={CRAFT_CHAT_CARD} aria-busy="true" aria-label="Loading document" data-testid="craft-created-card">
       <Skeleton className="size-8 rounded-[28%]" />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5"><Skeleton className="h-4 w-40" /><Skeleton className="h-3 w-28" /></div>
+    </div>
+  }
+  if (!page && error && !notFound && !accessDenied) {
+    return <div className={CRAFT_CHAT_CARD}>
+      <p role="status" className="flex-1 text-sm">We couldn’t load the document. Check your connection and try again.</p>
+      <Button type="button" size="xs" variant="secondary" onClick={() => void refetch()}>Try again</Button>
     </div>
   }
   if (!page || notFound) {
@@ -79,6 +85,10 @@ export function CraftCreatedCard({ pageId, workspaceId, chatId, live }: { pageId
       ? <Button type="button" size="xs" variant="secondary" aria-label={`Open ${title}`} aria-pressed={panel.activePageId === pageId} onClick={() => panel.open(pageId)}>Open</Button>
       : panel?.openDocument ? <Button type="button" size="xs" variant="secondary" aria-label={`Open ${title}`} onClick={() => panel.openDocument?.(pageId)}>Open</Button>
       : <Button asChild size="xs" variant="secondary"><a href={artifactsItemHref(workspaceId, pageId)} aria-label={`Open ${title}`}>Open</a></Button>}
+    {access.checkAgain && <div role="status" className="flex basis-full flex-wrap items-center gap-2 text-xs">
+      We couldn’t check whether the agent can edit this document. We’ll check again shortly.
+      <Button type="button" size="xs" variant="secondary" onClick={() => access.checkAgain?.()}>Check now</Button>
+    </div>}
     {editsOn !== undefined && <div className="flex basis-full flex-wrap items-center gap-x-2 text-xs">
       <Switch id={`${id}-edits`} size="sm" checked={editsOn} disabled={edits.saving} aria-describedby={`${id}-about`} onCheckedChange={on => void edits.set(pageId, on)} />
       <label htmlFor={`${id}-edits`} className="coarse:py-3">Allow agent edits</label>

@@ -1274,6 +1274,7 @@ export function usePages(workspaceId: string | null | undefined, audience?: "per
 }
 
 export interface UsePageResult {
+  refetch: () => void
   page: PageView | null
   /**
    * The record exactly as it came off the wire.
@@ -1338,6 +1339,7 @@ export function usePage(
     raw,
     loading: query.isPending && Boolean(workspaceId) && Boolean(slug),
     error: err ? err.message : null,
+    refetch: query.refetch,
     accessDenied: err instanceof PagesRequestError && [401,403,404].includes(err.status),
     notFound: err instanceof PagesRequestError && err.status === 404,
     live: pageLiveness(status, channel),
