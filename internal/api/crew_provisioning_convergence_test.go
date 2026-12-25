@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +102,57 @@ func TestProvisioningContinuousEditsHaveBoundedRetries(t *testing.T) {
 	}
 	if h.rateLimiter.running[wsID] != 0 {
 		t.Fatal("build slot leaked")
+	}
+}
+
+func TestProvisioningFirstMessageWaitsForCapacity(t *testing.T) {
+	h, ws, crew, _ := resumeTestRig(t, skipCfg)
+	resumer := newFakeChatResumer()
+	h.chatResumer = resumer
+	limit := ratelimitcfg.Int(ratelimitcfg.KeyProvMaxConcurrentWS)
+	h.rateLimiter.running[ws] = limit
+
+	// Follow the first chat send: enqueue, attach, then end the request.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result, err := h.EnqueueForCrew(ctx, crew, ws)
+	if err != nil || !result.Started || result.Status != "pending" {
+		t.Fatalf("first build should wait at capacity: %+v, %v", result, err)
+	}
+	msg := chatbridge.PendingChatMessage{UserID: "user-1", ChatID: "chat-1", Content: "first message"}
+	msg.Opts.UserMessagePersisted = true
+	if !h.AttachPendingMessage(crew, msg) {
+		t.Fatal("no job for the first message")
+	}
+	cancel()
+	if duplicate, err := h.EnqueueForCrew(t.Context(), crew, ws); err != nil || !duplicate.AlreadyRunning || duplicate.Status != "pending" {
+		t.Errorf("repeat request should join the pending build: %+v, %v", duplicate, err)
+	}
+
+	req := httptest.NewRequest("GET", "/x", nil)
+	req.SetPathValue("crewId", crew)
+	rr := httptest.NewRecorder()
+	h.ProvisionStatus(rr, withWorkspaceUser(req, "user-1", ws, "OWNER"))
+	if !strings.Contains(rr.Body.String(), "Waiting for") {
+		t.Errorf("missing visible wait reason: %s", rr.Body)
+	}
+	h.rateLimiter.mu.Lock()
+	if h.rateLimiter.running[ws] != limit || len(h.rateLimiter.recentStarts[ws]) != 0 {
+		t.Error("a waiting build consumed capacity")
+	}
+	h.rateLimiter.mu.Unlock()
+	h.rateLimiter.release(ws)
+	if !waitForBackgroundWork(5 * time.Second) {
+		t.Fatal("first build did not drain")
+	}
+	if h.jobs[crew].Status != "completed" || h.rateLimiter.running[ws] != limit-1 || len(h.rateLimiter.recentStarts[ws]) != 1 {
+		t.Fatalf("expected one build and only its own slot released: %+v", h.jobs[crew])
+	}
+	if resumer.callCount() != 1 {
+		t.Fatalf("resumed %d times", resumer.callCount())
+	}
+	if got := <-resumer.called; got.content != msg.Content || !got.opts.UserMessagePersisted {
+		t.Fatalf("lost saved message on resume: %+v", got)
 	}
 }
 
