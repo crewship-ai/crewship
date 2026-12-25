@@ -479,6 +479,9 @@ func (g *gridCraftAgentAdapter) undoStructural(ctx context.Context, b craftagent
 // some other way. Any other refusal keeps its bare reason.
 func gridCraftStructuralUnavailableText(reason string, params json.RawMessage) []byte {
 	body := map[string]string{"reason": reason}
+	if why := gridCraftFormulaWhy(reason, params); why != "" {
+		body["why"] = why
+	}
 	if reason == gridCraftMCPCapabilityUnavailable {
 		if what := gridCraftStructuralRequested(params); what != "" {
 			body["tool"] = what

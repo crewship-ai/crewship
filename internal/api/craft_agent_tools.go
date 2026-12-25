@@ -560,7 +560,11 @@ func gridCraftAgentCall(call craftagent.Call) (gridCraftMCPToolCall, *craftagent
 	}
 	parsed, reason := parseGridCraftMCPTool(raw, true)
 	if reason != "" {
-		return parsed, gridCraftAgentRefusal(reason)
+		refusal := gridCraftAgentRefusal(reason)
+		if why := gridCraftFormulaWhy(reason, raw); why != "" {
+			refusal.Detail = map[string]string{"host_reason": reason, "why": why}
+		}
+		return parsed, refusal
 	}
 	return parsed, nil
 }
