@@ -56,6 +56,26 @@ vi.mock("../turn-renderer", async () => {
   const { useSheetPanel } = await import("../artifact-context/sheet/sheet-panel-context")
   return { TurnRenderer: () => { const panel = useSheetPanel(); return panel ? <><button type="button" onClick={() => panel.open("pg_1")}>Open Sheet</button><button type="button" onClick={() => panel.open("pg_2")}>Open second workbook</button><button type="button" onClick={() => panel.noteChanged("pg_2")}>Agent made a workbook</button></> : null } }
 })
+vi.mock("../v5/v5-chat-panel-surface", async () => {
+  const { useSheetPanel } = await import("../artifact-context/sheet/sheet-panel-context")
+  return { V5ChatPanelSurface: ({ composer, aboveComposer, rightPanel }: { composer: ReactNode; aboveComposer: ReactNode; rightPanel: ReactNode }) => {
+    const panel = useSheetPanel()
+    return <>{panel?.openDocument && <>
+      <button onClick={() => panel.open("pg_1")}>Open Sheet</button>
+      <button onClick={() => panel.openDocument?.("word_2")}>Open Word</button>
+    </>}{aboveComposer}{composer}{rightPanel}</>
+  } }
+})
+vi.mock("../v5/panel/chat-panel-region", () => ({
+  V5ChatPanelRegion: ({ openDocument }: { openDocument?: { content: ReactNode } }) => openDocument?.content ?? null,
+}))
+vi.mock("@/components/features/crew-files/chat-attachment-open", async () => {
+  const { useReportOpenDocument } = await import("../artifact-context/open-document")
+  return { ChatPageDocument: ({ pageId, chatId }: { pageId: string; chatId: string }) => {
+    useReportOpenDocument(chatId, { page_id: pageId, version: 5, format: "docx", view: "viewing" })
+    return <p>Word is open</p>
+  } }
+})
 vi.mock("sonner", () => ({ toast }))
 
 import { ChatPanel } from "../chat-panel"
@@ -96,6 +116,21 @@ const openSheet = async () => {
   return toggle
 }
 const send = () => fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+
+it("keeps a covered Sheet mounted without sending its edit consent with a Word message", async () => {
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByRole("button", { name: "Open Sheet" }))
+  await waitFor(() => expect(screen.getByRole("switch", { name: /Allow agent edits/ })).toBeChecked())
+  const sheet = screen.getByTestId("sheet-editor")
+  fireEvent.click(screen.getByRole("button", { name: "Open Word" }))
+  await screen.findByText("Word is open")
+  expect(sheet).toBeInTheDocument()
+  send()
+  await waitFor(() => expect(chat.sendMessage).toHaveBeenCalled())
+  expect(chat.sendMessage.mock.calls[0][1]).toEqual({
+    open_document: { page_id: "word_2", version: 5, format: "docx", view: "viewing" },
+  })
+})
 
 it("defaults to the visible Sheet version and lets the person turn agent edits off", async () => {
   const toggle = await openSheet()
