@@ -815,21 +815,33 @@ func TestRealEngineLinesWithTheValuesWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	const refused = "Send what is written in a call of its own first"
-	for name, tc := range map[string]struct{ request, refused, sum string }{
-		"beside it":                {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D1","values":[[1]]}]}`, "'Sheet1'!E1 from 30 to 40", ""},
-		"by a formula":             {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D1","values":[["=3-2"]]}]}`, "'Sheet1'!E1 from 30 to 40", ""},
-		"on another sheet":         {`{"sheet":"Sheet1","delete_rows":["3"]},{"sheet":"Other","cells":[{"at":"A1","values":[[1]]}]}`, "'Sheet1'!F1 from 30 to 40", ""},
-		"on one with another name": {`{"sheet":"Sheet1","delete_rows":["3"]},{"sheet":"Other","name":"Next","cells":[{"at":"A1","values":[[1]]}]}`, "'Sheet1'!F1 from 30 to 40", ""},
-		"an error":                 {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D8","values":[["=1/0"]]}]}`, "gives #DIV/0!", ""},
-		"a row put in":             {`{"sheet":"Sheet1","insert_rows":[{"before":3}],"cells":[{"at":"D1","values":[[1]]}]}`, "'Sheet1'!E1 from 30 to 20", ""},
-		"a value of the list":      {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"A2","values":[[11]]}]}`, "", "131"},
-		"a value that moved":       {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D8","values":[[7]]}]}`, "", "130"},
-		"one nobody reads":         {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"K1","values":[["=1/0"]]}]}`, "", "130"},
-		"in the new row":           {`{"sheet":"Sheet1","insert_rows":[{"before":3}],"cells":[{"at":"A3","values":[[5]]}]}`, "", "155"},
+	for name, tc := range map[string]struct{ request, refused, sum, base string }{
+		"beside it":                {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D1","values":[[1]]}]}`, "'Sheet1'!E1 from 30 to 40", "", ""},
+		"by a formula":             {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D1","values":[["=3-2"]]}]}`, "'Sheet1'!E1 from 30 to 40", "", ""},
+		"on another sheet":         {`{"sheet":"Sheet1","delete_rows":["3"]},{"sheet":"Other","cells":[{"at":"A1","values":[[1]]}]}`, "'Sheet1'!F1 from 30 to 40", "", ""},
+		"on one with another name": {`{"sheet":"Sheet1","delete_rows":["3"]},{"sheet":"Other","name":"Next","cells":[{"at":"A1","values":[[1]]}]}`, "'Sheet1'!F1 from 30 to 40", "", ""},
+		"an error":                 {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D8","values":[["=1/0"]]}]}`, "gives #DIV/0!", "", ""},
+		"a row put in":             {`{"sheet":"Sheet1","insert_rows":[{"before":3}],"cells":[{"at":"D1","values":[[1]]}]}`, "'Sheet1'!E1 from 30 to 20", "", ""},
+		"a value of the list":      {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"A2","values":[[11]]}]}`, "", "131", ""},
+		"a value that moved":       {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D8","values":[[7]]}]}`, "", "130", ""},
+		"one nobody reads":         {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"K1","values":[["=1/0"]]}]}`, "", "130", ""},
+		"in the new row":           {`{"sheet":"Sheet1","insert_rows":[{"before":3}],"cells":[{"at":"A3","values":[[5]]}]}`, "", "155", ""},
+		// D1 gives 1 before and after, but the formula that was there would give 0 beside the new F1.
+		"a formula with the same result": {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D1","values":[["=F1"]]},{"at":"F1","values":[[1]]}]}`, "'Sheet1'!E1 from 30 to 40", "",
+			`"=1-F1","=IF(D1*F1=1,INDEX(A2:A6,3),40)",0`},
+		"the same, read by a sum": {`{"sheet":"Sheet1","delete_rows":["3"],"cells":[{"at":"D1","values":[["=F1"]]},{"at":"F1","values":[[1]]}]}`, "", "131",
+			`"=1-F1","=D1*F1",0,"=SUM(A2:A6)+E1"`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			start := time.Now()
-			out, err := editWorkbook(t, e, base.File, `{"sheets":[`+tc.request+`]}`)
+			start, file := time.Now(), base.File
+			if tc.base != "" {
+				made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A2","values":[[10],[20],[30],[40],[50]]},{"at":"D1","values":[[`+tc.base+`]]}]}]}`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				file = made.File
+			}
+			out, err := editWorkbook(t, e, file, `{"sheets":[`+tc.request+`]}`)
 			t.Log(time.Since(start).Round(time.Millisecond), err)
 			if tc.refused != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.refused) || !strings.Contains(err.Error(), refused) {

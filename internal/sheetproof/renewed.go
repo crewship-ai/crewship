@@ -21,7 +21,7 @@ func before(r ref, list []Moved) (ref, bool) {
 }
 
 // Renewed are the cells that change writes with another result than was has in
-// the same place, by the sheets and the places of was and as plain values: what
+// the same place, and the formulas of was that it writes again, by the sheets and the places of was and as plain values: what
 // a formula gives in final stands for it. Both workbooks are calculated. Cells of
 // new sheets and new lines have no place in was and are left out. It is nil when
 // no other formula of was can tell the difference. why says, for a person, that
@@ -56,15 +56,20 @@ func Renewed(ctx context.Context, was, final []byte, moved map[string][]Moved, c
 			}
 			written[Place{s.From, at.col, at.row}] = true
 			x, y := old[s.From].cells[at], now[s.Name].cells[to]
-			if sameResult(x, y) {
+			same := sameResult(x, y)
+			if same && (x == nil || x.formula == nil) {
 				continue
 			}
+			// A formula written again is held even with the result it had: beside the
+			// other new values the old one could give another.
 			value, ok := y.plainResult()
 			if !ok && why == "" {
 				why = fmt.Sprintf("%s gives %s", Place{s.Name, to.col, to.row}, y.result())
 			}
 			cells[s.From] = append(cells[s.From], Cell{Col: at.col, Row: at.row, Value: value})
-			changed = append(changed, sheetresults.Cell{Sheet: s.From, Column: at.col, Row: at.row})
+			if !same {
+				changed = append(changed, sheetresults.Cell{Sheet: s.From, Column: at.col, Row: at.row})
+			}
 		}
 	}
 	if len(changed) == 0 {
