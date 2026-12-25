@@ -9,7 +9,7 @@ tag: Stable
 {/* docs-inventory: ignore-api-prefix /api/v1/internal/ reason=internal-IPC-is-not-in-public-OpenAPI */}
 # Environment Variables
 
-All Crewship configuration can be set via environment variables. These override values from the YAML config file. The mapping is defined in `applyEnvOverrides` in `internal/config/config.go`.
+Environment variables override the corresponding YAML settings. Some settings, including `server.shutdown_timeout`, are available only in YAML. See `applyEnvOverrides` in `internal/config/config.go` for the server mappings.
 
 <Tip>
   As of PR #446, **no env vars are required for first boot** — secrets are auto-generated and persisted. Set variables here only to override a default or hand a secret to an external manager. Jump to a group: [Server](#server) · [Container](#container) · [Storage](#storage) · [Auth](#authentication) · [Encryption](#encryption) · [Keeper](#keeper-ai-security-gatekeeper) · [CLI client](#cli-client) · [Installer](#installer).
@@ -26,7 +26,7 @@ All Crewship configuration can be set via environment variables. These override 
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CREWSHIP_CRAFT_NATIVE_ENABLED` | `false` | Enable the separate whole-native profile's human session and EditLease HTTP API. Requires a Linux boot-aware clock. Availability is checked per Page; existing profiles are never converted. This does not enable the new editor, proposals, or New Doc. |
+| `CREWSHIP_CRAFT_NATIVE_ENABLED` | Unset | Without an operator profile or environment override, Admin controls each application. Applications with a package trusted by this build default to on. Explicit `false` locks all applications off. Explicit `true` locks them on. Each application still needs a compatible package. |
 
 See the [native Craft lease contract](/specs/craft-native) for admission and handoff.
 

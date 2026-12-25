@@ -299,15 +299,34 @@ storage.
 
 ### Defaults
 
-| Setting | Default | Override |
+| Setting | Default | Compose configuration |
 |---|---|---|
 | Host port | `8080` | `CREWSHIP_PORT` in `.env` |
-| Database | SQLite at `/data/crewship.db` (named volume `crewship-db`) | `DATABASE_URL` |
-| Server state | audit keyring, internal secrets and identities in `/data` (named volume `crewship-db`) | `CREWSHIP_DATA_DIR` |
-| Storage | local FS at `/var/lib/crewship` (named volume `crewship-data`) | `CREWSHIP_STORAGE_BASE_PATH` |
-| Logs | `/var/log/crewship` (named volume `crewship-logs`) | `CREWSHIP_LOG_PATH` |
-| Container provider | Docker | `CREWSHIP_CONTAINER_PROVIDER` |
-| State backend | bbolt | `CREWSHIP_STATE_PROVIDER` |
+| Database | SQLite at `/data/crewship.db` (named volume `crewship-db`) | `DATABASE_URL` in `.env` |
+| Server state | audit keyring, internal secrets and identities in `/data` (named volume `crewship-db`) | Fixed in `CREWSHIP_DATA_DIR` |
+| Storage | local FS at `/var/lib/crewship` (named volume `crewship-data`) | Fixed in `CREWSHIP_STORAGE_BASE_PATH` |
+| Logs | `/var/log/crewship` (named volume `crewship-logs`) | Fixed in `CREWSHIP_LOG_PATH` |
+| Container provider | Docker | Fixed in `CREWSHIP_CONTAINER_PROVIDER` |
+| State backend | bbolt | Fixed in `CREWSHIP_STATE_PROVIDER` |
+
+Only the port and database URL in this table use Compose interpolation.
+Changing a fixed value in `.env` alone has no effect. To move the log
+directory, save this override as `compose.logs.yml` at the repository root.
+
+```yaml
+services:
+  crewship:
+    environment:
+      CREWSHIP_LOG_PATH: /data/logs
+```
+
+Here `/data/logs` uses the existing database volume. Check the merged
+configuration without printing secrets before applying the override.
+
+```bash
+docker compose -f docker/docker-compose.prod.yml -f compose.logs.yml config --quiet
+docker compose -f docker/docker-compose.prod.yml -f compose.logs.yml up -d
+```
 
 `ENCRYPTION_KEY` and `NEXTAUTH_SECRET` are **required** in the compose
 `environment:` block (the prod compose declares them with
