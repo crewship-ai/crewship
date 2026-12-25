@@ -188978,6 +188978,22 @@
                     },
                     "type": "array"
                   },
+                  "replace_levels": {
+                    "description": "Replace this exact set of direct levels in one transaction. Producer grants are preserved. Omit for an additive grant.",
+                    "items": {
+                      "enum": [
+                        "read",
+                        "comment",
+                        "propose",
+                        "write"
+                      ],
+                      "type": "string"
+                    },
+                    "maxItems": 3,
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
                   "subject": {
                     "type": "string"
                   },

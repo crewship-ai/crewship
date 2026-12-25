@@ -279,3 +279,23 @@ func pageGrantEventFrame(ctx context.Context, tx *sql.Tx, id string) ([]any, err
 	}
 	return values, errors.Join(rows.Err(), rows.Close())
 }
+
+// The grant triggers fence existing admissions by page and principal. Use
+// their recipient projection before deleting the row to release the matching
+// editor and its pending handoffs as part of the same transaction. Retain the
+// generation so a delayed save cannot become current after a re-grant.
+func releaseReplacedGrantLease(ctx context.Context, tx *sql.Tx, page, kind, subject string) error {
+	const affected = `SELECT principal_kind || ':' || principal_id FROM mooring_generation_grant_recipients
+		WHERE page_id=? AND subject_type=? AND subject_id=? AND level='write'`
+	result, err := tx.ExecContext(ctx, `UPDATE mooring_edit_leases SET actor_id='',session_id='',expires_ns=0
+		WHERE page_id=? AND actor_id IN (`+affected+`)`, page, page, kind, subject)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM mooring_edit_lease_requests WHERE page_id=? AND (?=1 OR actor_id IN (`+affected+`))`, page, n, page, kind, subject)
+	return err
+}

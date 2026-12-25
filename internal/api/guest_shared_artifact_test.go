@@ -309,6 +309,9 @@ func TestGuestRecipientChoicesMatchAdmission(t *testing.T) {
 	mustExec(t, m.f.db, `INSERT INTO page_folders(id,workspace_id,slug,name,owner_crew_id,created_at,updated_at) VALUES('mixed-folder',?,'mixed-folder','Folder','mixed-crew',datetime('now'),datetime('now'))`, rbacWS)
 	wantCode(t, m.do("wsadmin", "PUT", "/api/v1/page-folders/mixed-folder/acl", `{"subject_type":"user","subject_id":"member","can_write":false}`), 409, "folder access")
 	wantCode(t, m.do("author", "PUT", path, `{"subject_type":"user","subject_id":"member","level":"read"}`), 200, "share pin")
+	for _, level := range []string{"comment", "write"} {
+		wantCode(t, m.do("author", "PUT", path, `{"subject_type":"user","subject_id":"member","replace_levels":["read"],"level":"`+level+`"}`), 409, "guest replacement")
+	}
 	pin := m.do("member", "GET", "/api/v1/pages/matrix/artifact?version=2", "")
 	wantCode(t, pin, 200, "read shared version")
 	if got := rbacMarkers(pin.Body.String()); got != "2" {

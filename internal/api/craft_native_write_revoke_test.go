@@ -101,16 +101,22 @@ func craftNativeOpenStreamHandler(t *testing.T, f *pagesTransferRig, ctx context
 // read refuses all content and a fresh admission.
 func TestCraftNativeWriteRevokeKeepsOnlyAFreshReadAdmission(t *testing.T) {
 	for _, test := range []struct {
-		name     string
-		revoke   string
-		readKept bool
+		name       string
+		revoke     string
+		readKept   bool
+		otherWrite bool
 	}{
+		{name: "replace edit with read", readKept: true},
+		{name: "workspace still grants edit", readKept: true, otherWrite: true},
 		{name: "edit to read", revoke: `UPDATE page_grants SET level='read' WHERE page_id='native-page' AND subject_id='native-scope-writer'`, readKept: true},
 		{name: "edit to none", revoke: `DELETE FROM page_grants WHERE page_id='native-page' AND subject_id='native-scope-writer'`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f, m, _ := craftNativeHTTPFixture(t)
 			ctx := craftNativeGrantedWriter(t, f)
+			if test.otherWrite {
+				mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('native-page','workspace','','write',?)`, f.adminID)
+			}
 			clock := m.clock.(*collaborationAdmissionTestClock)
 			cfg := mooring.NativeStoreConfig{Application: "wordcraft", EngineRevision: strings.Repeat("a", 40), EngineSHA256: strings.Repeat("b", 64), EditorBundle: strings.Repeat("c", 64), Validate: func(context.Context, []byte) error { return nil }}
 			d := newCraftNativeDocumentsHTTP(m, map[string]craftNativeApplication{"wordcraft": {Store: cfg, EditorURL: "/workbook-editor/b/" + cfg.EditorBundle + "/index.html"}})
@@ -148,13 +154,30 @@ func TestCraftNativeWriteRevokeKeepsOnlyAFreshReadAdmission(t *testing.T) {
 				t.Fatalf("calibration stream: %s %v", event, first)
 			}
 
-			mustExec(t, f.db, test.revoke)
+			draft := body(oldID, lease.Generation, "2", "10:2:1")
+			if test.revoke != "" {
+				mustExec(t, f.db, test.revoke)
+			} else {
+				rr := pagesGrantCall(t, m.pages, "PUT", "/api/v1/pages/native-page/grants", f.wsID, f.userID, "OWNER", "native-page", `{"subject_type":"user","subject":"native-scope-writer","level":"read","replace_levels":["write"]}`)
+				if rr.Code != 200 {
+					t.Fatalf("replace: %d %s", rr.Code, rr.Body)
+				}
+				var released bool
+				if err := f.db.QueryRow(`SELECT actor_id='' AND session_id='' AND expires_ns=0 FROM mooring_edit_leases WHERE page_id='native-page'`).Scan(&released); err != nil || !released {
+					t.Fatalf("editor lease not released: %v", err)
+				}
+				if w := craftNativeDocumentCall(t, d, ctx, oldToken, "save", draft); w.Code != 403 && w.Code != 409 {
+					t.Fatalf("stale save before stream tick: %d", w.Code)
+				}
+			}
 
 			// The stream retires the admission at its next check and says why,
 			// and whether the local draft may stay.
 			event, retired := next()
 			wantReason, wantDraft := "authority_changed", "purge"
-			if test.readKept {
+			if test.otherWrite {
+				wantDraft = "retain"
+			} else if test.readKept {
 				wantReason, wantDraft = "write_revoked", "retain"
 			}
 			if event != "session_retired" || retired["delivery"] != "stopped" || retired["reason"] != wantReason || retired["draft"] != wantDraft {
@@ -197,6 +220,23 @@ func TestCraftNativeWriteRevokeKeepsOnlyAFreshReadAdmission(t *testing.T) {
 			}
 			if err := json.Unmarshal(fresh.Body.Bytes(), &admitted); err != nil {
 				t.Fatal(err)
+			}
+			if test.otherWrite {
+				if versions() != published {
+					t.Fatal("retired editor published")
+				}
+				regained := craftNativeLeaseCall(m, ctx, admitted.Token, "native-page", "acquire", `{}`)
+				var freshLease struct {
+					Generation string `json:"generation"`
+				}
+				if err := json.Unmarshal(regained.Body.Bytes(), &freshLease); err != nil || regained.Code != 200 || freshLease.Generation == lease.Generation {
+					t.Fatalf("fresh acquisition: %d %s", regained.Code, regained.Body)
+				}
+				draft["sessionId"], draft["generation"] = admitted.ID, freshLease.Generation
+				if saved := craftNativeDocumentCall(t, d, ctx, admitted.Token, "save", draft); saved.Code != 200 || versions() != published+1 {
+					t.Fatalf("retained draft: %d %s", saved.Code, saved.Body)
+				}
+				return
 			}
 			if read := craftNativeDocumentCall(t, d, ctx, admitted.Token, "read", nil); read.Code != 403 {
 				t.Fatalf("fresh reader read: %d %s", read.Code, read.Body)

@@ -583,8 +583,7 @@ notifications follow the successful commit. Existing Page events retain their
 actor, subject, level and panel fields and add `previous_grant` / `grant` stored
 row snapshots (`null` at creation/removal respectively; a snapshot of a retired
 grant adds `retired_at`). These snapshots remain
-canonical audit data: the common GET/SSE/WS serializer omits only these two new
-keys, preserves the previous public event fields and never rewrites the stored
+canonical audit data: the common GET/SSE/WS serializer omits these snapshots and the replacement list, preserves the previous public event fields and never rewrites the stored
 payload. Reissuing still records
 one fact and reanchors its issuer. Revoking every level records each removed row,
 including grants whose subject has departed; a missing grant remains 404 without
@@ -595,6 +594,16 @@ Loss of issuer authority at the final commit check returns 403 and rolls back
 the grant and audit; operational database errors remain 500. Folder ACL mutations and broader permission-audit coverage are
 separate work.
 
+
+PUT remains additive unless the caller supplies `replace_levels`, a nonempty
+set of the subject’s expected direct levels excluding `produce`. The server
+compares that set inside the write transaction. A mismatch returns 409 unless
+the requested level is already the only live non-producer row and no other
+non-producer row remains. That replay leaves the audit unchanged. A replacement
+preserves producer grants and panel scopes and records one event with the
+prior rows in `previous_grants` and the new row in `grant`. Clients verify
+the result with GET because older servers may silently ignore the field.
+Use the access endpoint for effective permissions from all paths.
 
 Three rules decided 2026-08-12:
 

@@ -70,10 +70,11 @@ type pageGrantsJSON struct {
 
 // pageGrantWriteBody is the PUT body.
 type pageGrantWriteBody struct {
-	SubjectType string   `json:"subject_type" yaml:"subject_type"`
-	Subject     string   `json:"subject" yaml:"subject"`
-	Level       string   `json:"level" yaml:"level"`
-	Panels      []string `json:"panels,omitempty" yaml:"panels,omitempty"`
+	ReplaceLevels []string `json:"replace_levels,omitempty" yaml:"replace_levels,omitempty"`
+	SubjectType   string   `json:"subject_type" yaml:"subject_type"`
+	Subject       string   `json:"subject" yaml:"subject"`
+	Level         string   `json:"level" yaml:"level"`
+	Panels        []string `json:"panels,omitempty" yaml:"panels,omitempty"`
 }
 
 // ── grant ──────────────────────────────────────────────────────────────────
@@ -440,9 +441,9 @@ func init() {
 	pageCmd.AddCommand(pageGrantsCmd)
 }
 
-// Each change is a separate request. Never remove the old level before a
-// fresh read confirms a live replacement, even if a response was lost.
+// Older servers ignore replace_levels. Verify the complete direct set even after a successful PUT.
 func replacePageUserGrant(client *cli.Client, path, slug string, body pageGrantWriteBody) error {
+	var producer string
 	read := func() ([]byte, map[string]bool, error) {
 		resp, err := client.Get(path)
 		if err != nil {
@@ -461,7 +462,17 @@ func replacePageUserGrant(client *cli.Client, path, slug string, body pageGrantW
 			return nil, nil, err
 		}
 		held := map[string]bool{}
+		producer = ""
 		for _, g := range doc.Grants {
+			if g.SubjectType == "user" && g.SubjectID == body.Subject && g.Level == "produce" {
+				producer = "all panels"
+				if len(g.Panels) > 0 {
+					producer = strings.Join(g.Panels, ", ")
+				}
+				if !g.Live {
+					producer += " (inactive)"
+				}
+			}
 			if g.SubjectType == "user" && g.SubjectID == body.Subject && (g.Level == "read" || g.Level == "comment" || g.Level == "write") {
 				held[g.Level] = g.Live
 			}
@@ -475,55 +486,91 @@ func replacePageUserGrant(client *cli.Client, path, slug string, body pageGrantW
 	if len(held) == 0 {
 		return cli.WithExitCode(errors.New("no direct grant for that user ID. Check page grants first"), cli.ExitValidation)
 	}
-	if !held[body.Level] {
+	if len(held) != 1 || !held[body.Level] {
+		for _, level := range []string{"read", "comment", "write"} {
+			if _, ok := held[level]; ok {
+				body.ReplaceLevels = append(body.ReplaceLevels, level)
+			}
+		}
 		resp, putErr := client.Put(path, body)
 		if putErr == nil {
 			putErr = pageCheckError(resp)
 			resp.Body.Close()
-			if putErr != nil && resp.StatusCode < 500 && resp.StatusCode != 408 {
-				return putErr
-			}
 		}
 		raw, held, err = read()
-		if err != nil {
-			return fmt.Errorf("could not verify the new grant. Check page grants: %w", err)
+		if resp != nil && putErr != nil && resp.StatusCode < 500 && resp.StatusCode != 408 {
+			return putErr
 		}
-		if !held[body.Level] {
-			return errors.New("could not confirm a live replacement. Check page grants before retrying")
-		}
-	}
-	for _, level := range []string{"read", "comment", "write"} {
-		if _, ok := held[level]; !ok || level == body.Level {
-			continue
-		}
-		q := url.Values{"subject_type": {"user"}, "subject": {body.Subject}, "level": {level}}
-		resp, removeErr := client.Delete(path + "?" + q.Encode())
-		if removeErr == nil {
-			removeErr = pageCheckError(resp)
-			resp.Body.Close()
-		}
-		raw, held, err = read()
 		if err != nil {
 			return fmt.Errorf("could not verify the change. Check page grants: %w", err)
 		}
-		if _, remains := held[level]; remains {
-			if removeErr != nil {
-				return fmt.Errorf("direct %s grant remains: %w", level, removeErr)
-			}
-			return fmt.Errorf("direct %s grant remains. Check page grants", level)
-		}
-		if !held[body.Level] {
-			return errors.New("replacement grant is no longer live. Check page grants")
+		if len(held) != 1 || !held[body.Level] {
+			return errors.New("could not verify a single live direct level. Older servers may keep both grants. Check page grants before retrying")
 		}
 	}
-	if len(held) != 1 || !held[body.Level] {
-		return errors.New("direct grants changed. Check page grants")
-	}
+	effective := pageEffectiveUserLevel(client, strings.TrimSuffix(path, "/grants")+"/access", body.Subject)
 	f := newFormatter()
 	switch f.Format {
 	case "json", "yaml", "ndjson":
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return err
+		}
+		doc["effective_level"], _ = json.Marshal(effective)
+		raw, err = json.Marshal(doc)
+		if err != nil {
+			return err
+		}
 		return pageEmitMachine(f, raw, "{}")
 	}
-	fmt.Printf("Verified direct %s access on %s for user/%s. Other sources of access may apply.\n", body.Level, slug, body.Subject)
+	fmt.Printf("Verified direct %s access on %s for user/%s. Effective access: %s.\n", body.Level, slug, body.Subject, effective)
+	if producer != "" {
+		fmt.Printf("Direct produce grant: %s.\n", producer)
+	}
 	return nil
+}
+
+// The access endpoint combines all paths visible to the caller.
+func pageEffectiveUserLevel(client *cli.Client, path, id string) string {
+	q := url.Values{"limit": {"1000"}}
+	for pages := 0; pages < 20; pages++ {
+		resp, err := client.Get(path + "?" + q.Encode())
+		if err != nil {
+			break
+		}
+		var doc struct {
+			Subjects []struct {
+				Type        string                             `json:"subject_type"`
+				ID          string                             `json:"subject_id"`
+				Permissions struct{ Read, Comment, Edit bool } `json:"effective_permissions"`
+			} `json:"subjects"`
+			Next string `json:"next_cursor"`
+		}
+		err = pageCheckError(resp)
+		if err == nil {
+			err = json.NewDecoder(resp.Body).Decode(&doc)
+		}
+		resp.Body.Close()
+		if err != nil {
+			break
+		}
+		for _, s := range doc.Subjects {
+			if s.Type != "user" || s.ID != id {
+				continue
+			}
+			switch {
+			case s.Permissions.Edit:
+				return "write"
+			case s.Permissions.Comment:
+				return "comment"
+			case s.Permissions.Read:
+				return "read"
+			}
+		}
+		if doc.Next == "" {
+			break
+		}
+		q.Set("cursor", doc.Next)
+	}
+	return "unknown"
 }

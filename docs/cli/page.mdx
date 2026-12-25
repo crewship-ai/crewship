@@ -1029,7 +1029,7 @@ crewship page grant fleet-201 --user  user-id --level read --replace
 | Flag | Description |
 |---|---|
 | `--user <email-or-id>` | Grant to a human user |
-| `--replace` | Change an existing direct grant by user ID. The CLI confirms the new level is live before removing other direct Read, Comment or Edit grants and checks the result. Producer and inherited access stay in place. If interrupted, check `page grants` because both levels may remain. |
+| `--replace` | Change an existing direct grant by user ID. The CLI sends the current levels with one conditional update, then reads the grants again. It reports effective access and any direct producer grant. A server that ignores the condition may leave both levels in place. The command fails if it cannot verify a single live direct level. |
 | `--crew <slug>` | Grant to a crew |
 | `--agent <slug>` | Grant to an agent |
 | `--everyone` | Grant to everyone in the workspace — every current human member, including anyone who joins later, never an agent. `read`, `comment` or `write`; `produce` names a producer, and everyone is not one. On an artifact, `read` and `comment` reach only the shared version, `write` reaches the latest version, and none of them lets a member share a version. A guest and a non-member gain nothing on a Word, Sheet, project or Design. A private artifact refuses the grant with exit `5`. |
