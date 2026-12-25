@@ -166,42 +166,48 @@ func (d *craftNativeDocumentsHTTP) sheetAction(w http.ResponseWriter, r *http.Re
 	op := actionOperation(e, attempt)
 	canonical, _ := json.Marshal(a)
 	digest := craftContentHash(canonical)
-	var receipt sheetActionReceipt
-	// Recheck the human's current rights even when returning a past receipt.
-	// The publication below repeats this check with the head CAS.
-	err = s.WithConcurrentWorkbookAuthority(ctx, l, func(tx *sql.Tx) error {
-		if e.chatID == "" {
-			if err := d.human.leases.CheckWrite(ctx, tx, l); err != nil {
-				return err
+	lookup := func() bool {
+		var receipt sheetActionReceipt
+		// Recheck the human's current rights even when returning a past receipt.
+		// The publication below repeats this check with the head CAS.
+		err := s.WithConcurrentWorkbookAuthority(ctx, l, func(tx *sql.Tx) error {
+			if e.chatID == "" {
+				if err := d.human.leases.CheckWrite(ctx, tx, l); err != nil {
+					return err
+				}
 			}
-		}
-		if attempt == "" {
-			return nil
-		}
-		var saved string
-		err := tx.QueryRowContext(ctx, `SELECT o.version,o.base_version,o.digest,json_extract(f.value,'$.hash')
+			if attempt == "" {
+				return nil
+			}
+			var saved string
+			err := tx.QueryRowContext(ctx, `SELECT o.version,o.base_version,o.digest,json_extract(f.value,'$.hash')
  FROM craft_version_ops o JOIN artifact_versions v USING(workspace_id,page_id,version),json_each(v.manifest_json,'$.files') f
  WHERE o.workspace_id=? AND o.page_id=? AND o.actor_kind='human' AND o.actor_id=? AND o.operation_id=?
  AND f.key=json_extract(v.manifest_json,'$.entry_point')`, e.scope.WorkspaceID, e.scope.ArtifactID, e.source.UserID, op).Scan(&receipt.Version, &receipt.Base, &saved, &receipt.Hash)
-		if errors.Is(err, sql.ErrNoRows) {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if post && saved != digest {
+				return artifacts.ErrVersionConflict
+			}
+			receipt.Hash = "sha256:" + receipt.Hash
+			receipt.Operation = op
 			return nil
-		}
+		})
 		if err != nil {
-			return err
+			craftNativeDocumentError(w, err)
+			return true
 		}
-		if post && saved != digest {
-			return artifacts.ErrVersionConflict
+		if receipt.Version == "" {
+			return false
 		}
-		receipt.Hash = "sha256:" + receipt.Hash
-		receipt.Operation = op
-		return nil
-	})
-	if err != nil {
-		craftNativeDocumentError(w, err)
-		return
-	}
-	if receipt.Version != "" {
 		writeJSON(w, 200, receipt)
+		return true
+	}
+	if lookup() {
 		return
 	}
 	if !post && attempt != "" {
@@ -214,6 +220,9 @@ func (d *craftNativeDocumentsHTTP) sheetAction(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if post && state.LatestVersion != base {
+		if lookup() {
+			return
+		}
 		craftNativeDocumentError(w, artifacts.ErrVersionConflict)
 		return
 	}
@@ -233,6 +242,8 @@ func (d *craftNativeDocumentsHTTP) sheetAction(w http.ResponseWriter, r *http.Re
 	}
 	reason := ""
 	switch {
+	case len(f.Content) > sheetedit.MaxFileBytes && a.Action != "undo":
+		reason = "Sheet actions require a workbook of at most 8 MiB."
 	case engine == nil:
 		reason = "The Sheet engine is unavailable."
 	case !agents.sheetMadeHere(ctx, e.scope.WorkspaceID, e.scope.ArtifactID):
@@ -316,7 +327,9 @@ func (d *craftNativeDocumentsHTTP) sheetAction(w http.ResponseWriter, r *http.Re
 		return
 	}
 	defer upload.Close()
+	recorded := false
 	record := func(ctx context.Context, tx *sql.Tx, rc artifacts.VersionReceipt, native []byte) error {
+		recorded = true
 		if err := craftSheetRecord(e.scope, e.application, e.source.UserID, source)(ctx, tx, rc, native); err != nil {
 			return err
 		}
@@ -327,6 +340,15 @@ func (d *craftNativeDocumentsHTTP) sheetAction(w http.ResponseWriter, r *http.Re
 		saved, err = s.SaveConcurrentWorkbook(upload.Context(ctx), l, base, op, hash, candidate, record, nil)
 	} else {
 		saved, err = s.SaveAttemptRecorded(upload.Context(ctx), l, base, op, hash, candidate, attempt, record)
+	}
+	// A lease save can return a matching snapshot without calling record.
+	// Two different commands can produce identical bytes, so compare the
+	// operation digest even on that path.
+	if errors.Is(err, artifacts.ErrVersionConflict) || (err == nil && !recorded) {
+		if lookup() {
+			return
+		}
+		err = artifacts.ErrVersionConflict
 	}
 	if err != nil {
 		craftNativeDocumentError(w, err)

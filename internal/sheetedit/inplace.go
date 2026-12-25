@@ -50,7 +50,7 @@ func (r Request) ApplyInPlace(ctx context.Context, engine Engine, base []byte) (
 			return Result{}, problem(e.param, "%s", OtherProgram+inPlaceInstead)
 		}
 	}
-	if len(base) > maxFile {
+	if len(base) > MaxFileBytes {
 		return Result{}, problem("sheets", "this workbook is too large to change in one call")
 	}
 	release, err := engine.Turn(ctx)
