@@ -3,6 +3,7 @@ package sheetedit
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	"github.com/crewship-ai/crewship/internal/sheetpatch"
 	"github.com/crewship-ai/crewship/internal/sheetproof"
@@ -41,11 +42,12 @@ func (r Request) ApplyInPlace(ctx context.Context, engine Engine, base []byte) (
 		case len(e.charts) > 0:
 			other = ".charts"
 		}
-		if len(e.lines) > 0 {
-			return Result{}, problem(e.lines[0].param, "this workbook was not made in Crewship, so this call takes only formats, widths and freeze on its sheets; use the other tools for values and charts")
-		}
 		if other != "" {
 			return Result{}, problem(e.param+other, "%s", OtherProgram+inPlaceInstead)
+		}
+		// Whatever else a request can hold, now or later, is refused too.
+		if looks := (sheetEntry{param: e.param, from: e.from, name: e.name, freeze: e.freeze, formats: e.formats, widths: e.widths}); !reflect.DeepEqual(e, looks) {
+			return Result{}, problem(e.param, "%s", OtherProgram+inPlaceInstead)
 		}
 	}
 	if len(base) > maxFile {
