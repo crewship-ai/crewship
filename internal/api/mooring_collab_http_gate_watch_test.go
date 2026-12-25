@@ -234,3 +234,65 @@ func TestCollaborationFrameOwedToLeavingSocketIsDropped(t *testing.T) {
 		}
 	}
 }
+
+// Pause DATA after outputControl's snapshot, before it takes deliveryMu.
+// The peer disconnects with an Open in flight. Joined releases close before
+// the queued frame gets to requalify. That frame must not cancel the document.
+func TestCollaborationOutputRechecksTeardownAfterReopen(t *testing.T) {
+	c, _, _ := gateWatchFixture(t, 1, false)
+	d := c.document
+	d.ctx, d.cancel = context.WithCancel(t.Context())
+	defer d.cancel()
+	d.pump = &collaborationSessionPump{}
+	tr := &collaborationGateTransition{ready: make(chan struct{})}
+	c.transition, c.participantPending = tr, &mooring.SessionParticipantPending{}
+	c.participantBinding = nil
+	sampled, resume := make(chan struct{}), make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		c.mu.Lock()
+		live := !c.closed && !c.tearingDown.Load()
+		c.mu.Unlock()
+		close(sampled)
+		<-resume
+		if !live {
+			result <- errors.New("missed live snapshot")
+			return
+		}
+		result <- c.ensureCurrentGate(d.ctx)
+	}()
+	<-sampled
+	c.beginSocketTeardown()
+	c.mu.Lock()
+	c.participantPending, c.transition = nil, nil
+	c.participantBinding = &mooring.SessionParticipantBinding{}
+	close(tr.ready)
+	c.mu.Unlock()
+	// Model the state published by close after Joined, without a native child.
+	c.lockAfterSentReopen()
+	c.mu.Lock()
+	c.closed, c.participantBinding = true, nil
+	c.mu.Unlock()
+	c.deliveryMu.Unlock()
+	close(resume)
+	err := <-result
+	if d.ctx.Err() != nil || err != errCollaborationRecipientDenied || d.pump.firstFailure.Load() != nil {
+		t.Fatalf("queued output: err=%v document=%v failure=%v", err, d.ctx.Err(), d.pump.firstFailure.Load())
+	}
+}
+
+func TestCollaborationOutputBindingFailureStillEndsDocument(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		c, _, _ := gateWatchFixture(t, 1, false)
+		d := c.document
+		d.ctx, d.cancel = context.WithCancel(t.Context())
+		d.pump = &collaborationSessionPump{}
+		c.participantBinding = nil
+		c.closed = closed // No socket teardown was announced.
+		err := c.ensureCurrentGate(d.ctx)
+		stage := d.pump.firstFailure.Load()
+		if err != errCollaborationHTTP || d.ctx.Err() == nil || stage == nil || *stage != "transition.binding" {
+			t.Fatalf("closed=%v err=%v document=%v stage=%v", closed, err, d.ctx.Err(), stage)
+		}
+	}
+}
