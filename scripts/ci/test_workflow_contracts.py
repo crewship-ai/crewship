@@ -1208,7 +1208,7 @@ class WorkflowContracts(unittest.TestCase):
         jobs = yaml.safe_load(self.text('ci.yml'))['jobs']
         self.assertEqual(jobs['changes']['outputs']['craft'], '${{ steps.plan.outputs.craft }}')
         self.assertNotIn('verdict', str(jobs['changes']))
-        for name in ('craft-packages-build', 'craft-packages', 'craft-concurrency', 'craft-demo'):
+        for name in ('craft-package', 'craft-compile', 'craft-join', 'craft-packages-build', 'craft-packages', 'craft-concurrency', 'craft-demo'):
             self.assertEqual(jobs[name]['if'], "needs.changes.outputs.code == 'true'")
             self.assertIn(name, jobs['result']['needs'])
             self.assertNotIn('verdict', str(jobs[name]))
@@ -1225,7 +1225,25 @@ class WorkflowContracts(unittest.TestCase):
         self.assertNotIn('continue-on-error', package)
         self.assertIs(package['strategy']['fail-fast'], False)
         recipe = json.loads((ROOT / 'tools/craft-components/components.json').read_text())
-        self.assertEqual(package['strategy']['matrix'], {'app': sorted(c['application'] for c in recipe['components'])})
+        split = ['pdfcraft', 'wordcraft']
+        targets = ['wasm32-wasip1', 'wasm32-unknown-unknown']
+        compile_job, join = jobs['craft-compile'], jobs['craft-join']
+        self.assertEqual(compile_job['strategy']['matrix'], {'app': split, 'target': targets})
+        self.assertEqual(join['strategy']['matrix'], {'app': split})
+        self.assertIn('craft-compile', join['needs'])
+        self.assertIn('craft-join', jobs['craft-packages-build']['needs'])
+        self.assertEqual(sorted(package['strategy']['matrix']['app'] + split),
+                         sorted(c['application'] for c in recipe['components']))
+        for job in (compile_job, join):
+            self.assertNotIn('continue-on-error', job)
+            self.assertIs(job['strategy']['fail-fast'], False)
+        compile_upload = compile_job['steps'][-1]
+        self.assertEqual(compile_upload['with']['if-no-files-found'], 'error')
+        self.assertEqual(compile_upload['with']['name'], 'craft-wasm-${{ matrix.app }}-${{ github.sha }}-${{ matrix.target }}')
+        downloads = [step for step in join['steps'] if step.get('uses', '').startswith('actions/download-artifact@')]
+        self.assertEqual([step['with']['name'] for step in downloads],
+                         [compile_upload['with']['name'].replace('${{ matrix.target }}', target) for target in targets])
+        self.assertEqual([step['with']['path'] for step in downloads], ['build/craft-wasm/' + t for t in targets])
         parts, build, browser = (jobs[name]['steps'] for name in ('craft-package', 'craft-packages-build', 'craft-packages'))
         concurrency = jobs['craft-concurrency']['steps']
         self.assertNotIn('TestReleaseCraftPackagesWordAgentProfiles', str(browser))
@@ -1289,7 +1307,16 @@ class WorkflowContracts(unittest.TestCase):
         self.assertTrue(cache['uses'].startswith('actions/cache@'))
         self.assertNotIn('restore-keys', cache['with'])
         rebuild = "steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'"
+        for step in [*downloads, compile_upload]:
+            self.assertEqual(step['if'], rebuild)
+            self.assertNotIn('continue-on-error', step)
+        for job in (compile_job, join):
+            lookup, = [step for step in job['steps'] if step.get('id') == 'packages']
+            self.assertEqual(lookup['with'], {**cache['with'], **({'lookup-only': True} if job is compile_job else {})})
+        self.assertEqual(join['steps'][-1], handed)
         for steps, command, condition in [
+            (compile_job['steps'], '--compile-target "$TARGET"', rebuild),
+            (join['steps'], '--join-targets', rebuild),
             (parts, 'rustup toolchain install', rebuild),
             (parts, 'python3 scripts/build-craft-components.py --application', rebuild),
             (parts, 'python3 -m unittest scripts/test_build_craft_components.py', None),
