@@ -102,6 +102,7 @@ func TestVerticalServer_CancelDuringContainerStartIsConfirmedAndNoAgentStarts(t 
 		t.Fatal("the crew container start was never entered")
 	}
 
+	original := rig.onlyAttempt(rec.WorkID)
 	// The attempt is live (claimed, start intent written) and the container
 	// is mid-start. Cancel over the real route: a live attempt can only be
 	// ASKED.
@@ -126,6 +127,7 @@ func TestVerticalServer_CancelDuringContainerStartIsConfirmedAndNoAgentStarts(t 
 
 	// And it stays that way: the dispatcher keeps polling, cancelled is terminal.
 	rig.awaitClaimScans()
+	rig.assertStillCancelled(rec.WorkID, original)
 	if got := rig.proc.runsStarted(); len(got) != 0 {
 		t.Fatalf("%d agent runtimes started later for cancelled work, want 0", len(got))
 	}

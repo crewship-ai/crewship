@@ -397,6 +397,53 @@ func (rig *verticalRig) waitForState(workID string, want ...work.State) *work.It
 	return nil
 }
 
+// A claim commits its start intent before the supervisor goroutine runs.
+// Inspect the ledger even when the fake runtime has seen no calls yet.
+type verticalAttempt struct {
+	runID      string
+	generation int64
+}
+
+func (rig *verticalRig) onlyAttempt(workID string) verticalAttempt {
+	rig.t.Helper()
+	var a verticalAttempt
+	if n := rig.count("SELECT count(*) FROM work_attempts WHERE work_id = ?", workID); n != 1 {
+		rig.t.Fatalf("work %s has %d attempts, want exactly one", workID, n)
+	}
+	if err := rig.db.QueryRow("SELECT run_id, generation FROM work_attempts WHERE work_id = ?", workID).Scan(&a.runID, &a.generation); err != nil {
+		rig.t.Fatal(err)
+	}
+	return a
+}
+
+func (rig *verticalRig) assertStillCancelled(workID string, original verticalAttempt) {
+	rig.t.Helper()
+	if got := rig.onlyAttempt(workID); got != original {
+		rig.t.Fatalf("work %s attempt changed from %+v to %+v", workID, original, got)
+	}
+	it, err := rig.store.Get(context.Background(), workID)
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	if it.State != work.StateCancelled {
+		rig.t.Fatalf("work %s state after scans = %q, want cancelled", workID, it.State)
+	}
+}
+
+func (rig *verticalRig) assertNoAttempt(workID string) {
+	rig.t.Helper()
+	if n := rig.count("SELECT count(*) FROM work_attempts WHERE work_id = ?", workID); n != 0 {
+		rig.t.Fatalf("work %s has %d attempts, want none", workID, n)
+	}
+}
+
+func (rig *verticalRig) assertNoStart(workID string) {
+	rig.t.Helper()
+	if n := rig.count("SELECT count(*) FROM work_attempts WHERE work_id = ? AND runtime_phase <> 'planned'", workID); n != 0 {
+		rig.t.Fatalf("work %s has %d attempts past planning, want none", workID, n)
+	}
+}
+
 // attemptRunID returns the run id of the work's single attempt.
 func (rig *verticalRig) attemptRunID(workID string) string {
 	rig.t.Helper()
@@ -608,6 +655,7 @@ func TestVerticalServer_TheDispatcherDoesNotClaimAnotherProducersWork(t *testing
 	}
 
 	rig.awaitClaimScans()
+	rig.assertNoAttempt(other.WorkID)
 
 	it, err := rig.store.Get(ctx, other.WorkID)
 	if err != nil {
@@ -659,6 +707,7 @@ func TestVerticalServer_CancelBeforeAnyStartPreventsExecution(t *testing.T) {
 
 	rig.startDispatcher()
 	rig.awaitClaimScans()
+	rig.assertNoAttempt(rec.WorkID)
 
 	it, err := rig.store.Get(context.Background(), rec.WorkID)
 	if err != nil {
@@ -1117,6 +1166,7 @@ func TestVerticalServer_WhatIsRecheckedAtDispatchAndWhatIsNot(t *testing.T) {
 		holdStart := time.Now()
 		rig.startDispatcher()
 		rig.awaitClaimScans()
+		rig.assertNoStart(rec.WorkID)
 
 		it, err := rig.store.Get(context.Background(), rec.WorkID)
 		if err != nil {
@@ -1218,6 +1268,7 @@ func TestVerticalServer_CancelOverHTTPSurvivesAHeldAgentsDeferral(t *testing.T) 
 		t.Fatal("the authorizer was never held open")
 	}
 
+	original := rig.onlyAttempt(rec.WorkID)
 	// The attempt is live and the authorizer is mid-decision. Cancel over HTTP.
 	token := rig.sessionToken(t)
 	req, err := http.NewRequest(http.MethodPost,
@@ -1257,6 +1308,8 @@ func TestVerticalServer_CancelOverHTTPSurvivesAHeldAgentsDeferral(t *testing.T) 
 		t.Fatal(err)
 	}
 	rig.awaitClaimScans()
+	rig.assertStillCancelled(rec.WorkID, original)
+	rig.assertNoStart(rec.WorkID)
 	again, err := rig.store.Get(context.Background(), rec.WorkID)
 	if err != nil {
 		t.Fatal(err)

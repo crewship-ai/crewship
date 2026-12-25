@@ -173,6 +173,7 @@ func TestVerticalServer_CancelBeforeTheGateRefusesTheCreation(t *testing.T) {
 
 	rec := rig.deliver(verticalBody)
 	awaitSignal(t, runner.entered, "the launch preflight")
+	original := rig.onlyAttempt(rec.WorkID)
 	if got := rig.cancelOverHTTP(t, rec.WorkID); got != string(work.CancelOutcomeRequested) {
 		t.Fatalf("cancel outcome = %q, want requested", got)
 	}
@@ -201,6 +202,7 @@ func TestVerticalServer_CancelBeforeTheGateRefusesTheCreation(t *testing.T) {
 	}
 	assertUncreatedRunCancelled(t, rig, rig.attemptRunID(rec.WorkID))
 	rig.awaitClaimScans()
+	rig.assertStillCancelled(rec.WorkID, original)
 	if got := rig.proc.runsStarted(); len(got) != 0 {
 		t.Fatalf("%d agent runtimes started later for cancelled work", len(got))
 	}
