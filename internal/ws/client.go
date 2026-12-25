@@ -468,7 +468,8 @@ type sendMessagePayload struct {
 	// this message to run after it and answer with a private message_queued
 	// frame, instead of refusing it. Clients that omit it keep today's
 	// behaviour.
-	QueueIfBusy bool `json:"queue_if_busy,omitempty"`
+	QueueIfBusy    bool `json:"queue_if_busy,omitempty"`
+	DocumentChoice bool `json:"document_choice,omitempty"`
 	// Chat v5 opt-ins (see ChatMessageOption). Omitted = today's behaviour.
 	DeferOnMissingCredential bool `json:"defer_on_missing_credential,omitempty"`
 	NativeAttachments        bool `json:"native_attachments,omitempty"`
@@ -765,7 +766,33 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 	}
 
 	submissionID := askSubmissionID(payload.Metadata)
+	var acceptDocument func()
+	var refuseDocument func()
+	if payload.DocumentChoice {
+		if payload.ReceiptID == "" || len(payload.ReceiptID) > 64 || !validClientMessageID(payload.ReceiptID) ||
+			(payload.Metadata["open_document"] == nil && payload.Metadata["artifact_refs"] == nil) || submissionID != "" || payload.ClientMessageID != "" {
+			c.sendError(errCh, "invalid document receipt")
+			return
+		}
+		// A queue item cannot carry this choice. Even when the sender has not
+		// seen the busy state yet, keep both the text and the choice locally.
+		payload.QueueIfBusy = false
+		payload.DeferOnMissingCredential = false
+		var once sync.Once
+		reply := func(kind string) {
+			once.Do(func() {
+				data, _ := json.Marshal(ServerMessage{Type: kind, Channel: errCh, Payload: map[string]string{"receipt_id": payload.ReceiptID}})
+				c.safeSend(data)
+			})
+		}
+		acceptDocument = func() { reply("sheet_send_accepted") }
+		refuseDocument = func() { reply("document_send_refused") }
+	}
 	sendRefusal := func(channel, message string) {
+		if refuseDocument != nil {
+			refuseDocument()
+			return
+		}
 		if submissionID != "" {
 			c.sendAskSubmissionError(channel, submissionID, message, nil)
 		} else {
@@ -813,6 +840,9 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 	go func() {
 		channel := "session:" + payload.ChatID
 
+		if refuseDocument != nil {
+			defer refuseDocument()
+		}
 		// Safe retry: a send that repeats an accepted client_message_id is
 		// answered with the original outcome and starts nothing. The id is
 		// claimed before the queue check and the per-person guard below, so
@@ -939,13 +969,17 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 					return
 				}
 			}
-			if ev.Type == "user_message" && len(payload.ReceiptID) > 0 && len(payload.ReceiptID) <= 64 && payload.Metadata["artifact_refs"] != nil {
+			if ev.Type == "user_message" && len(payload.ReceiptID) > 0 && len(payload.ReceiptID) <= 64 && (payload.Metadata["artifact_refs"] != nil || acceptDocument != nil) {
 				metadata, _ := ev.Metadata.(map[string]any)
 				if messageID, _ := metadata["message_id"].(string); messageID != "" && metadata["author_user_id"] == c.userID {
-					sheetReceipt.Do(func() {
-						data, _ := json.Marshal(ServerMessage{Type: "sheet_send_accepted", Channel: channel, Payload: map[string]string{"receipt_id": payload.ReceiptID}})
-						c.safeSend(data)
-					})
+					if acceptDocument != nil {
+						acceptDocument()
+					} else {
+						sheetReceipt.Do(func() {
+							data, _ := json.Marshal(ServerMessage{Type: "sheet_send_accepted", Channel: channel, Payload: map[string]string{"receipt_id": payload.ReceiptID}})
+							c.safeSend(data)
+						})
+					}
 				}
 			}
 			if submissionID != "" {
@@ -981,6 +1015,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				MaxTurns:                 clampMaxTurns(payload.MaxTurns),
 				Metadata:                 payload.Metadata,
 				QueueIfBusy:              payload.QueueIfBusy,
+				AcceptDocument:           acceptDocument,
 				DeferOnMissingCredential: payload.DeferOnMissingCredential,
 				NativeAttachments:        payload.NativeAttachments,
 				StreamReasoning:          payload.StreamReasoning,
@@ -1048,6 +1083,10 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				return
 			}
 			if errors.Is(err, ErrAgentBusy) {
+				if refuseDocument != nil {
+					refuseDocument()
+					return
+				}
 				c.hub.logger.Info("send rejected: agent busy",
 					"session_id", payload.ChatID, "user_id", c.userID)
 				meta := map[string]any{"chat_id": payload.ChatID}
