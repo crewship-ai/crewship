@@ -36,13 +36,7 @@ func TestDashboardDataEditShareThroughBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	binary := filepath.Join(dir, "crewship")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./cmd/crewship")
-	build.Dir = "../.."
-	build.Env = nestedGoBuildEnv(t)
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build actual binary: %v %s", err, out)
-	}
+	binary := apiCLIBinary(t)
 	run := func(t *testing.T, user, stdin string, args ...string) (string, error) {
 		t.Helper()
 		session, err := sessions.NewDBStore(h.db).Create(t.Context(), user, "fixture", "127.0.0.1", auth.RefreshTokenTTL)

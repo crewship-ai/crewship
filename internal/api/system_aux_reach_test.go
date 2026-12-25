@@ -136,7 +136,10 @@ func TestAuxReach_ProbeIsCached(t *testing.T) {
 
 func TestAuxReach_ProbeHasATimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(3 * time.Second) // longer than the probe budget
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second): // longer than the probe budget
+		}
 	}))
 	defer srv.Close()
 
