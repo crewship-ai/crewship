@@ -48,7 +48,7 @@ func fenceSvcHarness(ctx context.Context, t *testing.T, instance string, fenced 
 	shared := networkTestID(instance)
 	t.Setenv("CREWSHIP_RUNTIME", "runc")
 	p, err := New(ctx, Config{
-		ContainerPrefix: shared, RuntimeImage: "alpine:3", DefaultRuntime: "runc", Network: shared, OutputBasePath: tmp,
+		ContainerPrefix: shared, RuntimeImage: alpineTestImage(), DefaultRuntime: "runc", Network: shared, OutputBasePath: tmp,
 		SidecarBinaryPath: sidecarPath, EntrypointPath: entrypointPath, InstanceID: "inst-" + instance,
 		EgressFenceCrews: fenced, CrewNetworkCrews: fenced, CrewNetworkPool: "10.239.251.0/24",
 	}, nil)
@@ -135,7 +135,7 @@ func TestEgressFenceServiceAddressChangeIntegration(t *testing.T) {
 	p, _ := fenceSvcHarness(ctx, t, "fsvc-ipchg", []string{"ipchg"})
 	team := provider.CrewConfig{
 		ID: "ipchg-crew-001", Slug: "ipchg", NetworkMode: "restricted", MemoryMB: 256, CPUs: 0.5,
-		Services: []provider.CrewService{{Name: "kv", Image: "alpine:3", Ports: []string{"6379"}, Command: listener("kv", "6379")}},
+		Services: []provider.CrewService{{Name: "kv", Image: "alpine:3", ResolvedImage: alpineTestID(), Ports: []string{"6379"}, Command: listener("kv", "6379")}},
 	}
 	defer cleanupFenceSvcCrew(p, team)
 	cid, err := p.EnsureCrewRuntime(ctx, team)
@@ -156,7 +156,7 @@ func TestEgressFenceServiceAddressChangeIntegration(t *testing.T) {
 	// declares only 7100: if the fence kept the old kv rule, the agent would
 	// reach aaa:6379.
 	team.Services = []provider.CrewService{
-		{Name: "aaa", Image: "alpine:3", Ports: []string{"7100"}, Command: listener("aaa", "7100", "6379")},
+		{Name: "aaa", Image: "alpine:3", ResolvedImage: alpineTestID(), Ports: []string{"7100"}, Command: listener("aaa", "7100", "6379")},
 		team.Services[0],
 	}
 	ids, err = p.EnsureCrewServices(ctx, team)
@@ -214,7 +214,7 @@ func TestEgressFenceServiceUnavailableIntegration(t *testing.T) {
 	p, _ := fenceSvcHarness(ctx, t, "fsvc-down", []string{"down"})
 	team := provider.CrewConfig{
 		ID: "down-crew-001", Slug: "down", NetworkMode: "restricted", MemoryMB: 256, CPUs: 0.5,
-		Services: []provider.CrewService{{Name: "kv", Image: "alpine:3", Ports: []string{"6379"}, Command: listener("kv", "6379")}},
+		Services: []provider.CrewService{{Name: "kv", Image: "alpine:3", ResolvedImage: alpineTestID(), Ports: []string{"6379"}, Command: listener("kv", "6379")}},
 	}
 	defer cleanupFenceSvcCrew(p, team)
 	cid, err := p.EnsureCrewRuntime(ctx, team)
@@ -257,7 +257,7 @@ func TestEgressFenceServiceMoveFailureIntegration(t *testing.T) {
 	p, shared := fenceSvcHarness(ctx, t, "fsvc-move", nil)
 	team := provider.CrewConfig{
 		ID: "move-crew-001", Slug: "move", NetworkMode: "restricted", MemoryMB: 256, CPUs: 0.5,
-		Services: []provider.CrewService{{Name: "kv", Image: "alpine:3", Ports: []string{"6379"}, Command: listener("kv", "6379")}},
+		Services: []provider.CrewService{{Name: "kv", Image: "alpine:3", ResolvedImage: alpineTestID(), Ports: []string{"6379"}, Command: listener("kv", "6379")}},
 	}
 	defer cleanupFenceSvcCrew(p, team)
 	// Not listed yet: services start on the shared network, no runtime.

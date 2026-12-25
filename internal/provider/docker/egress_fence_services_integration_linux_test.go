@@ -44,7 +44,7 @@ func TestEgressFenceOwnServicesIntegration(t *testing.T) {
 	shared := networkTestID("fence-svc-it")
 	t.Setenv("CREWSHIP_RUNTIME", "runc")
 	p, err := New(ctx, Config{
-		ContainerPrefix: shared, RuntimeImage: "alpine:3", DefaultRuntime: "runc", Network: shared, OutputBasePath: tmp,
+		ContainerPrefix: shared, RuntimeImage: alpineTestImage(), DefaultRuntime: "runc", Network: shared, OutputBasePath: tmp,
 		SidecarBinaryPath: sidecarPath, EntrypointPath: entrypointPath, InstanceID: "inst-fsvc",
 		EgressFenceCrews: []string{"fsvc"}, CrewNetworkCrews: []string{"fsvc"}, CrewNetworkPool: "10.239.252.0/24",
 	}, nil)
@@ -59,7 +59,7 @@ func TestEgressFenceOwnServicesIntegration(t *testing.T) {
 	team := provider.CrewConfig{
 		ID: "fsvc-crew-001", Slug: "fsvc", NetworkMode: "restricted", MemoryMB: 256, CPUs: 0.5,
 		Services: []provider.CrewService{{
-			Name: "kv", Image: "alpine:3", Ports: []string{"6379"},
+			Name: "kv", Image: "alpine:3", ResolvedImage: alpineTestID(), Ports: []string{"6379"},
 			Command: []string{"sh", "-c", "nc -lk -p 7000 -e echo undeclared & exec nc -lk -p 6379 -e echo kv"},
 		}},
 	}
@@ -123,7 +123,7 @@ func TestEgressFenceOwnServicesIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	stranger, err := p.client.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Config:     &container.Config{Image: "alpine:3", Cmd: []string{"sleep", "60"}},
+		Config:     &container.Config{Image: alpineTestImage(), Cmd: []string{"sleep", "60"}},
 		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(p.crewNetworkName(team.ID))},
 	})
 	if err != nil {
