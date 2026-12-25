@@ -27,6 +27,8 @@ LINUX_SCRIPTS = {
     'scripts/dev-sh-test.sh': 'The staleness fixtures need GNU touch relative dates.',
     'scripts/go-toolchain-pin-test.sh': 'The pin mismatch fixture uses GNU sed -i.',
     'scripts/onboarding-gate-test.sh': 'The pull_request pipeline fails under macOS pipefail.',
+    'scripts/test-harness-integrity.sh': 'The local ShellCheck 0.12 reports SC2337 on existing harness pipelines.',
+    'scripts/throwaway-server-test.sh': 'The server harness needs setsid and Linux /proc process data.',
     'scripts/test-harness-lib-test.sh': 'The private success receipt fixture fails on macOS.',
 }
 
@@ -217,7 +219,10 @@ def preflight(checks, paths, base):
     if sys.platform != 'linux':
         checks.record('Mooring compiler inventory', 'CI', detail='The Go fixtures require the linux build tag.')
         checks.record('Native atime header', 'CI', detail='The C fixture requires Linux mount flags.')
-    checks.command('CI Python tests', [sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts/ci', '-p', 'test_*.py'])
+    # Evidence tests reject symlink ancestors. macOS exposes /private/var via /var.
+    env = dict(os.environ, TMPDIR=str(Path(tempfile.gettempdir()).resolve()))
+    checks.command('CI Python tests', [sys.executable, '-m', 'unittest', 'discover',
+                                       '-s', 'scripts/ci', '-p', 'test_*.py'], env)
     checks.command('Repository invariants', ['go', 'run', './scripts/agents-invariants'])
     checks.command('Host paths tests', ['go', 'test', './scripts/host-paths', '-count=1'])
     checks.command('Host paths', ['go', 'run', './scripts/host-paths', '-base', base])
