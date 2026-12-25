@@ -3,7 +3,10 @@
  * Set COLLAB_FOUR_TEST=1, PLAYWRIGHT_BASE_URL (test origin), COLLAB_WORKSPACE_ID
  * and COLLAB_{OWNER,EDITOR1,EDITOR2,EDITOR3}_{EMAIL,PASSWORD}. Use four distinct
  * names in one isolated test workspace (owner + three members without inherited
- * page access), Docs enabled and Word and Sheet open. COLLAB_SCRATCHPAD is optional.
+ * page access). Demo members use baseline, issue-create and routine-run. The
+ * latter two each have one additional capability unrelated to pages.
+ * Set TEST_EXPECTED_ORIGIN, TEST_EXPECTED_WORKSPACE_SLUG and TEST_LEDGER_DIR.
+ * For interrupted runs see fixtures/test-page-ledger.ts. Keep Docs enabled and Word and Sheet open. COLLAB_SCRATCHPAD is optional.
  */
 import { test as base, expect, type Page } from "@playwright/test"
 import { randomUUID } from "node:crypto"
@@ -14,11 +17,7 @@ import { lockButton, lockControls } from "./acceptance/prd/craft-session/frame"
 import { frameOf, typeMarker } from "./acceptance/prd/drafts-crash/native"
 import { sheetCell, wordText } from "./acceptance/prd/craft-proposal/native"
 
-function required(key: string) {
-  const value = process.env[key]
-  if (!value) throw new Error("Missing " + key)
-  return value
-}
+import { cleanupTrackedPage, createTrackedPage, required, target, verifyAccount } from "./fixtures/test-page-ledger"
 
 type Person = { page: Page; id: string; name: string }
 type Scenario = {
@@ -33,11 +32,7 @@ type Scenario = {
 const test = base.extend<{ scenario: Scenario }, { people: Person[] }>({
   people: [async ({ browser }, provide) => {
     if (required("COLLAB_FOUR_TEST") !== "1") throw new Error("Explicit test opt-in required")
-    const origin = new URL(required("PLAYWRIGHT_BASE_URL"))
-    if (origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash ||
-        !(origin.protocol === "https:" || (origin.protocol === "http:" && ["localhost", "127.0.0.1"].includes(origin.hostname)))) {
-      throw new Error("Expected an HTTPS test origin or local loopback")
-    }
+    const { origin } = target("four")
     const accounts = ["OWNER", "EDITOR1", "EDITOR2", "EDITOR3"].map(role => ({
       email: required("COLLAB_" + role + "_EMAIL"),
       password: required("COLLAB_" + role + "_PASSWORD"),
@@ -46,14 +41,10 @@ const test = base.extend<{ scenario: Scenario }, { people: Person[] }>({
     const people: Person[] = []
     try {
       for (const account of accounts) {
-        const storageState = await loginStorageState(origin.origin, account)
-        const page = await browser.newPage({ baseURL: origin.origin, storageState, viewport: { width: 1440, height: 900 } })
-        const { user } = await (await page.request.get("/api/auth/session")).json()
-        if (!user?.id || !user.name?.trim() || user.email?.toLowerCase() !== account.email.toLowerCase()) {
-          await page.close()
-          throw new Error("Expected a named session for the supplied account")
-        }
-        people.push({ page, id: user.id, name: user.name.trim() })
+        const storageState = await loginStorageState(origin, account)
+        const page = await browser.newPage({ baseURL: origin, storageState, viewport: { width: 1440, height: 900 } })
+        const user = await verifyAccount(page.request, "four", people.length ? "MEMBER" : "OWNER", account.email)
+        people.push({ page, ...user })
       }
       expect(new Set(people.map(p => p.id)).size).toBe(4)
       expect(new Set(people.map(p => p.name)).size).toBe(4)
@@ -68,13 +59,7 @@ const test = base.extend<{ scenario: Scenario }, { people: Person[] }>({
     const ws = required("COLLAB_WORKSPACE_ID")
     const query = new URLSearchParams({ workspace_id: ws })
     const api = people[0].page.request
-    const slug = "test-four-" + randomUUID()
-    const created = await api.post("/api/v1/pages?" + query, {
-      data: { name: "TEST " + slug, slug, panels: [], allow_empty: true, created_by_test: true },
-    })
-    expect(created.status()).toBe(201)
-    const { id } = await created.json()
-    if (typeof id !== "string" || !id) throw new Error("Missing TEST page id for " + slug)
+    const { slug, id, file } = await createTrackedPage(api, "four")
     const url = (suffix: string) => "/api/v1/pages/" + encodeURIComponent("@" + id) + suffix + "?" + query
     const times: Record<string, { ms: number; passed: boolean }> = {}
     const measure: Scenario["measure"] = async (label, run) => {
@@ -91,6 +76,11 @@ const test = base.extend<{ scenario: Scenario }, { people: Person[] }>({
       await Promise.all(people.map(({ page }, i) => page.screenshot({ path: info.outputPath(label + "-" + i + ".png"), timeout: 5000 })))
     }
     try {
+      // Check all three before issuing even the first grant.
+      for (const person of people.slice(1)) {
+        const denied = await person.page.request.get(url(""), { maxRedirects: 0 })
+        expect(denied.status(), "No inherited page access").toBe(404)
+      }
       for (const person of people.slice(1)) {
         const grant = await api.put(url("/grants"), { data: { subject_type: "user", subject: person.id, level: "write" } })
         expect(grant.status()).toBe(200)
@@ -102,8 +92,7 @@ const test = base.extend<{ scenario: Scenario }, { people: Person[] }>({
         await Promise.all(people.map(p => p.page.goto("about:blank")))
       } finally {
         try {
-          const removed = await api.delete(url(""))
-          expect(removed.ok(), "Cleanup TEST page " + slug + " HTTP " + removed.status()).toBe(true)
+          await cleanupTrackedPage(api, file)
         } finally {
           await writeFile(info.outputPath("timings.json"), JSON.stringify({ slug, times }, null, 2))
         }
@@ -149,8 +138,20 @@ test("Docs shares four carets, converges and enforces revocation", async ({ scen
     }))
   })
   await shots("presence")
+  // The same named caret has to follow its owner to a different paragraph.
+  const ownerAt = (index: number) => Promise.all(people.slice(1).map(({ page }) =>
+    blocks(page).nth(index).locator("[data-remote-caret]:visible").evaluateAll(
+      (nodes, name) => nodes.some(n => n.getAttribute("data-name") === name), people[0].name)))
+  await expect.poll(() => ownerAt(0)).toEqual([true, true, true])
+  await position(owner, 1)
+  await owner.keyboard.press("Home")
+  await owner.keyboard.press("ArrowRight")
+  await expect.poll(() => ownerAt(1)).toEqual([true, true, true])
+  await expect.poll(() => ownerAt(0)).toEqual([false, false, false])
+  await shots("moved")
   const tokens = ["abcd", "efgh", "ijkl", "mnop"]
   const expected = [...initial]
+  const characters = [...(initial[0] + tokens.join(""))].sort()
   await measure("simultaneous", async () => {
     await Promise.all(people.map(p => position(p.page, 0)))
     await Promise.all(people.map((p, i) => p.page.keyboard.type(tokens[i], { delay: 35 })))
@@ -158,9 +159,10 @@ test("Docs shares four carets, converges and enforces revocation", async ({ scen
     await expect.poll(async () => {
       const all = await views()
       const first = all[0][0] ?? ""
-      return all.every(v => v[0] === first) ? [...first].sort() : []
-    }).toEqual([...(initial[0] + tokens.join(""))].sort())
-    expected[0] = (await views())[0][0]
+      if (!all.every(v => v[0] === first)) return []
+      expected[0] = first
+      return [...first].sort()
+    }).toEqual(characters)
     await expect.poll(views).toEqual(people.map(() => expected))
   })
   await disconnected.context().setOffline(true)
@@ -186,6 +188,7 @@ test("Docs shares four carets, converges and enforces revocation", async ({ scen
   })
   await Promise.all(people.map(p => p.page.reload()))
   await expect.poll(views).toEqual(people.map(() => expected))
+  for (const view of await views()) expect([...view[0]].sort()).toEqual(characters)
   await shots("reloaded")
   await measure("revoke", async () => {
     const target = new URLSearchParams({ subject_type: "user", subject: people[3].id, level: "write" })
@@ -203,7 +206,7 @@ test("Docs shares four carets, converges and enforces revocation", async ({ scen
 })
 
 for (const { application, label } of APPLICATIONS) {
-  test(label + " passes editing through four people without losing work", async ({ scenario }) => {
+  test(label + " passes editing through four people without losing work", async ({ scenario }, info) => {
     const { people, ws, id, measure, shots } = scenario
     const doc = new NativePage(ws, id, application)
     const owner = people[0].page
@@ -218,6 +221,7 @@ for (const { application, label } of APPLICATIONS) {
       return { token, sessionId }
     }))
     const markers: string[] = []
+    let previous: number[] | undefined
     const read = async (person: Person, index: number) => {
       const head = await doc.document(person.page.request, sessions[index])
       const data = JSON.parse(Buffer.from(head.bytes, "base64").toString("utf8"))
@@ -251,10 +255,19 @@ for (const { application, label } of APPLICATIONS) {
         const frame = await frameOf(writer.page, application)
         const position = application === "wordcraft" ? { x: 678, y: 324 } : { x: 54, y: 240 }
         await frame.locator("canvas").first().click({ position })
+        const before = await documentPixels(writer.page, application)
+        if (previous) {
+          // Compare the recipient's rendered document before they type anything.
+          await writer.page.screenshot({ path: info.outputPath("received-" + i + ".png") })
+          expect(pixelDifference(previous, before), "Recipient sees the previous writer's canvas").toBeLessThan(20)
+        }
         const marker = "TEST" + (i + 1)
         await typeMarker(writer.page, frame, application, marker, i + 1)
         markers.push(marker)
         await expect.poll(() => read(writer, i)).toEqual(markers)
+        previous = await documentPixels(writer.page, application)
+        expect(pixelDifference(before, previous), "Marker changed the rendered document").toBeGreaterThan(40)
+        await writer.page.screenshot({ path: info.outputPath("written-" + i + ".png") })
       })
     }
     await (await lockButton(people[3].page, "Stop editing")).click()
@@ -264,4 +277,45 @@ for (const { application, label } of APPLICATIONS) {
     }))
     await shots("released")
   })
+}
+
+
+// Put every writer at the same origin. Compare dark text pixels in the document,
+// excluding the ribbon and formula bar. Blurring hides the blinking insertion caret.
+async function documentPixels(page: Page, app: "wordcraft" | "gridcraft") {
+  const frame = await frameOf(page, app)
+  await page.keyboard.press("Control+Home")
+  await frame.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  })
+  const canvas = frame.locator("canvas").first()
+  const box = await canvas.boundingBox()
+  if (!box || box.height < 400) throw new Error("Missing document canvas")
+  const clip = { x: box.x, y: box.y + 220, width: Math.floor(box.width), height: Math.floor(box.height) - 220 }
+  const image = await page.screenshot({ clip, animations: "disabled", scale: "css" })
+  const pixels = await page.evaluate(async encoded => {
+    const img = new Image()
+    img.src = "data:image/png;base64," + encoded
+    await img.decode()
+    const canvas = document.createElement("canvas")
+    canvas.width = img.width
+    canvas.height = img.height
+    const ctx = canvas.getContext("2d")!
+    ctx.drawImage(img, 0, 0)
+    const rgba = ctx.getImageData(0, 0, img.width, img.height).data
+    const ink: number[] = []
+    for (let i = 0; i < rgba.length; i += 4) {
+      if (Math.max(rgba[i], rgba[i + 1], rgba[i + 2]) < 140) ink.push(i / 4)
+    }
+    return ink
+  }, image.toString("base64"))
+  await canvas.click({ position: app === "wordcraft" ? { x: 678, y: 324 } : { x: 54, y: 240 } })
+  return pixels
+}
+
+function pixelDifference(a: number[], b: number[]) {
+  const left = new Set(a)
+  let count = 0
+  for (const pixel of b) if (!left.delete(pixel)) count++
+  return count + left.size
 }
