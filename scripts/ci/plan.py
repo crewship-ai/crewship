@@ -15,7 +15,6 @@ BLOCKS = {
         'frontend-test-types': ['Frontend test types and artifact security'],
         'frontend-test-shards': [f'Frontend Test (partition {i})' for i in range(1, 5)],
         'frontend-test': ['Frontend Test'],
-        'playwright-pr': ['Playwright PR subset'],
         'mooring-actual': ['Mooring ALL actual native SQL and HTTP/WS cases'],
     },
     'go': {

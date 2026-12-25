@@ -1126,7 +1126,7 @@ jobs:
   # the restricted member shell (#2861 part 1).
   playwright-pr:
     needs: [merge-conflict-markers, changes, binary]
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.reuse_ui == ''
+    if: needs.changes.outputs.code == 'true'
     name: Playwright PR subset
     runs-on: ubuntu-latest
     # Keep the original 40 minutes for browser checks plus 20 for restore.
