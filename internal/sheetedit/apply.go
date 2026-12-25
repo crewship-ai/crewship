@@ -69,6 +69,8 @@ type Saved struct {
 	Changed []string `json:"changed_results,omitempty"`
 	// Unchecked names those of them that depend on the time or random numbers.
 	Unchecked string `json:"not_checked,omitempty"`
+	// Unprinted are cells written outside the print area of their sheet.
+	Unprinted []string `json:"not_printed,omitempty"`
 	// Texts are cells with a text that was probably meant as a value.
 	Texts   []string          `json:"stored_as_text,omitempty"`
 	Tell    string            `json:"tell,omitempty"`
@@ -82,6 +84,8 @@ type SavedSheet struct {
 	Used   string   `json:"used,omitempty"`
 	Hidden bool     `json:"hidden,omitempty"`
 	Charts []string `json:"charts,omitempty"`
+	// Prints says how it prints, for a sheet where that was changed.
+	Prints string `json:"prints,omitempty"`
 }
 
 // Apply makes the change on base and proves it.
@@ -273,12 +277,20 @@ func saved(plan Plan, book sheetproof.Outline, changed, unsure, texts []string) 
 	if out.Check = plan.Check; len(out.Check) > 0 {
 		out.Tell = strings.TrimSpace(out.Tell + " Read the formulas in check_formulas and write them again where they now mean other cells; tell the person.")
 	}
+	for i, s := range book.Sheets {
+		for _, a := range s.Unprinted(plan.Change.Sheets[i].Cells) {
+			out.Unprinted = append(out.Unprinted, sheetproof.Quoted(s.Name, a.String()))
+		}
+	}
+	if len(out.Unprinted) > 0 {
+		out.Tell = strings.TrimSpace(out.Tell + " What not_printed names lies outside the print area of its sheet and will not be on paper: make the area larger with print if it should be, or tell the person.")
+	}
 	var more []string
 	out.Texts = texts
 	for _, x := range []struct {
 		list *[]string
 		name string
-	}{{&out.Extended, "extended"}, {&out.Short, "not_counted"}, {&out.Check, "check_formulas"}, {&out.Changed, "changed_results"}, {&out.Texts, "stored_as_text"}} {
+	}{{&out.Extended, "extended"}, {&out.Short, "not_counted"}, {&out.Check, "check_formulas"}, {&out.Changed, "changed_results"}, {&out.Texts, "stored_as_text"}, {&out.Unprinted, "not_printed"}} {
 		if n := len(*x.list) - maxSaidAreas; n > 0 {
 			*x.list = (*x.list)[:maxSaidAreas]
 			more = append(more, fmt.Sprintf("%d more in %s", n, x.name))
@@ -302,6 +314,9 @@ func saved(plan Plan, book sheetproof.Outline, changed, unsure, texts []string) 
 				if o.Chart && len(x.Charts) < 10 {
 					x.Charts = append(x.Charts, short(o.Title))
 				}
+			}
+			if plan.Change.Sheets[i].Print != nil {
+				x.Prints = prints(s.Printed())
 			}
 			out.Sheets = append(out.Sheets, x)
 		}

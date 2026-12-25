@@ -33,6 +33,7 @@ func TestInPlaceRefusesWhatItDoesNotDo(t *testing.T) {
 		"validations":         `[{"range":"A1:A3","allow":"list","items":["a","b"]}]`,
 		"sort":                `{"range":"A1:B3","header":true,"by":[{"column":"A"}]}`,
 		"filter":              `{"range":"A1:B3"}`,
+		"print":               `{"orientation":"landscape"}`,
 	}
 	in := fields(InPlaceSchema)
 	for name := range fields(Schema) {

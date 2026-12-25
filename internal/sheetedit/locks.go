@@ -80,6 +80,9 @@ func (p *planner) locks() error {
 		if e.tab != nil {
 			return locked(e.param+".tab_color", "sheet %q is protected, so its tab can't be coloured", t.before)
 		}
+		if e.print != nil {
+			return locked(e.param+".print", "sheet %q is protected, so how it prints can't be changed", t.before)
+		}
 		if l.Columns && len(e.widths) > 0 {
 			return locked(e.param+".widths", "sheet %q is protected and its protection locks column widths", t.before)
 		}

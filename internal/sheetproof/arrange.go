@@ -98,7 +98,7 @@ func (c *comparer) onlyArranges() bool {
 		return false
 	}
 	for i, s := range c.change.Sheets {
-		if s.From != c.a.sheets[i].name || s.Name != s.From || s.Hidden != nil || s.Freeze != nil || s.TabColor != nil || s.ChangesCharts ||
+		if s.From != c.a.sheets[i].name || s.Name != s.From || s.Hidden != nil || s.Freeze != nil || s.TabColor != nil || s.Print != nil || s.ChangesCharts ||
 			len(s.Rules)+len(s.Validations)+len(s.Lines)+len(s.Cells)+len(s.Likes)+len(s.Formats)+len(s.Widths)+len(s.Merge)+len(s.Unmerge) > 0 {
 			return false
 		}

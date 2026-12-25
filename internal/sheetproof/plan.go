@@ -44,6 +44,8 @@ type Sheet struct {
 	// Rules are conditional formats, Validations limits on what can be typed.
 	Rules       []Rule
 	Validations []Validation
+	// Print is how the sheet is printed, nil when nothing of it changes.
+	Print *Print
 	// Ref is the caller's name for the formats asked for, see Difference.Ref.
 	Ref string
 }

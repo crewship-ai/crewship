@@ -122,7 +122,7 @@ func TestShift(t *testing.T) {
 		"frozen":          {Lines{At: 1, Count: 1}, nil, "kept in view"},
 		"text address":    {Lines{At: 9, Count: 1}, []string{s1, `<f>1+6</f>`, `<f>INDIRECT("A1")</f>`}, "builds an address from text"},
 		"page break":      {Lines{At: 3, Count: 1}, []string{s1, `<pageSetup orientation="landscape"/>`, `<pageSetup orientation="landscape"/><rowBreaks count="1"><brk id="4" man="1"/></rowBreaks>`}, "page break"},
-		"printed heading": {Lines{Columns: true, At: 1, Count: 1}, []string{wb, `<definedName name="Trzby">`, `<definedName name="_xlnm.Print_Titles" localSheetId="0">Data!$A:$A</definedName><definedName name="Trzby">`}, "printed on every page"},
+		"printed heading": {Lines{Columns: true, Delete: true, At: 1, Count: 1}, []string{wb, `<definedName name="Trzby">`, `<definedName name="_xlnm.Print_Titles" localSheetId="0">Data!$A:$A</definedName><definedName name="Trzby">`}, "printed on every page"},
 		"link to a cell":  {Lines{At: 3, Count: 1}, []string{s1, `<hyperlink ref="D1" r:id="rId2"/>`, `<hyperlink ref="D1" r:id="rId2"/><hyperlink ref="A9" location="Data!B5"/>`}, "leads to Data!B5"},
 		"list and total":  {Lines{Delete: true, At: 2, Count: 4}, nil, "it would lose the cells it reads"},
 		"several sheets":  {Lines{At: 3, Count: 1}, []string{s1, `<f>1+6</f>`, `<f>SUM(Data:Přehled!A1)</f>`}, "over several sheets"},
@@ -422,5 +422,62 @@ func TestListedRowsCountWhereTheRestIsHidden(t *testing.T) {
 	}
 	if _, err := book.shift(t.Context(), map[string][]Lines{"Data": {{At: 3, Count: 1}}}); err == nil || !strings.Contains(err.Error(), "hides every row") {
 		t.Errorf("%v", err)
+	}
+}
+
+// The rows and columns of every page move with the lines, and the engine has to
+// be told where they are.
+func TestPrintedHeadingsMove(t *testing.T) {
+	book := func(text string) map[string]string {
+		return edit(t, listBook(t), wb, `<definedName name="Trzby">`, `<definedName name="_xlnm.Print_Titles" localSheetId="0">`+text+`</definedName><definedName name="Trzby">`)
+	}
+	for name, c := range map[string]struct {
+		text string
+		l    Lines
+		want string
+	}{
+		"a column before them": {`Data!$A:$A,Data!$1:$2`, Lines{Columns: true, At: 1, Count: 1}, "1:2 B:B"},
+		"rows between them":    {`Data!$1:$4`, Lines{At: 3, Count: 2}, "1:6 "},
+		"a row under them":     {`Data!$1:$2`, Lines{At: 4, Count: 1}, "stay"},
+		"a row further down":   {`Data!$A:$A`, Lines{At: 4, Count: 1}, "stay"},
+	} {
+		b, err := readBook(t.Context(), pack(t, book(c.text)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := b.shift(t.Context(), map[string][]Lines{"Data": {c.l}})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		got := "stay"
+		if m := all["Data"][0].Titles; m != nil {
+			got = m[0] + " " + m[1]
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// What is deleted out of the repeated rows is out of them, on the
+// sheet it was deleted from.
+func TestPrintedHeadingsShrink(t *testing.T) {
+	b, err := readBook(t.Context(), pack(t, edit(t, listBook(t), wb, `<definedName name="Trzby">`,
+		`<definedName name="_xlnm.Print_Titles" localSheetId="0">Data!$A:$C,Data!$6:$9</definedName><definedName name="_xlnm.Print_Titles" localSheetId="1">Přehled!$A:$C,Přehled!$6:$9</definedName><definedName name="Trzby">`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := b.shift(t.Context(), map[string][]Lines{"Data": {{Delete: true, At: 7, Count: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := moved["Data"]; *m[0].Titles != [2]string{"6:7", "A:C"} {
+		t.Errorf("%v", m[0].Titles)
+	}
+	for _, d := range b.names {
+		if want := map[string]string{"Data": "Data!$A:$C,Data!$6:$7", "Přehled": "Přehled!$A:$C,Přehled!$6:$9"}[d.sheet]; strings.EqualFold(d.name, printTitles) && d.text != want {
+			t.Errorf("%s: %s", d.sheet, d.text)
+		}
 	}
 }

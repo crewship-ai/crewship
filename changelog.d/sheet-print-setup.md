@@ -1,0 +1,1 @@
+- **An agent can set how a sheet prints.** In a workbook made in Crewship it can choose portrait or landscape, the paper, fitting to one page or to one page's width, the area to print and the heading rows to repeat on every page. Other print settings stay as they are.

@@ -290,6 +290,7 @@ func (c *comparer) workbook() {
 	key := func(d definedName) string { return strings.ToLower(d.name) + "\x00" + d.sheet }
 	sort.SliceStable(want, func(i, j int) bool { return key(want[i]) < key(want[j]) })
 	sort.SliceStable(got, func(i, j int) bool { return key(got[i]) < key(got[j]) })
+	want, got = c.printNames(want, got)
 	if len(want) != len(got) {
 		c.add("workbook", "the number of defined names differs")
 		return
