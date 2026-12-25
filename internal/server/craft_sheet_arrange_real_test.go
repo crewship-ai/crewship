@@ -58,6 +58,57 @@ func TestRealEngineSortsAndFilters(t *testing.T) {
 	}
 }
 
+// A budget as people keep it: a total under the list, a summary on another sheet
+// and a chart. It sorts, and it is filtered with the chart over its rows.
+func TestRealEngineSortsAListWithATotal(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	base, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","name":"Rozpočet","cells":[{"at":"A1","values":[["Položka","Částka","Podíl"],["Jídlo",30,"=B2/B$6"],["Bydlení",50,"=B3/B$6"],["Doprava",5,"=B4/B$6"],["Léky",15,"=B5/B$6"],["Celkem","=SUM(B2:B5)","=SUM(C2:C5)"]]}],"charts":[{"type":"column","title":"Útrata","data":"A1:B5","at":"E2"}]},
+		{"name":"Souhrn","cells":[{"at":"A1","values":[["Nejvíc","=INDEX(Rozpočet!A2:A5,MATCH(MAX(Rozpočet!B2:B5),Rozpočet!B2:B5,0))"],["Jídlo","=VLOOKUP(\"Jídlo\",Rozpočet!A2:B5,2,FALSE)"],["Nad 10","=COUNTIF(Rozpočet!B2:B5,\">10\")"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sort = `{"sheets":[{"sheet":"Rozpočet","sort":{"range":"A1:C5","header":true,"by":[{"column":"B","order":"desc"}]}}]}`
+	sorted, err := editWorkbook(t, e, base.File, sort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		sheet, column int
+		want          string
+	}{{0, 1, "Položka Bydlení Jídlo Léky Doprava Celkem"}, {0, 2, "Částka 50 30 15 5 100"}, {0, 3, "Podíl 0.5 0.3 0.15 0.05 1"}, {1, 2, "Bydlení 30 3"}} {
+		if got := columnShown(t, sorted.File, c.sheet, c.column); got != c.want {
+			t.Errorf("sorted: %q, want %q", got, c.want)
+		}
+	}
+	filtered, err := editWorkbook(t, e, sorted.File, `{"sheets":[{"sheet":"Rozpočet","filter":{"range":"A1:C5","show":[{"column":"A","values":["Jídlo"]}]}}]}`)
+	if err != nil {
+		t.Fatal("a filter beside a chart:", err)
+	}
+	if sheet := zipParts(t, filtered.File, "xl/worksheets/sheet1"); strings.Count(sheet, `hidden="1"`) != 3 {
+		t.Errorf("not filtered: %s", sheet)
+	}
+	if _, err := editWorkbook(t, e, filtered.File, `{"sheets":[{"sheet":"Rozpočet","filter":{"delete":true}}]}`); err != nil {
+		t.Error("the filter taken off again:", err)
+	}
+	// Two rows are the largest: the lookup would name another one after the sort.
+	tie, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Rozpočet","cells":[{"at":"B2","values":[[50]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := editWorkbook(t, e, tie.File, `{"sheets":[{"sheet":"Rozpočet","sort":{"range":"A1:C5","header":true,"by":[{"column":"A"}]}}]}`); err == nil || !strings.Contains(err.Error(), "'Souhrn'!B1") {
+		t.Errorf("a lookup that finds another row: %v", err)
+	}
+	// A total of some of the rows would add up others.
+	part, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Souhrn","cells":[{"at":"B4","values":[["=SUM(Rozpočet!B2:B3)"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := editWorkbook(t, e, part.File, sort); err == nil {
+		t.Error("a total of two of the rows was sorted")
+	}
+}
+
 // columnShown is what a column of a sheet shows, from its first row down.
 func columnShown(t *testing.T, file []byte, sheet, column int) string {
 	t.Helper()
