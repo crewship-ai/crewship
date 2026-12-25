@@ -281,7 +281,10 @@ func TestRealEnginePlacesAndRandomNumbers(t *testing.T) {
 		if c.want == nil && len(got.Saved.Changed) > 0 {
 			t.Errorf("%s: %q", name, got.Saved.Changed)
 		}
-		if !strings.Contains(got.Saved.Unchecked, "'Other'!C1 from ") || strings.Contains(got.Saved.Unchecked, "!C2 ") || !strings.HasSuffix(got.Saved.Unchecked, " more") || !strings.Contains(got.Saved.Tell, "not_checked") {
+		// The engine draws the same random numbers in the same order each time, so
+		// only a line gone among them gives other ones.
+		drawn := name == "a row nothing else reads"
+		if strings.Contains(got.Saved.Unchecked, "'Other'!C4 from ") != drawn || strings.Contains(got.Saved.Unchecked, "!C2 ") || strings.Contains(got.Saved.Tell, "not_checked") != drawn {
 			t.Errorf("%s: %q, %s", name, got.Saved.Unchecked, got.Saved.Tell)
 		}
 		t.Logf("%s: %q; %s", name, got.Saved.Changed, got.Saved.Unchecked)

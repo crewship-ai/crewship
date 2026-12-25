@@ -193,6 +193,9 @@ func (c *comparer) cells(where string, x, y *sheet, want Sheet) {
 		if writes {
 			if now.other != "" {
 				c.add(at, "it has attributes nobody asked for")
+				if formula && c.spill == nil && want.Ref != "" && now.formula != nil && now.formula.get("t") == "array" {
+					c.spill = &Difference{at, "this formula could spill over several cells, which is not supported; name single cells instead of areas, give INDEX a number or MATCH alone as its place, or put SUM( ) around it when the result is a number", strings.TrimSuffix(want.Ref, ".formats") + ".cells"}
+				}
 			}
 			if why := wrongValue(value, now); why != "" {
 				c.add(at, why)

@@ -362,12 +362,12 @@ func TestRealEngineLinesAreChecked(t *testing.T) {
 func TestRealEngineLinesRefuseByName(t *testing.T) {
 	e := realSheetEditor(t)
 	for want, c := range map[string]sheetedit.Command{
-		"a pivot table": {ID: "insert.pivotTable", Params: map[string]any{"source": "Sheet1!$A$20:$B$23", "destination": "Souhrn!H3", "rows": []any{"Jméno"}, "values": []any{"Věk"}}},
-		"the formula in 'Sheet1'!P2 as one that can spill over several cells": {ID: "cell.set", Params: map[string]any{"cell": "P2", "input": "=SEQUENCE(3)"}},
-		"has a note":                {ID: "review.newNote", Params: map[string]any{"cell": "C5", "text": "x"}},
-		"a page break":              {ID: "pageLayout.breaks", Params: map[string]any{"insert": true, "cell": "C5"}},
-		"builds an address from":    {ID: "cell.set", Params: map[string]any{"cell": "P2", "input": `=INDIRECT("C2")`}},
-		"reads another sheet, or a": {ID: "home.conditionalFormat", Params: map[string]any{"range": "Souhrn!A1", "rule": map[string]any{"type": "expression", "formula": "=Sheet1!$C$5>100", "style": map[string]any{"fill": "#0000FF"}}}},
+		"a pivot table":                      {ID: "insert.pivotTable", Params: map[string]any{"source": "Sheet1!$A$20:$B$23", "destination": "Souhrn!H3", "rows": []any{"Jméno"}, "values": []any{"Věk"}}},
+		"keeps the formula in 'Sheet1'!P2, ": {ID: "cell.set", Params: map[string]any{"cell": "P2", "input": "=SEQUENCE(3)"}},
+		"has a note":                         {ID: "review.newNote", Params: map[string]any{"cell": "C5", "text": "x"}},
+		"a page break":                       {ID: "pageLayout.breaks", Params: map[string]any{"insert": true, "cell": "C5"}},
+		"builds an address from":             {ID: "cell.set", Params: map[string]any{"cell": "P2", "input": `=INDIRECT("C2")`}},
+		"reads another sheet, or a":          {ID: "home.conditionalFormat", Params: map[string]any{"range": "Souhrn!A1", "rule": map[string]any{"type": "expression", "formula": "=Sheet1!$C$5>100", "style": map[string]any{"fill": "#0000FF"}}}},
 	} {
 		base := hardBook(t, e, c)
 		_, err := editWorkbook(t, e, base, `{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":3}]}]}`)
@@ -378,24 +378,20 @@ func TestRealEngineLinesRefuseByName(t *testing.T) {
 	}
 }
 
-// The advice for a formula that can spill helps: with a plain formula in its
-// place, the row can be put in.
-func TestRealEngineLinesAfterASpillingFormulaIsWrittenPlainly(t *testing.T) {
+// The engine keeps INDEX with a calculated place as a formula that can spill.
+// The agent hears which part of the request to change, and the ways around work.
+func TestRealEngineFormulasThatCanSpill(t *testing.T) {
 	e := realSheetEditor(t)
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)
-	const row = `{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":3}]}]}`
-	made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"B1","values":[[1],[2],[3],[4],[5]]},{"at":"D1","values":[["=INDEX(B1:B5,ROW(A3))"]]}]}]}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = editWorkbook(t, e, made.File, row); err == nil || !strings.Contains(err.Error(), "'Sheet1'!D1") || !strings.Contains(err.Error(), "write a plain formula there") {
-		t.Fatalf("%v", err)
-	}
-	if made, err = editWorkbook(t, e, made.File, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"D1","values":[["=INDEX(B1:B5,3)"]]}]}]}`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = editWorkbook(t, e, made.File, row); err != nil {
-		t.Error(err)
+	for formula, refused := range map[string]bool{
+		"=INDEX(B1:B5,ROW(A3))": true, "=INDEX(B1:B5,A1+1)": true, "=IF(A1=1,B1:B5,0)": true,
+		"=INDEX(B1:B5,A1)": true, "=INDEX(B1:B5,3)": false, "=IF(A1=1,B1,0)": false, "=INDEX(B1:B5,MATCH(3,A1:A5,0))": false, "=SUM(INDEX(B1:B5,ROW(A3)))": false,
+	} {
+		_, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"D1","values":[["`+formula+`"]]}]}]}`)
+		var problem *sheetedit.Problem
+		if refused != (err != nil) || refused && (!errors.As(err, &problem) || problem.Param != "sheets[0].cells" || !strings.Contains(problem.Why, "cell D1") || !strings.Contains(problem.Why, "MATCH alone")) {
+			t.Errorf("%s: %v", formula, err)
+		}
 	}
 }
 

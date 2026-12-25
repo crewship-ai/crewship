@@ -536,7 +536,7 @@ func (b *book) move(s *sheet, l Lines) (Moved, error) {
 	}
 	if why := b.unplain(); why != "" {
 		if at := b.spills(); why == "sheetMetadata" && at != "" {
-			return m, errors.New("the workbook keeps the formula in " + at + " as one that can spill over several cells, which can't be moved safely; write a plain formula there in a call of its own first, such as INDEX(B1:B5,3) with the number worked out, or tell the person")
+			return m, errors.New("the workbook keeps the formula in " + at + " as one that can spill over several cells, which can't be moved safely; write into empty rows or columns instead, or ask the person to replace that formula in the sheet")
 		}
 		if name := oddNames[why]; name != "" {
 			why = name
