@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/contentpreview"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -86,6 +88,11 @@ func (rig contentPreviewRig) get(t *testing.T, ctx context.Context) (int, conten
 func (rig contentPreviewRig) work(t *testing.T) {
 	t.Helper()
 	p := rig.d.previews
+	for len(p.edited) > 0 {
+		if err := p.admitEdited(t.Context(), <-p.edited); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for len(p.queue) > 0 {
 		if err := p.admit(t.Context(), <-p.queue); err != nil {
 			t.Fatal(err)
@@ -141,6 +148,226 @@ func TestContentPreviewFollowsTheReadersVersion(t *testing.T) {
 	mustExec(t, rig.db, `UPDATE user_sessions SET revoked_at='2026-10-28T00:00:00Z' WHERE user_id=?`, UserFromContext(reader).ID)
 	if code, _ := rig.get(t, reader); code != 404 {
 		t.Fatalf("revoked session: %d", code)
+	}
+}
+
+// While the preview of a new version is made, its reader may ask for the last known look.
+func TestContentPreviewLastKnownLook(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	craftNativeEnableVersionHistory(t, rig.db, true)
+	last := func(ctx context.Context) (int, contentPreviewResponse) {
+		t.Helper()
+		return rig.last(ctx, "")
+	}
+	if _, out := last(rig.owner); out.State != "pending" || out.Last != nil {
+		t.Fatalf("nothing was prepared yet: %+v", out)
+	}
+	rig.ready(t, rig.owner, "2", "private")
+	rig.save(t, 2, contentPreviewBook(t, "third"))
+	rig.save(t, 3, contentPreviewBook(t, "fourth"))
+	code, out := last(rig.owner)
+	if code != 200 || out.State != "pending" || out.Version != "4" || out.Body != nil || out.Last == nil || out.Last.Version != "2" || !strings.Contains(string(out.Last.Body), "private") {
+		t.Fatalf("%d %+v", code, out)
+	}
+	if _, out := rig.get(t, rig.owner); out.State != "pending" || out.Last != nil {
+		t.Fatalf("a card did not ask for it: %+v", out)
+	}
+	// The one who holds it hears that they may keep it, and gets another one whole.
+	if _, out := rig.last(rig.owner, "2"); out.Last == nil || out.Last.Version != "2" || out.Last.Body != nil {
+		t.Fatalf("held: %+v", out.Last)
+	}
+	if _, out := rig.last(rig.owner, "1"); out.Last == nil || out.Last.Version != "2" || out.Last.Body == nil {
+		t.Fatalf("another one held: %+v", out.Last)
+	}
+	// Without version history there is no earlier look either.
+	craftNativeEnableVersionHistory(t, rig.db, false)
+	for _, held := range []string{"", "2"} {
+		if _, out := rig.last(rig.owner, held); out.State != "pending" || out.Last != nil {
+			t.Fatalf("history is off: %+v", out.Last)
+		}
+	}
+	craftNativeEnableVersionHistory(t, rig.db, true)
+	// Whoever sees only the shared version learns of no other one, prepared or not.
+	mustExec(t, rig.db, `UPDATE artifact_version_heads SET shared_version=3 WHERE page_id='native-page'`)
+	for _, level := range []string{"read", "comment"} {
+		reader := craftNativePreviewPeer(t, rig.pagesTransferRig, level)
+		if code, out := last(reader); code != 200 || out.State != "pending" || out.Version != "3" || out.Last != nil {
+			t.Fatalf("%s: %d %+v", level, code, out)
+		}
+	}
+	// Nobody else gets anything: no right to the page, only an administrator's
+	// right, or no sign-in at all, as behind a client's link.
+	for name, ctx := range map[string]context.Context{
+		"member": craftNativeVersionsMember(t, rig.pagesTransferRig, "last-member", "Member", "MEMBER", ""),
+		"admin":  craftNativeVersionsMember(t, rig.pagesTransferRig, "last-admin", "Admin", "ADMIN", ""),
+		"nobody": context.WithValue(t.Context(), ctxWorkspaceID, rig.wsID),
+	} {
+		if code, out := last(ctx); code != 404 || out.Last != nil {
+			t.Fatalf("%s: %d %+v", name, code, out)
+		}
+	}
+	rig.work(t)
+	if _, out := last(rig.owner); out.State != "ready" || out.Last != nil || !strings.Contains(string(out.Body), "fourth") {
+		t.Fatalf("prepared: %+v", out)
+	}
+	// The right to it goes with the session.
+	rig.save(t, 4, contentPreviewBook(t, "fifth"))
+	if _, out := last(rig.owner); out.Last == nil || out.Last.Version != "4" {
+		t.Fatalf("the newest earlier one: %+v", out)
+	}
+	mustExec(t, rig.db, `UPDATE user_sessions SET revoked_at='2026-10-28T00:00:00Z' WHERE user_id=?`, rig.userID)
+	if code, out := last(rig.owner); code != 404 || out.Last != nil {
+		t.Fatalf("revoked session: %d %+v", code, out)
+	}
+}
+
+func (rig contentPreviewRig) last(ctx context.Context, held string) (int, contentPreviewResponse) {
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/pages/@native-page/preview?last=1&held="+held, nil).WithContext(ctx)
+	r.SetPathValue("slug", "@native-page")
+	w := httptest.NewRecorder()
+	rig.d.contentPreview(w, r)
+	var out contentPreviewResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	return w.Code, out
+}
+
+// An editor whose right is narrowed to the shared version while they wait keeps
+// a 200, but no longer the look of a version they may not read.
+func TestContentPreviewLastKnownLookEndsWithTheRightToHistory(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	craftNativeEnableVersionHistory(t, rig.db, true)
+	rig.ready(t, rig.owner, "2", "private")
+	rig.save(t, 2, contentPreviewBook(t, "third"))
+	editor := craftNativePreviewPeer(t, rig.pagesTransferRig, "write")
+	for _, held := range []string{"", "2"} {
+		if code, out := rig.last(editor, held); code != 200 || out.State != "pending" || out.Last == nil || out.Last.Version != "2" {
+			t.Fatalf("editor: %d %+v", code, out)
+		}
+	}
+	mustExec(t, rig.db, `UPDATE page_grants SET level='read' WHERE page_id='native-page' AND subject_id=?`, UserFromContext(editor).ID)
+	if code, out := rig.last(editor, "2"); code != 200 || out.State != "pending" || out.Version != "1" || out.Last != nil {
+		t.Fatalf("narrowed: %d %+v", code, out)
+	}
+}
+
+// A document for chosen people only gives its earlier look to nobody else, and
+// a guest is refused before the page is read.
+func TestContentPreviewLastKnownLookOfAPrivateDocument(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	craftNativeEnableVersionHistory(t, rig.db, true)
+	rig.ready(t, rig.owner, "2", "private")
+	rig.save(t, 2, contentPreviewBook(t, "third"))
+	mustExec(t, rig.db, `UPDATE pages SET private_audience=1 WHERE id='native-page'`)
+	if code, out := rig.last(rig.owner, ""); code != 200 || out.Last == nil {
+		t.Fatalf("owner: %d %+v", code, out)
+	}
+	reader := craftNativePreviewPeer(t, rig.pagesTransferRig, "read")
+	if code, out := rig.last(reader, "2"); code != 200 && code != 404 || out.Last != nil {
+		t.Fatalf("reader: %d %+v", code, out)
+	}
+	for name, ctx := range map[string]context.Context{
+		"member": craftNativeVersionsMember(t, rig.pagesTransferRig, "private-member", "Member", "MEMBER", ""),
+		"admin":  craftNativeVersionsMember(t, rig.pagesTransferRig, "private-admin", "Admin", "ADMIN", ""),
+	} {
+		if code, out := rig.last(ctx, "2"); code != 404 || out.Last != nil {
+			t.Fatalf("%s: %d %+v", name, code, out)
+		}
+	}
+	mustExec(t, rig.db, `UPDATE workspace_members SET access_mode='restricted' WHERE user_id=?`, UserFromContext(reader).ID)
+	if code, out := rig.last(reader, "2"); code != http.StatusNotFound || out.Last != nil {
+		t.Fatalf("guest: %d %+v", code, out)
+	}
+}
+
+func TestContentPreviewLastKnownLookRequiresMatchingDigest(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	craftNativeEnableVersionHistory(t, rig.db, true)
+	rig.ready(t, rig.owner, "2", "private")
+	rig.save(t, 2, contentPreviewBook(t, "third"))
+	if code, out := rig.last(rig.owner, ""); code != 200 || out.Last == nil || out.Last.Version != "2" {
+		t.Fatalf("expected the prepared preview: %d %+v", code, out)
+	}
+	// SQLite reads the exact "hash" key. Go also accepts a later "Hash"
+	// field, so this manifest makes the two document lookups disagree.
+	mustExec(t, rig.db, `UPDATE artifact_versions SET manifest_json=json_set(manifest_json,
+		'$.files."workbook.xlsx".Hash', ?) WHERE page_id='native-page' AND version=2`, strings.Repeat("a", 64))
+	for _, held := range []string{"", "2"} {
+		if code, out := rig.last(rig.owner, held); code != 200 || out.State != "pending" || out.Last != nil {
+			t.Errorf("mismatched digest with held=%q: %d %+v", held, code, out)
+		}
+	}
+}
+
+// With many versions and no preview of any, the read stays short: it goes
+// through both primary keys and never through every preview.
+func TestContentPreviewLastKnownLookReadsByKey(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	mustExec(t, rig.db, `WITH RECURSIVE n(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+		INSERT INTO artifact_versions(workspace_id,page_id,version,manifest_json,actor,created_at)
+		SELECT workspace_id,page_id,i,replace(manifest_json,json_extract(manifest_json,'$.files."workbook.xlsx".hash'),printf('%064x',i)),actor,created_at FROM artifact_versions,n WHERE page_id='native-page' AND version=2`)
+	mustExec(t, rig.db, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+		INSERT INTO content_previews(workspace_id,source_sha256,renderer,page_id,state,body,created_at,updated_at)
+		SELECT ?,printf('%064x',i+1000000),'sheet/2','native-page','ready','{}','2026-12-25','2026-12-25' FROM n`, rig.wsID)
+	args := []any{rig.wsID, "native-page", 5000, 5000 - contentPreviewLastVersions, "sheet/2"}
+	rows, err := rig.db.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+lastPreviewQuery, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	plan := ""
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan += detail + "\n"
+	}
+	t.Log(plan)
+	if strings.Contains(plan, "SCAN p") || !strings.Contains(plan, "source_sha256=?") || !strings.Contains(plan, "version>? AND version<?") {
+		t.Fatalf("not by key:\n%s", plan)
+	}
+	started := time.Now()
+	for range 20 {
+		var version int64
+		var sha, body string
+		if err := rig.db.QueryRowContext(t.Context(), lastPreviewQuery, args...).Scan(&version, &sha, &body); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("version %d: %v", version, err)
+		}
+	}
+	t.Logf("no match, 5000 versions and 5000 previews: %v each", time.Since(started)/20)
+}
+
+// Many saves make one preview, once the person stops editing.
+func TestContentPreviewIsMadeWhenEditingEnds(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	m := rig.d.human
+	token, _ := craftNativeIssued(t, m, rig.owner)
+	if w := craftNativeLeaseCall(m, rig.owner, token, "native-page", "acquire", `{}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	rig.save(t, 2, contentPreviewBook(t, "third"))
+	rig.save(t, 3, contentPreviewBook(t, "fourth"))
+	if n := len(rig.d.previews.queue) + len(rig.d.previews.edited); n != 0 {
+		t.Fatalf("a save asked for %d previews", n)
+	}
+	// The one who releases is gone right after; the work is the worker's.
+	leaving, gone := context.WithCancel(rig.owner)
+	w := craftNativeLeaseCall(m, leaving, token, "native-page", "release", `{"generation":"1"}`)
+	gone()
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if n := len(rig.d.previews.edited); n != 1 {
+		t.Fatalf("the end of editing asked for %d previews", n)
+	}
+	// A full list keeps nobody waiting.
+	for range contentPreviewQueue + 1 {
+		rig.d.previews.editingEnded(mooring.EditLeaseScope{WorkspaceID: rig.wsID, ArtifactID: "native-page"}, craftapps.Sheet)
+	}
+	rig.work(t)
+	if code, out := rig.get(t, rig.owner); code != 200 || out.State != "ready" || out.Version != "4" || !strings.Contains(string(out.Body), "fourth") {
+		t.Fatalf("%d %+v", code, out)
 	}
 }
 

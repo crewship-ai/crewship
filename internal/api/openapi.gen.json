@@ -9956,6 +9956,27 @@
             "description": "What the page is: sheet, word, pdf, cad, fig, app, dashboard or other. New kinds may be added.",
             "type": "string"
           },
+          "last": {
+            "properties": {
+              "body": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ContentPreviewSheet"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ContentPreviewPicture"
+                  }
+                ]
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "version"
+            ],
+            "type": "object"
+          },
           "renderer": {
             "description": "What prepared the body, with its version, such as sheet/1.",
             "type": "string"
@@ -191002,7 +191023,7 @@
     },
     "/api/v1/pages/{slug}/preview": {
       "get": {
-        "description": "Read the small prepared preview a card draws: for a Sheet, up to 12 rows and 6 columns of its first visible worksheet as text, with the saved values of formulas. The page is checked on every request and the server picks the version: the latest for a caller who may read it, otherwise the shared one. Every refusal is the same 404. The workspace administrator's right to read other people's content is not used, so nothing is audited. state is pending until the preview is prepared (ask again after retry_after_ms), unsupported when this kind has none, failed for an unreadable file. slide asks for one slide of a presentation to read, counted from 1 without the hidden ones; it is unsupported for a caller who may not read the whole document.",
+        "description": "Read the small prepared preview a card draws: for a Sheet, up to 12 rows and 6 columns of its first visible worksheet as text, with the saved values of formulas. The page is checked on every request and the server picks the version: the latest for a caller who may read it, otherwise the shared one. Every refusal is the same 404. The workspace administrator's right to read other people's content is not used, so nothing is audited. state is pending until the preview is prepared (ask again after retry_after_ms), unsupported when this kind has none, failed for an unreadable file. With last=1 a pending answer also has the newest earlier preview in last, if there is one, the workspace shows version history and the caller may read the whole document; never for a PDF, whose new version may be a redacted one. held names the version whose preview the caller already has: when last is that one, it comes without body. A caller that gets no last drops what it held. slide asks for one slide of a presentation to read, counted from 1 without the hidden ones; it is unsupported for a caller who may not read the whole document.",
         "operationId": "get_api_v1_pages_slug_preview",
         "parameters": [
           {

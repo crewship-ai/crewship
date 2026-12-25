@@ -452,6 +452,9 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 		// Who edits changed: every open editor of the document shows it now.
 		m.agentVersions.signal(entry.scope)
 	}
+	if operation == "release" && m.released != nil {
+		m.released(entry.scope, entry.application)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, m.leaseView(r, entry, l))
 }

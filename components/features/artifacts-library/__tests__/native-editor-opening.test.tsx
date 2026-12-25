@@ -40,6 +40,17 @@ it("shows the last preview from the click until the editor has drawn, on one sur
   expect(drawn()).toBeNull()
 })
 
+it("keeps the look before the last save on the screen while its own picture is still being made", async () => {
+  m.preview = { state: "pending", retryAfterMs: 2000, last: picture }
+  show()
+  expect(drawn()?.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA")
+  await answer({ enabled: true, can_edit: true })
+  status({ opening: true })
+  expect(drawn()).not.toBeNull()
+  status({ ready: true })
+  expect(drawn()).toBeNull()
+})
+
 it("says one line, and only after a moment", async () => {
   show()
   await answer({ enabled: true, can_edit: true })

@@ -18,6 +18,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifacts/appkit"
 	"github.com/crewship-ai/crewship/internal/contentpreview"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -32,10 +33,26 @@ type contentPreviewResponse struct {
 	Renderer     string          `json:"renderer,omitempty"`
 	RetryAfterMS int             `json:"retry_after_ms,omitempty"`
 	Body         json.RawMessage `json:"body,omitempty"`
+	// Last is what the document looked like before, while the preview of the
+	// version this reader sees is still being made. Only for ?last=1.
+	Last *contentPreviewLast `json:"last,omitempty"`
 
 	// app is the body of an App until its pictures are read, which happens
 	// after the read transaction.
 	app *appPreviewContent
+}
+
+type contentPreviewLast struct {
+	Version string `json:"version"`
+	// Body is left out when the reader said that they hold this version's.
+	Body json.RawMessage `json:"body,omitempty"`
+}
+
+// lastLookAsk is what a reader asks about the last known look: whether they
+// want it, and the version they already hold.
+type lastLookAsk struct {
+	want bool
+	held string
 }
 
 type appPreviewContent struct {
@@ -68,6 +85,12 @@ func (out contentPreviewResponse) tag() (string, error) {
 // without content. The tag is compared only after all the checks, with what
 // this reader would get now; it never selects content.
 //
+// last=1 asks for the last known look while the preview is being made: the
+// preview of an earlier version, for those who may read the whole document and
+// so its history too, while the workspace shows version history, and never for
+// a PDF (contentPreviewMaker.noLast). held names the version whose look the
+// reader has: every answer says again whether they may keep it.
+//
 // slide asks for one slide of a presentation to read, for those who may read
 // the whole document. Hidden slides are not counted.
 //
@@ -89,7 +112,7 @@ func (d *craftNativeDocumentsHTTP) contentPreview(w http.ResponseWriter, r *http
 		return
 	}
 	defer tx.Rollback()
-	out, source, err := d.readContentPreview(r.Context(), tx, WorkspaceIDFromContext(r.Context()), r.PathValue("slug"), r.URL.Query().Get("slide"))
+	out, source, err := d.readContentPreview(r.Context(), tx, WorkspaceIDFromContext(r.Context()), r.PathValue("slug"), r.URL.Query().Get("slide"), lastLookAsk{r.URL.Query().Get("last") == "1", r.URL.Query().Get("held")})
 	switch {
 	case errors.Is(err, sql.ErrNoRows), errors.Is(err, errCraftNativeAccess), errors.Is(err, errContentCredentialNotCurrent), errors.Is(err, errContentCredentialScope):
 		replyError(w, 404, "page not found")
@@ -233,7 +256,7 @@ func previewVersion(ctx context.Context, tx *sql.Tx, workspaceID, pageID string,
 
 // readContentPreview answers for one reader. A returned source is content
 // whose preview is to be made.
-func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *sql.Tx, workspaceID, slug, slide string) (contentPreviewResponse, *contentPreviewSource, error) {
+func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *sql.Tx, workspaceID, slug, slide string, last lastLookAsk) (contentPreviewResponse, *contentPreviewSource, error) {
 	h := d.human.pages
 	out := contentPreviewResponse{State: "unsupported"}
 	ctx, rec, latest, err := d.previewReader(ctx, tx, workspaceID, slug)
@@ -308,6 +331,15 @@ func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *s
 	}
 	if number == 0 {
 		missing, err := stored(renderer)
+		if err == nil && last.want && latest && !maker.noLast && out.State == "pending" {
+			var history bool
+			if history, err = featureflags.IsEnabledWith(ctx, tx, workspaceID, CraftVersionHistoryFlag); err == nil && history {
+				out.Last, err = lastPreview(ctx, tx, maker, workspaceID, rec.ID, renderer, version)
+			}
+			if out.Last != nil && out.Last.Version == last.held {
+				out.Last.Body = nil
+			}
+		}
 		return out, missing, err
 	}
 	// The first slide says how many there are, so no other is asked for before.
@@ -325,6 +357,36 @@ func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *s
 	}
 	missing, err = stored(renderer + contentPreviewSlide + strconv.Itoa(number))
 	return out, missing, err
+}
+
+// contentPreviewLastVersions is how far back lastPreview looks.
+const contentPreviewLastVersions = 200
+
+// lastPreviewQuery walks the versions back by the primary key and looks each
+// one's own document up by the previews' primary key.
+const lastPreviewQuery = `SELECT d.version,p.source_sha256,p.body FROM (
+		SELECT v.version,v.workspace_id,(SELECT json_extract(f.value,'$.hash') FROM json_each(v.manifest_json,'$.files') f WHERE f.key=json_extract(v.manifest_json,'$.entry_point')) AS sha
+		FROM artifact_versions v WHERE v.workspace_id=? AND v.page_id=? AND v.version<? AND v.version>=? ORDER BY v.version DESC) d
+	CROSS JOIN content_previews p ON p.workspace_id=d.workspace_id AND p.source_sha256=d.sha AND p.renderer=? AND p.state='ready'
+	ORDER BY d.version DESC LIMIT 1`
+
+// lastPreview is the newest prepared preview of a version before this one, or
+// nil. The caller has checked that the reader may read every version.
+func lastPreview(ctx context.Context, tx *sql.Tx, maker *contentPreviewMaker, workspaceID, pageID, renderer string, before int64) (*contentPreviewLast, error) {
+	var version int64
+	var previewSHA, body string
+	err := tx.QueryRowContext(ctx, lastPreviewQuery, workspaceID, pageID, before, before-contentPreviewLastVersions, renderer).Scan(&version, &previewSHA, &body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// The preview must match the document as read by the version parser.
+	if sha, err := maker.versionSHA256(ctx, tx, workspaceID, pageID, version); err != nil || sha == "" || sha != previewSHA {
+		return nil, err
+	}
+	return &contentPreviewLast{strconv.FormatInt(version, 10), json.RawMessage(body)}, nil
 }
 
 // appPreviewBody is the page an App opens on, as data: the client draws it in
