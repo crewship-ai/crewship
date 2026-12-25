@@ -144,6 +144,91 @@ func TestContentPreviewFollowsTheReadersVersion(t *testing.T) {
 	}
 }
 
+// While the preview of a new version is made, its reader may ask for the last known look.
+func TestContentPreviewLastKnownLook(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	last := func(ctx context.Context) (int, contentPreviewResponse) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/pages/@native-page/preview?last=1", nil).WithContext(ctx)
+		r.SetPathValue("slug", "@native-page")
+		w := httptest.NewRecorder()
+		rig.d.contentPreview(w, r)
+		var out contentPreviewResponse
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	if _, out := last(rig.owner); out.State != "pending" || out.Last != nil {
+		t.Fatalf("nothing was prepared yet: %+v", out)
+	}
+	rig.ready(t, rig.owner, "2", "private")
+	rig.save(t, 2, contentPreviewBook(t, "third"))
+	rig.save(t, 3, contentPreviewBook(t, "fourth"))
+	code, out := last(rig.owner)
+	if code != 200 || out.State != "pending" || out.Version != "4" || out.Body != nil || out.Last == nil || out.Last.Version != "2" || !strings.Contains(string(out.Last.Body), "private") {
+		t.Fatalf("%d %+v", code, out)
+	}
+	if _, out := rig.get(t, rig.owner); out.State != "pending" || out.Last != nil {
+		t.Fatalf("a card did not ask for it: %+v", out)
+	}
+	// Whoever sees only the shared version learns of no other one, prepared or not.
+	mustExec(t, rig.db, `UPDATE artifact_version_heads SET shared_version=3 WHERE page_id='native-page'`)
+	for _, level := range []string{"read", "comment"} {
+		reader := craftNativePreviewPeer(t, rig.pagesTransferRig, level)
+		if code, out := last(reader); code != 200 || out.State != "pending" || out.Version != "3" || out.Last != nil {
+			t.Fatalf("%s: %d %+v", level, code, out)
+		}
+	}
+	// Nobody else gets anything: no right to the page, only an administrator's
+	// right, or no sign-in at all, as behind a client's link.
+	for name, ctx := range map[string]context.Context{
+		"member": craftNativeVersionsMember(t, rig.pagesTransferRig, "last-member", "Member", "MEMBER", ""),
+		"admin":  craftNativeVersionsMember(t, rig.pagesTransferRig, "last-admin", "Admin", "ADMIN", ""),
+		"nobody": context.WithValue(t.Context(), ctxWorkspaceID, rig.wsID),
+	} {
+		if code, out := last(ctx); code != 404 || out.Last != nil {
+			t.Fatalf("%s: %d %+v", name, code, out)
+		}
+	}
+	rig.work(t)
+	if _, out := last(rig.owner); out.State != "ready" || out.Last != nil || !strings.Contains(string(out.Body), "fourth") {
+		t.Fatalf("prepared: %+v", out)
+	}
+	// The right to it goes with the session.
+	rig.save(t, 4, contentPreviewBook(t, "fifth"))
+	if _, out := last(rig.owner); out.Last == nil || out.Last.Version != "4" {
+		t.Fatalf("the newest earlier one: %+v", out)
+	}
+	mustExec(t, rig.db, `UPDATE user_sessions SET revoked_at='2026-10-28T00:00:00Z' WHERE user_id=?`, rig.userID)
+	if code, out := last(rig.owner); code != 404 || out.Last != nil {
+		t.Fatalf("revoked session: %d %+v", code, out)
+	}
+}
+
+// Many saves make one preview, once the person stops editing.
+func TestContentPreviewIsMadeWhenEditingEnds(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	m := rig.d.human
+	token, _ := craftNativeIssued(t, m, rig.owner)
+	if w := craftNativeLeaseCall(m, rig.owner, token, "native-page", "acquire", `{}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	rig.save(t, 2, contentPreviewBook(t, "third"))
+	rig.save(t, 3, contentPreviewBook(t, "fourth"))
+	if n := len(rig.d.previews.queue); n != 0 {
+		t.Fatalf("a save asked for %d previews", n)
+	}
+	if w := craftNativeLeaseCall(m, rig.owner, token, "native-page", "release", `{"generation":"1"}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if n := len(rig.d.previews.queue); n != 1 {
+		t.Fatalf("the end of editing asked for %d previews", n)
+	}
+	rig.work(t)
+	if code, out := rig.get(t, rig.owner); code != 200 || out.State != "ready" || out.Version != "4" || !strings.Contains(string(out.Body), "fourth") {
+		t.Fatalf("%d %+v", code, out)
+	}
+}
+
 func TestContentPreviewWithoutASharedVersion(t *testing.T) {
 	rig := newContentPreviewRig(t)
 	mustExec(t, rig.db, `UPDATE artifact_version_heads SET shared_version=0 WHERE page_id='native-page'`)

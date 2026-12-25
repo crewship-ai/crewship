@@ -17,6 +17,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/contentpreview"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftengine"
+	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/quiesce"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -25,8 +26,9 @@ import (
 // into the small data a card draws (internal/contentpreview), and
 // content_preview_route.go serves it.
 //
-// A preview is made when somebody first asks for it, not on every save: a Sheet
-// edited live saves versions all the time and most of them are never drawn.
+// A preview is made when somebody first asks for it or a person stops editing,
+// not on every save: a Sheet edited live saves versions all the time and most of
+// them are never drawn.
 // The request itself never prepares and never writes. It hands the digest to
 // the worker and answers "pending". The worker does one job at a time, holds no
 // transaction while it works, and records every state, so a restart continues
@@ -89,6 +91,10 @@ type contentPreviewMaker struct {
 	// entries are the names a version stores the document under.
 	entries []string
 	version string // of the renderer, as "sheet/2"
+	// noLast keeps the preview of an earlier version from standing in for a new
+	// one. A PDF is redacted in its editor, which the server cannot tell from
+	// any other save, and what was removed must not come back on the screen.
+	noLast bool
 	// render needs no engine; draw does, and its previews are made again when
 	// the engine changes. One of them is set.
 	render func(context.Context, []byte) ([]byte, error)
@@ -138,7 +144,7 @@ func newContentPreviews(db *sql.DB, logger *slog.Logger, engine func(app string)
 		kinds: []*contentPreviewMaker{
 			{kind: "sheet", app: craftapps.Sheet, entries: []string{"workbook.xlsx", "workbook.xlsm"}, version: contentpreview.SheetRenderer, render: contentpreview.RenderSheet, timeout: contentPreviewJobTimeout},
 			{kind: "fig", app: craftapps.Fig, entries: []string{"document.figcraft"}, version: contentpreview.FigRenderer, render: contentpreview.RenderFig, timeout: contentPreviewJobTimeout},
-			{kind: "pdf", app: craftapps.PDF, entries: []string{"document.pdf"}, version: contentpreview.PDFRenderer, draw: contentpreview.RenderPDF, timeout: contentPreviewEngineTimeout},
+			{kind: "pdf", app: craftapps.PDF, entries: []string{"document.pdf"}, version: contentpreview.PDFRenderer, noLast: true, draw: contentpreview.RenderPDF, timeout: contentPreviewEngineTimeout},
 			{kind: "word", app: craftapps.Word, entries: []string{"document.json"}, version: contentpreview.WordRenderer, draw: contentpreview.RenderWord, timeout: contentPreviewEngineTimeout},
 			{kind: "presentation", app: craftapps.Deck, entries: []string{"document.pptx"}, version: contentpreview.PresentationRenderer, draw: contentpreview.RenderPresentation, slide: contentpreview.RenderSlide, timeout: contentPreviewEngineTimeout},
 			{kind: "cad", app: craftapps.CAD, entries: []string{"document.dxf"}, version: contentpreview.CADRenderer, draw: contentpreview.RenderCAD, timeout: contentPreviewEngineTimeout},
@@ -158,6 +164,38 @@ func (p *contentPreviews) request(s contentPreviewSource) {
 	case p.queue <- s:
 	default:
 		p.queued.Delete(s)
+	}
+}
+
+// prepareReleased has the preview of the last saved version made as soon as a
+// person stops editing, once for all the saves before. Whoever opens the
+// document next then finds it. It decides nothing: reading the preview does.
+func (d *craftNativeDocumentsHTTP) prepareReleased(ctx context.Context, scope mooring.EditLeaseScope, app string) {
+	p := d.previews
+	if p == nil || !p.enabled {
+		return
+	}
+	for _, maker := range p.kinds {
+		if maker.app != app {
+			continue
+		}
+		renderer, _ := p.renderer(maker)
+		if renderer == "" {
+			return
+		}
+		sha := ""
+		var version int64
+		err := p.db.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, scope.WorkspaceID, scope.ArtifactID).Scan(&version)
+		if err == nil {
+			sha, err = maker.versionSHA256(ctx, p.db, scope.WorkspaceID, scope.ArtifactID, version)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			p.logger.Warn("content preview after editing", "page", scope.ArtifactID, "error", err)
+		}
+		if sha != "" {
+			p.request(contentPreviewSource{workspaceID: scope.WorkspaceID, pageID: scope.ArtifactID, sha256: sha, renderer: renderer})
+		}
+		return
 	}
 }
 
