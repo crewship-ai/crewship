@@ -90,10 +90,10 @@ func (p *Provider) CreateSandbox(ctx context.Context, spec provider.SandboxSpec)
 		if !cerrdefs.IsInvalidArgument(err) && !cerrdefs.IsConflict(err) && !cerrdefs.IsAlreadyExists(err) && !cerrdefs.IsNotFound(err) && !cerrdefs.IsPermissionDenied(err) && !cerrdefs.IsUnauthorized(err) {
 			if cleanupErr := p.cleanupLostSandbox(spec, name, attempt); cleanupErr != nil {
 				p.logger.Warn("offline sandbox failure", "phase", "cleanup", "field", "LostSandbox")
-				return provider.SandboxRef{}, fmt.Errorf("sandbox create: %w (cleanup unconfirmed)", err)
+				return provider.SandboxRef{}, fmt.Errorf("%w (cleanup unconfirmed)", &provider.SandboxError{Phase: "create", Field: "ContainerCreate", Err: err})
 			}
 		}
-		return provider.SandboxRef{}, fmt.Errorf("sandbox create: %w", err)
+		return provider.SandboxRef{}, &provider.SandboxError{Phase: "create", Field: "ContainerCreate", Err: err}
 	}
 	ref := provider.SandboxRef{ID: spec.ID, RuntimeID: created.ID, ImageID: spec.ImageID}
 	createdState, auditErr := p.ownedSandbox(ctx, ref)
@@ -251,11 +251,11 @@ func sandboxDenied(field string) error {
 // A socket name or the expanded drop list cannot identify an engine.
 // Recheck the engine and the immutable container on every privileged decision.
 func (p *Provider) auditSandbox(ctx context.Context, runtimeID string, c container.InspectResponse) error {
-	h := c.HostConfig
-	if h == nil || (slices.Contains(h.CapDrop, "ALL") && h.PidMode == "" && h.UTSMode == "") {
-		return auditOfflineSandbox(c)
+	podman, err := dockerutil.DetectPodman(ctx, p.client)
+	if err != nil {
+		return sandboxDenied("ServerVersion.Components")
 	}
-	if !dockerutil.IsPodman(ctx, p.client) {
+	if !podman {
 		return auditOfflineSandbox(c)
 	}
 	if err := auditSandboxConfig(c, true); err != nil {

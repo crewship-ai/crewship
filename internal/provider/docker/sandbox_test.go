@@ -95,6 +95,9 @@ func TestSandboxCreationPreservesHomeInstalledTools(t *testing.T) {
 	started := false
 	p, close := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/version"):
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]any{"Components": []any{map[string]string{"Name": "Engine"}}})
 		case strings.Contains(r.URL.Path, "/images/"):
 			json.NewEncoder(w).Encode(map[string]any{"Id": sandboxTestSpec().ImageID, "Config": map[string]any{}})
 		case strings.HasSuffix(r.URL.Path, "/containers/create"):
@@ -301,6 +304,7 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 	}{
 		{"podman", true},
 		{"compat defaults", true},
+		{"ALL without proof", false},
 		{"malformed", false},
 		{"docker", false},
 		{"unknown engine", false},
@@ -356,6 +360,9 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 					h.PidMode = "private"
 					h.UTSMode = "private"
 					switch tc.name {
+					case "ALL without proof":
+						h.CapDrop = []string{"ALL"}
+						fallthrough
 					case "compat defaults":
 						h.PidMode = ""
 						h.UTSMode = ""
@@ -396,7 +403,7 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 					case "malformed":
 						w.Write([]byte("{"))
 						return
-					case "missing proof":
+					case "missing proof", "ALL without proof":
 						w.WriteHeader(404)
 						return
 					case "wrong ID":

@@ -1,1 +1,1 @@
-- **Offline CLI qualification checks Podman’s native capability sets** when the Docker-compatible API expands the dropped capabilities. Missing evidence still blocks the probe. Failure logs identify the phase and field without recording command output or environment values.
+- **Offline CLI qualification checks Podman’s native capability sets** before starting the sandbox and before each command. Missing evidence still blocks the probe. Failure logs identify the phase and field without recording command output or environment values.

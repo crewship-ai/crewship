@@ -23,7 +23,7 @@ type SandboxError struct {
 }
 
 func (e *SandboxError) Error() string {
-	return "sandbox " + e.Phase + ": " + e.Field + ": " + e.Err.Error()
+	return "sandbox " + e.Phase + ": " + e.Field
 }
 func (e *SandboxError) Unwrap() error { return e.Err }
 
