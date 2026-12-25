@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	goapi "github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/sheetedit"
 	"github.com/crewship-ai/crewship/internal/sheetproof"
@@ -175,7 +176,7 @@ func TestRealEngineTimeOfRows(t *testing.T) {
 			t.Logf("%d rows: %v", n, err)
 			continue
 		}
-		request, err := sheetedit.Parse([]byte(`{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":5}],"cells":[{"at":"A5","values":[["nová",2,3,"=B5*C5"]]}]}]}`), nil)
+		request, err := sheetedit.Parse([]byte(`{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":5}],"cells":[{"at":"A5","values":[["nová",2,3,"=B5*C5"]]}]}]}`), goapi.CraftAgentFormulaRefusal)
 		if err != nil {
 			t.Fatal(err)
 		}
