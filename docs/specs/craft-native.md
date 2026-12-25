@@ -1074,7 +1074,7 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   the agent itself saved to its output folder; the agent's guides forbid that. A repeated request
   leaves out `files` the run may no longer read, and then `warnings`.
   `craftagent.ReadPictures`
-  takes whole PNG and JPEG files, 10 MiB each, 24 MiB and 64 million pixels in
+  takes whole PNG and JPEG files, 10 MiB each, 24 MiB and 64,000,000 pixels in
   one call. WordCraft compares the embedded file with the source byte for byte.
 - **Writes**: `base_version` and `request_id` are required. The Service checks
   the head (`version_moved`) and the consent version (`consent_stale`), runs the

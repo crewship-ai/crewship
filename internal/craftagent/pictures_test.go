@@ -29,6 +29,7 @@ func TestReadPicturesChecksWhatAFileIs(t *testing.T) {
 	bent[45] ^= 1
 	files := map[string][]byte{
 		"png": p.Bytes(), "jpg": j.Bytes(), "short": p.Bytes()[:p.Len()-20], "bent": bent, "short.jpg": j.Bytes()[:j.Len()-2],
+		"half": sized(8000, 4000), "pixel": sized(1, 1),
 		"large": sized(7000, 7000), "huge": sized(50000, 50000), "svg": []byte("<svg/>"), "logo.png": []byte("%PDF-1.7"),
 		"gif": []byte("GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"),
 	}
@@ -43,9 +44,12 @@ func TestReadPicturesChecksWhatAFileIs(t *testing.T) {
 	if err != nil || len(got) != 3 || got[0].Width != 30 || got[0].Height != 20 || got[1].Data != nil || got[2].Height != 9 || !bytes.Equal(got[2].Data, j.Bytes()) {
 		t.Fatalf("%+v %v", got, err)
 	}
+	if _, err := ReadPictures(ctx, []string{"half", "half"}); err != nil {
+		t.Fatalf("64,000,000 pixels should fit: %v", err)
+	}
 	for sources, want := range map[string]string{
 		"short": "cut short", "bent": "damaged", "short.jpg": "cut short", "svg": "Convert it", "logo.png": "Convert it", "gif": "Convert it",
-		"huge": "Make it smaller", "large large": "together",
+		"huge": "Make it smaller", "large large": "together", "half half pixel": "64 million",
 	} {
 		_, err := ReadPictures(ctx, strings.Fields(sources))
 		if r := AsRefusal(err); err == nil || r.Reason != ReasonInvalid || !strings.Contains(fmt.Sprint(r.Detail), want) {
