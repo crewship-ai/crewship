@@ -36,6 +36,7 @@ func TestPublicAccountSetupStatus(t *testing.T) {
 }
 
 func TestPublicAccountInitWithoutSecrets(t *testing.T) {
+	guardCLIState(t)
 	for _, format := range []string{"json", "ndjson", "yaml", "quiet"} {
 		t.Run(format, func(t *testing.T) {
 			stub := covSetupCli5(t)
