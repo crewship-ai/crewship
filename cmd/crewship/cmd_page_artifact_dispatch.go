@@ -276,7 +276,7 @@ func artifactJSONRequest(client *cli.Client, method, path string, body any, out 
 	if method == http.MethodGet {
 		resp, err = client.Get(path)
 	} else {
-		resp, err = client.Post(path, body)
+		resp, err = client.WithoutPostReplay().Post(path, body)
 	}
 	if err != nil {
 		return err

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -44,10 +45,28 @@ func newPageArtifactCommentCommand() *cobra.Command {
 		if wait {
 			return artifactCommentDispatch(cmd, "project", args[0], body, timeout)
 		}
-		if body.SendToAgent && os.Getenv("CREWSHIP_AGENT_TOKEN") == "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), "task queued; it starts when its source chat receives the task message — pass --wait to send it now, or use `crewship run --artifact-target`")
+		path := "/api/v1/pages/" + pagePathEscape(args[0]) + "/artifact/comments"
+		if !body.SendToAgent || os.Getenv("CREWSHIP_AGENT_TOKEN") != "" {
+			return artifactCLIRequest(cmd, "POST", path, body)
 		}
-		return artifactCLIRequest(cmd, "POST", "/api/v1/pages/"+pagePathEscape(args[0])+"/artifact/comments", body)
+		client, err := pageClient()
+		if err != nil {
+			return err
+		}
+		var raw json.RawMessage
+		if err := artifactJSONRequest(client.WithContext(cmd.Context()), "POST", path, body, &raw); err != nil {
+			var apiErr *cli.APIError
+			if errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 {
+				return err
+			}
+			return cli.WithExitCode(errors.New("Task submission unconfirmed. Check the comments before trying again."), cli.ExitCodeFor(err))
+		}
+		var receipt artifactQueuedComment
+		if json.Unmarshal(raw, &receipt) != nil || receipt.ID == "" || receipt.Version != body.Version || receipt.Status != "pending" {
+			return errors.New("Task submission unconfirmed. Check the comments before trying again.")
+		}
+		fmt.Fprintln(cmd.ErrOrStderr(), "task queued. It starts when its source chat receives the task message. Pass --wait to send it now, or use `crewship run --artifact-target`.")
+		return pageEmitMachine(resolvedFormatter(cmd), raw, "{}")
 	}}
 	cmd.Flags().Int64("version", 0, "Exact selected project version")
 	cmd.Flags().String("path", "", "Canonical file path in that version")
