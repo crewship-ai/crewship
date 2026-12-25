@@ -27,6 +27,7 @@ vi.mock("../workbook-editor-host", () => ({
 
 import { FileCraftEditorHost } from "../file-craft-editor-host"
 import { routeCraftAgentStreamEvent } from "@/lib/mooring/craft-agent-tools"
+import { NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
 import { NativeSaveError, type NativeSaveFailure } from "@/lib/mooring/single-editor-save"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
 
@@ -544,5 +545,100 @@ describe("a save of a Craft file that did not become a version", () => {
     send({ type: "dirty", dirty: true })
     open()
     expect(await screen.findByRole("menuitem", { name: "Download saved version 1, without your unsaved changes" })).toBeInTheDocument()
+  })
+})
+
+describe("the connection of a Craft file ends while the app holds unsaved changes", () => {
+  let close: (cause: unknown) => void
+  const open = async (dirty = true) => {
+    m.client.events.mockImplementation((_signal: unknown, onEvent: typeof events) => { events = onEvent; return new Promise((_, reject) => { close = reject }) })
+    const view = await mounted()
+    if (dirty) view.send({ type: "dirty", dirty: true })
+    return view
+  }
+  const frame = () => document.querySelector("[data-frame]")
+  const button = (name: string) => screen.queryByRole("button", { name })
+  const text = () => screen.getByRole("status").textContent
+  const save = { type: "save", bytes: new Uint8Array([7, 8, 9]).buffer }
+  const ENDS: [string, () => void, string][] = [
+    ["the stream closes", () => close(Error("native_stream_unavailable")), "The connection was closed."],
+    ["the session is retired and the draft may stay", () => events!("session_retired", { delivery: "stopped", reason: "write_revoked", draft: "retain" }), "The editing session ended."],
+  ]
+
+  it.each(ENDS)("keeps the editor and says where the changes are: %s", async (_, cut, reason) => {
+    const { statuses, leaveRef } = await open()
+    await act(async () => cut())
+    expect(frame()).toBeInTheDocument()
+    expect(text()).toBe(`${reason} Your changes are only in this window. Save in the app, then download your version.`)
+    expect(leaveWarns()).toBe(true)
+    expect(statuses.at(-1)).toMatchObject({ dirty: true, editing: false, holderIsMe: false })
+    await expect(leaveRef.current!()).resolves.toEqual({ state: "unsaved", reason: "not-saved-in-app" })
+  })
+
+  it("keeps the editor when the access is not confirmed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await open()
+      m.client.reauthorize.mockRejectedValue(Error("native_session_unavailable"))
+      await act(async () => { await vi.advanceTimersByTimeAsync(NATIVE_REAUTHORIZE_INTERVAL_MS) })
+      expect(frame()).toBeInTheDocument()
+      expect(text()).toContain("Editor access was not confirmed. Your changes are only in this window.")
+    } finally { vi.useRealTimers() }
+  })
+
+  it("hands over the file of the app's own Save, sends nothing, and drops it after another edit", async () => {
+    const { send } = await open()
+    await act(async () => close(Error("closed")))
+    expect(port.postMessage.mock.calls.map(c => c[0]).filter(x => x.type === "set-access").at(-1)).toMatchObject({ readOnly: false })
+    expect(button("Download my version")).toBeNull()
+    send(save)
+    send({ type: "dirty", dirty: false }) // the app counts its file as saved
+    expect(text()).toBe("The connection was closed. Your changes are only in this window. Download your version before you leave.")
+    let file: Blob | undefined
+    URL.createObjectURL = vi.fn(b => { file = b as Blob; return "blob:x" }); URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+    fireEvent.click(button("Download my version")!)
+    expect(file!.size).toBe(3)
+    expect(m.client.save).not.toHaveBeenCalled()
+    expect(leaveWarns()).toBe(true)
+    send({ type: "dirty", dirty: true })
+    expect(button("Download my version")).toBeNull()
+    send({ type: "save-refused", reason: "too_large" })
+    expect(text()).toContain("The file is over 32 MiB and cannot be downloaded here.")
+  })
+
+  it("offers the file of a save that was on its way, and says it is not confirmed", async () => {
+    const { send } = await open()
+    m.client.save.mockImplementationOnce(() => new Promise(() => {}))
+    send(save)
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    await act(async () => close(Error("closed")))
+    expect(text()).toBe("The connection was closed. The last save is not confirmed. Your changes are only in this window. Download your version before you leave.")
+    expect(button("Download my version")).not.toBeNull()
+  })
+
+  it("gives nothing of the server's any more: no newer version, no history, no saved file", async () => {
+    await open()
+    await act(async () => close(Error("closed")))
+    const before = m.client.read.mock.calls.length
+    await act(async () => { publishAgentVersion({ pageId: "p", version: "9" }); events!("lease") })
+    expect(m.client.read).toHaveBeenCalledTimes(before)
+    expect(m.client.lease).toHaveBeenCalledOnce()
+    for (const name of ["More", "Take over", "Stop editing"]) expect(button(name)).toBeNull()
+    expect(screen.queryByText(/Version history/)).toBeNull()
+  })
+
+  it("closes the editor when the person may not read the document any more", async () => {
+    await open()
+    await act(async () => events!("session_retired", { delivery: "stopped", reason: "read_revoked", draft: "purge" }))
+    expect(frame()).toBeNull()
+    expect(screen.getByRole("alert")).toHaveTextContent("The editing session ended. Reload the page to continue.")
+  })
+
+  it("closes an editor without unsaved changes, as before", async () => {
+    await open(false)
+    await act(async () => close(Error("closed")))
+    expect(frame()).toBeNull()
+    expect(screen.getByRole("alert")).toHaveTextContent("The connection was closed. Reload the page to continue.")
   })
 })
