@@ -74,6 +74,60 @@ func TestVerifyRuntimeIdlePreservesUnresolvedWork(t *testing.T) {
 		})
 	}
 }
+
+// censusContainer answers one process census after another.
+type censusContainer struct {
+	provider.ContainerProvider
+	answers []idleProbeContainer
+	taken   int
+	after   func()
+}
+
+func (c *censusContainer) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	c.taken++
+	return c.answers[c.taken-1].Exec(ctx, cfg)
+}
+func (c *censusContainer) ExecInspect(ctx context.Context, id string) (bool, int, error) {
+	if c.after != nil {
+		c.after()
+	}
+	return c.answers[c.taken-1].ExecInspect(ctx, id)
+}
+
+// A process that ended while it was read says nothing about the runtime: the
+// census is taken again at once, and never counts as idle on its own.
+func TestVerifyRuntimeIdleRepeatsAnInconclusiveCensus(t *testing.T) {
+	idle := idleProbeContainer{output: idleCensus + "crewship-idle-census-end\n"}
+	vanished := idleProbeContainer{output: idleCensus, code: 1}
+	busy := idleProbeContainer{output: idleCensus + "1001 40 1 python\ncrewship-idle-census-end\n"}
+	for _, tc := range []struct {
+		name    string
+		answers []idleProbeContainer
+		taken   int
+		want    error
+	}{
+		{"idle at once", []idleProbeContainer{idle}, 1, nil},
+		{"second is complete", []idleProbeContainer{vanished, idle}, 2, nil},
+		{"third is complete", []idleProbeContainer{vanished, vanished, idle}, 3, nil},
+		{"never complete", []idleProbeContainer{vanished, vanished, vanished, idle}, 3, provider.ErrRuntimeObservation},
+		{"busy is an answer", []idleProbeContainer{busy, idle}, 1, provider.ErrRuntimeOccupied},
+		{"busy the second time", []idleProbeContainer{vanished, busy, idle}, 2, provider.ErrRuntimeOccupied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &censusContainer{answers: tc.answers}
+			err := New(c, newMemState(), quietLifecycleLogger()).VerifyRuntimeIdle(t.Context(), "crew", "runtime")
+			if !errors.Is(err, tc.want) || (err == nil) != (tc.want == nil) || c.taken != tc.taken {
+				t.Fatalf("err=%v after %d censuses, want %v after %d", err, c.taken, tc.want, tc.taken)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	c := &censusContainer{answers: []idleProbeContainer{vanished, idle}, after: cancel}
+	if err := New(c, newMemState(), quietLifecycleLogger()).VerifyRuntimeIdle(ctx, "crew", "runtime"); err == nil || c.taken != 1 {
+		t.Fatalf("err=%v after %d censuses of a cancelled check", err, c.taken)
+	}
+}
+
 func TestVerifyRuntimeIdleUnknownStateFailsClosed(t *testing.T) {
 	o := New(idleProbeContainer{output: idleCensus + "crewship-idle-census-end\n"}, stopReviewState{list: func(context.Context) (map[string][]byte, error) { return nil, errors.New("offline") }}, quietLifecycleLogger())
 	if err := o.VerifyRuntimeIdle(t.Context(), "crew", "runtime"); err == nil {
