@@ -94,10 +94,11 @@ type pageGrantWire struct {
 // it changed would leave the CLI guessing at the resulting state, and the
 // resulting state is the only thing an operator is deciding about.
 type pageGrantsWire struct {
-	RecipientLevels map[string][]string `json:"recipient_levels,omitempty"`
-	Page            string              `json:"page"`
-	Grants          []pageGrantWire     `json:"grants"`
-	Changed         int                 `json:"changed,omitempty"`
+	ConditionalWrites bool                `json:"conditional_writes,omitempty"`
+	RecipientLevels   map[string][]string `json:"recipient_levels,omitempty"`
+	Page              string              `json:"page"`
+	Grants            []pageGrantWire     `json:"grants"`
+	Changed           int                 `json:"changed,omitempty"`
 	// CanDelegateAgentEdit is whether the CALLER may grant an agent write
 	// (R71 §0.14/1: the page owner only), so a client hides the choice from
 	// everyone the server would refuse rather than offering it.
@@ -123,12 +124,13 @@ type pageCreatorAgent struct {
 // so with a 400 rather than storing a scope that would read to a reviewer as a
 // scope while the code ignored it.
 type pageGrantWriteRequest struct {
-	ReplaceLevels json.RawMessage `json:"replace_levels,omitempty"`
-	SubjectType   string          `json:"subject_type"`
-	Subject       string          `json:"subject"`
-	SubjectID     string          `json:"subject_id"`
-	Level         string          `json:"level"`
-	Panels        []string        `json:"panels"`
+	ExpectedLevels json.RawMessage `json:"expected_levels,omitempty"`
+	ReplaceLevels  json.RawMessage `json:"replace_levels,omitempty"`
+	SubjectType    string          `json:"subject_type"`
+	Subject        string          `json:"subject"`
+	SubjectID      string          `json:"subject_id"`
+	Level          string          `json:"level"`
+	Panels         []string        `json:"panels"`
 }
 
 // ── 1. List — GET /api/v1/pages/{slug}/grants ──────────────────────────────
@@ -163,6 +165,7 @@ func (h *PageHandler) ListGrants(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	out.ConditionalWrites = true
 	if r.URL.Query().Get("recipient_options") == "1" {
 		levels, err := h.recipientOptions(r.Context(), read.tx, wsID, rec, r.URL.Query().Get("recipient_id"))
 		if err != nil {
@@ -373,10 +376,19 @@ func (h *PageHandler) PutGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var replaced []pageGrantSnapshot
-	if req.ReplaceLevels != nil {
+	if req.ReplaceLevels != nil || req.ExpectedLevels != nil {
+		replace := req.ReplaceLevels != nil
+		raw := req.ExpectedLevels
+		if replace {
+			if raw != nil {
+				replyError(w, 400, "choose either expected_levels or replace_levels")
+				return
+			}
+			raw = req.ReplaceLevels
+		}
 		var want []string
-		if json.Unmarshal(req.ReplaceLevels, &want) != nil || len(want) == 0 || len(want) > 3 || req.Level == pageGrantProduce {
-			replyError(w, 400, "replace_levels requires existing direct access levels and a non-producer target")
+		if json.Unmarshal(raw, &want) != nil || want == nil || (replace && len(want) == 0) || len(want) > 3 || req.Level == pageGrantProduce {
+			replyError(w, 400, "expected direct levels must be an array and the target cannot be produce")
 			return
 		}
 		slices.Sort(want)
@@ -391,10 +403,12 @@ func (h *PageHandler) PutGrant(w http.ResponseWriter, r *http.Request) {
 		for _, g := range before {
 			if g.SubjectType == req.SubjectType && g.SubjectID == subjectID && g.Level != pageGrantProduce {
 				held = append(held, g.Level)
-				replaced = append(replaced, g)
+				if replace {
+					replaced = append(replaced, g)
+				}
 			}
 		}
-		if len(held) == 1 && held[0] == req.Level {
+		if replace && len(held) == 1 && held[0] == req.Level {
 			out, ok := h.grantsDocument(w, r, wsID, rec, 0)
 			if !ok {
 				return
@@ -410,7 +424,7 @@ func (h *PageHandler) PutGrant(w http.ResponseWriter, r *http.Request) {
 			replyError(w, 409, "Direct access changed. Check the current levels before trying again.")
 			return
 		}
-		if slices.Contains(held, pageGrantWrite) && req.Level != pageGrantWrite {
+		if replace && slices.Contains(held, pageGrantWrite) && req.Level != pageGrantWrite {
 			if err := releaseReplacedGrantLease(r.Context(), tx, rec.ID, req.SubjectType, subjectID); err != nil {
 				replyInternalError(w, h.logger, "release replaced editor grant", err)
 				return
