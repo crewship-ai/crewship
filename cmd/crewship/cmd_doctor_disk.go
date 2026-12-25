@@ -44,12 +44,13 @@ var daemonStorage = func(ctx context.Context) (docker.DaemonStorageInfo, error) 
 // stores images out of reach of statfs here, so that row is left out rather
 // than guessed.
 func runCheckDiskSpace(ctx context.Context) []checkResult {
-	rows := []checkResult{checkDiskAt("disk space (data)", doctorDataPath())}
+	dataDir := doctorDataPath()
+	rows := []checkResult{checkDiskAt("disk space (data)", dataDir)}
 	if s, err := daemonStorage(ctx); err == nil && s.RootDir != "" && s.ClassicImageStore() {
 		_, statErr := os.Stat(s.RootDir)
 		if s.PodmanSocket != "" && (errors.Is(statErr, fs.ErrPermission) || errors.Is(statErr, fs.ErrNotExist)) {
 			const name = "disk space (images)"
-			st, err := dockerutil.PodmanDisk(ctx, s.PodmanSocket, s.RootDir)
+			st, err := dockerutil.PodmanDisk(ctx, s.PodmanSocket, s.RootDir, dataDir)
 			if err != nil {
 				return append(rows, checkResult{name: name, status: "WARN", detail: "Podman storage unknown: " + err.Error()})
 			}

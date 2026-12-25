@@ -10,6 +10,6 @@ import (
 )
 
 // PodmanDisk requires Linux socket credentials and mount tables.
-func PodmanDisk(context.Context, string, string) (diskusage.Stats, error) {
+func PodmanDisk(context.Context, string, string, string) (diskusage.Stats, error) {
 	return diskusage.Stats{}, errors.New("Podman mount verification requires Linux")
 }

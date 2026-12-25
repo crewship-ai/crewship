@@ -21,7 +21,7 @@ func TestPodmanDiskMount(t *testing.T) {
 		{"other device", "5 0 8:1 / / rw", 100, false}, {"missing", "", 100, false}, {"quota", local, 50, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, err := podmanMountUsage("/home/user/storage", 100, func() (string, string, error) { return peer, tc.mounts, nil }, func(path string) (diskusage.Stats, error) {
+			s, err := podmanMountUsage("/home/user/storage", "", 100, func() (string, string, error) { return peer, tc.mounts, nil }, func(path string) (diskusage.Stats, error) {
 				if path != "/" {
 					t.Fatal(path)
 				}
@@ -29,6 +29,40 @@ func TestPodmanDiskMount(t *testing.T) {
 			})
 			if (err == nil) != tc.ok || tc.ok && s.FreeBytes != 7 {
 				t.Fatalf("%+v %v", s, err)
+			}
+		})
+	}
+}
+
+func TestPodmanDiskConfiguredDataMount(t *testing.T) {
+	const root = "/home/user/storage"
+	const peer = "1 0 8:2 / / rw\n2 1 8:2 /home/user/storage/overlay /home/user/storage/overlay rw"
+	const local = "3 0 8:1 / / rw\n4 3 8:2 /data /srv/custom rw"
+	for _, tc := range []struct {
+		name, dataDir, after string
+		ok                   bool
+	}{
+		{"configured", "/srv/custom/instance", local, true},
+		{"unknown", "", local, false},
+		{"other device", "/srv/other", local, false},
+		{"remounted", "/srv/custom/instance", strings.Replace(local, "4 3 ", "5 3 ", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			st, err := podmanMountUsage(root, tc.dataDir, 100, func() (string, string, error) {
+				reads++
+				if reads == 1 {
+					return peer, local, nil
+				}
+				return peer, tc.after, nil
+			}, func(path string) (diskusage.Stats, error) {
+				if path != "/srv/custom" {
+					t.Fatalf("unexpected probe of %q", path)
+				}
+				return diskusage.Stats{Path: path, TotalBytes: 100, FreeBytes: 7}, nil
+			})
+			if (err == nil) != tc.ok || tc.ok && (reads != 2 || st.FreeBytes != 7) || !tc.ok && st.TotalBytes != 0 {
+				t.Fatalf("reads=%d result=%+v err=%v", reads, st, err)
 			}
 		})
 	}
@@ -68,7 +102,7 @@ func TestPodmanDiskRequiresStableOverlay(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reads, calls := 0, 0
-			st, err := podmanMountUsage(root, 100, func() (string, string, error) {
+			st, err := podmanMountUsage(root, "", 100, func() (string, string, error) {
 				reads++
 				if reads == 1 {
 					return tc.first, host, nil
@@ -101,7 +135,7 @@ func TestPodmanDiskSymlinkToSameSizeVolume(t *testing.T) {
 	}
 	const host = "1 0 8:1 / / rw"
 	peer := host + "\n2 1 8:2 / " + target + " rw\n3 2 8:2 /overlay " + child + " rw"
-	_, err = podmanMountUsage(root, 100, func() (string, string, error) { return peer, host, nil }, func(p string) (diskusage.Stats, error) {
+	_, err = podmanMountUsage(root, "", 100, func() (string, string, error) { return peer, host, nil }, func(p string) (diskusage.Stats, error) {
 		t.Errorf("measured unverified mount %q", p)
 		return diskusage.Stats{TotalBytes: 100}, nil
 	})
@@ -113,7 +147,7 @@ func TestPodmanDiskSymlinkToSameSizeVolume(t *testing.T) {
 func TestPodmanDiskRetryBound(t *testing.T) {
 	const container = "455 383 0:55 / / rw,relatime - overlay overlay rw"
 	reads := 0
-	_, err := stablePodmanUsage(t.Context(), "/var/lib/containers/storage", 100, func() (string, string, error) {
+	_, err := stablePodmanUsage(t.Context(), "/var/lib/containers/storage", "", 100, func() (string, string, error) {
 		reads++
 		return container, container, nil
 	})

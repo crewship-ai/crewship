@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/diskusage"
 	"github.com/crewship-ai/crewship/internal/dockerutil"
 	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
@@ -270,7 +271,11 @@ func (h *ProvisioningHandler) measureImageStorage(ctx context.Context) (diskusag
 		},
 		func(p string) error { _, err := os.Stat(p); return err })
 	if info.PodmanSocket != "" && info.ClassicImageStore() && (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)) {
-		st, probeErr := dockerutil.PodmanDisk(ctx, info.PodmanSocket, info.RootDir)
+		var dataDir string
+		if dir, dirErr := database.ResolveDefaultDataDir(); dirErr == nil {
+			dataDir = dir.Root
+		}
+		st, probeErr := dockerutil.PodmanDisk(ctx, info.PodmanSocket, info.RootDir, dataDir)
 		if probeErr != nil {
 			return diskusage.Stats{}, fmt.Errorf("%w; %w: %w", err, errPodmanCapacity, probeErr)
 		}

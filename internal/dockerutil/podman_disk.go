@@ -48,7 +48,7 @@ type mountTables func() (peer, local string, err error)
 
 // graphRootAllocated gives size. Subtracting graphRootUsed would include
 // reserved blocks. Read Bavail once and retain the verified sample.
-func podmanMountUsage(root string, total uint64, read mountTables, usage func(string) (diskusage.Stats, error)) (diskusage.Stats, error) {
+func podmanMountUsage(root, dataDir string, total uint64, read mountTables, usage func(string) (diskusage.Stats, error)) (diskusage.Stats, error) {
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root || total == 0 {
 		return diskusage.Stats{}, errors.New("unknown Podman storage path or capacity")
 	}
@@ -56,7 +56,11 @@ func podmanMountUsage(root string, total uint64, read mountTables, usage func(st
 	if err != nil {
 		return diskusage.Stats{}, err
 	}
-	for _, candidate := range []string{root, "/", "/var", "/var/lib/crewship"} {
+	candidates := []string{root, "/", "/var"}
+	if filepath.IsAbs(dataDir) {
+		candidates = append(candidates, dataDir)
+	}
+	for _, candidate := range candidates {
 		before, ok := verifyPodmanMounts(peer, local, root, candidate)
 		if !ok {
 			continue
@@ -79,9 +83,9 @@ func podmanMountUsage(root string, total uint64, read mountTables, usage func(st
 }
 
 // Podman can temporarily switch mount namespaces during a container copy.
-func stablePodmanUsage(ctx context.Context, root string, total uint64, read mountTables) (diskusage.Stats, error) {
+func stablePodmanUsage(ctx context.Context, root, dataDir string, total uint64, read mountTables) (diskusage.Stats, error) {
 	for attempt := 0; ; attempt++ {
-		st, err := podmanMountUsage(root, total, read, diskusage.Usage)
+		st, err := podmanMountUsage(root, dataDir, total, read, diskusage.Usage)
 		if err == nil || attempt == 2 {
 			return st, err
 		}
