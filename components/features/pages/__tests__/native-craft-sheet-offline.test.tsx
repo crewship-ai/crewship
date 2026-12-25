@@ -14,7 +14,7 @@ import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-
 
 /** What each save sent: its base, the X-Craft-Touched list and X-Craft-Touched-Base. */
 let sent:Array<{base:string;touched:unknown;touchedBase:string|null}>=[]
-type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'sheet-offer'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
+type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'reconcile'|'sheet-offer'|'action-result'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn()}))
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
 vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
@@ -52,7 +52,8 @@ function route(url:string,method='GET'):Route{
  if(url.includes('craft/events'))return 'events'
  if(url.includes('craft/proposals'))return 'proposals'
  if(url.includes('craft/document/calculation'))return 'calculation'
- if(method==='GET'&&url.includes('craft/document/action?'))return 'sheet-offer'
+ if(method==='GET'&&url.includes('craft/document/action?'))return new URL(url,'https://test.invalid').searchParams.has('attemptId')?'action-result':'sheet-offer'
+ if(method==='POST'&&url.includes('craft/document/reconcile'))return 'reconcile'
  if(url.includes('craft/document/')&&['POST','PUT','DELETE'].includes(method))return 'save'
  if(url.includes('craft/document'))return 'document'
  return 'other'
@@ -61,6 +62,10 @@ function route(url:string,method='GET'):Route{
 function scriptedServer(){
  const s={
   reachable:true,
+  loseReply:false,
+  accepted:[] as Uint8Array[],
+  receipts:new Map<string,unknown>(),
+  recoveredReplies:0,
   state:'readable' as 'readable'|'read-lost'|'comment-only'|'signed-out'|'reader',
   proofDelay:0,
   stall:new Set<Route>(),
@@ -73,6 +78,7 @@ function scriptedServer(){
   count(name:Route){return s.calls.filter(call=>call===name).length},
  }
  m.server=async(input,init)=>{
+  // Count attempts before a network failure can throw.
   const name=route(String(input),init.method);s.calls.push(name)
   if(name==='draft-key'&&init.signal)s.probes.push(init.signal)
   if(!s.reachable)throw TypeError('Failed to fetch')
@@ -95,13 +101,26 @@ function scriptedServer(){
    case 'sessions':return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p'},201)
    case 'reauthorize':return json({renewed:false})
    case 'lease':return json(leaseNow())
+   case 'action-result':return json({error:'absent'},410)
    case 'sheet-offer':return json({})
    case 'action':return json(lease())
    // Nothing sent while offline reached this server: asked about, such an attempt is absent.
-   case 'save':{if(String(input).includes('document/reconcile'))return json({error:'absent'},410);const headers=new Headers(init.headers)
+   case 'reconcile':{
+    const {attemptId}=JSON.parse(String(init.body))
+    if(!s.receipts.has(attemptId))return json({error:'absent'},410)
+    s.recoveredReplies++
+    return json(s.receipts.get(attemptId))
+   }
+   case 'save':{const headers=new Headers(init.headers)
     const request=JSON.parse(Buffer.from(headers.get('X-Craft-Metadata')!,'base64url').toString('utf8'))
     const touched=headers.get('X-Craft-Touched')
-    sent.push({base:request.baseVersion,touched:touched===null||touched==='unknown'?touched:JSON.parse(touched),touchedBase:headers.get('X-Craft-Touched-Base')});return json({...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'})}
+    sent.push({base:request.baseVersion,touched:touched===null||touched==='unknown'?touched:JSON.parse(touched),touchedBase:headers.get('X-Craft-Touched-Base')})
+    s.accepted.push(new Uint8Array(init.body as Uint8Array))
+    const receipt={...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'}
+    s.receipts.set(request.attemptId,receipt)
+    if(s.loseReply){s.loseReply=false;throw TypeError('Response lost after commit')}
+    return json(receipt)
+   }
    case 'calculation':return json({state:'current',version:docVersion,canEdit:true})
    case 'proposals':return json({proposals:[]})
    case 'document':return json({version:docVersion,bytes,applicationId:'gridcraft',format:'xlsx',fileName:'Plan.xlsx',size:String(workbook.length),enginePin:'a'.repeat(64),editorBundle:bundle,editorURL:`https://editor.example/b/${bundle}/index.html`,quota:{usedBytes:'1',limitBytes:'100',warning:false,retention:'all'}})
@@ -155,11 +174,32 @@ async function untilKept(){
 }
 /** The persisted rows as the journal (and a reload's peek) would offer them. */
 const persistedRows=()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()}))
+function expectOfflineAttempts(){
+ expect(server.calls.filter(call=>call==='save'||call==='reconcile')).toEqual(['save','reconcile','reconcile'])
+ expect(sent).toEqual([])
+ expect(contentVisible()).toBe(true)
+ expect(barText()).toContain('Offline · your changes are kept in this browser')
+}
+async function checkOffline(){
+ expectOfflineAttempts()
+ await advance(30_000)
+ expectOfflineAttempts()
+ expect(server.count('sheet-offer')).toBe(1)
+ expect(server.count('action-result')).toBe(0)
+}
 async function comeBack(){
+ await checkOffline()
  online=true;server.reachable=true
  act(()=>{window.dispatchEvent(new Event('online'))})
 }
 const saves=()=>server.count('save')
+// Opening and reopening each fetch an offer. Saving a new version fetches one more.
+async function checkOffers(expected:number){
+ expect(server.count('sheet-offer')).toBe(expected)
+ await advance(30_000)
+ expect(server.count('sheet-offer')).toBe(expected)
+ expect(server.count('action-result')).toBe(0)
+}
 
 beforeEach(()=>{
  leaseDurationMs=15_000;docVersion='1';leaseNow=mineLease;online=true;sent=[];editorTouched=[]
@@ -195,6 +235,7 @@ describe('a Sheet through a lost network',()=>{
   await settle(()=>barText().includes('Offline · your changes are kept in this browser'),50)
   expect(barText()).toContain('Offline · your changes are kept in this browser')
   expect(server.count('sheet-offer')).toBe(1)
+  expect(saves()).toBe(0)
   // The row holds the cells the change touched.
   expect(journal.persist.mock.calls[0][0]).toMatchObject({applicationId:'gridcraft',format:'xlsx',baseVersion:'1',touched:["'L'!B2"]})
   // A reload (here: a fresh page, still offline) finds it in the journal and says so.
@@ -222,7 +263,7 @@ describe('a Sheet through a lost network',()=>{
   await untilKept()
   expect(chip()).toBe('Status: Offline · kept in this browser')
  })
- it('D11: back online, the kept change is saved with the cells it touched (not an empty list)',async()=>{
+ it.each([false,true])('D11: back online, the kept change is saved once with the cells it touched (lost reply: %s)',async loseReply=>{
   await edit()
   journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
   editorTouched=["'L'!B2"]
@@ -230,14 +271,19 @@ describe('a Sheet through a lost network',()=>{
   act(()=>options.at(-1)!.onChanged('doc:2','doc'))
   await untilKept()
   expect(server.count('sheet-offer')).toBe(1)
-  expect(journal.persist.mock.calls.at(-1)![0].touched).toEqual(["'L'!B2"])
+  const draft=journal.persist.mock.calls.at(-1)![0]
+  expect(draft.touched).toEqual(["'L'!B2"])
+  expect(draft.bytes).toEqual(new Uint8Array([0x50,0x4b,3,4,7]))
+  server.loseReply=loseReply
   // The editor opened on the draft has changed nothing itself.
   editorTouched=[]
   leaseNow=vacant
   await comeBack()
   leaseNow=mineLease
   await settle(()=>sent.length>0&&/Saved/.test(barText()),600)
-  expect(server.count('sheet-offer')).toBeGreaterThan(1)
+  await checkOffers(3)
+  expect(server.accepted).toEqual([draft.bytes])
+  expect(server.recoveredReplies).toBe(loseReply?1:0)
   expect(sent).toEqual([{base:'1',touched:["'L'!B2"],touchedBase:null}])
   expect(barText()).toMatch(/Saved/)
  })
