@@ -1,20 +1,22 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { artifactDraftRevision, clearArtifactDraft, openArtifactDraft, writeArtifactDraft } from "@/lib/artifact-drafts"
+import { type CommentCopies, artifactDraftRevision, clearArtifactDraft, openArtifactDraft, writeArtifactDraft } from "@/lib/artifact-drafts"
 
 /**
  * reading: locked, nothing said. failed: locked, the person chooses. ready:
  * every change is stored. unsaved: writing without this browser's storage.
  * revoked: the server took the read of the Page away and the drafts are gone.
  */
-export type CommentDraftStatus = "reading" | "ready" | "failed" | "unsaved" | "revoked"
+export type CommentDraftStatus = "reading" | "conflict" | "ready" | "failed" | "unsaved" | "revoked"
 /** One opening of one draft. Coming back to a key is another opening, so nothing of the earlier one counts. */
-interface Opening { key: string | null; status: CommentDraftStatus; text: string; id: object }
+interface Opening { key: string | null; status: CommentDraftStatus; text: string; copies?: CommentCopies; id: object }
 export interface SubmittedDraft { id: object; key: string; text: string; revision: number; stored: boolean }
 export interface CommentDraft {
   text: string
   status: CommentDraftStatus
+  copies?: CommentCopies
+  choose: (which: keyof CommentCopies) => void
   /** The field takes text and a comment may be sent. */
   ready: boolean
   /** Rejects when the browser did not store the text; the text stays in the field. */
@@ -46,6 +48,8 @@ export function useCommentDraft(key: string | null, enabled: boolean): CommentDr
     const move = (next: Partial<Opening>) => setState(previous => previous.id === id && previous.status === "reading" ? { ...previous, ...next } : previous)
     return openArtifactDraft(key, {
       read: text => move({ status: "ready", text }),
+      conflict: copies => move({ status: "conflict", copies }),
+      recover: text => move({ status: "unsaved", text }),
       failed: revoked => move({ status: revoked ? "revoked" : "failed" }),
     })
   }, [reading, key, id])
@@ -69,7 +73,14 @@ export function useCommentDraft(key: string | null, enabled: boolean): CommentDr
   const after = (next: CommentDraftStatus) => () => setState(previous => previous.id === id && previous.status === "failed" ? { ...previous, status: next } : previous)
 
   return {
-    text: mine && (status === "ready" || status === "unsaved") ? now.text : "",
+    copies: mine && enabled ? now.copies : undefined,
+    choose: which => {
+      if (!mine || !enabled) return
+      setState(previous => previous.id === id && previous.copies
+        ? { ...previous, text: previous.copies[which], copies: undefined, status: "unsaved" }
+        : previous)
+    },
+    text: mine && enabled && (status === "ready" || status === "unsaved") ? now.text : "",
     status: mine ? status : "reading", ready: writable,
     change, submitted, settle, retry: after("reading"), writeWithoutSaving: after("unsaved"),
   }

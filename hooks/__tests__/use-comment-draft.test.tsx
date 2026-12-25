@@ -5,7 +5,7 @@ import type { CommentDraft } from "../use-comment-draft"
 
 vi.mock("@/lib/local-draft-seal", () => ({
   createLocalDraftCipher: async () => ({ seal: async (text: string) => text, open: async (text: string) => text, close() {} }),
-  forgetLocalDraftPage() {}, isSealedLocalDraft: () => true, LocalDraftReadRevoked: class extends Error {},
+  forgetLocalDraftPage() {}, isSealedLocalDraft: (value: string) => value !== "legacy plaintext", LocalDraftReadRevoked: class extends Error {},
 }))
 
 type Row = [string, string, string, string]
@@ -109,4 +109,55 @@ it("two tabs writing at once are not merged: the last write is what stays", asyn
   expect(one.result.current.text).toBe("From the first tab")
   expect(disk.get(KEY)?.text).toBe("From the second tab")
   expect((await openTab()).result.current.text).toBe("From the second tab")
+})
+
+it("offers a plaintext copy without saving over it when migration is unavailable", async () => {
+  const name = "artifact-viewer-comment:me:ws:page"
+  vi.mocked(localStorage.getItem).mockImplementation(key => key === name ? "legacy plaintext" : null)
+  try {
+    const tab = await openTab()
+    expect(tab.result.current.text).toBe("legacy plaintext")
+    expect(tab.result.current.status).toBe("unsaved")
+    await type(tab, "my edit")
+    await accepted(tab, tab.result.current.submitted())
+    expect(disk.size).toBe(0)
+    expect(localStorage.removeItem).not.toHaveBeenCalledWith(name)
+  } finally { vi.mocked(localStorage.getItem).mockReturnValue(null) }
+})
+
+it.each([false, true])("recovers both stores after a failed write and reload (same words: %s)", async same => {
+  const local = new Map<string, string>()
+  vi.mocked(localStorage.getItem).mockImplementation(key => local.get(key) ?? null)
+  vi.mocked(localStorage.setItem).mockImplementation((key, value) => { local.set(key, value) })
+  vi.mocked(localStorage.removeItem).mockImplementation(key => { local.delete(key) })
+  const put = vi.spyOn(storage, "put")
+  try {
+    const first = await openTab()
+    await type(first, "Database draft")
+    put.mockRejectedValueOnce(new Error("quota"))
+    const fallback = same ? "Database draft" : "Later local draft"
+    await type(first, fallback)
+    first.unmount()
+    const before = [new Map(local), new Map(disk)]
+    expect(local.size).toBe(1)
+    expect(disk.size).toBe(1)
+    const tab = await openTab()
+    if (same) {
+      expect(tab.result.current.copies).toBeUndefined()
+    } else {
+      expect(tab.result.current.copies).toEqual({ local: fallback, database: "Database draft" })
+      expect(tab.result.current.ready).toBe(false)
+      act(() => tab.result.current.choose("local"))
+    }
+    expect(tab.result.current).toMatchObject({ status: "unsaved", text: fallback })
+    await type(tab, "Changed before sending")
+    expect(await accepted(tab, tab.result.current.submitted())).toBe(true)
+    expect([local, disk]).toEqual(before)
+    expect(put).toHaveBeenCalledTimes(2)
+  } finally {
+    put.mockRestore()
+    vi.mocked(localStorage.getItem).mockReturnValue(null)
+    vi.mocked(localStorage.setItem).mockReset()
+    vi.mocked(localStorage.removeItem).mockReset()
+  }
 })

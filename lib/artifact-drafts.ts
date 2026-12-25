@@ -252,8 +252,14 @@ const successfulWrites = new Map<string, { text: string; revision: string; fallb
 // A read can replace the revision that a subsequent ACK would clear without
 // queuing a write. Invalidate older receipts without changing unload accounting.
 const readChanges = new Map<string, number>()
-function rememberRead(key: string, text: string, revision: string) {
-  if (successfulWrites.get(key)?.revision !== revision) readChanges.set(key, (readChanges.get(key) ?? 0) + 1)
+// Only migration copies the exact sealed bytes. A new edit, even with identical
+// words, gets fresh ciphertext and an ordinary write revision.
+function migratedFallback(fallback: string | undefined, raw: string, revision: string) {
+  return fallback === raw && revision.startsWith("migration:")
+}
+function rememberRead(key: string, text: string, revision: string, raw?: string) {
+  const saved = successfulWrites.get(key)
+  if (saved?.revision !== revision && !(raw !== undefined && migratedFallback(saved?.fallback, raw, revision))) readChanges.set(key, (readChanges.get(key) ?? 0) + 1)
   successfulWrites.set(key, { text, revision })
 }
 async function persist(row: Row, text: string, seq: number): Promise<void> {
@@ -476,13 +482,26 @@ export function admittedArtifactDraftMerge(key: string, merge: (existing: string
   if (!cell || !row) throw new Error("Private draft was not admitted.")
   return () => cipherCells.get(key) === cell ? runMerge(key, row, merge, combine) : Promise.reject(retiredError())
 }
+export type CommentCopies = { local: string; database: string }
+interface DraftReadOptions {
+  live?: () => boolean
+  unavailable?: () => void
+  conflict?: (copies: CommentCopies) => void
+  readOnly?: boolean
+}
+
+class DraftConflict extends Error {
+  constructor() { super("The draft changed while it was opening.") }
+}
+
 /**
  * Reads the draft ("" when there is none), moving an older localStorage copy
  * into IndexedDB once. Rejects when IndexedDB could not be read and no
  * localStorage copy exists: the draft may still be on disk, so a caller must
  * not treat the failure as "no draft" and write an empty or fresh value over it.
  */
-export async function loadArtifactDraft(key: string, combine?: (parts: string[]) => string, answerMs?: number, live = () => true): Promise<string> {
+export async function loadArtifactDraft(key: string, combine?: (parts: string[]) => string, answerMs?: number, options: DraftReadOptions = {}): Promise<string> {
+  const { live = () => true } = options
   const row = parse(key)
   if (!row || retired(row)) return ""
   await lanes.get(key)?.tail
@@ -518,28 +537,39 @@ export async function loadArtifactDraft(key: string, combine?: (parts: string[])
         const latest = legacyEntry(row)
         return current() && latest?.key === source?.key && latest?.text === source?.text
       }
-      const changed = () => new Error("The draft changed while it was opening.")
-      if (!unchanged()) throw changed()
-      const alreadySealed = isSealedLocalDraft(raw)
-      if (failed || !store?.migrate) {
-        if (source && alreadySealed) return text
-        throw new Error("Artifact draft storage is unavailable.")
+      if (!unchanged()) throw new DraftConflict()
+      const known = successfulWrites.get(key)
+      // A retry or a fresh tab cannot infer which of two copies came last.
+      // Only the writer knows the exact revision its fallback superseded.
+      if (source && stored !== undefined && !(known?.fallback === raw && known.over && known.over === persistedRevision)) {
+        if (options.readOnly) return text
+        // Never feed structured editor snapshots into a comment field. Only
+        // expose copies together after both reads pass the same Page check.
+        if (!options.conflict || !row[1].endsWith("-comment") || bundleParts(stored)) throw new DraftConflict()
+        const database = isSealedLocalDraft(stored) ? await cipher.open(stored, row[1]) : stored
+        if (!unchanged()) throw new DraftConflict()
+        options.unavailable?.()
+        if (database !== text) options.conflict({ local: text, database })
+        return text
       }
-      const sealed = alreadySealed ? raw : await cipher.seal(text, row[1])
-      const revision = crypto.randomUUID()
+      const recover = (error: unknown) => {
+        if (!source || error instanceof LocalDraftReadRevoked) throw error
+        if (!unchanged()) throw new DraftConflict()
+        options.unavailable?.()
+        return text
+      }
+      if (failed || !store?.migrate) return recover(new Error("Artifact draft storage is unavailable."))
+      const sealed = isSealedLocalDraft(raw) ? raw : await cipher.seal(text, row[1])
+      const revision = "migration:" + crypto.randomUUID()
       const expected = stored === undefined ? undefined : { text: stored, revision: persistedRevision }
       let migrated: boolean
       try { migrated = await store.migrate(row, expected, sealed, revision, unchanged) }
-      catch (error) {
-        // A sealed fallback remains readable if the database refuses writes.
-        if (!source || !alreadySealed || !unchanged()) throw error
-        return text
-      }
-      if (!migrated || !unchanged()) throw changed()
+      catch (error) { return recover(error) }
+      if (!migrated || !unchanged()) throw new DraftConflict()
       if (source) removeCapturedLegacyLocalDrafts([source])
-      rememberRead(key, text, revision)
+      rememberRead(key, text, revision, sealed)
     } else if (persistedRevision && current()) {
-      rememberRead(key, text, persistedRevision)
+      rememberRead(key, text, persistedRevision, raw)
     }
     if (retired(row)) throw retiredError()
     return text
@@ -547,6 +577,18 @@ export async function loadArtifactDraft(key: string, combine?: (parts: string[])
     if (error instanceof LocalDraftReadRevoked) await purgeLocalDraftPage(scopeFor(row), captured)
     throw error
   }
+}
+
+/** Recovery is for this opening only. Sending or editing must leave both stores alone. */
+export async function loadCommentDraft(key: string, live: () => boolean, answerMs?: number) {
+  let copies: CommentCopies | undefined
+  let unsaved = false
+  const text = await loadArtifactDraft(key, undefined, answerMs, {
+    live,
+    unavailable: () => { unsaved = true },
+    conflict: values => { copies = values },
+  })
+  return { text: copies ? "" : text, copies, unsaved }
 }
 
 /** A field locked this long says why. */
@@ -560,7 +602,7 @@ const DRAFT_READ_WAITS_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000]
  * nothing more is read. Removed read access is reported at once.
  * Returns the function that stops it.
  */
-export function openArtifactDraft(key: string, on: { read: (text: string) => void; failed: (revoked: boolean) => void }): () => void {
+export function openArtifactDraft(key: string, on: { read: (text: string) => void; recover?: (text: string) => void; conflict?: (copies: CommentCopies) => void; failed: (revoked: boolean) => void }): () => void {
   let live = true, again: ReturnType<typeof setTimeout> | undefined
   const deadline = performance.now() + DRAFT_READ_PATIENCE_MS
   const patience = setTimeout(() => { stop(); on.failed(false) }, DRAFT_READ_PATIENCE_MS)
@@ -571,9 +613,18 @@ export function openArtifactDraft(key: string, on: { read: (text: string) => voi
     const remaining = deadline - performance.now()
     if (remaining <= 0) return
     const answerMs = Math.min(OPEN_TIMEOUT_MS * 2 ** count, remaining)
-    loadArtifactDraft(key, undefined, answerMs, () => live).then(text => { if (live) { stop(); on.read(text) } }, error => {
+    loadCommentDraft(key, () => live, answerMs).then(({ text, copies, unsaved }) => {
+      if (!live) return
+      stop()
+      if (copies) {
+        if (on.conflict) on.conflict(copies)
+        else on.failed(false)
+      } else if (unsaved && on.recover) on.recover(text)
+      else on.read(text)
+    }, error => {
       if (!live) return
       if (error instanceof LocalDraftReadRevoked) { stop(); on.failed(true); return }
+      if (error instanceof DraftConflict) { stop(); on.failed(false); return }
       again = setTimeout(attempt, DRAFT_READ_WAITS_MS[Math.min(count, DRAFT_READ_WAITS_MS.length - 1)], count + 1)
     })
   }
@@ -584,7 +635,7 @@ export function openArtifactDraft(key: string, on: { read: (text: string) => voi
 /** Like loadArtifactDraft, but reports a failed read as "". Only for callers
  * that never write back what they read. */
 export function readArtifactDraft(key: string): Promise<string> {
-  return loadArtifactDraft(key).catch(() => "")
+  return loadArtifactDraft(key, undefined, undefined, { readOnly: true }).catch(() => "")
 }
 
 // localStorage drafts swept with the artifact drafts. Each name continues with
@@ -752,9 +803,15 @@ export async function clearArtifactDraft(key: string, text: string, revision: nu
     // the copy stays. A verified read revocation still purges it
     // (purgeLocalDraftPage), independent of this.
     if (saved.over === undefined) { successfulWrites.delete(key); return }
-    if (saved.over) await durable()?.removeCaptured([{ row, revision: saved.over }])
+    const store = durable()
+    // Another tab may have moved this exact fallback while the send was
+    // pending. Delete by the observed revision so an intervening edit survives.
+    const record = await store?.read?.(row)
+    if (record?.revision && migratedFallback(saved.fallback, record.text, record.revision)) {
+      await store?.removeCaptured([{ row, revision: record.revision }])
+    } else if (saved.over) await store?.removeCaptured([{ row, revision: saved.over }])
     try { if (localStorage.getItem(legacyKey(row)) === saved.fallback) localStorage.removeItem(legacyKey(row)) } catch { /* Unavailable storage holds nothing to remove. */ }
-    successfulWrites.delete(key)
+    if (successfulWrites.get(key) === saved) successfulWrites.delete(key)
     return
   }
   await durable()?.removeCaptured([{ row, revision: saved.revision }])
