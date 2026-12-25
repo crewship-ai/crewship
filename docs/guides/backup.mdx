@@ -394,10 +394,17 @@ instance bundle, and each download is recorded in the instance audit log.
    entry. For a rehearsal use `--as-workspace NEW-SLUG` with an unused slug.
 3. Review the result before repeating the command without `--dry-run`.
    Confirm the reported workspace and row counts.
-4. Sign in as a member and check the restored roles and sharing permissions.
+4. If the restore reports skipped container files, follow the
+   [three-step restore](#restoring-under-a-new-identity-takes-three-steps).
+   Use the **new workspace ID** from the restore result. Run
+   `crewship crew start CREW -w NEW_ID` for each listed crew. Once all are
+   running, run `crewship backup restore BUNDLE -w NEW_ID --files-only`
+   with the same bundle and without `--as-workspace`. Confirm that the
+   container files were restored.
+5. Sign in as a member and check the restored roles and sharing permissions.
    Open a known document and check its saved content and history. Confirm that
    a viewer cannot edit and an editor can obtain a fresh lease.
-5. Review pending work and grant fresh permissions before restarting automation.
+6. Review pending work and grant fresh permissions before restarting automation.
 
 ### Restore a bundle
 

@@ -221,33 +221,18 @@ xattr -d com.apple.quarantine ./crewship
 
 ### Fedora RPM with rootless Podman
 
-Verify the RPM signature above before installing with `dnf`. The system
-service runs as `crewship`. Prepare rootless Podman for **that account**,
-including its home directory, subordinate UID and GID ranges and a persistent
-user service manager. The RPM does not set these up for you.
+Verify the RPM signature above before installing with `dnf`. The packaged
+`crewship.service` runs as `crewship` with `ProtectHome=true`. This hides
+`/run/user` from the service, including the usual rootless Podman socket at
+`/run/user/<uid>/podman/podman.sock`. Setting `DOCKER_HOST` alone cannot
+make that socket visible. A successful socket check from a shell under the
+same account does not establish access from inside the service.
 
-On a host with that user manager running, enable the socket and check that
-the service account can reach it.
-
-```bash
-service_user=crewship
-runtime_dir=/run/user/$(id -u "$service_user")
-sudo -u "$service_user" env XDG_RUNTIME_DIR="$runtime_dir" systemctl --user enable --now podman.socket
-sudo -u "$service_user" curl -fsS --unix-socket "$runtime_dir/podman/podman.sock" http://localhost/_ping
-printf 'DOCKER_HOST=unix://%s/podman/podman.sock\n' "$runtime_dir"
-```
-
-Put the printed `DOCKER_HOST` line in `/etc/crewship/crewship.env`.
-Keep the Docker provider for Podman's compatible API. Remove any
-`--no-docker` option from `CREWSHIP_ARGS`. On a fresh installation use
-`sudo systemctl enable --now crewship`. Restart an already running service
-after changing its environment. Check the default port and start a test chat.
-
-```bash
-getenforce
-sudo systemctl is-active crewship
-curl -fsS http://127.0.0.1:8080/healthz
-```
+The stock unit cannot use this socket path. Check the installed unit and
+its local overrides with `systemctl cat crewship`. Before relying on a
+custom deployment, verify that the running service can start a crew and
+return an agent reply in a test chat. A healthy HTTP endpoint alone does
+not exercise the container runtime.
 
 Keep SELinux enforcing. If container startup fails, compare
 `sudo journalctl -u crewship -b` with `sudo ausearch -m AVC -ts recent`
