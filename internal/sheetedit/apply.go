@@ -63,10 +63,13 @@ type Saved struct {
 	Extended []string `json:"extended,omitempty"`
 	Short    []string `json:"not_counted,omitempty"`
 	// Check is that of Plan.
-	Check   []string          `json:"check_formulas,omitempty"`
-	Tell    string            `json:"tell,omitempty"`
-	Results map[string]string `json:"results,omitempty"`
-	More    string            `json:"more,omitempty"`
+	Check []string `json:"check_formulas,omitempty"`
+	// Changed are results that deleted lines changed, or that tell of places.
+	Changed   []string          `json:"changed_results,omitempty"`
+	Unchecked string            `json:"not_checked,omitempty"`
+	Tell      string            `json:"tell,omitempty"`
+	Results   map[string]string `json:"results,omitempty"`
+	More      string            `json:"more,omitempty"`
 }
 
 // SavedSheet is one sheet, in the workbook's order.
@@ -95,6 +98,10 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 		return Result{}, err
 	}
 	plan, err := r.Plan(before, moved)
+	if err != nil {
+		return Result{}, err
+	}
+	changed, unchecked, err := plan.drift(ctx, engine, base)
 	if err != nil {
 		return Result{}, err
 	}
@@ -156,7 +163,7 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{File: final, Plan: plan, Saved: saved(plan, after)}, nil
+	return Result{File: final, Plan: plan, Saved: saved(plan, after, changed, unchecked)}, nil
 }
 
 // avoidable is the problem of the request, when that is all that differs.
@@ -199,7 +206,7 @@ func result(s sheetproof.SheetOutline, col, row int) string {
 	return shown
 }
 
-func saved(plan Plan, book sheetproof.Outline) Saved {
+func saved(plan Plan, book sheetproof.Outline, changed []string, unchecked int) Saved {
 	out := Saved{Checked: "Compared with the saved file: what was asked for is in it and nothing else changed, so do not read it again. Results come from the Sheet engine; whether a formula is the right one is not checked.", Written: plan.Areas}
 	if n := len(plan.Taken); n > maxSaidTaken {
 		out.Format = strings.Join(plan.Taken[:maxSaidTaken], "; ") + fmt.Sprintf("; %d more", n-maxSaidTaken)
@@ -217,6 +224,12 @@ func saved(plan Plan, book sheetproof.Outline) Saved {
 	if len(out.Short) > 0 {
 		out.Tell = strings.TrimSpace(out.Tell + " The formulas in not_counted read a list that the new rows or columns stand at the edge of and do not count them: write them again if they should, and tell the person.")
 	}
+	if out.Changed = changed; len(changed) > 0 {
+		out.Tell = strings.TrimSpace(out.Tell + " Tell the person which results changed because of the rows and columns, see changed_results.")
+	}
+	if unchecked > 0 {
+		out.Unchecked = fmt.Sprintf("%d formulas depend on the current time or random numbers; whether the rows and columns changed their results was not checked", unchecked)
+	}
 	if out.Check = plan.Check; len(out.Check) > 0 {
 		out.Tell = strings.TrimSpace(out.Tell + " Read the formulas in check_formulas and write them again where they now mean other cells; tell the person.")
 	}
@@ -224,7 +237,7 @@ func saved(plan Plan, book sheetproof.Outline) Saved {
 	for _, x := range []struct {
 		list *[]string
 		name string
-	}{{&out.Extended, "extended"}, {&out.Short, "not_counted"}, {&out.Check, "check_formulas"}} {
+	}{{&out.Extended, "extended"}, {&out.Short, "not_counted"}, {&out.Check, "check_formulas"}, {&out.Changed, "changed_results"}} {
 		if n := len(*x.list) - maxSaidAreas; n > 0 {
 			*x.list = (*x.list)[:maxSaidAreas]
 			more = append(more, fmt.Sprintf("%d more in %s", n, x.name))

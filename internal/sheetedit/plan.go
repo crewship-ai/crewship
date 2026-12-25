@@ -35,6 +35,10 @@ type Plan struct {
 	Inserted, Extended, Short []string
 	// Check are formulas that may mean other cells now.
 	Check []string
+	// alone are the commands that only put lines in and take them away, moved
+	// what they do to each sheet.
+	alone []Command
+	moved map[string][]sheetproof.Moved
 	// Moved: a cell may no longer be where, or what, it was under its address.
 	Moved bool
 	// Gone names the sheets deleted.
@@ -126,12 +130,16 @@ func (r Request) Plan(book sheetproof.Outline, moved map[string][]sheetproof.Mov
 		if t.entry == nil {
 			continue
 		}
+		from := len(p.Commands)
 		if t.before != "" && t.hidden && t.entry.hidden != nil && !*t.entry.hidden {
 			p.do(t.entry.param+".hidden", "sheet.unhide", map[string]any{"sheet": t.before})
 			t.hidden = false
 		}
 		if err := p.lines(t, moved[t.before]); err != nil {
 			return Plan{}, err
+		}
+		if len(t.entry.lines) > 0 {
+			p.alone, p.moved = append(p.alone, p.Commands[from:]...), moved
 		}
 		if err := p.oldCharts(t); err != nil {
 			return Plan{}, err
