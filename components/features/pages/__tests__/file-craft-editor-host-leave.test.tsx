@@ -34,6 +34,7 @@ import { NATIVE_DETECTION_BOUND_MS, NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib
 import { NativeMetadataTransportError } from "@/lib/mooring/native-document-client"
 import { NativeSaveError, type NativeSaveFailure } from "@/lib/mooring/single-editor-save"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
+import { noteCraftAgentBetween } from "@/lib/craft-agent-activity"
 
 const lease = (mine: boolean) => ({ can_edit: true, mine, can_write: mine, generation: mine ? "5" : null, holder: mine ? { display_name: "Me", kind: "human" } : null })
 let port: { onmessage: ((event: { data: unknown }) => void) | null; postMessage: ReturnType<typeof vi.fn>; start: () => void; close: () => void }
@@ -583,6 +584,17 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     expect(leaveWarns()).toBe(true)
     expect(statuses.at(-1)).toMatchObject({ dirty: true, editing: false, holderIsMe: false })
     await expect(leaveRef.current!()).resolves.toEqual({ state: "unsaved", reason: "not-saved-in-app" })
+  })
+
+  it.each(ENDS)("says nothing more about an agent at work: %s", async (_, cut) => {
+    await open()
+    let end = () => {}
+    act(() => { end = noteCraftAgentBetween("p", "Alex") })
+    expect(screen.getByTestId("agent-working")).toHaveTextContent("Alex is working on this document…")
+    await act(async () => cut())
+    expect(frame()).toBeInTheDocument()
+    expect(screen.queryByTestId("agent-working")).toBeNull()
+    act(() => end())
   })
 
   it("covers the editor and gives nothing out while the access is unclear, then shows it once the read is confirmed", async () => {
