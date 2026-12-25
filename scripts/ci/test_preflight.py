@@ -1,6 +1,9 @@
 import contextlib
 import io
 import json
+import os
+import sys
+import time
 from pathlib import Path
 import subprocess
 import tempfile
@@ -151,6 +154,72 @@ class Preflight(unittest.TestCase):
                 if other:
                     self.assertIn('second failure', out.getvalue())
 
+    def test_go_order_prioritizes_changes_then_importers(self):
+        self.assertEqual(preflight.go_test_order(
+            {'internal/orchestrator', 'internal/api', 'internal/x'},
+            {'cmd/crewship', 'internal/a', 'internal/x'}),
+            ['internal/x', 'internal/api', 'internal/orchestrator', 'internal/a', 'cmd/crewship'])
+
+    def test_go_budget_shared_and_failure_wins(self):
+        checks = preflight.Checks()
+        now = [0]
+        def run(package, deadline):
+            self.assertEqual(deadline, 120)
+            now[0] += 60
+            if package == 'bad':
+                raise ValueError('failed before timeout')
+        with patch.object(preflight.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(preflight, 'run_go_package', side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            checks.go_tests(['bad', 'ok', 'later'])
+            self.assertEqual(checks.summary(), 1)
+        self.assertEqual([(n, s) for n, s, _ in checks.rows], [
+            ('Go test ./bad', 'FAIL'), ('Go test ./ok', 'PASS'), ('Go test ./later', 'CI')])
+
+    @unittest.skipUnless(os.name == 'posix', 'Unix process groups')
+    def test_go_timeout_stops_driver_and_child_and_preserves_partial_failure(self):
+        import fcntl
+        # Both processes hold the file lock until they exit. A surviving
+        # grandchild would retain it even after the driver has been reaped.
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp, 'go')
+            tool.write_text(f'''#!{sys.executable}
+import fcntl, os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+lock = open(os.environ['PROBE'], 'w')
+fcntl.flock(lock, fcntl.LOCK_EX)
+if os.fork() == 0:
+    lock.write('ready')
+    lock.flush()
+    if sys.argv[-1] == './failed':
+        print('{{"Action":"fail","Test":"TestBroken","Output":"real failure"}}', flush=True)
+    print('{{"Action":', end='', flush=True)
+time.sleep(10)
+''')
+            tool.chmod(0o755)
+            for package, expected in [('running', 2), ('failed', 1)]:
+                marker = Path(tmp, package)
+                checks = preflight.Checks()
+                with self.subTest(package=package), patch.dict(os.environ, PATH=tmp, PROBE=str(marker)), \
+                        patch.object(preflight, 'GO_TEST_SECONDS', 1), contextlib.redirect_stdout(io.StringIO()) as out:
+                    checks.go_tests([package, 'pending'])
+                    self.assertEqual(checks.summary(), expected, out.getvalue())
+                    self.assertIn('Go test ./pending', out.getvalue())
+                    self.assertIn('Not started', out.getvalue())
+                    self.assertIn('Interrupted', out.getvalue())
+                    if expected == 1:
+                        self.assertIn('real failure', out.getvalue())
+                    self.assertEqual(marker.read_text(), 'ready')
+                    with marker.open() as handle:
+                        # Give the kernel a moment to finish the child exit.
+                        for _ in range(100):
+                            try:
+                                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                break
+                            except BlockingIOError:
+                                time.sleep(0.01)
+                        else:
+                            self.fail('test helper survived timeout')
+
     def test_repository_contracts_follow_source_inputs(self):
         docs = call('Documentation contracts', ['go', 'test', './scripts/docs-inventory', '-count=1'])
         tags = call('CLI JSON/YAML tags', ['go', 'test', './cmd/crewship/cli_yaml_tag_guard_test.go', '-count=1'])
@@ -161,18 +230,32 @@ class Preflight(unittest.TestCase):
             (['scripts/docs-inventory/cli-parity-exemptions.txt'], [docs]),
             (['internal/api/router.go'], [docs, audit]),
             (['internal/api/router_admin.go', 'internal/api/openapi.gen.json', 'docs/a.md'], [docs, audit]),
-            (['cmd/crewship/cmd_inspect.go', 'cmd/crewship/cmd_doctor.go'], [tags, audit]),
+            (['cmd/crewship/cmd_inspect.go', 'cmd/crewship/cmd_doctor.go'], [docs, tags, audit]),
             (['cmd/crewship/api_helpers.go'], [docs, tags, audit]),
             (['internal/api/sheet_recalculation.go', 'cmd/other/main.go'], [audit]),
-            (['cmd/crewship/cli_yaml_tag_guard_test.go'], [tags]),
+            (['cmd/crewship/cli_yaml_tag_guard_test.go'], [docs, tags]),
             (['internal/api/audit_logs_writer_guard_test.go'], [audit]),
-            (['cmd/crewship/sub/a.go'], [audit]),
-            (['docs-old/a.md', 'internal/api/routerish_test.go', 'cmd/crewship/a_test.go', 'README.md'], []),
+            (['cmd/crewship/sub/a.go'], [docs, audit]),
+            (['internal/cli/reader.go'], [docs, audit]),
+            (['docs-old/a.md', 'internal/api/routerish_test.go', 'README.md'], []),
         ]:
             with self.subTest(paths=paths):
                 checks = Mock(spec=preflight.Checks)
                 preflight.repository_contracts(checks, paths)
                 self.assertEqual(checks.command.call_args_list, expected)
+
+    def test_older_checkout_uses_pinned_probe_without_writing_to_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            checks = Mock(spec=preflight.Checks)
+            probe = Path('scripts/docs-inventory/fast_contracts_test.go')
+            def inspect(name, args):
+                self.assertEqual(args[-2], '-overlay')
+                paths = json.loads(Path(args[-1]).read_text())['Replace']
+                self.assertEqual(paths, {str(probe.absolute()): str(preflight.ROOT / probe)})
+            checks.command.side_effect = inspect
+            preflight.repository_contracts(checks, [preflight.OPENAPI])
+            checks.command.assert_called_once()
+            self.assertFalse(probe.exists())
 
     def test_go_lint_uses_selected_base_for_diff_checks_only(self):
         checks = Mock(spec=preflight.Checks)

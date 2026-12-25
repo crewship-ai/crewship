@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import runpy
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ import plan
 
 ROOT = Path(__file__).resolve().parents[2]
 OPENAPI = 'internal/api/openapi.gen.json'
+GO_TEST_SECONDS = 120
 
 
 # Keep the exceptions exact. New Shell checks run locally by default.
@@ -208,6 +210,51 @@ def go_failure(log, code):
     raise ValueError(output or f'go test exited {code}')
 
 
+def go_test_order(changed, direct):
+    # Finish smaller packages before the large suites in each priority class.
+    large = {'internal/api', 'cmd/crewship', 'internal/orchestrator'}
+    def priority(package):
+        return package in large, package
+    return sorted(changed, key=priority) + sorted(direct - changed, key=priority)
+
+
+class GoBudgetExpired(Exception):
+    pass
+
+
+def run_go_package(package, deadline):
+    args = ['go', 'test', '-json', '-p', '1', '-count=1', './' + package]
+    print('+', shlex.join(args), flush=True)
+    # A timed-out Go driver cannot clean up its own compiler and test binaries.
+    with tempfile.TemporaryDirectory() as work, tempfile.TemporaryFile() as log:
+        with subprocess.Popen(args, stdout=log, start_new_session=True,
+                              env=dict(os.environ, GOTMPDIR=str(Path(work).resolve()))) as proc:
+            try:
+                code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                # Kill the whole group, including test helpers that ignore TERM.
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                # A killed writer can leave one partial JSON event. Preserve
+                # any real failure emitted before the time limit.
+                log.seek(0)
+                failed = False
+                while line := log.readline():
+                    if not line.endswith(b'\n'):
+                        log.truncate(log.tell() - len(line))
+                        break
+                    if json.loads(line)['Action'] in ('fail', 'build-fail'):
+                        failed = True
+                if failed:
+                    try:
+                        go_failure(log, 1)
+                    except ValueError as failure:
+                        raise GoBudgetExpired from failure
+                raise GoBudgetExpired from None
+            if code:
+                go_failure(log, code)
+
+
 class Checks:
     def __init__(self):
         self.rows = []
@@ -218,18 +265,22 @@ class Checks:
             print(f'[{status}] {name}: {detail}', flush=True)
 
     def go_tests(self, packages):
-        args = ['go', 'test', '-json', '-p', '1', '-count=1', '-timeout', '40m',
-                *('./' + p for p in packages)]
-        print('+', shlex.join(args), flush=True)
-        with tempfile.TemporaryFile() as log:
-            result = subprocess.run(args, stdout=log)
-            if result.returncode:
-                go_failure(log, result.returncode)
+        deadline = time.monotonic() + GO_TEST_SECONDS
+        for package in packages:
+            name = 'Go test ./' + package
+            if time.monotonic() >= deadline:
+                self.record(name, 'CI', detail=f'Not started within {GO_TEST_SECONDS}s.')
+                continue
+            self.check(name, lambda: run_go_package(package, deadline))
 
     def check(self, name, task):
         start = time.monotonic()
         try:
             task()
+        except GoBudgetExpired as e:
+            self.record(name, 'CI', time.monotonic() - start, f'Interrupted at the {GO_TEST_SECONDS}s Go test limit.')
+            if e.__cause__:
+                self.record(name + ' (before interruption)', 'FAIL', detail=str(e.__cause__))
         except LinuxDockerRequired as e:
             self.record('Go packages (TestResilienceNetworkRecreate)', 'CI', time.monotonic() - start, str(e))
         except (FileNotFoundError, ModuleNotFoundError) as e:
@@ -261,13 +312,19 @@ class Checks:
 
 def repository_contracts(checks, paths):
     """Check committed inputs before generators or the broader Go selection run."""
-    # The documentation tests also read real CLI callers as source fixtures.
-    cli_fixtures = {'cmd/crewship/' + name for name in (
-        'cmd_crew_budget.go', 'cmd_routine_templates.go', 'cmd_feedback.go', 'api_helpers.go')}
-    if any(p == OPENAPI or p.startswith(('docs/', 'scripts/docs-inventory/'))
-           or re.fullmatch(r'internal/api/router(?:_[^/]+)?[.]go', p)
-           or p in cli_fixtures for p in paths):
-        checks.command('Documentation contracts', ['go', 'test', './scripts/docs-inventory', '-count=1'])
+    if any(p == OPENAPI or p.startswith(('docs/', 'scripts/docs-inventory/', 'cmd/crewship/', 'internal/cli/'))
+           or re.fullmatch(r'internal/api/router(?:_[^/]+)?[.]go', p) for p in paths):
+        args = ['go', 'test', './scripts/docs-inventory', '-count=1']
+        probe = Path('scripts/docs-inventory/fast_contracts_test.go')
+        if probe.exists():
+            checks.command('Documentation contracts', args)
+        else:
+            # A pinned preflight can also check heads predating this test.
+            # Supply only the missing test, leaving the checkout untouched.
+            with tempfile.TemporaryDirectory() as tmp:
+                overlay = Path(tmp) / 'probe.json'
+                overlay.write_text(json.dumps({'Replace': {str(probe.absolute()): str(ROOT / probe)}}))
+                checks.command('Documentation contracts', [*args, '-overlay', str(overlay)])
 
     # Both guards parse production source files themselves. Running each file
     # directly avoids linking the entire CLI or API test binary.
@@ -303,10 +360,10 @@ def go_checks(checks, paths):
         changed, direct = packages(paths, graph, module)
         targets[system] = changed
         if system == host:
-            selected = sorted(changed | direct)
+            selected = go_test_order(changed, direct)
             print('Changed:', *sorted(changed), '\nDirect importers:', *sorted(direct), flush=True)
             if selected:
-                checks.check('Go packages', lambda: checks.go_tests(selected))
+                checks.go_tests(selected)
         if changed:
             checks.command('vet ' + system, ['go', 'vet', *('./' + p for p in sorted(changed))], env)
     for pkg in sorted(set.union(*targets.values()) - targets[host]):
@@ -364,7 +421,7 @@ def preflight(checks, paths, base):
         checks.check('Go selection', lambda: go_checks(checks, paths))
     checks.command('OpenAPI', ['go', 'run', './cmd/gen-openapi'])
     checks.command('OpenAPI diff', ['git', 'diff', '--exit-code', 'HEAD', '--', OPENAPI])
-    checks.command('Documentation', ['go', 'run', './scripts/docs-inventory', '-strict'])
+    checks.record('Full documentation inventory (-strict)', 'CI', detail='Requires the built CLI command manifest.')
     if routing['code']:
         checks.check('Vitest selection', lambda: vitest(checks, paths))
 
