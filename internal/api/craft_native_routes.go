@@ -144,7 +144,7 @@ func (r *Router) registerCraftNativeRoutes() {
 		app := apps["wordcraft"]
 		d.retainedWord[app.documentPin()] = qualifiedNativeDocumentProfile{application: app, profile: profiles["wordcraft"]}
 	}
-	d.warmEngines()
+	d.warmEngines(r.db, r.logger)
 	r.craftNativeDocuments = d
 	m.editorState = r.craftEditorState
 	m.agents = newCraftNativeAgentManager(m, d, r.craftNativeHTTPConfig)
