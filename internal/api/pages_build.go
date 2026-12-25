@@ -166,14 +166,40 @@ func (h *PageHandler) BuildProject(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 400, "expected_revision is required")
 		return
 	}
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) > 1 || (len(keys) == 1 && !validIdempotencyKey(keys[0])) {
+		replyError(w, 400, "Invalid Idempotency-Key")
+		return
+	}
+	respond := h.admitPageBuild(w, r, rec, r.Header.Get("Idempotency-Key"), req.ExpectedRevision)
+	respond()
+}
+
+// Return the response separately so neither a slow reader nor a lost
+// acknowledgement can hold the admission gate or a database transaction.
+func (h *PageHandler) admitPageBuild(w http.ResponseWriter, r *http.Request, rec *pageRecord, key string, revision int64) func() {
+	id := generateCUID()
+	if key != "" {
+		id = pageBuildRequestID(r, rec.ID, key)
+		release, err := h.claimBuildRequest(r.Context(), id)
+		if err != nil {
+			return func() { replyError(w, 408, "Page build request cancelled") }
+		}
+		defer release()
+		// The same receipt survives both a busy compiler and a pending result write.
+		if respond := h.replayPageBuild(w, r, rec, id, revision); respond != nil {
+			return respond
+		}
+	}
 	// Admit before decoding the stored source so concurrent callers fail cheaply.
 	coordinator := h.builds
 	select {
 	case coordinator.slot <- struct{}{}:
 	default:
-		w.Header().Set("Retry-After", "5")
-		replyError(w, 429, "A Page build is already running; retry when it finishes")
-		return
+		return func() {
+			w.Header().Set("Retry-After", "5")
+			replyError(w, 429, "A Page build is already running; retry when it finishes")
+		}
 	}
 	started := false
 	defer func() {
@@ -183,51 +209,43 @@ func (h *PageHandler) BuildProject(w http.ResponseWriter, r *http.Request) {
 	}()
 	draft, err := h.loadProject(r, rec)
 	if errors.Is(err, sql.ErrNoRows) {
-		replyError(w, 404, "page has no project draft")
-		return
+		return func() { replyError(w, 404, "page has no project draft") }
 	}
 	if err != nil {
-		replyInternalError(w, h.logger, "load build source", err)
-		return
+		return func() { replyInternalError(w, h.logger, "load build source", err) }
 	}
-	if draft.Revision != req.ExpectedRevision {
-		replyError(w, 409, "project revision changed; reload before building")
-		return
+	if draft.Revision != revision {
+		return func() { replyError(w, 409, "project revision changed; reload before building") }
 	}
 	ws := WorkspaceIDFromContext(r.Context())
 	var count, pending int
 	if err := h.db.QueryRowContext(r.Context(), `SELECT count(*), count(*) FILTER (WHERE b.page_id=? AND b.state='running') FROM page_project_builds b JOIN pages p ON p.id=b.page_id WHERE p.workspace_id=?`, rec.ID, ws).Scan(&count, &pending); err != nil {
-		replyInternalError(w, h.logger, "count Page builds", err)
-		return
+		return func() { replyInternalError(w, h.logger, "count Page builds", err) }
 	}
 	if pending > 0 {
-		w.Header().Set("Retry-After", "5")
-		replyError(w, 429, "The previous build result for this page is still being saved")
-		return
+		return func() {
+			w.Header().Set("Retry-After", "5")
+			replyError(w, 429, "The previous build result for this page is still being saved")
+		}
 	}
 	if count >= 512 {
-		replyError(w, 507, "Page build history quota reached")
-		return
+		return func() { replyError(w, 507, "Page build history quota reached") }
 	}
-	job := pageBuildRecord{ID: generateCUID(), SourceRevision: draft.Revision, SourceDigest: draft.Digest, State: "running", CreatedAt: tsformat.Format(time.Now())}
+	job := pageBuildRecord{ID: id, SourceRevision: draft.Revision, SourceDigest: draft.Digest, State: "running", CreatedAt: tsformat.Format(time.Now())}
 	actorUser, _, actorJSON := projectAuthor(r)
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
-		replyInternalError(w, h.logger, "begin Page build", err)
-		return
+		return func() { replyInternalError(w, h.logger, "begin Page build", err) }
 	}
 	defer tx.Rollback()
 	if _, _, err := h.pageEditAuthority(r, tx, rec.ID); err != nil {
-		h.replyPageWriteRefused(w, r, tx, rec, err, pageProjectRefusal)
-		return
+		return func() { h.replyPageWriteRefused(w, r, tx, rec, err, pageProjectRefusal) }
 	}
 	if _, err := tx.ExecContext(r.Context(), `INSERT INTO page_project_builds(id,page_id,source_revision,source_digest,state,requested_by,created_at,actor_json) VALUES(?,?,?,?,?,NULLIF(?,''),?,?)`, job.ID, rec.ID, job.SourceRevision, job.SourceDigest, job.State, actorUser, job.CreatedAt, actorJSON); err != nil {
-		replyInternalError(w, h.logger, "create Page build", err)
-		return
+		return func() { replyInternalError(w, h.logger, "create Page build", err) }
 	}
 	if err := tx.Commit(); err != nil {
-		replyInternalError(w, h.logger, "commit Page build", err)
-		return
+		return func() { replyInternalError(w, h.logger, "commit Page build", err) }
 	}
 	started = true
 	finish := beginBackgroundWork()
@@ -235,9 +253,12 @@ func (h *PageHandler) BuildProject(w http.ResponseWriter, r *http.Request) {
 		defer finish()
 		h.runPageBuild(coordinator, ws, rec.Slug, job.ID, draft.Project)
 	}()
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 202, job)
+	return func() {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, 202, job)
+	}
 }
+
 func (h *PageHandler) runPageBuild(c *pageBuildCoordinator, ws, slug, id string, p *pages.SourceProject) {
 	holdingSlot := true
 	defer func() {

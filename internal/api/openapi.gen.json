@@ -192707,6 +192707,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Reuse the same key as the same caller to retrieve the retained job for this page. A different revision with that key returns 409.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "pattern": "^[!-~]{1,128}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {

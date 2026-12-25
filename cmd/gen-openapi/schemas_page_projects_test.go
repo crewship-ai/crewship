@@ -38,3 +38,13 @@ func TestPageApplicationConditionalResponseHasNoBody(t *testing.T) {
 		t.Fatal("304 cannot describe a response body")
 	}
 }
+
+func TestPageProjectBuildIdempotencyHeader(t *testing.T) {
+	entry := routeSchemaCatalog()["POST /api/v1/pages/{slug}/project/build"]
+	for _, param := range entry.Parameters {
+		if param["name"] == "Idempotency-Key" && param["in"] == "header" && param["required"] != true {
+			return
+		}
+	}
+	t.Fatal("missing optional build retry key")
+}

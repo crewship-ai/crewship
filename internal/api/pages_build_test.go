@@ -248,8 +248,17 @@ func TestPageBuildIsolatesUnwritableResult(t *testing.T) {
 			t.Fatal(w.Body.String())
 		}
 	}
+	request := func(space, key string) *httptest.ResponseRecorder {
+		r := pagesRequest(t, "POST", "/", space, user, "OWNER", `{"expected_revision":1}`)
+		r.SetPathValue("slug", "health")
+		r.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		h.BuildProject(w, r)
+		return w
+	}
 	start := func(space string) string {
-		w := buildRequest(t, h, "POST", "/", space, user, "OWNER", `{"expected_revision":1}`)
+		t.Helper()
+		w := request(space, "attempt")
 		var job pageBuildRecord
 		if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &job) != nil || job.ID == "" {
 			t.Fatalf("start %s: %d %s", space, w.Code, w.Body)
@@ -268,6 +277,15 @@ func TestPageBuildIsolatesUnwritableResult(t *testing.T) {
 		}
 	}
 	wait(func() bool { return len(h.builds.slot) == 0 })
+	if len(h.builds.slot) != 0 {
+		t.Fatal("compiler still busy")
+	}
+	if w := request(ws, "different"); w.Code != 429 || w.Header().Get("Retry-After") != "5" || !strings.Contains(w.Body.String(), "still being saved") {
+		t.Fatalf("new build while saving: %d %s", w.Code, w.Body)
+	}
+	if got := start(ws); got != a || worker.calls.Load() != 1 {
+		t.Fatalf("replay while saving: got %s, want %s", got, a)
+	}
 	b := start(other)
 	state := func(id string) string {
 		var s string

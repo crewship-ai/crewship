@@ -103,8 +103,14 @@ func pageProjectSchemaCatalog() map[string]DomainSchema {
 		"GET /api/v1/pages/{slug}/project/history/{revision}/source": {Response: sourceEvidence},
 		"POST /api/v1/pages/{slug}/project/restore":                  {RequestRequired: true, Request: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"revision", "expected_revision"}, "properties": map[string]any{"revision": revision, "expected_revision": revision}}, Response: map[string]any{"type": "object", "properties": map[string]any{"revision": revision, "digest": digest, "git_commit": checkpoint, "state": map[string]any{"type": "string", "enum": []string{"draft"}}}}},
 
-		"GET /api/v1/pages/runtime/bootstrap":      {Response: map[string]any{"type": "string"}, ResponseMedia: []string{"text/html"}, SuccessStatuses: []string{"200"}},
-		"POST /api/v1/pages/{slug}/project/build":  {SuccessStatuses: []string{"202"}, RequestRequired: true, Request: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"expected_revision"}, "properties": map[string]any{"expected_revision": revision}}, Response: job},
+		"GET /api/v1/pages/runtime/bootstrap": {Response: map[string]any{"type": "string"}, ResponseMedia: []string{"text/html"}, SuccessStatuses: []string{"200"}},
+		"POST /api/v1/pages/{slug}/project/build": {SuccessStatuses: []string{"202"}, RequestRequired: true, Request: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"expected_revision"}, "properties": map[string]any{"expected_revision": revision}}, Response: job,
+			Parameters: []map[string]any{{
+				"name": "Idempotency-Key", "in": "header",
+				"schema":      map[string]any{"type": "string", "pattern": "^[!-~]{1,128}$"},
+				"description": "Reuse the same key as the same caller to retrieve the retained job for this page. A different revision with that key returns 409.",
+			}},
+		},
 		"GET /api/v1/pages/{slug}/project/preview": {Response: map[string]any{"type": "object", "required": []string{"revision", "build", "runtime_url"}, "properties": map[string]any{"revision": revision, "build": nullableJob, "artifact": artifact, "runtime_url": map[string]any{"type": "string"}, "development_same_origin": map[string]any{"type": "boolean", "description": "Explicit operator setting for reviewed same-origin development demos; does not provide browser process isolation."}}}},
 		"GET /api/v1/pages/{slug}/project":         {Response: map[string]any{"type": "object", "required": []string{"revision", "digest", "definition", "project"}, "properties": map[string]any{"revision": revision, "digest": digest, "git_commit": checkpoint, "definition": definition, "project": source}}},
 		"PUT /api/v1/pages/{slug}/project": {

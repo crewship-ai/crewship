@@ -83,6 +83,7 @@ type PageHandler struct {
 	restrictedWorkflow               func() *restrictedworkflow.Service
 	projectStore                     *pages.ProjectStore
 	builds                           *pageBuildCoordinator
+	buildAdmission                   sync.Map // request ID -> channel closed after admission
 	pageArtifacts                    *pagebuild.Store
 	pageRuntimeOrigin                string
 	pageRuntimeDerived               bool // derived for a localhost Studio; see runtimeOriginFor

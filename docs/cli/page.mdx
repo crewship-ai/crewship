@@ -1999,12 +1999,22 @@ crewship page project build health --revision 1
 
 Backed by `POST /api/v1/pages/{slug}/project/build`. Starts an isolated
 preview build of the given source revision in the pinned build image. Returns
-a **job receipt**, not a ready preview; `preview` reads its state. A busy
-compiler returns 429 without a waiting queue.
+a **job receipt**. Use `preview` to read its state. A new build receives
+429 if the compiler is busy or the previous result for this page is still
+being saved.
+
+The CLI sends a fresh `Idempotency-Key` for each invocation. If the
+receipt is lost, retry the same page and revision with the key printed
+in the error. The same caller receives the original job and its current
+state while that job remains in build history, even if the worker is
+busy or the result is still being saved. Reusing the key for another revision returns 409. Omit the flag
+to intentionally rebuild the same revision. After history cleanup the
+server can no longer recognize a retry.
 
 | Flag | Required | Description |
 |---|:---:|---|
-| `--revision <n>` | ✓ | The source revision to build. A stale value returns 409. |
+| `--revision <n>` | ✓ | The source revision to build. A stale value returns 409 for a new job. |
+| `--idempotency-key <key>` | | Request key of up to 128 visible ASCII characters. |
 
 ### `crewship page project preview <slug>`
 
