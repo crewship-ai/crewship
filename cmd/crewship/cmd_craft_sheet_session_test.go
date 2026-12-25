@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -57,6 +58,34 @@ func TestCraftCLISheetUndo(t *testing.T) {
 			}
 			if len(stub.CallsFor("POST", sheetSessionPath+"/lease/release")) != 1 {
 				t.Error("lease not returned exactly once")
+			}
+		})
+	}
+}
+
+func TestCraftCLISheetUndoOperationIDLength(t *testing.T) {
+	guardCLIState(t)
+	for _, n := range []int{128, 129, 300, 301} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			stub, _ := sheetSessionStub(t, "gridcraft")
+			stub.OnPost(sheetSessionPath+"/lease", clitest.JSONResponse(200, map[string]any{"mine": true, "generation": "7"}))
+			stub.OnPost(sheetSessionPath+"/lease/release", clitest.JSONResponse(200, map[string]any{}))
+			stub.OnPost(sheetSessionPath+"/document/undo", clitest.JSONResponse(201, map[string]any{"version": "8", "restored": 1}))
+			id := "run:" + strings.Repeat("x", n-4)
+			input := `{"action":"acquire"}
+{"action":"undo","operation_id":"` + id + `","generation":"7"}
+{"action":"release","generation":"7"}
+`
+			_, err := runPageCLI(t, input, "craft", "connect", "budget")
+			calls := stub.CallsFor("POST", sheetSessionPath+"/document/undo")
+			if n == 301 {
+				if err == nil || !strings.Contains(err.Error(), "operation_id") || len(calls) != 0 {
+					t.Fatal("oversized operation ID was not refused locally")
+				}
+				return
+			}
+			if err != nil || len(calls) != 1 || string(calls[0].Body) != `{"operation_id":"`+id+`"}` {
+				t.Fatalf("expected unchanged operation ID, calls=%d err=%v", len(calls), err)
 			}
 		})
 	}

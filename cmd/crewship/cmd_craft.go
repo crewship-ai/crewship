@@ -85,7 +85,7 @@ func newCraftCommand() *cobra.Command {
 	return craft
 }
 
-var craftUndoOperationID = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+var craftUndoOperationID = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,300}$`)
 
 type craftAction struct {
 	OperationID string                 `json:"operation_id,omitempty" yaml:"operation_id,omitempty"`
