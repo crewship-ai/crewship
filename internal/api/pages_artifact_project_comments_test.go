@@ -259,3 +259,36 @@ func TestArtifactProjectComments_AdministratorsRunReadsAsAMember(t *testing.T) {
 		t.Fatalf("a version no longer shared: %+v %v", got, err)
 	}
 }
+
+func TestArtifactCommentKey(t *testing.T) {
+	h, page, _, editor, _ := commentGrantFixture(t, "write")
+	var ws string
+	if err := h.db.QueryRow("SELECT workspace_id FROM pages WHERE id=?", page).Scan(&ws); err != nil {
+		t.Fatal(err)
+	}
+	token := mintTokenFor(t, h.db, editor, "retry-editor")
+	post := func(text string, want int) artifactProjectComment {
+		t.Helper()
+		r := pagesRequest(t, "POST", "/api/v1/pages/three-screens/artifact/comments", ws, editor, "MEMBER", `{"version":2,"path":"index.html","selector":"#hero","quote":"Private two","text":"`+text+`","send_to_agent":true}`)
+		r = r.WithContext(context.WithValue(r.Context(), ctxAuthKind, AuthKindCLIToken))
+		r.SetPathValue("slug", "three-screens")
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Idempotency-Key", "one-comment")
+		w := httptest.NewRecorder()
+		h.CreateArtifactProjectComment(w, r)
+		var out artifactProjectComment
+		if w.Code != want || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatalf("post: %d %s", w.Code, w.Body)
+		}
+		return out
+	}
+	a, b := post("task", 201), post("task", 201)
+	if a.ID == "" || a.TaskID == "" || a.ID != b.ID || a.TaskID != b.TaskID {
+		t.Fatal("duplicate comment or task")
+	}
+	post("different", 409)
+	var n int
+	if err := h.db.QueryRow("SELECT count(*) FROM artifact_project_comment_tasks WHERE page_id=?", page).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("tasks=%d err=%v", n, err)
+	}
+}
