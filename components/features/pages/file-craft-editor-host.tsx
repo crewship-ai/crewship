@@ -79,7 +79,7 @@ function saveFailedText(cause: unknown): string {
 
 /** The connection ended while the app holds changes no version has. `problem`: why the app gave no file. */
 export function connectionEndedText(reason: string, file: boolean, problem?: string): string {
-  return `${reason} You are working locally: your changes are only in this window and are not saved to the server. ${problem ?? (file ? "Download your version before you leave." : "Save in the app, then download your version.")}`
+  return `${reason} You are working locally: new changes stay only in this window and are not saved to the server. ${problem ?? (file ? "Download your version before you leave." : "Save in the app, then download your version.")}`
 }
 
 const object = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v)
@@ -138,7 +138,7 @@ export function statusText(phase: Phase, holder: Holder | null, error?: string, 
 
 /** The connection ended and the server did not say, or last said too long ago, whether the person may still read the document. */
 export function accessCheckText(reason: string): string {
-  return `${reason} Your changes are kept in this window and are not saved to the server. Crewship is checking your access before it shows them.`
+  return `${reason} New changes are not saved to the server. Your changes are kept in this window, and Crewship is checking your access before it shows them.`
 }
 
 /** How soon an unclear answer about the person's access is asked for again, as in Word and Sheet. */
