@@ -39,19 +39,19 @@ import (
 const provisionLogTailCap = 50
 
 type ProvisionJob struct {
-	CrewID              string
-	Status              string // "pending", "running", "completed", "failed"
-	StartedAt           time.Time
-	CompletedAt         *time.Time
-	Error               string
-	CachedImage         string
-	ConfigHash          string
-	adapters            []string             // adapter snapshot used by this build; guarded by mu
-	implicitConfig      bool                 // origin of the effective config for this build attempt
-	waitingForSlot      bool                 // guarded by h.mu until admission
-	forceRebuild        bool                 // immutable after admission
-	requestedDefinition *provisionDefinition // latest coalesced settings; guarded by mu
-	builtDefinition     *provisionDefinition // successful final attempt; guarded by mu
+	CrewID            string
+	Status            string // "pending", "running", "completed", "failed"
+	StartedAt         time.Time
+	CompletedAt       *time.Time
+	Error             string
+	CachedImage       string
+	ConfigHash        string
+	adapters          []string             // adapter snapshot used by this build; guarded by mu
+	implicitConfig    bool                 // origin of the effective config for this build attempt
+	waitingForSlot    bool                 // guarded by h.mu until admission
+	forceRebuild      bool                 // immutable after admission
+	requestGeneration uint64               // requests coalesced since the last reload; guarded by mu
+	builtDefinition   *provisionDefinition // successful final attempt; guarded by mu
 
 	Step      int       // 1-based current milestone
 	Total     int       // total milestones; 0 until the first progress event
@@ -496,12 +496,12 @@ func (h *ProvisioningHandler) enqueueForCrew(ctx context.Context, crewID, worksp
 
 // coalesceBuildLocked requires h.mu. A queued follow-up can still take
 // a cache bypass request. Admission freezes the build options.
-func (h *ProvisioningHandler) coalesceBuildLocked(crewID string, force bool, requested provisionDefinition) (EnqueueResult, bool) {
+func (h *ProvisioningHandler) coalesceBuildLocked(crewID string, force bool) (EnqueueResult, bool) {
 	job := h.jobs[crewID]
 	if job == nil || (job.Status != "pending" && job.Status != "running") {
 		return EnqueueResult{}, false
 	}
-	job.requestedDefinition = &requested
+	job.requestGeneration++
 	if force && job.waitingForSlot {
 		job.forceRebuild = true
 		return EnqueueResult{Status: "pending"}, true
@@ -542,12 +542,11 @@ func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspac
 	// can no longer be returned from here.
 	effectiveCfg := database.EffectiveCrewDevcontainerConfig(devcontainerCfg.String, devcontainerCfg.Valid)
 
-	requested := provisionDefinition{Config: effectiveCfg, Mise: miseCfg.String, Runtime: runtimeImage.String}
 	// First lock-and-check: if a job is already pending/running, fast-path
 	// out without touching the rate limiter — no slot needed for a request
 	// we're not actually starting.
 	h.mu.Lock()
-	if result, ok := h.coalesceBuildLocked(crewID, forceRebuild, requested); ok {
+	if result, ok := h.coalesceBuildLocked(crewID, forceRebuild); ok {
 		h.mu.Unlock()
 		return result, nil
 	}
@@ -565,7 +564,7 @@ func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspac
 	// Reserve and publish under the same lock so a concurrent retry sees
 	// the winner without consuming a second start. Never sleep under mu.
 	h.mu.Lock()
-	if result, ok := h.coalesceBuildLocked(crewID, forceRebuild, requested); ok {
+	if result, ok := h.coalesceBuildLocked(crewID, forceRebuild); ok {
 		h.mu.Unlock()
 		return result, nil
 	}
@@ -1435,7 +1434,7 @@ func (h *ProvisioningHandler) runProvisioning(crewID, workspaceID, cfgJSON, mise
 			// The reload covers every request already admitted. Preserve requests
 			// arriving during or after the read for the next failure check.
 			h.mu.Lock()
-			job.requestedDefinition = nil
+			job.requestGeneration = 0
 			h.mu.Unlock()
 			var cfg, mise, image sql.NullString
 			if err := h.db.QueryRowContext(ctx, `SELECT devcontainer_config,mise_config,runtime_image FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, workspaceID).Scan(&cfg, &mise, &image); err != nil {
@@ -1485,7 +1484,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 	expectedDefinition := provisionDefinition{Config: cfgJSON, Mise: miseJSON, Runtime: runtimeImg}
 	cfg, err := devcontainer.ParseBytes([]byte(cfgJSON))
 	if err != nil {
-		return h.finishFailedAttempt(job, workspaceID, fmt.Errorf("parse devcontainer_config: %w", err), &expectedDefinition)
+		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("parse devcontainer_config: %w", err), &expectedDefinition)
 	}
 
 	// Resolve base image: runtime_image takes precedence (user override) over cfg.Image.
@@ -1494,7 +1493,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 		baseImage = runtimeImg
 	}
 	if baseImage == "" {
-		return h.finishFailedAttempt(job, workspaceID, fmt.Errorf("no base image in devcontainer config or runtime_image"), &expectedDefinition)
+		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("no base image in devcontainer config or runtime_image"), &expectedDefinition)
 	}
 	// Ensure the config hash reflects the resolved base image.
 	cfg.Image = baseImage
@@ -1505,7 +1504,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 	// before the image is called ready. See devcontainer/adapter_clis.go.
 	adapters, err := crewAgentAdapters(ctx, h.db, crewID)
 	if err != nil {
-		return h.finishFailedAttempt(job, workspaceID, fmt.Errorf("read crew agents: %w", err), &expectedDefinition)
+		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("read crew agents: %w", err), &expectedDefinition)
 	}
 	expectedDefinition.Adapters = append([]string(nil), adapters...)
 	h.mu.Lock()
@@ -1513,7 +1512,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 	h.mu.Unlock()
 	cliPlan, err := devcontainer.PlanCrewCLIs(cfg, miseJSON, adapters, job.implicitConfig)
 	if err != nil {
-		return h.finishFailedAttempt(job, workspaceID, err, &expectedDefinition)
+		return h.finishFailedAttempt(ctx, job, workspaceID, err, &expectedDefinition)
 	}
 	miseJSON = cliPlan.MiseConfig
 
@@ -1641,7 +1640,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 			}
 			err = errors.Join(err, recordErr)
 		}
-		return h.finishFailedAttempt(job, workspaceID, fmt.Errorf("provision: %w", err), &expectedDefinition)
+		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("provision: %w", err), &expectedDefinition)
 	}
 
 	if inventory := result.Requirements.Toolchain; inventory != nil {
@@ -1665,7 +1664,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 		if errors.Is(err, errBuildDefinitionChanged) {
 			return true
 		}
-		return h.finishFailedAttempt(job, workspaceID, fmt.Errorf("save environment revision: %w", err), &expectedDefinition)
+		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("save environment revision: %w", err), &expectedDefinition)
 	}
 
 	now := time.Now()
@@ -1710,20 +1709,34 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 // markJobFailed records a failure on the job, logs it, and broadcasts a
 // `provision.failed` event so any open browser updates without polling.
 func (h *ProvisioningHandler) markJobFailed(job *ProvisionJob, workspaceID string, err error) {
-	h.finishFailedAttempt(job, workspaceID, err, nil)
+	h.finishFailedAttempt(context.Background(), job, workspaceID, err, nil)
 }
 
-// Check coalesced settings under the same lock as the terminal transition.
-// A later caller will see a failed job and can enqueue its own build.
-// A nil attempt is a terminal job error such as shutdown or exhausted retries.
-func (h *ProvisioningHandler) finishFailedAttempt(job *ProvisionJob, workspaceID string, err error, attempt *provisionDefinition) bool {
-	now := time.Now()
+// A request can finish its SELECT before a newer save but join the job
+// afterwards. Read the database outside mu and validate the generation
+// under the same lock as the terminal transition. A nil attempt is terminal.
+func (h *ProvisioningHandler) finishFailedAttempt(ctx context.Context, job *ProvisionJob, workspaceID string, err error, attempt *provisionDefinition) bool {
 	h.mu.Lock()
-	if requested := job.requestedDefinition; attempt != nil && requested != nil &&
-		(requested.Config != attempt.Config || requested.Mise != attempt.Mise || requested.Runtime != attempt.Runtime) {
+	for attempt != nil && job.requestGeneration != 0 && ctx.Err() == nil {
+		generation := job.requestGeneration
 		h.mu.Unlock()
-		return true
+		var cfg, mise, image sql.NullString
+		readErr := h.db.QueryRowContext(ctx, `SELECT devcontainer_config,mise_config,runtime_image FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, job.CrewID, workspaceID).Scan(&cfg, &mise, &image)
+		h.mu.Lock()
+		if generation != job.requestGeneration {
+			continue
+		}
+		if readErr != nil {
+			err = errors.Join(err, fmt.Errorf("check updated environment after failure: %w", readErr))
+			break
+		}
+		if database.EffectiveCrewDevcontainerConfig(cfg.String, cfg.Valid) != attempt.Config || mise.String != attempt.Mise || image.String != attempt.Runtime {
+			h.mu.Unlock()
+			return true
+		}
+		break
 	}
+	now := time.Now()
 	job.Status = "failed"
 	job.CompletedAt = &now
 	job.Error = err.Error()

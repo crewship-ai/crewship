@@ -187,6 +187,12 @@ func TestProvisioningRepairDuringFailure(t *testing.T) {
 					return
 				}
 				fake.listErr = fmt.Errorf("broken image")
+				// Pause request A after its SELECT until request B has joined.
+				var stale string
+				if err := h.db.QueryRow("SELECT devcontainer_config FROM crews WHERE id=?", id).Scan(&stale); err != nil {
+					t.Fatal(err)
+				}
+
 				if changed {
 					if _, err := h.db.Exec(`UPDATE crews SET devcontainer_config='{"image":"ubuntu:24.04"}' WHERE id=?`, id); err != nil {
 						t.Fatal(err)
@@ -194,6 +200,12 @@ func TestProvisioningRepairDuringFailure(t *testing.T) {
 				}
 				if r, err := h.EnqueueForCrew(context.Background(), id, ws); err != nil || !r.AlreadyRunning {
 					t.Fatalf("coalesce: %+v %v", r, err)
+				}
+				h.mu.Lock()
+				_, joined := h.coalesceBuildLocked(id, false)
+				h.mu.Unlock()
+				if !joined || stale != initial {
+					t.Fatal("delayed request A did not join with its original snapshot")
 				}
 			}
 			h.provisioner = devcontainer.NewProvisioner(fake, nil, nil, newTestLogger())
