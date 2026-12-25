@@ -21,13 +21,17 @@ const two = (n: number) => String(n).padStart(2, "0")
 const iso = (y: number, m: number, d: number) => `${y}-${two(m)}-${two(d)}`
 
 // A comma with one or two digits, or after groups of three: 1,5 · 1 234,50 · 1.234,50. Without a comma "777 123 456"
-// is as likely a phone number, and a leading zero a code.
+// is as likely a phone number, and a leading zero a code; 1 500 and 1 234 567 are hardly anything but a number.
 const DECIMAL = String.raw`[+-]?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+|[1-9]\d{0,2}(?:\.\d{3})+),\d+`
 const WHOLE = String.raw`[+-]?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+|[1-9]\d{0,2}(?:\.\d{3})+)(?:,-{1,2})?`
 const CURRENCY = String.raw`(?:Kč|CZK|€|EUR|zł|PLN)`
 const NUMBER = new RegExp(`^${DECIMAL}$`), PERCENT = new RegExp(`^(${DECIMAL})\\s?%$`)
 const AMOUNT = new RegExp(`^(?:(${DECIMAL}|${WHOLE})\\s?${CURRENCY}|${CURRENCY}\\s?(${DECIMAL}|${WHOLE}))$`)
 const DATE = /^(\d{1,2})(?:\.\s?(\d{1,2})\.\s?|\/(\d{1,2})\/|-(\d{1,2})-)(\d{4})$/
+const SPACED = /^[+-]?(?:[1-9]\d{0,2}[ \u00a0\u202f]\d{3}|[1-9](?:[ \u00a0\u202f]\d{3}){2,3})$/
+// 99.90 Kč · Kč 1,234.50: the decimal point is right, only the currency keeps it text.
+const POINT = String.raw`[+-]?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)\.\d{1,2}`
+const POINT_AMOUNT = new RegExp(`^(?:(${POINT})\\s?${CURRENCY}|${CURRENCY}\\s?(${POINT}))$`)
 const canonical = (text: string) => text.replace(/,-+$/, "").replace(/[.\s\u00a0\u202f]/g, "").replace(",", ".")
 
 /** What a text was probably meant as and how to type it here; undefined unless it is clear. */
@@ -38,9 +42,11 @@ export function europeanEntry(raw: string): { kind: "number" | "percent" | "amou
     const d = Number(date[1]), m = Number(date[2] ?? date[3] ?? date[4]), y = Number(date[5])
     return y >= 1900 && y < 2200 && m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate() ? { kind: "date", type: iso(y, m, d) } : undefined
   }
-  if (NUMBER.test(text)) return { kind: "number", type: canonical(text) }
+  if (NUMBER.test(text) || SPACED.test(text)) return { kind: "number", type: canonical(text) }
   const percent = PERCENT.exec(text)
   if (percent) return { kind: "percent", type: `${canonical(percent[1])}%` }
+  const point = POINT_AMOUNT.exec(text)
+  if (point) return { kind: "amount", type: (point[1] ?? point[2]).replace(/,/g, "") }
   const amount = AMOUNT.exec(text)
   return amount ? { kind: "amount", type: canonical(amount[1] ?? amount[2]) } : undefined
 }
