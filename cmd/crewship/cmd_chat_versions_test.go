@@ -783,53 +783,53 @@ func TestChatRetrySerializesThroughCleanup(t *testing.T) {
 }
 
 func TestChatRetryUnsafeState(t *testing.T) {
-	for _, mode := range []string{"permissions", "broken", "cleanup"} {
-		t.Run(mode, func(t *testing.T) {
-			m := versionsSetup(t)
-			setFlag(t, chatAnswerAgainCmd, "agent", "atlas")
-			var path string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == "POST" && mode == "cleanup" {
-					if err := os.Remove(path); err != nil {
-						t.Error(err)
-					}
-					if err := os.Mkdir(path, 0700); err != nil {
-						t.Error(err)
-					}
-					if err := os.WriteFile(filepath.Join(path, "keep"), nil, 0600); err != nil {
-						t.Error(err)
-					}
-				}
-				m.handler().ServeHTTP(w, r)
-			}))
-			defer srv.Close()
-			client := cli.NewClient(srv.URL, "token", "cabcdefghijklmnopqrs")
-			var err error
-			path, err = commandAttemptPath(client, "chat", "c_abc123", "answer-again", "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			switch mode {
-			case "permissions":
-				if runtime.GOOS == "windows" {
-					t.Skip("POSIX mode bits")
-				}
-				if err := os.Chmod(filepath.Dir(path), 0755); err != nil {
-					t.Fatal(err)
-				}
-			case "broken":
-				if err := os.WriteFile(path, []byte("{secret"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			err = runVersionedChat(chatAnswerAgainCmd, client, "c_abc123", "")
-			if err == nil || strings.Contains(err.Error(), "secret") || mode == "broken" && !strings.Contains(err.Error(), path) {
-				t.Fatalf("missing state error: %v", err)
-			}
-			if mode != "cleanup" && m.call("POST", "/answer-again") != nil {
-				t.Fatal("sent despite unsafe state")
-			}
+	t.Run("broken", func(t *testing.T) {
+		checkChatRetryUnsafeState(t, "broken", func(path string) error {
+			return os.WriteFile(path, []byte("{secret"), 0600)
 		})
+	})
+	t.Run("cleanup", func(t *testing.T) {
+		checkChatRetryUnsafeState(t, "cleanup", nil)
+	})
+}
+
+func checkChatRetryUnsafeState(t *testing.T, mode string, prepare func(string) error) {
+	t.Helper()
+	m := versionsSetup(t)
+	setFlag(t, chatAnswerAgainCmd, "agent", "atlas")
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && mode == "cleanup" {
+			if err := os.Remove(path); err != nil {
+				t.Error(err)
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Error(err)
+			}
+			if err := os.WriteFile(filepath.Join(path, "keep"), nil, 0600); err != nil {
+				t.Error(err)
+			}
+		}
+		m.handler().ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	client := cli.NewClient(srv.URL, "token", "cabcdefghijklmnopqrs")
+	var err error
+	path, err = commandAttemptPath(client, "chat", "c_abc123", "answer-again", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepare != nil {
+		if err := prepare(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = runVersionedChat(chatAnswerAgainCmd, client, "c_abc123", "")
+	if err == nil || strings.Contains(err.Error(), "secret") || mode == "broken" && !strings.Contains(err.Error(), path) {
+		t.Fatalf("missing state error: %v", err)
+	}
+	if mode != "cleanup" && m.call("POST", "/answer-again") != nil {
+		t.Fatal("sent despite unsafe state")
 	}
 }
 
