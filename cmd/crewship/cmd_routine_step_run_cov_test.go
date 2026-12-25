@@ -334,7 +334,6 @@ func TestRoutineStepRunSeparateCredentials(t *testing.T) {
 	if err := run(a2, id); err != nil || calls != 3 {
 		t.Fatal("confirmation did not survive login", err)
 	}
-
 }
 
 func TestRoutineStepRunHostMismatchBeforePost(t *testing.T) {

@@ -1,21 +1,51 @@
 package main
 
 import (
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/writerlease"
 )
 
 var errAttemptState = errors.New("cannot verify local attempt state; no request sent")
+
+var errAttemptIdentity = errors.New("cannot verify the signed-in account; sign in again before retrying")
+
+func verifiedAttemptAccount(client *cli.Client) (string, error) {
+	scoped := client.WithHeader("Cache-Control", "no-store")
+	hc := *client.HTTPClient
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	scoped.HTTPClient = &hc
+	resp, err := scoped.Get("/api/v1/auth/cli-token/validate")
+	if err != nil {
+		var mismatch *cli.ServerMismatchError
+		if errors.As(err, &mismatch) {
+			return "", mismatch
+		}
+		return "", errAttemptIdentity
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return "", errAttemptIdentity
+	}
+	var identity struct {
+		Valid  bool   `json:"valid"`
+		UserID string `json:"user_id"`
+	}
+	if cli.ReadJSON(resp, &identity) != nil || !identity.Valid || strings.TrimSpace(identity.UserID) == "" {
+		return "", errAttemptIdentity
+	}
+	return identity.UserID, nil
+}
 
 func commandAttemptPath(client *cli.Client, parts ...string) (string, error) {
 	dir, err := cli.DefaultConfigPath()
@@ -33,10 +63,13 @@ func commandAttemptPath(client *cli.Client, parts ...string) (string, error) {
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		return "", fmt.Errorf("attempt directory %q must be private (mode 0700); no request sent", dir)
 	}
-	// The CLI has the credential, not a verified user ID. Keep each
-	// credential's confirmations separate without persisting the credential.
-	scope := hmac.New(sha256.New, []byte(client.Token))
-	_ = json.NewEncoder(scope).Encode(append([]string{client.BaseURL, client.GetWorkspaceID()}, parts...))
+	// The same account must find its marker and lock after signing in again.
+	account, err := verifiedAttemptAccount(client)
+	if err != nil {
+		return "", err
+	}
+	scope := sha256.New()
+	_ = json.NewEncoder(scope).Encode(append([]string{client.BaseURL, client.GetWorkspaceID(), account}, parts...))
 	return filepath.Join(dir, hex.EncodeToString(scope.Sum(nil))+".json"), nil
 }
 

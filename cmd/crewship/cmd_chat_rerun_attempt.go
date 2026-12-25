@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,8 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/spf13/cobra"
+
+	"github.com/crewship-ai/crewship/internal/cli"
 )
 
 type chatRerunAttempt struct {
@@ -23,13 +23,13 @@ type chatRerunAttempt struct {
 	Started                              time.Time
 }
 
-// Bind the original credential, arguments and saved selection. No message,
+// Check the account-scoped path, arguments and saved selection. No message,
 // caller-supplied key or bearer is written to the local record.
-func (a chatRerunAttempt) binding(client *cli.Client, path, override, key, text string) string {
+func (a chatRerunAttempt) binding(path, override, key, text string) string {
 	a.Binding = ""
-	mac := hmac.New(sha256.New, []byte(client.Token))
-	_ = json.NewEncoder(mac).Encode([]any{a, path, override, key, text})
-	return hex.EncodeToString(mac.Sum(nil))
+	digest := sha256.New()
+	_ = json.NewEncoder(digest).Encode([]any{a, path, override, key, text})
+	return hex.EncodeToString(digest.Sum(nil))
 }
 
 func runVersionedChat(cmd *cobra.Command, client *cli.Client, chatID, text string) error {
@@ -40,7 +40,7 @@ func runVersionedChat(cmd *cobra.Command, client *cli.Client, chatID, text strin
 	}
 	override, _ := cmd.Flags().GetString("agent")
 	kind := cmd.Name()
-	path, lease, err := lockCommandAttempt(client, "chat", chatID, kind, key)
+	path, lease, err := lockCommandAttempt(client.WithContext(cmd.Context()), "chat", chatID, kind, key)
 	if err != nil {
 		return err
 	}
@@ -69,14 +69,14 @@ func runVersionedChat(cmd *cobra.Command, client *cli.Client, chatID, text strin
 		if key == "" {
 			a.GeneratedKey = newCLIIdempotencyKey("")
 		}
-		a.Binding = a.binding(client, path, override, key, text)
+		a.Binding = a.binding(path, override, key, text)
 		if err := saveCommandAttempt(path, a); err != nil {
 			return err
 		}
 	case err != nil || json.Unmarshal(raw, &a) != nil || a.Revision == nil || a.Agent == "" || a.Target == "" || a.Started.IsZero() || a.Binding == "" || (key == "") != (a.GeneratedKey != ""):
 		return invalidCommandAttempt(path)
-	case a.Binding != a.binding(client, path, override, key, text):
-		return errors.New("saved chat attempt does not match; use the original credential and arguments or choose a new --idempotency-key for a new attempt")
+	case a.Binding != a.binding(path, override, key, text):
+		return errors.New("saved chat attempt does not match; use the original account and arguments or choose a new --idempotency-key for a new attempt")
 	case time.Since(a.Started) < 0 || time.Since(a.Started) >= 24*time.Hour:
 		return errors.New("chat retry window expired; inspect chat history before choosing a new --idempotency-key")
 	}

@@ -151,6 +151,9 @@ bookkeeping is skipped).`,
 // crash, without persisting inputs, upstream outputs or model responses.
 func runLiveStep(client *cli.Client, slug, step, confirm string, run func() (*cli.StepRunResult, error)) (*cli.StepRunResult, error) {
 	path, lease, err := lockCommandAttempt(client, "step-run", slug, step)
+	if errors.Is(err, errAttemptIdentity) {
+		return nil, fmt.Errorf("%w. No step executed. Check external effects before confirming a pending attempt with --confirm-repeat <attempt-id>", err)
+	}
 	if err != nil {
 		return nil, err
 	}
