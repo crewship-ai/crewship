@@ -233,31 +233,74 @@ func TestFailedProjectionKeepsPreviousAcknowledgementQueued(t *testing.T) {
 	}
 }
 
-// Run acknowledges what it delivered before it returns, so a clean shutdown
-// leaves nothing to replay.
+// The inbox row is visible before the hub has accepted the invalidations.
+// Stop Run at the delivery boundary, before it can start a second pass.
+type shutdownHub struct {
+	fakeHub
+	stopAfter int
+	cancel    context.CancelFunc
+}
+
+func (h *shutdownHub) BroadcastChannelContext(ctx context.Context, prefix, user, event string, payload any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := h.fakeHub.BroadcastChannelContext(ctx, prefix, user, event, payload); err != nil {
+		return err
+	}
+	if len(h.calls) == h.stopAfter {
+		h.cancel()
+	}
+	return nil
+}
+
 func TestRunFlushesAcknowledgementsOnShutdown(t *testing.T) {
-	db, store, c := fixture(t, "group")
-	d := New(db, nil, nil)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { d.Run(ctx); close(done) }()
-	send(t, store, c, "first")
-	deadline := time.Now().Add(5 * time.Second)
-	for count(t, db, `SELECT COUNT(*) FROM inbox_items WHERE target_user_id='two'`) == 0 {
-		if time.Now().After(deadline) {
-			cancel()
-			<-done
-			t.Fatal("message not projected")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("dispatcher did not stop")
-	}
-	if got := pendingOutbox(t, db); got != 0 {
-		t.Fatalf("pending after shutdown = %d", got)
+	// Two recipients, each with a conversation and an inbox invalidation.
+	const all = 4
+	for _, tc := range []struct {
+		name               string
+		stopAfter, pending int
+	}{
+		{"delivered", all, 0},
+		{"interrupted", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, store, c := fixture(t, "group")
+			send(t, store, c, "first")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			hub := &shutdownHub{stopAfter: tc.stopAfter, cancel: cancel}
+			d := New(db, hub, nil)
+			done := make(chan struct{})
+			go func() { d.Run(ctx); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("dispatcher did not stop")
+			}
+			if len(hub.calls) != tc.stopAfter || pendingOutbox(t, db) != tc.pending {
+				t.Fatalf("delivered %d, pending %d", len(hub.calls), pendingOutbox(t, db))
+			}
+			if got := notifiedSequence(t, db, "two"); got != 1 {
+				t.Fatalf("projected sequence before restart = %d", got)
+			}
+
+			// A new dispatcher sees only durable state. An interrupted broadcast
+			// repeats invalidations, but must not reopen an already read item.
+			if _, err := db.Exec("UPDATE inbox_items SET state='read' WHERE target_user_id='two'"); err != nil {
+				t.Fatal(err)
+			}
+			restarted := &fakeHub{}
+			if err := New(db, restarted, nil).Drain(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(restarted.calls); got != tc.pending*all || pendingOutbox(t, db) != 0 {
+				t.Fatalf("after restart: delivered %d, pending %d", got, pendingOutbox(t, db))
+			}
+			if count(t, db, "SELECT COUNT(*) FROM inbox_items WHERE target_user_id='two'") != 1 ||
+				count(t, db, "SELECT COUNT(*) FROM inbox_items WHERE target_user_id='two' AND state='read'") != 1 {
+				t.Fatal("replay changed or duplicated the read notification")
+			}
+		})
 	}
 }
