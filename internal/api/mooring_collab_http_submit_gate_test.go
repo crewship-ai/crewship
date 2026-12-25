@@ -47,7 +47,7 @@ func TestMooringOriginalGateDuringCapture(t *testing.T) {
 				return nil
 			}
 			result := make(chan error, 1)
-			go func() { result <- c.withOriginalGate(wait, c.ensureCurrentGate, send) }()
+			go func() { result <- c.withOriginalGate(wait, ctx, c.ensureCurrentGate, send) }()
 			select {
 			case err := <-result:
 				t.Fatalf("sent before Joined: %v, gates=%v", err, writes)
@@ -110,7 +110,7 @@ func TestMooringOriginalGateSerializesSendWithRotation(t *testing.T) {
 	c.used, c.admission.write = true, true
 	c.joined.gate.GateID = "new"
 	calls := 0
-	err := c.withOriginalGate(t.Context(), c.ensureCurrentGate, func(g mooring.DeliveryGrant) error {
+	err := c.withOriginalGate(t.Context(), t.Context(), c.ensureCurrentGate, func(g mooring.DeliveryGrant) error {
 		calls++
 		if g.GateID != "new" || c.deliveryMu.TryLock() {
 			t.Fatal("send was not bound to the current gate under deliveryMu")
@@ -179,7 +179,7 @@ func TestMooringOriginalGateWriterChecks(t *testing.T) {
 				return nil
 			}
 			sendErr := errors.New("send failed")
-			err := c.withOriginalGate(t.Context(), ensure, func(gate mooring.DeliveryGrant) error {
+			err := c.withOriginalGate(t.Context(), t.Context(), ensure, func(gate mooring.DeliveryGrant) error {
 				tx, err := db.Begin()
 				if err != nil {
 					return err
@@ -219,4 +219,30 @@ func TestMooringOriginalGateWriterChecks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The submission's deadline may pass while a rotation is running. Cancelling the
+// rotation then would end the document for every participant.
+func TestMooringOriginalGateRotationOutlivesSubmission(t *testing.T) {
+	c, _, _ := gateWatchFixture(t, 1, false)
+	c.document.ctx = t.Context()
+	c.used, c.admission.write = true, true
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rotations, sends := 0, 0
+	err := c.withOriginalGate(ctx, t.Context(), func(rotation context.Context) error {
+		rotations++
+		cancel()
+		return rotation.Err()
+	}, func(mooring.DeliveryGrant) error {
+		sends++
+		return errOriginalGateObsolete
+	})
+	if !errors.Is(err, context.Canceled) || rotations != 1 || sends != 1 {
+		t.Fatalf("err=%v rotations=%d sends=%d", err, rotations, sends)
+	}
+	if c.document.ctx.Err() != nil || !c.deliveryMu.TryLock() {
+		t.Fatal("an expired submission affected the shared document")
+	}
+	c.deliveryMu.Unlock()
 }

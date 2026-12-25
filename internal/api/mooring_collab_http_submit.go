@@ -32,7 +32,7 @@ func (c *collaborationHTTPConnection) submitOriginal(raw []byte) error {
 	if err != nil || duplicate {
 		return err
 	}
-	return c.withOriginalGate(ctx, c.ensureCurrentGate, func(gate mooring.DeliveryGrant) error {
+	return c.withOriginalGate(ctx, request.Context(), c.ensureCurrentGate, func(gate mooring.DeliveryGrant) error {
 		return d.humans.runHumanOperation(request.Clone(ctx), c.admission.participant, func(bound context.Context) error {
 			return d.submissions.withWriter(bound, func(tx *sql.Tx) error {
 				if err := d.cell.check(bound, tx); err != nil {
@@ -53,7 +53,9 @@ func (c *collaborationHTTPConnection) submitOriginal(raw []byte) error {
 
 // The group is sealed once before this point. Only gate selection may repeat.
 // Hold deliveryMu through the writer and physical send, never while awaiting Joined.
-func (c *collaborationHTTPConnection) withOriginalGate(ctx context.Context, ensure func(context.Context) error, send func(mooring.DeliveryGrant) error) error {
+// A rotation runs on the socket's context: one submission's deadline must not cut
+// it off halfway, because a half-finished rotation ends the document for everyone.
+func (c *collaborationHTTPConnection) withOriginalGate(ctx, rotation context.Context, ensure func(context.Context) error, send func(mooring.DeliveryGrant) error) error {
 	for {
 		c.deliveryMu.Lock()
 		c.mu.Lock()
@@ -85,7 +87,7 @@ func (c *collaborationHTTPConnection) withOriginalGate(ctx context.Context, ensu
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := ensure(ctx); err != nil {
+			if err := ensure(rotation); err != nil {
 				return err
 			}
 			continue
