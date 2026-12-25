@@ -158,3 +158,82 @@ it('says that nothing is shared yet instead of showing a failure, and checks aga
  fireEvent.click(screen.getByRole('button',{name:'Check again'}))
  await waitFor(()=>expect(m.read).toHaveBeenCalledTimes(2))
 })
+
+async function openTeamPreview(){
+ m.read.mockResolvedValue({...snapshot(),latest:true,calculationWarning:'Check totals.'})
+ render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p"/>)
+ await screen.findByText('Latest version · 2')
+ return document.querySelector('iframe')!
+}
+async function startVersion(version:string,overrides:Record<string,unknown>={}){
+ let finish!:(ok:boolean)=>void
+ const pending={...port,close:vi.fn(),setReadOnly:vi.fn(()=>new Promise<boolean>(done=>{finish=done}))}
+ m.port.mockImplementationOnce(options=>{queueMicrotask(()=>options.onReady());return pending})
+ m.read.mockResolvedValue({...snapshot(),latest:true,version,...overrides})
+ await push('realtime.reconnected',{})
+ expect(pending.setReadOnly).toHaveBeenCalledOnce()
+ return {finish,close:pending.close}
+}
+it('keeps the drawn team version and its warning until the replacement is ready',async()=>{
+ const old=await openTeamPreview()
+ const next=await startVersion('3')
+ expect(old).toBeInTheDocument()
+ expect(old.style.opacity).toBe('')
+ expect(old).toHaveAttribute('inert')
+ expect(screen.getByText('Showing version 2 · Updating…')).toBeInTheDocument()
+ expect(screen.getByText('Check totals.')).toBeInTheDocument()
+ expect(document.querySelector('iframe:last-child')!.getAttribute('style')).toContain('opacity: 0')
+ await act(async()=>next.finish(true))
+ await screen.findByText('Latest version · 3')
+ expect(old).not.toBeInTheDocument()
+ expect(screen.queryByText('Check totals.')).toBeNull()
+ expect(document.querySelector('iframe')!.style.opacity).toBe('')
+})
+it('withdraws both frames when access is lost during replacement',async()=>{
+ await openTeamPreview()
+ const next=await startVersion('3')
+ expect(document.querySelectorAll('iframe')).toHaveLength(2)
+ m.read.mockRejectedValue(Error('denied'))
+ await push('page.access_recheck',{page_id:'p'})
+ expect(document.querySelector('iframe')).toBeNull()
+ expect(next.close).toHaveBeenCalled()
+ expect(port.close).toHaveBeenCalled()
+ await act(async()=>next.finish(true))
+ expect(screen.getByRole('alert')).toHaveTextContent('Access was not confirmed')
+})
+it('removes the previous view and reports a failed replacement',async()=>{
+ await openTeamPreview()
+ const next=await startVersion('3')
+ await act(async()=>next.finish(false))
+ expect(document.querySelector('iframe')).toBeNull()
+ expect(screen.getByRole('alert')).toHaveTextContent('Access was not confirmed')
+})
+it('skips an unfinished intermediate version without losing the visible one',async()=>{
+ const old=await openTeamPreview()
+ const middle=await startVersion('3')
+ const newest=await startVersion('4')
+ expect(middle.close).toHaveBeenCalled()
+ await act(async()=>middle.finish(true))
+ expect(document.querySelectorAll('iframe')).toHaveLength(2)
+ expect(old).toBeInTheDocument()
+ expect(screen.getByText('Showing version 2 · Updating…')).toBeInTheDocument()
+ await act(async()=>newest.finish(true))
+ await screen.findByText('Latest version · 4')
+ expect(document.querySelectorAll('iframe')).toHaveLength(1)
+})
+it.each([{latest:undefined},{bytes:new Uint8Array(8*1024*1024+1)}])('drops the team view before opening a published or oversized replacement %#',async overrides=>{
+ const old=await openTeamPreview()
+ await startVersion('3',overrides)
+ expect(old).not.toBeInTheDocument()
+ expect(document.querySelectorAll('iframe')).toHaveLength(1)
+ expect(screen.getByText('Loading the shared preview…')).toBeInTheDocument()
+})
+it.each([{latest:undefined},{latest:true,bytes:new Uint8Array(8*1024*1024+1)}])('never retains a published or oversized previous view %#',async overrides=>{
+ m.read.mockResolvedValue({...snapshot(),...overrides})
+ render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p"/>)
+ await screen.findByText(/version (· )?2/i)
+ const old=document.querySelector('iframe')!
+ await startVersion('3')
+ expect(old).not.toBeInTheDocument()
+ expect(document.querySelectorAll('iframe')).toHaveLength(1)
+})

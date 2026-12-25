@@ -71,6 +71,9 @@ export interface AgentVersionHost {
   retryMoved?(): void
 }
 
+/** A larger document is closed before its next version opens, so the browser never holds it twice. */
+export const KEEP_VIEW_MAX_BYTES = 8 * 1024 * 1024
+
 /** Resolves after the next frame has been drawn (or soon, in a tab that draws none), so a note shown before heavy work is on screen before the page freezes. */
 export function nextPaint(): Promise<void> {
   return new Promise(resolve => {

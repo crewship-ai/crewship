@@ -35,7 +35,7 @@ import {craftActivitySaved,useCraftAgentLabel} from "@/lib/craft-agent-activity"
 import {EDITOR_BROWSER_REQUIREMENT,EditorBrowserUnsupportedError} from "@/lib/mooring/editor-browser"
 import {downloadNativeExport} from "@/lib/mooring/native-export-download"
 import type {EarlyOpen} from "./native-early-open"
-import {createAgentVersionQueue,nextPaint,subscribeAgentVersions,type AgentVersionHost} from "@/lib/mooring/native-agent-version"
+import {createAgentVersionQueue,KEEP_VIEW_MAX_BYTES,nextPaint,subscribeAgentVersions,type AgentVersionHost} from "@/lib/mooring/native-agent-version"
 import {keepLocalOver,rebaseOverLocal,sameEngineBuild,type RebaseOutcome} from "@/lib/mooring/native-rebase"
 import {GRIDCRAFT_REPLAY} from "@/lib/mooring/gridcraft-replay"
 import {registerSheetUndo} from "@/lib/mooring/native-undo"
@@ -75,8 +75,6 @@ const PUT_BACK_WAIT_MS=30_000
 const SHEET_WAITS_FOR_CELL='A new sheet is ready. Finish this cell to see it.'
 const VERSION_WAITS_FOR_CELL='A newer version is ready. Finish this cell to see it.'
 const VERSION_KIND_MS=500
-/** A larger document is closed before its next version opens, so the browser never holds it twice. */
-const KEEP_VIEW_MAX_BYTES=8*1024*1024
 interface Lease extends NativeCraftLeaseView {expires_at: string|null; realtime?:boolean}
 const vacant:Lease={can_edit:false,holder:null,mine:false,generation:null,can_write:false,acquired_at:null,expires_at:null,handoff_requested_by:[]}
 const object=(v:unknown):v is Record<string,unknown>=>Boolean(v)&&typeof v==='object'&&!Array.isArray(v)
