@@ -427,3 +427,82 @@ func TestProvisioningLatestFullQueue(t *testing.T) {
 	}
 	h.rateLimiter.release(ws)
 }
+
+func TestProvisioningLatestSingleSlotHandoff(t *testing.T) {
+	const initial = `{"image":"ubuntu:22.04"}`
+	const latest = `{"image":"ubuntu:24.04"}`
+	h, ws, id := covProvRig(t, &covCommitClient{}, initial)
+	limits := ratelimitcfg.New(h.db)
+	if err := limits.Set(t.Context(), ratelimitcfg.KeyProvMaxConcurrentWS, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	ratelimitcfg.SetGlobal(limits)
+	defer ratelimitcfg.SetGlobal(nil)
+	// Change the definition during publication, after the last comparison.
+	if _, err := h.db.Exec(`CREATE TRIGGER edit_on_publish AFTER UPDATE OF cached_image ON crews
+ WHEN OLD.devcontainer_config='{"image":"ubuntu:22.04"}'
+ BEGIN UPDATE crews SET devcontainer_config='{"image":"ubuntu:24.04"}' WHERE id=NEW.id; END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.rateLimiter.tryAcquire(ws); err != nil {
+		t.Fatal(err)
+	}
+	first := covJob(id)
+	h.jobs[id] = first
+	h.runProvisioning(id, ws, initial, "", "", first)
+	h.mu.RLock()
+	next := h.jobs[id]
+	queued := next != first && next.Status == "pending" && next.waitingForSlot
+	h.mu.RUnlock()
+	if !queued {
+		t.Error("single slot was not handed to a waiting successor")
+	}
+	if !waitForBackgroundWork(5 * time.Second) {
+		t.Fatal("single-slot handoff did not drain")
+	}
+	if first.Status != "completed" || next.Status != "completed" || next.builtDefinition == nil || next.builtDefinition.Config != latest {
+		t.Fatalf("first=%s next=%s definition=%+v", first.Status, next.Status, next.builtDefinition)
+	}
+	if len(h.rateLimiter.recentStarts[ws]) != 2 || h.rateLimiter.running[ws] != 0 || h.rateLimiter.reserved[ws] != 0 {
+		t.Fatal("expected exactly two starts and no outstanding slots")
+	}
+}
+
+func TestProvisioningLatestTimeoutReleasesReservation(t *testing.T) {
+	const cfg = `{"image":"ubuntu:24.04"}`
+	h, ws, id := covProvRig(t, &covCommitClient{}, cfg)
+	other := seedCrewRow(t, h.db, "other-crew", ws, "Other", "other")
+	if _, err := h.db.Exec("UPDATE crews SET devcontainer_config=? WHERE id=?", cfg, other); err != nil {
+		t.Fatal(err)
+	}
+	parent := h.bgCtx
+	ctx, expire := context.WithCancelCause(parent)
+	defer expire(nil)
+	h.bgCtx = ctx
+	prev := &ProvisionJob{CrewID: id, Status: "completed"}
+	h.jobs[id] = prev
+	limit := ratelimitcfg.Int(ratelimitcfg.KeyProvMaxConcurrentWS)
+	h.rateLimiter.running[ws] = limit
+	h.prepareLatestCrew(id, ws, `{"image":"old"}`, "", "", prev)
+	h.rateLimiter.mu.Lock()
+	reserved := h.rateLimiter.reserved[ws]
+	h.rateLimiter.mu.Unlock()
+	if reserved != 1 {
+		t.Fatalf("reservations=%d, want one", reserved)
+	}
+	expire(errBuildWaitExpired)
+	if !waitForBackgroundWork(5 * time.Second) {
+		t.Fatal("follow-up did not expire")
+	}
+	if !errors.Is(h.jobs[id].slotWaitErr, errBuildWaitExpired) || h.rateLimiter.reserved[ws] != 0 || len(h.rateLimiter.recentStarts[ws]) != 0 {
+		t.Fatal("expired follow-up leaked a reservation or consumed a start")
+	}
+	h.bgCtx = parent
+	h.rateLimiter.release(ws)
+	if result, err := h.enqueueForCrew(t.Context(), other, ws, false); err != nil || !result.Started {
+		t.Fatalf("next crew: %+v %v", result, err)
+	}
+	if !waitForBackgroundWork(5*time.Second) || h.jobs[other].Status != "completed" || h.rateLimiter.running[ws] != limit-1 {
+		t.Fatal("other crew could not finish using the released slot")
+	}
+}
