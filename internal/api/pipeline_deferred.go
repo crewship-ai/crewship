@@ -112,7 +112,7 @@ func delayedDispatchKey(id string, body runRequestBody) string {
 
 // Check both a normal retry and a concurrent winner of the unique insert.
 // Compare only fields that a one-time start actually persists.
-func (h *PipelineHandler) replayScheduledStart(w http.ResponseWriter, r *http.Request, ws, id string, body runRequestBody) bool {
+func (h *PipelineHandler) replayScheduledStart(w http.ResponseWriter, r *http.Request, ws, pipelineID, id string, body runRequestBody) bool {
 	pr, err := pipeline.NewPendingRunStore(h.db).Get(r.Context(), ws, id)
 	if err != nil {
 		replyInternalError(w, h.logger, "load scheduled start", err)
@@ -122,13 +122,15 @@ func (h *PipelineHandler) replayScheduledStart(w http.ResponseWriter, r *http.Re
 		return false
 	}
 	var tags, metadata, tier string
-	err = h.db.QueryRowContext(r.Context(), `SELECT tags_json, metadata_json, COALESCE(tier_override,'') FROM pending_runs WHERE workspace_id=? AND id=?`, ws, id).Scan(&tags, &metadata, &tier)
+	err = h.db.QueryRowContext(r.Context(), `SELECT tags_json, metadata_json, COALESCE(tier_override,''), COALESCE(invoking_user_id,''), COALESCE(triggered_via,''), COALESCE(triggered_by_id,'') FROM pending_runs WHERE workspace_id=? AND id=?`, ws, id).Scan(&tags, &metadata, &tier, &pr.InvokingUserID, &pr.TriggeredVia, &pr.TriggeredByID)
 	if err != nil {
 		replyInternalError(w, h.logger, "check scheduled start", err)
 		return true
 	}
 	at, _ := time.Parse(time.RFC3339, body.FireAt)
-	if delayedDispatchKey(id, body) != pr.IdempotencyKey || body.FireAt != "" && !at.Equal(pr.FireAt) || body.Priority != pr.Priority || marshalMetadata(body.Inputs) != pr.InputsJSON ||
+	caller := UserFromContext(r.Context())
+	if caller == nil || caller.ID == "" || pr.InvokingUserID != caller.ID || pr.PipelineID != pipelineID || pr.TriggeredVia != "" || pr.TriggeredByID != "" ||
+		delayedDispatchKey(id, body) != pr.IdempotencyKey || body.FireAt != "" && !at.Equal(pr.FireAt) || body.Priority != pr.Priority || marshalMetadata(body.Inputs) != pr.InputsJSON ||
 		tags != scheduledTags(body.Tags) || metadata != marshalMetadata(body.Metadata) || tier != body.TierOverride ||
 		body.PinnedVersion != nil && (pr.PinnedVersion == nil || *body.PinnedVersion != *pr.PinnedVersion) {
 		replyError(w, http.StatusConflict, "This request ID belongs to a different scheduled start.")
@@ -143,7 +145,7 @@ func (h *PipelineHandler) replayScheduledStart(w http.ResponseWriter, r *http.Re
 			"coalesced": false, "pinned_version": pr.PinnedVersion, "priority": pr.Priority,
 		})
 	default:
-		writeKeyedStartReceipt(w, *pr)
+		h.writeKeyedStartReceipt(w, r, *pr)
 	}
 	return true
 }
@@ -170,7 +172,10 @@ func (h *PipelineHandler) replyQueuedStart(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	if h.manualReceiptAllowed(w, r, ws, pipelineID, id, body, true) {
-		writeKeyedStartReceipt(w, *pr)
+		pr.InvokingUserID = UserFromContext(r.Context()).ID
+		pr.TriggeredVia = acceptedTriggerSource(body.TriggeredVia)
+		pr.TriggeredByID = body.TriggeredByID
+		h.writeKeyedStartReceipt(w, r, *pr)
 	}
 	return true
 }
@@ -180,9 +185,18 @@ func (h *PipelineHandler) replyQueuedStart(w http.ResponseWriter, r *http.Reques
 // without a run link yet) → the queued receipt; ran → DEDUPED with its run;
 // ended without running → 409 naming the start, so the caller uses a new
 // key to start again.
-func writeKeyedStartReceipt(w http.ResponseWriter, pr pipeline.PendingRun) {
+func (h *PipelineHandler) writeKeyedStartReceipt(w http.ResponseWriter, r *http.Request, pr pipeline.PendingRun) {
 	switch {
 	case pr.Status == "fired" && pr.FiredRunID != "":
+		matches, err := pipeline.NewPendingRunStore(h.db).MatchesPendingRun(r.Context(), pr, pr.FiredRunID)
+		if err != nil {
+			replyInternalError(w, h.logger, "check dispatched routine receipt", err)
+			return
+		}
+		if !matches {
+			replyError(w, http.StatusConflict, "Start unconfirmed. Please check the run history, then retry with the same key.")
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "DEDUPED", "run_id": pr.FiredRunID, "pending_id": pr.ID})
 	case pr.Status == "pending" || pr.Status == "fired":
 		writeQueuedReceipt(w, pr, false)
@@ -359,7 +373,7 @@ func (h *PipelineHandler) enqueueDeferredRun(w http.ResponseWriter, r *http.Requ
 		// the same key): answer with it instead of failing.
 		if !opts.queuedForCapacity {
 			body.PinnedVersion = explicitPin
-			if h.replayScheduledStart(w, r, workspaceID, opts.id, body) {
+			if h.replayScheduledStart(w, r, workspaceID, p.ID, opts.id, body) {
 				return
 			}
 		} else if h.replyQueuedStart(w, r, workspaceID, p.ID, opts.id, body) {

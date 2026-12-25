@@ -328,9 +328,7 @@ func TestOneTimeStartConcurrentReplayAndConflict(t *testing.T) {
 	if got := check("OWNER", past, "", 202); !strings.Contains(got, "UNKNOWN") {
 		t.Fatalf("uncertain start: %s", got)
 	}
-	if _, err := h.db.ExecContext(t.Context(), `UPDATE pending_runs SET fired_run_id='run-done' WHERE id=?`, receipt.ID); err != nil {
-		t.Fatal(err)
-	}
+	seedFiredReceipt(t, h.db, receipt.ID, "run-done", user)
 	if got := check("OWNER", past, "", 200); !strings.Contains(got, "run-done") {
 		t.Fatalf("missing run link: %s", got)
 	}
