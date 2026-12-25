@@ -48,6 +48,7 @@ type ProvisionJob struct {
 	ConfigHash      string
 	adapters        []string             // adapter snapshot used by this build; guarded by mu
 	implicitConfig  bool                 // origin of the effective config for this build attempt
+	waitingForSlot  bool                 // guarded by h.mu until admission
 	forceRebuild    bool                 // immutable after admission
 	builtDefinition *provisionDefinition // successful final attempt; guarded by mu
 
@@ -428,7 +429,7 @@ func payloadString(payload map[string]any, key string) string {
 type EnqueueResult struct {
 	Started        bool   // true when a new goroutine was spawned
 	AlreadyRunning bool   // true when a job for this crew was pending/running
-	Status         string // existing job status when AlreadyRunning is true
+	Status         string // existing job status, including a queued rebuild
 }
 
 // ErrProvisionerUnavailable is returned by EnqueueForCrew when the handler
@@ -492,6 +493,20 @@ func (h *ProvisioningHandler) enqueueForCrew(ctx context.Context, crewID, worksp
 	return h.enqueueBuild(ctx, crewID, workspaceID, forceRebuild, nil)
 }
 
+// coalesceBuildLocked requires h.mu. A queued follow-up can still take
+// a cache bypass request. Admission freezes the build options.
+func (h *ProvisioningHandler) coalesceBuildLocked(crewID string, force bool) (EnqueueResult, bool) {
+	job := h.jobs[crewID]
+	if job == nil || (job.Status != "pending" && job.Status != "running") {
+		return EnqueueResult{}, false
+	}
+	if force && job.waitingForSlot {
+		job.forceRebuild = true
+		return EnqueueResult{Status: "pending"}, true
+	}
+	return EnqueueResult{AlreadyRunning: true, Status: job.Status}, true
+}
+
 // Only a follow-up to an accepted build can wait for capacity. Direct
 // requests have a caller that can handle ErrRateLimited and retry.
 func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspaceID string, forceRebuild bool, previous *ProvisionJob) (EnqueueResult, error) {
@@ -529,10 +544,9 @@ func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspac
 	// out without touching the rate limiter — no slot needed for a request
 	// we're not actually starting.
 	h.mu.Lock()
-	if existing, ok := h.jobs[crewID]; ok && (existing.Status == "pending" || existing.Status == "running") {
-		status := existing.Status
+	if result, ok := h.coalesceBuildLocked(crewID, forceRebuild); ok {
 		h.mu.Unlock()
-		return EnqueueResult{AlreadyRunning: true, Status: status}, nil
+		return result, nil
 	}
 	h.mu.Unlock()
 
@@ -548,13 +562,11 @@ func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspac
 	// Reserve and publish under the same lock so a concurrent retry sees
 	// the winner without consuming a second start. Never sleep under mu.
 	h.mu.Lock()
-	existing := h.jobs[crewID]
-	if existing != nil && (existing.Status == "pending" || existing.Status == "running") {
-		status := existing.Status
+	if result, ok := h.coalesceBuildLocked(crewID, forceRebuild); ok {
 		h.mu.Unlock()
-		return EnqueueResult{AlreadyRunning: true, Status: status}, nil
+		return result, nil
 	}
-	if previous != nil && existing != previous {
+	if previous != nil && h.jobs[crewID] != previous {
 		// A newer job already handled this generation, possibly to completion.
 		h.mu.Unlock()
 		return EnqueueResult{}, nil
@@ -568,10 +580,11 @@ func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspac
 	// contract until saveProvisionResult publishes a successful replacement.
 	// A failed rebuild must not erase the last usable environment.
 	job := &ProvisionJob{
-		forceRebuild: forceRebuild,
-		CrewID:       crewID,
-		Status:       "pending",
-		StartedAt:    time.Now(),
+		waitingForSlot: admissionErr != nil,
+		forceRebuild:   forceRebuild,
+		CrewID:         crewID,
+		Status:         "pending",
+		StartedAt:      time.Now(),
 	}
 	job.implicitConfig = database.CrewDevcontainerIsDefaulted(devcontainerCfg.String, devcontainerCfg.Valid)
 	h.jobs[crewID] = job
@@ -1215,6 +1228,10 @@ func (h *ProvisioningHandler) ProvisionTrigger(w http.ResponseWriter, r *http.Re
 		})
 		return
 	}
+	if res.Status == "pending" {
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending", "message": "Rebuild queued. Waiting for workspace capacity."})
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]string{
 		"status":  "started",
 		"message": "Provisioning started. Monitor with 'crewship crew provision status <slug>'.",
@@ -1390,6 +1407,16 @@ func (h *ProvisioningHandler) runProvisioning(crewID, workspaceID, cfgJSON, mise
 		}
 	}()
 
+	// Close the window between the limiter check and starting work.
+	h.mu.Lock()
+	waited := job.waitingForSlot
+	job.waitingForSlot = false
+	h.mu.Unlock()
+	if h.shuttingDown() {
+		h.markJobFailed(job, workspaceID, h.bgCtx.Err())
+		return
+	}
+
 	// Keep the same admitted job, pending messages and rate-limit slot while
 	// converging on edits coalesced during a build. Never publish a stale image
 	// or turn its supersession into a terminal chat failure. Both the original
@@ -1399,19 +1426,23 @@ func (h *ProvisioningHandler) runProvisioning(crewID, workspaceID, cfgJSON, mise
 			h.markJobFailed(job, workspaceID, err)
 			return
 		}
+		// Edits coalesced during the wait must take effect even if the
+		// original definition would fail before the publication check.
+		if waited || attempt > 0 {
+			var cfg, mise, image sql.NullString
+			if err := h.db.QueryRowContext(ctx, `SELECT devcontainer_config,mise_config,runtime_image FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, workspaceID).Scan(&cfg, &mise, &image); err != nil {
+				h.markJobFailed(job, workspaceID, fmt.Errorf("reload changed environment definition: %w", err))
+				return
+			}
+			h.mu.Lock()
+			job.implicitConfig = database.CrewDevcontainerIsDefaulted(cfg.String, cfg.Valid)
+			h.mu.Unlock()
+			cfgJSON = database.EffectiveCrewDevcontainerConfig(cfg.String, cfg.Valid)
+			miseJSON, runtimeImg = mise.String, image.String
+		}
 		if !h.runProvisioningAttempt(ctx, crewID, workspaceID, cfgJSON, miseJSON, runtimeImg, job) {
 			return
 		}
-		var cfg, mise, image sql.NullString
-		if err := h.db.QueryRowContext(ctx, `SELECT devcontainer_config,mise_config,runtime_image FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, workspaceID).Scan(&cfg, &mise, &image); err != nil {
-			h.markJobFailed(job, workspaceID, fmt.Errorf("reload changed environment definition: %w", err))
-			return
-		}
-		h.mu.Lock()
-		job.implicitConfig = database.CrewDevcontainerIsDefaulted(cfg.String, cfg.Valid)
-		h.mu.Unlock()
-		cfgJSON = database.EffectiveCrewDevcontainerConfig(cfg.String, cfg.Valid)
-		miseJSON, runtimeImg = mise.String, image.String
 		h.logger.Info("environment changed during build; preparing current definition", "crew_id", crewID)
 	}
 	h.markJobFailed(job, workspaceID, errors.New("environment definition kept changing during build; retry after editing has settled"))
