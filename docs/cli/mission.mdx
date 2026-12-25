@@ -20,6 +20,7 @@ crewship mission <subcommand> [flags]
 |---------|-------------|
 | `list` | List all missions |
 | `get` | Show mission details with tasks |
+| `template list` / `template get` | Browse workspace workflow templates and inspect their steps |
 | `create` | Create a mission |
 | `update` | Update a mission |
 | `delete` | Delete a mission |
@@ -67,9 +68,26 @@ crewship mission get <id>
 
 Accepts full mission IDs or prefix matches (minimum 8 characters).
 
-**Output fields:** Title, ID, Status, Lead, Description, Created, Completed.
+**Output fields:** Title, ID, Status, Lead, Description, Created, Completed, and Template when selected.
 
 In table format, tasks are displayed below the detail view with columns: #, TASK ID, TITLE, STATUS, AGENT.
+
+---
+
+## `crewship mission template`
+
+List built-in and custom workflow templates for the current workspace.
+Use the full ID from the list to inspect the workflow before selecting it.
+
+```bash
+crewship mission template list
+crewship mission template get "$template_id" --format json
+crewship mission create --crew backend-team --title "Release" --template "$template_id"
+```
+
+The CLI checks that the template is readable in this workspace before
+creating the mission. The server stores its ID in `workflow_template`.
+You can confirm the selection with `crewship mission get`.
 
 ---
 
@@ -87,6 +105,7 @@ crewship mission create --title "Refactor auth" --crew backend-team --lead vikto
 | `--title` | `string` | _(required)_ | Mission title. |
 | `--description` | `string` | | Mission description. |
 | `--crew` | `string` | _(required)_ | Crew slug or ID. |
+| `--template` | `string` | | Workflow template ID from `mission template list`. |
 | `--lead` | `string` | _(auto-detected)_ | Lead agent slug or ID. Auto-detects the LEAD agent in the crew if omitted. |
 
 <Note>

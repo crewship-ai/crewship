@@ -1,0 +1,1 @@
+- **Sheet users had to leave the CLI to export Excel files or inspect workbook changes.** Use `crewship craft export-workbook` to save a workbook and check formula status, `operations` to list changes since a version, and `undo-receipt` to check what a previous undo restored or skipped.

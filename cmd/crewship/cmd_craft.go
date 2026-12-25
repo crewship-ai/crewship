@@ -64,6 +64,7 @@ func newCraftCommand() *cobra.Command {
 	original := &cobra.Command{Use: "original-workbook <page>", Args: cobra.ExactArgs(1), Short: "Download a legacy Sheet's original JSON", RunE: craftOriginalWorkbook}
 	original.Flags().StringP("output", "o", "-", "Write the original bytes to a private file or - for stdout")
 	craft.AddCommand(original)
+	addCraftWorkbookReads(craft)
 	calculation := &cobra.Command{Use: "calculation <page>", Args: cobra.ExactArgs(1), Short: "Say whether a Sheet's formula results can be used; calculate again after a failure", RunE: craftCalculation}
 	calculation.Flags().Bool("retry", false, "Calculate the Sheet again after a failure")
 	calculation.Flags().Bool("calculate-signed", false, "Calculate a digitally signed Sheet; the new version no longer matches the signature")
@@ -420,7 +421,8 @@ func craftEmit(cmd *cobra.Command, raw json.RawMessage, secret string) error {
 	}
 	formatter := resolvedFormatter(cmd)
 	formatter.Writer = cmd.OutOrStdout()
-	if cmd.Name() == "availability" || cmd.Name() == "versions" || cmd.Name() == "version" {
+	switch cmd.Name() {
+	case "availability", "versions", "version", "operations", "undo-receipt":
 		return formatter.Machine(clean(value))
 	}
 	return formatter.WriteStreamRow(clean(value))
