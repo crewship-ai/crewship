@@ -827,6 +827,7 @@ describe("onboarding chat transport and asynchronous boundaries", () => {
     render(<OnboardingSetupChat onUnavailable={vi.fn()} onProposalApplied={vi.fn()} />)
     expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t load the crew preview")
     createOnboardingProposalMock.mockResolvedValue(PROPOSAL)
+    expect(screen.getByRole("alert")).not.toHaveTextContent("No crew was created")
     fireEvent.click(screen.getByRole("button", { name: "Retry preview" }))
     await screen.findByTestId("onboarding-proposal-card")
     expect(createOnboardingProposalMock).toHaveBeenCalledTimes(2)
