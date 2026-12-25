@@ -17,7 +17,7 @@ and a backup before changing it.
 |---|---|
 | Installer or archive | Use `crewship self-update`. For an archive managed by systemd, `crewship self-update --systemd` also handles the service restart and health check. |
 | Homebrew | Use `brew upgrade crewship` and restart the server. |
-| Debian or RPM package | Verify the new package and use [the package manager](/guides/install#debian--rpm-packages). A running service can restart during installation. |
+| Debian or RPM package | Verify the new package and use [the package manager](/guides/install#debian-/-rpm-packages). A running service can restart during installation. |
 | Container image | Verify the new image, select its digest and recreate the container with the existing data volume. Keep the previous digest. |
 
 If you need to go back, stop the server. Check the startup logs and run
