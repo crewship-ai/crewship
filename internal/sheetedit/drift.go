@@ -16,9 +16,9 @@ import (
 // where one changes, a formula reads other cells than it did, for whatever
 // reason. This stands behind the refusals that know the reason.
 //
-// Deleting a value changes the results that may read it rightly, so of those only
-// new errors are refused. Lines put in by the same request are compared without
-// the deletions first.
+// Deleting a value changes results rightly. They must be what they are with the
+// value emptied. Lines put in by the same request are compared without the
+// deletions first.
 //
 // was is the workbook as it was with the results of the engine, nil when nothing
 // was compared.
@@ -92,7 +92,8 @@ func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
 		return err
 	}
 	// A result that tells of places, such as a number from ROW, has to change with
-	// them. What it must be is worked out whether it changed or not.
+	// them, and one that reads a deleted cell with it. What it must be is worked
+	// out whether it changed or not.
 	right, err := p.placed(ctx, engine, was)
 	if err != nil {
 		return err
@@ -103,6 +104,10 @@ func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
 	}
 	if len(wrong) == 0 {
 		return nil
+	}
+	missing := ""
+	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return d.Now == "#N/A" }) {
+		missing = " Where the result would be #N/A, a formula looks up what would be gone: change or delete that formula first, or ask the person what it should give."
 	}
 	more := ""
 	if n := len(wrong) - 3; n > 0 {
@@ -116,7 +121,7 @@ func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
 		}
 		said += d.String()
 	}
-	return problem(param, "these rows and columns alone would change results: %s%s; the formulas there would read other cells, or it can't be shown that they don't, as with OFFSET, CELL or INDIRECT. Change those formulas first so that they name their cells, as in SUM(B2:B9), or put the lines in or delete them elsewhere", said, more)
+	return problem(param, "these rows and columns alone would change results: %s%s; the formulas there would read other cells, or it can't be shown that they don't, as with INDEX, MATCH, OFFSET, CELL or INDIRECT. Change those formulas first so that they name their cells, as in SUM(B2:B9), or find them by what they hold, as in INDEX(C2:C9,MATCH(\"x\",A2:A9,0)) in one cell, or put the lines in or delete them elsewhere.%s", said, more, missing)
 }
 
 // How many formulas placed writes. With more the lines are refused.
@@ -128,16 +133,15 @@ const (
 
 const placeAdvice = "ROW(), ROW(A5), ROWS(A2:A9), COLUMN, COLUMNS and COUNTBLANK can be checked. Change those formulas first, put the lines in or delete them elsewhere, or tell the person"
 
-// placed is the workbook was with the formulas of sheetproof.Places in it,
-// calculated: what they and their readers must give after the lines. It is nil
-// when no formula tells of its place.
+// placed is the workbook was as sheetproof.Places says, calculated: what every
+// formula must give after the lines. It is nil when that is what was gives.
 func (p Plan) placed(ctx context.Context, engine Engine, was []byte) ([]byte, error) {
 	param := p.alone[len(p.alone)-1].param
-	cells, unsure, err := sheetproof.Places(ctx, was, p.moved)
+	expected, err := sheetproof.Places(ctx, was, p.moved)
 	if err != nil {
 		return nil, err
 	}
-	if len(unsure) > 0 {
+	if unsure := expected.Unsure; len(unsure) > 0 {
 		more := ""
 		if n := len(unsure) - 1; n > 0 {
 			more = fmt.Sprintf(" and %d more", n)
@@ -145,8 +149,13 @@ func (p Plan) placed(ctx context.Context, engine Engine, was []byte) ([]byte, er
 		return nil, problem(param, "the formula in %s%s tells of a place in the sheet in a way that can't be checked after these rows and columns; %s", unsure[0], more, placeAdvice)
 	}
 	var commands []Command
+	for name, list := range sorted(expected.Empty) {
+		for _, a := range list {
+			commands = append(commands, Command{ID: "edit.clearContents", Params: map[string]any{"range": sheetproof.Quoted(name, a.String())}})
+		}
+	}
 	count := 0
-	for name, list := range sorted(cells) {
+	for name, list := range sorted(expected.Cells) {
 		count += len(list)
 		slices.SortFunc(list, func(a, b sheetproof.Cell) int { return cmp.Or(a.Col-b.Col, a.Row-b.Row) })
 		for i := 0; i < len(list); {
@@ -163,12 +172,12 @@ func (p Plan) placed(ctx context.Context, engine Engine, was []byte) ([]byte, er
 		return nil, nil
 	}
 	if count > maxPlaced || len(commands) > maxPlacedCommands {
-		return nil, problem(param, "%d formulas tell of their place in the sheet, as with ROW, and that is too many to check after these rows and columns; tell the person", count)
+		return nil, problem(param, "there is too much to check after these rows and columns: %d formulas tell of their place in the sheet, as with ROW, and %d areas would go; tell the person", count, len(expected.Empty))
 	}
 	made, err := engine.Run(ctx, was, commands)
 	var step *StepError
 	if errors.As(err, &step) {
-		return nil, problem(param, "the engine can't work out what the formulas that tell of their place, as with ROW, must give after these rows and columns; tell the person")
+		return nil, problem(param, "the engine can't work out what the formulas must give after these rows and columns; tell the person")
 	}
 	if err != nil {
 		return nil, err

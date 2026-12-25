@@ -320,8 +320,8 @@ func TestRealEnginePlacesAndRandomNumbers(t *testing.T) {
 	}
 }
 
-// A result may change with a deletion where the formula names what went, in a table
-// too. One that does not say what it reads is refused with advice.
+// After a deletion a formula gives what it gives with the cells emptied, in a table
+// too. One that chooses another cell instead is refused with advice.
 func TestRealEngineDeletionsAndWhatReadsThem(t *testing.T) {
 	e := realSheetEditor(t)
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)
@@ -333,6 +333,7 @@ func TestRealEngineDeletionsAndWhatReadsThem(t *testing.T) {
 		{ID: "insert.table", Params: map[string]any{"range": "Sheet1!A1:B5"}},
 		set("Sheet1!D1", []any{"=SUM(Table1[n])"}),
 		{ID: "home.insertSheet", Params: map[string]any{"name": "Other"}},
+		{ID: "formulas.defineName", Params: map[string]any{"name": "Prices", "refersTo": "=Sheet1!$B$2:$B$5"}},
 		set("Other!A1:B4", []any{"=Sheet1!D1*2", 5}, []any{"=SUM(Table1[n])", 6}, []any{nil, 7}, []any{nil, 8}),
 	})
 	if err != nil {
@@ -346,17 +347,56 @@ func TestRealEngineDeletionsAndWhatReadsThem(t *testing.T) {
 	if want := []string{"'Sheet1'!D1 from 15 to 13", "'Other'!A1 from 30 to 26", "'Other'!A2 from 15 to 13"}; !slices.Equal(got.Saved.Changed, want) {
 		t.Errorf("%q", got.Saved.Changed)
 	}
+	// The engine keeps INDEX over a table or a name as one that can spill, and an
+	// earlier check refuses that.
 	for formula, refused := range map[string]string{
-		"=OFFSET(Sheet1!B1,2,0)":        "'Other'!C1 from 2 to 4",
-		"=OFFSET(B1,1,0)":               "",
-		"=SUM(OFFSET(Sheet1!B1,1,0,4))": "'Other'!C1 from 15 to 13",
+		"=OFFSET(Sheet1!B1,2,0)":                       "'Other'!C1 from 2 to 4",
+		"=OFFSET(B1,1,0)":                              "",
+		"=SUM(OFFSET(Sheet1!B1,1,0,4))":                "",
+		"=SUM(OFFSET(Sheet1!B1,1,0,2))":                "'Other'!C1 from 3 to 5",
+		"=INDEX(Table1[n],3)":                          "'Other'!C1 as one that can spill",
+		"=INDEX(Prices,3)":                             "'Other'!C1 as one that can spill",
+		"=INDEX(Sheet1!B2:B5,3)":                       "'Other'!C1 from 4 to 8",
+		"=INDEX(Table1[n],1)":                          "'Other'!C1 as one that can spill",
+		"=INDEX(Prices,1)":                             "'Other'!C1 as one that can spill",
+		"=INDEX(Sheet1!B2:B5,1)":                       "",
+		"=CHOOSE(3,Sheet1!B2,Sheet1!B4,Sheet1!B5)":     "",
+		"=VLOOKUP(\"y\",Sheet1!A2:B5,2,FALSE)":         "",
+		"=VLOOKUP(\"x\",Sheet1!A2:B5,2,FALSE)":         "",
+		"=VLOOKUP(2,Sheet1!B2:B5,1,FALSE)":             "a formula looks up what would be gone",
+		"=INDEX(Sheet1!B2:B5,MATCH(8,Sheet1!B2:B5,0))": "",
+		"=MATCH(8,Sheet1!B2:B5,0)":                     "'Other'!C1 from 4 to 3",
+		"=SUMIF(Sheet1!A2:A5,\"y\",Sheet1!B2:B5)":      "",
+		"=COUNTIF(Sheet1!A2:A5,\"<>x\")":               "",
+		"=AVERAGE(Table1[n])":                          "",
 	} {
-		file, err := e.Run(t.Context(), base, []sheetedit.Command{set("Other!C1", []any{formula}), set("Other!D1", []any{"=C1+1"})})
+		file, err := e.Run(t.Context(), base, []sheetedit.Command{set("Other!C1", []any{formula}), set("Other!D1", []any{"=C1+1"}), set("Sheet1!E1", []any{"=Other!D1"})})
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, err = editWorkbook(t, e, file, request)
 		t.Log(formula, err)
+		if (err != nil) != (refused != "") || err != nil && !strings.Contains(err.Error(), refused) {
+			t.Errorf("%s: %v", formula, err)
+		}
+	}
+}
+
+// A column goes from the middle of a table that VLOOKUP reads by number. IFERROR
+// would hide that nothing is found there.
+func TestRealEngineDeletedColumnOfALookup(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	for formula, refused := range map[string]string{
+		`=IFERROR(VLOOKUP(\"y\",Sheet1!A1:D2,3,FALSE),0)`:  "'Other'!A1 from 20 to 200",
+		`=IFERROR(VLOOKUP(\"y\",Sheet1!A1:D2,4,FALSE),0)`:  "'Other'!A1 from 200 to 0",
+		`=INDEX(Sheet1!C1:C2,MATCH(\"y\",Sheet1!A1:A2,0))`: "",
+	} {
+		base, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["x",1,10,100],["y",2,20,200]]}]},{"name":"Other","cells":[{"at":"A1","values":[["`+formula+`"]]}]}]}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Sheet1","delete_columns":["B"]}]}`)
 		if (err != nil) != (refused != "") || err != nil && !strings.Contains(err.Error(), refused) {
 			t.Errorf("%s: %v", formula, err)
 		}

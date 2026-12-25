@@ -130,36 +130,68 @@ func drifted(all []Drifted) string {
 	return strings.Join(found, "; ")
 }
 
-// Row 2 of S1 goes. Only what may read a value in it may change.
+// Row 2 of S1 goes. Every formula must give what it gives with the row emptied.
 func TestDriftOfDeletions(t *testing.T) {
 	const twins = `<definedName name="Rate" localSheetId="0">S1!$A$2</definedName><definedName name="Rate" localSheetId="1">S2!$A$1</definedName>`
+	list := func(more ...string) []string { return append([]string{"A1 1", "A2 2", "A3 4", "A4 8"}, more...) }
+	emptied := func(more ...string) []string { return append([]string{"A1 1", "A3 4", "A4 8"}, more...) }
+	gone := func(more ...string) []string { return append([]string{"A1 1", "A2 4", "A3 8"}, more...) }
 	for name, c := range map[string]struct {
-		names             string
-		before, after     []string
-		other, otherAfter []string // S2
-		found             string
+		names                           string
+		before, after, right            []string // S1
+		other, otherAfter, otherEmptied []string // S2
+		found                           string
 	}{
-		"a total of it":                        {before: []string{"A1 1", "A2 2", "A3 =SUM(A1:A2) 3", "B3 =A3*2 6"}, after: []string{"A1 1", "A2 =SUM(A1:A1) 1", "B2 =A2*2 2"}},
-		"a total on another sheet":             {before: []string{"A1 1", "A2 2"}, after: []string{"A1 1"}, other: []string{"A1 =SUM(S1!A1:A2) 3"}, otherAfter: []string{"A1 =SUM(S1!A1:A1) 1"}},
-		"a sheet that has no part in it":       {before: []string{"A1 1", "A2 2"}, after: []string{"A1 1"}, other: []string{"A1 =1+1 2"}, otherAfter: []string{"A1 =1+1 3"}, found: "'S2'!A1 from 2 to 3"},
+		"a total of it":                        {before: list("C1 =SUM(A1:A4) 15", "D1 =C1*2 30"), after: gone("C1 =SUM(A1:A3) 13", "D1 =C1*2 26"), right: emptied("C1 =SUM(A1:A4) 13", "D1 =C1*2 26")},
+		"a total that stays":                   {before: list("C1 =SUM(A1:A4) 15"), after: gone("C1 =SUM(A1:A3) 15"), right: emptied("C1 =SUM(A1:A4) 13"), found: "C1 stays 15 instead of 13"},
+		"a total on another sheet":             {before: list(), after: gone(), right: emptied(), other: []string{"A1 =SUM(S1!A1:A4) 15"}, otherAfter: []string{"A1 =SUM(S1!A1:A3) 13"}, otherEmptied: []string{"A1 =SUM(S1!A1:A4) 13"}},
+		"no part in it":                        {before: list(), after: gone(), right: emptied(), other: []string{"A1 =1+1 2"}, otherAfter: []string{"A1 =1+1 3"}, found: "'S2'!A1 from 2 to 3"},
 		"the same with an empty row":           {before: []string{"A1 1"}, after: []string{"A1 1"}, other: []string{"A1 =1+1 2"}, otherAfter: []string{"A1 =1+1 3"}, found: "'S2'!A1 from 2 to 3"},
 		"an empty row under a total":           {before: []string{"A1 1", "A3 =SUM(A1:A2) 1"}, after: []string{"A1 1", "A2 =SUM(A1:A1) 2"}, found: "A2 from 1 to 2"},
-		"another column of the list":           {before: []string{"A1 1", "A2 2", "C1 =A1*5 5"}, after: []string{"A1 1", "C1 =A1*5 6"}, found: "C1 from 5 to 6"},
-		"one that does not say":                {before: []string{"A1 1", "A2 2", "C1 =OFFSET(A1,1,0) 2"}, after: []string{"A1 1", "C1 =OFFSET(A1,1,0) 0"}, found: "C1 from 2 to 0"},
-		"one on another sheet, and its reader": {before: []string{"A1 1", "A2 2"}, after: []string{"A1 1"}, other: []string{"A1 5", "C1 =OFFSET(A1,1,0) 2", "D1 =C1*2 4"}, otherAfter: []string{"A1 5", "C1 =OFFSET(A1,1,0) 3", "D1 =C1*2 6"}, found: "'S2'!C1 from 2 to 3; 'S2'!D1 from 4 to 6"},
-		"beside a formula that does":           {before: []string{"A1 1", "A2 2", "C1 =A2*2 4", "D1 =OFFSET(A1,1,0) 2"}, after: []string{"A1 1", "C1 =A1*2 2", "D1 =OFFSET(A1,1,0) 0"}, found: "D1 from 2 to 0"},
-		"a name of the sheet that reads it":    {names: twins, before: []string{"A1 1", "A2 2", "C1 =Rate*2 4"}, after: []string{"A1 1", "C1 =Rate*2 0"}},
-		"another sheet's name called the same": {names: twins, before: []string{"A1 1", "A2 2"}, after: []string{"A1 1"}, other: []string{"A1 5", "C1 =Rate*2 10", "D1 =C1+1 11"}, otherAfter: []string{"A1 5", "C1 =Rate*2 12", "D1 =C1+1 13"}, found: "'S2'!C1 from 10 to 12; 'S2'!D1 from 11 to 13"},
-		"one that does not say, empty":         {before: []string{"A1 1", "C1 =OFFSET(A1,1,0) 2"}, after: []string{"A1 1", "C1 =OFFSET(A1,1,0) 0"}, found: "C1 from 2 to 0"},
-		"random elsewhere excuses none":        {before: []string{"A1 1", "C1 =OFFSET(A1,1,0) 2", "D1 =RAND() 0.5"}, after: []string{"A1 1", "C1 =OFFSET(A1,1,0) 0", "D1 =RAND() 0.6"}, found: "C1 from 2 to 0"},
-		"an error in what reads it":            {before: []string{"A1 1", "A2 2", "C1 =A1/A2 0.5"}, after: []string{"A1 1", "C1 =A1/#REF! #REF!"}, found: "C1 from 0.5 to #REF!"},
+		"another column of the list":           {before: list("C1 =A1*5 5"), after: gone("C1 =A1*5 6"), right: emptied("C1 =A1*5 5"), found: "C1 from 5 to 6"},
+		"an offset to another cell":            {before: list("C1 =OFFSET(A1,1,0) 2", "D1 =C1*2 4"), after: gone("C1 =OFFSET(A1,1,0) 4", "D1 =C1*2 8"), right: emptied("C1 =OFFSET(A1,1,0) 0", "D1 =C1*2 0"), found: "C1 from 2 to 4; D1 from 4 to 8"},
+		"an offset that adds up":               {before: list("C1 =SUM(OFFSET(A1,0,0,4)) 15"), after: gone("C1 =SUM(OFFSET(A1,0,0,4)) 13"), right: emptied("C1 =SUM(OFFSET(A1,0,0,4)) 13")},
+		"another item by its number":           {before: list("C1 =INDEX(A1:A4,2) 2", "D1 =C1+1 3"), after: gone("C1 =INDEX(A1:A3,2) 4", "D1 =C1+1 5"), right: emptied("C1 =INDEX(A1:A4,2) 0", "D1 =C1+1 1"), found: "C1 from 2 to 4; D1 from 3 to 5"},
+		"the first item, which stayed":         {before: list("C1 =INDEX(A1:A4,1) 1"), after: gone("C1 =INDEX(A1:A3,1) 4"), right: emptied("C1 =INDEX(A1:A4,1) 1"), found: "C1 from 1 to 4"},
+		"looked up by what it is":              {before: list("C1 =VLOOKUP(8,A1:A4,1,FALSE) 8"), after: gone("C1 =VLOOKUP(8,A1:A3,1,FALSE) 8"), right: emptied("C1 =VLOOKUP(8,A1:A4,1,FALSE) 8")},
+		"a count of all but one":               {before: list("C1 =COUNTIF(A1:A4,\"<>8\") 3", "D1 =C1*2 6"), after: gone("C1 =COUNTIF(A1:A3,\"<>8\") 2", "D1 =C1*2 4"), right: emptied("C1 =COUNTIF(A1:A4,\"<>8\") 3", "D1 =C1*2 6")},
+		"such a count and an item":             {before: list("C1 =COUNTIF(A1:A4,\"<>8\")+INDEX(A1:A4,2) 5"), after: gone("C1 =COUNTIF(A1:A3,\"<>8\")+INDEX(A1:A3,2) 6"), right: emptied("C1 =COUNTIF(A1:A4,\"<>8\")+INDEX(A1:A4,2) 3"), found: "C1 from 5 to 6"},
+		"a reader that chooses":                {before: list("C1 =COUNTIF(A1:A4,\"<>8\") 3", "D1 =IF(C1>0,1,0) 1"), after: gone("C1 =COUNTIF(A1:A3,\"<>8\") 2", "D1 =IF(C1>0,1,0) 0"), right: emptied("C1 =COUNTIF(A1:A4,\"<>8\") 3", "D1 =IF(C1>0,1,0) 1"), found: "D1 from 1 to 0"},
+		"random elsewhere excuses none":        {before: list("C1 =OFFSET(A1,1,0) 2", "D1 =RAND() 0.5"), after: gone("C1 =OFFSET(A1,1,0) 4", "D1 =RAND() 0.6"), right: emptied("C1 =OFFSET(A1,1,0) 0", "D1 =RAND() 0.5"), found: "C1 from 2 to 4"},
+		"an error in what reads it":            {before: list("C1 =A1/A2 0.5"), after: gone("C1 =A1/#REF! #REF!"), right: emptied("C1 =A1/A2 #DIV/0!"), found: "C1 from 0.5 to #REF!"},
+		"another sheet's name called the same": {names: twins, before: list(), after: gone(), right: emptied(), other: []string{"A1 5", "C1 =Rate*2 10", "D1 =C1+1 11"}, otherAfter: []string{"A1 5", "C1 =Rate*2 12", "D1 =C1+1 13"}, found: "'S2'!C1 from 10 to 12; 'S2'!D1 from 11 to 13"},
 	} {
 		if c.other == nil {
 			c.other, c.otherAfter = []string{"A1 1"}, []string{"A1 1"}
 		}
-		all, err := Drift(t.Context(), resultsBook(t, c.names, c.before, c.other), resultsBook(t, c.names, c.after, c.otherAfter), nil, map[string][]Moved{"S1": {{Lines: Lines{Delete: true, At: 2, Count: 1}}}})
+		if c.otherEmptied == nil {
+			c.otherEmptied = c.other
+		}
+		var right []byte
+		if c.right != nil {
+			right = resultsBook(t, c.names, c.right, c.otherEmptied)
+		}
+		all, err := Drift(t.Context(), resultsBook(t, c.names, c.before, c.other), resultsBook(t, c.names, c.after, c.otherAfter), right, map[string][]Moved{"S1": {{Lines: Lines{Delete: true, At: 2, Count: 1}}}})
 		if got := drifted(all); err != nil || got != c.found {
 			t.Errorf("%s: %q %v, want %q", name, got, err, c.found)
+		}
+	}
+}
+
+// What goes is emptied as far as the sheet is used, where it holds something.
+func TestPlacesEmptied(t *testing.T) {
+	book := resultsBook(t, "", []string{"A1 1", "C2 =1+1 2", "B6 3", "B9 4"}, []string{"A1 1"})
+	for want, moved := range map[string][]Moved{
+		"[A2:C2]":       {{Lines: Lines{Delete: true, At: 2, Count: 1}}},
+		"[A2:C3 A6:C6]": {{Lines: Lines{Delete: true, At: 6, Count: 1}}, {Lines: Lines{Delete: true, At: 2, Count: 2}}},
+		"[A8:C9]":       {{Lines: Lines{Delete: true, At: 8, Count: 5}}},
+		"[]":            {{Lines: Lines{Delete: true, At: 3, Count: 2}}},
+		"[B1:B9]":       {{Lines: Lines{Columns: true, Delete: true, At: 2, Count: 1}}},
+		"[A6:C6 C1:C9]": {{Lines: Lines{At: 1, Count: 3}}, {Lines: Lines{Delete: true, At: 9, Count: 1}}, {Lines: Lines{Columns: true, Delete: true, At: 3, Count: 1}}},
+	} {
+		got, err := Places(t.Context(), book, map[string][]Moved{"S1": moved})
+		if s := fmt.Sprint(got.Empty["S1"]); err != nil || s != want || len(got.Empty["S2"]) > 0 {
+			t.Errorf("%s: %s %v", want, s, err)
 		}
 	}
 }
@@ -169,7 +201,8 @@ func TestPlaces(t *testing.T) {
 	in := Lines{At: 5, Count: 2}
 	places := func(names, formula string, moved ...Moved) string {
 		t.Helper()
-		got, unsure, err := Places(t.Context(), resultsBook(t, names, []string{at + " =" + formula + " 1"}, []string{"A1 1"}), map[string][]Moved{"S1": moved})
+		out, err := Places(t.Context(), resultsBook(t, names, []string{at + " =" + formula + " 1"}, []string{"A1 1"}), map[string][]Moved{"S1": moved})
+		got, unsure := out.Cells, out.Unsure
 		switch {
 		case err != nil:
 			t.Fatalf("%s: %v", formula, err)

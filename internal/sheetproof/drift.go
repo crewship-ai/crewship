@@ -54,10 +54,61 @@ func after(r ref, list []Moved) (ref, bool) {
 	return r, true
 }
 
-// freed finds the cells shown to read one the lines take away, over any number of
-// steps. An empty cell is read by no result, and a formula that does not say what
-// it reads is not one of them.
-func (b *book) freed(ctx context.Context, file []byte, moved map[string][]Moved) (func(sheet, ref string) bool, error) {
+// goneAreas are the areas of each sheet that lines take away, as far as the sheet
+// is used, where one of them holds something.
+func (b *book) goneAreas(moved map[string][]Moved) map[string][]Area {
+	out := map[string][]Area{}
+	for _, s := range b.sheets {
+		end, holds := ref{1, 1}, false
+		for r, c := range s.cells {
+			end = ref{max(end.col, r.col), max(end.row, r.row)}
+			if _, stays := after(r, moved[s.name]); !stays && (c.formula != nil || c.value != "" || s.arrayPart(r)) {
+				holds = true
+			}
+		}
+		if !holds {
+			continue
+		}
+		for _, columns := range []bool{false, true} {
+			var list []Moved
+			for _, m := range moved[s.name] {
+				if m.Columns == columns {
+					list = append(list, m)
+				}
+			}
+			last := end.row
+			if columns {
+				last = end.col
+			}
+			for n := 1; n <= last; n++ {
+				from := n
+				for n <= last {
+					if _, stays := after(ref{n, n}, list); stays {
+						break
+					}
+					n++
+				}
+				if n == from {
+					continue
+				}
+				a := Area{Col1: 1, Row1: from, Col2: end.col, Row2: n - 1}
+				if columns {
+					a = Area{Col1: from, Row1: 1, Col2: n - 1, Row2: end.row}
+				}
+				out[s.name] = append(out[s.name], a)
+			}
+		}
+	}
+	return out
+}
+
+// countsEmpty are functions that may count a cell that is empty and not one that is
+// gone. What the workbook with emptied cells gives is not known to be right there.
+var countsEmpty = []string{"COUNTIF", "COUNTIFS", "SUMPRODUCT"}
+
+// counted finds the cells shown to read one the lines take away, that held
+// something, and to depend on a function of countsEmpty.
+func (b *book) counted(ctx context.Context, file []byte, moved map[string][]Moved) (func(sheet, ref string) bool, error) {
 	var gone []sheetresults.Cell
 	for _, s := range b.sheets {
 		if !slices.ContainsFunc(moved[s.name], func(m Moved) bool { return m.Delete }) {
@@ -72,7 +123,15 @@ func (b *book) freed(ctx context.Context, file []byte, moved map[string][]Moved)
 	if len(gone) == 0 {
 		return func(string, string) bool { return false }, nil
 	}
-	return sheetresults.Naming(ctx, file, gone, b.tableColumns())
+	reads, err := sheetresults.Naming(ctx, file, gone, b.tableColumns())
+	if err != nil {
+		return nil, err
+	}
+	counts, err := sheetresults.Depending(ctx, file, func(name string) bool { return slices.Contains(countsEmpty, strings.ToUpper(name)) })
+	if err != nil {
+		return nil, err
+	}
+	return func(sheet, ref string) bool { return reads(sheet, ref) && counts(sheet, ref) }, nil
 }
 
 // tableColumns are the columns of the tables that a formula can name plainly, as
@@ -140,10 +199,13 @@ func (b *book) survivors(moved map[string][]Moved, each func(s *sheet, was, now 
 // are calculated by the same engine: before, and after nothing but lines came and
 // went. An error or a missing result that was not there is one whatever the
 // formula. Any other result must be, to the last digit, what expected gives in the
-// cell: the workbook before with the formulas of Places, calculated, or nil for the
-// workbook before itself. So a result that had to change and did not is found too.
-// Left out are formulas shown to read a deleted cell that held something, and ones
-// shown to depend on the time or a random number. Results tells of those.
+// cell: the workbook before with what Places says written into it, calculated, or
+// nil for the workbook before itself. So a result that had to change and did not is
+// found too, and so is a formula that chooses another cell after a deletion.
+//
+// Left out are formulas shown to depend on the time or a random number, and those
+// shown to count a deleted cell with a function that counts empty ones, too.
+// Results tells of all that differ.
 func Drift(ctx context.Context, before, after, expected []byte, moved map[string][]Moved) (all []Drifted, err error) {
 	a, err := readBook(ctx, before)
 	if err != nil {
@@ -167,10 +229,11 @@ func Drift(ctx context.Context, before, after, expected []byte, moved map[string
 	if err != nil {
 		return nil, err
 	}
-	freed, err := a.freed(ctx, before, moved)
+	counted, err := a.counted(ctx, before, moved)
 	if err != nil {
 		return nil, err
 	}
+	deletes := len(a.goneAreas(moved)) > 0
 	now := map[string]*sheet{}
 	for _, s := range b.sheets {
 		now[s.name] = s
@@ -193,10 +256,10 @@ func Drift(ctx context.Context, before, after, expected []byte, moved map[string
 		switch {
 		case !stays && (y.kind() == "e" || y.kind() == "" || x.formula == nil && !s.arrayPart(was)):
 			d.Broken = true
-		case fits, time(s.name, at), freed(s.name, at):
+		case fits, time(s.name, at), counted(s.name, at):
 			return nil
 		}
-		if !d.Broken && !sameResult(want, x) {
+		if !d.Broken && !sameResult(want, x) && (stays || !deletes) {
 			_, d.Right = apart(y, want, (*cell).result)
 		}
 		all = append(all, d)

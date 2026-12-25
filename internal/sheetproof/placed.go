@@ -12,41 +12,46 @@ import (
 // placeWords are the functions that tell of places in a way Places can work out.
 var placeWords = []string{"ROW", "ROWS", "COLUMN", "COLUMNS", "COUNTBLANK"}
 
-// Places gives formulas that tell what the results before must become when lines
-// only move cells: in each formula that stays and calls ROW, ROWS, COLUMN, COLUMNS
-// or COUNTBLANK, the call gives way to the number it has after the lines. Written
-// into the workbook before and calculated, they and all that reads them give what
-// is right after the lines, and nothing else differs.
-//
-// unsure are the formulas, by their place after the lines, that tell of places in a
-// way that can't be worked out. Neither a new result nor the old one is known to be
-// right there. A formula shown to read a deleted cell is in neither list.
-func Places(ctx context.Context, before []byte, moved map[string][]Moved) (cells map[string][]Cell, unsure []Place, err error) {
+// Expected is what to write into the workbook before lines so that it gives, when
+// calculated, what every formula that stays must give after them.
+type Expected struct {
+	// Empty are the areas that go and hold something, by sheet: a formula must
+	// give what it gives without them.
+	Empty map[string][]Area
+	// Cells are the formulas that call ROW, ROWS, COLUMN, COLUMNS or COUNTBLANK. The
+	// call gives way to the number it has after the lines.
+	Cells map[string][]Cell
+	// Unsure are the formulas, by their place after the lines, that tell of places in
+	// a way that can't be worked out. Neither a new result nor the old one is known
+	// to be right there.
+	Unsure []Place
+}
+
+// Places works out what the results before must become when lines only move cells
+// and take some away. Nothing else changes a result: an emptied cell and one that is
+// gone are the same to a formula, but for the few of countsEmpty.
+func Places(ctx context.Context, before []byte, moved map[string][]Moved) (Expected, error) {
 	b, err := readBook(ctx, before)
 	if err != nil {
-		return nil, nil, err
+		return Expected{}, err
 	}
-	freed, err := b.freed(ctx, before, moved)
-	if err != nil {
-		return nil, nil, err
-	}
+	out := Expected{Empty: b.goneAreas(moved), Cells: map[string][]Cell{}}
 	names := b.placeNames()
-	cells = map[string][]Cell{}
 	err = b.survivors(moved, func(s *sheet, was, to ref, c *cell) error {
 		if c.formula == nil {
 			return nil
 		}
 		text, tells, ok := placedFormula(c.formula.text, s.name, to, moved, names)
 		switch {
-		case !tells || freed(s.name, was.String()):
+		case !tells:
 		case !ok || c.formula.get("t") != "" && c.formula.get("t") != "normal":
-			unsure = append(unsure, Place{s.name, to.col, to.row})
+			out.Unsure = append(out.Unsure, Place{s.name, to.col, to.row})
 		default:
-			cells[s.name] = append(cells[s.name], Cell{Col: was.col, Row: was.row, Value: Formula(text)})
+			out.Cells[s.name] = append(out.Cells[s.name], Cell{Col: was.col, Row: was.row, Value: Formula(text)})
 		}
 		return nil
 	})
-	return cells, unsure, err
+	return out, err
 }
 
 // placeNames are the defined names, in upper case, that tell of places: one that
