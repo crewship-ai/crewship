@@ -334,6 +334,47 @@ who can't create, such as a Viewer, doesn't see **New artifact** in the bar
 or in the empty library; this includes an App
 that an agent makes for you.
 
+## Edit and reopen a PDF, CAD drawing or FigCraft design
+
+Each application needs to be available on your server. Only one person can
+edit a file at a time. If you see a preview, choose **Edit**. For a manual
+edit, wait for **Editing** before changing the file. **Save As** downloads a
+copy and leaves the version in Crewship unchanged.
+
+### Add a line to a CAD drawing
+
+1. Create a CAD drawing from the sample `apartment.dxf` or upload a `.dxf`
+   file. Choose **Create and edit**. The CAD upload accepts DXF drawings.
+2. Click the canvas. Type `line` and press Enter. Type `123,456` and press
+   Enter. Type `789,1234` and press Enter again. The second pair is relative
+   to the first point. Press Escape to finish.
+3. Press Ctrl+S (Command+S on Mac) and wait for **Saved**. Return to
+   **Artifacts**, open the same drawing and check that the line is there.
+
+### Draw a rectangle in FigCraft
+
+1. Create a FigCraft design from `glass-and-vectors.figcraft` or upload a
+   `.figcraft` file. Choose **Create and edit**. This editor expects the
+   FigCraft file format.
+2. Click the canvas, press R and drag diagonally to draw a rectangle.
+3. Press Ctrl+S (Command+S on Mac). While the status says **Unsaved changes**,
+   keep the editor open. After **Saved**, reopen the design from **Artifacts**
+   and check the rectangle.
+
+### Add a note to a PDF in chat
+
+This example requires a `.pdf` file in the chat's **Files** and an agent
+with PDF editing tools. Use a copy for practice.
+
+1. Open the PDF from **Files**. Choose **Edit** if you see the preview.
+   Check the current version.
+2. Turn on **Allow agent edits** for this document. If the switch is missing
+   or disabled, this workflow is unavailable.
+3. Ask the agent to “Add one note on page 1 that says ‘Check the due date’.
+   Leave the rest of the PDF unchanged.”
+4. Wait for the version number to increase. The agent's edit creates a saved
+   version. Reopen the same PDF from **Files** and check the note on page 1.
+
 ## Versions
 
 Apps made by an agent, slide decks and designs keep immutable, numbered

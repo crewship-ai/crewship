@@ -23,6 +23,24 @@ unset: it replaces the server with an in-browser demo, and nothing you change
 under it reaches anyone else.
 </Note>
 
+## Which version will someone see?
+
+Suppose you own an App. You shared version 3 with your team, approved a
+client release based on that version, and then saved version 4. You added
+an internal notes field in version 4.
+
+| Who opens the App | What they see |
+|---|---|
+| A teammate with Read or Comment only | The published (shared) version 3. Saving version 4 does not move the shared version. |
+| A teammate with Edit | The latest version 4, including the new field. Edit lets them change the App. The owner chooses which version to share. |
+| A client with a personal link | The approved client release, limited to its selected fields, forms and files. The link gives no workspace role or Edit access. |
+
+To give readers the new layout, share version 4. To change the client
+release, review the client choices separately and approve the new release.
+Leave internal notes out of the selected fields. The version controls the
+layout. Records in visible collections can still change as people add
+or edit entries.
+
 ## How access works
 
 An artifact has one owner, the person who created it. Who else can open it

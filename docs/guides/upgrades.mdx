@@ -8,12 +8,33 @@ tag: Stable
 
 # Upgrading & Downgrading
 
-Crewship is a single binary plus a `crewship-sidecar` runtime that ships
-alongside it. Upgrading swaps the binary; the database migrates itself on the
-next start, behind an automatic snapshot. Rolling back a **binary** is one
-step (`self-update` keeps a `.bak`), but once migrations have run, recovery
-**also** requires restoring that pre-migration snapshot — see
-[Rollback / downgrade](#rollback-downgrade) below.
+## Choose an upgrade and recovery path
+
+First identify how this installation was made. Keep the previous release
+and a backup before changing it.
+
+| Installed with | How to upgrade |
+|---|---|
+| Installer or archive | Use `crewship self-update`. For an archive managed by systemd, `crewship self-update --systemd` also handles the service restart and health check. |
+| Homebrew | Use `brew upgrade crewship` and restart the server. |
+| Debian or RPM package | Verify the new package and use [the package manager](/guides/install#debian-/-rpm-packages). A running service can restart during installation. |
+| Container image | Verify the new image, select its digest and recreate the container with the existing data volume. Keep the previous digest. |
+
+If you need to go back, stop the server. Check the startup logs and run
+`crewship doctor` against the server's data directory. A failed health
+check alone cannot tell you whether the database changed.
+
+| Database state | What to do before starting the previous release |
+|---|---|
+| The new server never started, or you confirmed that no migrations ran | Reinstall the previous release through the same channel. Leave the database in place. |
+| The new server applied migrations | Use the current binary to restore the matching pre-upgrade snapshot first. Then return to the previous release. Follow [Rollback / downgrade](#rollback-downgrade). |
+| You cannot establish what ran, or the required snapshot is missing | Keep the server stopped while you check the migration history and available copies. Avoid starting an older binary against an unknown schema. |
+
+A **pre-migration snapshot** is a local copy of the entire database.
+Restoring it rolls back database changes across workspaces, including
+writes made since that snapshot. A **[workspace backup](/guides/backup)**
+bundles the selected workspace data and files for import into a compatible
+installation. Importing it does not reverse database migrations.
 
 ## Diagnostics after upgrading
 
@@ -209,8 +230,12 @@ newer schema). When that happens `--systemd` says so explicitly and tells you
 to restore the pre-migration snapshot **now**:
 
 ```bash
-crewship db restore-snapshot        # see "Rollback / downgrade" below
+crewship db restore-snapshot --list --local  # identify the matching snapshot before restoring
 ```
+
+This only lists the snapshots. Stop the service, then follow
+[Rollback / downgrade](#rollback-downgrade) to restore the matching one with
+`crewship db restore-snapshot <file>.bak --local` before you start it again.
 
 <Note>
 `--systemd` only applies to a **self-installed** binary (installer/tarball) that
@@ -299,7 +324,7 @@ knows to step aside for the ones a package manager owns.
 |---|---|---|
 | **Homebrew** | `brew install crewship-ai/tap/crewship` | `crewship self-update` (delegates to `brew upgrade`) |
 | **Installer / tarball** | `curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh \| bash` | `crewship self-update` (checksum-verified in-place swap) |
-| **Debian / Ubuntu (`.deb`)** | `apt-get install ./crewship_<ver>_linux_amd64.deb` | `apt-get update && apt-get install --only-upgrade crewship` |
+| **Debian / Ubuntu (`.deb`)** | `apt-get install ./crewship_<ver>_linux_amd64.deb` | `apt-get install ./crewship_<new-version>_linux_amd64.deb` |
 | **Fedora / RHEL (`.rpm`)** | `dnf install ./crewship_<ver>_linux_amd64.rpm` | `dnf upgrade crewship` |
 | **Docker** | `docker pull ghcr.io/crewship-ai/crewship:latest` | `docker pull …` the new tag, recreate the container |
 
@@ -454,7 +479,12 @@ The restore **prompts for confirmation** before touching the database; pass
 `--yes` to skip the prompt in scripts (without it, a run with closed stdin
 reads EOF and aborts with `aborted (pass --yes to skip confirmation)`).
 
-3. **Reinstall the older binary.** Homebrew: `brew install crewship-ai/tap/crewship@<version>` (or `brew uninstall` + install the pinned tag). Installer: `CREWSHIP_VERSION=vX.Y.Z curl -fsSL …/install.sh | bash`.
+3. **Reinstall the older binary.** Homebrew: `brew install crewship-ai/tap/crewship@<version>` (or `brew uninstall` + install the pinned tag). For the installer, replace `vX.Y.Z` with the previous release tag. Pass the version to the shell running the installer.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=vX.Y.Z bash
+```
+
 4. **Start the older binary** — it boots against the restored schema.
 
 `restore-snapshot` checks whether the database file itself is in use and
