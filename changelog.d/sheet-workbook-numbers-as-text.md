@@ -1,0 +1,1 @@
+- **An agent can no longer put a number into a total as text without anyone noticing.** A text such as `1,5`, `100 Kč` or `12,5 %` that a formula reads is refused when an agent changes a workbook in one call, with the value to send instead. Such texts elsewhere are named in the answer.

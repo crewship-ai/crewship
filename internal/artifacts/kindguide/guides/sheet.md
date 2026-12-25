@@ -1,7 +1,7 @@
 ---
 kind: sheet
 title: Sheet (native Craft)
-version: 2.9.0
+version: 2.10.0
 modes: [ask, propose, edit]
 task_commands: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues]
 application: gridcraft
@@ -104,6 +104,11 @@ refusal names the parameter to put right; nothing was saved. A chart
 takes its names from the first row and its labels from the first column of
 `data`; years are fine, dates must be text. Names in A and prices in D are
 `A1:A6,D1:D6`. To add rows to a chart, give it new `data`.
+Send numbers without quotes and with a decimal point: `1234.5`, never
+`"1 234,50 Kč"`. The currency or percent sign belongs into `formats`, and a
+date is `=DATE(2026,12,23)` with a date format. A number in quotes is text and
+a total leaves it out without an error. `edit_workbook` refuses such a text
+where a formula reads it and lists the others in `stored_as_text`.
 A row right under a table looks like the row above it, number format too. A
 column right beside a table takes the look but not the number format: give
 that in `formats`.
