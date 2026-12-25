@@ -513,7 +513,7 @@ func TestRealEngineDeletionsUnderACondition(t *testing.T) {
 func TestRealEngineDeletionsWithACountOfDifferentValues(t *testing.T) {
 	e := realSheetEditor(t)
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)
-	made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Kód","Cena"],["A1",10],["B2",20],["A1",30],["C3",40],["D4",50]]},{"at":"D1","values":[["=SUMPRODUCT(1/COUNTIF(A2:A6,A2:A6))"],["=COUNTIF(A:A,\"A1\")"],["=SUMIF(A:A,\"A1\",B:B)"],["=COUNTIF(B:B,\">15\")"]]}]}]}`)
+	made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Kód","Cena"],["A1",10],["B2",20],["A1",30],["C3",40],["D4",50]]},{"at":"D1","values":[["=SUMPRODUCT(1/COUNTIF(A2:A6,A2:A6))","=COUNTIF(A:A,\"A1\")","=SUMIF(A:A,\"A1\",B:B)","=COUNTIF(B:B,\">15\")"]]}]}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,8 +529,10 @@ func TestRealEngineDeletionsWithACountOfDifferentValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := columnShown(t, done.File, 0, 4); got != "4 1 10 3 " {
-		t.Errorf("results %q", got)
+	for i, want := range []string{"4", "1", "10", "3"} {
+		if got := strings.TrimSpace(columnShown(t, done.File, 0, 4+i)); got != want {
+			t.Errorf("result %d is %q, want %s", i, got, want)
+		}
 	}
 }
 
