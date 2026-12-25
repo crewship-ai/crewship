@@ -304,3 +304,13 @@ func (p *lazyPackages) Open(name string) (fs.File, error) {
 }
 
 func (p *lazyPackages) ReadDir(name string) ([]fs.DirEntry, error) { return fs.ReadDir(p.index, name) }
+
+// OpenEditorZstd exposes an untrusted encoding candidate, never the source
+// of truth. The editor origin verifies it against the pinned decoded file.
+func (p *lazyPackages) OpenEditorZstd(name string) (fs.File, error) {
+	f, ok := p.files[name]
+	if !ok || path.Ext(name) != ".wasm" {
+		return nil, fs.ErrNotExist
+	}
+	return p.source.Open(f.Path)
+}

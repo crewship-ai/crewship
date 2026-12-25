@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -106,5 +109,101 @@ func TestALargeEditorFileGetsSmallerWhileNobodyWaits(t *testing.T) {
 	defer d.Close()
 	if got, err := io.ReadAll(d); err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("the smaller form does not hold the file: %v", err)
+	}
+}
+
+type packagedEditor struct {
+	fs.FS
+	zstd  fstest.MapFS
+	opens int
+}
+
+func (p *packagedEditor) OpenEditorZstd(name string) (fs.File, error) {
+	p.opens++
+	return p.zstd.Open(name)
+}
+
+func TestInstalledWasmEncoding(t *testing.T) {
+	dir := t.TempDir()
+	body := bytes.Repeat([]byte("browser program"), 10000)
+	pin := writeBundle(t, dir, map[string]string{"index.html": "<!doctype html>", "app.wasm": string(body)})
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderCRC(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
+	packed := encoder.EncodeAll(body, nil)
+	ordinary := compressZstd(body)
+	if bytes.Equal(packed, ordinary) {
+		t.Fatal("indistinguishable test encodings")
+	}
+	for _, tc := range []struct {
+		name       string
+		data, want []byte
+	}{
+		{"verified", packed, packed},
+		{"wrong digest", encoder.EncodeAll(bytes.Repeat([]byte("X"), len(body)), nil), ordinary},
+		{"truncated", packed[:len(packed)-1], ordinary},
+		{"missing", nil, ordinary},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &packagedEditor{FS: os.DirFS(dir), zstd: fstest.MapFS{}}
+			if tc.data != nil {
+				p.zstd[pin+"/app.wasm"] = &fstest.MapFile{Data: tc.data}
+			}
+			h, err := New(Options{SameHost: true, StudioOrigin: studio})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.AddPackages(p); err != nil {
+				t.Fatal(err)
+			}
+			get := func(dest, accept string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest("GET", "https://studio.example.test/_editor/b/"+pin+"/app.wasm", nil)
+				r.Header.Set("Sec-Fetch-Site", "same-origin")
+				r.Header.Set("Sec-Fetch-Dest", dest)
+				r.Header.Set("Accept-Encoding", accept)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				return w
+			}
+			if w := get("document", "zstd"); w.Code != 403 {
+				t.Fatalf("access: %d", w.Code)
+			}
+			if w := get("empty", "zstd;q=0"); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), body) || p.opens != 0 {
+				t.Fatalf("identity: %d, opens=%d", w.Code, p.opens)
+			}
+			for range 2 {
+				w := get("empty", "zstd")
+				if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), tc.want) || p.opens != 1 {
+					t.Fatalf("response: %d, opens=%d", w.Code, p.opens)
+				}
+				for key, want := range map[string]string{"Content-Type": wasmType, "Content-Encoding": "zstd", "Cache-Control": "private, max-age=31536000, immutable", "Vary": sameHostVary + ", Accept-Encoding"} {
+					if got := w.Header().Get(key); got != want {
+						t.Errorf("%s = %q, want %q", key, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPackagedWasmWindowLimit(t *testing.T) {
+	body := bytes.Repeat([]byte("x"), 9<<20)
+	for _, single := range []bool{false, true} {
+		e, err := zstd.NewWriter(nil, zstd.WithWindowSize(16<<20), zstd.WithSingleSegment(single), zstd.WithEncoderConcurrency(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := e.EncodeAll(body, nil)
+		e.Close()
+		f, err := (fstest.MapFS{"app": {Data: raw}}).Open("app")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if verifiedZstd(f, body) != nil {
+			t.Errorf("accepted oversized window, single segment=%v", single)
+		}
+		f.Close()
 	}
 }
