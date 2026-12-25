@@ -10,13 +10,16 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/diskusage"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/client"
 )
 
 type pruningGCClient struct {
 	*fakeGCClient
 	prunes []client.BuildCachePruneOptions
+	podman bool
 }
 
 func (p *pruningGCClient) BuildCachePrune(_ context.Context, opts client.BuildCachePruneOptions) (client.BuildCachePruneResult, error) {
@@ -191,8 +194,8 @@ func TestBuildStorageCheckReclaimsBeforeRefusing(t *testing.T) {
 			free := uint64(1 << 30)
 			reclaims := 0
 			check := buildStorageCheck{
-				dockerRoot: func(context.Context) (string, error) { return "/var/lib/docker", nil },
-				usage: func(string) (diskusage.Stats, error) {
+				usage: diskusage.Usage,
+				imageUsage: func(context.Context) (diskusage.Stats, error) {
 					return diskusage.Stats{TotalBytes: 100 << 30, FreeBytes: free}, nil
 				},
 				dockerMinFree: 4 << 30,
@@ -225,4 +228,28 @@ func TestWakeImageCollectionNeverBlocks(t *testing.T) {
 		t.Fatalf("pending wakes = %d", len(h.gcWake))
 	}
 	(*ProvisioningHandler)(nil).WakeImageCollection()
+}
+
+func (p *pruningGCClient) ServerVersion(context.Context, client.ServerVersionOptions) (client.ServerVersionResult, error) {
+	name := "Engine"
+	if p.podman {
+		name = "Podman Engine"
+	}
+	return client.ServerVersionResult{Components: []system.ComponentVersion{{Name: name}}}, nil
+}
+
+func TestImageReclaimPodmanNeverPrunesGlobalCache(t *testing.T) {
+	rig := newReclaimRig(t, 48*time.Hour)
+	rig.fake.podman = true
+	foreign := collectionImage("c", strings.Repeat("d", 64), devcontainer.ImageKindCrew)
+	foreign.RepoTags = nil
+	held := collectionImage("e", collectionOwner, devcontainer.ImageKindCrew)
+	held.RepoTags = nil
+	rig.fake.images = append(rig.fake.images, foreign, held)
+	rig.fake.containers = []container.Summary{{ImageID: held.ID}}
+	rig.h.imageStorageUsage = storageReadings(5)
+	got := rig.h.reclaimImageStorage(t.Context())
+	if !got.Ran || strings.Join(rig.fake.removedImages, ",") != rig.deleted.ID || len(rig.fake.prunes) != 0 {
+		t.Fatalf("result %+v removed %v prunes %v", got, rig.fake.removedImages, rig.fake.prunes)
+	}
 }

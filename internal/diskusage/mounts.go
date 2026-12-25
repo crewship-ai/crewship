@@ -10,19 +10,22 @@ import (
 // its parents. It reads only the mount table, so it answers for a directory
 // this process may not enter. "" when path is not absolute or nothing covers it.
 func CoveringMount(mountinfo, path string) string {
-	mount, _ := MountDevice(mountinfo, path)
-	return mount
+	return MountAt(mountinfo, path).Path
 }
 
-// MountDevice also returns the major:minor identity of the covering mount.
-// A stacked mount with conflicting devices is ambiguous across namespaces.
-func MountDevice(mountinfo, path string) (string, string) {
-	device := ""
+// Mount identifies an entry within a single Linux mount namespace.
+type Mount struct {
+	ID, Parent, Device, Root, Path string
+}
+
+// MountAt retains the kernel mount identity for comparison across samples.
+// Stacked mounts at the same path have no unambiguous identity.
+func MountAt(mountinfo, path string) Mount {
+	var best Mount
 	if !filepath.IsAbs(path) {
-		return "", ""
+		return best
 	}
 	path = filepath.Clean(path)
-	best := ""
 	for _, line := range strings.Split(mountinfo, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 5 {
@@ -35,13 +38,13 @@ func MountDevice(mountinfo, path string) (string, string) {
 		if mount != "/" && path != mount && !strings.HasPrefix(path, mount+"/") {
 			continue
 		}
-		if len(mount) > len(best) {
-			best, device = mount, fields[2]
-		} else if mount == best && device != fields[2] {
-			device = ""
+		if len(mount) > len(best.Path) {
+			best = Mount{fields[0], fields[1], fields[2], unescapeMountPath(fields[3]), mount}
+		} else if mount == best.Path {
+			best = Mount{Path: mount}
 		}
 	}
-	return best, device
+	return best
 }
 
 // unescapeMountPath decodes the octal escapes mountinfo uses for space, tab,

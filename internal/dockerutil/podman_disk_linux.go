@@ -65,13 +65,12 @@ func PodmanDisk(ctx context.Context, host, root string) (diskusage.Stats, error)
 	if info.Store.GraphRoot != root {
 		return zero, errors.New("Podman graph root mismatch")
 	}
-	peer, err := os.ReadFile(proc + "mountinfo")
-	if err != nil {
-		return zero, err
-	}
-	local, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		return zero, err
-	}
-	return podmanMountUsage(root, info.Store.GraphRootAllocated, string(peer), string(local), diskusage.Usage)
+	return stablePodmanUsage(ctx, root, info.Store.GraphRootAllocated, func() (string, string, error) {
+		peer, err := os.ReadFile(proc + "mountinfo")
+		if err != nil {
+			return "", "", err
+		}
+		local, err := os.ReadFile("/proc/self/mountinfo")
+		return string(peer), string(local), err
+	})
 }

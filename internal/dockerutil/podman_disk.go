@@ -1,10 +1,11 @@
 package dockerutil
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/diskusage"
 )
@@ -24,24 +25,70 @@ func LocalPodmanSocket(host string) bool {
 	return ok && uid != "" && strings.Trim(uid, "0123456789") == "" && tail == "podman/podman.sock"
 }
 
-// graphRootAllocated is the filesystem size. Subtracting graphRootUsed
-// would include reserved blocks. Only use Bavail from a verified mount.
-func podmanMountUsage(root string, total uint64, peer, local string, usage func(string) (diskusage.Stats, error)) (diskusage.Stats, error) {
-	_, dev := diskusage.MountDevice(peer, root)
-	if dev == "" || total == 0 {
-		return diskusage.Stats{}, errors.New("unknown Podman storage device or capacity")
+type podmanMounts struct {
+	store, overlay, visible diskusage.Mount
+}
+
+// Podman self-binds its overlay directory. The kernel lists the resolved
+// mount point, so a symlink to another volume cannot be established by the
+// lexical parent alone. Require the exact child and its parent relationship.
+func verifyPodmanMounts(peer, local, root, candidate string) (podmanMounts, bool) {
+	store := diskusage.MountAt(peer, root)
+	child := filepath.Join(root, "overlay")
+	overlay := diskusage.MountAt(peer, child)
+	visible := diskusage.MountAt(local, candidate)
+	rel, err := filepath.Rel(store.Path, child)
+	ok := err == nil && store.Device != "" && store.Device == visible.Device &&
+		overlay.Path == child && overlay.Parent == store.ID && overlay.Device == store.Device &&
+		overlay.Root == filepath.Join(store.Root, rel)
+	return podmanMounts{store, overlay, visible}, ok
+}
+
+type mountTables func() (peer, local string, err error)
+
+// graphRootAllocated gives size. Subtracting graphRootUsed would include
+// reserved blocks. Read Bavail once and retain the verified sample.
+func podmanMountUsage(root string, total uint64, read mountTables, usage func(string) (diskusage.Stats, error)) (diskusage.Stats, error) {
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root || total == 0 {
+		return diskusage.Stats{}, errors.New("unknown Podman storage path or capacity")
 	}
-	// ProtectHome can mask the graph root with tmpfs while the same
-	// underlying filesystem remains mounted at / or /var.
+	peer, local, err := read()
+	if err != nil {
+		return diskusage.Stats{}, err
+	}
 	for _, candidate := range []string{root, "/", "/var", "/var/lib/crewship"} {
-		mount, id := diskusage.MountDevice(local, candidate)
-		if id != dev {
+		before, ok := verifyPodmanMounts(peer, local, root, candidate)
+		if !ok {
 			continue
 		}
-		st, err := usage(mount)
-		if err == nil && st.TotalBytes == total {
-			return st, nil
+		st, err := usage(before.visible.Path)
+		if err != nil || st.TotalBytes != total {
+			continue
+		}
+		peerAfter, localAfter, err := read()
+		if err != nil {
+			return diskusage.Stats{}, err
+		}
+		after, ok := verifyPodmanMounts(peerAfter, localAfter, root, candidate)
+		if !ok || after != before {
+			return diskusage.Stats{}, errors.New("Podman storage mounts changed during measurement")
+		}
+		return st, nil
+	}
+	return diskusage.Stats{}, errors.New("cannot verify Podman overlay mount and filesystem capacity")
+}
+
+// Podman can temporarily switch mount namespaces during a container copy.
+func stablePodmanUsage(ctx context.Context, root string, total uint64, read mountTables) (diskusage.Stats, error) {
+	for attempt := 0; ; attempt++ {
+		st, err := podmanMountUsage(root, total, read, diskusage.Usage)
+		if err == nil || attempt == 2 {
+			return st, err
+		}
+		select {
+		case <-ctx.Done():
+			return diskusage.Stats{}, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return diskusage.Stats{}, fmt.Errorf("no visible mount matches Podman storage device %s and capacity", dev)
 }
