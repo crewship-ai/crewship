@@ -1,0 +1,1 @@
+- **A Sheet open beside chat now names the change an agent is making.** When the tool call identifies the workbook and action, the editor can say “Morgan is adding a chart…” while keeping the affected cells highlighted.

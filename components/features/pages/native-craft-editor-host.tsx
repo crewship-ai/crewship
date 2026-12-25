@@ -2599,9 +2599,12 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const statusBar=<CraftStatusBar tone={status.tone} text={status.text} note={<><SheetCalculationMark state={calculation.state}/>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
   actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:'Opens your unsaved changes in the editor and saves them.',onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
   info={openedFile?<>{savedValues&&<p>{SAVED_VALUES_HINT}</p>}<p>{SHEET_SAVES_CELLS}</p></>:undefined} infoLabel={savedValues?SAVED_VALUES:'What saving keeps'} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
- // Who works on the Sheet now: the agent's current operation, else its run that was given this Sheet.
- const agentLabel=useCraftAgentLabel(pageId,applicationId,agentWorking?agentSaved??(applicationId==='wordcraft'?'The agent is changing the document…':'The agent is changing the Sheet…'):undefined)
- const shownPresence=realtimeSheet?(readVerified&&!connectionRetired?sheetWaits:undefined)??presenceNotice??(agentActive&&readVerified&&!connectionRetired?`${agentName?.trim()||'The agent'} is editing…`:undefined):undefined
+ // A running tool names the change. Otherwise keep the live presence or the editor's opening notice.
+ const openingNotice=agentWorking?agentSaved??(applicationId==='wordcraft'?'The agent is changing the document…':'The agent is changing the Sheet…'):undefined
+ const agentLabel=useCraftAgentLabel(pageId,applicationId,realtimeSheet?presenceNotice:openingNotice)
+ const shownPresence=realtimeSheet&&readVerified&&!connectionRetired
+  ?sheetWaits??agentLabel??(agentActive?`${agentName?.trim()||'The agent'} is editing…`:undefined)
+  :undefined
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
   {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>}
   {!realtimeSheet&&reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button size="sm" disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}

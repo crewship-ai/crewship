@@ -11,6 +11,7 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import type {GridcraftNativePortOptions} from '@/lib/mooring/gridcraft-native-port'
 import type {NativeEditorPort,NativeStructuredPort} from '@/lib/mooring/native-editor-port'
 import {SHEET_ADOPT_VERSION_CAPABILITY,SHEET_HEAD_RANGES_CAPABILITY,SHEET_REALTIME_CAPABILITIES,type SheetRealtimeCapability} from '@/lib/mooring/sheet-realtime'
+import {noteCraftAgentCall} from '@/lib/craft-agent-activity'
 import {publishAgentVersion} from '@/lib/mooring/native-agent-version'
 import {requestSheetUndo} from '@/lib/mooring/native-undo'
 import {suspendOtherDocumentDrafts} from '@/lib/document-queue'
@@ -207,6 +208,30 @@ describe('agent presence in a chat workbook',()=>{
   expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
   expect(presenceFrames().at(-1)).toMatchObject({actors:[]})
   expect(document.querySelector('iframe')).toBeNull()
+ })
+
+ it('names the current Craft operation only on its own realtime Sheet',async()=>{
+  realtimeCapabilities=true
+  await mount('xlsx',undefined,'chat-1','1',undefined,{agentActive:true,agentName:'Morgan'})
+  const receive=client.events.mock.calls[0][1]
+  const label=()=>screen.getByTestId('sheet-agent-presence')
+  const call={tool:'insert_chart',params:{},agentName:'Morgan'}
+  let end=()=>{},other=()=>{}
+  try{
+   act(()=>{other=noteCraftAgentCall('other-page','other',call)})
+   expect(label()).toHaveTextContent('Morgan is editing…')
+   act(()=>{end=noteCraftAgentCall('diagnostic-page','chart',call)})
+   expect(label()).toHaveTextContent('Morgan is adding a chart…')
+   act(()=>receive('sheet_agent_presence',presenceEvent('write-1','B8','write')))
+   expect(label()).toHaveTextContent('Morgan is adding a chart…')
+   expect(presenceFrames().at(-1)).toMatchObject({actors:[{activityId:'write-1'}]})
+   act(()=>end())
+   expect(label()).toHaveTextContent('Morgan is editing…')
+   act(()=>{end=noteCraftAgentCall('diagnostic-page','cell',{...call,tool:'set_cell'})})
+   expect(label()).toHaveTextContent('Morgan is writing a cell…')
+   await act(async()=>receive('session_retired',{delivery:'stopped',draft:'purge',reason:'read_revoked'}))
+   expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
+  }finally{act(()=>{end();other()})}
  })
 
  it('says the agent is editing for the whole run that was given this Sheet, between its writes too',async()=>{
