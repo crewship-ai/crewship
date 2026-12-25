@@ -10,6 +10,7 @@ import {
   useRef,
   type ReactNode,
 } from "react"
+import { forgetRoutineAttempts } from "@/lib/routine-attempts"
 import { z } from "zod"
 import { AUTH_EVENT, AUTH_CHANNEL, broadcastSignOut, tryRefresh } from "@/lib/api-fetch"
 import { getAuthMode, serverFetch } from "@/lib/server-base"
@@ -589,6 +590,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       return false
     }
     if (sessionRef.current?.user.id !== signingOutHuman || refreshGen.current !== startingGeneration) { signingOut.current = false; return false }
+    if (signingOutHuman) forgetRoutineAttempts(signingOutHuman)
     const gen = ++refreshGen.current // An older session read must not revive a signed-out writer.
     purgeOtherE2Recovery(null)
     const finalize = async (): Promise<boolean> => {

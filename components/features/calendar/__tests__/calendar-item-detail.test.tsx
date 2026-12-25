@@ -1,3 +1,4 @@
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "member" } } }) }))
 import { useState } from "react"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -117,4 +118,21 @@ describe("calendar-item-detail", () => {
     expect(comesFrom(byId("planned:plan"))).toBe("Repeating schedule of Weekly scan · UTC")
     expect(comesFrom(byId("pending:once"))).toBe("One-time start of Weekly scan")
   })
+})
+
+it("keeps the immediate start key when the receipt is incomplete", async () => {
+  fetcher.mockResolvedValueOnce(Response.json({ definition: { inputs: [] } }))
+    .mockResolvedValueOnce(new Response("{", { status: 202 }))
+    .mockResolvedValueOnce(Response.json({ run_id: "same" }))
+  render(<Harness start="planned:plan" permissions={MANAGER} />)
+  fireEvent.click(screen.getByRole("button", { name: "Run now" }))
+  const dialog = await screen.findByRole("dialog", { name: /Run Weekly scan/ })
+  fireEvent.click(within(dialog).getByRole("button", { name: "Run now" }))
+  await screen.findByText(/couldn’t confirm/i)
+  fireEvent.click(within(dialog).getByRole("button", { name: "Run now" }))
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/routines?slug=scan&run=same"))
+  const posts = fetcher.mock.calls.filter(([, o]) => o?.method === "POST")
+  const keys = posts.map(([, o]) => o.headers["Idempotency-Key"])
+  expect(keys[0]).toBeTruthy()
+  expect(keys).toEqual([keys[0], keys[0]])
 })

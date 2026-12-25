@@ -1,3 +1,4 @@
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "member" } } }) }))
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ScheduleStartDialog, weeklyCronFor } from "../schedule-start-dialog"
@@ -136,4 +137,23 @@ describe("schedule a start · repeating", () => {
   it("suggests the clicked slot's weekday and time", () => {
     expect(weeklyCronFor(new Date(2030, 0, 6, 8, 30))).toBe("30 8 * * 0")
   })
+})
+
+it("reuses the one-time start key until a receipt arrives", async () => {
+  const saved = vi.fn()
+  fetcher.mockImplementation(async (_url: string, options?: RequestInit) => {
+    if (options?.method !== "POST") return Response.json(recipe)
+    if (posts().length === 1) throw new TypeError("offline")
+    return Response.json({ pending_id: "one" })
+  })
+  render(<ScheduleStartDialog workspaceId="ws" routines={routines} date={new Date(2030, 8, 10, 14)} canRepeat={false} onClose={vi.fn()} onScheduled={saved} />)
+  fireEvent.change(await screen.findByLabelText(/Item count/), { target: { value: "7" } })
+  fireEvent.click(screen.getByRole("button", { name: "Schedule" }))
+  await screen.findByText(/couldn’t confirm/i)
+  expect(saved).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole("button", { name: "Schedule" }))
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce())
+  const keys = posts().map(([, options]) => options.headers["Idempotency-Key"])
+  expect(keys[0]).toBeTruthy()
+  expect(keys).toEqual([keys[0], keys[0]])
 })
