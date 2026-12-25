@@ -179,3 +179,32 @@ func TestCopyEntryDoesNotLoadTheEntryWhole(t *testing.T) {
 		t.Fatalf("an entry over the limit: %v", err)
 	}
 }
+
+// The compiled entry does not depend on the number of workers, and a worker
+// process accepts the one made for a waiting request.
+func TestAWaitedForCompileMakesTheSameEntry(t *testing.T) {
+	module := wasiPrinting("hello\n")
+	compiled := func(ctx context.Context) []byte {
+		withCompileCache(t)
+		p := newTestProcess(t, module, Limits{})
+		if err := p.Prepare(ctx); err != nil {
+			t.Fatal(err)
+		}
+		path, _, _, ok := activeCompileCache().entry(p.sha, p.path, 1)
+		if !ok {
+			t.Fatal("no entry")
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runHello(t, p, "hello\n")
+		return raw
+	}
+	before := runtime.GOMAXPROCS(8)
+	defer runtime.GOMAXPROCS(before)
+	alone := compiled(t.Context())
+	if waited := compiled(context.WithValue(t.Context(), waitedKey{}, true)); !bytes.Equal(alone, waited) {
+		t.Fatal("the compiled entry differs")
+	}
+}
