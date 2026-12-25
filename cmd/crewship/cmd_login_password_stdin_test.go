@@ -76,12 +76,31 @@ func TestResolveLoginPassword_StdinFlag(t *testing.T) {
 	}
 }
 
+func TestResolveLoginPassword_MatchesInit(t *testing.T) {
+	t.Setenv("CREWSHIP_PASSWORD", "")
+	old := loginPasswordStdinFlag
+	loginPasswordStdinFlag = true
+	t.Cleanup(func() { loginPasswordStdinFlag = old })
+	const want = "  secret phrase  "
+	for _, suffix := range []string{"", "\n", "\r\n"} {
+		input := want + suffix
+		initPassword, _, err := resolvePasswordInput("", true, strings.NewReader(input))
+		if err != nil || initPassword != want {
+			t.Fatal("init changed the password")
+		}
+		loginPassword, err := resolveLoginPassword(bufio.NewReader(strings.NewReader(input)))
+		if err != nil || loginPassword != initPassword {
+			t.Fatal("login changed the password")
+		}
+	}
+}
+
 func TestResolveLoginPassword_StdinFlagEmpty(t *testing.T) {
 	old := loginPasswordStdinFlag
 	loginPasswordStdinFlag = true
 	t.Cleanup(func() { loginPasswordStdinFlag = old })
 
-	_, err := resolveLoginPassword(bufio.NewReader(strings.NewReader("   \n")))
+	_, err := resolveLoginPassword(bufio.NewReader(strings.NewReader("\r\n")))
 	if err == nil || !strings.Contains(err.Error(), "no password on stdin") {
 		t.Errorf("got %v", err)
 	}

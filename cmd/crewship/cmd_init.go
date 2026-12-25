@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -127,7 +128,8 @@ Example:
 		if term.IsTerminal(int(os.Stderr.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) && result.CLIToken != "" {
 			fmt.Fprintf(os.Stderr, "  CLI Token: %s\n", result.CLIToken)
 		}
-		fmt.Fprintln(os.Stderr, "\nSign in with crewship login --email <email> --password-stdin")
+		quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+		fmt.Fprintf(os.Stderr, "\nSign in with crewship login --server %s --email %s\n", quote(serverURL), quote(email))
 		return nil
 	},
 }

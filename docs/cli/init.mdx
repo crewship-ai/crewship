@@ -17,7 +17,7 @@ crewship init --email <email> --name "<full name>" [flags]
 This is the unauthenticated counterpart to `crewship setup`. Typical order on a new install:
 
 1. `crewship init` — creates the OWNER admin.
-2. `crewship login --email <email> --password-stdin` — saves the token to `~/.crewship/cli-config.yaml`.
+2. `crewship login --server <url> --email <email>` — saves the token to `~/.crewship/cli-config.yaml`.
 3. `crewship setup` — deploys a crew template and your first adapter.
 
 The CLI prompts for the code on a terminal if it cannot find it locally. A fresh server replaces the code at each restart. By default it remains valid for 30 minutes. Use the direct server URL. Redirects are refused.
@@ -26,7 +26,7 @@ Run `crewship system setup-status -f json` before signing in to check
 `needs_bootstrap` and `allow_signup`. With `-f json`, `-f yaml` or `-f ndjson`,
 `init` prints only `user_id`, `email` and `workspace_id`. Quiet output prints
 only the user ID. These formats omit the CLI token from both output streams.
-Use `crewship login` to sign in afterwards.
+Use the same server and email when signing in.
 
 ## Flags
 
@@ -62,13 +62,18 @@ crewship init \
 #   Workspace: w_abc123
 ```
 
-Sign in with `crewship login --email admin@acme-engineering.com --password-stdin` and supply the password on standard input.
+Sign in at the hidden password prompt with `crewship login --server http://localhost:8080 --email admin@acme-engineering.com`. For automation, pipe the same password to the same server.
+
+```bash
+cat /run/secrets/admin-password | crewship login --server http://localhost:8080 \
+  --email admin@acme-engineering.com --password-stdin
+```
 
 ## Common errors
 
 - **`--email is required`** / **`--name is required`** — both are mandatory.
 - **`password must be at least 8 characters`** — server-side rule, enforced client-side first so you don't waste a round-trip.
-- **`instance already initialized (HTTP 410)`** — the database already has a user. `init` is a one-shot. Use `crewship login` and (if you've lost UI access) `crewship admin reset-password` instead.
+- **`instance already initialized (HTTP 410)`** — the database already has a user. `init` is a one-shot. Use `crewship login --server <url> --email <email>` and (if you've lost UI access) `crewship admin reset-password` instead.
 - **`bootstrap request failed`** — the server didn't answer on `--server`. Check `crewship start` is running or pass the right URL.
 
 ## See also
