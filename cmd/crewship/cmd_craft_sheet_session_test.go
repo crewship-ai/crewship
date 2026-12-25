@@ -99,3 +99,20 @@ func TestCraftCLISheetMigration(t *testing.T) {
 		})
 	}
 }
+
+func TestCraftCLISheetConnectHelp(t *testing.T) {
+	cmd, _, err := newCraftCommand().Find([]string{"connect"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guidance := range []string{
+		"do not repeat the POST blindly",
+		"crewship craft undo-receipt <page> <operation-id>",
+		"Neither undo nor restore can reverse the format conversion",
+		"crewship craft original-workbook <page> --output FILE",
+	} {
+		if !strings.Contains(cmd.Long, guidance) {
+			t.Errorf("connect help missing %q", guidance)
+		}
+	}
+}
