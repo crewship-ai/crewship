@@ -19,6 +19,7 @@ function PdfDocument({ bytes, words: { pdf: words }, assets, onRendered, onFaile
   const [loaded, setLoaded] = useState<{ pdf: PDFDocumentProxy; bytes: typeof bytes }>()
   const pdf = loaded?.pdf
   const [page, setPage] = useState(1)
+  const [painted, setPainted] = useState<{ page: number; pages: number; zoom: number }>()
   const [zoom, setZoom] = useState(1)
   const [error, setError] = useState<keyof FileWords['pdf']['failed'] | ''>('')
   const [rendering, setRendering] = useState(true)
@@ -78,6 +79,7 @@ function PdfDocument({ bytes, words: { pdf: words }, assets, onRendered, onFaile
       return task.promise.then(() => {
         if (disposed || !surface.current) return
         surface.current.replaceChildren(target)
+        setPainted({ page, pages: pdf.numPages, zoom })
         setRendering(false)
         rendered.current?.()
       })
@@ -87,15 +89,15 @@ function PdfDocument({ bytes, words: { pdf: words }, assets, onRendered, onFaile
   const changePage = (next: number) => { setRendering(true); setPage(next) }
   const changeZoom = (next: number) => { setRendering(true); setZoom(next) }
   return <div className="flex min-h-0 flex-1 flex-col">
-    {pdf && <div className="flex flex-wrap items-center justify-center gap-1 border-b border-border bg-card p-2">
+    {pdf && painted && <div className="flex flex-wrap items-center justify-center gap-1 border-b border-border bg-card p-2">
       {/* Signs, not words: with words the row does not fit a phone. */}
-      {pdf.numPages > 1 && <>
+      {painted.pages > 1 && <>
         <Button variant="ghost" size="icon" aria-label={words.previous} title={words.previous} disabled={page <= 1} onClick={() => changePage(page - 1)}><ChevronLeft className="size-4" /></Button>
-        <span className="text-xs" aria-live="polite">{words.page(page, pdf.numPages)}</span>
+        <span className="text-xs" aria-live="polite">{words.page(painted.page, painted.pages)}</span>
         <Button variant="ghost" size="icon" aria-label={words.next} title={words.next} disabled={page >= pdf.numPages} onClick={() => changePage(page + 1)}><ChevronRight className="size-4" /></Button>
       </>}
       <Button variant="ghost" size="icon" aria-label={words.out} disabled={zoom <= .5} onClick={() => changeZoom(Math.max(.5, zoom - .25))}><Minus className="size-4" /></Button>
-      <span className="text-xs">{Math.round(zoom * 100)}%</span>
+      <span className="text-xs">{Math.round(painted.zoom * 100)}%</span>
       <Button variant="ghost" size="icon" aria-label={words.in} disabled={zoom >= 3} onClick={() => changeZoom(Math.min(3, zoom + .25))}><Plus className="size-4" /></Button>
     </div>}
     {error && <div className="p-4 text-sm"><p role="alert">{words.failed[error]}</p><Button variant="outline" onClick={onRetry}>{words.retry}</Button></div>}

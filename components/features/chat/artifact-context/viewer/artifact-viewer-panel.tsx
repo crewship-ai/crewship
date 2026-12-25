@@ -232,7 +232,7 @@ function ViewerBody({ workspaceId, target, onClose, className, variant, render, 
 
   const status = errorOf(snapshot.error).status
   // Lost access wins over the cached copy: a background 403/404 must not leave the old preview on screen.
-  if (snapshot.error && status === 403) return shell(<div className="flex-1" />, <NoAccess slug={target.slug} />)
+  if (snapshot.error && (status === 401 || status === 403)) return shell(<div className="flex-1" />, <NoAccess slug={target.slug} />)
   // A 404 never says whether the artifact exists: archived and private look the same.
   if (snapshot.error && status === 404) {
     return shell(<div className="flex-1" />, <ViewerState icon={Search} title="This artifact isn't available"

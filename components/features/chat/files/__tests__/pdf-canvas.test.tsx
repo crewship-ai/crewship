@@ -1,4 +1,4 @@
-import { act, render, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, render, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
 import { FILE_WORDS } from "@/lib/pages/file-words"
 import { PdfCanvas } from "../pdf-canvas"
@@ -36,4 +36,14 @@ it("swaps only finished canvases and ignores superseded renders", async () => {
   await act(async () => draws[2].finish())
   expect(container.querySelector("canvas")).toBe(draws[2].canvas)
   expect(painted.mock.calls).toEqual([[1], [3]])
+  fireEvent.click(screen.getByRole("button", { name: FILE_WORDS.pdf.next }))
+  await waitFor(() => expect(draws).toHaveLength(4))
+  expect(screen.getByText(FILE_WORDS.pdf.page(1, 2))).toBeVisible()
+  await act(async () => draws[3].finish())
+  expect(screen.getByText(FILE_WORDS.pdf.page(2, 2))).toBeVisible()
+  fireEvent.click(screen.getByRole("button", { name: FILE_WORDS.pdf.in }))
+  await waitFor(() => expect(draws).toHaveLength(5))
+  expect(screen.getByText("100%")).toBeVisible()
+  await act(async () => draws[4].finish())
+  expect(screen.getByText("125%")).toBeVisible()
 })

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient, type UseMutationResult, type Use
 import { useSessionSafe } from "@/hooks/use-auth"
 import {
   createArtifactComment, fetchArtifactAvailability, fetchArtifactProject, restoreArtifactVersion, shareArtifactVersion,
-  type ArtifactAvailability, type ArtifactRequestError,
+  type ArtifactAvailability, ArtifactRequestError,
 } from "./client"
 import type { ArtifactComment, ArtifactProjectSnapshot, CreateArtifactCommentBody } from "./types"
 
@@ -43,7 +43,18 @@ export function useArtifactProjectSnapshot(workspaceId: string, slug: string | n
   return useQuery<ArtifactProjectSnapshot, ArtifactRequestError>({
     queryKey: artifactProjectKeys.snapshot(workspaceId, userId, slug ?? "", version),
     enabled: Boolean(workspaceId && slug),
-    queryFn: ({ signal }) => fetchArtifactProject(workspaceId, slug!, version, signal),
+    queryFn: async ({ signal, client, queryKey }) => {
+      try {
+        return await fetchArtifactProject(workspaceId, slug!, version, signal)
+      } catch (error) {
+        if (!signal.aborted && error instanceof ArtifactRequestError && [401, 403, 404].includes(error.status)) {
+          // A later transient error replaces the refusal in Query. Erase the
+          // cached content now so it cannot return until a fresh read succeeds.
+          client.getQueryCache().find({ queryKey, exact: true })?.setState({ data: undefined })
+        }
+        throw error
+      }
+    },
     retry: false, gcTime: 30_000,
     // The agent publishes new versions and answers comments while the card is open; a pinned version never changes,
     // but the right to read it may end.
