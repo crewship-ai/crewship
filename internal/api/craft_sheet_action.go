@@ -265,12 +265,12 @@ func (d *craftNativeDocumentsHTTP) sheetAction(w http.ResponseWriter, r *http.Re
 		if reason == "" {
 			book, err := sheetproof.Read(ctx, f.Content)
 			if err == nil && book.Fixed == "" {
+				if name, area, labels := book.SortHint(); name != "" {
+					hints[name] = sheetSortHint{Range: area.String(), Headings: labels, Header: true}
+				}
 				for _, sheet := range book.Sheets {
 					if !sheet.Hidden && !sheet.Locks.On {
 						sheets = append(sheets, sheet.Name)
-						if area, labels, header := sheet.SortHint(); area.Row1 > 0 {
-							hints[sheet.Name] = sheetSortHint{Range: area.String(), Headings: labels, Header: header}
-						}
 					}
 				}
 			}

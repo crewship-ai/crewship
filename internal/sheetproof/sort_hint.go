@@ -1,79 +1,127 @@
 package sheetproof
 
 import (
+	"encoding/json"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
 var sortTotal = regexp.MustCompile(`(?i)^(?:SUM\(|SUBTOTAL\([0-9]+[,;])([A-Z]+)([0-9]+):([A-Z]+)([0-9]+)\)$`)
+var totalLabel = regexp.MustCompile(`(?i)(^|[^\pL])(grand total|totals?|subtotals?|sum|celkem|celkovo|součet|součty|súčet|spolu|mezisoučet|medzisúčet|suma|úhrn)([^\pL]|$)`)
 
-// SortHint suggests a list only when the occupied rows and columns are
-// contiguous. Bound the work even for sparse sheets with distant cells.
-func (s SheetOutline) SortHint() (Area, []string, bool) {
+// SortHint runs the workbook-wide reference checks for at most one list.
+// If several sheets contain data, only the saved active sheet can suggest
+// a range. A suggestion never selects a key or authorizes a sort.
+func (o Outline) SortHint() (string, Area, []string) {
+	var candidate *SheetOutline
+	count := 0
+	for i := range o.Sheets {
+		s := &o.Sheets[i]
+		if s.Hidden || s.Locks.On || s.Used.Row2-s.Used.Row1 < 2 {
+			continue
+		}
+		if i == o.Active {
+			candidate = s
+			count = 1
+			break
+		}
+		count++
+		candidate = s
+	}
+	if count == 1 {
+		if a, labels := candidate.sortList(); labels != nil {
+			return candidate.Name, a, labels
+		}
+	}
+	return "", Area{}, nil
+}
+
+func (s SheetOutline) sortList() (Area, []string) {
 	a := s.Used
 	width, height := a.Col2-a.Col1+1, a.Row2-a.Row1+1
-	if height < 2 || height > len(s.cells) || width > 256 {
-		return Area{}, nil, false
+	if height < 3 || height > 1000 || width > 200 || width*height > len(s.cells) || len(s.Merged) > 0 || s.Tables || len(s.sheet.rest["autoFilter"]) != 0 {
+		return Area{}, nil
 	}
-	rows, cols := make([]bool, height), make([]bool, width)
-	for r, c := range s.cells {
-		if c.value != "" || c.formula != nil {
-			rows[r.row-a.Row1] = true
-			cols[r.col-a.Col1] = true
+	for _, r := range s.sheet.rows {
+		if strings.Contains(r.attrs, "hidden=") {
+			return Area{}, nil
 		}
 	}
-	for _, occupied := range append(rows, cols...) {
-		if !occupied {
-			return Area{}, nil, false
+	for _, c := range s.sheet.cols {
+		if strings.Contains(c.attrs, "hidden=") {
+			return Area{}, nil
 		}
 	}
-	// A horizontal row sum is data, not a footer.
+	labels := make([]string, width)
+	for i := range labels {
+		top := s.cells[ref{a.Col1 + i, a.Row1}]
+		if top == nil || top.formula != nil || len(top.text) > 256 || strings.TrimSpace(top.text) == "" {
+			return Area{}, nil
+		}
+		labels[i] = top.shows()
+	}
+	// Bound the combined JSON payload, including escaping, across the offer.
+	if encoded, err := json.Marshal(labels); err != nil || len(encoded) > 4096 {
+		return Area{}, nil
+	}
+
+	// Only a vertical total over all data rows can delimit the list.
+	footer := false
 	for col := a.Col1; col <= a.Col2; col++ {
 		c := s.cells[ref{col, a.Row2}]
 		if c == nil || c.formula == nil {
 			continue
 		}
-		f := strings.NewReplacer("$", "", " ", "").Replace(c.formula.text)
-		m := sortTotal.FindStringSubmatch(f)
-		if m == nil || !strings.EqualFold(m[1], m[3]) {
-			continue
+		m := sortTotal.FindStringSubmatch(strings.NewReplacer("$", "", " ", "").Replace(c.formula.text))
+		if m == nil || !strings.EqualFold(m[1], m[3]) || m[2] != strconv.Itoa(a.Row1+1) || m[4] != strconv.Itoa(a.Row2-1) {
+			return Area{}, nil
 		}
-		first, _ := strconv.Atoi(m[2])
-		last, _ := strconv.Atoi(m[4])
-		if first >= a.Row1 && first < last && last == a.Row2-1 {
-			a.Row2--
-			break
-		}
+		footer = true
 	}
-	if a.Row2 <= a.Row1 {
-		return Area{}, nil, false
+	if footer {
+		a.Row2--
 	}
-	headings := make([]string, width)
-	counts := make([]int, width)
+	if a.Row2-a.Row1 < 2 {
+		return Area{}, nil
+	}
+
+	// A complete, consistently typed rectangle with a numeric column is
+	// deliberately narrower than what the editor can sort manually.
+	numeric := 0
 	for col := a.Col1; col <= a.Col2; col++ {
-		top := s.cells[ref{col, a.Row1}]
-		if top == nil || top.formula != nil || strings.TrimSpace(top.text) == "" || len(top.text) > 256 {
-			return a, nil, false
+		for row := a.Row1 + 1; row <= a.Row2; row++ {
+			c := s.cells[ref{col, row}]
+			if c == nil || c.formula != nil || c.value == "" {
+				return Area{}, nil
+			}
+			number := strings.HasPrefix(c.value, "n:")
+			if number != strings.HasPrefix(s.cells[ref{col, a.Row1 + 1}].value, "n:") {
+				return Area{}, nil
+			}
+			if number {
+				numeric = col
+				continue
+			}
+			// Do not scan long free-form notes for labels on each save.
+			if len(c.text) > 512 {
+				return Area{}, nil
+			}
+			text := strings.TrimSpace(c.shows())
+			if text == "" || strings.EqualFold(text, strings.TrimSpace(labels[col-a.Col1])) || totalLabel.MatchString(text) {
+				return Area{}, nil
+			}
 		}
-		headings[col-a.Col1] = top.shows()
 	}
-	// Mixed data is insufficient evidence to keep the first row fixed.
-	for r, c := range s.cells {
-		if r.row <= a.Row1 || r.row > a.Row2 || c.value == "" && c.formula == nil {
-			continue
-		}
-		i := r.col - a.Col1
-		if !strings.HasPrefix(c.value, "n:") {
-			counts[i] = -1
-		} else if counts[i] >= 0 {
-			counts[i]++
-		}
+	if numeric == 0 {
+		return Area{}, nil
 	}
-	for _, count := range counts {
-		if count >= 2 {
-			return a, headings, true
-		}
+	q := Sort{Area: a, Header: true, Language: "en", Keys: []SortKey{{Col: numeric}}}
+	if s.Sortable(q) != nil {
+		return Area{}, nil
 	}
-	return a, headings, false
+	if _, err := s.SortHelper(q); err != nil {
+		return Area{}, nil
+	}
+	return a, labels
 }
