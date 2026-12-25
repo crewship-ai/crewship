@@ -1227,7 +1227,16 @@ class WorkflowContracts(unittest.TestCase):
             job = jobs[name]
             self.assertEqual(job['needs'], jobs['craft-packages']['needs'])
             self.assertEqual(job['outputs']['shard'], '${{ steps.browser.outputs.shard }}')
-            step = job['steps'][-1]
+            step, prepare, upload = job['steps'][-3:]
+            failure = "failure() && steps.browser.outcome == 'failure'"
+            self.assertEqual(prepare['id'], 'timeline')
+            self.assertEqual(prepare['if'], failure)
+            self.assertEqual(prepare['run'], 'python3 scripts/ci/demo_evidence.py --actions-only craft-gate-results/playwright editor-evidence')
+            self.assertEqual(upload['if'], failure + " && steps.timeline.outcome == 'success'")
+            self.assertTrue(upload['uses'].startswith('actions/upload-artifact@'))
+            self.assertEqual(upload['with']['path'], 'editor-evidence/*/playwright-actions.zip')
+            self.assertEqual(upload['with']['retention-days'], 1)
+            self.assertEqual(upload['with']['name'], 'editor-actions-${{ github.job }}-${{ github.run_attempt }}')
             self.assertEqual(step['id'], 'browser')
             self.assertEqual(step['env']['CRAFT_GATE_ONLY'], 'packages')
             self.assertEqual(step['env']['CRAFT_PACKAGE_SHARD'], shard)
@@ -1256,7 +1265,7 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(upload['with']['path'].splitlines(), [f'demo-evidence-{index}/*/playwright-actions.zip', f'demo-evidence-{index}/*/seen.png'])
             self.assertIn(f'demo-evidence-{index}-', upload['with']['name'])
             self.assertEqual(step['env']['CRAFT_GATE_ONLY'], 'demo')
-            self.assertEqual(step['run'], browser[-1]['run'] + f'-{index}')
+            self.assertEqual(step['run'], browser[-3]['run'] + f'-{index}')
             if index == 1:
                 self.assertNotIn('if', step)
             else:

@@ -1,9 +1,10 @@
-"""Export only the failed demo's screenshot and Playwright action timeline."""
+"""Rebuild Playwright action timelines. Only demo walks may include a screenshot."""
+import argparse
 import json
 from pathlib import Path
 import re
 import shutil
-import sys
+import tempfile
 import zipfile
 
 
@@ -19,7 +20,23 @@ FIELDS = {
 }
 
 
-def timeline(raw, ids):
+def action_name(event, row):
+    # Titles, selectors and custom assertion messages can contain arbitrary input.
+    # Only emit fixed labels, even for an assertion that includes a workbook name.
+    params = event.get('params') or {}
+    title = str(event.get('title') or event.get('apiName', ''))
+    selector = str(params.get('selector', ''))
+    if 'sheet-panel-state' in selector and 'data-version' in str(params.get('expressionArg', '')):
+        return 'Wait for Sheet version'
+    for name in ('toHaveAttribute', 'toBeVisible', 'toHaveText', 'toBeEnabled', 'toHaveCount',
+                 'waitForSelector', 'waitForResponse', 'waitForEvent', 'waitForFunction',
+                 'click', 'goto', 'reload', 'fill', 'press', 'evaluate'):
+        if event.get('method') == name or re.search(r'\b' + name + r'\b', title):
+            return name
+    return '.'.join(row.get(key, 'unknown') for key in ('class', 'method'))
+
+
+def timeline(raw, ids, actions=None):
     # Even with snapshots off, traces can contain authenticated requests,
     # storage state, form values and evaluated code. Rebuild, never copy.
     for line in raw.splitlines():
@@ -46,29 +63,65 @@ def timeline(raw, ids):
             row['options'] = {}
         if kind == 'before':
             row['params'] = {}
-            row['title'] = '.'.join(row.get(key, 'unknown') for key in ('class', 'method'))
+            if actions is None:
+                row['title'] = '.'.join(row.get(key, 'unknown') for key in ('class', 'method'))
+            else:
+                row['title'] = action_name(event, row)
+                actions[row['callId']] = dict(step=row['title'], startMs=row['startTime'], durationMs=None)
+        if kind == 'after' and actions is not None and row.get('callId') in actions:
+            action = actions[row['callId']]
+            action['durationMs'] = row['endTime'] - action['startMs']
+            action['failed'] = bool(event.get('error'))
         if kind == 'after' and event.get('error'):
             row['error'] = {'name': 'Error', 'message': 'Action failed. See the job log.'}
         yield json.dumps(row) + '\n'
 
 
-def export(root, destination):
-    destination.mkdir()
-    for trace in root.glob('*/trace.zip'):
+def export(root, destination, *, actions_only=False):
+    # Publish the directory only after every input has been sanitized.
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+        staging = Path(temp, 'output')
+        staging.mkdir()
+        write_archives(root, staging, actions_only)
+        if actions_only and not any(staging.iterdir()):
+            raise ValueError('No editor traces available')
+        staging.rename(destination)
+
+
+def write_archives(root, destination, actions_only):
+    for index, trace in enumerate(sorted(root.glob('*/trace.zip')), 1):
         if trace.is_symlink() or trace.parent.is_symlink():
             continue
-        folder = destination / trace.parent.name
+        folder = destination / (f'failure-{index}' if actions_only else trace.parent.name)
         folder.mkdir()
         image = trace.with_name('seen.png')
-        if image.is_file() and not image.is_symlink() and image.stat().st_size:
+        if not actions_only and image.is_file() and not image.is_symlink() and image.stat().st_size:
             shutil.copyfile(image, folder / image.name)
         with zipfile.ZipFile(trace) as source, zipfile.ZipFile(folder / 'playwright-actions.zip', 'x', zipfile.ZIP_DEFLATED) as output:
             ids = {}
+            actions = {} if actions_only else None
+            stream = 0
             for name in source.namelist():
                 if re.fullmatch(r'(?:test|(?:[0-9]+-)?trace)\.trace', name):
-                    output.writestr(name, ''.join(timeline(source.read(name), ids)))
+                    raw = source.read(name)
+                    if actions_only and name != 'test.trace':
+                        name = f'{stream}-trace.trace'
+                        stream += 1
+                    output.writestr(name, ''.join(timeline(raw, ids, actions)))
                     output.writestr(name.removesuffix('.trace') + '.network', b'')
+            if actions_only:
+                if not actions:
+                    raise ValueError('Trace contains no actions')
+                rows = sorted(actions.values(), key=lambda row: row['startMs'])
+                output.writestr('timeline.json', json.dumps(rows, allow_nan=False, indent=2))
 
 
 if __name__ == '__main__':
-    export(Path(sys.argv[1]), Path(sys.argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--actions-only', action='store_true')
+    parser.add_argument('root', type=Path)
+    parser.add_argument('destination', type=Path)
+    args = parser.parse_args()
+    export(args.root, args.destination, actions_only=args.actions_only)

@@ -3244,6 +3244,20 @@ jobs:
           CRAFT_GATE_ONLY: packages
           CRAFT_PACKAGE_SHARD: editors
         run: bash scripts/ci/craft-package-gate.sh ./crewship build/craft-components/dist craft-gate-results
+      - name: Rebuild editor action timelines without browser data
+        id: timeline
+        if: failure() && steps.browser.outcome == 'failure'
+        timeout-minutes: 1
+        run: python3 scripts/ci/demo_evidence.py --actions-only craft-gate-results/playwright editor-evidence
+      - name: Upload sanitized editor action timelines
+        if: failure() && steps.browser.outcome == 'failure' && steps.timeline.outcome == 'success'
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: editor-actions-${{ github.job }}-${{ github.run_attempt }}
+          path: editor-evidence/*/playwright-actions.zip
+          retention-days: 1
+          if-no-files-found: warn
   craft-concurrency:
     needs: [merge-conflict-markers, changes, binary, craft-packages-build]
     if: needs.changes.outputs.code == 'true'
@@ -3319,6 +3333,20 @@ jobs:
           CRAFT_GATE_ONLY: packages
           CRAFT_PACKAGE_SHARD: concurrency
         run: bash scripts/ci/craft-package-gate.sh ./crewship build/craft-components/dist craft-gate-results
+      - name: Rebuild editor action timelines without browser data
+        id: timeline
+        if: failure() && steps.browser.outcome == 'failure'
+        timeout-minutes: 1
+        run: python3 scripts/ci/demo_evidence.py --actions-only craft-gate-results/playwright editor-evidence
+      - name: Upload sanitized editor action timelines
+        if: failure() && steps.browser.outcome == 'failure' && steps.timeline.outcome == 'success'
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: editor-actions-${{ github.job }}-${{ github.run_attempt }}
+          path: editor-evidence/*/playwright-actions.zip
+          retention-days: 1
+          if-no-files-found: warn
   craft-demo:
     needs: [merge-conflict-markers, changes, binary, craft-packages-build]
     if: needs.changes.outputs.code == 'true'

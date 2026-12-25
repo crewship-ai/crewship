@@ -148,6 +148,15 @@ crewship-heavy scripts/ci/craft-package-gate.sh ./crewship build/craft-component
 `playwright/` (screenshot, trace and browser console of a failed test).
 Prefix the script with `taskset -c <one CPU>` to approximate a slow CI runner.
 
+When an editor job fails, CI retains the `editor-actions-<job>-<attempt>`
+artifact for one day if trace sanitization succeeds. Each numbered failure
+contains a rebuilt `playwright-actions.zip`. Open it with
+`pnpm exec playwright show-trace` or read `timeline.json` inside the ZIP.
+The timeline lists fixed action names, monotonic start times and durations
+in milliseconds. A null duration means the trace ended before the action
+returned. Raw traces, screenshots, request data, storage state and action
+arguments stay on the runner.
+
 ## Nightly builds
 
 A nightly does not rebuild the packages. It publishes the pair of one earlier

@@ -24,7 +24,9 @@ export default defineConfig({
   use: {
     headless: false,
     screenshot: "only-on-failure",
-    trace: "retain-on-failure",
+    trace: process.env.CI
+      ? { mode: "retain-on-failure", snapshots: false, screenshots: false, sources: false, attachments: false }
+      : "retain-on-failure",
     launchOptions: { args: process.platform === "darwin" && !process.env.CI ? [] : ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] },
   },
   projects: [{ name: "chromium" }],
