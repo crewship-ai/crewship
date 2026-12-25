@@ -68,8 +68,56 @@ func (h *PageHandler) SetBuildWorker(worker pagebuild.Builder, store *pagebuild.
 // A server restart cannot certify the output of an interrupted worker. Its
 // independent container deadline bounds orphan lifetime; a new build is explicit.
 func (h *PageHandler) recoverPageBuilds(ctx context.Context) error {
-	_, err := h.db.ExecContext(ctx, `UPDATE page_project_builds SET state='interrupted',error='Server restarted during build; start a new preview build',completed_at=? WHERE state='running'`, tsformat.Format(time.Now()))
-	return err
+	rows, err := h.db.QueryContext(ctx, `SELECT id FROM page_project_builds WHERE state='running'`)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	// Only IDs observed at startup belong to this sweep. One bad row must
+	// neither roll back the others nor disable new builds.
+	completed := tsformat.Format(time.Now())
+	recoverRows := func(ctx context.Context, pending []string) []string {
+		failed := pending[:0]
+		for _, id := range pending {
+			if ctx.Err() != nil {
+				break
+			}
+			writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_, err := h.db.ExecContext(writeCtx, `UPDATE page_project_builds SET state='interrupted',error='Server restarted during build; start a new preview build',completed_at=? WHERE id=? AND state='running'`, completed, id)
+			cancel()
+			if err != nil {
+				h.logger.Warn("recover interrupted Page build", "build_id", id, "error", err)
+				failed = append(failed, id)
+			}
+		}
+		return failed
+	}
+	pending := recoverRows(ctx, ids)
+	if len(pending) > 0 && h.builds != nil && h.builds.resultCtx.Done() != nil {
+		lifetime := h.builds.resultCtx
+		go func() {
+			for len(pending) > 0 {
+				select {
+				case <-lifetime.Done():
+					return
+				case <-time.After(30 * time.Second):
+					pending = recoverRows(lifetime, pending)
+				}
+			}
+		}()
+	}
+	return ctx.Err()
 }
 
 type pageBuildRecord struct {
@@ -145,9 +193,14 @@ func (h *PageHandler) BuildProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws := WorkspaceIDFromContext(r.Context())
-	var count int
-	if err := h.db.QueryRowContext(r.Context(), `SELECT count(*) FROM page_project_builds b JOIN pages p ON p.id=b.page_id WHERE p.workspace_id=?`, ws).Scan(&count); err != nil {
+	var count, pending int
+	if err := h.db.QueryRowContext(r.Context(), `SELECT count(*), count(*) FILTER (WHERE b.page_id=? AND b.state='running') FROM page_project_builds b JOIN pages p ON p.id=b.page_id WHERE p.workspace_id=?`, rec.ID, ws).Scan(&count, &pending); err != nil {
 		replyInternalError(w, h.logger, "count Page builds", err)
+		return
+	}
+	if pending > 0 {
+		w.Header().Set("Retry-After", "5")
+		replyError(w, 429, "The previous build result for this page is still being saved")
 		return
 	}
 	if count >= 512 {
@@ -184,7 +237,12 @@ func (h *PageHandler) BuildProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, job)
 }
 func (h *PageHandler) runPageBuild(c *pageBuildCoordinator, ws, slug, id string, p *pages.SourceProject) {
-	defer func() { <-c.slot }()
+	holdingSlot := true
+	defer func() {
+		if holdingSlot {
+			<-c.slot
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	artifact, buildErr := c.worker.Build(ctx, p)
 	cancel()
@@ -217,9 +275,9 @@ func (h *PageHandler) runPageBuild(c *pageBuildCoordinator, ws, slug, id string,
 	if len(message) > 64<<10 {
 		message = message[:64<<10]
 	}
-	// Keep the worker slot and the artifact lease until the pointer is
-	// durable. Only the conditional update repeats. Shutdown hands any
-	// unfinished row to recoverPageBuilds on the next start.
+	// Keep the artifact lease through the SQL pointer update. Release the
+	// compiler slot after the first bounded write attempt. The running row
+	// guards this page alone while only its result write retries.
 	completed := tsformat.Format(time.Now())
 	for delay := 100 * time.Millisecond; c.resultCtx.Err() == nil; delay = min(2*delay, 10*time.Second) {
 		saveCtx, stop := context.WithTimeout(c.resultCtx, 10*time.Second)
@@ -230,6 +288,10 @@ func (h *PageHandler) runPageBuild(c *pageBuildCoordinator, ws, slug, id string,
 				broadcastWorkspaceEvent(h.hub, ws, "page.updated", map[string]any{"slug": slug})
 			}
 			return
+		}
+		if holdingSlot {
+			<-c.slot
+			holdingSlot = false
 		}
 		h.logger.Warn("retry Page build result write", "build_id", id, "delay", delay, "error", err)
 		select {
