@@ -24,12 +24,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sync"
 	"testing/fstest"
 
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/safepath"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -275,7 +278,8 @@ func (i *Installed) Notice(name string) ([]byte, error) {
 // it is opened; the editor origin verifies the bundle again against its pin.
 func (i *Installed) EditorPackages() fs.FS {
 	c := i.Component
-	p := &lazyPackages{source: i.files, index: fstest.MapFS{}, files: map[string]File{}}
+	p := &lazyPackages{source: i.files, dir: i.Dir, index: fstest.MapFS{}, files: map[string]File{}}
+	p.rootInfo, _ = os.Lstat(i.Dir)
 	prefix := c.Application + "/editor/" + c.Editor.Digest + "/"
 	for _, f := range c.Editor.Files {
 		name := c.Editor.Digest + "/" + f.Path[len(prefix):len(f.Path)-len(".zst")]
@@ -286,9 +290,11 @@ func (i *Installed) EditorPackages() fs.FS {
 }
 
 type lazyPackages struct {
-	source fs.FS
-	index  fstest.MapFS
-	files  map[string]File
+	dir      string
+	rootInfo fs.FileInfo
+	source   fs.FS
+	index    fstest.MapFS
+	files    map[string]File
 }
 
 func (p *lazyPackages) Open(name string) (fs.File, error) {
@@ -312,5 +318,20 @@ func (p *lazyPackages) OpenEditorZstd(name string) (fs.File, error) {
 	if !ok || path.Ext(name) != ".wasm" {
 		return nil, fs.ErrNotExist
 	}
-	return p.source.Open(f.Path)
+	// This read happens after activation, inside the first request's sync.Once.
+	// Refuse a replaced root, links and non-regular files without waiting
+	// for a FIFO writer. A failed open only disables the optimization.
+	if p.rootInfo == nil || !p.rootInfo.IsDir() {
+		return nil, ErrIntegrity
+	}
+	root, err := os.OpenRoot(p.dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Stat(".")
+	if err != nil || !os.SameFile(p.rootInfo, info) {
+		return nil, ErrIntegrity
+	}
+	return safepath.OpenPlainFile(root, filepath.FromSlash(f.Path))
 }
