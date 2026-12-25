@@ -23,7 +23,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
-	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
 // The child dies synchronously on the recovery goroutine at the named
@@ -59,7 +58,7 @@ func TestForceRecoveryInterrupted(t *testing.T) {
 	// Use a real pending migration so "applied migration" marks a committed
 	// schema change in the scratch DB. The kit exercises both key-file writes.
 	t.Setenv("ENCRYPTION_KEY", instKeyV1)
-	db := testutil.BeforeWaitpointIdentities(t)
+	db := pendingMemberRemovalDB(t)
 	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)

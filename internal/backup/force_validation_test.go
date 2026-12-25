@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,15 +172,10 @@ func TestForceValidationMigrationKeyAuthority(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", instKeyV1)
 	t.Setenv("ENCRYPTION_KEY_V2", "")
 	t.Setenv(encryption.KeyVersionEnvVar, "v1")
-	db, err := database.Open("file:" + filepath.Join(t.TempDir(), "source.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := database.MigrateSkipping(t.Context(), db.DB, logger, "encrypt_webhook_secrets"); err != nil {
-		t.Fatal(err)
-	}
+	// v140 is a data-only backfill. No agent exists when the template is
+	// built, so removing its receipt before inserting plaintext is sufficient.
+	db := testutil.MigratedDB(t)
+	requirePendingMigration(t, db.DB, 140, "encrypt_webhook_secrets")
 	for _, q := range []string{
 		`INSERT INTO users(id,email,full_name) VALUES('u_admin','admin@example.test','Admin')`,
 		`INSERT INTO workspaces(id,name,slug) VALUES('ws','Test','test')`,
