@@ -11,6 +11,9 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 )
 
 // Filter is the filter of a sheet after the change, in place of the one it had.
@@ -37,9 +40,10 @@ type Shown struct {
 // first. Rows with equal keys keep their order; empty cells come last.
 type Sort struct {
 	Area
-	Header bool // the first row stays where it is
-	Keys   []SortKey
-	Ref    string
+	Header   bool   // the first row stays where it is
+	Language string // empty requires agreement across programs
+	Keys     []SortKey
+	Ref      string
 }
 
 // SortKey is one column to sort by.
@@ -543,7 +547,7 @@ type sortValue struct {
 	text          string
 }
 
-func (c *cell) sortValue() (sortValue, error) {
+func (c *cell) sortValue(localized bool) (sortValue, error) {
 	switch {
 	case c == nil || c.value == "" && c.formula == nil:
 		return sortValue{blank: true}, nil
@@ -565,21 +569,30 @@ func (c *cell) sortValue() (sortValue, error) {
 	}
 	for _, r := range strings.ToLower(t) {
 		if _, known := baseLetter[r]; r > unicode.MaxASCII && !known {
+			if unicode.IsLetter(r) || unicode.IsMark(r) {
+				if localized {
+					continue
+				}
+				return sortValue{}, errors.New("needs sort.language to place this letter. Use the language of the data (cs, sk or en) or ask the person")
+			}
 			return sortValue{}, fmt.Errorf("holds %s, a sign whose place in the alphabet is not certain", strconv.QuoteRune(r))
 		}
 	}
 	return sortValue{text: t}, nil
 }
 
-// order sorts the rows in every order of texts programs use, and accepts the
-// result only when all of them agree.
+// With no explicit language require agreement across all text orders.
+// A collator and its key buffer belong to a single sort, never shared.
 func (s *sheet) order(q Sort, a Area) ([]int, error) {
 	keys := make([][]sortValue, a.Row2-a.Row1+1)
 	for _, k := range q.Keys {
 		numbers, texts := "", ""
 		for i := range keys {
 			r := ref{k.Col, a.Row1 + i}
-			v, err := s.cells[r].sortValue()
+			if c := s.cells[r]; q.Language != "" && c != nil && c.formula != nil {
+				return nil, fmt.Errorf("%s holds a formula whose result can change. Choose a column with fixed values for a language sort", r)
+			}
+			v, err := s.cells[r].sortValue(q.Language != "")
 			if err != nil {
 				return nil, fmt.Errorf("%s %w", r, err)
 			}
@@ -594,8 +607,21 @@ func (s *sheet) order(q Sort, a Area) ([]int, error) {
 			return nil, fmt.Errorf("column %s mixes numbers (%s) and texts (%s), which programs sort differently", ColumnName(k.Col), numbers, texts)
 		}
 	}
+	orders := textOrders
+	if q.Language != "" {
+		tag, ok := map[string]language.Tag{"cs": language.Czech, "sk": language.Slovak, "en": language.English}[q.Language]
+		if !ok {
+			return nil, errors.New("sort.language must be cs, sk or en")
+		}
+		c := collate.New(tag, collate.IgnoreCase)
+		var buf collate.Buffer
+		orders = []func(string) string{func(s string) string {
+			buf.Reset()
+			return string(c.KeyFromString(&buf, s))
+		}}
+	}
 	var out []int
-	for _, by := range textOrders {
+	for _, by := range orders {
 		words := make([][]string, len(keys))
 		for i, line := range keys {
 			for _, v := range line {
@@ -641,10 +667,10 @@ func (s *sheet) order(q Sort, a Area) ([]int, error) {
 			}
 			for n := range q.Keys {
 				if v, w := keys[order[i]][n].text, keys[out[i]][n].text; v != w {
-					return nil, fmt.Errorf("programs disagree which comes first, %s or %s: letters with accents, ch, hyphens and other signs have no one order; sort by another column, or write the rows in the order you want", strconv.Quote(v), strconv.Quote(w))
+					return nil, fmt.Errorf("programs disagree which comes first, %s or %s: set sort.language to the language of the data (cs, sk or en). If unsure, ask the person instead of guessing", strconv.Quote(v), strconv.Quote(w))
 				}
 			}
-			return nil, errors.New("programs disagree about the order of these texts")
+			return nil, errors.New("programs disagree about the order of these texts. Set sort.language to the language of the data (cs, sk or en) or ask the person")
 		}
 	}
 	for i := range out {
@@ -1048,12 +1074,41 @@ func (s SheetOutline) source() (*book, *sheet) {
 
 // Sortable says why the sort can't be done, or nil.
 func (s SheetOutline) Sortable(q Sort) error {
+	_, err := s.SortOrder(q)
+	return err
+}
+
+// SortOrder gives the original row numbers, in destination order, excluding the heading.
+func (s SheetOutline) SortOrder(q Sort) ([]int, error) {
 	b, x := s.source()
 	if x.part == nil {
-		return errors.New("there is nothing to sort")
+		return nil, errors.New("there is nothing to sort")
 	}
-	_, err := b.sorted(x, q)
-	return err
+	return b.sorted(x, q)
+}
+
+// SortHelper finds a plain, unused strip for row ranks in the engine's
+// private working copy. A blank cell can still carry a style, note or link.
+func (s SheetOutline) SortHelper(q Sort) (Area, error) {
+	b, x := s.source()
+	for _, col := range []int{q.Col2 + 1, q.Col1 - 1} {
+		if col < 1 || col > 16384 {
+			continue
+		}
+		a := q.rows()
+		a.Col1, a.Col2 = col, col
+		plain := true
+		for row := a.Row1; row <= a.Row2; row++ {
+			if !s.Plain(col, row) {
+				plain = false
+				break
+			}
+		}
+		if plain && b.sortable(x, a) == nil {
+			return a, nil
+		}
+	}
+	return Area{}, errors.New("a language sort needs a plain empty column beside the list for temporary row numbers")
 }
 
 // Filterable says why the filter can't be set, or nil. cells, formats and busy

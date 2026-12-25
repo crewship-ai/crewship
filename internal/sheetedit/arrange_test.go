@@ -56,3 +56,12 @@ func TestFilterOfANewList(t *testing.T) {
 		t.Errorf("%+v", f)
 	}
 }
+
+func TestSortLanguageValidation(t *testing.T) {
+	for _, lang := range []string{`"de"`, `"CS"`, `""`, `null`, `42`} {
+		_, err := planOf(t, outline(), `{"sheets":[{"sheet":"Data","sort":{"range":"A1:B5","header":true,"language":`+lang+`,"by":[{"column":"A"}]}}]}`)
+		if err == nil || !strings.Contains(err.Error(), "sort.language: use cs, sk or en") {
+			t.Errorf("language %s: %v", lang, err)
+		}
+	}
+}

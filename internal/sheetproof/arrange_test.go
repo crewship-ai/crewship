@@ -378,3 +378,74 @@ func TestSlightIsAShareOfTheResult(t *testing.T) {
 		t.Errorf("a small total: %v %v %v", wrong, totals, err)
 	}
 }
+
+func TestSortLanguage(t *testing.T) {
+	names := []any{"Chalín", "Čelka", "Ivín", "Culka", "Hájek", "Hajek", nil, "čELKA", "Řínek", "Ruda"}
+	for _, tc := range []struct {
+		lang string
+		desc bool
+		want []int
+	}{
+		{"cs", false, []int{4, 2, 8, 6, 5, 1, 3, 10, 9, 7}},
+		{"cs", true, []int{9, 10, 3, 1, 5, 6, 2, 8, 4, 7}},
+		{"en", false, []int{2, 8, 1, 4, 6, 5, 3, 9, 10, 7}},
+		{"sk", false, []int{4, 2, 8, 6, 5, 1, 3, 10, 9, 7}},
+	} {
+		rows := [][]any{{"Name", "Number", "Double"}}
+		after := [][]any{rows[0]}
+		for i, name := range names {
+			rows = append(rows, []any{name, i + 1, Formula(fmt.Sprintf("B%d*2", i+2))})
+			n := tc.want[i]
+			after = append(after, []any{names[n-1], n, Formula(fmt.Sprintf("B%d*2", i+2))})
+		}
+		base := gridBook(t, gridRows(nil, rows...), "")
+		q := Sort{Area: Area{1, 1, 3, len(rows)}, Header: true, Language: tc.lang, Keys: []SortKey{{Col: 1, Desc: tc.desc}}}
+		change := onSheet(Sheet{Sort: &q})
+		if err := Compare(t.Context(), base, gridBook(t, gridRows(nil, after...), ""), change); err != nil {
+			t.Errorf("%s desc=%t: %v", tc.lang, tc.desc, err)
+		}
+		after[1][1] = 999
+		if Compare(t.Context(), base, gridBook(t, gridRows(nil, after...), ""), change) == nil {
+			t.Fatal("accepted detached data")
+		}
+		after[1][1] = tc.want[0]
+		after[1][2] = Formula("B4*2")
+		if Compare(t.Context(), base, gridBook(t, gridRows(nil, after...), ""), change) == nil {
+			t.Fatal("accepted detached formula")
+		}
+	}
+}
+
+func TestSortLanguageKeys(t *testing.T) {
+	base := gridBook(t, gridRows(nil, []any{"Name", "Count"}, []any{"Čima", 2}, []any{"čima", 10}, []any{"Culka", 4}, []any{"Čima", nil}, []any{nil, 11}), "")
+	book, err := Read(t.Context(), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := Sort{Area: Area{1, 1, 2, 6}, Header: true, Language: "cs", Keys: []SortKey{{Col: 1}, {Col: 2, Desc: true}}}
+	got, err := book.Sheets[0].SortOrder(q)
+	if err != nil || !slices.Equal(got, []int{4, 3, 2, 5, 6}) {
+		t.Fatalf("order %v: %v", got, err)
+	}
+	q.Language = ""
+	if err := book.Sheets[0].Sortable(q); err == nil || !strings.Contains(err.Error(), "sort.language") || !strings.Contains(err.Error(), "ask the person") {
+		t.Fatalf("missing language advice: %v", err)
+	}
+}
+
+func TestSortLanguageKeepsRichText(t *testing.T) {
+	rows := func(first, second string) []byte {
+		data := gridRows(nil, []any{"Name"}, []any{first}, []any{second})
+		return gridBook(t, strings.Replace(data, "<t>Čelka</t>", "<r><rPr><b/></rPr><t>Č</t></r><r><t>elka</t></r>", 1), "")
+	}
+	q := Sort{Area: Area{1, 1, 1, 3}, Header: true, Language: "cs", Keys: []SortKey{{Col: 1}}}
+	change := onSheet(Sheet{Sort: &q})
+	before := rows("Čelka", "Culka")
+	if err := Compare(t.Context(), before, rows("Culka", "Čelka"), change); err != nil {
+		t.Fatal(err)
+	}
+	lost := gridBook(t, gridRows(nil, []any{"Name"}, []any{"Culka"}, []any{"Čelka"}), "")
+	if Compare(t.Context(), before, lost, change) == nil {
+		t.Fatal("accepted loss of rich text")
+	}
+}

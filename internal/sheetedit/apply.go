@@ -53,11 +53,12 @@ type Result struct {
 
 // Saved tells the caller what the file holds, read from the file itself.
 type Saved struct {
-	Checked string       `json:"checked"`
-	Sheets  []SavedSheet `json:"sheets"`
-	Written []string     `json:"written,omitempty"`
-	Format  string       `json:"format,omitempty"`
-	Deleted []string     `json:"deleted,omitempty"`
+	SortLanguages map[string]string `json:"sort_languages,omitempty"`
+	Checked       string            `json:"checked"`
+	Sheets        []SavedSheet      `json:"sheets"`
+	Written       []string          `json:"written,omitempty"`
+	Format        string            `json:"format,omitempty"`
+	Deleted       []string          `json:"deleted,omitempty"`
 	// Inserted, Extended and Short are those of Plan.
 	Inserted []string `json:"inserted,omitempty"`
 	Extended []string `json:"extended,omitempty"`
@@ -264,6 +265,17 @@ func saved(plan Plan, book sheetproof.Outline, changed, unsure, texts []string) 
 	// All of it, however long: the person must hear what is gone.
 	if out.Deleted = plan.Deleted; len(out.Deleted) > 0 {
 		out.Tell = "Tell the person what was deleted, by name, and that undo brings it back."
+	}
+	for _, sheet := range plan.Change.Sheets {
+		if q := sheet.Sort; q != nil && q.Language != "" {
+			if out.SortLanguages == nil {
+				out.SortLanguages = map[string]string{}
+			}
+			out.SortLanguages[sheet.Name] = q.Language
+		}
+	}
+	if len(out.SortLanguages) > 0 {
+		out.Tell = "Tell the person which language was used on each sheet in sort_languages. Sorting again in the editor may use a different order."
 	}
 	out.Inserted, out.Extended, out.Short = plan.Inserted, plan.Extended, plan.Short
 	if len(out.Extended) > 0 {

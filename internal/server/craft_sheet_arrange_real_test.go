@@ -3,10 +3,13 @@
 package server
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
+	goapi "github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/sheetedit"
 	"github.com/crewship-ai/crewship/internal/sheetproof"
@@ -196,4 +199,68 @@ func columnShown(t *testing.T, file []byte, sheet, column int) string {
 		out = append(out, s.Shows(column, row))
 	}
 	return strings.Join(out, " ")
+}
+
+// Break the last command after the temporary ranks and the sort have run.
+type failedRankClear struct{ *sheetEditor }
+
+func (e failedRankClear) Run(ctx context.Context, file []byte, commands []sheetedit.Command) ([]byte, error) {
+	for i, c := range commands {
+		if c.ID == "data.sort" && i+1 < len(commands) {
+			commands = slices.Clone(commands)
+			commands[i+1] = sheetedit.Command{ID: "range.setValues", Params: map[string]any{"range": "invalid!"}}
+			return e.sheetEditor.Run(ctx, file, commands)
+		}
+	}
+	return e.sheetEditor.Run(ctx, file, commands)
+}
+
+func TestRealEngineSortLanguage(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	base, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Name","Count","Double"],["Chalín",10,"=B2*2"],["Čelka",2,"=B3*2"],["Ivín",4,"=B4*2"],["Culka",5,"=B5*2"],["Hánek",6,"=B6*2"],[null,8,"=B7*2"],["čELKA",1,"=B8*2"]]}],"formats":[{"range":"A2","bold":true}],"conditional_formats":[{"range":"B2:B8","when":"greater","value":3,"bold":true}],"validations":[{"range":"A2:A8","allow":"list","items":["Chalín","Čelka","Ivín","Culka","Hánek","čELKA"]}]},{"name":"Summary","cells":[{"at":"A1","values":[["=COUNTA(Sheet1!A2:A8)"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const req = `{"sheets":[{"sheet":"Sheet1","sort":{"range":"A1:C8","header":true,"language":"cs","by":[{"column":"A"}]}}]}`
+	original := slices.Clone(base.File)
+	parsed, err := sheetedit.Parse([]byte(req), goapi.CraftAgentFormulaRefusal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, err := parsed.Apply(t.Context(), failedRankClear{e}, base.File)
+	if err == nil || len(failed.File) != 0 || !slices.Equal(base.File, original) {
+		t.Fatalf("partial edit escaped: %v", err)
+	}
+	out, err := editWorkbook(t, e, base.File, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Saved.SortLanguages["Sheet1"] != "cs" || !strings.Contains(out.Saved.Tell, "language") {
+		t.Fatalf("missing language: %+v", out.Saved)
+	}
+	reopened, err := e.Run(t.Context(), out.File, []sheetedit.Command{{ID: "sheet.activate", Params: map[string]any{"sheet": "Sheet1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range [][]byte{out.File, reopened} {
+		if got := columnShown(t, file, 0, 1); got != "Name Culka Čelka čELKA Hánek Chalín Ivín " {
+			t.Fatalf("names %q", got)
+		}
+		if got := columnShown(t, file, 0, 2); got != "Count 5 2 1 6 10 4 8" {
+			t.Fatalf("counts %q", got)
+		}
+		if got := columnShown(t, file, 0, 4); strings.TrimSpace(got) != "" {
+			t.Fatal("temporary ranks remained")
+		}
+	}
+	if got := columnShown(t, out.File, 0, 3); got != "Double 10 4 2 12 20 8 16" {
+		t.Fatalf("formulas %q", got)
+	}
+	if got := columnShown(t, out.File, 1, 1); got != "6" {
+		t.Fatalf("summary %q", got)
+	}
+	if _, err := editWorkbook(t, e, base.File, strings.Replace(req, `"column":"A"`, `"column":"C"`, 1)); err == nil || !strings.Contains(err.Error(), "formula") {
+		t.Fatalf("formula key: %v", err)
+	}
 }
