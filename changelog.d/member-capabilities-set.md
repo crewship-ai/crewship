@@ -1,0 +1,1 @@
+- **Replace a workspace member’s individual grants in one command.** Use `crewship workspace member capabilities set` with the grants to keep. All four capability changes support `-f json` to report the resulting grants.
