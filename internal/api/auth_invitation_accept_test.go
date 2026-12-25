@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"io"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +26,18 @@ func TestAuthenticatedInvitationAcceptRequiresExactProof(t *testing.T) {
 	router.ServeHTTP(response, request)
 	if response.Code != 200 {
 		t.Fatalf("authenticated invitation accept=%d want200: %s", response.Code, response.Body.String())
+	}
+	checkAcceptedWorkspace(t, response, workspace)
+}
+
+func checkAcceptedWorkspace(t *testing.T, rr *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	var result struct {
+		OK        bool   `json:"ok"`
+		Workspace string `json:"workspace_id"`
+	}
+	if json.Unmarshal(rr.Body.Bytes(), &result) != nil || !result.OK || result.Workspace != want {
+		t.Fatalf("unexpected invitation result %s", rr.Body.String())
 	}
 }
 
@@ -76,8 +89,13 @@ func TestAuthenticatedInvitationProofBoundaries(t *testing.T) {
 			if rr.Code != want {
 				t.Fatalf("status=%d want%d %s", rr.Code, want, rr.Body.String())
 			}
+			if want != 200 && strings.Contains(rr.Body.String(), "workspace_id") {
+				t.Fatal("failed invitation disclosed a workspace")
+			}
 			if scenario == "replay" {
+				checkAcceptedWorkspace(t, rr, workspace)
 				rr = request()
+				checkAcceptedWorkspace(t, rr, workspace)
 				if rr.Code != 200 {
 					t.Fatalf("replay=%d %s", rr.Code, rr.Body.String())
 				}

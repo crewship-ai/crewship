@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -56,7 +57,7 @@ func (h *AuthHandler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	joined, err := redeemPendingInvitations(r.Context(), tx, user.ID, email, request.Token, time.Now().UTC().Format(time.RFC3339), h.checkInvitationAdmission)
+	_, err = redeemPendingInvitations(r.Context(), tx, user.ID, email, request.Token, time.Now().UTC().Format(time.RFC3339), h.checkInvitationAdmission)
 	if errors.Is(err, errInvitationConflict) || errors.Is(err, errGuestAdministrator) {
 		writeJSON(w, http.StatusConflict, invitationConflict(err))
 		return
@@ -65,24 +66,28 @@ func (h *AuthHandler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "accept invitation", err)
 		return
 	}
-	if joined != 1 {
-		// Signup may already have redeemed this token before the sign-in
-		// handoff. Same-account replay is a no-op, never a new grant.
-		var alreadyMember bool
-		err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id AND w.deleted_at IS NULL JOIN workspace_members m ON m.workspace_id=i.workspace_id AND m.user_id=? WHERE (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?)) AND LOWER(i.email)=LOWER(?) AND i.accepted_at IS NOT NULL)`, user.ID, invitationTokenHash(request.Token), request.Token, email).Scan(&alreadyMember)
-		if err != nil {
-			replyInternalError(w, h.logger, "accept invitation", err)
-			return
-		}
-		if !alreadyMember {
-			replyError(w, 404, "Invitation unavailable")
-			return
-		}
+	// Signup may have consumed this proof already. Resolve a retry only for
+	// the matching live account while its membership still exists.
+	var workspaceID string
+	err = tx.QueryRowContext(ctx, `SELECT i.workspace_id
+		FROM workspace_invitations i
+		JOIN workspaces w ON w.id=i.workspace_id AND w.deleted_at IS NULL
+		JOIN workspace_members m ON m.workspace_id=i.workspace_id AND m.user_id=?
+		WHERE (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?))
+		AND LOWER(i.email)=LOWER(?) AND i.accepted_at IS NOT NULL`,
+		user.ID, invitationTokenHash(request.Token), request.Token, email).Scan(&workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		replyError(w, 404, "Invitation unavailable")
+		return
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "resolve accepted invitation", err)
+		return
 	}
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "accept invitation", err)
 		return
 	}
 	publishAudit()
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "workspace_id": workspaceID})
 }

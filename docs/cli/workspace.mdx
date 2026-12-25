@@ -482,7 +482,7 @@ unknown fields and a document for a different membership are rejected.
 This command does not enable restricted model execution or stop an already
 running shared process. See [the API contract](/api-reference/workspaces#replace-member-resource-access).
 
-## `crewship workspace invite accept --token-stdin`
+## `crewship workspace invite accept --token-stdin [--switch]`
 
 Accept the presented invitation with the signed-in account matching its email. Requires an unrestricted credential and no active workspace. Membership and invitation consumption commit together. An already accepted invitation can be retried by the same current member without restoring an old role or a removed membership.
 
@@ -493,7 +493,10 @@ crewship workspace invite accept --token-stdin < /path/to/private-invitation-pro
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--token-stdin` | `false` | Read invitation proof from stdin (required). |
+| `--switch` | `false` | Save the accepted workspace as the default for the active profile. |
 | `--confirm-account-restriction` | `false` | Explicitly accept Guest restrictions across all workspaces. OWNER/ADMIN accounts are refused even with consent. |
+
+The command prints the accepted workspace ID (`workspace_id` in JSON and YAML). The saved default stays unchanged unless you pass `--switch`.
 
 Without confirmation a Guest invitation returns 400 `guest_confirmation_required`.
 Review the account-wide consequence, then retry with the flag. A stale invitation

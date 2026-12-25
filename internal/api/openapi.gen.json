@@ -16927,10 +16927,14 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "workspace_id": {
+            "type": "string"
           }
         },
         "required": [
-          "ok"
+          "ok",
+          "workspace_id"
         ],
         "type": "object"
       },
