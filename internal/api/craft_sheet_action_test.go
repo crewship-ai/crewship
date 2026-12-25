@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"math/rand"
 	"net/http/httptest"
 	"strconv"
 	"testing"
@@ -119,9 +120,14 @@ func TestSheetPersonLines(t *testing.T) {
 }
 
 func TestSheetPersonRefusesUnsafeChanges(t *testing.T) {
-	for _, name := range []string{"import", "protected", "agent", "wrong output", "wrong session", "revoked"} {
+	for _, name := range []string{"oversize", "import", "protected", "agent", "wrong output", "wrong session", "revoked"} {
 		t.Run(name, func(t *testing.T) {
 			before := personLineBook(t, "2", "B")
+			if name == "oversize" {
+				padding := make([]byte, sheetedit.MaxFileBytes)
+				rand.New(rand.NewSource(42)).Read(padding)
+				before = craftRezip(t, before, func(_ string, b []byte) []byte { return b }, map[string]string{"xl/media/padding.png": string(padding)})
+			}
 			if name == "protected" {
 				before = craftRezip(t, before, craftReplaceIn("xl/worksheets/sheet1.xml", "</sheetData>", `</sheetData><sheetProtection sheet="1"/>`), nil)
 			}
@@ -138,6 +144,11 @@ func TestSheetPersonRefusesUnsafeChanges(t *testing.T) {
 			a := sheetActionRequest{Session: entry.id, Pin: mooring.NewNativeStore(nil, s.store).EnginePin(), Base: strconv.FormatInt(b.Document.Head, 10), Attempt: "attempt-0001", Action: "insert_rows", Sheet: "Sheet1", Range: "1"}
 			want, head := 422, b.Document.Head
 			switch name {
+			case "oversize":
+				w := s.lineAction(token, "1", "", nil)
+				if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte("8 MiB")) || bytes.Contains(w.Body.Bytes(), []byte(`"available":true`)) {
+					t.Fatalf("oversize %d %s", w.Code, w.Body)
+				}
 			case "import", "protected":
 				if w := s.lineAction(token, "1", "", nil); w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"available":false`)) {
 					t.Fatalf("availability %d %s", w.Code, w.Body)
@@ -159,5 +170,52 @@ func TestSheetPersonRefusesUnsafeChanges(t *testing.T) {
 				t.Fatalf("got %d %s head %d", w.Code, w.Body, s.head())
 			}
 		})
+	}
+}
+
+func TestSheetPersonConcurrentRetry(t *testing.T) {
+	for _, mode := range []string{"lease", "chat"} {
+		for _, different := range []bool{false, true} {
+			t.Run(mode+"/different="+strconv.FormatBool(different), func(t *testing.T) {
+				engine := &lineTestEngine{next: personLineBook(t, "3", "B")}
+				s, _, _, _ := editScenarioMadeHere(t, personLineBook(t, "2", "B"), engine)
+				s.m.config.SheetEdit = func(CraftNativeDocumentProfile) sheetedit.Engine { return engine }
+				var token, gen string
+				if mode == "chat" {
+					adm := s.realtimeAdmission()
+					token, gen = adm.SessionToken, adm.Generation
+				} else {
+					token = s.humanSession()
+					gen = s.humanLease(token)
+				}
+				entry := s.m.human.sessionsByHash[sha256.Sum256([]byte(token))]
+				a := sheetActionRequest{Session: entry.id, Pin: mooring.NewNativeStore(nil, s.store).EnginePin(), Base: "2", Attempt: "concurrent-1234", Sheet: "Sheet1", Action: "insert_rows", Range: "1"}
+				// Pause the first handler after its head read. Let the retry publish
+				// before resuming the first handler with the same candidate bytes.
+				entered, resume := make(chan struct{}), make(chan struct{})
+				engine.during = func() { engine.during = nil; close(entered); <-resume }
+				done := make(chan *httptest.ResponseRecorder, 1)
+				go func() { done <- s.lineAction(token, gen, "", &a) }()
+				select {
+				case <-entered:
+				case early := <-done:
+					t.Fatalf("first request returned %d %s", early.Code, early.Body)
+				}
+				retry := a
+				if different {
+					retry.Range = "2"
+				}
+				winner := s.lineAction(token, gen, "", &retry)
+				close(resume)
+				other := <-done
+				if winner.Code != 201 || (!different && (other.Code != 200 || other.Body.String() != winner.Body.String())) || (different && other.Code != 409) {
+					t.Fatalf("winner %d %s, other %d %s", winner.Code, winner.Body, other.Code, other.Body)
+				}
+				var audits int
+				if err := s.f.rig.db.QueryRow("SELECT count(*) FROM audit_logs WHERE entity_id='sheet-own' AND action=? AND json_extract(metadata,'$.version')='3'", auditActionCraftSheetSaved).Scan(&audits); err != nil || audits != 1 || s.head() != 3 {
+					t.Fatalf("audits %d head %d err %v", audits, s.head(), err)
+				}
+			})
+		}
 	}
 }

@@ -37,8 +37,8 @@ func (e *StepError) Error() string { return fmt.Sprintf("engine step %d: %s", e.
 // ErrResults: a second calculation did not give the results the file held.
 var ErrResults = errors.New("the workbook's results could not be confirmed")
 
-// maxFile bounds the workbook file a request changes.
-const maxFile = 8 << 20
+// MaxFileBytes bounds the workbook file a request changes.
+const MaxFileBytes = 8 << 20
 
 // ErrWorkbookTooLarge: no change of this workbook can be made or checked in one
 // call, however small it is.
@@ -90,7 +90,7 @@ type SavedSheet struct {
 
 // Apply makes the change on base and proves it.
 func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result, error) {
-	if len(base) > maxFile {
+	if len(base) > MaxFileBytes {
 		return Result{}, ErrWorkbookTooLarge
 	}
 	release, err := engine.Turn(ctx)
