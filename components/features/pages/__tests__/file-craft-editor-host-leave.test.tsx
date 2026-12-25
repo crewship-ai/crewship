@@ -1469,6 +1469,55 @@ describe("a save of a Craft file that got no answer is checked on the server", (
       expect(releases()).toEqual([])
     })
 
+    // Held, but no longer allowed to write: the server reports the two apart.
+    const held = (canWrite: boolean) => ({ ...lease(true), generation: "7", can_write: canWrite, can_edit: canWrite })
+    const writes = () => posted("set-access").filter(x => x.readOnly === false)
+
+    it("keeps the changes and grants nothing when the right to write was lost before the late answer", async () => {
+      const { statuses } = await lateAcquire(held(false))
+      expect(statuses.at(-1)).toMatchObject({ editing: false, dirty: true, version: "1" })
+      expect(posted("open")).toEqual([])
+      expect(writes()).toEqual([])
+      expect(m.confirmTake).not.toHaveBeenCalled()
+      // It is held all the same, so it goes back.
+      expect(releases()).toEqual(["7"])
+    })
+
+    it("goes on when the server confirms the right to write after such news", async () => {
+      const { statuses } = await lateAcquire(held(false), held(true))
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, editing: true, dirty: false, version: "4" }))
+      expect(releases()).toEqual([])
+    })
+
+    const lostWhileAsked = async (then: Record<string, unknown>) => {
+      const view = await superseded()
+      const asked = later<boolean>()
+      m.confirmTake.mockReset().mockImplementation(() => asked.promise)
+      await view.answer(file("4"))
+      await waitFor(() => expect(m.confirmTake).toHaveBeenCalledWith("4"))
+      port.postMessage.mockClear()
+      m.client.lease.mockReset().mockResolvedValueOnce(held(false)).mockResolvedValue(then)
+      await act(async () => { events!("lease") })
+      await asked.resolve(true)
+      await settle()
+      return view
+    }
+
+    it("keeps the changes on a Yes that comes after the right to write was lost", async () => {
+      const { statuses } = await lostWhileAsked(held(false))
+      expect(statuses.at(-1)).toMatchObject({ editing: false, dirty: true, version: "1" })
+      expect(posted("open")).toEqual([])
+      expect(writes()).toEqual([])
+      expect(releases()).toEqual(["7"])
+    })
+
+    it("opens the version agreed to, without asking twice, when the server confirms the right to write", async () => {
+      const { statuses } = await lostWhileAsked(held(true))
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: false, version: "4" }))
+      expect(m.confirmTake).toHaveBeenCalledOnce()
+      expect(releases()).toEqual([])
+    })
+
     it("takes over once on a double click, and keeps what is typed afterwards", async () => {
       const { statuses, send } = await mounted()
       await noLease()

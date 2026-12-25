@@ -880,14 +880,15 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         let agreed: { version: string; edits: number } | undefined, returned = false
         // The generation this take over got. When another one or another holder follows, its result no longer counts.
         let got: string | null = null
+        // Holding it is enough to give it back; to use the result the person must also still be allowed to write.
         const holds = () => Boolean(lease?.mine && lease.generation === got)
-        const over = () => dead || got !== null && !holds()
+        const over = () => dead || got !== null && !(holds() && writable())
         const newer = (view: LeaseView | undefined, than: string | null) => Boolean(view?.generation && than && BigInt(view.generation) > BigInt(than))
         // Changes the app holds and no save does (typed while the edit access went to an agent) are never dropped
         // silently: with the document unchanged they stay and become savable; a newer version replaces them only
         // after the person said so, to that version and those changes. A save may end, a version may open and the
         // person may type during every wait, so each one is followed by a fresh look.
-        const decide = async (version: string): Promise<"open" | "keep" | "declined"> => {
+        const decide = async (version: string): Promise<"open" | "keep" | "declined" | "lost"> => {
           while (!over()) {
             const shown = snapshot, work = edits
             if (shown && BigInt(version) <= BigInt(shown.version)) return "keep"
@@ -900,7 +901,12 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
             if (!await confirmTakeOverUnsaved(version)) return "declined"
             agreed = { version, edits: work }
           }
-          return "declined"
+          return "lost"
+        }
+        // Asks the server who may write now. News that came during the question counts, unless it is older than the answer.
+        const askAgain = async () => {
+          const heard = lease, now = leaseView(await client.lease(signal))
+          if (!dead && (lease === heard || newer(now, lease?.generation ?? null))) showLease(now)
         }
         // Gives back only what this take over got, once. A late answer never replaces a newer state.
         const giveBack = async () => {
@@ -915,7 +921,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         }
         void (async () => {
           const before = await client.read(signal)
-          if (await decide(before.version) === "declined" || dead) return
+          const first = await decide(before.version)
+          if (first === "declined" || first === "lost" || dead) return
           const asked = lease
           const view = leaseView(await client.leaseAction("acquire", {}, signal))
           if (dead) return
@@ -923,19 +930,17 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
           if (got === null) { showLease(view); return }
           // This answer may come after the news of a later generation, whoever holds that one.
           if (!newer(lease, got)) {
-            // News without a generation, or of this one without the edit access: which came first is not known.
-            if (lease !== asked && !lease?.mine && (!lease?.generation || lease.generation === got)) {
-              const heard = lease, now = leaseView(await client.lease(signal))
-              if (dead) return
-              // News that came during this question counts, unless it is older than the answer.
-              if (lease === heard || newer(now, lease?.generation ?? null)) showLease(now)
-            } else lease = view
+            // News without a generation, or of this one without the right to write: which came first is not known.
+            if (lease !== asked && !(holds() && writable()) && (!lease?.generation || lease.generation === got)) await askAgain()
+            else lease = view
           }
           if (over()) { await giveBack(); return }
           // Read again: only from now on nobody else can save.
           const next = await client.read(signal)
-          const choice = await decide(next.version)
-          if (over() || choice === "declined") { await giveBack(); return }
+          let choice = await decide(next.version)
+          // Still held, but reported without the right to write: only the server's word lets the result count.
+          if (choice === "lost" && !dead && holds()) { await askAgain(); choice = await decide(next.version) }
+          if (over() || choice === "declined" || choice === "lost") { await giveBack(); return }
           if (choice === "open" || !unsaved && !saving && next.version === snapshot?.version) { snapshot = next; setVersion(next.version); setSavedVersion(next.version); markDirty(false); sendOpen() }
           showLease(lease!)
         })().catch(async () => {
