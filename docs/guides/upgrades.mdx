@@ -212,6 +212,10 @@ to restore the pre-migration snapshot **now**:
 crewship db restore-snapshot --list --local  # identify the matching snapshot before restoring
 ```
 
+This only lists the snapshots. Stop the service, then follow
+[Rollback / downgrade](#rollback-downgrade) to restore the matching one with
+`crewship db restore-snapshot <file>.bak --local` before you start it again.
+
 <Note>
 `--systemd` only applies to a **self-installed** binary (installer/tarball) that
 a systemd unit runs. A Homebrew or `.deb`/`.rpm` install manages its own
