@@ -30,7 +30,7 @@ vi.mock("../workbook-editor-host", () => ({
 
 import { FileCraftEditorHost } from "../file-craft-editor-host"
 import { routeCraftAgentStreamEvent } from "@/lib/mooring/craft-agent-tools"
-import { NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
+import { NATIVE_DETECTION_BOUND_MS, NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
 import { NativeMetadataTransportError } from "@/lib/mooring/native-document-client"
 import { NativeSaveError, type NativeSaveFailure } from "@/lib/mooring/single-editor-save"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
@@ -555,7 +555,7 @@ describe("a save of a Craft file that did not become a version", () => {
 
 describe("the connection of a Craft file ends while the app holds unsaved changes", () => {
   const LOST = new NativeMetadataTransportError("native_stream_unavailable")
-  const CHECKING = "Your changes are kept in this window. Crewship is checking your access before it shows them."
+  const CHECKING = "Your changes are kept in this window and are not saved to the server. Crewship is checking your access before it shows them."
   const access = () => port.postMessage.mock.calls.map(c => c[0]).filter(x => x.type === "set-access").at(-1)
   let close: (cause: unknown) => void
   const open = async (dirty = true) => {
@@ -577,7 +577,7 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     const { statuses, leaveRef } = await open()
     await act(async () => cut())
     expect(frame()).toBeInTheDocument()
-    expect(text()).toBe(`${reason} Your changes are only in this window. Save in the app, then download your version.`)
+    expect(text()).toBe(`${reason} You are working locally: your changes are only in this window and are not saved to the server. Save in the app, then download your version.`)
     expect(leaveWarns()).toBe(true)
     expect(statuses.at(-1)).toMatchObject({ dirty: true, editing: false, holderIsMe: false })
     await expect(leaveRef.current!()).resolves.toEqual({ state: "unsaved", reason: "not-saved-in-app" })
@@ -603,7 +603,7 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     expect(m.read).toHaveBeenCalledWith({ human: "h", workspace: "w", page: "p" }, expect.anything())
     expect(frame()!.parentElement).not.toHaveAttribute("inert")
     expect(access()).toMatchObject({ readOnly: false })
-    expect(text()).toBe("The connection was closed. Your changes are only in this window. Download your version before you leave.")
+    expect(text()).toBe("The connection was closed. You are working locally: your changes are only in this window and are not saved to the server. Download your version before you leave.")
     expect(button("Download my version")).not.toBeNull()
   })
 
@@ -629,7 +629,7 @@ describe("the connection of a Craft file ends while the app holds unsaved change
   it("cuts the editor off when the check of the access finds no network", timed(async () => {
     await open()
     await reauthorizeFails(LOST)
-    expect(text()).toBe("Editor access was not confirmed. Your changes are only in this window. Save in the app, then download your version.")
+    expect(text()).toBe("Editor access was not confirmed. You are working locally: your changes are only in this window and are not saved to the server. Save in the app, then download your version.")
     expect(access()).toMatchObject({ readOnly: false })
   }))
 
@@ -677,6 +677,80 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     gone()
   }))
 
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const covered = () => {
+    expect(frame()!.parentElement).toHaveAttribute("inert")
+    expect(text()).toContain(CHECKING)
+    expect(access()).toMatchObject({ readOnly: true })
+    expect(button("Download my version")).toBeNull()
+    expect(leaveWarns()).toBe(true)
+  }
+  const shown = () => {
+    expect(frame()!.parentElement).not.toHaveAttribute("inert")
+    expect(access()).toMatchObject({ readOnly: false })
+    expect(button("Download my version")).not.toBeNull()
+  }
+
+  const LOCAL: [string, () => void, () => void][] = [
+    ["the network was lost", () => close(LOST), () => {}],
+    ["the server let the changes stay", () => events!("session_retired", { delivery: "stopped", reason: "write_revoked", draft: "retain" }), () => {}],
+    ["the read was confirmed once", () => close(Error("refused")), () => m.read.mockResolvedValueOnce("readable")],
+  ]
+  it.each(LOCAL)("covers the changes again a minute after the last confirmed read: %s", (_, cut, before) => timed(async () => {
+    const { send } = await open()
+    before()
+    await act(async () => cut())
+    await pass(0)
+    send(save)
+    shown()
+    // Every check after that says nothing, whether it answers or not.
+    m.read.mockImplementationOnce(() => new Promise(() => {}))
+    await pass(NATIVE_DETECTION_BOUND_MS + 100)
+    covered()
+    URL.createObjectURL = vi.fn(() => "blob:x")
+    send({ ...save, saveAs: true })
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+  })())
+
+  it("shows the covered changes again after a confirmed read, and covers them again when the next answers say nothing", timed(async () => {
+    const { send } = await open()
+    await act(async () => close(LOST))
+    send(save)
+    await pass(NATIVE_DETECTION_BOUND_MS + 100)
+    covered()
+    m.read.mockResolvedValueOnce("readable")
+    await pass(5_000)
+    shown()
+    await pass(NATIVE_DETECTION_BOUND_MS + 100)
+    covered()
+    m.read.mockResolvedValue("revoked")
+    await pass(5_000)
+    gone()
+  }))
+
+  it.each([["online", () => window.dispatchEvent(new Event("online"))], ["focus", () => window.dispatchEvent(new Event("focus"))], ["visibilitychange", () => document.dispatchEvent(new Event("visibilitychange"))]] as [string, () => void][])("checks the access at once on %s", (_, back) => timed(async () => {
+    await open()
+    await act(async () => close(LOST))
+    await pass(100)
+    const before = m.read.mock.calls.length
+    m.read.mockResolvedValueOnce("revoked")
+    await act(async () => back())
+    expect(m.read).toHaveBeenCalledTimes(before + 1)
+    gone()
+  })())
+
+  it("covers a window that comes back after the minute before anything can be taken out of it", timed(async () => {
+    const { send } = await open()
+    await act(async () => close(LOST))
+    send(save)
+    // A sleeping computer runs no timers.
+    vi.setSystemTime(Date.now() + NATIVE_DETECTION_BOUND_MS + 1)
+    URL.createObjectURL = vi.fn(() => "blob:x")
+    fireEvent.click(button("Download my version")!)
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    covered()
+  }))
+
   it("closes the editor on a loss of read while a save is on its way, and the late answer brings nothing back", async () => {
     const { send, statuses } = await open()
     let finish!: (value: unknown) => void
@@ -706,7 +780,7 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     expect(button("Download my version")).toBeNull()
     send(save)
     send({ type: "dirty", dirty: false }) // the app counts its file as saved
-    expect(text()).toBe("The connection was closed. Your changes are only in this window. Download your version before you leave.")
+    expect(text()).toBe("The connection was closed. You are working locally: your changes are only in this window and are not saved to the server. Download your version before you leave.")
     let file: Blob | undefined
     URL.createObjectURL = vi.fn(b => { file = b as Blob; return "blob:x" }); URL.revokeObjectURL = vi.fn()
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
@@ -726,7 +800,7 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     send(save)
     await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
     await act(async () => close(LOST))
-    expect(text()).toBe("The connection was closed. The last save is not confirmed. Your changes are only in this window. Download your version before you leave.")
+    expect(text()).toBe("The connection was closed. The last save is not confirmed. You are working locally: your changes are only in this window and are not saved to the server. Download your version before you leave.")
     expect(button("Download my version")).not.toBeNull()
   })
 

@@ -9,7 +9,7 @@ import { getAuthMode } from "@/lib/server-base"
 import { FileNeedsEdit } from "./file-needs-edit"
 import { verifyEditorHello } from "@/lib/mooring/channel"
 import { craftApp, craftFileKind } from "@/lib/mooring/craft-apps"
-import { NATIVE_REAUTHORIZE_DEADLINE_MS, NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
+import { NATIVE_DETECTION_BOUND_MS, NATIVE_REAUTHORIZE_DEADLINE_MS, NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
 import { NativeSaveError } from "@/lib/mooring/single-editor-save"
 import { createAgentVersionPace } from "./agent-version-pace"
 import { craftActivitySaved, useCraftAgentLabel } from "@/lib/craft-agent-activity"
@@ -79,7 +79,7 @@ function saveFailedText(cause: unknown): string {
 
 /** The connection ended while the app holds changes no version has. `problem`: why the app gave no file. */
 export function connectionEndedText(reason: string, file: boolean, problem?: string): string {
-  return `${reason} Your changes are only in this window. ${problem ?? (file ? "Download your version before you leave." : "Save in the app, then download your version.")}`
+  return `${reason} You are working locally: your changes are only in this window and are not saved to the server. ${problem ?? (file ? "Download your version before you leave." : "Save in the app, then download your version.")}`
 }
 
 const object = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v)
@@ -136,9 +136,9 @@ export function statusText(phase: Phase, holder: Holder | null, error?: string, 
   }
 }
 
-/** The connection ended and the server did not say whether the person may still read the document. */
+/** The connection ended and the server did not say, or last said too long ago, whether the person may still read the document. */
 export function accessCheckText(reason: string): string {
-  return `${reason} Your changes are kept in this window. Crewship is checking your access before it shows them.`
+  return `${reason} Your changes are kept in this window and are not saved to the server. Crewship is checking your access before it shows them.`
 }
 
 /** How soon an unclear answer about the person's access is asked for again, as in Word and Sheet. */
@@ -274,9 +274,34 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     const watch = new AbortController()
     // The document stream: it also keeps this editor's lease alive, so it ends once the access is known.
     const stream = new AbortController()
+    // The last proof that the person may read the document. After a cut-off the content stays in view and goes out only
+    // so long after it, as in Word and Sheet; an answer that never comes, or says nothing, does not extend that.
+    let lastReadAt = Date.now(), hideTimer: ReturnType<typeof setTimeout> | undefined
+    const readConfirmed = (at = Date.now()) => { lastReadAt = Math.max(lastReadAt, at) }
+    const readProven = () => Date.now() < lastReadAt + NATIVE_DETECTION_BOUND_MS
+    const hideWhenDue = () => {
+      clearTimeout(hideTimer)
+      if (!cutOff || unclear) return
+      if (readProven()) { hideTimer = setTimeout(hideWhenDue, lastReadAt + NATIVE_DETECTION_BOUND_MS - Date.now()); return }
+      unclear = true
+      setCheckingAccess(true)
+      post({ type: "set-access", requestId: requestId(), readOnly: true })
+      checkNow()
+    }
+    const mayGiveOut = () => { hideWhenDue(); return !gone && !unclear }
+    // Ends the pause between two checks.
+    let checkNow = () => {}
+    const onReturn = () => { if (!cutOff || document.visibilityState === "hidden") return; hideWhenDue(); checkNow() }
+    window.addEventListener("online", onReturn)
+    window.addEventListener("focus", onReturn)
+    window.addEventListener("pageshow", onReturn)
+    document.addEventListener("visibilitychange", onReturn)
     const giveOut = () => {
-      if (!cutOff || !unclear) return
+      if (!cutOff || !readProven()) return
+      hideWhenDue()
+      if (!unclear) return
       unclear = false
+      hideWhenDue()
       stream.abort()
       setCheckingAccess(false)
       post({ type: "set-access", requestId: requestId(), readOnly: false })
@@ -286,6 +311,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       if (gone || dead && !cutOff) return
       const lost = unsaved || saving || asking
       gone = dead = true
+      clearTimeout(hideTimer)
       cutOff = unclear = false
       waiting = current = snapshot = undefined
       closeShow()
@@ -304,25 +330,29 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         const deadline = setTimeout(abort, NATIVE_REAUTHORIZE_DEADLINE_MS)
         // The check itself never renews an expired sign-in, so an unclear answer renews it before the next one.
         if (refresh && getAuthMode() !== "bearer") await tryRefresh().catch(() => {})
+        const asked = Date.now()
         const read = await nativeDraftRead({ human: humanId, workspace: workspaceId, page: pageId }, ask.signal).catch(() => "unknown" as const)
         clearTimeout(deadline)
         watch.signal.removeEventListener("abort", abort)
         if (watch.signal.aborted) return
         if (read === "revoked") { purge(); return }
-        if (read === "readable") giveOut()
+        if (read === "readable") { readConfirmed(asked); giveOut() }
         refresh = read === "unknown"
         await new Promise<void>(resolve => {
-          const timer = setTimeout(resolve, unclear ? ACCESS_CHECK_MS : NATIVE_REAUTHORIZE_INTERVAL_MS)
-          watch.signal.addEventListener("abort", () => { clearTimeout(timer); resolve() }, { once: true })
+          const go = () => { clearTimeout(timer); watch.signal.removeEventListener("abort", go); checkNow = () => {}; resolve() }
+          const timer = setTimeout(go, unclear ? ACCESS_CHECK_MS : NATIVE_REAUTHORIZE_INTERVAL_MS)
+          watch.signal.addEventListener("abort", go, { once: true })
+          checkNow = go
         })
       }
     }
     const end = (reason: string, hint: string, access: "retained" | "network" | "unclear") => {
+      if (access === "retained") readConfirmed()
       if (dead) { if (access === "retained") giveOut(); return }
       if (!unsaved && !saving && !asking) { stop(reason, hint); return }
       const file = waiting ?? (saving || asking ? current : undefined)
       cutOff = dead = true
-      unclear = access === "unclear"
+      unclear = access === "unclear" || !readProven()
       keepUnsaved()
       if (file) setUnsavedFile(file.carried === edits ? file.bytes : undefined)
       setEnded(saving ? `${reason} The last save is not confirmed.` : reason); setCheckingAccess(unclear)
@@ -333,6 +363,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       if (reauthorize) clearInterval(reauthorize)
       lifetime.abort()
       if (!unclear) stream.abort()
+      hideWhenDue()
       void watchAccess()
     }
     // Only a failed network leaves the person's access as it was; any other failure says nothing about it.
@@ -636,7 +667,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       if (m.type === "ready") { editorReady = true; sendOpen(); return }
       if (m.type === "opened" && firstRequest !== undefined && m.requestId === firstRequest) { firstRequest = undefined; clearTimeout(drawnTimer); drawnTimer = setTimeout(() => setDrawn(true), DRAW_MS); return }
       if (m.type === "opened" && openRequest !== undefined && m.requestId === openRequest) { openRequest = undefined; clearTimeout(swapTimer); swapTimer = setTimeout(showFrame, DRAW_MS); return }
-      if (m.type === "save" && m.bytes instanceof ArrayBuffer && app.copies && m.saveAs === true) { if (!unclear) downloadFile(typeof m.name === "string" ? m.name : "document", new Uint8Array(m.bytes)); return }
+      if (m.type === "save" && m.bytes instanceof ArrayBuffer && app.copies && m.saveAs === true) { if (mayGiveOut()) downloadFile(typeof m.name === "string" ? m.name : "document", new Uint8Array(m.bytes)); return }
       if (cutOff) { onCutOffPort(m); return }
       if (m.type === "save" && m.bytes instanceof ArrayBuffer) { void save(new Uint8Array(m.bytes), typeof m.id === "string" ? m.id : undefined); return }
       if (m.type === "save-refused" && m.reason === "too_large" && writable()) { keepUnsaved(); failSave("Not saved: the file is over 32 MiB."); return }
@@ -670,6 +701,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       try {
         const admission = await (started?.admission ?? client.open(signal))
         if (admission.applicationId !== applicationId) throw Error("application_mismatch")
+        readConfirmed()
         sessionId = admission.sessionId
         // Asked together; a refused read is what the person is told, whichever answer comes first.
         const asked = client.lease(signal)
@@ -687,6 +719,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
           // "purge": the person may not read the document any more, so nothing of it stays here, as in Word and Sheet.
           if (event === "session_retired") { if (object(value) && value.draft === "purge") purge(); else end("The editing session ended.", "Reload the page to continue.", "retained"); return }
           if (dead) return
+          if (event === "lease") readConfirmed()
           if (event === "lease") void client.lease(signal).then(raw => {
             if (dead) return
             const view = leaseView(raw)
@@ -697,7 +730,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
           }).catch(() => {})
         }).catch(cause => { if (typeof navigator !== "undefined" && navigator.onLine === false) end("Offline · the connection was lost.", "Reload the page when the network is back.", "network")
           else end("The connection was closed.", "Reload the page to continue.", networkFailed(cause) ? "network" : "unclear") })
-        reauthorize = setInterval(() => { void client.reauthorize(signal).catch(cause => end("Editor access was not confirmed.", "", networkFailed(cause) ? "network" : "unclear")) }, NATIVE_REAUTHORIZE_INTERVAL_MS)
+        reauthorize = setInterval(() => { const asked = Date.now(); void client.reauthorize(signal).then(() => readConfirmed(asked)).catch(cause => end("Editor access was not confirmed.", "", networkFailed(cause) ? "network" : "unclear")) }, NATIVE_REAUTHORIZE_INTERVAL_MS)
         if (!mountFrame()) throw Error("editor_frame")
       } catch (cause) {
         if (!dead && cause instanceof Error && cause.message === "native_private_read_refused") setNeedsEdit(true)
@@ -762,7 +795,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         downloadFile(craftDownloadName(nameRef.current, snapshot.fileFormat ?? kind?.extension ?? "bin"), snapshot.bytes, kind?.mediaType)
       },
       mine: file => {
-        if (gone || unclear) return
+        if (!mayGiveOut()) return
         const kind = craftFileKind(app, file)
         downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", " (my version)"), file, kind?.mediaType)
       },
@@ -867,6 +900,11 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       window.removeEventListener("message", onWindow)
       unsubscribeAgent()
       unsubscribeLeaseWanted()
+      window.removeEventListener("online", onReturn)
+      window.removeEventListener("focus", onReturn)
+      window.removeEventListener("pageshow", onReturn)
+      document.removeEventListener("visibilitychange", onReturn)
+      clearTimeout(hideTimer)
       clearTimeout(retakeTimer)
       clearTimeout(swapTimer)
       clearTimeout(drawnTimer)
