@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -287,6 +288,154 @@ func TestSandboxLostCreateResponse(t *testing.T) {
 			}
 			if tc == "delete failure" && (!strings.Contains(err.Error(), "cleanup unconfirmed") || strings.Contains(err.Error(), "sensitive fixture")) {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestSandboxPodmanExpandedDrops(t *testing.T) {
+	id := strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name   string
+		accept bool
+	}{
+		{"podman", true},
+		{"compat defaults", true},
+		{"malformed", false},
+		{"docker", false},
+		{"unknown engine", false},
+		{"missing proof", false},
+		{"wrong ID", false},
+		{"null", false},
+		{"missing bounding", false},
+		{"effective", false},
+		{"bounding", false},
+		{"CapAdd", false},
+		{"Privileged", false},
+		{"ReadonlyRootfs", false},
+		{"SecurityOpt", false},
+		{"conflicting options", false},
+		{"MemorySwap", false},
+		{"Tmpfs", false},
+		{"Healthcheck", false},
+		{"NanoCPUs", false},
+		{"PidMode", false},
+		{"UTSMode", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var created struct {
+				container.Config
+				HostConfig *container.HostConfig
+			}
+			var starts atomic.Int32
+			p, close := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				enc := json.NewEncoder(w)
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/version"):
+					engine := "Podman Engine"
+					if tc.name == "docker" {
+						engine = "Engine"
+					}
+					if tc.name == "unknown engine" {
+						w.WriteHeader(500)
+						return
+					}
+					enc.Encode(map[string]any{"Components": []any{map[string]string{"Name": engine, "Version": "6.2.0"}}})
+				case strings.Contains(r.URL.Path, "/images/"):
+					enc.Encode(map[string]any{"Id": sandboxTestSpec().ImageID, "Config": map[string]any{}})
+				case strings.HasSuffix(r.URL.Path, "/containers/create"):
+					if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
+						t.Error(err)
+						return
+					}
+					h := created.HostConfig
+					h.SecurityOpt = []string{"no-new-privileges"}
+					h.CapDrop = strings.Fields("CHOWN DAC_OVERRIDE FOWNER FSETID KILL NET_BIND_SERVICE SETFCAP SETGID SETPCAP SETUID SYS_CHROOT")
+					h.Tmpfs["/tmp"] = "nodev,rw,nosuid,noexec,size=16777216,mode=1777"
+					h.PidMode = "private"
+					h.UTSMode = "private"
+					switch tc.name {
+					case "compat defaults":
+						h.PidMode = ""
+						h.UTSMode = ""
+						h.Tmpfs["/tmp"] = sandboxTmpOptions
+					case "CapAdd":
+						h.CapAdd = []string{"CHOWN"}
+					case "Privileged":
+						h.Privileged = true
+					case "ReadonlyRootfs":
+						h.ReadonlyRootfs = false
+					case "SecurityOpt":
+						h.SecurityOpt = []string{"no-new-privileges:false"}
+					case "conflicting options":
+						h.SecurityOpt = append(h.SecurityOpt, "no-new-privileges:false")
+					case "MemorySwap":
+						h.MemorySwap = -1
+					case "Tmpfs":
+						h.Tmpfs["/tmp"] = "rw"
+					case "Healthcheck":
+						created.Healthcheck.Test = []string{"CMD", "true"}
+					case "NanoCPUs":
+						h.NanoCPUs = 0
+					case "PidMode":
+						h.PidMode = "host"
+					case "UTSMode":
+						h.UTSMode = "host"
+					}
+					w.WriteHeader(201)
+					enc.Encode(map[string]string{"Id": id})
+				case r.Method == "DELETE":
+					w.WriteHeader(204)
+				case strings.HasSuffix(r.URL.Path, "/start"):
+					starts.Add(1)
+					w.WriteHeader(204)
+				case r.URL.Path == "/v6.2.0/libpod/containers/"+id+"/json":
+					proof := map[string]any{"Id": id, "EffectiveCaps": []string{}, "BoundingCaps": []string{}}
+					switch tc.name {
+					case "malformed":
+						w.Write([]byte("{"))
+						return
+					case "missing proof":
+						w.WriteHeader(404)
+						return
+					case "wrong ID":
+						proof["Id"] = "other"
+					case "null":
+						proof["EffectiveCaps"] = nil
+					case "missing bounding":
+						delete(proof, "BoundingCaps")
+					case "effective":
+						proof["EffectiveCaps"] = []string{"CAP_CHOWN"}
+					case "bounding":
+						proof["BoundingCaps"] = []string{"CAP_CHOWN"}
+					}
+					if starts.Load() > 0 {
+						// The pre-start evidence must never be reused at exec.
+						proof["BoundingCaps"] = []string{"CAP_CHOWN"}
+					}
+					enc.Encode(proof)
+				case strings.HasSuffix(r.URL.Path, "/containers/"+id+"/json"):
+					enc.Encode(map[string]any{"Id": id, "Image": sandboxTestSpec().ImageID, "Config": created.Config, "HostConfig": created.HostConfig, "State": map[string]bool{"Running": starts.Load() > 0}})
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
+			})
+			defer close()
+			p.cfg.InstanceID = "installation"
+			p.detected = DetectResult{Runtime: "podman", Version: "6.2.0"}
+			ref, err := p.CreateSandbox(context.Background(), sandboxTestSpec())
+			if tc.accept {
+				if err != nil || starts.Load() != 1 {
+					t.Fatalf("expected one start: %v", err)
+				}
+				_, err = p.ExecSandbox(t.Context(), ref, provider.SandboxExec{Command: []string{"cli", "--version"}, Timeout: time.Second, OutputLimit: 128})
+				var rejection *provider.SandboxError
+				if !errors.As(err, &rejection) || rejection.Field != "BoundingCaps" {
+					t.Fatalf("expected fresh proof before exec, got %v", err)
+				}
+			} else if !errors.Is(err, provider.ErrSandboxDenied) || starts.Load() != 0 {
+				t.Fatalf("expected denial before start: %v", err)
 			}
 		})
 	}
