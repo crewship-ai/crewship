@@ -34,7 +34,7 @@ vi.mock("next/dynamic", () => ({ default: () => ({ slug, initialVersion }: { slu
 
 // Short addresses have their own test; here one that opens nothing falls back to the library.
 const addressed = vi.hoisted(() => vi.fn())
-vi.mock("@/components/features/artifact-address/address-page", () => ({ ArtifactAddressPage: ({ name, fallback }: { name: string; fallback: React.ReactNode }) => { addressed(name); return fallback } }))
+vi.mock("@/components/features/artifact-address/address-page", () => ({ ArtifactAddressPage: ({ name, fallback }: { name: string | null; fallback: React.ReactNode }) => { if (name !== null) addressed(name); return fallback } }))
 
 import ArtifactsPage from "../page"
 import ArtifactRoute from "../[id]/page"
@@ -230,7 +230,8 @@ describe("old artifact addresses (#G04)", () => {
     nav.params = new URLSearchParams("workspace_id=ws1&version=2&ref=chat")
     render(<ArtifactRoute />)
     fireEvent.click(screen.getByText("resolved"))
-    expect(nav.replace).toHaveBeenCalledWith("/artifacts/page-brief?workspace_id=ws1&version=2&ref=chat")
+    expect(window.location.pathname + window.location.search).toBe("/artifacts/page-brief?workspace_id=ws1&version=2&ref=chat")
+    expect(nav.replace).not.toHaveBeenCalled()
   })
 
   it("a restricted member's @ form moves by address alone, before any read", () => {

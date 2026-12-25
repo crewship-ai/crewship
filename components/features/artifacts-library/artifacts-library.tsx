@@ -526,6 +526,9 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   let content: React.ReactNode
   if (loading) content = <div aria-label="Loading artifacts"><PageLoading variant="cards" /></div>
   else if (error && !items.length) content = <PageError title="Artifacts could not be loaded" onRetry={refresh} retryLabel="Try again" />
+  // /artifacts?item=<slug> moves to another page, /artifacts/<id>: an artifact drawn here would be
+  // thrown away a moment later, with a click or a place in it.
+  else if (bySlug && canonical && onCanonical) content = <div aria-label="Loading artifact"><PageLoading variant="cards" /></div>
   else if (item !== null) {
     content = selected ? <LaterArtifactDetail key={selected.slug} waiting={<div className="grid content-start"><div className="px-4 pt-4 md:px-6">{allArtifacts}</div><div aria-label="Loading artifact"><PageLoading variant="cards" /></div></div>}
       failed={retry => <PageError title="This artifact could not be opened" description="A part of the app did not load. Check the connection and try again." onRetry={() => { focusContent(); retry() }} retryLabel="Try again" actions={allArtifacts} />}

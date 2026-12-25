@@ -1,5 +1,6 @@
 import React from "react"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { serverAllowsRestricted } from "@/lib/__tests__/restricted-route-oracle"
 
@@ -87,7 +88,7 @@ async function visit(url: string, hops = 0): Promise<string> {
   cleanup()
   nav.replace.mockReset()
   window.history.replaceState(null, "", url)
-  render(routeOf(window.location.pathname))
+  render(<QueryClientProvider client={new QueryClient()}>{routeOf(window.location.pathname)}</QueryClientProvider>)
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
   const target = nav.replace.mock.calls.at(-1)?.[0] as string | undefined
   if (target) {

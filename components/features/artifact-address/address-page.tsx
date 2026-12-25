@@ -19,24 +19,26 @@ const ASK_AGAIN_MS = 30_000
 /**
  * /artifacts/<name>: the shared version of one artifact on the whole screen,
  * without Crewship's navigation, for its owner too. The address stays as it
- * is. A name that opens nothing here may be an older link, which `fallback` reads.
+ * is. A name that opens nothing here may be an older link, which `fallback` reads;
+ * null is an ID, which is never asked about.
  */
-export function ArtifactAddressPage({ name, fallback }: { name: string; fallback: React.ReactNode }) {
+export function ArtifactAddressPage({ name, fallback }: { name: string | null; fallback: React.ReactNode }) {
   const user = useSessionSafe()?.data?.user?.id
   const { data: target, error, refetch } = useQuery({
     queryKey: ["artifact-address", user, name],
-    queryFn: ({ signal }) => resolveAddress(name, signal),
+    queryFn: ({ signal }) => resolveAddress(name!, signal), enabled: name !== null,
     retry: false, gcTime: 0, refetchInterval: query => query.state.data === null ? false : ASK_AGAIN_MS, refetchIntervalInBackground: false,
   })
   const setFullArea = useAppStore(state => state.setFullArea)
-  const full = target !== null
+  const full = name !== null && target !== null
   useLayoutEffect(() => {
-    setFullArea(full)
+    if (!full) return
+    setFullArea(true)
     return () => setFullArea(false)
   }, [full, setFullArea])
   const again = useCallback(() => void refetch(), [refetch])
 
-  if (target === null) return fallback
+  if (name === null || target === null) return fallback
   if (target === undefined) return error
     ? <Message title="This page could not be loaded"><Button type="button" size="sm" onClick={again}>Try again</Button></Message>
     : <Skeleton aria-label="Loading" className="m-6 h-12" />
