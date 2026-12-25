@@ -203,7 +203,11 @@ func planRewrite(m *model, raw json.RawMessage) (plan, error) {
 		return plan{}, err
 	}
 	if b.hasObjects() || b.hasRevisions() {
-		return plan{}, craftagent.Refuse(craftagent.ReasonNotSavable, map[string]string{"problem": "the paragraph holds pictures, fields, comments, notes or tracked changes that rewriting would remove; use replace_text"})
+		// The wrong tool, not a change this format cannot hold: the agent may go on with another one.
+		r := craftagent.Refuse(craftagent.ReasonInvalid, map[string]string{"problem": "the paragraph holds pictures, fields, comments, notes or tracked changes that rewriting would remove"})
+		r.Message = "rewrite_paragraph cannot rewrite this paragraph without removing something in it. Nothing was changed."
+		r.Hint = "Change its words with replace_text and a new request_id. It replaces every occurrence in the document, so find a text that occurs only there. If that cannot make the change, tell the person."
+		return plan{}, r
 	}
 	if p.Expect != nil && *p.Expect != b.Text {
 		return plan{}, craftagent.Refuse(craftagent.ReasonVersionMoved, map[string]string{"problem": "the paragraph's text is not what was expected; read the document again"})

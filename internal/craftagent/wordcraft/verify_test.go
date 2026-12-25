@@ -181,8 +181,8 @@ func TestPlansPlaceCommandsOnTheNamedParagraph(t *testing.T) {
 		params string
 		want   string
 	}{
-		"objects":           {planRewrite, `{"paragraph":2,"text":"x"}`, craftagent.ReasonNotSavable},
-		"tracked":           {planRewrite, `{"paragraph":4,"text":"x"}`, craftagent.ReasonNotSavable},
+		"objects":           {planRewrite, `{"paragraph":2,"text":"x"}`, craftagent.ReasonInvalid},
+		"tracked":           {planRewrite, `{"paragraph":4,"text":"x"}`, craftagent.ReasonInvalid},
 		"past the end":      {planStyle, `{"paragraph":5,"style":"Normal"}`, craftagent.ReasonInvalid},
 		"negative":          {planList, `{"paragraph":-1,"kind":"bullet"}`, craftagent.ReasonInvalid},
 		"no such text":      {planFormat, `{"paragraph":3,"text":"pes","bold":true}`, craftagent.ReasonInvalid},
@@ -194,6 +194,11 @@ func TestPlansPlaceCommandsOnTheNamedParagraph(t *testing.T) {
 		if _, err := c.plan(m, json.RawMessage(c.params)); reason(err) != c.want {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// The wrong tool is named with the right one, not with "do not work around it".
+	_, err = planRewrite(m, json.RawMessage(`{"paragraph":2,"text":"x"}`))
+	if r := craftagent.AsRefusal(err); r == nil || r.Retry != craftagent.RetryFix || !strings.Contains(r.Hint, "replace_text") || strings.Contains(r.Hint, "work around") {
+		t.Fatalf("%+v", r)
 	}
 	p, err = planReplace(m, json.RawMessage(`{"find":"^p","replace":"$1"}`))
 	if err != nil || !strings.Contains(commands(p), `"special":false`) {

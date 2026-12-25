@@ -684,3 +684,43 @@ func TestInvalidParamsCarryTheSchema(t *testing.T) {
 		}
 	}
 }
+
+// refusing answers every change with one error of the adapter.
+type refusing struct {
+	textAdapter
+	err error
+}
+
+func (a refusing) Write(context.Context, craftagent.Document, craftagent.Call, []byte) (craftagent.Candidate, error) {
+	return craftagent.Candidate{}, a.err
+}
+
+// What an adapter writes for the agent reaches it; the cause of a failure it did not explain stays inside.
+func TestAnAdaptersOwnAdviceReachesTheAgent(t *testing.T) {
+	own := func(reason string) error {
+		r := craftagent.Refuse(reason, map[string]string{"error": "/tmp/x: failed"})
+		r.Message, r.Hint = "What happened.", "What to do."
+		return r
+	}
+	for name, tc := range map[string]struct {
+		err     error
+		message string
+		hint    string
+		detail  bool
+	}{
+		"parameters":          {own(craftagent.ReasonInvalid), "What happened.", "What to do.", true},
+		"engine":              {own(craftagent.ReasonEngine), "What happened.", "What to do.", false},
+		"engine, unexplained": {craftagent.Refuse(craftagent.ReasonEngine, "/tmp/x: failed"), craftagent.Refuse(craftagent.ReasonEngine, nil).Message, craftagent.Refuse(craftagent.ReasonEngine, nil).Hint, false},
+		"any other error":     {errors.New("/tmp/x: failed"), craftagent.Refuse(craftagent.ReasonEngine, nil).Message, craftagent.Refuse(craftagent.ReasonEngine, nil).Hint, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, st, _, _, _ := craftagenttest.Service("gridcraft", []byte("a"))
+			out := svc.Call(t.Context(), refusing{textAdapter{engine: engineAll(), savable: true}, tc.err}, binding(true),
+				craftagent.Call{Tool: "set_cell", Params: json.RawMessage(`{"input":"b"}`), BaseVersion: 1, RequestID: "r"})
+			r := out.Refusal
+			if r == nil || r.Message != tc.message || r.Hint != tc.hint || (r.Detail != nil) != tc.detail || len(st.Versions) != 1 {
+				t.Fatalf("%+v", r)
+			}
+		})
+	}
+}

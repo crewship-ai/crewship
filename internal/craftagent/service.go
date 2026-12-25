@@ -275,10 +275,20 @@ func (s *Service) Tools(ctx context.Context, a Adapter, b Binding, q Query) (Sea
 }
 
 func refusalOr(err error, reason string) *Refusal {
-	if r := AsRefusal(err); r != nil && r.Reason != ReasonEngine {
+	r := AsRefusal(err)
+	if r == nil {
+		return Refuse(reason, nil)
+	}
+	if r.Reason != ReasonEngine {
 		return r
 	}
-	return Refuse(reason, nil)
+	// The cause of an engine error stays here. Only a message and a hint an adapter wrote for the agent go out.
+	if r.Message == reasonText[ReasonEngine].message {
+		return Refuse(reason, nil)
+	}
+	out := *r
+	out.Detail = nil
+	return &out
 }
 
 func callSHA(call Call) string {

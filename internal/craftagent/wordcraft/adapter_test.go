@@ -743,8 +743,8 @@ func TestWritesThatWouldLoseOrMisplaceAreRefused(t *testing.T) {
 		params any
 		reason string
 	}{
-		"rewrite over a comment":   {"rewrite_paragraph", map[string]any{"paragraph": commented, "text": "x"}, craftagent.ReasonNotSavable},
-		"rewrite a tracked change": {"rewrite_paragraph", map[string]any{"paragraph": 0, "text": "x"}, craftagent.ReasonNotSavable},
+		"rewrite over a comment":   {"rewrite_paragraph", map[string]any{"paragraph": commented, "text": "x"}, craftagent.ReasonInvalid},
+		"rewrite a tracked change": {"rewrite_paragraph", map[string]any{"paragraph": 0, "text": "x"}, craftagent.ReasonInvalid},
 		"past the end":             {"set_paragraph_style", map[string]any{"paragraph": 999, "style": "Normal"}, craftagent.ReasonInvalid},
 		"a table is no paragraph":  {"insert_paragraph", map[string]any{"after": table, "text": "x"}, craftagent.ReasonInvalid},
 		"stale expectation":        {"rewrite_paragraph", map[string]any{"paragraph": 2, "text": "x", "expect": "other"}, craftagent.ReasonVersionMoved},
@@ -760,6 +760,10 @@ func TestWritesThatWouldLoseOrMisplaceAreRefused(t *testing.T) {
 	}
 	if v, _ := h.head(); v != 1 {
 		t.Fatalf("a refused write saved version %d", v)
+	}
+	// The way the refused rewrite points to works and keeps the comment.
+	if out := h.call("replace_text", map[string]any{"find": "Commented", "replace": "Reviewed", "match_case": true}); out.Status != craftagent.StatusSaved {
+		t.Fatalf("%s %+v", out.Status, out.Refusal)
 	}
 	// Nothing matched: no version.
 	if out := h.call("replace_text", map[string]any{"find": "no such text anywhere", "replace": "x"}); out.Status != craftagent.StatusUnchanged {
