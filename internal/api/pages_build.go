@@ -246,13 +246,13 @@ func (h *PageHandler) runPageBuild(c *pageBuildCoordinator, ws, slug, id string,
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	artifact, buildErr := c.worker.Build(ctx, p)
 	cancel()
+	var release func()
 	digest, state, message := "", "ready", ""
 	if buildErr != nil {
 		// Compiler diagnostics are authoritative; maintenance must not overwrite them.
 		state, message = "failed", buildErr.Error()
 	} else {
 		persistCtx, stopPersist := context.WithTimeout(context.Background(), 2*time.Minute)
-		var release func()
 		var persistErr error
 		for persistCtx.Err() == nil {
 			release, persistErr = h.projectStore.Lease(persistCtx, ws, false)
@@ -263,10 +263,6 @@ func (h *PageHandler) runPageBuild(c *pageBuildCoordinator, ws, slug, id string,
 		if release != nil {
 			digest, persistErr = c.store.Put(persistCtx, ws, artifact)
 		}
-		// Keep the lease through the SQL pointer update below.
-		if release != nil {
-			defer release()
-		}
 		stopPersist()
 		if persistErr != nil {
 			state, message = "interrupted", "Build completed but its artifact could not be saved; retry the build after storage recovers: "+persistErr.Error()
@@ -275,13 +271,33 @@ func (h *PageHandler) runPageBuild(c *pageBuildCoordinator, ws, slug, id string,
 	if len(message) > 64<<10 {
 		message = message[:64<<10]
 	}
-	// Keep the artifact lease through the SQL pointer update. Release the
-	// compiler slot after the first bounded write attempt. The running row
-	// guards this page alone while only its result write retries.
+	// The first attempt inherits the lease from Put. Between attempts
+	// retention can reclaim the unreferenced artifact, so verify its digest
+	// under a fresh lease before committing a pointer to it.
 	completed := tsformat.Format(time.Now())
-	for delay := 100 * time.Millisecond; c.resultCtx.Err() == nil; delay = min(2*delay, 10*time.Second) {
+	save := func(ctx context.Context) (sql.Result, error) {
+		if release != nil {
+			defer release()
+			release = nil
+		} else if state == "ready" {
+			unlock, err := h.projectStore.Lease(ctx, ws, false)
+			if err != nil {
+				return nil, err
+			}
+			defer unlock()
+			if _, err := c.store.Get(ctx, ws, digest); err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				h.logger.Warn("verify pending Page artifact", "build_id", id, "error", err)
+				state, digest, message = "failed", "", "The build artifact is no longer available. Run the build again."
+			}
+		}
+		return h.db.ExecContext(ctx, `UPDATE page_project_builds SET state=?,artifact_digest=NULLIF(?,''),error=?,completed_at=? WHERE id=? AND state='running'`, state, digest, message, completed, id)
+	}
+	for delay := 100 * time.Millisecond; ; delay = min(2*delay, 10*time.Second) {
 		saveCtx, stop := context.WithTimeout(c.resultCtx, 10*time.Second)
-		result, err := h.db.ExecContext(saveCtx, `UPDATE page_project_builds SET state=?,artifact_digest=NULLIF(?,''),error=?,completed_at=? WHERE id=? AND state='running'`, state, digest, message, completed, id)
+		result, err := save(saveCtx)
 		stop()
 		if err == nil {
 			if n, rowErr := result.RowsAffected(); rowErr != nil || n != 0 {
