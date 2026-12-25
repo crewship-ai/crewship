@@ -18,7 +18,7 @@ type DrawnPreview =
   | { state: "ready"; picture: PicturePreview }
 export type ContentPreview =
   | DrawnPreview
-  | { state: "pending"; retryAfterMs: number; /** What the document looked like before; for an opening only. */ last?: DrawnPreview }
+  | { state: "pending"; retryAfterMs: number; /** What the document looked like before; for an opening only. */ last?: DrawnPreview; /** The earlier version `last` is of. */ lastVersion?: string }
   /** Nothing to draw: this kind has no preview, or the file could not be read. */
   | { state: "none"; /** What the server found instead of an App, when the catalog could not tell. */ kind?: "slides" }
 
@@ -55,8 +55,9 @@ export function parseContentPreview(value: unknown): ContentPreview {
   const answer = value && typeof value === "object" ? value as Record<string, unknown> : {}
   if (answer.state === "pending") {
     const wait = typeof answer.retry_after_ms === "number" ? answer.retry_after_ms : 2000
-    const before = answer.last && typeof answer.last === "object" ? parseContentPreview({ ...answer.last, state: "ready", kind: answer.kind }) : undefined
-    return { state: "pending", retryAfterMs: Math.min(Math.max(wait, 1000), 30_000), ...(before?.state === "ready" && { last: before }) }
+    const { version, body } = answer.last && typeof answer.last === "object" ? answer.last as Record<string, unknown> : {}
+    const before = body ? parseContentPreview({ state: "ready", kind: answer.kind, body }) : undefined
+    return { state: "pending", retryAfterMs: Math.min(Math.max(wait, 1000), 30_000), ...(typeof version === "string" && { lastVersion: version }), ...(before?.state === "ready" && { last: before }) }
   }
   const body = answer.body && typeof answer.body === "object" ? answer.body as Record<string, unknown> : {}
   if (answer.kind === "slides") return { state: "none", kind: "slides" }
@@ -103,14 +104,15 @@ export function useContentPreview(workspaceId: string, pageRef: string, revision
     queryKey,
     queryFn: async ({ client, queryKey, signal }): Promise<Held> => {
       const before = client.getQueryData<Held>(queryKey)
-      const response = await apiFetch(`/api/v1/pages/${encodeURIComponent(pageRef)}/preview?${new URLSearchParams({ workspace_id: workspaceId, ...(opening !== undefined && !before && { last: "1" }) })}`, { signal, ...(before?.tag && { headers: { "If-None-Match": before.tag } }) })
+      const held = before?.state === "pending" && before.last ? before.lastVersion : undefined
+      const response = await apiFetch(`/api/v1/pages/${encodeURIComponent(pageRef)}/preview?${new URLSearchParams({ workspace_id: workspaceId, ...(opening !== undefined && { last: "1" }), ...(held && { held }) })}`, { signal, ...(before?.tag && { headers: { "If-None-Match": before.tag } }) })
       if ([401, 403, 404].includes(response.status)) throw new PreviewRefused()
       // Access was checked again and the content on screen is still the right one.
       if (response.status === 304 && before) return before
       if (!response.ok) throw new Error(`preview: ${response.status}`)
       const answer = parseContentPreview(await response.json())
-      // The look before was sent once; it goes with this answer's access, not on its own.
-      if (answer.state === "pending" && before?.state === "pending" && before.last) answer.last = before.last
+      // The look before is kept only while each answer names that version again; it is not sent twice.
+      if (answer.state === "pending" && !answer.last && held !== undefined && answer.lastVersion === held && before?.state === "pending") answer.last = before.last
       return { ...answer, tag: response.headers.get("ETag"), answers: answer.state === "pending" && before?.state === "pending" ? before.answers + 1 : 1 }
     },
     retry: false,

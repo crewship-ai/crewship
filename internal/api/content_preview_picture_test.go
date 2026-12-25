@@ -377,6 +377,7 @@ func TestPicturePreviewLastKnownLook(t *testing.T) {
 	for _, tc := range picturePreviewCases {
 		t.Run(tc.kind, func(t *testing.T) {
 			rig := newPicturePreviewRig(t, tc)
+			craftNativeEnableVersionHistory(t, rig.db, true)
 			last := func() (out contentPreviewResponse) {
 				t.Helper()
 				r := httptest.NewRequest(http.MethodGet, "/api/v1/pages/@native-doc/preview?last=1", nil).WithContext(rig.owner)

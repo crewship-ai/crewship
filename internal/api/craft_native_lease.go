@@ -453,7 +453,7 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 		m.agentVersions.signal(entry.scope)
 	}
 	if operation == "release" && m.released != nil {
-		m.released(r.Context(), entry.scope, entry.application)
+		m.released(entry.scope, entry.application)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, m.leaseView(r, entry, l))

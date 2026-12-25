@@ -62,15 +62,37 @@ it("says that the latest version is still loading, and lets nobody click or type
   expect(screen.queryByText("Opening…")).toBeNull()
   expect(drawn()).toHaveAttribute("inert")
   expect(drawn()!.contains(screen.getByText("Loading the latest version…"))).toBe(false)
-  // The picture of the latest version is asked for soon, without the one before again.
+  // The picture of the latest version is asked for soon, and the one before is not sent again.
   await questions(2)
-  expect(asked[1].url).not.toContain("last=1")
+  expect(asked[0].url).not.toContain("held=")
+  expect(asked[1].url).toContain("held=2")
   await answer(pending("word", undefined)())
   await questions(3)
   expect(drawn()).not.toBeNull()
   await answer(Response.json({ state: "ready", kind: "word", version: "3", body: { ...JPEG, content: "BBBB" } }))
   await waitFor(() => expect(drawn()!.querySelector("img")).toHaveAttribute("src", "data:image/jpeg;base64,BBBB"))
   expect(screen.queryByText("Loading the latest version…")).toBeNull()
+})
+
+// No event says so: the person may still read the shared version, so the answer stays a pending 200.
+it.each([
+  ["nothing earlier any more", {}],
+  ["another earlier version without its look", { last: { version: "1" } }],
+])("takes it away when the next answer has %s", async (_, rest) => {
+  open()
+  await questions(1)
+  await answer(pending("word", JPEG)())
+  await waitFor(() => expect(drawn()).not.toBeNull())
+  await questions(2)
+  expect(drawn()).not.toBeNull()
+  await answer(Response.json({ state: "pending", kind: "word", version: "1", retry_after_ms: 2000, ...rest }))
+  await waitFor(() => expect(drawn()).toBeNull())
+  expect(screen.queryByText("Loading the latest version…")).toBeNull()
+  await questions(3)
+  expect(asked[2].url).not.toContain("held=")
+  await answer(pending("word", undefined)())
+  await questions(4)
+  expect(drawn()).toBeNull()
 })
 
 it("takes it away as soon as access may have changed, and for good when the server refuses", async () => {

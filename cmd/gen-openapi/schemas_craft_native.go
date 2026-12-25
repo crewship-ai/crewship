@@ -113,7 +113,7 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"last": obj(map[string]any{
 			"version": str(),
 			"body":    map[string]any{"oneOf": []any{ref("ContentPreviewSheet"), ref("ContentPreviewPicture")}},
-		}, "version", "body"),
+		}, "version"),
 	}, "state", "kind", "version")
 	schemas["NativeCraftPresenceRequest"] = obj(map[string]any{
 		"client": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$", "description": "This tab's id."},

@@ -46,8 +46,9 @@ type craftNativeRequest struct {
 	generation int64
 }
 type craftNativeHTTP struct {
-	// released runs after a person gave the edit lease back; nil without documents.
-	released func(ctx context.Context, scope mooring.EditLeaseScope, app string)
+	// released runs after a person gave the edit lease back and must not wait;
+	// nil without documents.
+	released func(scope mooring.EditLeaseScope, app string)
 	agents *craftNativeAgentManager
 	apps   *craftAppsGate
 	// editorState says why a document's editor cannot open; nil in tests

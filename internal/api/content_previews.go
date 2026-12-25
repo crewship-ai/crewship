@@ -76,6 +76,8 @@ type contentPreviews struct {
 	logger  *slog.Logger
 	enabled bool
 	queue   chan contentPreviewSource
+	// edited are documents somebody just stopped editing.
+	edited chan editedDocument
 	// queued holds what is in the queue or being admitted, so that a gallery
 	// asking again while the worker is busy does not fill it with repeats.
 	queued sync.Map
@@ -140,7 +142,7 @@ func (p *contentPreviews) renderer(m *contentPreviewMaker) (string, craftengine.
 func newContentPreviews(db *sql.DB, logger *slog.Logger, engine func(app string) craftengine.Engine) *contentPreviews {
 	return &contentPreviews{
 		db: db, logger: logger, enabled: os.Getenv(contentPreviewsSwitch) != "0",
-		queue: make(chan contentPreviewSource, contentPreviewQueue), engine: engine,
+		queue: make(chan contentPreviewSource, contentPreviewQueue), edited: make(chan editedDocument, contentPreviewQueue), engine: engine,
 		kinds: []*contentPreviewMaker{
 			{kind: "sheet", app: craftapps.Sheet, entries: []string{"workbook.xlsx", "workbook.xlsm"}, version: contentpreview.SheetRenderer, render: contentpreview.RenderSheet, timeout: contentPreviewJobTimeout},
 			{kind: "fig", app: craftapps.Fig, entries: []string{"document.figcraft"}, version: contentpreview.FigRenderer, render: contentpreview.RenderFig, timeout: contentPreviewJobTimeout},
@@ -167,36 +169,48 @@ func (p *contentPreviews) request(s contentPreviewSource) {
 	}
 }
 
-// prepareReleased has the preview of the last saved version made as soon as a
-// person stops editing, once for all the saves before. Whoever opens the
-// document next then finds it. It decides nothing: reading the preview does.
-func (d *craftNativeDocumentsHTTP) prepareReleased(ctx context.Context, scope mooring.EditLeaseScope, app string) {
-	p := d.previews
+// editedDocument is a document a person stopped editing.
+type editedDocument struct{ workspaceID, pageID, app string }
+
+// editingEnded has the preview of the last saved version made soon, once for
+// all the saves before, so whoever opens the document next finds it. It only
+// leaves a note for the worker: giving the edit lease back waits for nothing.
+func (p *contentPreviews) editingEnded(scope mooring.EditLeaseScope, app string) {
 	if p == nil || !p.enabled {
 		return
 	}
+	select {
+	case p.edited <- editedDocument{scope.WorkspaceID, scope.ArtifactID, app}:
+	default: // the first opening asks for it, as without this
+	}
+}
+
+// admitEdited is the worker's part of editingEnded. It decides nothing about
+// access: reading the preview does.
+func (p *contentPreviews) admitEdited(ctx context.Context, doc editedDocument) error {
 	for _, maker := range p.kinds {
-		if maker.app != app {
+		if maker.app != doc.app {
 			continue
 		}
 		renderer, _ := p.renderer(maker)
 		if renderer == "" {
-			return
+			return nil
 		}
-		sha := ""
 		var version int64
-		err := p.db.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, scope.WorkspaceID, scope.ArtifactID).Scan(&version)
-		if err == nil {
-			sha, err = maker.versionSHA256(ctx, p.db, scope.WorkspaceID, scope.ArtifactID, version)
+		err := p.db.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, doc.workspaceID, doc.pageID).Scan(&version)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
 		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			p.logger.Warn("content preview after editing", "page", scope.ArtifactID, "error", err)
+		if err != nil {
+			return err
 		}
-		if sha != "" {
-			p.request(contentPreviewSource{workspaceID: scope.WorkspaceID, pageID: scope.ArtifactID, sha256: sha, renderer: renderer})
+		sha, err := maker.versionSHA256(ctx, p.db, doc.workspaceID, doc.pageID, version)
+		if err != nil || sha == "" {
+			return err
 		}
-		return
+		return p.admit(ctx, contentPreviewSource{workspaceID: doc.workspaceID, pageID: doc.pageID, sha256: sha, renderer: renderer})
 	}
+	return nil
 }
 
 // StartContentPreviews starts the preview worker; it ends with ctx.
@@ -228,6 +242,8 @@ func (p *contentPreviews) run(ctx context.Context) {
 			return
 		case s := <-p.queue:
 			p.pass(ctx, func(ctx context.Context) error { return p.admit(ctx, s) })
+		case doc := <-p.edited:
+			p.pass(ctx, func(ctx context.Context) error { return p.admitEdited(ctx, doc) })
 		case <-sweep.C:
 			p.pass(ctx, p.sweep)
 		case <-retry.C:
