@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { strToU8, zipSync } from "fflate"
 
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
@@ -27,6 +27,18 @@ const created = () => api.fetch.mock.calls.some(([u, init]) => String(u).include
 beforeEach(() => { api.fetch.mockReset() })
 
 describe("a chat attachment's preview", () => {
+  it("announces loading but waits 400 ms before showing it", () => {
+    vi.useFakeTimers()
+    try {
+      api.fetch.mockReturnValue(new Promise(() => {}))
+      show(att("a.txt"))
+      act(() => vi.advanceTimersByTime(399))
+      expect(screen.getByText("Loading…")).toHaveClass("sr-only")
+      act(() => vi.advanceTimersByTime(1))
+      expect(screen.getByText("Loading…")).not.toHaveClass("sr-only")
+    } finally { vi.useRealTimers() }
+  })
+
   it("knows which viewer each file takes", () => {
     expect(["a.xlsx", "a.XLSM", "a.csv", "a.docx", "a.pdf", "a.png", "a.md", "a.zip"].map(attachmentPreviewKind))
       .toEqual(["workbook", "workbook", "table", "word", "binary", "binary", "text", "none"])

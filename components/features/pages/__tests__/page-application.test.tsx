@@ -1,6 +1,6 @@
 import React from "react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { PageApplication } from "@/hooks/use-page-application"
 const state = vi.hoisted(() => ({ query: { isPending: false, data: null as PageApplication | null, isError: false, error: null as Error | null } }))
 vi.mock("@/hooks/use-page-application", () => ({ usePageApplication: () => state }))
@@ -118,3 +118,16 @@ it("shows panels on mismatched versions and opens only after metadata agrees", (
   expect(screen.queryByTestId("application")).toBeNull()
   expect(screen.getByRole("status")).toHaveTextContent("desktop Chrome or Edge")
  })
+
+it("only shows the loading line for a sustained wait", () => {
+  vi.useFakeTimers()
+  try {
+    state.query.data = null
+    state.query.isPending = true
+    render(<PageApplicationView {...props} />)
+    act(() => vi.advanceTimersByTime(399))
+    expect(screen.getByText("Loading application…")).toHaveClass("sr-only")
+    act(() => vi.advanceTimersByTime(1))
+    expect(screen.getByText("Loading application…")).not.toHaveClass("sr-only")
+  } finally { vi.useRealTimers() }
+})

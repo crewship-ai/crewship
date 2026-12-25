@@ -24,6 +24,12 @@ const wrap = (value: SheetPanelValue | null, node: ReactNode) => <SheetPanelProv
 const panel = () => ({ open: vi.fn<SheetPanelValue["open"]>(), noteChanged: vi.fn<SheetPanelValue["noteChanged"]>(), activePageId: null } satisfies SheetPanelValue)
 
 describe("SheetChatCard", () => {
+  it("reserves the card without flashing a placeholder for a fast read", () => {
+    usePage.mockReturnValue({ page: null, loading: true, notFound: false })
+    render(<SheetChatCard activity={done} turnStreaming={false} />)
+    expect(screen.getByTestId("sheet-chat-card")).toHaveClass("invisible")
+  })
+
   beforeEach(() => { cleanup(); usePage.mockReset() })
 
   it("shows the name the server gives, never anything from the tool text", () => {

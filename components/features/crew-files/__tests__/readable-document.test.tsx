@@ -12,7 +12,7 @@ const m = vi.hoisted(() => ({
 vi.mock("@/lib/api-fetch", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api-fetch")>(), apiFetch: (url: string) => m.fetch(url) }))
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ isLoading: false, isError: false, gridcraftWorkbook: true, wordcraftNative: true, craftFiles: { cadcraft: true, figcraft: true, pdfcraft: true, deckcraft: true } }) }))
 vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: vi.fn(async () => ({ pageId: "page-1" })) }))
-vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: { id: "page-1", name: "Site plan", nativeCraftApplication: m.application }, loading: false, notFound: false }) }))
+vi.mock("@/hooks/use-pages", () => ({ usePage: () => m.application === "pending" ? { page: null, loading: true, notFound: false } : ({ page: { id: "page-1", name: "Site plan", nativeCraftApplication: m.application }, loading: false, notFound: false }) }))
 vi.mock("@/components/features/chat/files/authenticated-download", () => ({ AuthenticatedDownload: (p: { children: React.ReactNode }) => <a>{p.children}</a> }))
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({ ArtifactNativeEditor: () => <div data-testid="native-editor" /> }))
 vi.mock("@/components/features/chat/files/pdf-canvas", () => ({ PdfCanvas: (p: { bytes: Uint8Array; onFailed?: () => void; onRendered?: () => void }) => {
@@ -42,6 +42,13 @@ const openPage = (application: string, onClose = vi.fn()) => { m.application = a
 beforeEach(() => { m.delay = false; m.fetch.mockReset(); m.failed = undefined; resetOpenDocumentsForTest() })
 
 describe("a PDF, a drawing or a design beside the chat", () => {
+  it("allows closing a document immediately without flashing the opening label", () => {
+    const close = openPage("pending")
+    expect(screen.getByText("Opening…")).toHaveClass("sr-only")
+    fireEvent.click(screen.getByRole("button", { name: "Close document" }))
+    expect(close).toHaveBeenCalledOnce()
+  })
+
   for (const [what, open] of [["a chat file", () => openFile("Form.pdf")], ["the agent's document", () => openPage("pdfcraft")]] as const) {
     it(`shows ${what} to read first and opens the editor on Edit`, async () => {
       serve(3)
@@ -70,6 +77,20 @@ describe("a PDF, a drawing or a design beside the chat", () => {
     openPage("figcraft")
     expect(await screen.findByRole("img", { name: "Site plan" })).toHaveAttribute("src", "data:image/jpeg;base64,AAAA")
     expect(m.fetch.mock.calls[0][0]).toMatch(/^\/api\/v1\/pages\/%40page-1\/preview\?/)
+  })
+
+  it.each([401, 403, 404])("drops the whole presentation when a later slide returns %i", async status => {
+    vi.stubGlobal("IntersectionObserver", undefined)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    let refuse!: (response: Response) => void
+    const second = new Promise<Response>(resolve => { refuse = resolve })
+    m.fetch.mockImplementation(async url => url.includes("slide=2") ? second
+      : json({ state: "ready", kind: "presentation", version: "4", body: { media_type: "image/jpeg", content: "AAAA", slides: 2 } }))
+    openPage("deckcraft")
+    await screen.findByRole("img", { name: "Site plan, slide 1" })
+    refuse(json({}, status))
+    await waitFor(() => expect(screen.queryByTestId("readable-document")).toBeNull())
+    expect(screen.getByTestId("native-editor")).toBeInTheDocument()
   })
 
   it("shows a presentation as all its slides, one under another", async () => {
@@ -110,7 +131,9 @@ describe("a PDF, a drawing or a design beside the chat", () => {
     await screen.findByTestId("pdf")
     m.fetch.mockResolvedValue(json({ state: "pending", version: "2", retry_after_ms: 1000 }))
     act(() => publishAgentVersion({ pageId: "page-1", version: "2" }))
-    expect(await screen.findByText(/newer version is being prepared/)).toBeInTheDocument()
+    const notice = await screen.findByText(/newer version is being prepared/)
+    expect(notice).toHaveClass("sr-only")
+    await waitFor(() => expect(notice).not.toHaveClass("sr-only"))
     expect(screen.getByTestId("pdf")).toHaveTextContent("version 1")
     serve(2)
     await waitFor(() => expect(screen.getByTestId("pdf")).toHaveTextContent("version 2"), { timeout: 4000 })
