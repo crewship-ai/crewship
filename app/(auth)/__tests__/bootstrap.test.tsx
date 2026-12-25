@@ -118,3 +118,14 @@ describe("bootstrap card", () => {
     expect(nav.router.replace).toHaveBeenCalledWith("/login?registered=true")
   })
 })
+
+it("keeps bootstrap closed during a status outage and retries after reload", async () => {
+  vi.mocked(serverFetch).mockRejectedValueOnce(Error("offline")).mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({ needs_bootstrap: false }))
+  const view = render(<BootstrapPage />)
+  await screen.findByRole("button", { name: "Try again" })
+  expect(screen.queryByLabelText("Setup code")).toBeNull()
+  view.unmount()
+  render(<BootstrapPage />)
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }))
+  await vi.waitFor(() => expect(nav.router.replace).toHaveBeenCalledWith("/login"))
+})

@@ -75,6 +75,13 @@ func (s *IdempotencyStore) LookupOrReserve(
 	workspaceID, idempotencyKey, runID, pipelineID string,
 	ttl time.Duration,
 ) (resolvedRunID string, isNew bool, err error) {
+	return s.lookupOrReserve(ctx, workspaceID, idempotencyKey, runID, pipelineID, ttl, false)
+}
+
+// ErrScheduleTargetChanged prevents a retry from starting another pipeline.
+var ErrScheduleTargetChanged = errors.New("schedule start key already bound to another target")
+
+func (s *IdempotencyStore) lookupOrReserve(ctx context.Context, workspaceID, idempotencyKey, runID, pipelineID string, ttl time.Duration, bindScheduleTarget bool) (string, bool, error) {
 	if workspaceID == "" || idempotencyKey == "" || runID == "" || pipelineID == "" {
 		return "", false, errors.New("idempotency: workspace_id + idempotency_key + run_id + pipeline_id required")
 	}
@@ -96,7 +103,7 @@ func (s *IdempotencyStore) LookupOrReserve(
 	if mathrand.IntN(idempotencySweepOneInN) == 0 {
 		if _, sweepErr := s.db.ExecContext(ctx,
 			`DELETE FROM pipeline_run_idempotency WHERE expires_at <= ?`,
-			now.Format(time.RFC3339Nano), // tsformat:allow: same-format comparison against expires_at (RFC3339Nano throughout this store)
+			sweepCutoff(now),
 		); sweepErr != nil {
 			// Sweep failure is non-fatal — we still want to attempt the
 			// reservation. A persistent sweep error will accumulate dead
@@ -105,7 +112,10 @@ func (s *IdempotencyStore) LookupOrReserve(
 		}
 	}
 
-	nowStr := now.Format(time.RFC3339Nano) // tsformat:allow: created_at/expires_at inserts stay in this store's RFC3339Nano format for parity with the sweep comparison above
+	if bindScheduleTarget {
+		return s.reserveScheduleNow(ctx, workspaceID, idempotencyKey, runID, pipelineID, now, expires)
+	}
+	nowStr := now.Format(time.RFC3339Nano) // tsformat:allow: legacy per-pipeline comparison
 
 	// At most 2 attempts: the second only happens when the first hits a
 	// conflict against a row THIS call discovers is expired and force-
@@ -202,4 +212,71 @@ func (s *IdempotencyStore) Forget(ctx context.Context, workspaceID, pipelineID, 
 		workspaceID, pipelineID, idempotencyKey,
 	)
 	return err
+}
+
+// The stored nanosecond layout omits trailing zeros, so lexical order is only safe
+// across seconds. Leave the current second to the per-key check.
+func sweepCutoff(now time.Time) string {
+	return now.UTC().Truncate(time.Second).Add(-time.Second).Format(time.RFC3339) // tsformat:allow: UTC second before the current one
+}
+
+// A schedule can be retargeted while a client is retrying a lost response.
+// Only the server-derived schedule/operator key spans pipelines. Take the
+// SQLite writer lock before checking any target, including on an empty table.
+// Keep the real pipeline ID so admission failures can still release the key.
+func (s *IdempotencyStore) reserveScheduleNow(ctx context.Context, ws, key, run, target string, now time.Time, expires string) (string, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback()
+	// Acquire the writer lock without changing any reservations.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pipeline_run_idempotency WHERE 0`); err != nil {
+		return "", false, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT pipeline_id, run_id, expires_at FROM pipeline_run_idempotency
+ WHERE workspace_id=? AND idempotency_key=?`, ws, key)
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	var existing string
+	found := false
+	for rows.Next() {
+		var pipelineID, id, raw string
+		if err := rows.Scan(&pipelineID, &id, &raw); err != nil {
+			return "", false, err
+		}
+		expiry, err := time.Parse(time.RFC3339Nano, raw) // tsformat:allow: parsed and compared as time.Time in Go, never in SQL
+		if err != nil {
+			return "", false, err
+		}
+		if !expiry.After(now) {
+			continue
+		}
+		// Older servers may have recorded multiple live targets.
+		if pipelineID != target {
+			return "", false, ErrScheduleTargetChanged
+		}
+		existing, found = id, true
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	if found {
+		return existing, false, nil
+	}
+	// Every matching reservation has expired.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pipeline_run_idempotency
+ WHERE workspace_id=? AND idempotency_key=?`, ws, key); err != nil {
+		return "", false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO pipeline_run_idempotency
+ (workspace_id, idempotency_key, run_id, pipeline_id, expires_at) VALUES (?, ?, ?, ?, ?)`, ws, key, run, target, expires); err != nil {
+		return "", false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", false, err
+	}
+	return run, true, nil
 }

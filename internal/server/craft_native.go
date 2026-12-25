@@ -74,6 +74,7 @@ func nativeCraftHTTPConfigWith(cfg *config.Config, craft *craftApps, editor *edi
 	if out.AgentsEnabled {
 		out.GridCraftMCPReader = sessions.hostedGridCraftManager
 		out.GridCraftMCPStructural = sessions.structuralGridCraftManager
+		out.SheetEdit = sessions.editor
 	}
 	if !out.Enabled {
 		out.AgentApply, out.AgentInspect = nil, nil

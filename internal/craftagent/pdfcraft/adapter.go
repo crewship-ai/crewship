@@ -247,6 +247,11 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	if err != nil {
 		return craftagent.Candidate{}, err
 	}
+	if call.Tool == "form_fill" {
+		if err := checkFormValues(params); err != nil {
+			return craftagent.Candidate{}, err
+		}
+	}
 	steps := []step{
 		{Tool: "js_enabled", Args: map[string]any{"enabled": false}},
 		{Tool: "doc_open", Args: nil},
@@ -273,6 +278,11 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	cand.Losses = append(cand.Losses, signatureLosses(res.result(2), res.result(5))...)
 	cand.Changes = changes(call.Tool, params)
 	cand.Warnings = append(warnings(res.result(3)), stillHolding(res.result(3))...)
+	if call.Tool == "form_fill" && len(cand.Losses) == 0 {
+		if cand.Stored, err = a.checkForm(ctx, doc, params, res.document); err != nil {
+			return craftagent.Candidate{}, err
+		}
+	}
 	return cand, nil
 }
 

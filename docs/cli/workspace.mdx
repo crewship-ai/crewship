@@ -192,6 +192,8 @@ role. Change the mode with [`workspace member access set`](#crewship-workspace-m
 crewship workspace member role <member-id-or-user-id> <ROLE>
 ```
 
+Use `-f json` to print the confirmed `status`, `member_id` and `role`. When you supply a user ID, the confirmation identifies the resolved membership.
+
 `<ROLE>` is one of `OWNER`, `ADMIN`, `MANAGER`, `MEMBER`, `VIEWER`
 (case-insensitive). `MANAGER+` only, and subject to the server ladder:
 you can only grant a role below your own, cannot modify a member ranked
@@ -251,6 +253,7 @@ account when needed, adds the membership, and prints a one-time setup link.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
+| `--full-name <name>` | — | Set the display name for a new account. Existing names stay unchanged. |
 | `--role <ROLE>` | `MEMBER` | Role to grant: `ADMIN`, `MANAGER`, `MEMBER`, or `VIEWER`. |
 | `--access-mode <mode>` | `trusted` | Use `restricted` for Guest access. Claimed accounts must accept an invitation instead. OWNER/ADMIN accounts are refused. |
 | `--rights-file <file>` | — | Initial rights JSON array (file or `-` for stdin); requires restricted mode. |
@@ -259,6 +262,17 @@ account when needed, adds the membership, and prints a one-time setup link.
 Use `--create-only` for isolated demo provisioning when an existing person must
 remain untouched. The default provisioning behavior is unchanged when omitted;
 the flag does not reset an existing account’s password.
+
+If the reply is lost or incomplete, the CLI checks membership by email and
+role without issuing another setup link. The command still reports an error
+because the original receipt is unavailable.
+
+- If membership and the requested role are confirmed, do not invite again.
+  Claimed accounts use their existing sign-in. Only for an unclaimed account,
+  ask an instance administrator to run `crewship admin instance setup-link <email>`
+  to replace the old link.
+- If the role differs or you see `invite outcome unknown`, inspect
+  `crewship workspace member list` and verify the role before making changes.
 
 ## Examples
 
@@ -310,10 +324,12 @@ not the `OWNER`.
 crewship workspace member list
 crewship workspace member add usr_abc123 --role ADMIN
 crewship workspace member remove usr_abc123 --yes   # user id or MEMBER ID both work
-crewship workspace member invite alice@acme.com --role MEMBER
+crewship workspace member invite alice@acme.com --full-name "Alice Chen" --role MEMBER
 ```
 
-User IDs come from `crewship admin list-users` or the web UI's user table.
+Add `-f json` to the invite command to get `user_id` for the next command.
+Keep the response private because it may contain a one-time setup link.
+You can also find user IDs with `crewship admin list-users` or in the web UI's user table.
 
 ## `workspace member capabilities`
 
@@ -332,6 +348,7 @@ Valid capability strings: `chat`, `routine.create`, `routine.run`, `skill.create
 | Command | Args | Purpose |
 | --- | --- | --- |
 | `capabilities list [user-id]` | 0 or 1 | Show capabilities granted to one member, or to every member when no id is given. |
+| `capabilities set <user-id> <cap> [<cap>...]` | 2+ | Replace individual grants in one request. Chat is always included. |
 | `capabilities grant <user-id> <cap> [<cap>...]` | 2+ | Grant one or more capabilities incrementally (existing grants preserved). |
 | `capabilities revoke <user-id> <cap> [<cap>...]` | 2+ | Revoke one or more capabilities incrementally (other grants preserved). |
 | `capabilities preset <user-id> <chat\|power\|admin>` | exactly 2 | Replace the member's capability set with a named bundle (overwrites existing grants). |
@@ -346,6 +363,17 @@ crewship workspace member capabilities list ludmila
 ```
 
 The command has no command-specific flags.
+
+## `crewship workspace member capabilities set <user-id> <capability> [<capability>...]`
+
+Replace the member’s individual grants in this workspace. **Omitted grants are removed.** The role stays the same. Supply at least one capability. Use `chat` alone to clear all other individual grants.
+
+```bash
+crewship workspace member capabilities set ludmila routine.run issue.create -f json
+crewship workspace member capabilities set ludmila chat
+```
+
+With `-f json`, `set`, `grant`, `revoke` and `preset` print the server’s resulting `user_id`, `role` and `capabilities` on stdout.
 
 ## `crewship workspace member capabilities grant <user-id> <capability> [<capability>...]`
 
@@ -482,9 +510,9 @@ unknown fields and a document for a different membership are rejected.
 This command does not enable restricted model execution or stop an already
 running shared process. See [the API contract](/api-reference/workspaces#replace-member-resource-access).
 
-## `crewship workspace invite accept --token-stdin`
+## `crewship workspace invite accept --token-stdin [--switch]`
 
-Accept the presented invitation with the signed-in account matching its email. Requires an unrestricted credential and no active workspace. Membership and invitation consumption commit together. An already accepted invitation can be retried by the same current member without restoring an old role or a removed membership.
+Accept the presented invitation with the signed-in account matching its email. Requires an unrestricted credential and no active workspace. Membership and invitation consumption commit together. An already accepted invitation can be retried before expiry by a current member with the matching email without restoring an old role or a removed membership.
 
 ```bash
 crewship workspace invite accept --token-stdin < /path/to/private-invitation-proof
@@ -493,7 +521,10 @@ crewship workspace invite accept --token-stdin < /path/to/private-invitation-pro
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--token-stdin` | `false` | Read invitation proof from stdin (required). |
+| `--switch` | `false` | Save the accepted workspace as the default for the active profile. |
 | `--confirm-account-restriction` | `false` | Explicitly accept Guest restrictions across all workspaces. OWNER/ADMIN accounts are refused even with consent. |
+
+The command prints the accepted workspace ID (`workspace_id` in JSON and YAML). The saved default stays unchanged unless you pass `--switch`.
 
 Without confirmation a Guest invitation returns 400 `guest_confirmation_required`.
 Review the account-wide consequence, then retry with the flag. A stale invitation

@@ -704,6 +704,8 @@ crewship crew member set-role <crew-slug-or-id> <member-id> <role>
 crewship crew member set-role <crew-slug-or-id> <member-id> --clear
 ```
 
+Use `-f json` to print the confirmed `status`, `member_id` and `role`. With `--clear`, the empty role means the member inherits the workspace role.
+
 `<role>` is one of `OWNER`, `ADMIN`, `MANAGER`, `MEMBER`, `VIEWER` and cannot exceed your own workspace role. Requires workspace ADMIN/OWNER. Backed by `PATCH /api/v1/crews/{crewId}/members/{memberId}`.
 
 | Flag | Type | Default | Description |
@@ -1022,6 +1024,13 @@ crewship crew provision <slug-or-id> --no-watch
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--no-watch` | `bool` | `false` | Do not watch progress; return immediately after triggering. |
+
+For scripts, use `-f json`, `-f yaml`, or `-f ndjson` with `crew provision`,
+`crew rebuild`, or `crew provision status --watch`. The command prints one
+final status record. A failed build includes the server's error and exits
+with a nonzero code. With `--no-watch`, provision and rebuild print the
+server's acknowledgement with `crew_id` and `status: started`. Check the
+build separately before using the image.
 
 <Warning>
 **Provision builds an image. It does not start a container.**

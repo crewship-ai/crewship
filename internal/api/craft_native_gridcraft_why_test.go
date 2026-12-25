@@ -32,3 +32,29 @@ func TestGridCraftStructuralWhy(t *testing.T) {
 		t.Error("another tool's refusal was changed")
 	}
 }
+
+// An agent that writes cells learns which formula was refused and what to write.
+func TestGridCraftFormulaWhy(t *testing.T) {
+	for _, c := range []struct{ tool, params, want string }{
+		{"set_cell", `{"cell":"A1","input":"=VALUE(\"5.6.2026\")"}`, "DATE(2026,6,5)"},
+		{"write_range", `{"range":"A1:B1","values":[[1,"=\"5/6/2026\"+0"]]}`, "month first"},
+		{"write_range", `{"range":"A1:B1","values":[["=A2",  "=NOW()"]]}`, "=NOW(): the function NOW is not offered"},
+		{"evaluate_formula", `{"formula":"YEAR(\"5.6.2026\")"}`, "month first"},
+	} {
+		_, r := gridCraftAgentCall(craftagent.Call{Tool: c.tool, Params: json.RawMessage(c.params)})
+		if r == nil || r.Reason != craftagent.ReasonInvalid {
+			t.Fatalf("%s: %+v", c.params, r)
+		}
+		if detail, _ := r.Detail.(map[string]string); !strings.Contains(detail["why"], c.want) || detail["host_reason"] != CraftSheetReasonFormula {
+			t.Errorf("%s: %v", c.params, r.Detail)
+		}
+		text := gridCraftStructuralUnavailableText(CraftSheetReasonFormula, json.RawMessage(`{"name":"`+c.tool+`","arguments":`+c.params+`}`))
+		var body map[string]string
+		if json.Unmarshal(text, &body) != nil || !strings.Contains(body["why"], c.want) {
+			t.Errorf("%s: %s", c.params, text)
+		}
+	}
+	if _, r := gridCraftAgentCall(craftagent.Call{Tool: "set_cell", Params: json.RawMessage(`{"cell":"A1","input":"=VALUE(\"2026-06-05\")"}`)}); r != nil {
+		t.Errorf("a clear date is refused: %+v", r)
+	}
+}

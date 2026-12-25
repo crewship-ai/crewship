@@ -84,6 +84,17 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat room activity <room-id>` | Show, or as the creator set, whether a channel receives issue and routine lifecycle events. |
 | `chat room continue <room-id>` | Start a fresh group or channel from a DM or private group; private history is never copied. |
 
+## `crewship chat content-request <agent-id> <chat-id> <request-id>`
+
+Read an agent's request to add content in your private chat. The response
+shows the decision state, eligible pages and collections, and whether an
+earlier permission is still active. The server requires page read access.
+Allow or decline on the request card while signed in to the web app.
+
+```bash
+crewship chat content-request "$agent_id" "$chat_id" "$request_id"
+```
+
 ## `crewship chat artifact-refs <chat-id>`
 
 List artifacts attached to chat messages, Sheets opened from uploads and
@@ -235,7 +246,7 @@ Calls `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/d
 | `--confirm` | `false` | Confirm the change. Crewship then makes exactly that change, once. |
 | `--cancel` | `false` | Decline the change. |
 
-An agent's Craft tool call that changes a document's original content (deleting PDF pages, replacing or redacting text) answers `needs_confirmation`, and the chat asks the person with Confirm / Cancel. It does not ask about a document the same agent created empty in the same chat while only that agent has saved versions of it and **Allow agent edits** is on. Without a flag this command calls `GET /api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}` and prints the question and its state (`pending`, `confirmed`, `declined`, `used`, `expired`). With `--confirm` or `--cancel` it calls `POST` on the same path. Only the person whose message started the run sees or answers it; anyone else gets `404`. A question expires after ten minutes (`409 confirmation_expired`); answering the other way after an answer is `409 confirmation_answered`.
+An agent's Craft tool call that changes a document's original content (deleting PDF pages, replacing or redacting text) answers `needs_confirmation`, and the chat asks the person with Confirm / Cancel. So does a file attached to the chat that workspace owners and administrators would newly see in the person's private document. It does not ask about a document the same agent created empty in the same chat while only that agent has saved versions of it and **Allow agent edits** is on. Without a flag this command calls `GET /api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}` and prints the question and its state (`pending`, `confirmed`, `declined`, `used`, `expired`). With `--confirm` or `--cancel` it calls `POST` on the same path. Only the person whose message started the run sees or answers it; anyone else gets `404`. A question expires after ten minutes (`409 confirmation_expired`); answering the other way after an answer is `409 confirmation_answered`.
 
 On `--confirm` Crewship makes the change itself, also when the agent has already finished, and waits for the result. `used` with a `version` means it was saved. `used` with a `reason` and `message` means nothing was changed, for example because the document has a newer version. `confirmed` with a `reason` means it is not finished yet: run the command again.
 
@@ -395,7 +406,7 @@ crewship chat edit c_abc123 -m "use the staging database, not prod"
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--agent <slug-or-id>` | from the chat | Override the chat's agent. |
-| `--idempotency-key <key>` | new per call | Repeat an earlier attempt without running it twice. |
+| `--idempotency-key <key>` | generated per attempt | Reuse the original target and revision for this key within 24 hours. |
 
 Sends `POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again`. Unlike
 `chat retry`, which sends a new turn, the server replaces the last answer and
@@ -410,7 +421,22 @@ follow it with `crewship chat stream <chat-id>`.
 | Outcome | Exit | `--format json` |
 | --- | --- | --- |
 | Accepted | `0` | `{"status":"accepted","kind":"answer_again","run_id":…,"superseded_message_ids":[…],"revision":…}` |
-| Refused | `1` | error envelope with the reason |
+| Refused | `1` | error envelope with the HTTP status |
+| Outcome unknown | `1` | recovery instructions |
+
+#### Recovering an uncertain answer or edit
+
+If `chat answer-again` or `chat edit-last` reports `chat outcome unknown`,
+inspect the chat first. To retry within 24 hours of the original attempt,
+repeat the identical command on the same machine with the same CLI config,
+server, workspace and account. Keep the same edit text and any explicit
+`--agent` or `--idempotency-key`. If you omitted the key, omit it again.
+The CLI reuses the saved key, message or turn, and revision even after you
+sign back in. It stops before submitting if it cannot verify your account.
+
+If the saved attempt no longer matches or the window has expired, inspect
+the chat history before proceeding. A different key starts a new attempt
+and can run the agent again.
 
 ### `chat edit-last <chat-id>`
 
@@ -418,7 +444,7 @@ follow it with `crewship chat stream <chat-id>`.
 | --- | --- | --- |
 | `-t`, `--text <text>` | (required) | The replacement text. |
 | `--agent <slug-or-id>` | from the chat | Override the chat's agent. |
-| `--idempotency-key <key>` | new per call | Repeat an earlier attempt without running it twice. |
+| `--idempotency-key <key>` | generated per attempt | Reuse the original target and revision for this key within 24 hours. |
 
 Sends `POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last` for your last
 message. The old message and its answer stay readable as an earlier version.
@@ -669,6 +695,16 @@ saved message's note names the full server; `--queue-if-busy` queues it.
 
 ```bash
 crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx
+```
+
+If the connection drops, repeat the start with the same agent, message,
+files and options. Copy the `--request-id` from the error. Keep that ID
+also when a message is still being sent (`409 in_progress`) or the server
+has created the chat but has no free slot (`429`). For example,
+if the ID was `cli-42ac`, retry the command above with
+
+```bash
+crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx --request-id cli-42ac
 ```
 
 ### `chat stop <chat-id>`

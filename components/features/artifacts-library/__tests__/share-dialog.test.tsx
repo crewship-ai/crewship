@@ -104,7 +104,7 @@ const serve = (grants: unknown[], write?: (method: string, url: string) => Respo
   const answer = method === "GET" ? undefined : write?.(method, url)
   if (answer) return answer
   if (url.includes("/artifact?")) return Response.json({ manifest: { version: Number(new URL(url, "http://x").searchParams.get("version")) }, attached_files: [] })
-  return new Response(JSON.stringify(url.includes("/grants") ? { page: "brief", grants } : { page: "brief", page_id: "p1", pages_version: 3, subjects }), { status: 200 })
+  return new Response(JSON.stringify(url.includes("/grants") ? { page: "brief", grants, recipient_levels: { u2: ["read","comment","write"], u3: ["read"] } } : { page: "brief", page_id: "p1", pages_version: 3, subjects }), { status: 200 })
 })
 
 it("says in plain words that sharing was refused, not in the server's", async () => {
@@ -131,17 +131,20 @@ it("offers no expiry, guest or link sharing", async () => {
   expect([...(screen.getByRole("combobox", { name: "Level" }) as HTMLSelectElement).options].map(o => o.textContent)).toEqual(["Edit", "Comment", "Read"])
 })
 
-it("on the server, a downgrade from Edit to Read removes Edit, by query", async () => {
+it("on the server, a downgrade from Edit to Read keeps stronger inherited access visible", async () => {
   flags.mock = false
-  serve([{ subject_type: "user", subject: "ada@example.test", subject_id: "u2", level: "write", live: true }])
+  const direct = { subject_type: "user", subject: "ada@example.test", subject_id: "u2", level: "write", live: true }
+  serve([direct], () => { direct.level = "read"; return undefined }, [OWNER, {
+    ...direct, label: direct.subject, sources: [], effective_permissions: { ...perms(true, true, true), produce: true },
+  }])
   renderDialog()
   await within(list()).findByText("ada@example.test")
   fireEvent.change(within(row("ada@example.test")).getByRole("combobox"), { target: { value: "read" } })
-  await waitFor(() => expect(flags.fetch.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(true))
+  await within(list()).findByText("Effective access is Edit.")
+  expect(within(list()).getByText("Also has producer access.")).toBeTruthy()
   const writes = flags.fetch.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")
   expect(writes.map(([url, init]) => [init.method, init.body ? JSON.parse(init.body) : new URL(url, "http://h").searchParams.toString()])).toEqual([
-    ["PUT", { subject_type: "user", subject: "u2", level: "read" }],
-    ["DELETE", "workspace_id=ws1&subject_type=user&subject=u2&level=write"],
+    ["PUT", { subject_type: "user", subject: "u2", level: "read", replace_levels: ["write"] }],
   ])
 })
 
@@ -169,18 +172,18 @@ const AGENT_GRANT = { subject_type: "agent", subject: "scribe", subject_id: "a1"
 
 it("shows an agent's Propose grant as Can propose, and the owner changes it to Edit", async () => {
   flags.mock = false
-  serve([AGENT_GRANT])
+  const direct = { ...AGENT_GRANT }
+  serve([direct], () => { direct.level = "write"; return undefined })
   renderDialog(item({ ownedByMe: true }))
   await within(list()).findByText("scribe")
   const select = within(row("scribe")).getByRole("combobox", { name: "Level for scribe" }) as HTMLSelectElement
   expect(select.value).toBe("propose")
   expect([...select.options].map(o => o.textContent)).toEqual(["Edit", "Can propose", "Read"])
   fireEvent.change(select, { target: { value: "write" } })
-  await waitFor(() => expect(flags.fetch.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(true))
+  await waitFor(() => expect(flags.fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(true))
   const writes = flags.fetch.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")
   expect(writes.map(([url, init]) => [init.method, init.body ? JSON.parse(init.body) : new URL(url, "http://h").searchParams.toString()])).toEqual([
-    ["PUT", { subject_type: "agent", subject: "a1", level: "write" }],
-    ["DELETE", "workspace_id=ws1&subject_type=agent&subject=a1&level=propose"],
+    ["PUT", { subject_type: "agent", subject: "a1", level: "write", replace_levels: ["propose"] }],
   ])
 })
 
@@ -411,4 +414,108 @@ it("keeps a late answer of a finished test out of the next one's store", async (
   await Promise.all([late, write])
   expect((await next).map(entry => entry.subjectType)).toEqual(["user", "workspace"])
   expect(localStorage.getItem("artifacts-sharing-mock:ws1")).toBeNull()
+})
+
+it("offers only Read for a shared version and resets a previous Edit selection", async () => {
+  flags.mock = false
+  serve([])
+  renderDialog(item({ projectBacked: true, native: false }))
+  await within(list()).findByText("You")
+  const person = screen.getByLabelText("Share with")
+  const level = screen.getByLabelText("Level") as HTMLSelectElement
+  fireEvent.change(person, { target: { value: "user:u2" } })
+  fireEvent.change(level, { target: { value: "write" } })
+  fireEvent.change(person, { target: { value: "user:u3" } })
+  expect([...level.options].map(o => o.value)).toEqual(["read"])
+  expect(screen.getByText("This person can only view the shared version.")).toBeTruthy()
+})
+
+it("blocks a recipient with no usable level", async () => {
+  flags.mock = false
+  flags.fetch.mockImplementation(async (url: string) => Response.json(url.includes("/grants") ? { grants: [], recipient_levels: { u3: [] } } : { subjects: [OWNER] }))
+  renderDialog()
+  await within(list()).findByText("You")
+  fireEvent.change(screen.getByLabelText("Share with"), { target: { value: "user:u3" } })
+  expect(screen.getByText("You can’t share this document with this person.")).toBeTruthy()
+  expect((screen.getByRole("button", { name: "Share" }) as HTMLButtonElement).disabled).toBe(true)
+})
+
+it("requests levels only for the selected person when there is no bulk directory", async () => {
+  flags.mock = false
+  flags.fetch.mockImplementation(async (url: string) => Response.json(url.includes("recipient_id=u3")
+    ? { grants: [], recipient_levels: { u3: ["read"] } } : { grants: [], subjects: [OWNER] }))
+  renderDialog()
+  await within(list()).findByText("You")
+  expect(flags.fetch.mock.calls.some(([url]) => url.includes("recipient_id="))).toBe(false)
+  fireEvent.change(screen.getByLabelText("Share with"), { target: { value: "user:u3" } })
+  expect(await screen.findByText("This person can only view the shared version.")).toBeVisible()
+  expect([...(screen.getByLabelText("Level") as HTMLSelectElement).options].map(o => o.value)).toEqual(["read"])
+})
+
+it.each(["revoked", "changed", "conflict"])("keeps the original direct levels when access is %s", async scenario => {
+  flags.mock = false
+  const direct = (level: string) => ({ subject_type: "user", subject: "ada@example.test", subject_id: "u2", level, live: true })
+  const grants = [direct("write"), direct("comment"), direct("produce")]
+  const replaceElsewhere = () => grants.splice(0, 2, ...(scenario === "revoked" ? [] : [direct("comment")]))
+  serve(grants, () => {
+    if (scenario === "conflict") replaceElsewhere()
+    return Response.json({ error: "changed" }, { status: 409 })
+  })
+  renderDialog()
+  await within(list()).findByText("ada@example.test")
+  if (scenario !== "conflict") replaceElsewhere()
+  fireEvent.change(within(row("ada@example.test")).getByRole("combobox"), { target: { value: "read" } })
+  expect((await screen.findByRole("alert")).textContent).toMatch(/access changed/i)
+  const puts = flags.fetch.mock.calls.filter(([, init]) => init?.method === "PUT")
+  expect(puts).toHaveLength(scenario === "conflict" ? 1 : 0)
+  if (puts.length) expect(JSON.parse(puts[0][1].body).replace_levels).toEqual(["write", "comment"])
+  await waitFor(() => {
+    if (scenario === "revoked") expect(within(list()).queryByText("ada@example.test")).toBeNull()
+    else expect((within(row("ada@example.test")).getByRole("combobox") as HTMLSelectElement).value).toBe("comment")
+  })
+})
+
+it("clears a conflicting selection and waits for a new choice after refreshing", async () => {
+  flags.mock = false
+  const direct = { subject_type: "user", subject: "ada@example.test", subject_id: "u2", level: "write", live: true }
+  let attempts = 0
+  serve([direct, { ...direct, level: "produce" }], () => {
+    if (++attempts === 1) {
+      direct.level = "comment"
+      return Response.json({ error: "changed" }, { status: 409 })
+    }
+    direct.level = "read"
+    return undefined
+  })
+  renderDialog()
+  await within(list()).findByText(direct.subject)
+  const picker = screen.getByLabelText("Share with") as HTMLSelectElement
+  const submit = screen.getByRole("button", { name: "Share" }) as HTMLButtonElement
+  const choose = () => fireEvent.change(picker, { target: { value: "user:u2" } })
+  choose()
+  fireEvent.click(submit)
+  await screen.findByRole("alert")
+  await waitFor(() => expect((within(row(direct.subject)).getByRole("combobox") as HTMLSelectElement).value).toBe("comment"))
+  expect(picker.value).toBe("")
+  expect(submit.disabled).toBe(true)
+  expect(attempts).toBe(1)
+  choose()
+  fireEvent.click(submit)
+  await waitFor(() => expect((within(row(direct.subject)).getByRole("combobox") as HTMLSelectElement).value).toBe("read"))
+  expect(flags.fetch.mock.calls.filter(([, init]) => init?.method === "PUT").map(([, init]) => JSON.parse(init.body).replace_levels)).toEqual([["write"], ["comment"]])
+})
+
+it("waits for the initial access snapshot before accepting a selection", async () => {
+  flags.mock = false
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  flags.fetch.mockImplementation(async (url: string) => {
+    await pending
+    return Response.json(url.includes("/grants") ? { grants: [] } : { subjects: [OWNER] })
+  })
+  renderDialog()
+  const picker = screen.getByLabelText("Share with") as HTMLSelectElement
+  expect(picker.disabled).toBe(true)
+  release()
+  await waitFor(() => expect(picker.disabled).toBe(false))
 })

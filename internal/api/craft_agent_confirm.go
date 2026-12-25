@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/craftagent"
@@ -75,13 +76,38 @@ func (c *craftAgentConfirmations) Ask(ctx context.Context, b craftagent.Binding,
 		return craftagent.Confirmation{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO craft_agent_confirmations(id,workspace_id,page_id,chat_id,run_id,user_id,agent_id,app,tool,call_sha256,base_version,summary,expires_at,created_at,request_id,params)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, b.WorkspaceID, b.Document.PageID, b.ChatID, b.RunID, b.UserID, b.AgentID, b.Document.App, t.Name, sha, call.BaseVersion, summary, expires.Unix(), now.Unix(), call.RequestID, sql.NullString{String: string(call.Params), Valid: len(call.Params) > 0}); err != nil {
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, b.WorkspaceID, b.Document.PageID, b.ChatID, b.RunID, b.UserID, b.AgentID, b.Document.App, t.Name, sha, call.BaseVersion, summary, expires.Unix(), now.Unix(), call.RequestID, craftConfirmationCall(call)); err != nil {
 		return craftagent.Confirmation{}, err
 	}
 	if err = tx.Commit(); err != nil {
 		return craftagent.Confirmation{}, err
 	}
 	return craftagent.Confirmation{ID: id, Summary: summary, Tool: t.Name, PageID: b.Document.PageID, BaseVersion: call.BaseVersion, ExpiresAt: expires.UTC().Format(time.RFC3339)}, nil
+}
+
+// craftConfirmationCall is what a question keeps of its call: the parameters,
+// or for a copy [parameters, copy_as].
+func craftConfirmationCall(call craftagent.Call) sql.NullString {
+	kept := string(call.Params)
+	if call.CopyAs != "" && kept != "" {
+		name, _ := json.Marshal(call.CopyAs)
+		kept = "[" + kept + "," + string(name) + "]"
+	}
+	return sql.NullString{String: kept, Valid: kept != ""}
+}
+
+// restoreCraftConfirmationCall is craftConfirmationCall read back.
+func restoreCraftConfirmationCall(call *craftagent.Call, kept string) error {
+	if !strings.HasPrefix(kept, "[") {
+		call.Params = json.RawMessage(kept)
+		return nil
+	}
+	var parts []json.RawMessage
+	if err := json.Unmarshal([]byte(kept), &parts); err != nil || len(parts) != 2 {
+		return errors.New("craft confirmation: unreadable call")
+	}
+	call.Params = parts[0]
+	return json.Unmarshal(parts[1], &call.CopyAs)
 }
 
 // OwnDocument: this agent created the document empty for this person in this

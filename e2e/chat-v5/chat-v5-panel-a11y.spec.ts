@@ -177,6 +177,7 @@ test.describe("Chat v5 browser contract · panel, tablet and accessibility", () 
   })
 
   test("reduced motion: the working sails hold still and nothing in the chat loops; the run is announced once, politely", async ({ page }) => {
+    await page.clock.install()
     await page.emulateMedia({ reducedMotion: "reduce" })
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await openChat(page, chat)
@@ -190,7 +191,7 @@ test.describe("Chat v5 browser contract · panel, tablet and accessibility", () 
 
     const working = page.getByTestId("v5-working")
     await expect(working).toBeVisible()
-    await page.waitForTimeout(400)
+    await page.clock.runFor(400)
     await expect(working.locator("g[data-sail][transform]")).toHaveCount(0)
     const looping = await page.evaluate(() => document.getAnimations().filter(animation => {
       const effect = animation.effect as KeyframeEffect | null

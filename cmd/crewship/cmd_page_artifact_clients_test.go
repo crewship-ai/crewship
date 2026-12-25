@@ -25,6 +25,8 @@ func TestPageArtifactClientsSendTheirRequests(t *testing.T) {
 		args               []string
 		method, path, want string
 	}{
+		{[]string{"preview", "demo", "--version", "4", "--show", "tasks=title,due", "--form", "wishes", "--file", "a,b.pdf"}, "POST", "client-preview", `{"collections":{"tasks":["title","due"]},"files":["a,b.pdf"],"forms":["wishes"],"version":4}`},
+		{[]string{"preview", "demo", "--version", "5"}, "POST", "client-preview", `{"collections":{},"files":[],"forms":[],"version":5}`},
 		{[]string{"approve", "demo", "--version", "4", "--show", "tasks=title,due", "--form", "wishes", "--file", "plan.pdf"}, "PUT", "client-release", `{"base_release":0,"collections":{"tasks":["title","due"]},"files":["plan.pdf"],"forms":["wishes"],"version":4}`},
 		{[]string{"approve", "demo", "--version", "4", "--base-release", "2", "--file", "a.jpg", "--remove-location"}, "PUT", "client-release", `{"base_release":2,"collections":{},"files":["a.jpg"],"forms":[],"remove_location":true,"version":4}`},
 		{[]string{"approve", "demo", "--version", "4", "--file", "a,b.mp4", "--accept-location", "a,b.mp4"}, "PUT", "client-release", `{"accept_location":["a,b.mp4"],"base_release":0,"collections":{},"files":["a,b.mp4"],"forms":[],"version":4}`},

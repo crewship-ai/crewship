@@ -15,6 +15,7 @@ import { bodyOf, shrinkPhoto } from "@/lib/pages/app-kit/shrink-photo"
 import { FileRefused, type AppActions, type AppData, type AppSource, type Replaced } from "./context"
 import { UnsentPhotos } from "./unsent-photos"
 
+const NO_DASHBOARD: ArtifactFile[] = []
 const NO_FILES: AppSource["files"] = []
 
 async function upload(workspaceId: string, slug: string, change: Parameters<typeof uploadArtifactFile>[2], file: File, signal: AbortSignal): Promise<Replaced> {
@@ -50,9 +51,9 @@ export const memberActions = (place: MemberPlace, slug: string, refresh: AppActi
 })
 
 /** The App read and changed with the session of the signed-in member. */
-export function useMemberSource(source: VersionFilesSource, pageId: string, files: ArtifactFile[], lang: AppLanguage): AppSource {
+export function useMemberSource(source: VersionFilesSource, pageId: string, files: ArtifactFile[], lang: AppLanguage, guest = false): AppSource {
   const { workspaceId, slug, version, onRefused } = source
-  const { collections, pending } = useArtifactDashboardData({ workspaceId, pageId, codeVersion: version, files })
+  const { collections, pending } = useArtifactDashboardData({ workspaceId, pageId, codeVersion: version, files: guest ? NO_DASHBOARD : files })
   const proposals = useArtifactProposals({ workspaceId, pageId, codeVersion: version, enabled: Boolean(collections?.length) })
   const user = useSessionSafe()?.data?.user?.id ?? ""
   const client = useQueryClient()
@@ -92,7 +93,8 @@ export function useMemberSource(source: VersionFilesSource, pageId: string, file
     readDrawing: async (path, signal) => attached(path) ? fetchArtifactDrawing(workspaceId, slug, version, path, signal).catch(orRefused) : null,
     openDrawing: (path, title, pdf) => { const file = attached(path); if (file) viewer.open(file, undefined, title, pdf) },
     openFile: (file, title) => viewer.open(file, undefined, title), viewer: <>{viewer.viewer}<UnsentPhotos queue={photos} /></>,
-    actions: memberActions({ user, workspaceId, pageId, version }, slug, refresh, photos),
+    guest,
+    actions: guest ? null : memberActions({ user, workspaceId, pageId, version }, slug, refresh, photos),
     answers: null,
   }
 }

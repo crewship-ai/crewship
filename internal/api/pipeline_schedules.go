@@ -492,7 +492,14 @@ func (h *PipelineHandler) CreateSchedule(w http.ResponseWriter, r *http.Request)
 		MaxConsecutiveFailures: maxFailures,
 	}
 	in.CreatorKind, in.CreatorUserID = scheduleCreatorFromRequest(r)
+	if key := r.Header.Get("Idempotency-Key"); key != "" {
+		in.CreateKey = pipeline.ScheduledFireIdempotencyKey("create", callerID, key)
+	}
 	saved, err := h.schedules.SaveValidated(r.Context(), in)
+	if errors.Is(err, pipeline.ErrScheduleCreateConflict) {
+		replyError(w, http.StatusConflict, "This request ID belongs to a different or deleted schedule.")
+		return
+	}
 	if err != nil {
 		// Cron parse / timezone errors come back as plain errors —
 		// surface them as 400 not 500 so the UI can show "fix the
@@ -1250,9 +1257,15 @@ func (h *PipelineHandler) RunSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	exec := h.newExecutor()
+	var runKey string
+	if key := r.Header.Get("Idempotency-Key"); key != "" {
+		runKey = pipeline.ScheduledFireIdempotencyKey("schedule-now", sched.ID, user.ID+"\x00"+key)
+	}
 	res, receipt, err := h.runSynchronously(r, exec, pipeline.RunInput{
-		PipelineID:   p.ID,
-		ChatOriginID: sched.ChatOriginID,
+		IdempotencyKey:     runKey,
+		BindScheduleTarget: runKey != "",
+		PipelineID:         p.ID,
+		ChatOriginID:       sched.ChatOriginID,
 		// Manual force-fire retains the authenticated operator. Its create-tier
 		// floor matches batch execution, not an autonomous scheduler trigger.
 		InvokingUserID:      user.ID,
@@ -1272,6 +1285,10 @@ func (h *PipelineHandler) RunSchedule(w http.ResponseWriter, r *http.Request) {
 		ArtifactScheduleID: sched.ID,
 	})
 	if err != nil {
+		if errors.Is(err, pipeline.ErrScheduleTargetChanged) {
+			replyError(w, http.StatusConflict, "This request key belongs to another schedule target. Check the original run before starting a new one.")
+			return
+		}
 		if writeRoutineOriginError(w, err) {
 			return
 		}
@@ -1300,6 +1317,24 @@ func (h *PipelineHandler) RunSchedule(w http.ResponseWriter, r *http.Request) {
 		// Waiting for a person; the run continues without this request.
 		writeJSON(w, http.StatusOK, receipt)
 		return
+	}
+	// A reservation precedes Acquire. A competing attempt can still lose
+	// its slot and drop the reservation without ever creating a run.
+	if res != nil && res.Deduped && runKey != "" {
+		var started bool
+		err := h.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM pipeline_runs
+ WHERE id=? AND workspace_id=? AND pipeline_id=? AND idempotency_key=?
+ AND triggered_via='schedule' AND triggered_by_id=? AND invoking_user_id=?)`,
+			res.RunID, workspaceID, p.ID, runKey, sched.ID, user.ID).Scan(&started)
+		if err != nil {
+			replyInternalError(w, h.logger, "check scheduled run receipt", err)
+			return
+		}
+		if !started {
+			w.Header().Set("Retry-After", "5")
+			replyError(w, http.StatusTooManyRequests, "Schedule start unconfirmed. Check the run history, then retry with the same key.")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, res)
 }

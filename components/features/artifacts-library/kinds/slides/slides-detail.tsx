@@ -10,7 +10,9 @@ import { StatusPill } from "@/components/ui/status-pill"
 import { Textarea } from "@/components/ui/textarea"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useArtifactAgentDispatch } from "@/hooks/use-artifact-agent-dispatch"
-import { artifactDraftKey, artifactDraftRevision, clearArtifactDraft, loadArtifactDraft, writeArtifactDraft } from "@/lib/artifact-drafts"
+import { artifactDraftKey } from "@/lib/artifact-drafts"
+import { useCommentDraft } from "@/hooks/use-comment-draft"
+import { CommentDraftNotice } from "@/components/features/chat/artifact-context/viewer/comment-draft-notice"
 import { artifactSlidesMode, artifactSlideThumbnail, type ArtifactSlidesProjection } from "@/lib/pages/artifact-slides"
 import type { Slide } from "@/lib/slides/model"
 import { cn } from "@/lib/utils"
@@ -418,28 +420,18 @@ function SlidesComments({ data, workspaceId, slug, canWrite, canComment, viewing
   const agent = useArtifactAgentDispatch(workspaceId, data.page_id, data.origin ?? undefined, maySend)
   const { comment } = useArtifactProjectMutations(workspaceId, slug)
   const draftKey = artifactDraftKey("artifact-viewer-comment", me, workspaceId, data.page_id)
-  const [draftState, setDraftState] = React.useState<{ key: string | null; text: string }>({ key: null, text: "" })
-  const draft = draftState.key === draftKey ? draftState.text : ""
+  // The field stays locked until the stored draft is read, so typing never replaces one that could not be.
+  const stored = useCommentDraft(draftKey, canComment)
+  const draft = stored.text
   const [notice, setNotice] = React.useState("")
-  React.useEffect(() => {
-    if (!draftKey) return
-    let live = true
-    void loadArtifactDraft(draftKey).then(text => { if (live) setDraftState(previous => previous.key === draftKey ? previous : { key: draftKey, text }) }, () => { if (live) setDraftState({ key: draftKey, text: "" }) })
-    return () => { live = false }
-  }, [draftKey])
-  const setDraft = (text: string) => {
-    if (!draftKey || draftState.key !== draftKey) return
-    setDraftState({ key: draftKey, text })
-    void writeArtifactDraft(draftKey, text).catch(() => { /* the in-memory draft remains */ })
-  }
+  const setDraft = (text: string) => void stored.change(text).catch(() => { /* the in-memory draft remains */ })
   const submit = (send: boolean) => {
-    if (!draftKey || draftState.key !== draftKey || !anchor || !draft.trim() || viewingOld || (send && !maySend)) return
-    const submitted = { key: draftKey, text: draft, revision: artifactDraftRevision(draftKey) }
+    const submitted = stored.submitted()
+    if (!submitted || !anchor || !draft.trim() || viewingOld || (send && !maySend)) return
     setNotice("")
     comment.mutate({ ...anchor, text: draft.trim(), send_to_agent: send }, {
       onSuccess: async saved => {
-        void clearArtifactDraft(submitted.key, submitted.text, submitted.revision).catch(() => {})
-        setDraftState(previous => previous.key === submitted.key && previous.text === submitted.text ? { key: submitted.key, text: "" } : previous)
+        void stored.settle(submitted).stored.catch(() => {})
         setAnchor(null); setSelectMode(false)
         if (!send) { setNotice("Comment saved"); return }
         if (!data.origin) { setNotice("Comment saved for the agent"); return }
@@ -450,15 +442,16 @@ function SlidesComments({ data, workspaceId, slug, canWrite, canComment, viewing
       onError: error => setNotice(error.code === "artifact_version_conflict" ? "The deck changed meanwhile. Your comment is kept; reload the latest version and select again." : error.message || "The comment could not be saved. Your text is kept."),
     })
   }
-  const composer = (label: string, send: boolean) => <div className="grid gap-2">
+  const composer = (label: string, send: boolean) => stored.status === "revoked" ? <CommentDraftNotice draft={stored} /> : <div className="grid gap-2">
     <Button type="button" size="sm" variant={selectMode ? "secondary" : "outline"} aria-pressed={selectMode} disabled={viewingOld} onClick={() => setSelectMode(!selectMode)}>
       <MousePointerClick aria-hidden />{selectMode ? "Selecting on the slide…" : "Select on the slide"}
     </Button>
     <p className="text-xs text-muted-foreground">{viewingOld ? "Comments go on the latest version." : anchor ? <>On “{anchor.quote}”</> : "Select authored text or a table on the slide."}</p>
-    <Textarea aria-label={label} value={draft} disabled={!draftKey || draftState.key !== draftKey} onChange={event => setDraft(event.target.value)} placeholder="What should change?" className="min-h-20 text-sm" />
+    <Textarea aria-label={label} value={draft} disabled={!stored.ready} onChange={event => setDraft(event.target.value)} placeholder="What should change?" className="min-h-20 text-sm" />
     <div className="flex justify-end">
       <Button type="button" size="sm" disabled={!anchor || !draft.trim() || comment.isPending || viewingOld} onClick={() => submit(send)}>{send ? "Send to agent" : "Save comment"}</Button>
     </div>
+    <CommentDraftNotice draft={stored} />
     {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
   </div>
   const comments = [...data.comments].reverse()

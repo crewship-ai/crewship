@@ -41,9 +41,12 @@ afterEach(cleanup)
 describe.each(FILES)("a %s file", (label, app) => {
   it("is shared with Edit only, and Share says why", async () => {
     share(file(app))
+    await screen.findByRole("combobox", { name: "Level" })
     expect(options("Level")).toEqual(["Edit"])
     expect(screen.getByText(`${label} files open only with Edit, so Read and Comment aren’t offered. Whoever you add can also change the file.`)).toBeInTheDocument()
-    fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "workspace:" } })
+    const recipient = screen.getByRole("combobox", { name: "Share with" })
+    await waitFor(() => expect(recipient).toBeEnabled())
+    fireEvent.change(recipient, { target: { value: "workspace:" } })
     fireEvent.click(screen.getByRole("button", { name: "Share" }))
     await waitFor(async () => expect(await mockSharingApi("ws1").access(file(app))).toContainEqual(expect.objectContaining({ subjectType: "workspace", level: "write" })), { timeout: 5000 })
   })
@@ -84,20 +87,29 @@ describe("the agents in Share", () => {
     await waitFor(() => expect(choices()).toContain("Jana"))
   })
 
-  it("are left out when their list can't be read, and sharing with a person still works", async () => {
+  it("blocks sharing until the agent directory can be loaded", async () => {
     agents.fail = true
     share(item())
-    await waitFor(() => expect(choices()).toContain("Ada Lovelace"))
-    expect(choices()).not.toContain("Jana")
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t load people and agents. Try again before sharing.")
+    expect(screen.queryByRole("combobox", { name: "Share with" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Share" })).not.toBeInTheDocument()
+
+    agents.fail = false
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(choices()).toContain("Jana"))
+    expect(choices()).toContain("Ada Lovelace")
     fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
+    // The directory can finish before the selected person's access levels.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Share" })).toBeEnabled())
     fireEvent.click(screen.getByRole("button", { name: "Share" }))
     await waitFor(async () => expect(await mockSharingApi("ws1").access(item())).toContainEqual(expect.objectContaining({ subjectType: "user", subjectId: "u2" })), { timeout: 5000 })
   })
 })
 
 describe.each(DOCS)("a native %s", (_label, kind) => {
-  it("offers every level and says that nothing is published, and where to publish", () => {
+  it("offers every level and says that nothing is published, and where to publish", async () => {
     share(item({ kind }))
+    await screen.findByRole("combobox", { name: "Level" })
     expect(options("Level")).toEqual(["Edit", "Comment", "Read"])
     expect(screen.getByText(/^Nothing is published yet, so people with Read or Comment can’t see the content\. To publish the latest version, open the document, start editing and choose … › Publish preview\./)).toHaveTextContent("It opens in Chrome or Edge on a computer.")
   })

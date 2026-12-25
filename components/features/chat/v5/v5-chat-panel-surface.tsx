@@ -294,6 +294,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       onContinue={onContinue}
       runView={newest ? runView : undefined}
       stopping={stopping}
+      connected={connectionStatus === "connected"}
       onOpenAttachment={attachmentHandler}
       onFileClick={onFileClick}
       onOpenDocument={onOpenDocument}

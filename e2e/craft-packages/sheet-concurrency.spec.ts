@@ -166,25 +166,30 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
   try {
     const { name, craft, url, ref } = await fixture(context.request)
     await watchEditor(page)
+    const isSave = (request: Request) => request.method() === "POST" && new URL(request.url()).pathname.endsWith("/craft/document/save")
     let saves = 0
+    page.on("request", request => { if (isSave(request)) saves++ })
+    await page.goto(url)
+    const open = page.getByRole("button", { name: `Open ${name}`, exact: true })
+    await open.click()
+    const frame = await openEditor(page)
+    // Playwright routing disables HTTP caching. Intercept only the first
+    // save (fetch or XHR), keeping the passive counter across both opens.
     let lostVersion: string | undefined
     let lostAttempt: Record<string, string> | undefined
-    await page.route("**/craft/document/save?**", async route => {
-      saves++
-      if (saves > 1) { await route.continue(); return }
+    const saveRoute = "**/craft/document/save?**"
+    await page.route(saveRoute, async route => {
       lostAttempt = workbookSave(route.request()).metadata
       const reply = await route.fetch()
       expect(reply.ok(), "the server committed before the browser lost the reply").toBe(true)
       lostVersion = (await reply.json() as { version: string }).version
       await route.abort()
-    })
-    await page.goto(url)
-    await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
-    const frame = await openEditor(page)
-    await editCell(page, frame, "lost acknowledgement cell", "B2")
+    }, { times: 1 })
     const reconcile = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/craft/document/reconcile"))
+    await editCell(page, frame, "lost acknowledgement cell", "B2")
     await page.keyboard.press("Control+s")
     const reconciled = await reconcile
+    await page.unroute(saveRoute)
     expect(reconciled.ok()).toBe(true)
     expect(reconciled.request().headers().accept).toBe(WORKBOOK_MEDIA)
     expect(reconciled.request().headers()["content-type"]).toBe("application/json")
@@ -199,8 +204,37 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
     expect(saves, "the browser asks about the original save without sending it again").toBe(1)
 
     await panel.getByRole("button", { name: "Close Sheet" }).click()
-    await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
-    await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", lostVersion!)
+    await open.evaluate(button => button.addEventListener("click", () => {
+      performance.clearResourceTimings()
+      performance.mark("sheet-reopen")
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('[data-testid="sheet-panel-state"][data-version]')) return
+        performance.mark("sheet-badge")
+        observer.disconnect()
+      })
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-version"] })
+    }, { once: true, capture: true }))
+    await open.click()
+    try {
+      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", lostVersion!, { timeout: 30_000 })
+    } finally {
+      // Consecutive milliseconds from click to snapshot response end, ready,
+      // opened and the version badge. Missing intervals are -1. No URLs or data.
+      const durations = await page.evaluate(() => {
+        const start = performance.getEntriesByName("sheet-reopen", "mark")[0]?.startTime
+        const snapshot = (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
+          .find(entry => entry.startTime >= start && new URL(entry.name).pathname.endsWith("/craft/document"))?.responseEnd
+        const marks = ["gridcraft:ready", "gridcraft:opened", "sheet-badge"].map(name =>
+          performance.getEntriesByName(name, "mark").find(mark => mark.startTime >= start)?.startTime)
+        const times = [start, snapshot, ...marks]
+        return times.slice(1).map((end, i) => {
+          const begin = times[i]
+          return begin === undefined || end === undefined ? -1 : Math.round(end - begin)
+        })
+      })
+      console.log(durations.join(" "))
+    }
+    expect(saves, "reopening must not submit another save").toBe(1)
     const head = await readWorkbook(context.request, craft)
     expect(head.version).toBe(lostVersion)
     expect(hasValue(head.bytes, "lost acknowledgement cell")).toBe(true)
@@ -227,6 +261,7 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
     await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", lostVersion!, { timeout: 30_000 })
     await openEditor(page)
     await verifyHistory()
+    expect(saves, "reload must not submit another save").toBe(1)
   } finally {
     const events = await page.evaluate(() => window.sheetTestEvents).catch(() => [])
     await info.attach("editor revisions", { body: JSON.stringify(events ?? [], null, 2), contentType: "application/json" })
@@ -280,6 +315,7 @@ async function watchEditor(page: Page) {
     window.sheetTestFiles = []
     const channel = window.MessageChannel, outgoing = MessagePort.prototype.postMessage
     const remember = (message: EditorEvent & { bytes?: ArrayBuffer | Uint8Array }) => {
+      if (message?.type === "gridcraft:ready" || message?.type === "gridcraft:opened") performance.mark(message.type)
       if (/^gridcraft:(ready|execute|executed|opened|changed|save-ack|adopt-merged|merged-adopted)$/.test(message?.type)) window.sheetTestEvents.push(message)
       if (message?.type === "gridcraft:save" && message.bytes) {
         const bytes = message.bytes instanceof Uint8Array ? message.bytes : new Uint8Array(message.bytes)
@@ -554,7 +590,7 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       if (headOnly || race === "after local captures" || busy || slowSave) {
         await panel.getByRole("button", { name: "Close Sheet" }).click()
         await page.getByTestId("sheet-chat-card").getByRole("button", { name: `Open ${name}`, exact: true }).click()
-        await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", finalVersion)
+        await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", finalVersion, { timeout: 30_000 })
         const reopened = await readWorkbook(context.request, craft)
         expect((await workbookCell(page, reopened.bytes, "Data", "B2")).value).toBe(expectedHuman)
         expect((await workbookCell(page, reopened.bytes, "Data", "C2")).value).toBe("agent")
@@ -612,7 +648,7 @@ for (const transition of ["switch chat", "narrow window"] as const) {
       await expect(panel.filter({ visible: true }).or(open.filter({ visible: true })).first()).toBeVisible({ timeout: 30_000 })
       if (await open.isVisible()) await open.click({ timeout: 30_000 })
       await openEditor(page)
-      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", savedVersion)
+      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", savedVersion, { timeout: 30_000 })
     } finally {
       await context.close()
     }

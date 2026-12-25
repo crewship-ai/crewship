@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -59,5 +61,42 @@ func TestNestedGoBuildEnvPreservesApplicationIsolationAndExplicitCaches(t *testi
 	}
 	if resolved["HOME"] != applicationHome || os.Getenv("HOME") != applicationHome || resolved["CREWSHIP_CONFIG"] != applicationHome+"/private-cli.yaml" {
 		t.Fatal("build environment changed application isolation")
+	}
+}
+
+// Only the executable is shared. Each invocation still gets its own test's
+// working directory, credentials, configuration and server.
+var apiCLI struct {
+	sync.Mutex
+	binary string
+}
+
+func apiCLIBinary(t *testing.T) string {
+	t.Helper()
+	apiCLI.Lock()
+	defer apiCLI.Unlock()
+	if apiCLI.binary != "" {
+		return apiCLI.binary
+	}
+	env := nestedGoBuildEnv(t)
+	dir, err := os.MkdirTemp("", "crewship-api-cli-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(dir, "crewship")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./cmd/crewship")
+	build.Dir = "../.."
+	build.Env = env
+	if out, err := build.CombinedOutput(); err != nil {
+		os.RemoveAll(dir)
+		t.Fatalf("build actual binary: %v %s", err, out)
+	}
+	apiCLI.binary = binary
+	return binary
+}
+
+func cleanupAPICLI() {
+	if apiCLI.binary != "" {
+		os.RemoveAll(filepath.Dir(apiCLI.binary))
 	}
 }

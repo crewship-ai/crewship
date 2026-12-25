@@ -129,7 +129,11 @@ func (c absentContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*prov
 
 func newPreflightRig(t *testing.T, honourCtx bool) (*verticalRig, *preflightRunner, absentContainer) {
 	t.Helper()
-	rig := newVerticalRig(t)
+	return attachPreflightRunner(t, newVerticalRig(t), honourCtx)
+}
+
+func attachPreflightRunner(t *testing.T, rig *verticalRig, honourCtx bool) (*verticalRig, *preflightRunner, absentContainer) {
+	t.Helper()
 	container := absentContainer{killed: make(chan struct{}, 1)}
 	runner := &preflightRunner{
 		Orchestrator: orchestrator.New(container, nil, slog.Default()),
@@ -163,12 +167,13 @@ func attemptPhase(t *testing.T, rig *verticalRig, workID string) string {
 // No process, no run, `cancelled` — and the attempt never left phase
 // `starting`, so the ledger agrees that nothing was ever requested.
 func TestVerticalServer_CancelBeforeTheGateRefusesTheCreation(t *testing.T) {
-	rig, runner, _ := newPreflightRig(t, false)
+	rig, runner, _ := attachPreflightRunner(t, newObservedVerticalRig(t), false)
 	runner.gateResults = make(chan error, 1)
 	rig.startDispatcher()
 
 	rec := rig.deliver(verticalBody)
 	awaitSignal(t, runner.entered, "the launch preflight")
+	original := rig.onlyAttempt(rec.WorkID)
 	if got := rig.cancelOverHTTP(t, rec.WorkID); got != string(work.CancelOutcomeRequested) {
 		t.Fatalf("cancel outcome = %q, want requested", got)
 	}
@@ -196,7 +201,8 @@ func TestVerticalServer_CancelBeforeTheGateRefusesTheCreation(t *testing.T) {
 		t.Fatalf("attempt phase = %q, want starting — no creation was ever requested", phase)
 	}
 	assertUncreatedRunCancelled(t, rig, rig.attemptRunID(rec.WorkID))
-	time.Sleep(3 * time.Second)
+	rig.awaitClaimScans()
+	rig.assertStillCancelled(rec.WorkID, original)
 	if got := rig.proc.runsStarted(); len(got) != 0 {
 		t.Fatalf("%d agent runtimes started later for cancelled work", len(got))
 	}

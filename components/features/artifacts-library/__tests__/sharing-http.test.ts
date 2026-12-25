@@ -128,21 +128,16 @@ describe("access: GET /pages/{slug}/access + GET /pages/{slug}/grants", () => {
 })
 
 describe("share and revoke: PUT/DELETE /pages/{slug}/grants", () => {
-  it("a downgrade adds the new level and removes the stronger one, by query", async () => {
+  it("a downgrade replaces the full direct set in one write", async () => {
     serve(
       { method: "GET", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [grant("user", "ann@example.test", "u2", "write"), grant("user", "ann@example.test", "u2", "comment")] } },
       { method: "PUT", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [], changed: 1 } },
-      { method: "DELETE", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [], changed: 1 } },
-      { method: "DELETE", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [], changed: 1 } },
+      { method: "GET", path: "/api/v1/pages/brief/grants", body: { grants: [grant("user", "ann", "u2", "read")] } },
     )
     await api().share(item(), { subjectType: "user", subjectId: "u2", label: "Ann", level: "read" })
-    const [, put, ...deletes] = calls
-    expect(put.body).toEqual({ subject_type: "user", subject: "u2", level: "read" })
-    expect(ws(put)).toBe("ws1")
-    expect(deletes.map(d => [d.body, d.query.get("subject_type"), d.query.get("subject"), d.query.get("level"), ws(d)])).toEqual([
-      [undefined, "user", "u2", "write", "ws1"],
-      [undefined, "user", "u2", "comment", "ws1"],
-    ])
+    expect(calls.map(c => c.method)).toEqual(["GET", "PUT", "GET"])
+    expect(calls[1].body).toEqual({ subject_type: "user", subject: "u2", level: "read", replace_levels: ["write", "comment"] })
+    expect(ws(calls[1])).toBe("ws1")
   })
 
   it("everyone in the workspace has no subject", async () => {
@@ -158,7 +153,7 @@ describe("share and revoke: PUT/DELETE /pages/{slug}/grants", () => {
     serve(
       { method: "GET", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [grant("user", "ann@example.test", "u2", "write")] } },
       { method: "PUT", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [] } },
-      { method: "DELETE", path: "/api/v1/pages/brief/grants", status: 500, body: { error: "internal" } },
+      { method: "GET", path: "/api/v1/pages/brief/grants", body: { grants: [grant("user", "ann@example.test", "u2", "write"), grant("user", "ann@example.test", "u2", "read")] } },
     )
     await expect(api().share(item(), { subjectType: "user", subjectId: "u2", label: "Ann", level: "read" }))
       .rejects.toThrow(/Ann still has Edit/)
@@ -202,23 +197,23 @@ describe("agent Propose grants", () => {
     expect((await api().access(item())).find(e => e.subjectType === "agent")?.level).toBe("propose")
   })
 
-  it("changing an agent from Propose to Edit adds write, then removes propose, and leaves produce alone", async () => {
+  it("changing an agent from Propose to Edit replaces propose, and leaves produce alone", async () => {
     serve(
       { method: "GET", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [grant("agent", "scribe", "a1", "propose"), grant("agent", "scribe", "a1", "produce", { panels: ["kpi"] })] } },
       { method: "PUT", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [] } },
-      { method: "DELETE", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [] } },
+      { method: "GET", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [grant("agent", "scribe", "a1", "write"), grant("agent", "scribe", "a1", "produce")] } },
     )
     await api().share(item(), { subjectType: "agent", subjectId: "a1", label: "scribe", level: "write" })
     expect(calls.slice(1).map(c => [c.method, c.body ?? c.query.get("level")])).toEqual([
-      ["PUT", { subject_type: "agent", subject: "a1", level: "write" }],
-      ["DELETE", "propose"],
+      ["PUT", { subject_type: "agent", subject: "a1", level: "write", replace_levels: ["propose"] }],
+      ["GET", null],
     ])
   })
 })
 
 describe("folder settings: /page-folders/{slug}/acl", () => {
   const ACL = {
-    folder: "fin", acl_version: 4,
+    folder: "fin", conditional_writes: true, acl_version: 4,
     acl: [
       { subject_type: "workspace", subject_id: "", label: "workspace", can_read: true, can_write: false, set_by: "o", set_by_user_id: "u1", set_at: "t" },
       { subject_type: "user", subject_id: "u3", label: "bo@example.test", can_read: true, can_write: true, set_by: "o", set_by_user_id: "u1", set_at: "t" },
@@ -243,10 +238,14 @@ describe("folder settings: /page-folders/{slug}/acl", () => {
       { method: "PUT", path: "/api/v1/page-folders/fin/acl", body: ACL },
       { method: "PUT", path: "/api/v1/page-folders/fin/acl", body: ACL },
     )
+    const original = (await api().folderSettings("fin")).entries
+    serve(...routes)
+    routes.unshift({ method: "GET", path: "/api/v1/page-folders/fin/acl", body: ACL })
     await api().saveFolderSettings("fin", { defaultAudience: null, entries: [
       { subjectType: "user", subjectId: "u3", label: "Bo", level: "read", via: "folder" },
       { subjectType: "crew", subjectId: "c1", label: "Research", level: "write", via: "folder" },
-    ] })
+    ] }, original)
+    expect(calls.slice(1).map(c => c.query.get("acl_version"))).toEqual(["4", "5", "6"])
     expect(calls.slice(1).map(c => [c.method, c.path, c.body])).toEqual([
       ["DELETE", "/api/v1/page-folders/fin/acl/workspace/workspace", undefined],
       ["PUT", "/api/v1/page-folders/fin/acl", { subject_type: "user", subject_id: "u3", can_write: false }],
@@ -383,7 +382,7 @@ describe("bulk: per-page reviewed routes, no /pages/bulk", () => {
   it("share previews from the real access list and applies one grant per item", async () => {
     serve(
       { method: "GET", path: "/api/v1/pages/brief/access", body: { page: "brief", page_id: "p1", pages_version: 7, subjects: [] } },
-      { method: "GET", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [] } },
+      { method: "GET", path: "/api/v1/pages/brief/grants", body: { page: "brief", conditional_writes: true, grants: [] } },
       { method: "GET", path: "/api/v1/pages/memo/access", body: { page: "memo", page_id: "p2", pages_version: 1, subjects: [] } },
       { method: "GET", path: "/api/v1/pages/memo/grants", body: { page: "memo", grants: [grant("user", "ann@example.test", "u2", "write")] } },
     )
@@ -392,9 +391,9 @@ describe("bulk: per-page reviewed routes, no /pages/bulk", () => {
     expect(preview.items.map(r => [r.slug, r.ok, r.reason ?? "", r.gains.map(g => g.level)])).toEqual([
       ["brief", true, "", ["comment"]], ["memo", false, "Already has this access", []],
     ])
-    serve({ method: "PUT", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [] } })
+    serve({ method: "PUT", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [grant("user", "ann", "u2", "comment")] } })
     await api().bulk({ action: "share", items: [item()], subjectType: "user", subjectId: "u2", subjectLabel: "Ann", level: "comment", dryRun: false, reviewed: preview.items })
-    expect(calls.map(c => c.body)).toEqual([{ subject_type: "user", subject: "u2", level: "comment" }])
+    expect(calls.map(c => c.body)).toEqual([{ subject_type: "user", subject: "u2", level: "comment", expected_levels: [] }])
   })
 })
 
@@ -404,4 +403,81 @@ describe("library state from the page fields", () => {
     expect([...state.archived]).toEqual(["a"])
     expect([...state.test]).toEqual(["c"])
   })
+})
+
+it.each([200, 503])("checks a lost replacement response once (verification %i)", async status => {
+  const path = "/api/v1/pages/brief/grants"
+  serve(
+    { method: "GET", path, body: { grants: [grant("user", "ann", "u2", "write")] } },
+    { method: "PUT", path, status: 502 },
+    { method: "GET", path, status, body: { grants: [grant("user", "ann", "u2", "read")] } },
+  )
+  const result = api().share(item(), { subjectType: "user", subjectId: "u2", label: "Ann", level: "read" })
+  if (status === 200) await expect(result).resolves.toBeUndefined()
+  else await expect(result).rejects.toThrow(/couldn’t confirm/)
+  expect(calls.map(c => c.method)).toEqual(["GET", "PUT", "GET"])
+})
+
+describe("concurrent sharing", () => {
+  const request = { action: "share", subjectType: "user", subjectId: "u2", level: "write" } as const
+  const path = "/api/v1/page-folders/fin/acl"
+  const member = (subjectId: string, level: "read" | "write" = "read") => ({ subjectType: "user", subjectId, label: subjectId, level, via: "folder" } as const)
+  const wire = (id: string, write = false) => ({ subject_type: "user", subject_id: id, can_write: write })
+
+  it("reports each changed item and still shares the unchanged item", async () => {
+    const items = ["removed", "added", "edited", "same"].map(slug => item({ slug }))
+    serve(...items.flatMap(({ slug }) => [
+      { method: "GET", path: `/api/v1/pages/${slug}/access`, body: { subjects: [] } },
+      { method: "GET", path: `/api/v1/pages/${slug}/grants`, body: { conditional_writes: true, grants: slug === "added" ? [] : [grant("user", "ann", "u2", "read"), grant("user", "ann", "u2", "produce")] } },
+    ]))
+    const preview = await api().bulk({ ...request, items, dryRun: true })
+    serve(...items.map(({ slug }) => ({ method: "PUT", path: `/api/v1/pages/${slug}/grants`, status: slug === "same" ? 200 : 409, body: { grants: [grant("user", "ann", "u2", "write")] } })))
+    const result = await api().bulk({ ...request, items, dryRun: false, reviewed: preview.items })
+    expect(calls.map(c => c.body)).toEqual([["read"], [], ["read"], ["read"]].map(expected_levels => ({ subject_type: "user", subject: "u2", level: "write", expected_levels })))
+    expect(result.items.filter(r => !r.ok && r.reason?.includes("changed")).map(r => r.slug)).toEqual(["removed", "added", "edited"])
+    expect(result.items[3].ok).toBe(true)
+  })
+
+  it("declines unprotected bulk and folder writes on older servers", async () => {
+    serve(
+      { method: "GET", path: "/api/v1/pages/brief/access", body: { subjects: [] } },
+      { method: "GET", path: "/api/v1/pages/brief/grants", body: { grants: [grant("user", "ann", "u2", "read")] } },
+      { method: "GET", path, body: { acl_version: 4, acl: [] } },
+    )
+    const preview = await api().bulk({ ...request, items: [item()], dryRun: true })
+    expect(preview.items[0].reason).toMatch(/Update the server/)
+    await expect(api().saveFolderSettings("fin", { defaultAudience: null, entries: [member("u2")] }, [])).rejects.toThrow(/Update the server/)
+    expect(calls.every(c => c.method === "GET")).toBe(true)
+  })
+
+  it("preserves unrelated additions, removals and level changes", async () => {
+    serve({ method: "GET", path, body: { conditional_writes: true, acl_version: 7, acl: [wire("added"), wire("edited", true), wire("mine")] } },
+      { method: "PUT", path, body: {} })
+    await api().saveFolderSettings("fin", { defaultAudience: null, entries: [member("removed"), member("edited"), member("mine", "write")] },
+      [member("removed"), member("edited"), member("mine")])
+    expect(calls.slice(1).map(c => [c.method, c.query.get("acl_version"), c.body])).toEqual([["PUT", "7", wire("mine", true)]])
+  })
+
+  it.each([
+    { name: "removed", was: [member("u")], now: [], wanted: [member("u", "write")] },
+    { name: "added", was: [], now: [wire("u", true)], wanted: [member("u")] },
+    { name: "edited", was: [member("u")], now: [wire("u", true)], wanted: [] },
+  ])("refuses a conflicting folder edit when the member was $name", async ({ was, now, wanted }) => {
+    serve({ method: "GET", path, body: { conditional_writes: true, acl_version: 7, acl: now } })
+    await expect(api().saveFolderSettings("fin", { defaultAudience: null, entries: wanted }, was)).rejects.toThrow(/Folder access changed/)
+    expect(calls).toHaveLength(1)
+  })
+})
+
+it.each([200, 503])("checks a lost bulk response once and never repeats the grant (%i)", async status => {
+  const path = "/api/v1/pages/brief/grants"
+  const request = { action: "share", subjectType: "user", subjectId: "u2", level: "write", items: [item()] } as const
+  serve({ method: "GET", path: "/api/v1/pages/brief/access", body: { subjects: [] } },
+    { method: "GET", path, body: { conditional_writes: true, grants: [] } })
+  const preview = await api().bulk({ ...request, items: [item()], dryRun: true })
+  serve({ method: "PUT", path, status: 502 }, { method: "GET", path, status, body: { grants: [grant("user", "ann", "u2", "write")] } })
+  const result = await api().bulk({ ...request, items: [item()], dryRun: false, reviewed: preview.items })
+  expect(calls.map(c => c.method)).toEqual(["PUT", "GET"])
+  expect(result.items[0].ok).toBe(status === 200)
+  if (status !== 200) expect(result.items[0].reason).toMatch(/unconfirmed/i)
 })

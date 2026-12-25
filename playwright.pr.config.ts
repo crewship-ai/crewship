@@ -43,7 +43,7 @@ export default defineConfig({
   // useful failure into a misleading NextAuth rate-limit failure.
   retries: 0,
   workers: 1,
-  reporter: process.env.CI ? [["github"], ["json", { outputFile: "playwright-pr-report.json" }]] : "list",
+  reporter: process.env.CI ? [["github"], ["json", { outputFile: "playwright-pr-report.json" }], ["./e2e/pr-timing-reporter.ts"]] : "list",
   use: {
     baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:8080",
     storageState: storageFilePath(),

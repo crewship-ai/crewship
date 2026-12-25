@@ -1,0 +1,1 @@
+- **Scheduled routine confirmations omitted the version and priority.** Machine output now includes the server’s `pinned_version` and `priority`, including zero priority.

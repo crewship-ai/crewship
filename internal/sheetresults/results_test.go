@@ -359,3 +359,50 @@ func TestUncalculatedLargeWorkbook(t *testing.T) {
 		t.Log(took)
 	}
 }
+
+func TestReached(t *testing.T) {
+	file := testFile(t, "", `<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>A1*2</f><v>2</v></c><c r="C1"><f>SUM(B1:B9)</f><v>2</v></c><c r="D1"><f>E1</f><v>0</v></c><c r="F1"><f>TODAY()</f><v>1</v></c></row>`)
+	for name, c := range map[string]struct {
+		changed []Cell
+		want    string
+	}{
+		"a value":     {[]Cell{{"q4 & MORE", 1, 1}}, "A1 B1 C1 F1"},
+		"an empty":    {[]Cell{{"Q4 & more", 5, 1}}, "D1 E1 F1"},
+		"nothing":     {nil, "F1"},
+		"other sheet": {[]Cell{{"Chart", 1, 1}}, "F1"},
+	} {
+		reached, err := Reached(t.Context(), file, c.changed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, ref := range []string{"A1", "B1", "C1", "D1", "E1", "F1"} {
+			if reached("Q4 & more", ref) {
+				got = append(got, ref)
+			}
+		}
+		if s := strings.Join(got, " "); s != c.want {
+			t.Errorf("%s: %s, want %s", name, s, c.want)
+		}
+	}
+}
+
+func TestRequestCalculation(t *testing.T) {
+	file := testFile(t, `<calcPr calcId="1"/>`, `<row r="1"><c r="A1"><f>1+1</f><v>2</v></c></row>`)
+	out, err := RequestCalculation(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, is := testParts(t, file), testParts(t, out)
+	for name, body := range was {
+		if name == "xl/workbook.xml" {
+			body = strings.Replace(body, `calcId="1"`, `calcId="1" fullCalcOnLoad="1"`, 1)
+		}
+		if is[name] != body {
+			t.Errorf("%s: %s", name, is[name])
+		}
+	}
+	if again, err := RequestCalculation(out); err != nil || !bytes.Equal(again, out) {
+		t.Errorf("asked twice: %v", err)
+	}
+}

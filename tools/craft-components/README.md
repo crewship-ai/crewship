@@ -101,11 +101,15 @@ A Word or Sheet package may be pinned in `tools/craft-components/catalog.txt` on
 when its editor works with the real host (#5362: packages that installed and passed
 every server check never connected in a browser). The required CI job
 `craft-packages-build` joins the packages, which `craft-package` builds one per job,
-and checks them against the catalog;
-`craft-packages` then runs `scripts/ci/craft-package-gate.sh` against the CI server
-binary: a throwaway server (own data directory, `HOME` and port) trusts exactly the
-built pins, the packages are
-installed with `crewship admin instance applications install --file` and turned on,
+and checks them against the catalog. Two required jobs then run
+`scripts/ci/craft-package-gate.sh` with one browser worker each.
+`craft-concurrency` runs `sheet-concurrency.spec.ts` and the Word agent profile
+check. `craft-packages` runs every other spec. Each job checks its completed tests
+against its share of the full Playwright list before reporting success.
+Without `CRAFT_PACKAGE_SHARD` the script runs the full package suite.
+
+Each job starts a throwaway server with its own data directory, `HOME` and port.
+The server trusts exactly the built pins. The packages are installed with `crewship admin instance applications install --file` and turned on,
 and `playwright.craft-packages.config.ts` runs `e2e/craft-packages/` in full headed
 Chromium under Xvfb with software WebGL. For Word and for Sheet it opens a new
 document, takes over editing, types a marker, saves with ctrl+s, reopens it in a
@@ -143,6 +147,15 @@ crewship-heavy scripts/ci/craft-package-gate.sh ./crewship build/craft-component
 `$OUT` holds `server.log`, `seed.log`, `applications.txt`, `report.json` and
 `playwright/` (screenshot, trace and browser console of a failed test).
 Prefix the script with `taskset -c <one CPU>` to approximate a slow CI runner.
+
+When an editor job fails, CI retains the `editor-actions-<job>-<attempt>`
+artifact for one day if trace sanitization succeeds. Each numbered failure
+contains a rebuilt `playwright-actions.zip`. Open it with
+`pnpm exec playwright show-trace` or read `timeline.json` inside the ZIP.
+The timeline lists fixed action names, monotonic start times and durations
+in milliseconds. A null duration means the trace ended before the action
+returned. Raw traces, screenshots, request data, storage state and action
+arguments stay on the runner.
 
 ## Nightly builds
 

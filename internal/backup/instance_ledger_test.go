@@ -3,8 +3,6 @@ package backup_test
 import (
 	"database/sql"
 	"errors"
-	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +12,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
-	"github.com/crewship-ai/crewship/internal/database"
+	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
 func TestInstanceLedgerCreate(t *testing.T) {
@@ -95,17 +93,33 @@ func TestInstanceLedgerRecover(t *testing.T) {
 	})
 }
 
+// Recovery must commit a real schema change. Undo just this migration on
+// a private, unseeded copy, including the triggers attached to other tables.
+// The original upgrade-chain tests still use historical databases.
+func pendingMemberRemovalDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db := testutil.MigratedSQLDB(t)
+	if _, err := db.Exec(`DROP TRIGGER workspace_member_removal_cleared;
+ DROP TRIGGER workspace_member_removal_user_deleted;
+ DROP TABLE workspace_member_removals;`); err != nil {
+		t.Fatal(err)
+	}
+	requirePendingMigration(t, db, 20261213064500, "workspace_member_removals")
+	return db
+}
+
+func requirePendingMigration(t *testing.T, db *sql.DB, version int64, name string) {
+	t.Helper()
+	var removed int64
+	if err := db.QueryRow("DELETE FROM _migrations WHERE version=? AND name=? RETURNING version", version, name).Scan(&removed); err != nil || removed != version {
+		t.Fatalf("make %s pending: version=%d err=%v", name, removed, err)
+	}
+}
+
 // The ledger is readable until the real migration writes its record.
 // A failed final scan must not turn a completed migration into a reported zero.
 func TestInstanceLedgerAfterMigration(t *testing.T) {
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "old.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if err := database.MigrateBefore(t.Context(), db, slog.New(slog.NewTextHandler(io.Discard, nil)), "workspace_member_removals"); err != nil {
-		t.Fatal(err)
-	}
+	db := pendingMemberRemovalDB(t)
 	if _, err := db.Exec(`ALTER TABLE _migrations RENAME TO original_ledger;
  CREATE TABLE _migrations(version INTEGER UNIQUE,name TEXT,applied_at TEXT);
  INSERT INTO _migrations SELECT version,name,applied_at FROM original_ledger;

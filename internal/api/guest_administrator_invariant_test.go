@@ -104,11 +104,8 @@ func TestGuestAdministratorDatabaseInvariant(t *testing.T) {
 func setupGuestAdministratorUpgradeDB(t *testing.T) (*sql.DB, func()) {
 	t.Helper()
 	resetCapabilityCache()
-	db := testutil.NewMemDB(t)
+	db := testutil.BeforeGuestAdministratorInvariant(t)
 	drainBackgroundWork(t)
-	if err := database.MigrateSkipping(t.Context(), db, newTestLogger(), "guest_administrator_invariant"); err != nil {
-		t.Fatal(err)
-	}
 	return db, func() {
 		t.Helper()
 		if err := database.Migrate(t.Context(), db, newTestLogger()); err != nil {

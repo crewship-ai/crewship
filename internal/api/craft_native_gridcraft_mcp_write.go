@@ -104,6 +104,8 @@ func (m *craftNativeAgentManager) gridCraftMCPWrite(ctx context.Context, e *craf
 		return nil, gridCraftMCPPending
 	}
 	reason, parts := gridCraftMCPWriteReason(err)
+	var entry gridCraftEntryRefusal
+	errors.As(err, &entry)
 	var failure *sheetApplyFailureReceipt
 	if reason == CraftSheetReasonEngineFailed || reason == CraftSheetReasonFidelityLoss {
 		failure = sheetApplyFailure(ctx, e, base, err)
@@ -126,7 +128,11 @@ func (m *craftNativeAgentManager) gridCraftMCPWrite(ctx context.Context, e *craf
 	if reason == gridCraftMCPClaimExpired {
 		parts = nil
 	}
-	return gridCraftMCPWriteReply(true, map[string]any{"reason": reason, "parts": parts, "audit_id": audit.ID}), ""
+	reply := map[string]any{"reason": reason, "parts": parts, "audit_id": audit.ID}
+	if entry.why != "" && reason == CraftSheetReasonInvalid {
+		reply["why"] = entry.why
+	}
+	return gridCraftMCPWriteReply(true, reply), ""
 }
 
 // The durable ledger resolves uncertainty even when the run never rebinds.
@@ -215,12 +221,22 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	if signed := craftWorkbookEditSignatures(native); len(signed) != 0 {
 		return zero, sheetApplyPhase(ctx, sheetApplyPlan, &craftsession.FidelityLossError{Parts: signed})
 	}
+	if known, err := craftWorkbookLocksKnown(native); err != nil {
+		return zero, sheetApplyPhase(ctx, sheetApplyPlan, err)
+	} else if !known {
+		return zero, sheetApplyPhase(ctx, sheetApplyPlan, craftNativeChatRefusal{reason: CraftSheetReasonProtected})
+	}
 	active, cancel := context.WithTimeout(ctx, craftNativeChatRunEngineWindow)
 	defer cancel()
 	key := craftsession.HostedWorkbookKey{WorkspaceID: e.grant.Scope.WorkspaceID, PageID: e.grant.Scope.ArtifactID, Version: base, EnginePin: store.EnginePin()}
 	craftsession.RecordWritePhase(active, "hosted_prep", 1, time.Since(started))
 	if !m.gridCraftLists.settle(active) {
 		return zero, sheetApplyPhase(active, sheetApplyOpen, craftsession.ErrBusy)
+	}
+	if run, _ := ctx.Value(gridCraftStructuralKey{}).(*gridCraftStructuralRun); run != nil && run.edit != nil {
+		// Its engine opens the workbook itself, in a process of its own.
+		plan := gridCraftMCPPreparedWrite{commands: json.RawMessage(`[{"command":"structure.workbook","params":{}}]`)}
+		return m.saveGridCraftMCPWrite(ctx, active, e, store, profile, nil, func() {}, call, plan, base, requestID, slug, audit, run, false)
 	}
 	started = time.Now()
 	session, closeSession, err := manager.OpenHostedWriteFromRead(active, key, func() ([]byte, error) { return native, nil })
@@ -302,11 +318,20 @@ func (m *craftNativeAgentManager) saveGridCraftMCPWrite(ctx, active context.Cont
 		clearAddress = plan.address
 	}
 	var notes craftsession.SnapshotNotes
+	var told []string
 	apply := func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
-		return gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan, &notes)
+		return gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan, &notes, &told)
 	}
 	if structural != nil {
 		apply = func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
+			if structural.edit != nil {
+				file, err := structural.edit.apply(ctx, base)
+				var refusal craftNativeChatRefusal
+				if errors.As(err, &refusal) && refusal.reason == CraftSheetReasonProtected {
+					structural.lock = "edit"
+				}
+				return file, err
+			}
 			return gridCraftStructuralApply(ctx, session, closeSession, base, call, plan, structural, &notes)
 		}
 	}
@@ -322,7 +347,7 @@ func (m *craftNativeAgentManager) saveGridCraftMCPWrite(ctx, active context.Cont
 		return zero, err
 	}
 	result := buildChatApplyResult(e, input, receipt, e.tool.requests[requestID], slug, false)
-	result.Warnings = craftUnrefreshedChartWarnings(notes)
+	result.Warnings = append(craftUnrefreshedChartWarnings(notes), told...)
 	return result, nil
 }
 
@@ -534,10 +559,21 @@ func gridCraftMCPMatchingJSON(left, right []byte) bool {
 	return errA == nil && errB == nil && bytes.Equal(a, b)
 }
 
-func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.HostedWriter, closeSession func(), base []byte, call gridCraftMCPToolCall, plan gridCraftMCPPreparedWrite, notes *craftsession.SnapshotNotes) ([]byte, error) {
+func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.HostedWriter, closeSession func(), base []byte, call gridCraftMCPToolCall, plan gridCraftMCPPreparedWrite, notes *craftsession.SnapshotNotes, told *[]string) ([]byte, error) {
 	candidate, err := gridCraftMCPRunAndSnapshot(ctx, session, closeSession, call, plan, notes)
 	if err != nil {
+		if why := gridCraftDateRefusal(call, plan.address, err); told != nil && why != "" {
+			return nil, gridCraftEntryRefusal{why}
+		}
 		return nil, err
+	}
+	// Before the package check: a date read the wrong way can also fail that
+	// one, for the format it brings, and this reason says what to send.
+	// An undo puts back what was there and passes no told.
+	if told != nil {
+		if *told, err = gridCraftEntries(ctx, candidate, call, plan.address); err != nil {
+			return nil, err
+		}
 	}
 	var edits craftWorkbookEdits
 	if !edits.add(plan.address) {

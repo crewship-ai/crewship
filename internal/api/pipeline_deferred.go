@@ -92,19 +92,92 @@ func queuedStartID(workspaceID, pipelineID, key string) string {
 	return "pnd_q" + hex.EncodeToString(sum[:12])
 }
 
-// queuedStartForKey returns the capacity-queued start this Idempotency-Key
-// already created, in any status, or nil.
-func (h *PipelineHandler) queuedStartForKey(ctx context.Context, workspaceID, pipelineID, key string) *pipeline.PendingRun {
-	id := queuedStartID(workspaceID, pipelineID, key)
-	if id == "" || h.db == nil {
-		return nil
+// Keep manual one-time starts separate from capacity retries and other callers.
+func scheduledStartID(workspaceID, pipelineID, userID, key string) string {
+	if key == "" {
+		return ""
 	}
-	pr, err := pipeline.NewPendingRunStore(h.db).Get(ctx, workspaceID, id)
+	sum := sha256.Sum256([]byte(workspaceID + "\x00" + pipelineID + "\x00" + userID + "\x00" + key))
+	return "pnd_s" + hex.EncodeToString(sum[:16])
+}
+
+// Include the requested durations in the durable dispatch key. Recomputing a
+// relative deadline on a retry would move it forward on every attempt.
+func delayedDispatchKey(id string, body runRequestBody) string {
+	if id == "" || body.DelaySeconds <= 0 {
+		return ""
+	}
+	return pipeline.ScheduledFireIdempotencyKey("pending", id, strconv.Itoa(body.DelaySeconds)+"/"+strconv.Itoa(body.TTLSeconds))
+}
+
+// Check both a normal retry and a concurrent winner of the unique insert.
+// Compare only fields that a one-time start actually persists.
+func (h *PipelineHandler) replayScheduledStart(w http.ResponseWriter, r *http.Request, ws, pipelineID, id string, body runRequestBody) bool {
+	pr, err := pipeline.NewPendingRunStore(h.db).Get(r.Context(), ws, id)
 	if err != nil {
-		h.logger.Warn("lookup queued routine start", "error", err)
-		return nil
+		replyInternalError(w, h.logger, "load scheduled start", err)
+		return true
 	}
-	return pr
+	if pr == nil {
+		return false
+	}
+	var tags, metadata, tier string
+	err = h.db.QueryRowContext(r.Context(), `SELECT tags_json, metadata_json, COALESCE(tier_override,''), COALESCE(invoking_user_id,''), COALESCE(triggered_via,''), COALESCE(triggered_by_id,'') FROM pending_runs WHERE workspace_id=? AND id=?`, ws, id).Scan(&tags, &metadata, &tier, &pr.InvokingUserID, &pr.TriggeredVia, &pr.TriggeredByID)
+	if err != nil {
+		replyInternalError(w, h.logger, "check scheduled start", err)
+		return true
+	}
+	at, _ := time.Parse(time.RFC3339, body.FireAt)
+	caller := UserFromContext(r.Context())
+	if caller == nil || caller.ID == "" || pr.InvokingUserID != caller.ID || pr.PipelineID != pipelineID || pr.TriggeredVia != "" || pr.TriggeredByID != "" ||
+		delayedDispatchKey(id, body) != pr.IdempotencyKey || body.FireAt != "" && !at.Equal(pr.FireAt) || body.Priority != pr.Priority || marshalMetadata(body.Inputs) != pr.InputsJSON ||
+		tags != scheduledTags(body.Tags) || metadata != marshalMetadata(body.Metadata) || tier != body.TierOverride ||
+		body.PinnedVersion != nil && (pr.PinnedVersion == nil || *body.PinnedVersion != *pr.PinnedVersion) {
+		replyError(w, http.StatusConflict, "This request ID belongs to a different scheduled start.")
+		return true
+	}
+	switch {
+	case pr.Status == "fired" && pr.FiredRunID == "":
+		writeJSON(w, http.StatusAccepted, map[string]any{"pending_id": pr.ID, "status": "UNKNOWN", "reason": pr.ReasonCode})
+	case pr.Status == "pending":
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"status": "SCHEDULED", "pending_id": pr.ID, "fire_at": pr.FireAt.Format(time.RFC3339Nano),
+			"coalesced": false, "pinned_version": pr.PinnedVersion, "priority": pr.Priority,
+		})
+	default:
+		h.writeKeyedStartReceipt(w, r, *pr)
+	}
+	return true
+}
+
+func scheduledTags(tags []string) string {
+	if len(tags) == 0 {
+		return "[]"
+	}
+	data, _ := json.Marshal(tags)
+	return string(data)
+}
+
+// A failed lookup must never be treated as permission to start fresh.
+func (h *PipelineHandler) replyQueuedStart(w http.ResponseWriter, r *http.Request, ws, pipelineID, id string, body runRequestBody) bool {
+	if id == "" || h.db == nil {
+		return false
+	}
+	pr, err := pipeline.NewPendingRunStore(h.db).Get(r.Context(), ws, id)
+	if err != nil {
+		replyInternalError(w, h.logger, "lookup queued routine start", err)
+		return true
+	}
+	if pr == nil {
+		return false
+	}
+	if h.manualReceiptAllowed(w, r, ws, pipelineID, id, body, true) {
+		pr.InvokingUserID = UserFromContext(r.Context()).ID
+		pr.TriggeredVia = acceptedTriggerSource(body.TriggeredVia)
+		pr.TriggeredByID = body.TriggeredByID
+		h.writeKeyedStartReceipt(w, r, *pr)
+	}
+	return true
 }
 
 // writeKeyedStartReceipt answers a retry whose Idempotency-Key already
@@ -112,9 +185,18 @@ func (h *PipelineHandler) queuedStartForKey(ctx context.Context, workspaceID, pi
 // without a run link yet) → the queued receipt; ran → DEDUPED with its run;
 // ended without running → 409 naming the start, so the caller uses a new
 // key to start again.
-func writeKeyedStartReceipt(w http.ResponseWriter, pr pipeline.PendingRun) {
+func (h *PipelineHandler) writeKeyedStartReceipt(w http.ResponseWriter, r *http.Request, pr pipeline.PendingRun) {
 	switch {
 	case pr.Status == "fired" && pr.FiredRunID != "":
+		matches, err := pipeline.NewPendingRunStore(h.db).MatchesPendingRun(r.Context(), pr, pr.FiredRunID)
+		if err != nil {
+			replyInternalError(w, h.logger, "check dispatched routine receipt", err)
+			return
+		}
+		if !matches {
+			replyError(w, http.StatusConflict, "Start unconfirmed. Please check the run history, then retry with the same key.")
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "DEDUPED", "run_id": pr.FiredRunID, "pending_id": pr.ID})
 	case pr.Status == "pending" || pr.Status == "fired":
 		writeQueuedReceipt(w, pr, false)
@@ -143,9 +225,7 @@ func writeQueuedReceipt(w http.ResponseWriter, pr pipeline.PendingRun, coalesced
 	})
 }
 
-// enqueueDeferredRun parks a delayed/debounced trigger in pending_runs.
-// Always writes the HTTP response (scheduled receipt or error).
-func (h *PipelineHandler) enqueueDeferredRun(w http.ResponseWriter, r *http.Request, workspaceID, invokingUser string, p *pipeline.Pipeline, body runRequestBody, opts deferredOptions) {
+func validDeferral(w http.ResponseWriter, body runRequestBody) bool {
 	// Bound every duration field so a huge value can't overflow the
 	// fire_at/expires_at arithmetic (which would wrap negative and fire
 	// immediately). Reject rather than clamp so the caller sees the limit.
@@ -155,9 +235,30 @@ func (h *PipelineHandler) enqueueDeferredRun(w http.ResponseWriter, r *http.Requ
 	} {
 		if v < 0 || v > maxDeferralSeconds {
 			replyError(w, http.StatusBadRequest, name+" out of range (0.."+strconv.Itoa(maxDeferralSeconds)+"s)")
-			return
+			return false
 		}
 	}
+	if body.FireAt != "" {
+		if _, err := time.Parse(time.RFC3339, body.FireAt); err != nil {
+			replyError(w, http.StatusBadRequest, "fire_at must be an RFC3339 timestamp including timezone offset")
+			return false
+		}
+		if body.DelaySeconds != 0 || body.DebounceKey != "" || body.TTLSeconds != 0 {
+			replyError(w, http.StatusBadRequest, "fire_at cannot be combined with delay, debounce or ttl")
+			return false
+		}
+
+	}
+	return true
+}
+
+// enqueueDeferredRun parks a delayed/debounced trigger in pending_runs.
+// Always writes the HTTP response (scheduled receipt or error).
+func (h *PipelineHandler) enqueueDeferredRun(w http.ResponseWriter, r *http.Request, workspaceID, invokingUser string, p *pipeline.Pipeline, body runRequestBody, opts deferredOptions) {
+	if !validDeferral(w, body) {
+		return
+	}
+	explicitPin := body.PinnedVersion
 	now := time.Now().UTC()
 
 	// fire_at: a debounce trigger fires window-seconds after the latest
@@ -167,10 +268,6 @@ func (h *PipelineHandler) enqueueDeferredRun(w http.ResponseWriter, r *http.Requ
 		at, err := time.Parse(time.RFC3339, body.FireAt)
 		if err != nil || !at.After(now) || at.After(now.AddDate(2, 0, 0)) {
 			replyError(w, http.StatusBadRequest, "fire_at must be a future RFC3339 timestamp within two years, including timezone offset")
-			return
-		}
-		if body.DelaySeconds != 0 || body.DebounceKey != "" || body.TTLSeconds != 0 {
-			replyError(w, http.StatusBadRequest, "fire_at cannot be combined with delay, debounce or ttl")
 			return
 		}
 		fireAt = at.UTC()
@@ -198,18 +295,8 @@ func (h *PipelineHandler) enqueueDeferredRun(w http.ResponseWriter, r *http.Requ
 		debounceMaxAt = &m
 	}
 
-	inputsJSON := "{}"
-	if len(body.Inputs) > 0 {
-		if b, err := json.Marshal(body.Inputs); err == nil {
-			inputsJSON = string(b)
-		}
-	}
-	tagsJSON := "[]"
-	if len(body.Tags) > 0 {
-		if b, err := json.Marshal(body.Tags); err == nil {
-			tagsJSON = string(b)
-		}
-	}
+	inputsJSON := marshalMetadata(body.Inputs)
+	tagsJSON := scheduledTags(body.Tags)
 
 	// Pin the definition that passed preflight, not a concurrently changed
 	// HEAD. Every deferral needs this, not only the one-time start (#2500):
@@ -252,21 +339,22 @@ func (h *PipelineHandler) enqueueDeferredRun(w http.ResponseWriter, r *http.Requ
 		reasonCode = "routine_capacity"
 	}
 	stored, err := store.EnqueueChecked(r.Context(), pipeline.PendingRun{
-		ReasonCode:    reasonCode,
-		PinnedVersion: body.PinnedVersion,
-		ID:            id,
-		WorkspaceID:   workspaceID,
-		PipelineID:    p.ID,
-		PipelineSlug:  p.Slug,
-		InputsJSON:    inputsJSON,
-		TagsJSON:      tagsJSON,
-		MetadataJSON:  marshalMetadata(body.Metadata),
-		TierOverride:  body.TierOverride,
-		Priority:      body.Priority,
-		DebounceKey:   body.DebounceKey,
-		FireAt:        fireAt,
-		ExpiresAt:     expiresAt,
-		DebounceMaxAt: debounceMaxAt,
+		IdempotencyKey: delayedDispatchKey(opts.id, body),
+		ReasonCode:     reasonCode,
+		PinnedVersion:  body.PinnedVersion,
+		ID:             id,
+		WorkspaceID:    workspaceID,
+		PipelineID:     p.ID,
+		PipelineSlug:   p.Slug,
+		InputsJSON:     inputsJSON,
+		TagsJSON:       tagsJSON,
+		MetadataJSON:   marshalMetadata(body.Metadata),
+		TierOverride:   body.TierOverride,
+		Priority:       body.Priority,
+		DebounceKey:    body.DebounceKey,
+		FireAt:         fireAt,
+		ExpiresAt:      expiresAt,
+		DebounceMaxAt:  debounceMaxAt,
 		// Carry the triggering user so a notify step's `to: trigger` in the
 		// deferred run reaches the person who scheduled it, not a workspace
 		// notice (issue #842 Phase 1). Empty for service/token triggers.
@@ -283,8 +371,12 @@ func (h *PipelineHandler) enqueueDeferredRun(w http.ResponseWriter, r *http.Requ
 	if err != nil && opts.id != "" {
 		// The key's start already exists (written by another request with
 		// the same key): answer with it instead of failing.
-		if existing, gerr := store.Get(r.Context(), workspaceID, opts.id); gerr == nil && existing != nil {
-			writeKeyedStartReceipt(w, *existing)
+		if !opts.queuedForCapacity {
+			body.PinnedVersion = explicitPin
+			if h.replayScheduledStart(w, r, workspaceID, p.ID, opts.id, body) {
+				return
+			}
+		} else if h.replyQueuedStart(w, r, workspaceID, p.ID, opts.id, body) {
 			return
 		}
 	}

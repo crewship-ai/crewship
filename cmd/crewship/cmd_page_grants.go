@@ -70,10 +70,11 @@ type pageGrantsJSON struct {
 
 // pageGrantWriteBody is the PUT body.
 type pageGrantWriteBody struct {
-	SubjectType string   `json:"subject_type" yaml:"subject_type"`
-	Subject     string   `json:"subject" yaml:"subject"`
-	Level       string   `json:"level" yaml:"level"`
-	Panels      []string `json:"panels,omitempty" yaml:"panels,omitempty"`
+	ReplaceLevels []string `json:"replace_levels,omitempty" yaml:"replace_levels,omitempty"`
+	SubjectType   string   `json:"subject_type" yaml:"subject_type"`
+	Subject       string   `json:"subject" yaml:"subject"`
+	Level         string   `json:"level" yaml:"level"`
+	Panels        []string `json:"panels,omitempty" yaml:"panels,omitempty"`
 }
 
 // ── grant ──────────────────────────────────────────────────────────────────
@@ -96,6 +97,10 @@ var pageGrantCmd = &cobra.Command{
   crewship page grant fleet-201 --crew lookout --level read
   crewship page grant fleet-201 --user ada@example.com --level write
   crewship page grant fleet-201 --everyone --level read
+  crewship page grant fleet-201 --user user-id --level read --replace
+
+By default grants are additive. --replace changes an existing direct user grant
+by ID and verifies it. Crew, folder, workspace and producer access can still apply.
 
 --everyone grants to every current member of the workspace, including anyone
 who joins later, and carries read, comment or write: produce names a producer,
@@ -165,7 +170,14 @@ with you. "crewship page grants <slug>" shows which rows are still live.`,
 			return err
 		}
 		body := pageGrantWriteBody{SubjectType: subjectType, Subject: subject, Level: level, Panels: panels}
-		resp, err := client.Put("/api/v1/pages/"+pagePathEscape(args[0])+"/grants", body)
+		path := "/api/v1/pages/" + pagePathEscape(args[0]) + "/grants"
+		if replace, _ := cmd.Flags().GetBool("replace"); replace {
+			if subjectType != "user" || level == "produce" {
+				return cli.WithExitCode(errors.New("--replace requires --user ID and read, comment or write"), cli.ExitValidation)
+			}
+			return replacePageUserGrant(client, path, args[0], body)
+		}
+		resp, err := client.Put(path, body)
 		if err != nil {
 			return err
 		}
@@ -417,6 +429,7 @@ func init() {
 	}
 	pageGrantCmd.SetFlagErrorFunc(pageGrantFlagError)
 	pageRevokeCmd.SetFlagErrorFunc(pageGrantFlagError)
+	pageGrantCmd.Flags().Bool("replace", false, "Replace and verify an existing direct user level by user ID")
 	pageGrantCmd.Flags().String("level", "", `What is granted: "read", "comment", "propose" (agents; the default for --agent), "produce" or "write"`)
 	pageGrantCmd.Flags().StringSlice("panels", nil,
 		"Panel ids a produce grant covers (comma-separated, or repeat the flag); omit to cover every panel")
@@ -426,4 +439,138 @@ func init() {
 	pageCmd.AddCommand(pageGrantCmd)
 	pageCmd.AddCommand(pageRevokeCmd)
 	pageCmd.AddCommand(pageGrantsCmd)
+}
+
+// Older servers ignore replace_levels. Verify the complete direct set even after a successful PUT.
+func replacePageUserGrant(client *cli.Client, path, slug string, body pageGrantWriteBody) error {
+	var producer string
+	read := func() ([]byte, map[string]bool, error) {
+		resp, err := client.Get(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer resp.Body.Close()
+		if err := pageCheckError(resp); err != nil {
+			return nil, nil, err
+		}
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, nil, err
+		}
+		var doc pageGrantsJSON
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return nil, nil, err
+		}
+		held := map[string]bool{}
+		producer = ""
+		for _, g := range doc.Grants {
+			if g.SubjectType == "user" && g.SubjectID == body.Subject && g.Level == "produce" {
+				producer = "all panels"
+				if len(g.Panels) > 0 {
+					producer = strings.Join(g.Panels, ", ")
+				}
+				if !g.Live {
+					producer += " (inactive)"
+				}
+			}
+			if g.SubjectType == "user" && g.SubjectID == body.Subject && (g.Level == "read" || g.Level == "comment" || g.Level == "write") {
+				held[g.Level] = g.Live
+			}
+		}
+		return raw, held, nil
+	}
+	raw, held, err := read()
+	if err != nil {
+		return err
+	}
+	if len(held) == 0 {
+		return cli.WithExitCode(errors.New("no direct grant for that user ID. Check page grants first"), cli.ExitValidation)
+	}
+	if len(held) != 1 || !held[body.Level] {
+		for _, level := range []string{"read", "comment", "write"} {
+			if _, ok := held[level]; ok {
+				body.ReplaceLevels = append(body.ReplaceLevels, level)
+			}
+		}
+		resp, putErr := client.Put(path, body)
+		if putErr == nil {
+			putErr = pageCheckError(resp)
+			resp.Body.Close()
+		}
+		raw, held, err = read()
+		if resp != nil && putErr != nil && resp.StatusCode < 500 && resp.StatusCode != 408 {
+			return putErr
+		}
+		if err != nil {
+			return fmt.Errorf("could not verify the change. Check page grants: %w", err)
+		}
+		if len(held) != 1 || !held[body.Level] {
+			return errors.New("could not verify a single live direct level. Older servers may keep both grants. Check page grants before retrying")
+		}
+	}
+	effective := pageEffectiveUserLevel(client, strings.TrimSuffix(path, "/grants")+"/access", body.Subject)
+	f := newFormatter()
+	switch f.Format {
+	case "json", "yaml", "ndjson":
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return err
+		}
+		doc["effective_level"], _ = json.Marshal(effective)
+		raw, err = json.Marshal(doc)
+		if err != nil {
+			return err
+		}
+		return pageEmitMachine(f, raw, "{}")
+	}
+	fmt.Printf("Verified direct %s access on %s for user/%s. Effective access: %s.\n", body.Level, slug, body.Subject, effective)
+	if producer != "" {
+		fmt.Printf("Direct produce grant: %s.\n", producer)
+	}
+	return nil
+}
+
+// The access endpoint combines all paths visible to the caller.
+func pageEffectiveUserLevel(client *cli.Client, path, id string) string {
+	q := url.Values{"limit": {"1000"}}
+	for pages := 0; pages < 20; pages++ {
+		resp, err := client.Get(path + "?" + q.Encode())
+		if err != nil {
+			break
+		}
+		var doc struct {
+			Subjects []struct {
+				Type        string                             `json:"subject_type" yaml:"subject_type"`
+				ID          string                             `json:"subject_id" yaml:"subject_id"`
+				Permissions struct{ Read, Comment, Edit bool } `json:"effective_permissions" yaml:"effective_permissions"`
+			} `json:"subjects" yaml:"subjects"`
+			Next string `json:"next_cursor" yaml:"next_cursor"`
+		}
+		err = pageCheckError(resp)
+		if err == nil {
+			err = json.NewDecoder(resp.Body).Decode(&doc)
+		}
+		resp.Body.Close()
+		if err != nil {
+			break
+		}
+		for _, s := range doc.Subjects {
+			if s.Type != "user" || s.ID != id {
+				continue
+			}
+			switch {
+			case s.Permissions.Edit:
+				return "write"
+			case s.Permissions.Comment:
+				return "comment"
+			case s.Permissions.Read:
+				return "read"
+			}
+		}
+		if doc.Next == "" {
+			break
+		}
+		q.Set("cursor", doc.Next)
+	}
+	return "unknown"
 }

@@ -218,13 +218,7 @@ func TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary(t *testing.T)
 	if resolver.calls.Load() != 1 || runtime.starts.Load() != starts {
 		t.Fatal("replay touched runtime/run admission")
 	}
-	binary := filepath.Join(dir, "crewship")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./cmd/crewship")
-	build.Dir = "../.."
-	build.Env = nestedGoBuildEnv(t)
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("actual binary build:%s %v", out, err)
-	}
+	binary := apiCLIBinary(t)
 	config := filepath.Join(dir, "cli.yaml")
 	if err := os.WriteFile(config, []byte(fmt.Sprintf("server: %s\nworkspace: submission-replay\ntoken: %s\n", host.URL, bearer)), 0600); err != nil {
 		t.Fatal(err)

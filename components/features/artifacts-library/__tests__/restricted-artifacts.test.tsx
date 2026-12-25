@@ -1,4 +1,7 @@
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "guest" } } }) }))
+import { SharedArtifactPreview } from "../shared-artifact-preview"
 import React from "react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { RestrictedArtifacts } from "../restricted-artifacts"
@@ -6,7 +9,7 @@ import PagesPage from "@/app/(dashboard)/pages/page"
 import { answerConfirm, mountConfirmHost } from "@/components/ui/__tests__/confirm-test-utils"
 
 const api = vi.hoisted(() => vi.fn())
-vi.mock("@/lib/api-fetch", () => ({ apiFetch: api, broadcastSessionExpired: vi.fn() }))
+vi.mock("@/lib/api-fetch", () => ({ apiFetch: api, AUTH_EVENT: "test-auth", broadcastSessionExpired: vi.fn() }))
 const workspace = vi.hoisted(() => ({ mode: "restricted" }))
 vi.mock("@/hooks/use-workspace", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/hooks/use-workspace")>(),
@@ -16,7 +19,7 @@ vi.mock("@/components/features/pages/pages-layout", () => ({ PagesLayout: () => 
 const nav = vi.hoisted(() => ({ replace: vi.fn() }))
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: nav.replace, push: vi.fn() }), useSearchParams: () => new URLSearchParams(), usePathname: () => window.location.pathname }))
 function Allowed() { return <RestrictedArtifacts workspaceId="workspace" focus="allowed" hrefFor={slug => `/artifacts?item=${slug}`} homeHref="/artifacts" /> }
-afterEach(() => { cleanup(); api.mockReset(); nav.replace.mockReset(); vi.restoreAllMocks();  workspace.mode = "restricted" })
+afterEach(() => { cleanup(); sessionStorage.clear(); api.mockReset(); nav.replace.mockReset(); vi.restoreAllMocks();  workspace.mode = "restricted" })
 const catalog = [{ id: "page-allowed", slug: "allowed", name: "Allowed Page", publication: 7, actions: [{ intent_hash: "frozen-intent", panel_id: "panel", id: "work", label: "Allowed action", inputs: [{ name: "task", type: "text", required: true }], confirm: { title: "Confirm work", body: "Run this declared action?" } }] }]
 const key = JSON.stringify(["page-allowed", "panel", "work", "frozen-intent"])
 function response(body: unknown, status = 200) { return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }) }
@@ -322,6 +325,7 @@ it("opens only the catalog pin in the sandbox and removes the entire preview aft
   const visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
   fireEvent(document, new Event("visibilitychange"))
   await screen.findByText("This artifact isn’t part of your access")
+  expect(screen.getByText("Check your workspace or ask the sender for a link you can open.")).toBeVisible()
   expect(document.body.innerHTML).not.toContain(share.name)
   expect(document.querySelector("iframe")).toBeNull()
   expect(api.mock.calls.map(([url]) => url)).toEqual([directory, detail, directory])
@@ -374,4 +378,62 @@ it("retains the generic Guest preview notice for slides", async () => {
   render(guest(share.id))
   await screen.findByText("This artifact has no preview available for guests.")
   expect(document.querySelector("iframe")).toBeNull()
+})
+
+it("checks an interrupted run after reload without another submission", async () => {
+  let complete = false
+  api.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/restricted-pages?include_shared=true")) return response(catalog)
+    if (init?.method === "POST") return response({ run_id: "resume-me", status: "SCHEDULED" }, 202)
+    if (url.endsWith("/restricted-routine-runs/resume-me")) return complete
+      ? response({ run_id: "resume-me", status: "completed", step_outputs: { answer: "Recovered result" } })
+      : response({}, 503)
+    throw new Error("Unexpected request")
+  })
+  mountConfirmHost()
+  const page = render(<Allowed />)
+  await screen.findByRole("option", { name: "Allowed action" })
+  fireEvent.change(screen.getByRole("combobox", { name: "Action" }), { target: { value: key } })
+  fireEvent.change(screen.getByRole("textbox", { name: "task" }), { target: { value: "private input" } })
+  fireEvent.click(screen.getByRole("button", { name: "Run action" }))
+  await screen.findByRole("alertdialog")
+  await answerConfirm("Run action")
+  await screen.findByRole("button", { name: "Check status" })
+  expect(screen.getByRole("button", { name: "Run action" })).toBeDisabled()
+  expect(JSON.stringify(sessionStorage)).not.toContain("private input")
+  page.unmount()
+  render(<Allowed />)
+  const retry = await screen.findByRole("button", { name: "Check status" })
+  expect(screen.getByRole("button", { name: "Run action" })).toBeDisabled()
+  complete = true
+  fireEvent.click(retry)
+  await screen.findByText("Recovered result")
+  expect(api.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1)
+  expect(JSON.stringify(sessionStorage)).not.toContain("resume-me")
+})
+
+it.each([true, false])("opens a shared App with read-only questions and no writes (full=%s)", async full => {
+  const app = { schema_version: 1, title: "Work", screens: [{ id: "week", title: "Week", blocks: [
+    { id: "intro", type: "text", content: [{ paragraph: "Welcome" }] },
+    { id: "visit", type: "form", title: "New visit", collection: "rows", submit: "Save visit", fields: [{ name: "house", label: "House", kind: "text" }] },
+    { id: "wishes", type: "form", title: "Wishes", answers: true, fields: [{ name: "style", label: "Style", kind: "text" }] },
+  ] }] }
+  if (!full) api.mockResolvedValueOnce(response([share]))
+  api.mockResolvedValueOnce(response({ ...pinned, manifest: { version: 2, entrypoint: "app.json", files: [
+    { path: "app.json", media_type: "application/json", content: JSON.stringify(app) },
+    { path: "dashboard.json", media_type: "application/json", content: JSON.stringify({ schema_version: 1, collections: ["rows"] }) },
+  ] } }))
+  render(<QueryClientProvider client={new QueryClient()}>
+    {full ? <SharedArtifactPreview workspaceId="workspace" id={share.id} name={share.name} version={2} full onDenied={vi.fn()} /> : guest(share.id)}
+  </QueryClientProvider>)
+  expect(await screen.findByText("You can view this App. You can’t submit answers here.")).toBeVisible()
+  expect(screen.getByText("Read only · Version 2")).toBeVisible()
+  const question = await screen.findByLabelText("Style", {}, { timeout: 5000 })
+  expect(question).toBeDisabled()
+  expect(screen.getByText("Welcome")).toBeVisible()
+  expect(screen.queryByText(/your client|New visit|House/i)).toBeNull()
+  expect(screen.queryByRole("button", { name: /save|send|submit/i })).toBeNull()
+  fireEvent.keyDown(question, { key: "Enter" })
+  expect(screen.queryByText(/^(saved|sent|submitted)[.!]?$/i)).toBeNull()
+  expect(api.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(full ? ["GET"] : ["GET", "GET"])
 })

@@ -18,6 +18,7 @@ const WORKSPACE_ITEMS = [
   "General",
   "Crew links",
   "Members",
+  "Access overview",
   "Access & Secrets",
   "Audit Log",
 ]
@@ -71,6 +72,15 @@ describe("SettingsNav visibility by role", () => {
     cleanup()
     renderNav("ADMIN")
     expect(row("Audit Log")).toBeTruthy()
+  })
+
+  // Another person's access is for OWNER and ADMIN; the server 404s the rest.
+  it("offers Access overview to an OWNER and an ADMIN only", () => {
+    for (const [role, visible] of [["OWNER", true], ["ADMIN", true], ["MANAGER", false], ["MEMBER", false], ["VIEWER", false], [null, false]] as const) {
+      cleanup()
+      renderNav(role)
+      expect(row("Access overview") !== null, String(role)).toBe(visible)
+    }
   })
 
   it("offers no row for a section that moved, at any role", () => {
@@ -324,7 +334,7 @@ describe("SettingsNav — nested pages", () => {
   it("lists the workspace sections in order, Members right after Crew links", () => {
     renderNav("OWNER")
     const labels = Array.from(document.querySelectorAll("nav [role=button]")).map((el) => el.getAttribute("aria-label"))
-    expect(labels.slice(labels.indexOf("General"))).toEqual(["General", "Crew links", "Members", "Access & Secrets", "Audit Log"])
+    expect(labels.slice(labels.indexOf("General"))).toEqual(["General", "Crew links", "Members", "Access overview", "Access & Secrets", "Audit Log"])
   })
 
   it("opens Members as its own page, with the chevron a nested page carries", () => {

@@ -54,11 +54,11 @@ func TestBuildStorageCheck(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			check := buildStorageCheck{
 				dataDir: func(context.Context) string { return tt.dataDir },
-				dockerRoot: func(context.Context) (string, error) {
+				imageUsage: func(context.Context) (diskusage.Stats, error) {
 					if !tt.dockerKnown {
-						return "", errors.New("not measurable")
+						return diskusage.Stats{}, errors.New("not measurable")
 					}
-					return tt.dockerRoot, nil
+					return diskusage.Stats{Path: tt.dockerRoot, FreeBytes: tt.free[tt.dockerRoot]}, tt.probeErr[tt.dockerRoot]
 				},
 				usage: func(path string) (diskusage.Stats, error) {
 					if err := tt.probeErr[path]; err != nil {
@@ -232,8 +232,10 @@ func TestBuildStorageUnknownIsReportedAndDoesNotProbeWrongFilesystem(t *testing.
 	t.Parallel()
 	reported := map[string]error{}
 	check := buildStorageCheck{
-		dataDir:       func(context.Context) string { return "/data" },
-		dockerRoot:    func(context.Context) (string, error) { return "", errors.New("containerd store path unknown") },
+		dataDir: func(context.Context) string { return "/data" },
+		imageUsage: func(context.Context) (diskusage.Stats, error) {
+			return diskusage.Stats{}, errors.New("containerd store path unknown")
+		},
 		dockerMinFree: 4 << 30,
 		usage: func(p string) (diskusage.Stats, error) {
 			if p != "/data" {
@@ -298,14 +300,14 @@ func TestPodmanGraphRootDiagnostic(t *testing.T) {
 			var diagnostic error
 			check := buildStorageCheck{
 				dockerMinFree: defaultBuildMinFreeBytes,
-				dockerRoot: func(ctx context.Context) (string, error) {
+				imageUsage: func(ctx context.Context) (diskusage.Stats, error) {
 					dir, err := measurableDockerRoot(ctx, tt.host, func(context.Context) (dockerprovider.DaemonStorageInfo, error) {
 						return dockerprovider.DaemonStorageInfo{RootDir: tt.dir, Driver: tt.driver}, nil
 					}, func(string) error { return tt.probeErr })
 					if dir != "" || err == nil {
 						t.Fatalf("reclaim probe returned %q, %v", dir, err)
 					}
-					return dir, err
+					return diskusage.Stats{}, err
 				},
 				usage: func(path string) (diskusage.Stats, error) {
 					if path != diskusage.CoveringMount(tt.mounts, root) || (!tt.wantHint && tt.usageErr == nil) {
@@ -326,5 +328,23 @@ func TestPodmanGraphRootDiagnostic(t *testing.T) {
 				t.Fatalf("unexpected diagnostic: %v", diagnostic)
 			}
 		})
+	}
+}
+
+func TestBuildStorageUsesVerifiedImageSample(t *testing.T) {
+	calls := 0
+	check := buildStorageCheck{
+		dockerMinFree: 4 << 30,
+		imageUsage: func(context.Context) (diskusage.Stats, error) {
+			calls++
+			return diskusage.Stats{Path: "/", TotalBytes: 100 << 30, FreeBytes: 1 << 30}, nil
+		},
+		usage: func(string) (diskusage.Stats, error) {
+			t.Fatal("second path lookup could measure a different mount")
+			return diskusage.Stats{}, nil
+		},
+	}
+	if err := check.check(t.Context()); !errors.Is(err, ErrBuildStorage) || calls != 1 {
+		t.Fatalf("calls=%d err=%v", calls, err)
 	}
 }

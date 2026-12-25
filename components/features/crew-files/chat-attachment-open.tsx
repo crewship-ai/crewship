@@ -1,8 +1,10 @@
 "use client"
+import { useLongWait } from "@/hooks/use-long-wait"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react"
 import { ArrowLeft, Download, ExternalLink, History, Maximize2, Minimize2, Pencil, Share2 } from "lucide-react"
 
+import { AgentActivityLine } from "@/components/features/pages/agent-activity-line"
 import { Button } from "@/components/ui/button"
 import { useDocumentsAvailability } from "@/hooks/use-documents-availability"
 import { usePage } from "@/hooks/use-pages"
@@ -21,7 +23,9 @@ import { ChatAttachmentPreview } from "./attachment-preview"
 import { fileKindIcon } from "./file-kind"
 import { hasReadableView, ReadableDocument } from "./readable-document"
 
-type Props = {
+type CloseRequest = { requestCloseRef?: Ref<(afterClose: () => void) => void> }
+
+type Props = CloseRequest & {
   att: ChatAttachment
   workspaceId: string
   agentId: string
@@ -57,7 +61,7 @@ export function sheetPanelFor(panel: SheetPanelValue | null, app: ChatCraftApp |
  * turned on; its line says that editing is what is off. The rest have no
  * Craft application.
  */
-export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
+export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
   const app = chatCraftApp(att.filename)
   const availability = useDocumentsAvailability(workspaceId)
   const ready = app?.opens ? craftAppReady(app, availability) : false
@@ -74,13 +78,18 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expande
   const current = result?.key === key ? result : null
   // P2a: the workbook goes to the Sheet panel beside the chat (one editor per document in this tab); Files closes.
   const panel = useSheetPanel()
+  const remember = panel?.chatId === att.chatId ? panel.rememberAttachment : undefined
+  useEffect(() => {
+    if (current?.pageId) remember?.(att.id, current.pageId)
+  }, [att.id, current?.pageId, remember])
   const handTo = sheetPanelFor(panel, app, att.chatId, current?.pageId)
   const handed = useRef<string | null>(null)
   useEffect(() => {
     if (!handTo?.openFile || !current?.pageId || handed.current === key) return
     handed.current = key
-    handTo.openFile(current.pageId, { chatId: att.chatId, attachmentId: att.id, filename: att.filename, agentId, edited: Boolean(att.modifiedAt) })
-    onClose()
+    const pending = handTo.openFile(current.pageId, { chatId: att.chatId, attachmentId: att.id, filename: att.filename, agentId, edited: Boolean(att.modifiedAt) })
+    if (pending) void pending.then(result => { if (result === "close") onClose() })
+    else onClose()
   }, [handTo, current?.pageId, key]) // eslint-disable-line react-hooks/exhaustive-deps -- once per file
 
   if (!app) return <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} />
@@ -91,8 +100,11 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expande
   if (ready === false && !availability.isError && isCraftFileApp(app.id) && availability.applications?.[app.id] === "open") return fallback(`${app.label} isn’t available on this server — showing a preview`)
   if (ready === false) return fallback(availability.isError ? `${app.label} couldn’t be confirmed — showing a preview` : `${app.label} isn’t turned on — showing a preview`)
   if (current?.reason) return fallback(current.reason)
-  if (handTo) return <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>
-  return <ChatCraftDocument att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
+  if (handTo) return <div className="flex items-center gap-2 p-4">
+    <Button type="button" variant="ghost" size="icon" aria-label="Close document" onClick={onClose} className="size-8 shrink-0 coarse:size-[44px]"><ArrowLeft className="size-4" aria-hidden /></Button>
+    <OpeningLabel label={app.label} className="text-sm text-muted-foreground" />
+  </div>
+  return <ChatCraftDocument requestCloseRef={requestCloseRef} att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
     expanded={expanded} onExpandedChange={onExpandedChange} navigate={navigate} />
 }
 
@@ -100,20 +112,22 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expande
  * A document the agent made or changed in this chat, beside the chat: the same editor and leave routine as a
  * chat file's document. It has no chat file behind it, so it links to its place in Artifacts instead.
  */
-export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose }: { pageId: string; chatId: string; workspaceId: string; agentId: string; onClose: () => void }) {
+export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose, requestCloseRef }: CloseRequest & { pageId: string; chatId: string; workspaceId: string; agentId: string; onClose: () => void }) {
   const { page, loading, notFound } = usePage(workspaceId, `@${pageId}`)
+  const opening = loading && !notFound
+  const showOpening = useLongWait(opening)
   const app = craftApp(page?.nativeCraftApplication)
   if (!page || !app) return <div className="flex min-h-0 flex-1 flex-col bg-background">
     <header className="flex h-12 shrink-0 items-center border-b px-2">
       <Button type="button" variant="ghost" size="icon" aria-label="Close document" onClick={onClose} className="size-8 shrink-0 coarse:size-[44px]"><ArrowLeft className="size-4" aria-hidden /></Button>
     </header>
-    <p role="status" className="p-4 text-sm text-muted-foreground">{loading && !notFound ? "Opening…" : "This document is not available."}</p>
+    <p role="status" className={opening && !showOpening ? "sr-only" : "p-4 text-sm text-muted-foreground"}>{opening ? "Opening…" : "This document is not available."}</p>
   </div>
-  return <ChatCraftDocument name={page.name || page.slug || app.label} chatId={chatId} app={{ id: app.id, label: app.label }} workspaceId={workspaceId} agentId={agentId}
+  return <ChatCraftDocument requestCloseRef={requestCloseRef} name={page.name || page.slug || app.label} chatId={chatId} app={{ id: app.id, label: app.label }} workspaceId={workspaceId} agentId={agentId}
     pageId={pageId} onClose={onClose} expanded={false} navigate={href => window.location.assign(href)} />
 }
 
-function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageId, onClose, expanded, onExpandedChange, navigate }: {
+function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageId, onClose, requestCloseRef, expanded, onExpandedChange, navigate }: CloseRequest & {
   /** The chat file behind the document; absent for a document the agent made. */
   att?: ChatAttachment; name: string; chatId: string
   app: { id: string; label: string }; workspaceId: string; agentId: string; pageId?: string; onClose: () => void
@@ -131,7 +145,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
   // P1b: the document this chat's next message is sent beside — the file at once, its page and version once the
   // editor shows them. A claim the server checks; it never lets the agent change the document.
   useReportOpenDocument(chatId, { attachment_id: att?.id, page_id: pageId, version: reading ? versionNumber(readVersion) : status?.ready ? versionNumber(status.version) : undefined,
-    format, view: status?.ready && status.editing ? "editing" : "viewing" })
+    format, view: status?.ready && status.editing ? "editing" : "viewing" }, name)
   // What the leave question calls it: "Leave this Sheet?", otherwise "Leave this document?".
   const what = app.id === "gridcraft" ? "Sheet" : "document"
   // The editor's own leave routine, the same for every Craft editor: Sheet and Word finish the save, wait for the
@@ -148,20 +162,20 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
   // A version saved here, before the attachment list caught up: the original upload is then a separate download.
   const [savedHere, setSavedHere] = useState(false)
   const edited = Boolean(att?.modifiedAt) || savedHere
-  const back = async () => {
+  const back = async (closed = onClose) => {
     if (leaving) return
     setKept(null)
     const leave = leaveRef.current
     if (!leave) {
       if (dirty && !(await confirmLeaveUnsavedSheet(what))) return
-      onClose()
+      closed()
       return
     }
     setLeaving(true)
     let outcome: NativeLeaveOutcome
     try { outcome = await leave() } catch { outcome = { state: "unsaved", reason: "local-only" } } finally { setLeaving(false) }
     // Saved and released, or saved with the release left to a keepalive and the lease's expiry: close.
-    if (nativeLeaveCloses(outcome)) { onClose(); return }
+    if (nativeLeaveCloses(outcome)) { closed(); return }
     if (outcome.state === "busy") { setKept("Still finishing a change. The document stays open."); return }
     // Real unsaved work: the save was not confirmed, or a change exists only in this browser. The editor stays
     // with its local draft and the save state; leaving anyway is the person's explicit choice.
@@ -169,8 +183,10 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       : outcome.reason === "save-refused" ? "Not saved: the editor can’t save your last change, as its notice says. Leaving loses it. The document stays open."
       : outcome.reason === "not-saved-in-app" ? `Your changes are not saved yet. Save in ${app.label} to keep them, or leave without saving. The document stays open.`
       : "Some changes are only in this browser. The document stays open.")
-    if (await confirmLeaveUnsavedSheet(what)) { setKept(null); onClose() }
+    if (await confirmLeaveUnsavedSheet(what)) { setKept(null); closed() }
   }
+  // A refused switch must not run when the user closes the document later.
+  useImperativeHandle(requestCloseRef, () => closed => { void back(closed) })
   const share = async () => {
     if (!pageId || !att) return
     setSharing(true); setMessage(null)
@@ -217,13 +233,16 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       <span className="min-w-0 flex-1">{kept}</span>
       <Button type="button" size="xs" variant="outline" disabled={leaving} onClick={() => void back()} className="coarse:min-h-[44px]">Try again</Button>
     </div>}
+    {reading && pageId && <div role="group" aria-label="Document activity" className="h-7 shrink-0 truncate px-3 py-1">
+      <AgentActivityLine key={pageId} text={versionNumber(readVersion) ? `Showing version ${readVersion}` : undefined} />
+    </div>}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
       {pageId && reading
         ? <ReadableDocument key={pageId} workspaceId={workspaceId} pageId={pageId} applicationId={app.id} name={name} onVersion={setReadVersion} onUnavailable={() => setReading(false)} />
         : pageId
         ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fileName={att && isCraftFileApp(app.id) ? att.filename : undefined} fallback={null} onStatus={setStatus} leaveRef={leaveRef}
             onSaved={version => { if (version !== "1") setSavedHere(true); if (att) announceChatAttachments(chatId) }} />
-        : <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>}
+        : <OpeningLabel label={app.label} className="p-4 text-sm text-muted-foreground" />}
     </div>
   </section>
 }
@@ -232,4 +251,9 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
 function fileFormat(name: string): string | undefined {
   const dot = name.lastIndexOf(".")
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : undefined
+}
+
+function OpeningLabel({ label, className }: { label: string; className: string }) {
+  const visible = useLongWait(true)
+  return <p role="status" data-testid="chat-attachment-opening" className={visible ? className : "sr-only"}>Opening in {label}…</p>
 }

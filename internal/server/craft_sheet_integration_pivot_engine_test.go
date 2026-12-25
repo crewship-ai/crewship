@@ -29,7 +29,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == craftsession.WorkerFlag {
 		os.Exit(craftengine.WorkerMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
-	os.Exit(m.Run())
+	os.Exit(runSheetTests(m))
 }
 
 // sitPivotWorkbook is a synthetic xlsx: sheet L (Name, Status; 8 rows), sheet Other (Code; 2 rows)

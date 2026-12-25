@@ -1,4 +1,5 @@
 "use client"
+import { useLongWait } from "@/hooks/use-long-wait"
 import { useCallback, useEffect, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 import { createNativeDocumentClient } from "@/lib/mooring/native-document-client"
@@ -27,6 +28,7 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
   const workspaceId = cards ?? viewer?.workspaceId
   const reference = activity.slug ?? activity.pageId
   const { page, loading, notFound } = usePage(workspaceId, reference)
+  const showLoading = useLongWait(loading)
   const panel = useSheetPanel()
   const pick = useSheetPick()
   // Opens beside the chat the first time the agent changes this Sheet in the
@@ -67,8 +69,10 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
   }
   if (loading) {
     return <div className={CRAFT_CHAT_CARD} aria-busy="true" aria-label="Loading Sheet" data-testid="sheet-chat-card">
-      <Skeleton className="size-8 rounded-[28%]" />
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5"><Skeleton className="h-4 w-40" /><Skeleton className="h-3 w-28" /></div>
+      <div className={showLoading ? "contents" : "contents invisible"}>
+        <Skeleton className="size-8 rounded-[28%]" />
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5"><Skeleton className="h-4 w-40" /><Skeleton className="h-3 w-28" /></div>
+      </div>
     </div>
   }
   if (!page || notFound || (page.artifactKind !== "sheet" && page.nativeCraftApplication !== "gridcraft")) {

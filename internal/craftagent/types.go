@@ -103,6 +103,10 @@ type Tool struct {
 	Class       Class           `json:"class"`
 	Description string          `json:"description,omitempty"`
 	InputSchema json.RawMessage `json:"input_schema,omitempty"`
+	// Next is said with every read, see EngineTool.Next.
+	Next string `json:"-"`
+	// Whole: see EngineTool.Whole.
+	Whole bool `json:"-"`
 	// Savable is true for a write tool this engine, host and format can save
 	// without loss. Only savable writes are offered.
 	Savable bool `json:"savable,omitempty"`
@@ -123,6 +127,9 @@ const (
 	WithheldBlocked      = "blocked"         // the policy blocks it (needs a rebuild, upstream work …)
 	WithheldNoWrite      = "no_write_access" // the binding allows reading only
 	WithheldHostDisabled = "host_disabled"   // a host pilot or switch keeps it off
+	// WithheldUse and the name of another offered tool: that one does the same
+	// and more, so this one is not shown beside it.
+	WithheldUse = "use_"
 )
 
 // Catalog is what one document offers one run right now.
@@ -292,6 +299,8 @@ type Candidate struct {
 	Unchanged bool `json:"unchanged,omitempty"`
 	// Stored becomes Outcome.Stored once Verify passed and the save committed.
 	Stored json.RawMessage `json:"-"`
+	// Files become Outcome.Files.
+	Files []string `json:"-"`
 }
 
 // Status of a call outcome.
@@ -319,6 +328,8 @@ type Outcome struct {
 	Tool   string `json:"tool"`
 	// Result is a read tool's answer, from the engine, bounded.
 	Result json.RawMessage `json:"result,omitempty"`
+	// Next says how to change what was read.
+	Next *NextStep `json:"next,omitempty"`
 	// Version is the version read, or the new version a write saved.
 	Version     int64    `json:"version,omitempty"`
 	BaseVersion int64    `json:"base_version,omitempty"`
@@ -329,6 +340,9 @@ type Outcome struct {
 	// holds only what the host compared with the saved bytes, and no content.
 	Stored   json.RawMessage `json:"stored,omitempty"`
 	Warnings []string        `json:"warnings,omitempty"`
+	// Files are where the pictures a write put in came from, as the call
+	// named them.
+	Files []string `json:"files,omitempty"`
 	// AuditID names the audit record of a write.
 	AuditID string `json:"audit_id,omitempty"`
 	// Replayed: the same request_id was answered before; nothing new ran.
@@ -345,6 +359,12 @@ type Outcome struct {
 	Losses []Loss `json:"losses,omitempty"`
 	// ProposalID names the proposal of a proposed write.
 	ProposalID string `json:"proposal_id,omitempty"`
+}
+
+// NextStep is what a read adds for the change that usually follows it.
+type NextStep struct {
+	Hint    string                 `json:"hint"`
+	Schemas map[string]StartSchema `json:"schemas,omitempty"`
 }
 
 // Confirmation is one pending question to the person: run this exact call
@@ -438,6 +458,12 @@ type EngineTool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	InputSchema json.RawMessage `json:"input_schema,omitempty"`
+	// Next tells an agent that reads the document that one call of this tool
+	// does the change that usually follows. "" for any other tool.
+	Next string `json:"-"`
+	// Whole: the tool does every kind of change to this document, so a search
+	// shows it before the ones it matches.
+	Whole bool `json:"-"`
 }
 
 // Adapter wraps one Craft application's pinned engine. It never decides who

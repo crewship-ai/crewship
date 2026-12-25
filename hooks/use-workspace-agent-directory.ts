@@ -11,8 +11,8 @@ export interface WorkspaceAgentIdentity {
 }
 
 /** One cached workspace list for identity chips, step avatars and reach cards. */
-export function useWorkspaceAgentDirectory(workspaceId?: string) {
-  const [state, setState] = useState<{ workspaceId?: string; agents: WorkspaceAgentIdentity[] | null; error: boolean }>({ agents: null, error: false })
+export function useWorkspaceAgentDirectory(workspaceId?: string, attempt = 0) {
+  const [state, setState] = useState<{ workspaceId?: string; agents: WorkspaceAgentIdentity[] | null; error: boolean; loading?: boolean }>({ agents: null, error: false })
   useEffect(() => {
     if (!workspaceId) return
     let live = true
@@ -23,9 +23,9 @@ export function useWorkspaceAgentDirectory(workspaceId?: string) {
       if (!Array.isArray(data)) throw new Error("Agent directory unavailable")
       return data
     })
-    if (result.value) setState({ workspaceId, agents: result.value, error: false })
+    setState({ workspaceId, agents: result.value ?? null, error: false, loading: true })
     result.fresh.then(agents => { if (live) setState({ workspaceId, agents, error: false }) }, () => { if (live) setState({ workspaceId, agents: result.value ?? null, error: true }) })
     return () => { live = false }
-  }, [workspaceId])
-  return state.workspaceId === workspaceId ? state : { agents: null, error: false }
+  }, [workspaceId, attempt])
+  return state.workspaceId === workspaceId ? state : { agents: null, error: false, loading: !!workspaceId }
 }

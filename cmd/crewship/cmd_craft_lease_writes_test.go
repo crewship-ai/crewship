@@ -21,8 +21,10 @@ func TestCraftCLIWritePathsAreLeaseClassified(t *testing.T) {
 		"/craft/lease/release": "generation", "/craft/lease/request-handoff": "exempt",
 		"/craft/lease/handoff": "generation", "/craft/sessions": "exempt",
 		"/craft/sessions/reauthorize": "exempt", "/craft/initialize": "exempt",
-		"/craft/document/calculation": "exempt",
-		"/craft/tasks":                "exempt", "/craft/tasks/cancel": "exempt",
+		"/craft/document/calculation":      "exempt",
+		"/craft/document/undo":             "generation",
+		"/craft/document/migrate-workbook": "exempt", // Conversion checks Edit and the legacy source on the server.
+		"/craft/tasks":                     "exempt", "/craft/tasks/cancel": "exempt",
 		"/craft/proposals/{id}/accept": "generation", "/craft/proposals/{id}/reject": "exempt",
 		"/craft/presence": "exempt", // heartbeat in memory, no document write
 	}
@@ -62,7 +64,7 @@ func TestCraftCLIWritePathsAreLeaseClassified(t *testing.T) {
 	// The generation-bearing actions must be validated before sending.
 	raw, _ := os.ReadFile("cmd_craft.go")
 	src := string(raw)
-	for _, a := range []string{`"renew"`, `"release"`, `"handoff"`, `"accept-proposal"`} {
+	for _, a := range []string{`"renew"`, `"release"`, `"handoff"`, `"accept-proposal"`, `"undo"`} {
 		if !strings.Contains(src, `a.Action == `+a) {
 			t.Errorf("cmd_craft.go no longer validates the generation for action %s", a)
 		}

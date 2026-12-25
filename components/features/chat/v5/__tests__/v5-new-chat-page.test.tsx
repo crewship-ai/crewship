@@ -454,3 +454,20 @@ describe("SailsMark (N1)", () => {
     expect(delays).toEqual(["0ms, 940ms", "120ms, 1290ms", "240ms, 1640ms"])
   })
 })
+
+it.each([true, false])("points an empty roster to the appropriate next step (can create: %s)", canCreateAgent => {
+  renderPage({ agents: [], canCreateAgent })
+  if (canCreateAgent) expect(screen.getByRole("link", { name: "Open Crews" })).toHaveAttribute("href", "/crews")
+  else {
+    expect(screen.getByText(/Ask your workspace admin/)).toBeVisible()
+    expect(screen.queryByRole("link", { name: "Open Crews" })).toBeNull()
+  }
+})
+it("explains why a dropped workbook needs a message until one is entered", () => {
+  renderPage({ importWorkbook: vi.fn() })
+  fireEvent.drop(composer(), { dataTransfer: { files: [new File(["x"], "sales.xlsx")], types: ["Files"] } })
+  expect(sendButton()).toBeDisabled()
+  expect(screen.getByText(/Add a message to send this file/)).toBeVisible()
+  fireEvent.change(composer(), { target: { value: "Summarize" } })
+  expect(screen.queryByText(/Add a message to send this file/)).toBeNull()
+})

@@ -7,6 +7,7 @@ import {
   AlertTriangle, Check, Circle, Loader2, Package, Play, RotateCcw, Terminal, X,
 } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
+import { redactSecrets } from "@/lib/utils/log-format"
 import { cn } from "@/lib/utils"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
@@ -480,26 +481,46 @@ function ProvisioningEventSteps({ steps }: { steps: ProvisionStepState[] }) {
   )
 }
 
-/**
- * Red, persistent failure block: which step died, the error, and the BuildKit
- * log tail behind an expandable "build log". Nothing disappears silently.
- */
+// Only display known actions. Event details can also contain commands or logs.
+const failureActions = new Map([
+  ["post_create", "running the setup command"],
+  ["feature_post_create", "running the feature setup command"],
+  ["feature_install", "installing a feature"],
+  ["resolve_features", "checking the requested features"],
+  ["image_build_start", "building the workspace image"],
+  ["container_create", "creating the workspace container"],
+  ["container_start", "starting the workspace container"],
+  ["containerEnv_apply", "setting environment variables"],
+  ["storage_preflight", "checking available storage"],
+  ["capacity_hold", "reserving resources"],
+  ["agent_home", "preparing the agent’s home folder"],
+  ["mise", "setting up development tools"],
+  ["github_mcp_server", "setting up the GitHub connection"],
+  ["verify_binaries", "checking the installed tools"],
+  ["toolchain_inventory", "listing the installed tools"],
+  ["commit", "saving the workspace image"],
+])
+
 function ProvisioningFailure({ crew }: { crew: ProvisioningCrewState }) {
   const tail = crew.buildLogTail ?? crew.recent?.buildLogTail
-  const failedStep = crew.failedStep ?? crew.recent?.failedStep
+  const error = crew.error || crew.recent?.error
+  const step = crew.failedStep ?? crew.recent?.failedStep
+  const failedFeature = (crew.eventSteps ?? crew.recent?.steps)?.find(s => s.status === "failed" && s.feature)
+  const action = failedFeature ? "installing a feature" : failureActions.get(step ?? "")
+  const details = [error, ...(tail ?? [])].filter(Boolean).join("\n")
   return (
-    <div className="ml-4 mt-0.5">
-      {failedStep && (
-        <div className="text-[11px] text-destructive font-medium">
-          Failed at <span className="font-semibold">{failedStep}</span>
-        </div>
+    <div className="ml-4 mt-0.5 min-w-0 text-xs">
+      <div className="text-destructive">
+        {action ? `Failed while ${action}.` : "The workspace could not be prepared."}
+      </div>
+      {details && (
+        <details className="mt-1">
+          <summary className="cursor-pointer text-muted-foreground coarse:min-h-[44px] coarse:leading-12">Details</summary>
+          <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px]">
+            {redactSecrets(details)}
+          </pre>
+        </details>
       )}
-      {crew.error && (
-        <pre className="text-[10px] text-destructive dark:text-destructive font-mono whitespace-pre-wrap break-words max-h-[60px] overflow-hidden mt-0.5">
-          {crew.error.slice(0, 240)}
-        </pre>
-      )}
-      {tail && tail.length > 0 && <ProvisioningBuildLog lines={tail} label="build log" defaultOpen={false} />}
     </div>
   )
 }

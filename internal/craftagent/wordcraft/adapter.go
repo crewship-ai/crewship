@@ -86,12 +86,25 @@ func (b *engineOutput) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
-// run executes one engine command line on the document in a fresh directory.
-// args gets the document's path in the engine's view; output names the file
-// a write saves to (empty for a read).
-func (a *Adapter) run(ctx context.Context, e craftengine.Engine, document []byte, args func(input, output string) []string, write bool) (stdout []byte, saved []byte, err error) {
+// execution is what one engine run left behind.
+type execution struct {
+	stdout, stderr, root string
+	failed               bool   // the engine refused, with its reason on stderr
+	file                 []byte // the output file, when the run made one
+}
+
+// inputFile is a further file of an engine run, next to the document.
+type inputFile struct {
+	name string
+	data []byte
+}
+
+// exec executes one engine command line on the document in a fresh directory.
+// args gets the document's path in the engine's view and the path of the file
+// named output there.
+func (a *Adapter) exec(ctx context.Context, e craftengine.Engine, document []byte, output string, args func(input, output string) []string, files ...inputFile) (*execution, error) {
 	if len(document) == 0 || len(document) > MaxDocumentBytes || !json.Valid(document) {
-		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 	}
 	base := a.Timeout
 	if base <= 0 {
@@ -101,42 +114,63 @@ func (a *Adapter) run(ctx context.Context, e craftengine.Engine, document []byte
 	defer cancel()
 	dir, err := os.MkdirTemp("", "craft-agent-word-")
 	if err != nil {
-		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 	}
 	defer os.RemoveAll(dir)
 	if err = os.WriteFile(filepath.Join(dir, "document.json"), document, 0o600); err != nil {
-		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+	}
+	for _, f := range files {
+		if err = os.WriteFile(filepath.Join(dir, f.name), f.data, 0o600); err != nil {
+			return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+		}
 	}
 	root := e.Root(dir)
-	input, output := root+"/document.json", root+"/result.json"
 	out := &engineOutput{limit: 8 << 20}
 	errOut := &engineOutput{limit: 64 << 10}
-	if err = e.Run(ctx, dir, args(input, output), out, errOut); err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, craftagent.Refuse(craftagent.ReasonBusy, nil)
-		}
+	err = e.Run(ctx, dir, args(root+"/document.json", root+"/"+output), out, errOut)
+	if err != nil && ctx.Err() != nil {
+		return nil, craftagent.Refuse(craftagent.ReasonBusy, nil)
+	}
+	x := &execution{stdout: out.String(), stderr: errOut.String(), root: root, failed: err != nil}
+	if x.failed {
+		return x, nil
+	}
+	path := filepath.Join(dir, output)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return x, nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > MaxDocumentBytes {
+		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+	}
+	if x.file, err = os.ReadFile(path); err != nil {
+		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+	}
+	return x, nil
+}
+
+// run is exec for a read (its answer on stdout) or a write, whose result is the
+// document the engine saved.
+func (a *Adapter) run(ctx context.Context, e craftengine.Engine, document []byte, args func(input, output string) []string, write bool, files ...inputFile) (stdout []byte, saved []byte, err error) {
+	x, err := a.exec(ctx, e, document, "result.json", args, files...)
+	if err != nil {
+		return nil, nil, err
+	}
+	if x.failed {
 		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 	}
 	if !write {
-		if errOut.Len() != 0 {
+		if x.stderr != "" {
 			return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 		}
-		return out.Bytes(), nil, nil
+		return []byte(x.stdout), nil, nil
 	}
 	// One success line and nothing else: any warning refuses the write.
-	if !mooring.EngineWroteOnly(out.String(), errOut.String(), "wrote "+output+"\n") {
+	if !mooring.EngineWroteOnly(x.stdout, x.stderr, "wrote "+x.root+"/result.json\n") || !json.Valid(x.file) {
 		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 	}
-	path := filepath.Join(dir, "result.json")
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > MaxDocumentBytes {
-		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
-	}
-	result, err := os.ReadFile(path)
-	if err != nil || !json.Valid(result) {
-		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
-	}
-	return nil, result, nil
+	return nil, x.file, nil
 }
 
 // commands reads the pinned engine's own registry (`commands --json`) once
@@ -294,6 +328,10 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	if err != nil {
 		return craftagent.Candidate{}, err
 	}
+	pictures, files, err := plan.readPictures(ctx, len(base))
+	if err != nil {
+		return craftagent.Candidate{}, err
+	}
 	e, err := a.engine(ctx, doc)
 	if err != nil {
 		return craftagent.Candidate{}, err
@@ -306,10 +344,17 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 			args = append(args, "--cmd", autoCorrectOff)
 		}
 		for _, c := range plan.commands {
+			if c.picture != 0 { // the engine's own path of the file
+				params := map[string]any{"path": strings.TrimSuffix(input, "document.json") + pictureName(c.picture), "alt": c.alt}
+				if c.width != 0 {
+					params["width"] = c.width
+				}
+				c = cmd(c.name, params)
+			}
 			args = append(args, "--cmd", c.name+"="+string(c.params))
 		}
 		return append(args, "--save", output)
-	}, true)
+	}, true, files...)
 	if err != nil {
 		if unknown := model.unknownStyle(plan.styles); unknown != nil && craftagent.AsRefusal(err).Reason == craftagent.ReasonEngine {
 			return craftagent.Candidate{}, unknown
@@ -317,7 +362,9 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 		return craftagent.Candidate{}, err
 	}
 	cand := craftagent.Candidate{Bytes: result, Changes: plan.changes, Warnings: plan.warnings, Stored: plan.stored}
-	if commands, err := json.Marshal(plan.commands); err == nil {
+	if len(pictures) != 0 {
+		cand.Warnings = append(cand.Warnings, plan.narrowed(result)...)
+	} else if commands, err := json.Marshal(plan.commands); err == nil {
 		cand.Commands = commands
 	}
 	same, losses, err := compareKept(base, result)
@@ -332,7 +379,7 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 // Verify is the host's own check of the engine's result for the tool, from
 // the two native documents (verify.go). start_on_new_page and insert_blocks
 // are also compared with what the call asks for.
-func (a *Adapter) Verify(_ context.Context, _ craftagent.Document, tool craftagent.Tool, call craftagent.Call, base, candidate []byte) error {
+func (a *Adapter) Verify(ctx context.Context, _ craftagent.Document, tool craftagent.Tool, call craftagent.Call, base, candidate []byte) error {
 	if err := verify(tool.Name, base, candidate); err != nil {
 		return err
 	}
@@ -340,7 +387,7 @@ func (a *Adapter) Verify(_ context.Context, _ craftagent.Document, tool craftage
 	case "start_on_new_page":
 		return verifyNewPage(call.Params, base, candidate)
 	case "insert_blocks":
-		return verifyBlocks(call.Params, base, candidate)
+		return verifyBlocks(ctx, call.Params, base, candidate)
 	}
 	return nil
 }
@@ -352,6 +399,11 @@ const autoCorrectOff = `tools.autocorrect={"enabled":false}`
 type command struct {
 	name   string
 	params json.RawMessage
+	// insert.picture: which of the plan's pictures, from 1, its alternative
+	// text and its width in points or 0.
+	picture int
+	alt     string
+	width   float64
 }
 
 func (c command) MarshalJSON() ([]byte, error) {

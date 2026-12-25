@@ -47,6 +47,10 @@ type ChatMessageOption struct {
 	// Rerun marks an "Answer again" or edit-last run started over HTTP
 	// (chat_rerun.go). Server-owned.
 	Rerun *RerunRequest `json:"-"`
+	// AcceptDocument is private to the sending socket. Its presence means a
+	// one-message document choice cannot fall back to a plain queued turn.
+	// A resend has no second user_message, so the bridge signals admission.
+	AcceptDocument func() `json:"-"`
 	// QueueIfBusy asks the handler to queue the message when the chat already
 	// has a live run (send_message.queue_if_busy, Chat v5 B4) instead of
 	// refusing it. QueuedItemID marks a server-started run of a queued message.

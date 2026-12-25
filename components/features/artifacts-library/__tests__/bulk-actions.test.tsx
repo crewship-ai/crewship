@@ -163,3 +163,15 @@ it("a partial failure stays readable after the selection is gone", async () => {
   expect(within(screen.getByRole("list", { name: "Not applied" })).getByText("the page changed since the preview")).toBeTruthy()
   expect(screen.queryByRole("toolbar", { name: "Selection" })).toBeNull()
 })
+
+it("keeps skipped sharing rows in the final summary", async () => {
+  const prior = item("a", "Alpha")
+  await mockSharingApi("ws1").share(prior, { subjectType: "user", subjectId: "u2", label: "Ann", level: "write" })
+  const { onDone } = renderBar([prior, item("b", "Beta")])
+  fireEvent.click(screen.getByRole("button", { name: "Share…" }))
+  fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
+  fireEvent.click(await screen.findByRole("button", { name: "Share 1" }))
+  expect(await screen.findByText("1 shared, 1 not")).toBeTruthy()
+  expect(within(screen.getByRole("list", { name: "Not applied" })).getByText("Alpha")).toBeTruthy()
+  expect(onDone.mock.calls[0][0].items).toHaveLength(2)
+})

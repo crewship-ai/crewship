@@ -65,3 +65,37 @@ func gridCraftStructuralWhy(r *craftagent.Refusal, tool string, params json.RawM
 	out.Detail = detail
 	return &out
 }
+
+// gridCraftFormulaWhy says what is wrong with the first formula of a call that was
+// refused because of one, with the formula itself, or "".
+func gridCraftFormulaWhy(reason string, params json.RawMessage) string {
+	var call struct {
+		Arguments struct {
+			Formula, Input any
+			Values         [][]any
+		}
+	}
+	if reason != CraftSheetReasonFormula || json.Unmarshal(params, &call) != nil {
+		return ""
+	}
+	texts := []any{call.Arguments.Input}
+	if formula, ok := call.Arguments.Formula.(string); ok {
+		texts = append(texts, "="+strings.TrimPrefix(strings.TrimSpace(formula), "="))
+	}
+	for _, row := range call.Arguments.Values {
+		texts = append(texts, row...)
+	}
+	for _, v := range texts {
+		text, _ := v.(string)
+		if text = strings.TrimSpace(text); !strings.HasPrefix(text, "=") {
+			continue
+		}
+		if why := CraftAgentFormulaRefusal(text); why != "" {
+			if r := []rune(text); len(r) > 100 {
+				text = string(r[:100]) + "..."
+			}
+			return text + ": " + why
+		}
+	}
+	return ""
+}

@@ -1,5 +1,7 @@
 package main
 
+import "maps"
+
 // pagesSchemaCatalog describes the /api/v1/pages surface — docs/specs/pages.md
 // §11 (the routes), §11b (the wire decisions), §4 (freshness) and §7
 // (permissions).
@@ -511,6 +513,27 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 	archiveRequest, archiveResponse, folderReview := pageManagementSchemas(accessSubject)
 	page["required"] = []string{"created_by_test", "archived"}
 	pageRow["required"] = []string{"created_by_test", "archived"}
+	// Only the two reads can return recipient choices. Mutations share the base schemas.
+	sharingRead := func(base map[string]any, levels ...string) DomainSchema {
+		response := maps.Clone(base)
+		props := maps.Clone(base["properties"].(map[string]any))
+		props["conditional_writes"] = map[string]any{"type": "boolean", "description": "The server checks sharing preconditions in the write transaction."}
+		props["recipient_levels"] = map[string]any{
+			"type": "object", "description": "Available sharing levels by user ID. An empty array means no level is available. The map is omitted when no options were requested, visible or found.",
+			"additionalProperties": arr(map[string]any{"type": "string", "enum": levels}),
+		}
+		response["properties"] = props
+		return DomainSchema{Response: response, Parameters: []map[string]any{
+			{"name": "recipient_options", "in": "query", "required": false,
+				"description": "Set to 1 to request sharing choices. Without recipient_id, only callers allowed to view member access receive the directory-wide list.",
+				"schema":      map[string]any{"type": "string", "enum": []string{"1"}}},
+			{"name": "recipient_id", "in": "query", "required": false,
+				"description": "Limit sharing choices to this workspace user ID. Requires recipient_options=1.",
+				"schema":      str()},
+		}}
+	}
+
+	aclVersion := []map[string]any{{"name": "acl_version", "in": "query", "required": false, "description": "Apply this entry change only at this folder ACL version.", "schema": map[string]any{"type": "integer", "minimum": 0}}}
 	return map[string]DomainSchema{
 		"POST /api/v1/pages/{slug}/archive":        {Request: archiveRequest, RequestRequired: true, Response: archiveResponse},
 		"POST /api/v1/pages/{slug}/archive/delete": pageArchiveDeleteSchema(),
@@ -529,13 +552,19 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 			// rather than leaving a client to guess at an empty object.
 			Response: obj(map[string]any{}),
 		},
-		"GET /api/v1/pages/{slug}/grants": {Response: grantsResponse},
+		"GET /api/v1/pages/{slug}/grants": sharingRead(grantsResponse, "read", "comment", "write"),
 		"PUT /api/v1/pages/{slug}/grants": {
 			Request: obj(map[string]any{
 				"subject_type": map[string]any{"type": "string", "enum": []string{"user", "crew", "agent", "workspace"}},
 				"subject":      str(),
 				"subject_id":   str(),
 				"level":        map[string]any{"type": "string", "enum": []string{"read", "comment", "propose", "produce", "write"}},
+				"expected_levels": map[string]any{"type": "array", "maxItems": 3, "uniqueItems": true,
+					"items":       map[string]any{"type": "string", "enum": []string{"read", "comment", "propose", "write"}},
+					"description": "Add only if these direct levels still match. An empty set requires no direct non-producer access. Exclusive with replace_levels."},
+				"replace_levels": map[string]any{"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true,
+					"items":       map[string]any{"type": "string", "enum": []string{"read", "comment", "propose", "write"}},
+					"description": "Replace this exact set of direct levels in one transaction. Producer grants are preserved. Omit for an additive grant."},
 				"panels": map[string]any{"type": "array", "items": str(),
 					"description": "Optional. Restricts a produce grant to named panels; omitted means every panel on the page."},
 			}),
@@ -607,8 +636,9 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 			RequestRequired: true,
 			Response:        folderPages,
 		},
-		"GET /api/v1/page-folders/{slug}/acl": {Response: folderACL},
+		"GET /api/v1/page-folders/{slug}/acl": sharingRead(folderACL, "read", "write"),
 		"PUT /api/v1/page-folders/{slug}/acl": {
+			Parameters: aclVersion,
 			Request: obj(map[string]any{
 				"subject_type": map[string]any{"type": "string", "enum": []string{"user", "crew", "workspace"}, "description": "`agent` is refused with 400."},
 				"subject_id":   map[string]any{"type": "string", "description": "A user by id or email, a crew by id or slug; omitted for `workspace`."},
@@ -631,6 +661,7 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 			}),
 		},
 		"DELETE /api/v1/page-folders/{slug}/acl/{subject_type}/{subject_id}": {
+			Parameters: aclVersion,
 			// 204, no body. The workspace subject is `workspace/workspace`.
 			Response: obj(map[string]any{}),
 		},

@@ -1,6 +1,8 @@
 "use client"
+import { useLongWait } from "@/hooks/use-long-wait"
 
 import { EDITOR_CODE_ARRIVAL_MS } from '@/lib/mooring/editor-code'
+import {KEEP_VIEW_MAX_BYTES,nextPaint} from '@/lib/mooring/native-agent-version'
 import * as React from 'react'
 import {useRealtimeEventSafe} from '@/hooks/use-realtime'
 import {registerDocumentDraftWriter} from '@/lib/document-queue'
@@ -34,6 +36,7 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
  const reader=React.useRef(source);reader.current=source
  const mount=React.useRef<HTMLDivElement>(null)
  const [version,setVersion]=React.useState<string>(),[latest,setLatest]=React.useState(false),[error,setError]=React.useState<string>(),[warning,setWarning]=React.useState<string>()
+ const [updating,setUpdating]=React.useState(false)
  const [legacy,setLegacy]=React.useState(false),[unshared,setUnshared]=React.useState(false)
  const recheck=React.useRef<()=>void>(()=>{})
  const downloadLegacy=React.useRef<()=>void>(()=>{})
@@ -48,33 +51,49 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
   const abort=new AbortController()
   let dead=false,reading=false,again=false,port:NativeEditorPort|undefined,frame:HTMLIFrameElement|undefined,current:NativePreviewSnapshot|undefined,deadline:ReturnType<typeof setTimeout>|undefined,readDeadline:ReturnType<typeof setTimeout>|undefined,poll:ReturnType<typeof setInterval>|undefined
   const load=()=>reader.current?reader.current(abort.signal):readNativePreview({workspaceId,pageId},abort.signal)
-  const clearFrame=()=>{clearTimeout(deadline);port?.close();port=undefined;frame?.remove();frame=undefined;current=undefined}
+  // During a team update only the last drawn frame survives. Its port is closed.
+  let outgoing:HTMLIFrameElement|undefined,drawn=false
+  const dropOutgoing=()=>{outgoing?.remove();outgoing=undefined}
+  const clearFrame=()=>{clearTimeout(deadline);port?.close();port=undefined;frame?.remove();frame=undefined;current=undefined;drawn=false}
+  const displayed=(snapshot:NativePreviewSnapshot)=>{
+   setVersion(snapshot.version);setLatest(!reader.current&&snapshot.latest===true)
+   setWarning(snapshot.calculationWarning);setUpdating(false)
+  }
   const fail=(cause?:unknown)=>{
    if(dead)return
-   dead=true;abort.abort();clearTimeout(readDeadline);clearInterval(poll);clearFrame();setVersion(undefined);setLegacy(false)
+   dead=true;abort.abort();clearTimeout(readDeadline);clearInterval(poll);dropOutgoing();clearFrame();setVersion(undefined);setLegacy(false)
    if(!reader.current&&cause instanceof NativePreviewError&&cause.status===404){setUnshared(true);return}
    setError(cause instanceof EditorBrowserUnsupportedError?EDITOR_BROWSER_REQUIREMENT:`${label} is not available. Access was not confirmed.`)
   }
   const unregister=registerDocumentDraftWriter(humanId,async()=>fail())
   function show(snapshot:NativePreviewSnapshot){
    if(dead)return
-   // Never repurpose the previously qualified frame for a different engine.
+   // Published pins and history authorize only their own version. Never extend them.
+   const team=!reader.current&&snapshot.latest===true&&snapshot.format!=='native'&&snapshot.bytes.byteLength<=KEEP_VIEW_MAX_BYTES
+   if(!team)dropOutgoing()
+   else if(drawn&&frame&&current?.latest===true&&current.bytes.byteLength<=KEEP_VIEW_MAX_BYTES){
+    outgoing=frame;frame=undefined
+    outgoing.setAttribute('inert','')
+   }
    clearFrame()
+   setUpdating(Boolean(outgoing))
+   if(!outgoing)setVersion(undefined)
    const {format,...documentSnapshot}=snapshot
    setLegacy(format==='native')
    if(format==='native'){
     current=snapshot
-    setVersion(snapshot.version);setLatest(!source&&snapshot.latest===true)
+    displayed(snapshot)
     return
    }
    const src=nativeCraftFrameURL({...documentSnapshot,...(format?{format}:{}),quota:{usedBytes:'0',limitBytes:'0',warning:false,retention:'shared-version-only'}},window.location.origin)
    if(!src)throw Error('isolated_native_preview_unavailable')
    if(!editorFrameSupported())throw new EditorBrowserUnsupportedError()
    let codeArrival:(arriving:boolean)=>void=()=>{}
-   frame=createEditorFrame(document,src,()=>port?.loaded(),arriving=>codeArrival(arriving))??undefined
+   frame=createEditorFrame(document,src,()=>{if(frame===mountedFrame)port?.loaded()},arriving=>codeArrival(arriving))??undefined
    if(!frame)throw Error('isolated_native_preview_unavailable')
    frame.title=`${snapshot.applicationId==='gridcraft'?'GridCraft':'WordCraft'} · ${label.toLowerCase()}`
    frame.setAttribute('allow','clipboard-write *')
+   if(outgoing){frame.style.opacity='0';frame.setAttribute('inert','')}
    mount.current?.append(frame)
    if(!frame.contentWindow)throw Error('isolated_native_preview_unavailable')
    const mountedFrame=frame
@@ -94,7 +113,13 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
      if(dead||port!==ownPort)return
      if(await ownPort.setReadOnly(true,abort.signal)!==true)throw Error('readonly_unconfirmed')
      if(dead||port!==ownPort)return
-     ready=true;clearTimeout(deadline);setVersion(snapshot.version);setLatest(!source&&snapshot.latest===true)
+     if(outgoing){
+      await nextPaint()
+      if(dead||frame!==mountedFrame)return
+      mountedFrame.style.opacity='';mountedFrame.removeAttribute('inert')
+      dropOutgoing()
+     }
+     drawn=true;ready=true;clearTimeout(deadline);displayed(snapshot)
     }).catch(cause=>{if(frame===mountedFrame)fail(cause)})},
    })
    port=ownPort;current=snapshot
@@ -114,8 +139,8 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
     if(dead||abort.signal.aborted)return
     // A delivered version is a read of this Page, so older draft proofs are stale.
     confirmNativeRead({human:humanId,workspace:workspaceId,page:pageId})
-    setWarning(snapshot.calculationWarning)
-    if(!current||snapshot.version!==current.version||snapshot.format!==current.format||snapshot.enginePin!==current.enginePin||snapshot.editorBundle!==current.editorBundle||snapshot.editorURL!==current.editorURL||snapshot.applicationId!==current.applicationId){setVersion(undefined);show(snapshot)}
+    if(!current||snapshot.version!==current.version||snapshot.format!==current.format||snapshot.enginePin!==current.enginePin||snapshot.editorBundle!==current.editorBundle||snapshot.editorURL!==current.editorURL||snapshot.applicationId!==current.applicationId||snapshot.latest!==current.latest)show(snapshot)
+    else if(drawn)displayed(snapshot)
    }catch(cause){fail(cause)}finally{clearTimeout(readDeadline);reading=false;if(again&&!dead){again=false;void read()}}
   }
   downloadLegacy.current=()=>{void(async()=>{
@@ -137,12 +162,13 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
   window.addEventListener('message',message);window.addEventListener('focus',focus);window.addEventListener('online',focus)
   poll=setInterval(()=>{void read()},30000)
   void read()
-  return()=>{dead=true;recheck.current=()=>{};downloadLegacy.current=()=>{};abort.abort();clearTimeout(readDeadline);clearInterval(poll);unregister();clearFrame();window.removeEventListener('message',message);window.removeEventListener('focus',focus);window.removeEventListener('online',focus)}
+  return()=>{dead=true;recheck.current=()=>{};downloadLegacy.current=()=>{};abort.abort();clearTimeout(readDeadline);clearInterval(poll);unregister();dropOutgoing();clearFrame();window.removeEventListener('message',message);window.removeEventListener('focus',focus);window.removeEventListener('online',focus)}
  },[humanId,workspaceId,pageId,label])
+ const showLoading=useLongWait(!unshared&&!error&&(!version||updating))
  if(unshared)return <section role="status" className="grid h-full min-h-96 flex-1 place-items-center">
   <EmptyState size="compact" icon={FileLock2} title="Nothing is shared here yet"
    description="The owner has not shared a version of this document. Ask them to share it, or to give you Edit."
    action={<Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={retry}>Check again</Button>} />
  </section>
- return <section className="flex h-full min-h-96 flex-col"><p className="p-3" role={error?'alert':'status'}>{error??(version?(latest?`Latest version · ${version}`:`${label} · version ${version}`):(source?`${label} · loading…`:'Loading the shared preview…'))}</p>{!error&&version&&warning&&<p className="px-3 pb-2 text-sm text-muted-foreground">{warning}</p>}{error&&<button type="button" className="self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={retry}>Reload the preview</button>}{legacy?<button type="button" className="mx-3 self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={()=>downloadLegacy.current()}>Download Sheet version as JSON</button>:null}<div ref={mount} className={legacy?"hidden":"relative min-h-80 flex-1"}/></section>
+ return <section className="flex h-full min-h-96 flex-col"><p className="p-3" role={error?'alert':'status'}><span className={!error&&!version&&!showLoading?"sr-only":undefined}>{error??(version?(updating?`Showing version ${version}${showLoading?" · Updating…":""}`:latest?`Latest version · ${version}`:`${label} · version ${version}`):(source?`${label} · loading…`:'Loading the shared preview…'))}</span></p>{!error&&version&&warning&&<p className="px-3 pb-2 text-sm text-muted-foreground">{warning}</p>}{error&&<button type="button" className="self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={retry}>Reload the preview</button>}{legacy?<button type="button" className="mx-3 self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={()=>downloadLegacy.current()}>Download Sheet version as JSON</button>:null}<div ref={mount} className={legacy?"hidden":"relative min-h-80 flex-1"}/></section>
 }

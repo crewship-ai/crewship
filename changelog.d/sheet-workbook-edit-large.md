@@ -1,0 +1,1 @@
+- **An agent gets on with a workbook it cannot change in one call.** When a workbook is too large for that, or the result could not be confirmed, the agent may add a chart or a sheet to that version with the single tools, and is told whether a smaller change would help.

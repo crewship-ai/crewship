@@ -1,7 +1,7 @@
 "use client"
 
 import { ARTIFACT_CREW_NOT_ALLOWED, ARTIFACT_CREW_NOT_ALLOWED_MESSAGE, BUSY_NOT_SENT_MESSAGE, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED, SHEET_SEND_UNCONFIRMED_MESSAGE } from "@/lib/artifact-refusal"
-import { useCallback, useContext, useEffect, useId, useRef, useState } from "react"
+import { useCallback, useContext, useEffect, useId, useImperativeHandle, useRef, useState } from "react"
 import { AlertTriangle, ArrowUp, Square, X } from "lucide-react"
 import { NewArtifactMenu } from "../artifact-context/new-artifact/new-artifact-menu"
 import { availableArtifactKinds } from "../artifact-context/new-artifact/new-artifact-kinds"
@@ -95,6 +95,8 @@ interface ChatComposerProps {
    *  one-parameter function here either way, so a narrower prop type would
    *  typecheck a caller that silently drops the envelope — which is exactly
    *  the failure this feature is fixing, one layer up. */
+  /** Snapshot this draft so an unconfirmed document send can settle after a timeout. */
+  documentDraftRef?: React.Ref<() => () => boolean>
   sendMessage: (text: string, metadata?: Record<string, unknown>) => void | boolean | Promise<boolean>
   onSend?: (sessionId: string, text: string) => void
   /** Called after a message actually went out (size guard passed) — the
@@ -173,6 +175,7 @@ export function ChatComposer({
   stopping = false,
   ensureSession,
   ensureSessionForUpload,
+  documentDraftRef,
   sendMessage,
   onSend,
   onSent,
@@ -223,6 +226,7 @@ export function ChatComposer({
   const latestInput = useRef({ scope: inputScope, text: input })
   latestInput.current = { scope: inputScope, text: input }
   const editRevision = useRef(0)
+  useEffect(() => () => { editRevision.current++ }, [inputScope])
   const setInput = useCallback((text: string) => {
     editRevision.current++
     latestInput.current = { scope: inputScope, text }
@@ -399,6 +403,22 @@ export function ChatComposer({
     clearAttachments(attachmentKey, items.map(a => a.id))
     onSent?.()
   }, [clearAttachments, attachmentKey, sessionAttachments, onSent])
+
+  useImperativeHandle(documentDraftRef, () => () => {
+    const revision = editRevision.current
+    const text = latestInput.current.text
+    return () => {
+      const store = useComposerStore.getState()
+      const saved = draftKey ? store.drafts[draftKey] : undefined
+      if (revision !== editRevision.current || latestInput.current.scope !== inputScope ||
+        latestInput.current.text !== text || (saved !== undefined && saved !== text) ||
+        (store.attachments[attachmentKey] ?? NO_ATTACHMENTS) !== sessionAttachments) return false
+      setInput("")
+      if (draftKey) clearDraft(draftKey)
+      handleSent()
+      return true
+    }
+  }, [inputScope, attachmentKey, sessionAttachments, draftKey, setInput, clearDraft, handleSent])
 
   const handleSubmit = useMessageSubmit({
     sessionId,

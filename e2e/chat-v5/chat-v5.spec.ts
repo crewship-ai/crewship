@@ -35,6 +35,12 @@ async function openChat(page: Page, chat: FakeChat): Promise<void> {
   await expect(thread(page)).toBeVisible({ timeout: 20_000 })
 }
 
+async function afterPaint(page: Page): Promise<void> {
+  await page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  }))
+}
+
 /**
  * The page has read the history and its socket has resumed. The resume
  * answer carries the run state at the server's revision of that moment; a
@@ -43,8 +49,8 @@ async function openChat(page: Page, chat: FakeChat): Promise<void> {
  */
 async function settled(page: Page, chat: FakeChat): Promise<void> {
   await expect.poll(() => chat.resumes, { timeout: 20_000 }).toBeGreaterThan(0)
-  // Let the run_state frame the resume answered with reach the page.
-  await page.waitForTimeout(500)
+  // WebSocket delivery uses the real browser event loop. Let the page apply the frame.
+  await afterPaint(page)
 }
 
 async function send(page: Page, text: string): Promise<void> {
@@ -127,14 +133,15 @@ test.describe("Chat v5 browser contract", () => {
   })
 
   test("Answer again: a double click starts one rerun, then ‹ 2 / 2 › switches versions", async ({ page }) => {
+    await page.clock.install()
     const chat = new FakeChat(scope).exchange("What is two plus two?", "Two plus two is four.")
     await openChat(page, chat)
     await expect(replies(page, "Two plus two is four.")).toHaveCount(1, { timeout: 20_000 })
 
     await page.getByRole("button", { name: "Answer again", exact: true }).dblclick()
     await expect.poll(() => chat.running).toBe(true)
-    // A second request would arrive within the same tick as the first.
-    await page.waitForTimeout(750)
+    await expect(stop(page)).toBeVisible()
+    await page.clock.runFor(750)
     expect(chat.answerAgainPosts).toHaveLength(1)
 
     chat.finishRun("Four, said another way.")
@@ -249,6 +256,15 @@ test.describe("Chat v5 browser contract", () => {
     await send(page, "Write a long summary")
     await expect.poll(() => chat.running).toBe(true)
 
+    // The reply itself is virtualized while the reader is away. An ordered
+    // non-text event flushes buffered text in useChat. Wait for its rendered
+    // value outside the virtual list before measuring the reader's position.
+    const waitForContext = async (tokens: number) => {
+      chat.reportContext(tokens)
+      await expect(page.getByTestId("v5-context-meter-label")).toHaveText(String(tokens))
+      await afterPaint(page)
+    }
+    await waitForContext(100)
     const scroller = thread(page).locator(":scope > div").first()
     const metrics = () => scroller.evaluate(el => ({ top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight }))
     // Scroll up with the wheel, the way a reader does, so the thread lets go of the bottom.
@@ -258,13 +274,9 @@ test.describe("Chat v5 browser contract", () => {
     const held = (await metrics()).top
     for (let i = 0; i < 8; i++) {
       chat.streamText(`Summary paragraph ${i + 1}. ${long}\n\n`)
-      await page.waitForTimeout(120)
+      await waitForContext(101 + i)
+      expect(Math.abs((await metrics()).top - held)).toBeLessThanOrEqual(2)
     }
-    // The long thread is a virtual list: the reply grows out of view and is not
-    // drawn while the reader is up here. What must hold is the reader's place.
-    await page.waitForTimeout(300)
-    expect(Math.abs((await metrics()).top - held)).toBeLessThanOrEqual(2)
-
     await page.getByTestId("v5-jump-to-latest").click()
     await expect.poll(async () => (await metrics()).gap, { timeout: 10_000 }).toBeLessThan(8)
     await expect(thread(page).getByText("Summary paragraph 8.")).toBeAttached({ timeout: 20_000 })
@@ -353,6 +365,7 @@ test.describe("Chat v5 browser contract", () => {
   })
 
   test("queue: a send during a run waits, starts after the run, and Stop pauses the rest", async ({ page }) => {
+    await page.clock.install()
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await openChat(page, chat)
     await send(page, "First task")
@@ -380,7 +393,7 @@ test.describe("Chat v5 browser contract", () => {
     await expect(items.first()).toHaveAttribute("data-state", "paused")
     await expect(page.getByRole("button", { name: "Send now" })).toBeVisible()
     // Nothing starts after a Stop.
-    await page.waitForTimeout(750)
+    await page.clock.runFor(750)
     expect(chat.running).toBe(false)
 
     await page.getByRole("button", { name: "Send now" }).click()
@@ -526,6 +539,7 @@ test.describe("Chat v5 browser contract", () => {
   })
 
   test("Stop: the run ends once, the streamed part stays with a Stopped label, nothing restarts", async ({ page }) => {
+    await page.clock.install()
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await openChat(page, chat)
     await send(page, "Write the long report")
@@ -538,7 +552,7 @@ test.describe("Chat v5 browser contract", () => {
     await expect(stop(page)).toHaveCount(0, { timeout: 20_000 })
     await expect(page.getByTestId("v5-stopped")).toBeVisible({ timeout: 20_000 })
     await expect(thread(page).getByText("The report begins with")).toBeVisible()
-    await page.waitForTimeout(750)
+    await page.clock.runFor(750)
     expect(chat.running).toBe(false)
     expect(chat.cancels).toHaveLength(1)
   })
@@ -696,11 +710,17 @@ test.describe("Chat v5 browser contract", () => {
     await page.setViewportSize({ width: 390, height: 844 })
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await chat.install(page)
-    await page.goto("/chat")
+    const [sessions] = await Promise.all([
+      page.waitForResponse(response =>
+        response.request().method() === "GET" && new URL(response.url()).pathname === `/api/v1/agents/${scope.agent.id}/chats`,
+      ),
+      page.goto("/chat"),
+    ])
     await expect(page.getByTestId("chat-v5-layout")).toHaveAttribute("data-step", "list", { timeout: 20_000 })
     await expect(page.getByTestId("v5-step-list")).toBeVisible()
-    // The list stays the step once the sessions have loaded.
-    await page.waitForTimeout(1_000)
+    // The test chat must actually have arrived before checking for an unwanted redirect.
+    expect(await sessions.json()).toContainEqual(expect.objectContaining({ id: chat.chatId }))
+    await afterPaint(page)
     await expect(page.getByTestId("chat-v5-layout")).toHaveAttribute("data-step", "list")
     await expect(page).not.toHaveURL(/session=/)
   })

@@ -22,7 +22,7 @@ Three supported modes — interactive credentials, token, or device-code pairing
 | `--code <code>` | string | (unset) | Pairing code from the browser. Required when `--pair` is set. |
 | `--adapter <name>` | string | (unset) | Optional telemetry hint, one of `CLAUDE_CODE`, `GEMINI_CLI`, `CODEX_CLI`, `OPENCODE`, `CURSOR_CLI`, `FACTORY_DROID`. Server never routes on this — it's adapter-blind. |
 | `--email <email>` | string | (unset) | Skips the interactive `Email:` prompt for the default email+password flow. Combine with `--password-stdin` or `CREWSHIP_PASSWORD` for a fully non-interactive login. |
-| `--password-stdin` | bool | `false` | Reads the password as a line from stdin instead of prompting on the TTY (preferred for CI / scripts — avoids argv leak). Mutually exclusive with `CREWSHIP_PASSWORD`. |
+| `--password-stdin` | bool | `false` | Reads one line from stdin and removes only the line ending. Leading and trailing spaces count as part of the password. Mutually exclusive with `CREWSHIP_PASSWORD`. |
 
 ### Interactive
 
@@ -133,7 +133,7 @@ clears the active profile's token and leaves sibling profiles signed in.
 - **`Google sign-in is unavailable`** — Google sign-in is disabled. Use email/password, `--token`, or `--pair`; setting Google client credentials does not enable the removed flow.
 - **`refusing to overwrite a malformed file — fix or remove ~/.crewship/cli-config.yaml and retry`** — the config file exists but isn't valid YAML. Surfaced explicitly so the CLI doesn't silently wipe your saved server/workspace.
 - **`--password-stdin and CREWSHIP_PASSWORD are mutually exclusive`** — both non-interactive password sources were set; drop one.
-- **`--password-stdin: no password on stdin`** — `--password-stdin` was passed but stdin had no content (or only whitespace).
+- **`--password-stdin: no password on stdin`** — `--password-stdin` was passed but the first line was empty or stdin had no content.
 
 ## `crewship logout`
 

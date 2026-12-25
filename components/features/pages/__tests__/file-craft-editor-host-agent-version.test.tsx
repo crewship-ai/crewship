@@ -25,6 +25,7 @@ vi.mock("../workbook-editor-host", () => ({
   },
 }))
 
+import { NativeSaveError } from "@/lib/mooring/single-editor-save"
 import { FileCraftEditorHost } from "../file-craft-editor-host"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
 import { publishCraftAgentVersion, routeCraftAgentStreamEvent } from "@/lib/mooring/craft-agent-tools"
@@ -59,7 +60,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 async function mounted(mine = true) {
   const statuses: NativeCraftHostStatus[] = []
   const leaveRef: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null> = { current: null }
-  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="figcraft" onStatus={s => statuses.push(s)} leaveRef={leaveRef} />)
+  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="figcraft" onStatus={s => statuses.push(s)} leaveRef={leaveRef} />)
   const frame = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
   act(() => windowMessage!({ source: frame.contentWindow, origin: "null", data: { type: "figcraft:hello" } }))
   const send = (data: Record<string, unknown>) => act(() => port.onmessage!({ data: { protocol: 1, ...data } }))
@@ -136,6 +137,9 @@ describe("an agent's version of an open FigCraft document", () => {
     act(() => publishCraftAgentVersion({ type: "craft.agent_version", app: "figcraft", pageId: "p", version: "2", baseVersion: "1", mode: "lease_handoff", tool: "component.create", changes: [], agentId: "a", runId: "r" }))
     await waitFor(() => expect(all()).toHaveLength(2))
     expect(screen.getByTestId("agent-working")).toHaveTextContent("The agent created a component. Opening the new version…")
+    // Below the document, never over it.
+    expect(screen.getByTestId("agent-line")).toContainElement(screen.getByTestId("agent-working"))
+    expect(screen.getByTestId("file-craft-stage")).not.toContainElement(screen.getByTestId("agent-working"))
     act(() => windowMessage!({ source: all()[1].contentWindow, origin: "null", data: { type: "figcraft:hello" } }))
     send({ type: "ready" })
     send({ type: "opened", requestId: opens().at(-1)!.requestId })
@@ -276,7 +280,7 @@ describe("the version history of a file document", () => {
   const open = async (mine = true) => {
     if (!mine) m.client.lease = vi.fn(async () => lease(false))
     const statuses: NativeCraftHostStatus[] = [], saved = vi.fn()
-    const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="figcraft" fileName="Poster" onSaved={saved} onStatus={s => statuses.push(s)} />)
+    const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="figcraft" fileName="Poster" onSaved={saved} onStatus={s => statuses.push(s)} />)
     const frame = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
     act(() => windowMessage!({ source: frame.contentWindow, origin: "null", data: { type: "figcraft:hello" } }))
     const send = (data: Record<string, unknown>) => act(() => port.onmessage!({ data: { protocol: 1, ...data } }))
@@ -311,12 +315,22 @@ describe("the version history of a file document", () => {
 
   it("keeps the document and says so when the server refuses", async () => {
     const { statuses } = await open()
-    m.client.restore.mockRejectedValue(Error("conflict"))
+    m.client.restore.mockRejectedValue(new NativeSaveError("conflict"))
     fireEvent.click(screen.getByRole("button", { name: "Restore" }))
     fireEvent.click(screen.getByRole("button", { name: "Restore as a new version" }))
     await waitFor(() => expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("Version 1 was not restored. Nothing changed."))
     expect(statuses.at(-1)).toMatchObject({ version: "2", editing: true })
     expect(port.postMessage.mock.calls.map(c => c[0]).filter(x => x.type === "set-access").at(-1)).toMatchObject({ readOnly: false })
+  })
+
+  it("does not claim that nothing changed when the restore got no answer, and reads the versions again", async () => {
+    await open()
+    const listed = m.client.versions.mock.calls.length
+    m.client.restore.mockRejectedValue(Error("native_restore_unconfirmed"))
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }))
+    fireEvent.click(screen.getByRole("button", { name: "Restore as a new version" }))
+    await waitFor(() => expect(screen.getByTestId("craft-agent-version-note").textContent).toBe("Crewship couldn't confirm that version 1 was restored. Check Version history before you try again."))
+    await waitFor(() => expect(m.client.versions.mock.calls.length).toBeGreaterThan(listed))
   })
 
   it("downloads any version", async () => {

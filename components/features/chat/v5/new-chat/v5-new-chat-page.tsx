@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowRight, Bot, Check, ChevronDown, FileSpreadsheet, Hash, Loader2, Lock, Paperclip, User, Users, X } from "lucide-react"
+import Link from "next/link"
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { Combobox } from "@/components/ui/combobox"
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
@@ -35,6 +36,7 @@ export type V5NewChatAgent = ChatTreeAgent & { suggested_prompts?: string | null
 export interface V5Person { id: string; name: string }
 
 export interface V5NewChatPageProps {
+  canCreateAgent?: boolean
   workspaceId: string
   agents: V5NewChatAgent[]
   /** `?agent=<slug|id>` or the agent card's "New session" (N8). */
@@ -319,7 +321,17 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
       <div className="flex flex-col gap-2">
         <div className="flex justify-center"><Segmented ariaLabel="Recipient" value={recipient} onChange={changeRecipient} options={RECIPIENTS} /></div>
 
-        {recipient === "agent" && roster.length === 0 && <p className="text-label text-muted-foreground">No agents you can chat with yet.</p>}
+        {recipient === "agent" && roster.length === 0 && (
+          <p className="text-label text-muted-foreground">
+            No agents you can chat with yet.{" "}
+            {props.canCreateAgent ? (
+              <>
+                Open Crews to add your first agent, then come back to Chat.{" "}
+                <Link href="/crews" className="underline">Open Crews</Link>
+              </>
+            ) : "Ask your workspace admin for access to an agent."}
+          </p>
+        )}
         {recipient === "agent" && unknownAgentNote && <p role="status" data-testid="unknown-agent" className="text-center text-label text-chip-warn-fg">{unknownAgentNote}</p>}
 
         {recipient === "person" && <Picker label="Person" placeholder="Choose a person" value={personId || null} options={people} onPick={(id) => { setPersonId(id); roomSend.current.reset() }} />}
@@ -377,6 +389,12 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
             <button type="button" disabled={sending} onClick={() => setFiles((old) => old.filter((x) => x !== f))} aria-label={`Remove ${f.name}`} className="kit-tap inline-flex size-6 coarse:size-[44px] items-center justify-center rounded text-muted-foreground hover:bg-accent"><X aria-hidden className="size-3" /></button>
           </li>)}
         </ul>}
+        {recipient === "agent" && files.length > 0 && !text.trim() && (
+          <p role="status" className="px-1 text-label text-muted-foreground">
+            {files.length === 1 ? "Add a message to send this file." : "Add a message to send these files."}
+            {files.some(file => isWorkbookName(file.name)) && " For example, ‘Summarize the first sheet.’"}
+          </p>
+        )}
        </div>
         {/* Under the box: the composer tools on the left (F5's slot), the agent chip on the right. */}
         <div className="flex min-w-0 items-center gap-1 px-1" data-testid="composer-row">

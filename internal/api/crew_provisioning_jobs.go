@@ -39,17 +39,20 @@ import (
 const provisionLogTailCap = 50
 
 type ProvisionJob struct {
-	CrewID          string
-	Status          string // "pending", "running", "completed", "failed"
-	StartedAt       time.Time
-	CompletedAt     *time.Time
-	Error           string
-	CachedImage     string
-	ConfigHash      string
-	adapters        []string             // adapter snapshot used by this build; guarded by mu
-	implicitConfig  bool                 // origin of the effective config for this build attempt
-	forceRebuild    bool                 // immutable after admission
-	builtDefinition *provisionDefinition // successful final attempt; guarded by mu
+	CrewID            string
+	Status            string // "pending", "running", "completed", "failed"
+	StartedAt         time.Time
+	CompletedAt       *time.Time
+	Error             string
+	CachedImage       string
+	ConfigHash        string
+	adapters          []string             // adapter snapshot used by this build; guarded by mu
+	implicitConfig    bool                 // origin of the effective config for this build attempt
+	waitingForSlot    bool                 // guarded by h.mu until admission
+	slotWaitErr       error                // retained for a message attached after timeout
+	forceRebuild      bool                 // immutable after admission
+	requestGeneration uint64               // requests coalesced since the last reload; guarded by mu
+	builtDefinition   *provisionDefinition // successful final attempt; guarded by mu
 
 	Step      int       // 1-based current milestone
 	Total     int       // total milestones; 0 until the first progress event
@@ -93,17 +96,26 @@ const (
 	maxProvisionStartsPerMinute         = 120
 )
 
+// Allow one extra batch of first builds at the default concurrency, even
+// when the operator raises it. This bounds waiting crews and their timers.
+// Each chat holds at most 20 messages, with no fixed memory cap across chats.
+const maxWaitingBuildsPerWorkspace = maxConcurrentProvisionsPerWorkspace
+
+var errBuildWaitExpired = errors.New("No build slot became available in time. Try again.")
+
 // provisionRateLimiter tracks in-flight provisions per workspace and caps the
 // number of starts per sliding 1-minute window. In-memory only; single-instance
 
 type provisionRateLimiter struct {
 	mu           sync.Mutex
+	reserved     map[string]int         // slots reserved for waiting follow-ups
 	running      map[string]int         // workspace_id -> current concurrent count
 	recentStarts map[string][]time.Time // workspace_id -> start timestamps in last minute
 }
 
 func newProvisionRateLimiter() *provisionRateLimiter {
 	return &provisionRateLimiter{
+		reserved:     make(map[string]int),
 		running:      make(map[string]int),
 		recentStarts: make(map[string][]time.Time),
 	}
@@ -113,6 +125,13 @@ func newProvisionRateLimiter() *provisionRateLimiter {
 // Returns an error describing the limit hit when capacity is exhausted.
 // Successful acquires must be paired with release().
 func (r *provisionRateLimiter) tryAcquire(workspaceID string) error {
+	return r.acquire(workspaceID, false)
+}
+
+// A follow-up reserves its predecessor's place before that job releases it.
+// Only reserved waiters may use those places. They still check the live
+// concurrency and start limits, including after a limit reduction.
+func (r *provisionRateLimiter) acquire(workspaceID string, reserved bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -139,6 +158,9 @@ func (r *provisionRateLimiter) tryAcquire(workspaceID string) error {
 		maxStarts = maxProvisionStartsPerMinute
 	}
 
+	if !reserved && r.reserved[workspaceID] > 0 && r.running[workspaceID]+r.reserved[workspaceID] >= maxConcurrent {
+		return fmt.Errorf("%w: workspace capacity reserved for pending builds", ErrRateLimited)
+	}
 	if r.running[workspaceID] >= maxConcurrent {
 		return fmt.Errorf("%w: %d concurrent provisions already running (max %d)",
 			ErrRateLimited, r.running[workspaceID], maxConcurrent)
@@ -151,6 +173,21 @@ func (r *provisionRateLimiter) tryAcquire(workspaceID string) error {
 	r.running[workspaceID]++
 	r.recentStarts[workspaceID] = append(fresh, now)
 	return nil
+}
+
+func (r *provisionRateLimiter) reserveFollowUp(workspaceID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reserved[workspaceID]++
+}
+
+func (r *provisionRateLimiter) releaseReservation(workspaceID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reserved[workspaceID]--
+	if r.reserved[workspaceID] == 0 {
+		delete(r.reserved, workspaceID)
+	}
 }
 
 // release decrements the concurrent-provision counter. Safe to call multiple
@@ -288,7 +325,9 @@ func (h *ProvisioningHandler) ProvisionStatus(w http.ResponseWriter, r *http.Req
 		if job.Error != "" {
 			resp["error"] = job.Error
 		}
-		if job.Total > 0 {
+		if job.Status == "pending" && job.waitingForSlot {
+			resp["message"] = "Waiting for a build slot."
+		} else if job.Total > 0 {
 			resp["step"] = job.Step
 			resp["total"] = job.Total
 			resp["message"] = job.Message
@@ -428,7 +467,7 @@ func payloadString(payload map[string]any, key string) string {
 type EnqueueResult struct {
 	Started        bool   // true when a new goroutine was spawned
 	AlreadyRunning bool   // true when a job for this crew was pending/running
-	Status         string // existing job status when AlreadyRunning is true
+	Status         string // existing job status, including a queued rebuild
 }
 
 // ErrProvisionerUnavailable is returned by EnqueueForCrew when the handler
@@ -478,17 +517,39 @@ func (e *SelectedEnvironmentUnavailableError) Detail() string {
 	return fmt.Sprintf("the crew's selected environment image %s is not present on this host; restore its image or explicitly rebuild the crew (crewship crew rebuild <crew>)", e.Ref)
 }
 
-// EnqueueForCrew kicks off an asynchronous provisioning job for the given
-// crew. Idempotent: when a job is already pending or running for the same
-// crew, returns AlreadyRunning=true with that job's status instead of
-// starting a duplicate. Used both by the HTTP handler and by chatbridge so
-// "send first message" can auto-provision a crew whose devcontainer hasn't
-// been built yet — without the bridge needing to round-trip through HTTP.
+// EnqueueForCrew requests automatic preparation. The first chat message
+// needs a job to attach to even when the workspace has no free slots.
 func (h *ProvisioningHandler) EnqueueForCrew(ctx context.Context, crewID, workspaceID string) (EnqueueResult, error) {
-	return h.enqueueForCrew(ctx, crewID, workspaceID, false)
+	return h.enqueueBuild(ctx, crewID, workspaceID, provisionBuildRequest{automatic: true})
 }
 
+// Explicit HTTP requests can retry on 429.
 func (h *ProvisioningHandler) enqueueForCrew(ctx context.Context, crewID, workspaceID string, forceRebuild bool) (EnqueueResult, error) {
+	return h.enqueueBuild(ctx, crewID, workspaceID, provisionBuildRequest{forceRebuild: forceRebuild})
+}
+
+type provisionBuildRequest struct {
+	automatic    bool
+	forceRebuild bool
+	previous     *ProvisionJob
+}
+
+// coalesceBuildLocked requires h.mu. A queued follow-up can still take
+// a cache bypass request. Admission freezes the build options.
+func (h *ProvisioningHandler) coalesceBuildLocked(crewID string, force bool) (EnqueueResult, bool) {
+	job := h.jobs[crewID]
+	if job == nil || (job.Status != "pending" && job.Status != "running") {
+		return EnqueueResult{}, false
+	}
+	job.requestGeneration++
+	if force && job.waitingForSlot {
+		job.forceRebuild = true
+		return EnqueueResult{Status: "pending"}, true
+	}
+	return EnqueueResult{AlreadyRunning: true, Status: job.Status}, true
+}
+
+func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspaceID string, request provisionBuildRequest) (EnqueueResult, error) {
 	if h.provisioner == nil {
 		return EnqueueResult{}, ErrProvisionerUnavailable
 	}
@@ -523,14 +584,13 @@ func (h *ProvisioningHandler) enqueueForCrew(ctx context.Context, crewID, worksp
 	// out without touching the rate limiter — no slot needed for a request
 	// we're not actually starting.
 	h.mu.Lock()
-	if existing, ok := h.jobs[crewID]; ok && (existing.Status == "pending" || existing.Status == "running") {
-		status := existing.Status
+	if result, ok := h.coalesceBuildLocked(crewID, request.forceRebuild); ok {
 		h.mu.Unlock()
-		return EnqueueResult{AlreadyRunning: true, Status: status}, nil
+		return result, nil
 	}
 	h.mu.Unlock()
 
-	if !forceRebuild {
+	if !request.forceRebuild {
 		if _, err := resourcelifecycle.Images(h.db).Preserve(ctx, []resourcelifecycle.ImageReference{{Ref: selectedImage.String, Required: selectedImage.String != ""}}); err != nil {
 			if cerrdefs.IsNotFound(err) {
 				return EnqueueResult{}, &SelectedEnvironmentUnavailableError{Ref: selectedImage.String, err: err}
@@ -539,37 +599,45 @@ func (h *ProvisioningHandler) enqueueForCrew(ctx context.Context, crewID, worksp
 		}
 	}
 
-	// Acquire the rate-limit slot BEFORE publishing the job. The previous
-	// order (publish "pending" → tryAcquire → delete on failure) created a
-	// visible-but-doomed job: a concurrent caller could see status="pending"
-	// and report AlreadyRunning, only for this goroutine to delete the
-	// entry a moment later when the limiter rejected it. Acquiring first
-	// keeps h.jobs honest — every published row corresponds to a goroutine
-	// the limiter has already greenlit.
-	if err := h.rateLimiter.tryAcquire(workspaceID); err != nil {
-		return EnqueueResult{}, err
-	}
-
-	// Second lock-and-check: a different caller may have raced past the
-	// first check and won the rate-limit slot before us. Recheck under the
-	// lock to avoid double-publishing the same crew. If a duplicate already
-	// landed, release our slot and report AlreadyRunning so the limiter
-	// counter stays consistent.
+	// Reserve and publish under the same lock so a concurrent retry sees
+	// the winner without consuming a second start. Never sleep under mu.
 	h.mu.Lock()
-	if existing, ok := h.jobs[crewID]; ok && (existing.Status == "pending" || existing.Status == "running") {
-		status := existing.Status
+	if result, ok := h.coalesceBuildLocked(crewID, request.forceRebuild); ok {
 		h.mu.Unlock()
-		h.rateLimiter.release(workspaceID)
-		return EnqueueResult{AlreadyRunning: true, Status: status}, nil
+		return result, nil
+	}
+	if request.previous != nil && h.jobs[crewID] != request.previous {
+		// A newer job already handled this generation, possibly to completion.
+		h.mu.Unlock()
+		return EnqueueResult{}, nil
+	}
+	admissionErr := h.rateLimiter.tryAcquire(workspaceID)
+	canWait := request.previous != nil || (request.automatic && selectedImage.String == "")
+	if admissionErr != nil && (!canWait || !errors.Is(admissionErr, ErrRateLimited)) {
+		h.mu.Unlock()
+		return EnqueueResult{}, admissionErr
+	}
+	followUp := request.previous != nil
+	if admissionErr != nil && followUp {
+		h.rateLimiter.reserveFollowUp(workspaceID)
+	} else if admissionErr != nil {
+		// Both coalescing checks have already run. Joining an existing job
+		// is still possible when this workspace cannot accept another crew.
+		if h.waitingByWorkspace[workspaceID] >= maxWaitingBuildsPerWorkspace {
+			h.mu.Unlock()
+			return EnqueueResult{}, chatbridge.ErrBuildQueueFull
+		}
+		h.waitingByWorkspace[workspaceID]++
 	}
 	// Cache bypass belongs to this job. Keep the previous artifact and its
 	// contract until saveProvisionResult publishes a successful replacement.
 	// A failed rebuild must not erase the last usable environment.
 	job := &ProvisionJob{
-		forceRebuild: forceRebuild,
-		CrewID:       crewID,
-		Status:       "pending",
-		StartedAt:    time.Now(),
+		waitingForSlot: admissionErr != nil,
+		forceRebuild:   request.forceRebuild,
+		CrewID:         crewID,
+		Status:         "pending",
+		StartedAt:      time.Now(),
 	}
 	job.implicitConfig = database.CrewDevcontainerIsDefaulted(devcontainerCfg.String, devcontainerCfg.Valid)
 	h.jobs[crewID] = job
@@ -578,11 +646,58 @@ func (h *ProvisioningHandler) enqueueForCrew(ctx context.Context, crewID, worksp
 	finish := beginBackgroundWork()
 	go func() {
 		defer finish()
+		if admissionErr != nil {
+			err := h.waitForBuildSlot(workspaceID, followUp)
+			h.mu.Lock()
+			if !followUp {
+				h.waitingByWorkspace[workspaceID]--
+				if h.waitingByWorkspace[workspaceID] == 0 {
+					delete(h.waitingByWorkspace, workspaceID)
+				}
+			}
+			job.slotWaitErr = err
+			h.mu.Unlock()
+			if err != nil {
+				h.markJobFailed(job, workspaceID, err)
+				return
+			}
+		}
 		h.runProvisioning(crewID, workspaceID, effectiveCfg, miseCfg.String, runtimeImage.String, job)
-		h.prepareLatestCrew(crewID, workspaceID, effectiveCfg, miseCfg.String, runtimeImage.String, job)
 	}()
+	if admissionErr != nil {
+		return EnqueueResult{Started: true, Status: "pending"}, nil
+	}
 	h.logger.Info("provisioning triggered", "crew_id", crewID)
 	return EnqueueResult{Started: true}, nil
+}
+
+// Each pending crew waits independently. Both the concurrency limit and
+// the rolling start budget must admit it before runProvisioning owns a slot.
+func (h *ProvisioningHandler) waitForBuildSlot(workspaceID string, followUp bool) error {
+	if followUp {
+		defer h.rateLimiter.releaseReservation(workspaceID)
+	}
+	ctx := h.bgCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, 30*time.Minute, errBuildWaitExpired)
+	defer cancel()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-ticker.C:
+			if ctx.Err() != nil {
+				return context.Cause(ctx)
+			}
+			if err := h.rateLimiter.acquire(workspaceID, followUp); !errors.Is(err, ErrRateLimited) {
+				return err
+			}
+		}
+	}
 }
 
 // resumeMessageTimeout bounds a resumed message's own run — same ballpark as
@@ -666,7 +781,10 @@ func (h *ProvisioningHandler) AttachPendingMessage(crewID string, msg chatbridge
 		h.spawnResumeMessage(msg, nil)
 		return true
 	case "failed":
-		buildErr := fmt.Errorf("build failed: %s", job.Error)
+		buildErr := job.slotWaitErr
+		if buildErr == nil {
+			buildErr = fmt.Errorf("build failed: %s", job.Error)
+		}
 		h.mu.Unlock()
 		h.spawnResumeMessage(msg, buildErr)
 		return true
@@ -925,24 +1043,22 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 	}
 	if buildErr != nil {
 		h.clearDeferredResume(pendingMessageKey(msg))
-		h.recordNotRun(msg, fmt.Sprintf("Your message was saved but could not run: the environment build failed (%s). %s", safeBuildDetail(buildErr), buildFailureAdvice(buildErr)))
-		if rejectPendingAsk(fmt.Sprintf("Your message could not run: the environment build failed (%s). %s", safeBuildDetail(buildErr), buildFailureAdvice(buildErr))) {
+		reason := "provisioning_failed"
+		var detail string
+		if errors.Is(buildErr, errBuildWaitExpired) {
+			reason = "build_wait_expired"
+			detail = "no build slot became available in time. Send your message again."
+		} else {
+			detail = fmt.Sprintf("the environment build failed (%s). %s", safeBuildDetail(buildErr), buildFailureAdvice(buildErr))
+		}
+		h.recordNotRun(msg, "Your message was saved but could not run: "+detail)
+		message := "Your message could not run: " + detail
+		if rejectPendingAsk(message) {
 			return
 		}
 		run := h.wsHub.BeginSessionRun(msg.ChatID)
 		defer run.End()
-		// The build itself failed: say so plainly and point at the fix,
-		// rather than leaving the user's original message answered with
-		// silence (the bug this whole mechanism exists to close) or, worse,
-		// a false "done" with nothing having run.
-		run.Emit(ws.ChatEvent{
-			Type: "error",
-			Content: fmt.Sprintf(
-				"Your message could not run: the environment build failed (%s). %s",
-				safeBuildDetail(buildErr), buildFailureAdvice(buildErr),
-			),
-			Metadata: map[string]any{"reason": "provisioning_failed"},
-		})
+		run.Emit(ws.ChatEvent{Type: "error", Content: message, Metadata: map[string]any{"reason": reason}})
 		run.Emit(ws.ChatEvent{Type: "done", Content: ""})
 		return
 	}
@@ -1181,6 +1297,10 @@ func (h *ProvisioningHandler) ProvisionTrigger(w http.ResponseWriter, r *http.Re
 		})
 		return
 	}
+	if res.Status == "pending" {
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending", "message": "Rebuild queued. Waiting for workspace capacity."})
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]string{
 		"status":  "started",
 		"message": "Provisioning started. Monitor with 'crewship crew provision status <slug>'.",
@@ -1320,11 +1440,12 @@ func (h *ProvisioningHandler) RuntimeProvisionSink(runCtx context.Context, crewI
 // It updates the in-memory job state and persists the result to the DB.
 
 func (h *ProvisioningHandler) runProvisioning(crewID, workspaceID, cfgJSON, miseJSON, runtimeImg string, job *ProvisionJob) {
+	// Release the rate-limit slot regardless of success/failure.
+	defer h.rateLimiter.release(workspaceID)
+	defer h.prepareLatestCrew(crewID, workspaceID, cfgJSON, miseJSON, runtimeImg, job)
 	defer resourcelifecycle.Images(h.db).Provisioning()()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	// Release the rate-limit slot regardless of success/failure.
-	defer h.rateLimiter.release(workspaceID)
 
 	// Panic recovery — mark job as failed and log, don't crash the server.
 	// Registered AFTER rate-limit release so LIFO order runs this first:
@@ -1356,6 +1477,16 @@ func (h *ProvisioningHandler) runProvisioning(crewID, workspaceID, cfgJSON, mise
 		}
 	}()
 
+	// Close the window between the limiter check and starting work.
+	h.mu.Lock()
+	waited := job.waitingForSlot
+	job.waitingForSlot = false
+	h.mu.Unlock()
+	if h.shuttingDown() {
+		h.markJobFailed(job, workspaceID, h.bgCtx.Err())
+		return
+	}
+
 	// Keep the same admitted job, pending messages and rate-limit slot while
 	// converging on edits coalesced during a build. Never publish a stale image
 	// or turn its supersession into a terminal chat failure. Both the original
@@ -1365,27 +1496,35 @@ func (h *ProvisioningHandler) runProvisioning(crewID, workspaceID, cfgJSON, mise
 			h.markJobFailed(job, workspaceID, err)
 			return
 		}
+		// Edits coalesced during the wait must take effect even if the
+		// original definition would fail before the publication check.
+		if waited || attempt > 0 {
+			// The reload covers every request already admitted. Preserve requests
+			// arriving during or after the read for the next failure check.
+			h.mu.Lock()
+			job.requestGeneration = 0
+			h.mu.Unlock()
+			var cfg, mise, image sql.NullString
+			if err := h.db.QueryRowContext(ctx, `SELECT devcontainer_config,mise_config,runtime_image FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, workspaceID).Scan(&cfg, &mise, &image); err != nil {
+				h.markJobFailed(job, workspaceID, fmt.Errorf("reload changed environment definition: %w", err))
+				return
+			}
+			h.mu.Lock()
+			job.implicitConfig = database.CrewDevcontainerIsDefaulted(cfg.String, cfg.Valid)
+			h.mu.Unlock()
+			cfgJSON = database.EffectiveCrewDevcontainerConfig(cfg.String, cfg.Valid)
+			miseJSON, runtimeImg = mise.String, image.String
+		}
 		if !h.runProvisioningAttempt(ctx, crewID, workspaceID, cfgJSON, miseJSON, runtimeImg, job) {
 			return
 		}
-		var cfg, mise, image sql.NullString
-		if err := h.db.QueryRowContext(ctx, `SELECT devcontainer_config,mise_config,runtime_image FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, workspaceID).Scan(&cfg, &mise, &image); err != nil {
-			h.markJobFailed(job, workspaceID, fmt.Errorf("reload changed environment definition: %w", err))
-			return
-		}
-		h.mu.Lock()
-		job.implicitConfig = database.CrewDevcontainerIsDefaulted(cfg.String, cfg.Valid)
-		h.mu.Unlock()
-		cfgJSON = database.EffectiveCrewDevcontainerConfig(cfg.String, cfg.Valid)
-		miseJSON, runtimeImg = mise.String, image.String
 		h.logger.Info("environment changed during build; preparing current definition", "crew_id", crewID)
 	}
 	h.markJobFailed(job, workspaceID, errors.New("environment definition kept changing during build; retry after editing has settled"))
 }
 
-// runProvisioningAttempt returns true only when successful build work was
-// superseded by a definition edit. That leaves the job running and its pending
-// messages attached; actual build/publication errors remain terminal.
+// runProvisioningAttempt returns true when an edit superseded the attempt.
+// The job retains its pending messages and its original retry budget.
 func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID, workspaceID, cfgJSON, miseJSON, runtimeImg string, job *ProvisionJob) (superseded bool) {
 
 	h.mu.Lock()
@@ -1413,8 +1552,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 	expectedDefinition := provisionDefinition{Config: cfgJSON, Mise: miseJSON, Runtime: runtimeImg}
 	cfg, err := devcontainer.ParseBytes([]byte(cfgJSON))
 	if err != nil {
-		h.markJobFailed(job, workspaceID, fmt.Errorf("parse devcontainer_config: %w", err))
-		return
+		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("parse devcontainer_config: %w", err), &expectedDefinition)
 	}
 
 	// Resolve base image: runtime_image takes precedence (user override) over cfg.Image.
@@ -1423,8 +1561,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 		baseImage = runtimeImg
 	}
 	if baseImage == "" {
-		h.markJobFailed(job, workspaceID, fmt.Errorf("no base image in devcontainer config or runtime_image"))
-		return
+		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("no base image in devcontainer config or runtime_image"), &expectedDefinition)
 	}
 	// Ensure the config hash reflects the resolved base image.
 	cfg.Image = baseImage
@@ -1435,8 +1572,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 	// before the image is called ready. See devcontainer/adapter_clis.go.
 	adapters, err := crewAgentAdapters(ctx, h.db, crewID)
 	if err != nil {
-		h.markJobFailed(job, workspaceID, fmt.Errorf("read crew agents: %w", err))
-		return
+		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("read crew agents: %w", err), &expectedDefinition)
 	}
 	expectedDefinition.Adapters = append([]string(nil), adapters...)
 	h.mu.Lock()
@@ -1444,8 +1580,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 	h.mu.Unlock()
 	cliPlan, err := devcontainer.PlanCrewCLIs(cfg, miseJSON, adapters, job.implicitConfig)
 	if err != nil {
-		h.markJobFailed(job, workspaceID, err)
-		return
+		return h.finishFailedAttempt(ctx, job, workspaceID, err, &expectedDefinition)
 	}
 	miseJSON = cliPlan.MiseConfig
 
@@ -1573,8 +1708,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 			}
 			err = errors.Join(err, recordErr)
 		}
-		h.markJobFailed(job, workspaceID, fmt.Errorf("provision: %w", err))
-		return
+		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("provision: %w", err), &expectedDefinition)
 	}
 
 	if inventory := result.Requirements.Toolchain; inventory != nil {
@@ -1598,8 +1732,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 		if errors.Is(err, errBuildDefinitionChanged) {
 			return true
 		}
-		h.markJobFailed(job, workspaceID, fmt.Errorf("save environment revision: %w", err))
-		return
+		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("save environment revision: %w", err), &expectedDefinition)
 	}
 
 	now := time.Now()
@@ -1643,19 +1776,42 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 
 // markJobFailed records a failure on the job, logs it, and broadcasts a
 // `provision.failed` event so any open browser updates without polling.
-// workspaceID is required for the broadcast — callers always know it because
-// runProvisioning is the only call site.
-
 func (h *ProvisioningHandler) markJobFailed(job *ProvisionJob, workspaceID string, err error) {
-	h.logger.Error("provisioning failed", "crew_id", job.CrewID, "error", err)
-	now := time.Now()
+	h.finishFailedAttempt(context.Background(), job, workspaceID, err, nil)
+}
+
+// A request can finish its SELECT before a newer save but join the job
+// afterwards. Read the database outside mu and validate the generation
+// under the same lock as the terminal transition. A nil attempt is terminal.
+func (h *ProvisioningHandler) finishFailedAttempt(ctx context.Context, job *ProvisionJob, workspaceID string, err error, attempt *provisionDefinition) bool {
 	h.mu.Lock()
+	for attempt != nil && job.requestGeneration != 0 && ctx.Err() == nil {
+		generation := job.requestGeneration
+		h.mu.Unlock()
+		var cfg, mise, image sql.NullString
+		readErr := h.db.QueryRowContext(ctx, `SELECT devcontainer_config,mise_config,runtime_image FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, job.CrewID, workspaceID).Scan(&cfg, &mise, &image)
+		h.mu.Lock()
+		if generation != job.requestGeneration {
+			continue
+		}
+		if readErr != nil {
+			err = errors.Join(err, fmt.Errorf("check updated environment after failure: %w", readErr))
+			break
+		}
+		if database.EffectiveCrewDevcontainerConfig(cfg.String, cfg.Valid) != attempt.Config || mise.String != attempt.Mise || image.String != attempt.Runtime {
+			h.mu.Unlock()
+			return true
+		}
+		break
+	}
+	now := time.Now()
 	job.Status = "failed"
 	job.CompletedAt = &now
 	job.Error = err.Error()
 	pending := job.Pending
 	job.Pending = nil
 	h.mu.Unlock()
+	h.logger.Error("provisioning failed", "crew_id", job.CrewID, "error", err)
 	h.failPending(pending, err)
 
 	h.wsHub.BroadcastWorkspace(workspaceID, "provision.failed", map[string]any{
@@ -1679,6 +1835,7 @@ func (h *ProvisioningHandler) markJobFailed(job *ProvisionJob, workspaceID strin
 		},
 		Refs: map[string]any{"crew_id": job.CrewID},
 	})
+	return false
 }
 
 // ProvisionRebuild invalidates the cached image and triggers re-provisioning.
@@ -1722,7 +1879,8 @@ func isEmptyRequirements(r devcontainer.AggregatedRequirements) bool {
 // prepareLatestCrew closes the window where an agent or environment changes
 // while a build is running. EnqueueForCrew coalesces those requests, so after
 // success check the live configuration and adapter coverage before stopping.
-// runProvisioning has released its rate-limit slot when this is called.
+// Run before releasing the slot so a queued successor can reserve it.
+// Each completing job can pass on at most one place, at any concurrency.
 func (h *ProvisioningHandler) prepareLatestCrew(crewID, workspaceID, builtConfig, builtMise, builtImage string, job *ProvisionJob) {
 	h.mu.RLock()
 	completed := job.Status == "completed"
@@ -1744,7 +1902,7 @@ func (h *ProvisioningHandler) prepareLatestCrew(crewID, workspaceID, builtConfig
 	if !changed {
 		return
 	}
-	if _, err := h.EnqueueForCrew(ctx, crewID, workspaceID); err != nil {
+	if _, err := h.enqueueBuild(ctx, crewID, workspaceID, provisionBuildRequest{previous: job}); err != nil {
 		h.logger.Warn("prepare updated crew after build", "crew_id", crewID, "error", err)
 	}
 }

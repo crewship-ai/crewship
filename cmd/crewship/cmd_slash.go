@@ -90,6 +90,8 @@ func shouldLoadSlashCommands(args []string) bool {
 	return true // unknown — could be a slash command
 }
 
+const slashCommandAnnotation = "crewship.slash"
+
 // makeSlashCobra wraps one loaded SlashCommand into a cobra.Command that
 // dispatches to ask logic with the rendered prompt body.
 func makeSlashCobra(sc cli.SlashCommand) *cobra.Command {
@@ -98,8 +100,9 @@ func makeSlashCobra(sc cli.SlashCommand) *cobra.Command {
 		desc = "User-defined command from " + sc.Source
 	}
 	c := &cobra.Command{
-		Use:   sc.Name + " [args...]",
-		Short: desc,
+		Use:         sc.Name + " [args...]",
+		Annotations: map[string]string{slashCommandAnnotation: "true"},
+		Short:       desc,
 		Long: fmt.Sprintf(`%s
 
 Loaded from: %s

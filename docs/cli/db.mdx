@@ -16,8 +16,7 @@ commands are host-side operations and do not require an API session.
 ## `crewship db` — local database selection
 
 If `--server`, `--profile` or `CREWSHIP_SERVER` names a server, every `db`
-command **refuses to run** unless you also pass `--local`. The refusal names
-the server, names the file it would otherwise have opened, and names the flag:
+command **refuses to run** unless you also pass `--local`. Most refusals identify the server and file. Upgrade checks omit both to keep reports safe to share.
 
 ```
 crewship db migration-status can only work on the database FILE on this host —
@@ -37,11 +36,58 @@ runs with its own `DATABASE_URL` — every development clone uses
 completely unrelated schema version under the heading `Database:`
 ([#2086](https://github.com/crewship-ai/crewship/issues/2086)).
 
-Every run prints the path it resolved, whether or not a server was named.
+Upgrade reports omit the path. Other commands print it even when no server was named.
 
 | Flag | Applies to | Description |
 |---|---|---|
 | `--local` | every `db` subcommand (persistent) | Act on the database file on this host, not the server the CLI targets. |
+
+## `crewship db upgrade-check`
+
+Run the new binary on the database host before upgrading from rc.5.
+
+```bash
+crewship db upgrade-check --local
+crewship db upgrade-check --local -f json
+```
+
+The check reads a single SQLite snapshot including committed WAL changes.
+On a large database, concurrent writes can temporarily grow the WAL while
+the check holds its snapshot.
+It does not start the service, migrate, change permissions or request writes
+to the database or WAL. SQLite can update reader coordination in the existing
+`-shm` file. Keep the server running for the duration of a live check.
+A WAL database without both sidecars returns an incomplete check.
+
+For a separate checkpointed backup with no sidecars, use
+`DATABASE_URL=/path/to/backup.db crewship db upgrade-check --local --offline-copy`.
+This mode assumes an immutable file. Never point it at a live database or
+copy just the main file while there are uncheckpointed WAL changes.
+
+The report gives counts and suggested actions. It omits record identifiers,
+email addresses, credentials and raw database errors. Review the existing
+document limits, Craft assignments and disabled flags with an administrator.
+On intermediate builds the check still reports unresolved email collisions
+and unconfirmed automations. It separates newly seeded tool flags from
+disabled settings that would switch on. The journal counts show rows and
+table bytes excluding secondary indexes. A missing removal record cannot
+prove that an agent never had Craft. Review new assignments using
+`crewship skill assign` or `crewship skill unassign`. A changed agent setup
+can require confirmation of an automation.
+
+The storage comparison covers one snapshot. Rehearse on a copy to measure
+extra WAL and index space. An estimate alone cannot establish a conflict.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | All checks completed. Review any warnings. |
+| 1 | At least one check could not finish. |
+| 5 | A pending migration conflicts with the proposal CHECK or a shared document reference. This takes precedence over incomplete checks. |
+
+Read `blocked`, `complete` and `findings` from JSON on stdout even on a
+nonzero check result. The server repeats the two conflict checks before
+applying pending migrations. Warnings and incomplete checks allow startup
+to proceed to the normal migration checks.
 
 ## `crewship db migration-status`
 

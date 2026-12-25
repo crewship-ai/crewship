@@ -4,10 +4,11 @@ package main
 // (PRD-SLASH-CAPABILITIES-2026 §6.8).
 //
 // Mirror of the dashboard Members capability grid for operators who
-// prefer the terminal. Four commands under
+// prefer the terminal. Five commands under
 // `crewship workspace member capabilities`:
 //
 //   capabilities list [user]            — show grants for one member (or all)
+//   capabilities set <user> <cap>...    — replace individual grants
 //   capabilities grant <user> <cap>...  — add capabilities incrementally
 //   capabilities revoke <user> <cap>... — remove capabilities incrementally
 //   capabilities preset <user> <bundle> — apply chat / power / admin
@@ -230,15 +231,14 @@ func patchCapsRaw(userID string, bodyBytes []byte) error {
 	if err := cli.ReadJSON(resp, &out); err != nil {
 		return err
 	}
-	cli.PrintSuccess(fmt.Sprintf(
-		"%s (%s): %s",
-		out.UserID, out.Role, strings.Join(out.Capabilities, ", "),
-	))
-	return nil
+	return newFormatter().AutoHuman(out, func() {
+		cli.PrintSuccess(fmt.Sprintf("%s (%s): %s", out.UserID, out.Role, strings.Join(out.Capabilities, ", ")))
+	})
 }
 
 func init() {
 	workspaceMemberCapabilitiesCmd.AddCommand(workspaceMemberCapsListCmd)
+	workspaceMemberCapabilitiesCmd.AddCommand(workspaceMemberCapsSetCmd)
 	workspaceMemberCapabilitiesCmd.AddCommand(workspaceMemberCapsGrantCmd)
 	workspaceMemberCapabilitiesCmd.AddCommand(workspaceMemberCapsRevokeCmd)
 	workspaceMemberCapabilitiesCmd.AddCommand(workspaceMemberCapsPresetCmd)

@@ -44,6 +44,13 @@ describe("crew provisioning card", () => {
     expect(container.querySelector(".animate-spin")).toBeNull()
   })
 
+  it("shows why the first build is waiting before any progress events arrive", () => {
+    detail = [crew({ status: "running", message: "Waiting for a build slot." })]
+    render(<CrewProvisioningCard crewId="crew-1" enqueueStatus="pending" />)
+    expect(screen.getByText("Waiting for a build slot.")).toBeTruthy()
+    expect(screen.queryByText("Pulling base image…")).toBeNull()
+  })
+
   it("while the build runs it says the same, with the calm graphic and no spinner", () => {
     detail = [crew({ status: "running", activeFeature: "python" })]
     const { container } = render(<CrewProvisioningCard crewId="crew-1" />)

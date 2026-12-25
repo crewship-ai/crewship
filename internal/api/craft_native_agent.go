@@ -158,6 +158,7 @@ type craftNativeAgentManager struct {
 	prewarmChats map[string]time.Time
 	// gridCraftLists remembers the hosted engine's tool list.
 	gridCraftLists gridCraftCatalogs
+	editFailures   gridCraftEditFailures
 }
 
 func newCraftNativeAgentManager(h *craftNativeHTTP, d *craftNativeDocumentsHTTP, cfg CraftNativeHTTPConfig) *craftNativeAgentManager {

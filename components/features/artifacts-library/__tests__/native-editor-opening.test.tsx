@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react"
+import { act, fireEvent, cleanup, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 
@@ -37,6 +37,17 @@ it("shows the last preview from the click until the editor has drawn, on one sur
   expect(screen.queryByTestId("opening-surface")).toBeNull()
   // A later wait of the open editor is its own; the old preview does not come back over it.
   status({ opening: true })
+  expect(drawn()).toBeNull()
+})
+
+it("keeps the look before the last save on the screen while its own picture is still being made", async () => {
+  m.preview = { state: "pending", retryAfterMs: 2000, last: picture }
+  show()
+  expect(drawn()?.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA")
+  await answer({ enabled: true, can_edit: true })
+  status({ opening: true })
+  expect(drawn()).not.toBeNull()
+  status({ ready: true })
   expect(drawn()).toBeNull()
 })
 
@@ -122,4 +133,12 @@ it("reads nothing for an editor that is still being prepared, and drops what was
   expect(m.start).not.toHaveBeenCalled()
   await answer({ enabled: true, can_edit: true })
   expect(screen.getByText("host")).toBeInTheDocument()
+})
+
+it("keeps the opening message off the top of a drawn preview", () => {
+  show()
+  fireEvent.load(drawn()!.querySelector("img")!)
+  act(() => vi.advanceTimersByTime(400))
+  expect(screen.getByRole("status")).toHaveClass("bottom-3")
+  expect(screen.getByRole("status")).toHaveTextContent("Opening…")
 })

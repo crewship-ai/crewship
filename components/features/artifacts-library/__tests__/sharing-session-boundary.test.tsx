@@ -29,7 +29,7 @@ function harness(run: (api: SharingApi) => Promise<unknown>, first: unknown = he
     const method = init?.method ?? "GET"
     if (method === "GET" && reads++ === 0) return firstRead
     sent.push({ human: state.human, method })
-    return Promise.resolve(json(method === "GET" ? held : { acl: [], acl_version: 1 }))
+    return Promise.resolve(json(method === "GET" ? { grants: [{ subject_type: "user", subject_id: "reader", level: "read", live: true }] } : { acl: [], acl_version: 1 }))
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   const wrapper = ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -40,7 +40,7 @@ function harness(run: (api: SharingApi) => Promise<unknown>, first: unknown = he
 const operations: [string, (api: SharingApi) => Promise<unknown>, unknown][] = [
   ["share", api => api.share(item, { subjectType: "user", subjectId: "reader", label: "Reader", level: "read" }), held],
   ["revoke", api => api.revoke(item, "user", "reader"), held],
-  ["folder save", api => api.saveFolderSettings("lab", { defaultAudience: null, entries: [{ subjectType: "user", subjectId: "reader", label: "Reader", level: "read", via: "folder" }] }), { acl: [], acl_version: 1 }],
+  ["folder save", api => api.saveFolderSettings("lab", { defaultAudience: null, entries: [{ subjectType: "user", subjectId: "reader", label: "Reader", level: "read", via: "folder" }] }, []), { acl: [], acl_version: 1 }],
   ["bulk move preview", api => api.bulk({ action: "move", items: [item, { ...item, slug: "second" } as LibraryItem], folder: { slug: "lab", name: "Lab" }, dryRun: true }), { slug: "lab", acl_version: 1 }],
 ]
 
@@ -94,6 +94,6 @@ describe("sharing writes stay with the session that started them", () => {
     await waitFor(() => expect(state.fetch).toHaveBeenCalledTimes(1))
     await release()
     await waitFor(() => expect(hook.result.current.isSuccess).toBe(true))
-    expect(sent).toEqual([{ human: "A", method: "PUT" }, { human: "A", method: "DELETE" }])
+    expect(sent).toEqual([{ human: "A", method: "PUT" }, { human: "A", method: "GET" }])
   })
 })

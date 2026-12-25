@@ -343,3 +343,39 @@ func TestPendingDispatcher_InterruptedDispatchIsRetried(t *testing.T) {
 		t.Fatalf("interrupted dispatch not requeued with a reason: %+v", pr)
 	}
 }
+
+type dedupedPendingExecutor struct{}
+
+func (dedupedPendingExecutor) Run(context.Context, RunInput) (*RunResult, error) {
+	return &RunResult{RunID: "existing", Deduped: true}, nil
+}
+
+func TestPendingDispatcher_DedupedOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name, user, via, by, agent string
+		match                      bool
+	}{
+		{"owner", "alice", "schedule", "pa", "", true},
+		{"other user", "bob", "schedule", "pa", "", false},
+		{"other trigger", "alice", "manual", "pa", "", false},
+		{"other start", "alice", "schedule", "pb", "", false},
+		{"agent", "alice", "schedule", "pa", "bot", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := enqueueDue(t, 1)
+			ctx := t.Context()
+			if _, err := s.db.ExecContext(ctx, `CREATE TABLE pipeline_runs(id TEXT,workspace_id TEXT,pipeline_id TEXT,invoking_user_id TEXT,triggered_via TEXT,triggered_by_id TEXT,invoking_agent_id TEXT);
+ UPDATE pending_runs SET invoking_user_id='alice';`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.ExecContext(ctx, `INSERT INTO pipeline_runs VALUES('existing','w','pl',?,?,?,?)`, tc.user, tc.via, tc.by, tc.agent); err != nil {
+				t.Fatal(err)
+			}
+			NewPendingRunDispatcher(s, dedupedPendingExecutor{}, nil).fireOne(ctx, PendingRun{ID: "pa"})
+			pr, err := s.Get(ctx, "w", "pa")
+			if err != nil || pr == nil || pr.Status != "fired" || tc.match && pr.FiredRunID != "existing" || !tc.match && (pr.FiredRunID != "" || pr.ReasonCode != "recovery_unknown") {
+				t.Fatalf("link: %+v %v", pr, err)
+			}
+		})
+	}
+}

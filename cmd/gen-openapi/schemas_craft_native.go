@@ -110,6 +110,10 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"renderer":       map[string]any{"type": "string", "description": "What prepared the body, with its version, such as sheet/1."},
 		"retry_after_ms": map[string]any{"type": "integer", "description": "Only while pending."},
 		"body":           map[string]any{"oneOf": []any{ref("ContentPreviewSheet"), ref("ContentPreviewPicture")}, "description": "A Sheet's first cells, or a picture of a document. The body of an App is not described here."},
+		"last": obj(map[string]any{
+			"version": str(),
+			"body":    map[string]any{"oneOf": []any{ref("ContentPreviewSheet"), ref("ContentPreviewPicture")}},
+		}, "version"),
 	}, "state", "kind", "version")
 	schemas["NativeCraftPresenceRequest"] = obj(map[string]any{
 		"client": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$", "description": "This tab's id."},

@@ -1,5 +1,6 @@
 "use client"
 
+import { DocumentOnScreen } from "../../artifact-context/open-document"
 import { FileWorkspace } from "../../files/file-workspace"
 import { useSheetPanel } from "../../artifact-context/sheet/sheet-panel-context"
 import { isWorkbookName } from "../../artifact-context/sheet/workbook-file"
@@ -253,7 +254,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
         </div>}
         {doc && <section data-v5-document-host="" data-testid="v5-document-host" aria-label={doc.title} hidden={!docShown}
           className="flex min-h-0 flex-1 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1">
-          {doc.content}
+          <DocumentOnScreen.Provider value={docOnScreen}>{doc.content}</DocumentOnScreen.Provider>
         </section>}
       </div>
     </aside>

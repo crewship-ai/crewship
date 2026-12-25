@@ -5,6 +5,134 @@ import os
 import re
 from pathlib import PurePosixPath
 import subprocess
+import sys
+
+
+# Keep the allowlist inside the inventory-protected change plan. Each block maps
+# workflow job IDs to every concrete job required in the same queue attempt.
+BLOCKS = {
+    'ui': {
+        'frontend-test-types': ['Frontend test types and artifact security'],
+        'frontend-test-shards': [f'Frontend Test (partition {i})' for i in range(1, 5)],
+        'frontend-test': ['Frontend Test'],
+        'mooring-actual': ['Mooring ALL actual native SQL and HTTP/WS cases'],
+    },
+    'go': {
+        'go-race': [f'Go Race (shard {i})' for i in range(3)],
+        'managed-environments': ['Managed environment Docker conformance'],
+        'cli-subprocess-race': ['CLI subprocess race boundaries'],
+    },
+}
+WORKFLOWS = {'ci.yml': 'CI Result', 'codeql.yml': 'CodeQL Result',
+             'security.yml': 'Security Result', 'ci-inventory.yml': 'inventory'}
+
+
+def api(path):
+    return json.loads(subprocess.check_output(['gh', 'api', path], timeout=10))
+
+
+def complete_page(response, key):
+    rows = response[key]
+    if not isinstance(rows, list) or response['total_count'] != len(rows):
+        raise ValueError('incomplete ' + key)
+    return rows
+
+
+def successful(row):
+    return row['status'] == 'completed' and row['conclusion'] == 'success'
+
+
+def queue_evidence(repo, sha, get):
+    if not re.fullmatch('[0-9a-f]{40}', sha):
+        raise ValueError('invalid SHA')
+    root = f'repos/{repo}'
+    branch = None
+    attempts = {}
+    for workflow, result in WORKFLOWS.items():
+        path = f'{root}/actions/workflows/{workflow}/runs?event=merge_group&head_sha={sha}&per_page=100'
+        runs = complete_page(get(path), 'workflow_runs')
+        run = max(runs, key=lambda r: (r['id'], r['run_attempt']))
+        number, attempt = run['id'], run['run_attempt']
+        if (type(number) is not int or number < 1 or type(attempt) is not int or attempt < 1
+                or run['repository']['full_name'] != repo or run['head_repository']['full_name'] != repo
+                or run['path'] != '.github/workflows/' + workflow or run['event'] != 'merge_group'
+                or run['head_sha'] != sha or not successful(run)
+                or not run['head_branch'].startswith('gh-readonly-queue/main/')
+                or (branch is not None and run['head_branch'] != branch)):
+            raise ValueError('unverified run for ' + workflow)
+        branch = run['head_branch']
+        attempts[workflow] = f'{number}/{attempt}'
+        path = f'{root}/actions/runs/{number}/attempts/{attempt}/jobs?per_page=100'
+        jobs = complete_page(get(path), 'jobs')
+        passed = set()
+        seen = set()
+        for job in jobs:
+            name = job['name']
+            if (job['run_id'] != number or job['run_attempt'] != attempt or job['head_sha'] != sha
+                    or name in seen):
+                raise ValueError('ambiguous jobs for ' + workflow)
+            seen.add(name)
+            if successful(job):
+                passed.add(name)
+        if result not in passed:
+            raise ValueError('unverified ' + result)
+        if workflow == 'ci.yml':
+            ci = passed
+        if workflow == 'ci-inventory.yml':
+            inventory_id = number
+
+    # Status history is newest first. A manual approval has a different run
+    # and cannot stand in for the queue's own inventory inspection.
+    statuses = get(f'{root}/commits/{sha}/statuses?per_page=100')
+    guard = next(s for s in statuses if s['context'] == 'CI Inventory Guard')
+    if (guard['state'] != 'success' or guard['creator']['id'] != 41898282
+            or guard['creator']['login'] != 'github-actions[bot]'
+            or guard['description'] != 'unchanged controls'
+            or guard['target_url'] != f'https://github.com/{repo}/actions/runs/{inventory_id}'):
+        raise ValueError('unverified inventory status')
+
+    proof = ','.join(f'{key}={value}' for key, value in attempts.items())
+    return {block: proof for block, lanes in BLOCKS.items()
+            if all(name in ci for names in lanes.values() for name in names)}
+
+
+def main_push():
+    return os.environ.get('GITHUB_EVENT_NAME') == 'push' and os.environ.get('GITHUB_REF') == 'refs/heads/main'
+
+
+def plan_reuse():
+    try:
+        evidence = queue_evidence(os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'], api)
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, StopIteration, AttributeError) as exc:
+        # Never let an unavailable API prevent normal push coverage.
+        print(f'Queue evidence unavailable ({type(exc).__name__}). Running all push jobs.')
+        return
+    with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+        for block, proof in evidence.items():
+            print(f'reuse_{block}={proof}', file=out)
+    with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+        print('### Merge queue evidence for', os.environ['GITHUB_SHA'], file=summary)
+        for block, lanes in BLOCKS.items():
+            if block in evidence:
+                print(f'- {block} run/attempt {evidence[block]}', file=summary)
+                for names in lanes.values():
+                    print('  - ' + ', '.join(names), file=summary)
+            else:
+                print(f'- {block} runs on push', file=summary)
+
+
+def verified_reuse(plan):
+    requested = {key: plan['reuse_' + key] for key in BLOCKS if plan.get('reuse_' + key)}
+    if not requested:
+        return set()
+    if not main_push() or any(plan.get(k) != 'true' for k in ('full', 'code', 'go')):
+        raise ValueError('unexpected queue reuse')
+    # A rerun may have invalidated the proof after planning. Fail CI Result
+    # rather than accepting a skipped job or substituting a different run.
+    current = queue_evidence(os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'], api)
+    if any(current.get(key) != proof for key, proof in requested.items()):
+        raise ValueError('queue evidence changed during push')
+    return {job for key in requested for job in BLOCKS[key]}
 
 
 def release_changed(paths):
@@ -188,4 +316,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:] == ['--plan-reuse']:
+        if main_push():
+            plan_reuse()
+    else:
+        main()

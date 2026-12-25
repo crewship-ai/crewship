@@ -152,7 +152,7 @@ describe("a message the busy agent did not run", () => {
     const { result } = start()
     act(() => { event("agent_busy", SAVED, { chat_id: "chat-1", message_id: "m1", status: "not_run" }) })
     transport.send.mockClear()
-    let sent: boolean | undefined
+    let sent!: ReturnType<typeof result.current.resendNotRun>
     act(() => { sent = result.current.resendNotRun("m1") })
     expect(sent).toBe(true)
     expect(sends()).toEqual([{ session_id: "chat-1", content: "Doplň Loan ID", metadata: { resend_of: "m1", artifact_refs: refs } }])
@@ -212,4 +212,76 @@ describe("a message the busy agent did not run", () => {
     act(() => { event("error", "The agent stopped.", {}) })
     expect(refused).not.toHaveBeenCalled()
   })
+})
+
+it.each(["accepted", "refused", "disconnect", "timeout"])("waits for the sending tab's explicit document receipt: %s", async outcome => {
+  const { result, rerender } = renderHook(() => useChat({ wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1", sendOptIns: { queue_if_busy: true, defer_on_missing_credential: true, native_attachments: true, stream_reasoning: true } }))
+  if (outcome === "timeout") vi.useFakeTimers()
+  let confirmation!: boolean | Promise<boolean>
+  const doc = { open_document: { page_id: "budget", view: "viewing" } }
+  act(() => { confirmation = result.current.sendMessage("Read", doc, true) })
+  const frame = sends()[0]
+  expect(frame.queue_if_busy).toBe(false)
+  expect(frame.document_choice).toBe(true)
+  expect(frame.receipt_id).toEqual(expect.any(String))
+  expect(confirmation).toBeInstanceOf(Promise)
+  const reply = (id: string, accepted: boolean) => transport.onMessage?.({ type: accepted ? "sheet_send_accepted" : "document_send_refused", channel: "session:chat-1", payload: { receipt_id: id } })
+  act(() => reply("other-tab", true))
+  if (outcome === "disconnect") { transport.status = "disconnected"; rerender() }
+  else if (outcome === "timeout") {
+    try { act(() => { vi.advanceTimersByTime(15001) }) } finally { vi.useRealTimers() }
+  }
+  else act(() => reply(frame.receipt_id, outcome === "accepted"))
+  expect(await confirmation).toBe(outcome === "accepted")
+  transport.status = "connected"; rerender()
+  expect(sends()).toHaveLength(1)
+})
+
+
+it("keeps an automatic document hint queueable", () => {
+  const { result } = renderHook(() => useChat({ wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1", sendOptIns: { queue_if_busy: true, defer_on_missing_credential: true, native_attachments: true, stream_reasoning: true } }))
+  act(() => { result.current.sendMessage("Read", { open_document: { page_id: "budget", view: "viewing" } }) })
+  expect(sends()[0].queue_if_busy).toBe(true)
+  expect(sends()[0].document_choice).toBeUndefined()
+})
+
+it.each(["late", "retry", "new text", "new document", "silent"])("tracks unconfirmed document sends by identity: %s", async mode => {
+  vi.useFakeTimers()
+  try {
+    const { result } = renderHook(() => useChat({ wsUrl: "ws://test/ws", getToken: async () => "t", sessionId: "chat-1", currentUserId: "user-1" }))
+    const late = vi.fn()
+    const submit = (text: string, page: string, callback: () => void) => {
+      act(() => { result.current.sendMessage(text, { open_document: { page_id: page, view: "viewing" } }, callback) })
+    }
+    submit("Read", "budget", late)
+    const first = sends()[0]
+    expect(first.client_message_id).toEqual(expect.any(String))
+    act(() => { vi.advanceTimersByTime(16000) })
+    expect(late).not.toHaveBeenCalled()
+    expect(sends()).toHaveLength(1)
+    if (mode === "silent") {
+      act(() => { vi.advanceTimersByTime(60000) })
+      expect(sends()).toHaveLength(1)
+      expect(late).not.toHaveBeenCalled()
+      return
+    }
+    const next = vi.fn()
+    if (mode !== "late") {
+      submit(mode === "new text" ? "Summarize" : "Read", mode === "new document" ? "other" : "budget", next)
+      const second = sends()[1]
+      expect(second.receipt_id).not.toBe(first.receipt_id)
+      if (mode === "retry") {
+        expect(second.client_message_id).toBe(first.client_message_id)
+        act(() => transport.onMessage?.({ type: "message_accepted", channel: "session:chat-1", payload: {
+          session_id: "chat-1", duplicate: true, status: "saved", message_id: "m1", receipt_id: second.receipt_id, client_message_id: first.client_message_id,
+        } }))
+        expect(result.current.isStreaming).toBe(false)
+        expect(result.current.turns).toHaveLength(0)
+      } else expect(second.client_message_id).not.toBe(first.client_message_id)
+    }
+    act(() => transport.onMessage?.({ type: "sheet_send_accepted", channel: "session:chat-1", payload: { receipt_id: first.receipt_id } }))
+    expect(late).toHaveBeenCalledTimes(mode === "retry" ? 0 : 1)
+    expect(next).not.toHaveBeenCalled()
+    if (mode.startsWith("new")) expect(result.current.isStreaming).toBe(true)
+  } finally { vi.useRealTimers() }
 })

@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/diskusage"
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
 )
 
@@ -54,9 +56,8 @@ type buildStorageCheck struct {
 	// dataDir returns the directory of the main database file, or "" when
 	// the database has no file.
 	dataDir func(ctx context.Context) string
-	// dockerRoot returns Docker's storage directory and whether this process
-	// can measure it.
-	dockerRoot func(ctx context.Context) (string, error)
+	// Keep the verified sample intact across namespace boundaries.
+	imageUsage func(context.Context) (diskusage.Stats, error)
 	usage      func(path string) (diskusage.Stats, error)
 	// dockerMinFree is the floor on Docker's storage; 0 disables that check.
 	dockerMinFree int64
@@ -99,17 +100,13 @@ func (c buildStorageCheck) measure(ctx context.Context) error {
 			}
 		}
 	}
-	if c.dockerMinFree > 0 && c.dockerRoot != nil {
-		root, err := c.dockerRoot(ctx)
+	if c.dockerMinFree > 0 && c.imageUsage != nil {
+		st, err := c.imageUsage(ctx)
 		if err != nil {
 			report("Docker image", c.imageStorageDiagnostic(err))
-		} else if root == "" {
-			report("Docker image", errors.New("image storage path unavailable"))
-		} else if st, err := c.usage(root); err != nil {
-			report("Docker image", err)
 		} else if st.FreeBytes < uint64(c.dockerMinFree) {
 			return fmt.Errorf("%w: %s free on Docker's storage (%s), a build needs at least %s (%s); free up space and build again",
-				ErrBuildStorage, gib(st.FreeBytes), root, gib(uint64(c.dockerMinFree)), buildMinFreeEnv)
+				ErrBuildStorage, gib(st.FreeBytes), st.Path, gib(uint64(c.dockerMinFree)), buildMinFreeEnv)
 		}
 	}
 	return nil
@@ -117,6 +114,7 @@ func (c buildStorageCheck) measure(ctx context.Context) error {
 
 const podmanGraphRoot = "/var/lib/containers/storage"
 
+var errPodmanCapacity = errors.New("Podman capacity unknown")
 var errPrivatePodmanRoot = errors.New("Podman graph root inaccessible")
 
 // The mount table describes this process's namespace. A hidden symlink or a
@@ -257,17 +255,42 @@ func containerdSnapshotRoot(info dockerprovider.DaemonStorageInfo) string {
 	return ""
 }
 
-// imageStorageRoot returns the directory that holds the runtime's images when
-// this process can measure it (Docker's overlay2 root, Podman's graph root).
-func (h *ProvisioningHandler) imageStorageRoot(ctx context.Context) (string, error) {
-	if h.docker == nil {
-		return "", errors.New("no Docker client; image storage measurement unsupported")
+func (h *ProvisioningHandler) measureImageStorage(ctx context.Context) (diskusage.Stats, error) {
+	if h.imageStorageUsage != nil {
+		return h.imageStorageUsage(ctx)
 	}
-	return measurableDockerRoot(ctx, h.docker.DaemonHost(),
+	if h.docker == nil {
+		return diskusage.Stats{}, errors.New("no Docker client; image storage measurement unsupported")
+	}
+	var info dockerprovider.DaemonStorageInfo
+	root, err := measurableDockerRoot(ctx, h.docker.DaemonHost(),
 		func(ctx context.Context) (dockerprovider.DaemonStorageInfo, error) {
-			return dockerprovider.DaemonStorage(ctx, h.docker)
+			var e error
+			info, e = dockerprovider.DaemonStorage(ctx, h.docker)
+			return info, e
 		},
 		func(p string) error { _, err := os.Stat(p); return err })
+	if info.PodmanSocket != "" && info.ClassicImageStore() && (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)) {
+		var dataDir string
+		if dir, dirErr := database.ResolveDefaultDataDir(); dirErr == nil {
+			dataDir = dir.Root
+		}
+		st, probeErr := dockerutil.PodmanDisk(ctx, info.PodmanSocket, info.RootDir, dataDir)
+		if probeErr != nil {
+			return diskusage.Stats{}, fmt.Errorf("%w; %w: %w", err, errPodmanCapacity, probeErr)
+		}
+		return st, nil
+	}
+	if err != nil {
+		return diskusage.Stats{}, err
+	}
+	return diskusage.Usage(root)
+}
+
+func (h *ProvisioningHandler) warnStorageUnknown(err error) {
+	h.storageWarning.Do(func() {
+		h.logger.Warn("image storage unknown; skipping image build space check and pressure reclaim", "reason", err)
+	})
 }
 
 // EnableBuildStoragePreflight makes the provisioner check free disk space
@@ -297,11 +320,15 @@ func (h *ProvisioningHandler) EnableBuildStoragePreflight() {
 			}
 			return filepath.Dir(file)
 		},
-		dockerRoot:    h.imageStorageRoot,
+		imageUsage:    h.measureImageStorage,
 		reclaim:       h.reclaimImageStorage,
 		usage:         diskusage.Usage,
 		dockerMinFree: floor,
 		unknown: func(volume string, err error) {
+			if errors.Is(err, errPodmanCapacity) {
+				h.warnStorageUnknown(err)
+				return
+			}
 			h.logger.Warn("build storage check unknown; continuing without this measurement", "volume", volume, "reason", err)
 		},
 	}

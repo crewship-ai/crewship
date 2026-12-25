@@ -1,21 +1,14 @@
 {
   "source_runs": [
-    51459129786,
-    51472208928,
-    51481779188,
-    51493101406,
-    51558632023,
-    51565924140,
-    51566588705,
-    51575341287,
-    51575866285,
-    51582757014
+    51723043338,
+    51785964464,
+    51791868191
   ],
   "upper_starts": [
-    "TestChatDocumentAccessSeparatesDocumentGrantAndTask",
-    "TestCraftNativeAgentTaskNeedsOwnerOrOwnerDelegation",
-    "TestGridCraftHumanCellEditsUseCellLevelConcurrency",
-    "TestOwnedImageCollectionRestartsTheWindowOnSelection",
-    "TestRollback_VersionMustBePositive"
+    "TestChatStart_Auth",
+    "TestCraftAgentPrivateShareIsTheOwnersAlone",
+    "TestEndpointProxyAdmissionAuthority",
+    "TestMemberAddedPrivateSnapshotConsumers",
+    "TestRoutineStarterRevokedEndsHandedOnWork"
   ]
 }

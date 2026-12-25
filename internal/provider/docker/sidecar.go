@@ -778,6 +778,15 @@ func (p *Provider) ensurePreparedSidecar(ctx context.Context, crewID, crewSlug, 
 // (redis:7-alpine, postgres:16) and operators bump them by editing
 // services_json, not by digest reconciliation.
 func (p *Provider) pullSidecarImage(ctx context.Context, ref string) error {
+	// A resolved daemon-local ID has no registry equivalent. Use the same
+	// bounded local inspection as the runtime and never substitute a tag.
+	if dockerutil.IsLocalImageID(ref) {
+		_, err := p.ensureImage(ctx, ref)
+		if err != nil {
+			return fmt.Errorf("local service image %s unavailable: %w", ref, err)
+		}
+		return nil
+	}
 	_, inspectErr := p.client.ImageInspect(ctx, ref)
 	localPresent := inspectErr == nil
 

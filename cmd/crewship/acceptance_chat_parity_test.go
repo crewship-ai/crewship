@@ -305,6 +305,7 @@ func TestAcceptance_ChatStop_WaitsForTheRunToEnd(t *testing.T) {
 }
 
 func TestAcceptance_ChatStop_WaitTimesOutWithoutARun(t *testing.T) {
+	parallelCLIStub(t)
 	s := newChatParityStub(t) // never answers the cancel: no run of ours is live
 	_, errOut, err := s.run("chat", "stop", parityChatID, "--wait", "--timeout", "500ms")
 	if err == nil {
@@ -761,6 +762,7 @@ func sendCancelAccepted(conn *websocket.Conn, request cli.WSMessage) {
 // calls that a confirmed stop nor waits out --timeout: it degrades to the
 // documented "ended, not confirmed" outcome (exit 10) shortly after the done.
 func TestAcceptance_ChatStop_OlderServerDegradesExplicitly(t *testing.T) {
+	parallelCLIStub(t)
 	s := newChatParityStub(t)
 	s.onFrame = func(conn *websocket.Conn, f cli.WSMessage) bool {
 		if f.Type == "cancel_message" {
@@ -784,6 +786,7 @@ func TestAcceptance_ChatStop_OlderServerDegradesExplicitly(t *testing.T) {
 // A current server acknowledges the request, so an unrelated done (another
 // member's run) neither degrades nor confirms; only the late result does.
 func TestAcceptance_ChatStop_AcknowledgedRequestIgnoresUnrelatedDone(t *testing.T) {
+	parallelCLIStub(t)
 	s := newChatParityStub(t)
 	s.onFrame = func(conn *websocket.Conn, f cli.WSMessage) bool {
 		if f.Type == "cancel_message" {
@@ -803,6 +806,7 @@ func TestAcceptance_ChatStop_AcknowledgedRequestIgnoresUnrelatedDone(t *testing.
 // A signal-driven stop of `run` against an older server: the output is kept,
 // the run is reported ended-but-unconfirmed with exit 10, not [cancelled].
 func TestAcceptance_Run_StopAgainstOlderServerDegradesExplicitly(t *testing.T) {
+	parallelCLIStub(t)
 	s := newChatParityStub(t)
 	s.onFrame = func(conn *websocket.Conn, f cli.WSMessage) bool {
 		switch f.Type {

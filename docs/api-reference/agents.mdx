@@ -2239,14 +2239,17 @@ POST /api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId
 
 An agent's Craft tool call that changes a document's original content
 (deleting PDF pages, replacing or redacting text; the tool's catalog entry
-says `confirm: true`) does not run at once. It answers
+says `confirm: true`) does not run at once. The same goes for a file attached
+to the chat that would go into the person's own private document, or into a copy
+made with `copy_as`, when workspace owners and administrators can open the document but not
+the chat; the summary then names the files and the document and says whether it is the original or a new copy. It answers
 `{"status":"needs_confirmation","confirmation":{id, summary, tool, page_id, base_version, expires_at}}`
 and the chat shows the summary with Confirm / Cancel. On Confirm Crewship
 makes that exact call itself, once, also when the agent's run has ended, and
 the response waits for the result. Everything else is checked at that moment
 as for the agent's own call: the person's and the agent's rights, **Allow agent
 edits**, the document's lock and its version. A confirmation covers that tool,
-parameters, base version, document, run and person only, and expires after ten
+parameters, copy name, base version, document, run and person only, and expires after ten
 minutes. The parameters are deleted once the change is made, cancelled or
 expired.
 

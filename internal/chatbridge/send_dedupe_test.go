@@ -485,3 +485,29 @@ func TestSendDedupe_RefusalBeforeSaveFreesTheID(t *testing.T) {
 		t.Fatalf("the retry did not run as its own send: transcript %v", got)
 	}
 }
+
+func TestDocumentChoiceRetryAfterBusyAndLostReply(t *testing.T) {
+	f := newDedupeFixture(t)
+	ctr := &countingFailContainer{}
+	b, store := f.bridge(ctr)
+	ctx := context.Background()
+	opt := ws.ChatMessageOption{ClientMessageID: "doc-retry", AcceptDocument: func() {}}
+	send := func() error {
+		return b.HandleChatMessage(ctx, "user-1", "chat-d1", "read", func(ws.ChatEvent) {}, opt)
+	}
+	if !b.tryMarkRunStart("chat-d1") {
+		t.Fatal("busy setup")
+	}
+	if err := send(); !errors.Is(err, ws.ErrAgentBusy) {
+		t.Fatalf("busy send: %v", err)
+	}
+	if _, found, err := store.AcceptedSend(ctx, "chat-d1", "user-1", opt.ClientMessageID); err != nil || found {
+		t.Fatal("busy refusal must release the id")
+	}
+	b.markRunEnd("chat-d1")
+	_ = send()
+	dup := mustDuplicate(t, send(), ws.AcceptedStatusSaved)
+	if ids := userTurnIDs(f.conv, "chat-d1"); len(ids) != 1 || ids[0] != dup.MessageID || ctr.starts.Load() != 1 {
+		t.Fatalf("turns %v, starts %d", ids, ctr.starts.Load())
+	}
+}

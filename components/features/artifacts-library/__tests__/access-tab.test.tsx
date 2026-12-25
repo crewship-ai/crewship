@@ -57,7 +57,7 @@ it("a private item shows only the owner", async () => {
 
 it("says who may see the list when the server refuses", async () => {
   flags.mock = false
-  flags.fetch.mockResolvedValue(new Response(JSON.stringify({ error: "forbidden" }), { status: 403 }))
+  flags.fetch.mockImplementation(async () => new Response(JSON.stringify({ error: "forbidden" }), { status: 403 }))
   renderTab()
   expect((await screen.findByRole("alert")).textContent).toBe("Only people who can share this artifact see its access list.")
   expect(screen.getByRole("button", { name: "Share…" })).toBeTruthy()
@@ -65,7 +65,7 @@ it("says who may see the list when the server refuses", async () => {
 
 it("says any other error in plain words, not in the server's", async () => {
   flags.mock = false
-  flags.fetch.mockResolvedValue(new Response(JSON.stringify({ detail: "Access is temporarily unavailable." }), { status: 503 }))
+  flags.fetch.mockImplementation(async () => new Response(JSON.stringify({ detail: "Access is temporarily unavailable." }), { status: 503 }))
   renderTab()
   expect((await screen.findByRole("alert")).textContent).toBe("The server did not confirm this. Open it again to see who has access.")
 })
@@ -99,7 +99,7 @@ it("shows a real server answer with a non-owner grant, never as private", async 
 
 it("an envelope it does not recognise is an error, not an empty list", async () => {
   flags.mock = false
-  flags.fetch.mockResolvedValue(new Response(JSON.stringify({ entries: [] }), { status: 200 }))
+  flags.fetch.mockImplementation(async () => new Response(JSON.stringify({ entries: [] }), { status: 200 }))
   renderTab()
   expect((await screen.findByRole("alert")).textContent).toMatch(/could not be read/)
   expect(screen.queryByText("Nobody else can open it yet.")).toBeNull()

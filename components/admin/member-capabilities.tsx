@@ -91,6 +91,22 @@ export function memberCapabilitiesKey(workspaceId: string) {
   return ["member-capabilities", workspaceId] as const
 }
 
+export async function fetchMemberCapabilities(workspaceId: string, signal: AbortSignal) {
+  const res = await apiFetch(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members/capabilities?workspace_id=${encodeURIComponent(workspaceId)}`,
+    { signal },
+  )
+  // A failed read is unknown, not "holds nothing": an empty map would let
+  // an edit replace what the person really holds (writes send the whole set).
+  if (!res.ok) throw new Error(`Could not read what members may do (${res.status})`)
+  const data = (await res.json()) as CapabilitiesBulkResponse
+  const map: Record<string, string[]> = {}
+  for (const m of data.members ?? []) {
+    map[m.user_id] = m.capabilities ?? []
+  }
+  return map
+}
+
 /**
  * One round-trip for the whole roster. Returns `user_id -> capabilities`.
  *
@@ -101,20 +117,7 @@ export function memberCapabilitiesKey(workspaceId: string) {
 export function useMemberCapabilities(workspaceId: string, enabled: boolean) {
   return useQuery({
     queryKey: memberCapabilitiesKey(workspaceId),
-    queryFn: async () => {
-      const res = await apiFetch(
-        `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members/capabilities?workspace_id=${encodeURIComponent(workspaceId)}`,
-      )
-      // A failed read is unknown, not "holds nothing": an empty map would let
-      // an edit replace what the person really holds (writes send the whole set).
-      if (!res.ok) throw new Error(`Could not read what members may do (${res.status})`)
-      const data = (await res.json()) as CapabilitiesBulkResponse
-      const map: Record<string, string[]> = {}
-      for (const m of data.members ?? []) {
-        map[m.user_id] = m.capabilities ?? []
-      }
-      return map
-    },
+    queryFn: ({ signal }) => fetchMemberCapabilities(workspaceId, signal),
     enabled: Boolean(workspaceId) && enabled,
   })
 }

@@ -1242,10 +1242,10 @@ crewship feature-flag disable artifact_agent_access_modes
 crewship feature-flag update artifact_agent_access_modes --enabled=false
 ```
 
-**Before you go back to an earlier version, turn the flag off** in every
-workspace, or for the instance. The migration does not run backwards: the
-default stays on, and an earlier version applies it to schedules, routines and
-webhooks too, with the earlier limits.
+**Turning the flag off does not let you go back to an earlier version.** That
+version refuses to start on a migrated database. First restore the copy made
+before the upgrade, as described in [Rollback / downgrade](/guides/upgrades#rollback-/-downgrade). The restored
+database also has the flag as it was before the upgrade.
 
 To keep it on for some crews only, save an
 [artifact policy](/cli/workspace#crewship-workspace-artifact-policy-set). Saving

@@ -1,0 +1,1 @@
+- **First chat has clearer next steps.** Restored setup opens Chat to choose an agent. The wizard distinguishes saved tokens from confirmed ones. Empty agent lists explain how to get access, and attached files prompt for a message before sending.

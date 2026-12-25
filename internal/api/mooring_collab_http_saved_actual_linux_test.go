@@ -11,12 +11,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -49,6 +51,82 @@ func TestMooringHTTPActualSDKUnobservedPeerDeletePreservesOriginal(t *testing.T)
 // test; only the renewal timing differs.
 func TestMooringHTTPActualLateRenewalReopensQuietRecipients(t *testing.T) {
 	runMooringHTTPActualSDK(t, false, "late-renewal")
+}
+
+// Keep the actual SQL authority, signed HTTP requests, native controls, both
+// sockets and SDK replay. Only the host's monotonic clock is advanced explicitly.
+func TestMooringHTTPActualSavedShortGate(t *testing.T) {
+	runMooringHTTPActualSDK(t, false, "short-saved")
+}
+
+type mooringSavedClock struct {
+	boot string
+	now  atomic.Int64
+}
+
+func (c *mooringSavedClock) Now() (string, time.Duration, error) {
+	return c.boot, time.Duration(c.now.Load()), nil
+}
+
+// Keep just the fixed check name from logAdmissionDenial. Never copy the
+// admission reference, a wire message, credential, or callback error.
+type mooringGateDiagnostics struct {
+	slog.Handler
+	first   atomic.Pointer[string]
+	onShort atomic.Pointer[func()]
+}
+
+func (h *mooringGateDiagnostics) Enabled(context.Context, slog.Level) bool { return true }
+func (h *mooringGateDiagnostics) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "mooring admission denied" {
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key != "failed_check" {
+				return true
+			}
+			check := a.Value.String()
+			h.first.CompareAndSwap(nil, &check)
+			if check == "send_gate_horizon" {
+				if f := h.onShort.Swap(nil); f != nil {
+					(*f)()
+				}
+			}
+			return false
+		})
+	}
+	return nil
+}
+
+// Install before either Open, using the same publication barrier as late renewal.
+// All host grants start at the same tick. Drain any in-flight renewal before
+// advancing into the last 249 ms, then let the first pre-write refusal advance
+// to expiry. Never block management behind the resulting Leave/Open.
+func (clock *mooringSavedClock) arm(d *collaborationHTTPDocument, h *mooringGateDiagnostics) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var renew sync.Mutex
+	delivery, output := d.pump.handlers.DeliveryControl, d.pump.handlers.OutputControl
+	d.pump.handlers.DeliveryControl = func(ctx context.Context, token mooring.SessionControl, q protocol.DeliveryRenew) error {
+		renew.Lock()
+		defer renew.Unlock()
+		return delivery(ctx, token, q)
+	}
+	var injected atomic.Bool
+	d.pump.handlers.OutputControl = func(ctx context.Context, token mooring.SessionControl, q protocol.SessionParticipantOutput) error {
+		var header struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(q.Message, &header) == nil && header.Type == "document_update" && injected.CompareAndSwap(false, true) {
+			renew.Lock()
+			release := sync.OnceFunc(renew.Unlock)
+			defer release()
+			const remaining = 249 * time.Millisecond
+			clock.now.Add(int64(mooringActualNativeLease - remaining))
+			expired := func() { clock.now.Add(int64(remaining)); release() }
+			h.onShort.Store(&expired)
+		}
+		return output(ctx, token, q)
+	}
+	_ = d.cell.runtime.Err()
 }
 
 // #5019. A rotation can overtake a Pending still queued for the old gate, so its
@@ -117,10 +195,11 @@ func (l *mooringLateRenewal) arm(t *testing.T, db *sql.DB) func() {
 }
 
 func runMooringHTTPActualSDK(t *testing.T, peerDelete bool, grantChange ...string) {
+	shortSaved := len(grantChange) != 0 && grantChange[0] == "short-saved"
 	lateRenewal := len(grantChange) != 0 && strings.HasPrefix(grantChange[0], "late-renewal")
 	queuedPending := lateRenewal && grantChange[0] == "late-renewal-queued-pending"
 	disconnectDuringReopen := lateRenewal && grantChange[0] == "late-renewal-disconnect"
-	if lateRenewal {
+	if lateRenewal || shortSaved {
 		grantChange = nil
 	}
 	started := time.Now()
@@ -173,9 +252,29 @@ func runMooringHTTPActualSDK(t *testing.T, peerDelete bool, grantChange ...strin
 	if len(grantChange) != 0 {
 		r.registerPageRoutes()
 	}
+	diagnostics := &mooringGateDiagnostics{Handler: slog.DiscardHandler}
+	if lateRenewal || shortSaved {
+		r.pages.logger = slog.New(diagnostics)
+		defer func() {
+			if check := diagnostics.first.Load(); check != nil {
+				t.Logf("failed_check=%s", *check)
+			}
+		}()
+	}
 	r.registerMooringRoutes()
 	if r.mooringHTTP == nil {
 		t.Fatal("actual controller missing pinned runtime")
+	}
+	var controlled mooringSavedClock
+	if shortSaved {
+		boot, now, err := r.mooringHTTP.clock.Now()
+		if err != nil {
+			t.Fatal("host clock unavailable")
+		}
+		controlled.boot = boot
+		controlled.now.Store(int64(now))
+		r.mooringHTTP.clock = &controlled
+		r.mooringHTTP.owners = mooring.NewOwnerStore(rig.db, true, &controlled, time.Minute)
 	}
 	defer r.mooringHTTP.Close()
 	server := httptest.NewServer(r.mux)
@@ -283,6 +382,9 @@ func runMooringHTTPActualSDK(t *testing.T, peerDelete bool, grantChange ...strin
 	r.mooringHTTP.mu.Unlock()
 	if document == nil || document.activation.RequireHumanNativePrepare() != nil {
 		t.Fatal("actual human capability not activated")
+	}
+	if shortSaved {
+		controlled.arm(document, diagnostics)
 	}
 	late := &mooringLateRenewal{release: make(chan struct{})}
 	var disconnectPeer atomic.Pointer[func()]
@@ -764,6 +866,11 @@ process.stdout.write(JSON.stringify(changes));`
 	}
 
 	phase("socket-receipts-captured")
+	if shortSaved {
+		if check := diagnostics.first.Load(); check == nil || *check != "send_gate_horizon" || diagnostics.onShort.Load() != nil {
+			t.Fatal("Saved did not exercise the short gate")
+		}
+	}
 	currentOpening := first
 	currentOpening.Revision = "3"
 	actualCurrent := read(a, currentOpening)

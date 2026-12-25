@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -215,6 +216,26 @@ func TestFolderACLRefusesGuests(t *testing.T) {
 	seedGuest(t, f, "visitor")
 	mustExec(t, f.db, `INSERT INTO crews(id,workspace_id,name,slug) VALUES('guest-folder-crew','ws-old','Crew','guest-folder-crew')`)
 	mustExec(t, f.db, `INSERT INTO page_folders(id,workspace_id,slug,name,owner_crew_id,created_at,updated_at) VALUES('guest-folder','ws-old','guest-folder','Folder','guest-folder-crew',datetime('now'),datetime('now'))`)
+	seedInstanceUser(t, f.db, "folder-manager", "manager@example.test", "ws-old", "MANAGER")
+	mustExec(t, f.db, `INSERT INTO crew_members(crew_id,user_id,role) VALUES('guest-folder-crew','folder-manager','MANAGER')`)
+	manager := mintTokenFor(t, f.db, "folder-manager", "foldermanager000000000000000")
+	const path = "/api/v1/page-folders/guest-folder/acl?workspace_id=ws-old&recipient_options=1"
+	for _, id := range []string{"", "visitor", "wsadmin"} {
+		rr := f.do(manager, "GET", path+"&recipient_id="+id, "")
+		var result pageFolderACLDocument
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &result) != nil {
+			t.Fatalf("manager: %d %s", rr.Code, rr.Body)
+		}
+		levels, found := result.RecipientLevels[id]
+		if id == "" && len(result.RecipientLevels) != 0 || id != "" && (!found || len(result.RecipientLevels) != 1) || id == "visitor" && len(levels) != 0 || id == "wsadmin" && len(levels) != 2 {
+			t.Fatalf("manager selected %q: %v", id, result.RecipientLevels)
+		}
+	}
+	options := f.do(f.boss, "GET", path, "")
+	var doc pageFolderACLDocument
+	if options.Code != 200 || json.Unmarshal(options.Body.Bytes(), &doc) != nil || len(doc.RecipientLevels["visitor"]) != 0 || len(doc.RecipientLevels["wsadmin"]) != 2 {
+		t.Fatalf("folder choices: %d %s", options.Code, options.Body)
+	}
 	rr := f.do(f.boss, "PUT", "/api/v1/page-folders/guest-folder/acl?workspace_id=ws-old", `{"subject_type":"user","subject_id":"visitor","can_write":false}`)
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("folder ACL for a guest: HTTP %d %s, want 409", rr.Code, rr.Body)

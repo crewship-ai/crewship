@@ -205,6 +205,12 @@ export class FakeChat {
     this.event("text", chunk, { run_id: run.id })
   }
 
+  /** Send a context update on the same socket, after all preceding text. */
+  reportContext(tokens: number): void {
+    if (!this.run) throw new Error("no run to report")
+    this.event("context_report", "", { run_id: this.run.id, prompt_tokens: tokens })
+  }
+
   /** End the current run with `answer`, the way the server does: text, done, run_state. */
   finishRun(answer: string): void {
     const run = this.run

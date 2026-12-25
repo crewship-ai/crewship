@@ -142,6 +142,8 @@ type routineSchedulesJSONRow struct {
 }
 
 type routineSchedulesJSONAck struct {
+	RunID   string `json:"run_id"`
+	Status  string `json:"status"`
 	ID      string `json:"id"`
 	Fired   bool   `json:"fired"`
 	Updated bool   `json:"updated"`
@@ -178,9 +180,10 @@ func TestAcceptanceRoutineSchedules_Lifecycle(t *testing.T) {
 	}
 
 	// --- create -----------------------------------------------------------
-	createOut, createErr, err := runRoutineSchedulesCLI(t, ownerCfg, "-f", "json", "routine", "schedules", "create",
+	createArgs := []string{"-f", "json", "routine", "schedules", "create", "--idempotency-key", "one-plan",
 		"--slug", "acceptance-sched", "--name", "nightly", "--cron", "0 9 * * *",
-		"--timezone", "Europe/Prague", "--inputs", `{"who":"alice"}`)
+		"--timezone", "Europe/Prague", "--inputs", `{"who":"alice"}`}
+	createOut, createErr, err := runRoutineSchedulesCLI(t, ownerCfg, createArgs...)
 	if err != nil {
 		t.Fatalf("schedules create failed: %v\n%s%s", err, createOut, createErr)
 	}
@@ -193,6 +196,11 @@ func TestAcceptanceRoutineSchedules_Lifecycle(t *testing.T) {
 		t.Fatalf("created schedule does not carry the requested fields: %+v", created)
 	}
 	id := created.ID
+	again, _, err := runRoutineSchedulesCLI(t, ownerCfg, createArgs...)
+	var same routineSchedulesJSONRow
+	if err != nil || json.Unmarshal([]byte(again), &same) != nil || same.ID != id {
+		t.Fatalf("create replay returned a different schedule: %v", err)
+	}
 
 	// Human create output names the full id so it can be pasted into `now`.
 	humanOut, _, err := runRoutineSchedulesCLI(t, ownerCfg, "routine", "schedules", "create",
@@ -281,13 +289,19 @@ func TestAcceptanceRoutineSchedules_Lifecycle(t *testing.T) {
 	}
 
 	// --- now --------------------------------------------------------------
-	nowOut, nowErr, err := runRoutineSchedulesCLI(t, ownerCfg, "-f", "json", "routine", "schedules", "now", id)
+	nowArgs := []string{"-f", "json", "routine", "schedules", "now", id, "--idempotency-key", "one-fire"}
+	nowOut, nowErr, err := runRoutineSchedulesCLI(t, ownerCfg, nowArgs...)
 	if err != nil {
 		t.Fatalf("schedules now failed: %v\n%s%s", err, nowOut, nowErr)
 	}
 	var fired routineSchedulesJSONAck
-	if err := json.Unmarshal([]byte(nowOut), &fired); err != nil || fired.ID != id || !fired.Fired {
+	if err := json.Unmarshal([]byte(nowOut), &fired); err != nil || fired.ID != id || !fired.Fired || fired.RunID == "" || fired.Status == "" {
 		t.Fatalf("now ack is not {id, fired:true} (err=%v):\n%s", err, nowOut)
+	}
+	again, _, err = runRoutineSchedulesCLI(t, ownerCfg, nowArgs...)
+	var repeated routineSchedulesJSONAck
+	if err != nil || json.Unmarshal([]byte(again), &repeated) != nil || repeated.RunID != fired.RunID || repeated.Fired || repeated.Status != "DEDUPED" {
+		t.Fatalf("run replay returned %v: %+v", err, repeated)
 	}
 	// The force-fire is a real run attributed to the schedule and carrying
 	// its preset inputs — not just a 200.

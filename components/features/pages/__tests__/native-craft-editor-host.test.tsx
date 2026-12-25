@@ -1685,6 +1685,25 @@ describe('full native history',()=>{
  })
  // #5124: the session used to stay blocked after one refusal, so the work
  // typed meanwhile could only be downloaded, never saved.
+ it('offers Try again only after the slow server retires both attempts',async()=>{
+  mount();await ready();await acquire()
+  vi.useFakeTimers({shouldAdvanceTime:true})
+  try{
+   client.save.mockImplementationOnce(()=>new Promise(()=>{})).mockImplementationOnce(()=>new Promise(()=>{}))
+   client.reconcile.mockRejectedValue(new NativeSaveError('absent'))
+   act(()=>portOptions.at(-1)!.onChanged('slow-edit','doc'))
+   await waitFor(()=>expect(client.save).toHaveBeenCalledOnce())
+   await act(async()=>vi.advanceTimersByTimeAsync(15010))
+   await waitFor(()=>expect(client.save).toHaveBeenCalledTimes(2))
+   expect(screen.getByText('This is taking longer than usual.')).toBeVisible()
+   await act(async()=>vi.advanceTimersByTimeAsync(60100))
+   expect(screen.getByText('Not saved. The server took too long.')).toBeVisible()
+   expect(client.save).toHaveBeenCalledTimes(2)
+   fireEvent.click(screen.getByRole('button',{name:'Try again'}))
+   await screen.findByText('Saved')
+   expect(client.save).toHaveBeenCalledTimes(3)
+  }finally{vi.useRealTimers()}
+ })
  it('keeps the changes and saves them with "Save again" once space is free',async()=>{
   mount();await ready();await acquire()
   client.save.mockRejectedValueOnce(new NativeSaveError('quota')).mockRejectedValueOnce(new NativeSaveError('quota'))
@@ -2137,20 +2156,91 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   expect(before.isConnected).toBe(false)
   for(const frame of frames())expect(seen(frame)).toBe(false)
  })
+ it('a Word reader sees only the displayed version in the activity line',async()=>{
+  client.lease.mockResolvedValue({...emptyLease,can_edit:false})
+  mount()
+  await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce())
+  let end=()=>{}
+  try{
+   act(()=>{end=noteCraftAgentCall('p','running',{tool:'rewrite_paragraph',params:{paragraph:2},agentName:'Alex'},"w")})
+   const line=screen.getByTestId('agent-line')
+   await waitFor(()=>expect(line).toHaveTextContent('Showing version 1'))
+   expect(line.outerHTML).not.toMatch(/Alex|rewriting|block 3/)
+  }finally{act(()=>end())}
+ })
+ it('keeps one live Word step in the chat toolbar and clears it on stop',async()=>{
+  const toolbar=document.createElement('div')
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled toolbar={toolbar}/>)
+  await waitFor(()=>expect(within(toolbar).getByRole("button",{name:"Edit"})).toBeEnabled())
+  let end=()=>{}
+  try{
+   act(()=>{end=noteCraftAgentCall('p','running',{tool:'rewrite_paragraph',params:{paragraph:2},agentName:'Alex'}, "w")})
+   await waitFor(()=>expect(toolbar.querySelector('[data-testid="agent-working"]')).toHaveTextContent('Alex is rewriting block 3…'))
+  }finally{act(()=>end())}
+  expect(toolbar).not.toHaveTextContent('rewriting')
+ })
  it('says what the agent does and did, only from the tool it called',async()=>{
   mount();await ready()
   const pill=()=>screen.queryByTestId('agent-working')
   let end=()=>{}
-  act(()=>{end=noteCraftAgentCall('p','call-1',{tool:'insert_paragraph',params:{},agentName:'Alex'})})
+  act(()=>{end=noteCraftAgentCall('p','call-1',{tool:'insert_paragraph',params:{},agentName:'Alex'}, "w")})
   expect(pill()).toHaveTextContent('Alex is adding a paragraph…')
   act(()=>end());expect(pill()).toBeNull()
-  act(()=>{end=noteCraftAgentCall('p','call-2',{tool:'read_document',params:{},agentName:'Alex'})})
+  act(()=>{end=noteCraftAgentCall('p','call-2',{tool:'read_document',params:{},agentName:'Alex'}, "w")})
   expect(pill()).toBeNull();act(()=>end())
   const create=m.createPort.getMockImplementation()!
   m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(new Promise(()=>{}));return port})
   client.read.mockResolvedValue({...await client.read(),version:'2'})
   act(()=>publishCraftAgentVersion({...event('2','1'),tool:'insert_table'}))
   await waitFor(()=>expect(pill()).toHaveTextContent('The agent added a table. Opening the new version…'))
+ })
+ const body=(...texts:string[])=>new TextEncoder().encode(JSON.stringify({body:texts.map(text=>({kind:'para',text}))}))
+ const note=()=>screen.queryByTestId('agent-change-note')
+ const opens=async(version:string,bytes:Uint8Array)=>client.read.mockResolvedValue({...await client.read(),version,bytes})
+ it('names the changed paragraph once its version is on the screen, without taking focus, and not again',async()=>{
+  await opens('1',body('Intro','Old terms'))
+  mount();await ready()
+  const focused=document.activeElement
+  await opens('2',body('Intro','Payment is due in 14 days'))
+  const change={...event('2','1'),changes:[{kind:'paragraph',target:'p:1',count:1}]}
+  act(()=>publishCraftAgentVersion(change))
+  expect(note()).toBeNull()
+  await waitFor(()=>expect(note()).toHaveTextContent('The agent rewrote a paragraph: “Payment is due in 14 days”'))
+  expect(ports).toHaveLength(2)
+  expect(note()!.parentElement!.querySelector('[aria-live=polite]')).not.toBeNull()
+  // Below the document, never over it.
+  expect(note()!.closest('[data-testid="agent-line"]')).toHaveClass('h-7','shrink-0')
+  await waitFor(()=>expect(screen.queryByTestId('agent-working')).toBeNull())
+  expect(document.activeElement).toBe(focused)
+  const said=note();act(()=>publishCraftAgentVersion(change));await settle();expect(note()).toBe(said)
+ })
+ it.each(['read removed','tab shown again'] as const)('the note quotes the document, so it leaves with it: %s',async(kind)=>{
+  await opens('1',body('Old'));mount();await ready()
+  await opens('2',body('New'))
+  act(()=>publishCraftAgentVersion({...event('2','1'),changes:[{kind:'paragraph',target:'p:0'}]}))
+  await waitFor(()=>expect(note()).not.toBeNull())
+  if(kind==='read removed')act(()=>{void privacyRetire!()})
+  else act(()=>{window.dispatchEvent(new Event('pageshow'))})
+  expect(note()).toBeNull()
+ })
+ it('the note leaves when the next version is on the screen, although nothing said what that one changed',async()=>{
+  await opens('1',body('Old'));mount();await ready()
+  await opens('2',body('New'))
+  act(()=>publishCraftAgentVersion({...event('2','1'),changes:[{kind:'paragraph',target:'p:0'}]}))
+  await waitFor(()=>expect(note()).not.toBeNull())
+  await opens('3',body('Newer'))
+  act(()=>{publishAgentVersion({pageId:'p',version:'3'})})
+  await waitFor(()=>expect(ports).toHaveLength(3),{timeout:4000})
+  await waitFor(()=>expect(note()).toBeNull())
+ })
+ it('an old result a reloaded chat repeats, or a change without a known place, gets no note',async()=>{
+  await opens('3',body('One'));mount();await ready()
+  act(()=>publishCraftAgentVersion({...event('3','2'),changes:[{kind:'paragraph',target:'p:0'}]}));await settle()
+  expect(note()).toBeNull()
+  await opens('4',body('Two'))
+  act(()=>publishCraftAgentVersion(event('4','3')))
+  await waitFor(()=>expect(ports).toHaveLength(2));await settle();await settle()
+  expect(note()).toBeNull()
  })
  it('versions saved right after another open once, as the newest one',async()=>{
   mount();await ready()
@@ -2167,15 +2257,16 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   expect(ports).toHaveLength(3);expect(client.read).toHaveBeenCalledTimes(2)
   expect(screen.queryByTestId('agent-changed-notice')).not.toBeInTheDocument()
  })
- it('a large document is closed before its next version opens',async()=>{
+ it.each(['rewrite_paragraph','a_tool_without_words'])('a large document is closed before its next version opens, and the line below says so (%s)',async tool=>{
   client.read.mockResolvedValue({...await client.read(),bytes:new Uint8Array(9*1024*1024).fill(32)})
   mount();await ready()
   const before=frames()[0],create=m.createPort.getMockImplementation()!
   m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(new Promise(()=>{}));return port})
   client.read.mockResolvedValue({...await client.read(),version:'2'})
-  act(()=>publishCraftAgentVersion(event('2','1')))
+  act(()=>publishCraftAgentVersion({...event('2','1'),tool}))
   await waitFor(()=>expect(ports[1]?.bootstrap).toHaveBeenCalled())
   expect(before.isConnected).toBe(false)
+  expect(screen.getByTestId('agent-line')).toHaveTextContent('Opening the new version…')
  })
  it('unsaved work is never replaced: the version waits and the notice says so',async()=>{
   mount();await ready();await acquire();await screen.findByText('Ready to edit')

@@ -30,6 +30,9 @@ type PolicyTool struct {
 	// Blocked keeps a declared tool off with this reason until the work it
 	// names is done (a component rebuild, an upstream writer …).
 	Blocked string `json:"blocked,omitempty"`
+	// Instead names the tool that does the work of a blocked one, for a call
+	// that asks for it all the same.
+	Instead string `json:"instead,omitempty"`
 	// Note is free text for the capability matrix.
 	Note string `json:"note,omitempty"`
 	// Confirm marks a write that changes original content (deletes pages,
@@ -210,7 +213,7 @@ func BuildCatalog(p Policy, doc Document, handoff HandoffMode, engine []EngineTo
 		}
 		et, inEngine := byName[pt.EngineName()]
 		if inEngine {
-			t.Description, t.InputSchema = et.Description, et.InputSchema
+			t.Description, t.InputSchema, t.Next, t.Whole = et.Description, et.InputSchema, et.Next, et.Whole
 		}
 		switch {
 		case pt.Blocked != "":
@@ -224,8 +227,8 @@ func BuildCatalog(p Policy, doc Document, handoff HandoffMode, engine []EngineTo
 		case pt.Access == AccessWrite:
 			if ok, why := savable(pt); !ok {
 				t.Withheld = WithheldNotSavable
-				if why == WithheldHostDisabled {
-					t.Withheld = WithheldHostDisabled
+				if why == WithheldHostDisabled || strings.HasPrefix(why, WithheldUse) {
+					t.Withheld = why
 				}
 			} else {
 				t.Savable = true
@@ -236,6 +239,13 @@ func BuildCatalog(p Policy, doc Document, handoff HandoffMode, engine []EngineTo
 			continue
 		}
 		c.Tools = append(c.Tools, t)
+	}
+	for i, t := range c.Withheld {
+		if pt, _ := p.Tool(t.Name); t.Withheld == WithheldBlocked && pt.Instead != "" && write {
+			if _, ok := c.Find(pt.Instead); ok {
+				c.Withheld[i].Withheld = WithheldUse + pt.Instead
+			}
+		}
 	}
 	return c
 }

@@ -677,3 +677,138 @@ func TestPipelineSchedules_Run_OtherWorkspace_Returns404(t *testing.T) {
 		t.Fatalf("cross-workspace force-fire leaked: status = %d, want 404; body=%s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestScheduleCreateKey(t *testing.T) {
+	h, db, user, ws := scheduleHandlerRig(t)
+	seedPipelineRow(t, db, ws, "pln_x", "ping-hosts")
+	create := func(name string, want int) string {
+		t.Helper()
+		req := withWorkspaceUser(httptest.NewRequest("POST", "/schedules", strings.NewReader(`{"name":"`+name+`","cron_expr":"0 9 * * *","target_pipeline_slug":"ping-hosts"}`)), user, ws, "OWNER")
+		req.Header.Set("Idempotency-Key", "same")
+		rr := httptest.NewRecorder()
+		h.CreateSchedule(rr, req)
+		if rr.Code != want {
+			t.Fatalf("got %d %s", rr.Code, rr.Body)
+		}
+		var out scheduleResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.ID
+	}
+	id := create("first", 201)
+	if !strings.HasPrefix(id, "psched_c") || id != create("first", 201) {
+		t.Fatal("different schedule")
+	}
+	create("changed", 409)
+	if err := h.schedules.SoftDelete(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	create("first", 409)
+}
+
+func TestScheduleNowReservation(t *testing.T) {
+	h, db, user, ws, release := queueIfBusyRig(t)
+	defer release()
+	store := pipeline.NewScheduleStore(db)
+	h.SetScheduleStore(store)
+	saved, err := store.Save(t.Context(), pipeline.SaveScheduleInput{WorkspaceID: ws, Name: "busy", TargetPipelineID: "serial_pipeline", CronExpr: "0 9 * * *", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hold the first request between LookupOrReserve and the failing Acquire.
+	key := pipeline.ScheduledFireIdempotencyKey("schedule-now", saved.ID, user+"\x00same")
+	reservations := pipeline.NewIdempotencyStore(db)
+	if _, fresh, err := reservations.LookupOrReserve(t.Context(), ws, key, "never-started", "serial_pipeline", time.Hour); err != nil || !fresh {
+		t.Fatalf("reserve: %v", err)
+	}
+	run := func() *httptest.ResponseRecorder {
+		r := withWorkspaceUser(httptest.NewRequest("POST", "/run", nil), user, ws, "OWNER")
+		r.SetPathValue("scheduleId", saved.ID)
+		r.Header.Set("Idempotency-Key", "same")
+		w := httptest.NewRecorder()
+		h.RunSchedule(w, r)
+		return w
+	}
+	replies := make(chan *httptest.ResponseRecorder, 4)
+	for range 4 {
+		go func() { replies <- run() }()
+	}
+	for range 4 {
+		w := <-replies
+		if w.Code != 429 || w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), "never-started") {
+			t.Errorf("unconfirmed reservation returned %d %s", w.Code, w.Body)
+		}
+	}
+	if err := reservations.Forget(t.Context(), ws, "serial_pipeline", key); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		go func() { replies <- run() }()
+	}
+	for range 4 {
+		if w := <-replies; w.Code != 429 || strings.Contains(w.Body.String(), "run_id") {
+			t.Errorf("slot full: %d %s", w.Code, w.Body)
+		}
+	}
+}
+
+func TestScheduleNowRetryAfterRetarget(t *testing.T) {
+	h, db, user, ws := scheduleHandlerRig(t)
+	h.SetRunner(&stubRunner{output: "ok"})
+	h.SetRunStore(pipeline.NewRunStore(db))
+	seedVersionedPipeline(t, db, ws, "target_a", "alpha")
+	seedVersionedPipeline(t, db, ws, "target_b", "beta")
+	saved, err := pipeline.NewScheduleStore(db).Save(t.Context(), pipeline.SaveScheduleInput{
+		WorkspaceID: ws, Name: "retarget", TargetPipelineID: "target_a", CronExpr: "0 8 * * *", Timezone: "UTC", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(key string) *httptest.ResponseRecorder {
+		r := withWorkspaceUser(httptest.NewRequest("POST", "/schedule/run", nil), user, ws, "OWNER")
+		r.SetPathValue("scheduleId", saved.ID)
+		r.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		h.RunSchedule(w, r)
+		return w
+	}
+	checkRuns := func(target string, want int) {
+		t.Helper()
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM pipeline_runs WHERE pipeline_id=?", target).Scan(&count); err != nil || count != want {
+			t.Fatalf("%s runs = %d, want %d: %v", target, count, want, err)
+		}
+	}
+	// The client loses the first receipt. Only the test can see the original ID.
+	var first, repeated pipeline.RunResult
+	if w := run("K"); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &first) != nil || first.RunID == "" {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	if w := run("K"); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &repeated) != nil || repeated.RunID != first.RunID || repeated.Status != "DEDUPED" {
+		t.Fatalf("replay: %d %s", w.Code, w.Body)
+	}
+	patch := withWorkspaceUser(httptest.NewRequest("PATCH", "/schedule", strings.NewReader(`{"target_pipeline_id":"target_b"}`)), user, ws, "OWNER")
+	patch.SetPathValue("scheduleId", saved.ID)
+	w := httptest.NewRecorder()
+	h.UpdateSchedule(w, patch)
+	if w.Code != 200 {
+		t.Fatalf("patch: %d %s", w.Code, w.Body)
+	}
+	replies := make(chan *httptest.ResponseRecorder, 4)
+	for range 4 {
+		go func() { replies <- run("K") }()
+	}
+	for range 4 {
+		w := <-replies
+		if w.Code != 409 || strings.Contains(w.Body.String(), first.RunID) {
+			t.Errorf("retargeted retry: %d %s", w.Code, w.Body)
+		}
+	}
+	checkRuns("target_a", 1)
+	checkRuns("target_b", 0)
+	if w := run("fresh"); w.Code != 200 {
+		t.Fatalf("new key: %d %s", w.Code, w.Body)
+	}
+	checkRuns("target_b", 1)
+}

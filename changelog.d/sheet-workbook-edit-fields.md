@@ -1,0 +1,1 @@
+- **An agent that writes formats beside the sheet instead of into it no longer loses a step.** With one sheet in the call, formats, widths, merged areas, frozen rows, a tab colour and charts belong to that sheet; with more, the refusal shows where they go. A deletion is never moved.

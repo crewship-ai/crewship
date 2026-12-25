@@ -276,11 +276,47 @@ func TestAFormValueMayRewriteOnlyAnUnsignedFile(t *testing.T) {
 	for name, saved := range map[string]bool{"invoice.pdf": true, "signed.pdf": false} {
 		svc, st, _, _, _ := craftagenttest.Service("pdfcraft", fixture(t, name))
 		e := &scripted{tools: engineTools(), out: fixture(t, "invoice-page-deleted.pdf"), results: map[string]string{
-			"doc_save": `{"incremental":false}`, "sign_list": `{"signatures":[]}`,
+			"doc_save": `{"incremental":false}`, "sign_list": `{"signatures":[]}`, "form_fields": `{"fields":[{"name":"name","type":"text","value":"x"}]}`,
 		}}
 		out := svc.Call(context.Background(), adapterOver(e, st), pdfBinding(true, 1), craftagent.Call{Tool: "form_fill", Params: json.RawMessage(`{"values":{"name":"x"}}`), BaseVersion: 1, RequestID: "r-1"})
 		if (out.Status == craftagent.StatusSaved) != saved || (len(st.Versions) == 2) != saved {
 			t.Errorf("%s: %+v %+v", name, out, out.Refusal)
+		}
+	}
+}
+
+func TestFormFillComparesWhatIsStored(t *testing.T) {
+	const values = `{"values":{"name":"Tajné jméno","agree":true,"size":"S"}}`
+	const sizeS = `"value":"S","on_widgets":[1]`
+	fields := func(name, agree, size string) string {
+		return `{"fields":[{"name":"name","type":"text","value":` + name + `},{"name":"agree","type":"checkbox","value":` + agree + `},{"name":"size","type":"radio","export_values":["S","M"],` + size + `}]}`
+	}
+	for name, c := range map[string]struct{ params, fields, reason, contains string }{
+		"stored":            {values, fields(`"Tajné jméno"`, "true", sizeS), "", `"filled":3,"fields":["agree","name","size"]`},
+		"option kept":       {values, fields(`"Tajné jméno"`, "true", `"value":"M","on_widgets":[2]`), craftagent.ReasonLostFidelity, `"size"`},
+		"cut":               {values, fields(`"Tajné"`, "true", sizeS), craftagent.ReasonLostFidelity, `"name"`},
+		"not checked":       {values, fields(`"Tajné jméno"`, "false", sizeS), craftagent.ReasonLostFidelity, `"agree"`},
+		"no option":         {values, fields(`"Tajné jméno"`, "true", `"value":null,"on_widgets":[]`), craftagent.ReasonLostFidelity, `"size"`},
+		"field gone":        {values, `{"fields":[]}`, craftagent.ReasonLostFidelity, `"count":3`},
+		"nothing to fill":   {`{"values":{}}`, "", craftagent.ReasonInvalid, "form_fields"},
+		"a value too long":  {`{"values":{"name":"` + strings.Repeat("x", 10001) + `"}}`, "", craftagent.ReasonInvalid, "10000"},
+		"no values at all":  {`{}`, "", craftagent.ReasonInvalid, "form_fields"},
+		"values not a map ": {`{"values":["x"]}`, "", craftagent.ReasonInvalid, "form_fields"},
+	} {
+		svc, st, _, _, _ := craftagenttest.Service("pdfcraft", fixture(t, "invoice.pdf"))
+		e := &scripted{tools: engineTools(), out: fixture(t, "invoice-highlight.pdf"), results: map[string]string{"doc_save": `{"incremental":true}`, "sign_list": `{"signatures":[]}`, "form_fields": c.fields}}
+		out := svc.Call(context.Background(), adapterOver(e, st), pdfBinding(true, 1), craftagent.Call{Tool: "form_fill", Params: json.RawMessage(c.params), BaseVersion: 1, RequestID: "r-1"})
+		answer, _ := json.Marshal(out)
+		if c.reason != "" {
+			refusal(t, out, c.reason)
+			if len(st.Versions) != 1 {
+				t.Errorf("%s: saved", name)
+			}
+		} else if out.Status != craftagent.StatusSaved {
+			t.Errorf("%s: %s", name, answer)
+		}
+		if !strings.Contains(string(answer), c.contains) || strings.Contains(string(answer), "Tajné") {
+			t.Errorf("%s: %s", name, answer)
 		}
 	}
 }

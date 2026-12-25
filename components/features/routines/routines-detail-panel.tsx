@@ -628,7 +628,7 @@ export function RoutinesDetailPanel({
     ? accessError ? "Your access could not be determined" : "Checking your access…"
     : runAccess.state === "denied"
     ? runAccess.reason === "missing_role_or_capability"
-      ? "Running requires a manager role or an explicit Run routines permission"
+      ? "Ask a workspace admin for permission to run routines."
       : `Run unavailable: ${runAccess.reason.replaceAll("_", " ")}`
     : routine?.draft_only
     ? "Publish the draft first — nothing can run until then"
@@ -840,6 +840,9 @@ export function RoutinesDetailPanel({
             }
             top={
               <>
+                {!accessLoading && runAccess?.state === "denied" && runAccess.reason === "missing_role_or_capability" && (
+                  <p className="text-sm text-muted-foreground">{runGuard}</p>
+                )}
                 {lifecycle === "proposed" && (
                   <section className="flex flex-col gap-1.5 rounded-lg border border-purple/25 bg-purple/[0.06] px-4 py-3" data-testid="routine-proposal">
                     <p className="text-sm font-medium">Proposed · waiting for approval</p>

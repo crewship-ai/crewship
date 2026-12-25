@@ -3,7 +3,6 @@ package database
 import (
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/featureflags"
@@ -33,15 +32,8 @@ func TestCraftAgentToolsDeckCraftOnByDefaultKeepsChoices(t *testing.T) {
 		{name: "deleted by an administrator", between: `DELETE FROM feature_flags WHERE key='craft_agent_tools_deckcraft'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := Open(filepath.Join(t.TempDir(), "deck.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = db.Close() })
+			db := openBeforeMigration(t, craftAgentToolsDeckVersion)
 			ctx := t.Context()
-			if err = ensureMigrationsTable(ctx, db.DB); err != nil {
-				t.Fatal(err)
-			}
 			exec := func(q string, args ...any) {
 				t.Helper()
 				if _, err := db.ExecContext(ctx, q, args...); err != nil {
@@ -60,7 +52,7 @@ func TestCraftAgentToolsDeckCraftOnByDefaultKeepsChoices(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			until(craftAgentToolsDeckVersion)
+
 			if tc.before != "" {
 				exec(tc.before)
 			}
@@ -75,7 +67,7 @@ func TestCraftAgentToolsDeckCraftOnByDefaultKeepsChoices(t *testing.T) {
 					exec(`INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) SELECT ?,id,?,? FROM feature_flags WHERE key=?`, "o-"+ws, ws, i-1, key)
 				}
 			}
-			if err = applyRegistry(ctx, db.DB, migrations, logger); err != nil {
+			if err := applyRegistry(ctx, db.DB, migrations, logger); err != nil {
 				t.Fatal(err)
 			}
 			again := 0

@@ -14,6 +14,8 @@ const REASON_TEXT: Record<string, string> = {
 }
 const UNCHECKED = "Whether the agent may change this Sheet could not be checked. Try again in a moment."
 
+class AgentAccessDenied { constructor(readonly status: number) {} }
+
 export interface AgentAccessAdvice {
   /** Why the choice is not offered, in words; null when it may be chosen. */
   refusal: string | null
@@ -58,7 +60,13 @@ export function seenVersion(value: unknown): SeenVersion | null {
 }
 
 /** The server's advice for one Sheet in one chat, read again on focus and every few seconds while shown. */
-export function useSheetAgentAccess(workspaceId: string | null | undefined, pageId: string | null, chatId: string | null | undefined, editingHere: boolean) {
+export function useSheetAgentAccess(workspaceId: string | null | undefined, pageId: string | null, chatId: string | null | undefined, editingHere: boolean): AgentAccessAdvice & {
+  checking: boolean
+  refreshing: boolean
+  seen: SeenVersion | null
+  checkAgain?: () => void
+  deniedStatus?: number
+} {
   const enabled = Boolean(workspaceId && pageId && chatId)
   const query = useQuery({
     queryKey: sheetAgentAccessKey(workspaceId, pageId, chatId),
@@ -70,12 +78,17 @@ export function useSheetAgentAccess(workspaceId: string | null | undefined, page
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams({ workspace_id: workspaceId!, chat_id: chatId! })
       const response = await apiFetch(`/api/v1/pages/${encodeURIComponent("@" + pageId)}/craft/agent-access?${params}`, { signal, cache: "no-store", redirect: "error" })
+      // Remember a refusal in the query until an authorized response replaces
+      // it. A later network failure must not revive the previous permission.
+      if ([401, 403, 404].includes(response.status)) return new AgentAccessDenied(response.status)
       if (!response.ok) throw Error("agent_access_unconfirmed")
       return response.json() as Promise<unknown>
     },
   })
   if (!enabled) return { editsOn: undefined, checking: false, refreshing: false, refusal: null, handOver: false, seen: null }
   if (query.isPending) return { editsOn: undefined, checking: true, refreshing: true, refusal: null, handOver: false, seen: null }
-  if (query.isError) return { editsOn: undefined, checking: false, refreshing: false, refusal: UNCHECKED, handOver: false, seen: null }
-  return { editsOn: undefined, checking: false, refreshing: query.isFetching, ...agentAccessAdvice(query.data, editingHere), seen: seenVersion(query.data) }
+  if (query.data instanceof AgentAccessDenied) return { deniedStatus: query.data.status, checking: false, refreshing: query.isFetching, refusal: UNCHECKED, handOver: false, seen: null }
+  const advice = agentAccessAdvice(query.data, editingHere)
+  if (query.isError || advice.refusal === UNCHECKED) return { checkAgain: query.refetch, editsOn: undefined, checking: false, refreshing: false, refusal: UNCHECKED, handOver: false, seen: null }
+  return { editsOn: undefined, checking: false, refreshing: query.isFetching, ...advice, seen: seenVersion(query.data) }
 }

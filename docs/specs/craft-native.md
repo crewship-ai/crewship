@@ -175,6 +175,8 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | GET | `/api/v1/pages/{slug}/craft/document/original-workbook` | Craft admission and private read authority. | Exact original Sheet JSON as an attachment, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/save` | Bound JSON or binary workbook snapshot. Workbook Sheets accept `X-Craft-Touched` and `X-Craft-Rebase` headers. | Exact snapshot receipt or a real-time chat merge receipt, 200. Ordinary workbook sessions receive 409 `moved` with the head version and operations URL when their base moved. |
 | GET | `/api/v1/pages/{slug}/craft/document/operations?from=` | Craft admission and private read of a workbook Sheet. | Versions after `from` through the head, and replayable operations where available, 200. |
+| GET | `/api/v1/pages/{slug}/craft/document/action` | With the human session and generation, list available actions and visible editable sheets. Optional `sortHints` suggest an editable range only for a clear list with headings. At most one sheet gets a suggestion (the saved active sheet if several qualify), with up to 4096 bytes of JSON heading labels. No suggestion is required for a manual sort. With `?attemptId=`, return the committed receipt for this session. A 404 may mean the write is still in progress. |
+| POST | `/api/v1/pages/{slug}/craft/document/action` | Requires `X-Craft-Session` and `X-Craft-Generation` for a current edit lease or writable chat admission. Supply sessionId, enginePin, baseVersion, attemptId and one action. For insert_rows or insert_columns give sheet, range (one row or column to insert before) and optional count. For delete_rows or delete_columns give sheet and an inclusive range. For sort, give sheet, the full rectangular range without totals, header (boolean), language (cs, sk or en) and by (one to five distinct column letters paired with order asc or desc). Only Crewship-created workbooks qualify. The server verifies the planned change before publication. Undo takes action `undo` and undoOf naming the author's own operation still at the head. All actions append a version. A different head or mismatched retry returns 409. |
 | POST | `/api/v1/pages/{slug}/craft/document/undo` | Craft admission, the current edit lease or writable chat admission generation in `X-Craft-Generation`, and JSON `{operation_id}`. | New version and restored and skipped cell counts, 201. A repeat returns the saved result, 200. |
 | GET | `/api/v1/pages/{slug}/craft/document/undo?operation_id=` | Current human credential and private workbook history read. Available with version history disabled. | Saved receipt for this operation with version and restored and skipped cell counts, 200. A missing receipt is 404. |
 | GET | `/api/v1/pages/{slug}/craft/document/export.xlsx` | Craft admission and private read. Optional historical `version` requires version history. | Saved workbook bytes as an attachment, 200. `X-Craft-Calculation` is the state of its formula results. |
@@ -1031,6 +1033,58 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   The agent keeps changing it in later messages of the same chat, with no
   consent version, until the owner turns its edits off (`edits_off_at`); a newer
   version by the person still answers `version_moved`.
+  With `from_doc` a new PDF is drawn by the Word engine from the head version of
+  a Word document of the run (`from_doc` excludes `source`). The right to read it
+  is checked before it is read and in the transaction that stores the PDF; every
+  failure answers the same `not_bound`. `made_from` names the page and version in
+  the answer, in `craft_documents` and in the audit row of version 1, and the
+  PDF's description names the version without the document's name. The export
+  shows the final text without comments, and `stored` says so when there are any.
+  Each paragraph and table cell of the body, and the page header and footer when
+  the document has only one of each, is looked for in the PDF's text whole
+  (`craftagent.FindPDFText`); `stored` names what was compared and what was not.
+  A paragraph is looked for in parts where a tab, a line break, a field or a
+  picture divides it; a part without a letter or digit is left out, and a search
+  that ran out of its budget counts as not compared.
+  The counts are kept in the audit row of version 1 (`made_from_check`), so a
+  repeated request gets them again; comments, tracked changes and an open editor
+  are not kept and only the first answer tells them. A repeat answers
+  `not_bound` once the run may not read the PDF or the Word document any more.
+  `GET /api/v1/audit` leaves `made_from_*` out for a reader who would not see the
+  Word document's own rows, and `craft_documents` for a run without it. Of the engine's own message only the
+  code points it can't draw, and that a picture is missing, are passed on.
+- **Pictures**: a call names a picture as `attachment:<id>` or as a file of the
+  run's crew in the agent's output folder or `/crew/shared/` (`craftRunPictures`,
+  the rule of `craft_create`; links are refused). `files` in the answer names
+  what was read. An attachment is read by the
+  rule of every attachment read (`chatqueue.RunFileAudience`); one of another
+  chat answers like one that does not exist. The right is checked before the
+  file is read and again in the transaction that saves. That transaction also
+  refuses an attachment when the document has a reader the chat doesn't
+  (`craftWiderThanChat`: `documentReader` against `chataudience`; a public or
+  client link always counts as wider). A workspace
+  administrator (OWNER or ADMIN) may read the person's private document but not
+  the chat. When nobody else is wider, the document is private and it is the
+  person's own, the call answers `needs_confirmation`: the question names the
+  files with their whole names, says whether they go into the original or a
+  new copy, and who else will see them; names that don't fit are refused
+  (`question_too_long`). The confirmation
+  holds for that call only; the saving transaction works the question out again
+  and saves nothing unless it is still the confirmed one. The answer is the
+  person's own decision, so it also counts after the run was stopped, with every
+  right checked again. The check does not follow a file
+  the agent itself saved to its output folder; the agent's guides forbid that. A repeated request
+  leaves out `files` the run may no longer read, and then `warnings`.
+  `craftagent.ReadPictures`
+  accepts PNG and JPEG files up to 10 MiB each and 64,000,000 pixels per call.
+  The 24 MiB total applies independently to source files and prepared copies.
+  Location and camera data are removed. JPEG copies keep only image data,
+  JFIF without thumbnails, Adobe color information and ICC profiles. PNG copies
+  keep only critical chunks and supported rendering information (transparency,
+  color, background and pixel dimensions).
+  Only JPEGs requiring an EXIF transform are re-encoded (quality 92, then 80
+  if necessary). The ICC profile is preserved. WordCraft compares the embedded
+  file byte for byte with the prepared copy. Source files are unchanged.
 - **Writes**: `base_version` and `request_id` are required. The Service checks
   the head (`version_moved`) and the consent version (`consent_stale`), runs the
   adapter on the base bytes, refuses any engine-reported loss or failed host

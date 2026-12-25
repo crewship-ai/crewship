@@ -1,3 +1,4 @@
+import {browserSortLanguage} from '@/lib/mooring/sheet-actions'
 import type {NativeDraft} from '@/lib/mooring/native-draft'
 import {NativeSaveError,type NativeSaveRequest} from '@/lib/mooring/single-editor-save'
 import type {NativeDocumentClient} from '@/lib/mooring/native-document-client'
@@ -11,6 +12,7 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import type {GridcraftNativePortOptions} from '@/lib/mooring/gridcraft-native-port'
 import type {NativeEditorPort,NativeStructuredPort} from '@/lib/mooring/native-editor-port'
 import {SHEET_ADOPT_VERSION_CAPABILITY,SHEET_HEAD_RANGES_CAPABILITY,SHEET_REALTIME_CAPABILITIES,type SheetRealtimeCapability} from '@/lib/mooring/sheet-realtime'
+import {noteCraftAgentCall} from '@/lib/craft-agent-activity'
 import {publishAgentVersion} from '@/lib/mooring/native-agent-version'
 import {requestSheetUndo} from '@/lib/mooring/native-undo'
 import {suspendOtherDocumentDrafts} from '@/lib/document-queue'
@@ -54,8 +56,11 @@ const vacant={can_edit:true,holder:null,mine:false,generation:null,can_write:fal
 let refuseFile=false,refuse:Array<{code:string;count:number;part?:string;element?:string;check?:string}>|null,wires:NativeStructuredPort[],revision:string,sent:Array<Record<string,unknown>>,opened:{calculated:boolean;warnings:Array<{code:string;count:number}>},adapters:NativeEditorPort[],seen:GridcraftNativePortOptions[]
 // What the server says about the formula results; undefined: this server cannot say.
 let calculation:ReturnType<typeof vi.fn<NonNullable<NativeDocumentClient['calculation']>>>|undefined
+let rejectActionOpen=false
+let lineHandler: NativeDocumentClient['sheetAction']
 function makeClient(format:'xlsx'|'xlsm'){
  return {
+  sheetAction:lineHandler,
   ...(calculation?{calculation}:{}),restore:vi.fn<NativeDocumentClient['restore']>(),
   open:vi.fn().mockResolvedValue({sessionId:'diagnostic-session',applicationId:'gridcraft'}),
   read:vi.fn().mockResolvedValue({version:'3',bytes:workbook,applicationId:'gridcraft',...(serverBuild?{engineBuild:serverBuild}:{}),format,fileName:`Plan.${format}`,size:String(workbook.length),contentHash:'sha256:'+'0'.repeat(64),enginePin:'a'.repeat(64),editorBundle:'b'.repeat(64),editorURL:`https://editor.example/b/${'b'.repeat(64)}/index.html`,quota:{usedBytes:'1',limitBytes:'9999',warning:false,retention:'keep-all'}}),
@@ -91,8 +96,9 @@ async function settle(ms=500){let remaining=ms;do{const step=Math.min(100,remain
 // The status bar's More menu: Radix opens it on pointer down; the clock is fake.
 async function openMore(){fireEvent.pointerDown(screen.getByRole('button',{name:'More'}),{button:0,ctrlKey:false});await settle(100)}
 async function moreItem(name:string){await openMore();fireEvent.click(screen.getByRole('menuitem',{name}));await settle(100)}
-async function mount(format:'xlsx'|'xlsm'='xlsx',toolbar?:HTMLElement,realtimeChatId?:string, generation?:string, versions?:NativeVersionList,extra:{agentActive?:boolean;agentName?:string}={}){
+async function mount(format:'xlsx'|'xlsm'='xlsx',toolbar?:HTMLElement,realtimeChatId?:string, generation?:string, versions?:NativeVersionList,extra:{agentActive?:boolean;agentName?:string}={},canEdit=true){
  client=makeClient(format);mock.client.mockReturnValue(client)
+ if(!canEdit)client.lease.mockResolvedValue({...vacant,can_edit:false})
  if(versions)client.versions.mockResolvedValue(versions)
  if(generation){
   client.open.mockResolvedValue({sessionId:'diagnostic-session',applicationId:'gridcraft',realtime:{canWrite:true,generation:'1'}})
@@ -113,7 +119,7 @@ beforeEach(()=>{
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{const hash=digest(algorithm,data);hashes.push(hash);return hash})
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
- calculation=undefined;entries.read.mockReset().mockResolvedValue(null);entries.touched=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;cellValues.percent=false;cellValues.of=undefined;cellValues.ids=undefined;cellOpenNow=undefined;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;saveDelay=undefined;laterEditors=false;adoptVersionRefusal=undefined;adoptVersionDirty=false;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
+ rejectActionOpen=false;lineHandler=undefined;calculation=undefined;entries.read.mockReset().mockResolvedValue(null);entries.touched=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;cellValues.percent=false;cellValues.of=undefined;cellValues.ids=undefined;cellOpenNow=undefined;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;saveDelay=undefined;laterEditors=false;adoptVersionRefusal=undefined;adoptVersionDirty=false;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
  mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
@@ -136,6 +142,7 @@ beforeEach(()=>{
     }
     else if(m.type==='gridcraft:save-request'&&refuse)wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,code:'fidelity_loss',error:"would drop charts in 'Q3'",parts:refuse,...(refuseFile?{bytes:new Uint8Array([0x50,0x4b,9,9]).buffer}:{})}})
     else if(m.type==='gridcraft:save-request')wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,document:'doc',revision,name:'Plan.xlsx',format:'xlsx',bytes:new Uint8Array([0x50,0x4b,3,laterEditors&&wires.indexOf(wire)>0?5:4,Number(revision)]).buffer,...(entries.touched?{touched:entries.touched}:{})}})
+    else if(m.type==='gridcraft:open'&&rejectActionOpen)wire.onmessage?.({data:{type:'gridcraft:opened',requestId:m.requestId,code:'open_failed',error:'invalid'}})
     else if(m.type==='gridcraft:open')wire.onmessage?.({data:{type:'gridcraft:opened',requestId:m.requestId,document:'doc',revision:'1',format:(m.name as string).endsWith('.xlsm')?'xlsm':'xlsx',calculated:opened.calculated,warnings:opened.warnings}})
    },m.type==='gridcraft:adopt-merged'?adoptDelay:m.type==='gridcraft:save-request'?saveDelay?.()??0:0)
   }}
@@ -155,6 +162,32 @@ const presenceEvent=(op_id:string,a1:string,kind?:'read'|'write')=>({
 })
 
 describe('agent presence in a chat workbook',()=>{
+ it.each(['toolbar','footer','standalone'])('shows only the opened version to readers and removes live activity on downgrade in the %s',async surface=>{
+  const bar=surface==='toolbar'?document.createElement('div'):undefined
+  if(bar)document.body.append(bar)
+  const chat=surface==='standalone'?undefined:'chat-1'
+  let end=()=>{}
+  try{
+   end=noteCraftAgentCall('diagnostic-page','chart',{tool:'insert_chart',params:{},agentName:'Morgan'},'diagnostic-workspace')
+   await mount('xlsx',bar,chat,undefined,undefined,{agentActive:true,agentName:'Morgan'},false)
+   const receive=client.events.mock.calls[0][1]
+   const line=bar??screen.getByTestId('agent-line')
+   const reader=()=>{
+    expect(line).toHaveTextContent('Showing version 3')
+    expect(line).not.toHaveTextContent(/Morgan|adding a chart|editing…/)
+    expect(line.querySelector('[data-testid="agent-working"],[data-testid="sheet-agent-presence"],[data-testid="agent-change-note"]')).toBeNull()
+   }
+   reader()
+   await act(async()=>receive('lease',vacant))
+   expect(line).toHaveTextContent('Morgan is adding a chart…')
+   if(chat)act(()=>receive('sheet_agent_presence',presenceEvent('write-1','B8','write')))
+   await act(async()=>receive('lease',{...vacant,can_edit:false}))
+   reader()
+   act(()=>end())
+   reader()
+  }finally{act(()=>end());bar?.remove()}
+ })
+
  it('keeps the editor focused and a write highlight stable while reads change range or end',async()=>{
   realtimeCapabilities=true
   await mount('xlsx',undefined,'chat-1','1')
@@ -207,6 +240,30 @@ describe('agent presence in a chat workbook',()=>{
   expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
   expect(presenceFrames().at(-1)).toMatchObject({actors:[]})
   expect(document.querySelector('iframe')).toBeNull()
+ })
+
+ it('names the current Craft operation only on its own realtime Sheet',async()=>{
+  realtimeCapabilities=true
+  await mount('xlsx',undefined,'chat-1','1',undefined,{agentActive:true,agentName:'Morgan'})
+  const receive=client.events.mock.calls[0][1]
+  const label=()=>screen.getByTestId('sheet-agent-presence')
+  const call={tool:'insert_chart',params:{},agentName:'Morgan'}
+  let end=()=>{},other=()=>{}
+  try{
+   act(()=>{other=noteCraftAgentCall('other-page','other',call, "diagnostic-workspace")})
+   expect(label()).toHaveTextContent('Morgan is editing…')
+   act(()=>{end=noteCraftAgentCall('diagnostic-page','chart',call, "diagnostic-workspace")})
+   expect(label()).toHaveTextContent('Morgan is adding a chart…')
+   act(()=>receive('sheet_agent_presence',presenceEvent('write-1','B8','write')))
+   expect(label()).toHaveTextContent('Morgan is adding a chart…')
+   expect(presenceFrames().at(-1)).toMatchObject({actors:[{activityId:'write-1'}]})
+   act(()=>end())
+   expect(label()).toHaveTextContent('Morgan is editing…')
+   act(()=>{end=noteCraftAgentCall('diagnostic-page','cell',{...call,tool:'set_cell'}, "diagnostic-workspace")})
+   expect(label()).toHaveTextContent('Morgan is writing a cell…')
+   await act(async()=>receive('session_retired',{delivery:'stopped',draft:'purge',reason:'read_revoked'}))
+   expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
+  }finally{act(()=>{end();other()})}
  })
 
  it('says the agent is editing for the whole run that was given this Sheet, between its writes too',async()=>{
@@ -341,7 +398,7 @@ describe('a Sheet stored as its workbook file',()=>{
   }
   const announce=(version:string)=>act(()=>client.events.mock.calls[0][1]('sheet_agent_presence_snapshot',{operations:[],committed_version:version}))
   const TOOLS={sheet:'insert_sheet',chart:'insert_chart',cells:'write_range'}
-  const craft=(version:string,kind:Kind)=>act(()=>publishAgentVersion({pageId:'diagnostic-page',version,craft:{type:'craft.agent_version',app:'gridcraft',pageId:'diagnostic-page',version,baseVersion:String(Number(version)-1),contentHash:hashOf(version),mode:kind==='cells'?'replay':'adopt_bytes',tool:TOOLS[kind],changes:[],agentId:'agent-1',runId:'run-1'}}))
+  const craft=(version:string,kind:Kind,changes:{kind:string;target?:string;count?:number}[]=[])=>act(()=>publishAgentVersion({pageId:'diagnostic-page',version,craft:{type:'craft.agent_version',app:'gridcraft',pageId:'diagnostic-page',version,baseVersion:String(Number(version)-1),contentHash:hashOf(version),mode:kind==='cells'?'replay':'adopt_bytes',tool:TOOLS[kind],changes,agentId:'agent-1',runId:'run-1'}}))
   const quiet=()=>{
    expect(screen.queryByRole('button',{name:'Load the latest version'})).toBeNull()
    expect(screen.queryByText('Not saved')).toBeNull()
@@ -378,6 +435,59 @@ describe('a Sheet stored as its workbook file',()=>{
    await settle(4000)
    expect(client.read.mock.calls.length,'version 6 is what is open').toBe(reads)
    expect(client.save.mock.calls.length).toBe(saves)
+  })
+  it('names the cells an agent wrote once the open editor has them, and stays silent about a version it does not show',async()=>{
+   await mount('xlsx',undefined,'chat-1','1')
+   const wrote=[{kind:'cells',target:"'Data'!B2:B9",count:8}],note=()=>screen.queryByTestId('agent-change-note')
+   craft('3','cells',wrote);expect(note()).toBeNull()
+   serve(['cells']);craft('4','cells',wrote);expect(note()).toBeNull()
+   announce('4');await settle(4000)
+   expect(note()).toHaveTextContent('The agent wrote cells in Data!B2:B9.')
+   quiet();expect(opens()).toBe(1)
+   await settle(12000)
+   expect(note()).toBeNull()
+  })
+  it('hides the saved change immediately when edit access ends',async()=>{
+   await mount('xlsx',undefined,'chat-1','1')
+   serve(['cells']);craft('4','cells',[{kind:'cells',target:"'Data'!B2:B9",count:8}])
+   announce('4');await settle(4000)
+   expect(screen.getByTestId('agent-change-note')).toHaveTextContent('Data!B2:B9')
+   act(()=>client.events.mock.calls[0][1]('lease',{realtime_sheet:true,can_edit:false,can_write:false,holder:null,generation:null}))
+   expect(screen.queryByTestId('agent-change-note')).toBeNull()
+   expect(screen.queryByText(/Data!B2:B9/)).toBeNull()
+  })
+  describe('what is said about a change belongs to the version on the screen',()=>{
+   const at=(target:string)=>[{kind:'cells',target,count:1}],note=()=>screen.queryByTestId('agent-change-note')
+   it('a late result about an earlier version says nothing and leaves the current one',async()=>{
+    await mount('xlsx',undefined,'chat-1','1')
+    serve(['cells','cells']);announce('5');await settle(4000)
+    craft('4','cells',at("'Old name'!B2"));await settle(100)
+    expect(note()).toBeNull()
+    craft('5','cells',at("'Data'!C3"));await settle(100)
+    expect(note()).toHaveTextContent('The agent wrote cells in Data!C3.')
+   })
+   it('a late result does not take a valid one away',async()=>{
+    await mount('xlsx',undefined,'chat-1','1')
+    serve(['cells','cells']);craft('5','cells',at("'Data'!C3"));announce('5');await settle(4000)
+    expect(note()).toHaveTextContent('Data!C3')
+    craft('4','cells',at("'Old name'!B2"));await settle(100)
+    expect(note()).toHaveTextContent('Data!C3')
+   })
+   it.each(['a version nobody described','a save of the person'] as const)('leaves with its version: %s',async kind=>{
+    await mount('xlsx',undefined,'chat-1','1')
+    serve(['cells']);craft('4','cells',at("'Data'!B2"));announce('4')
+    for(let i=0;i<40&&!note();i++)await settle(100)
+    expect(note()).toHaveTextContent('Data!B2')
+    if(kind==='a version nobody described'){serve(['cells','cells']);announce('5')}
+    else{
+     client.save.mockImplementation(async(request:NativeSaveRequest)=>{const {bytes: _bytes,attemptId: _attempt,...scope}=request;return {...scope,version:'5',candidateHash:request.contentHash,durability:'node',phase:'committed',issuedBy:'crewship'}})
+     revision='9';act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+    }
+    // Well before the note would go away by itself.
+    for(let i=0;i<110&&note();i++)await settle(100)
+    expect(note()).toBeNull()
+    expect(client.save.mock.calls.at(-1)?.[0]).toMatchObject({baseVersion:'4'})
+   })
   })
   it('opens the newest version when nothing said what changed and the server refuses the merge',async()=>{
    await mount('xlsx',undefined,'chat-1','1')
@@ -542,6 +652,31 @@ describe('a Sheet stored as its workbook file',()=>{
     expect(kept.get('row-2')?.editorRevision,'the older copy').toBe('doc:2')
     expect(discarded).not.toHaveBeenCalled();expect(kept.has('row-1')).toBe(true)
     expect(screen.getByRole('button',{name:'Restore my changes'})).toBeEnabled()
+   })
+   // As edit_workbook announces it: the whole workbook, opened anew, with what it did to the addresses.
+   const workbook=(version:string,...changes:{kind:string;target?:string;count?:number}[])=>act(()=>publishAgentVersion({pageId:'diagnostic-page',version,craft:{type:'craft.agent_version',app:'gridcraft',pageId:'diagnostic-page',version,baseVersion:String(Number(version)-1),contentHash:hashOf(version),mode:'reload',tool:'edit_workbook',changes,agentId:'agent-1',runId:'run-1'}}))
+   const stays={kind:'addresses',target:'kept'},range={kind:'range',target:"'Costs'!A1:B5",count:10}
+   it('carries the cells over a workbook changed in one call that moved no cell',async()=>{
+    await start();edit('2');announce('4');workbook('4',stays,{kind:'sheet_added',target:'Costs'},range)
+    await settle(6000)
+    quiet();expect(opens()).toBe(2)
+    expect(written()).toEqual([[{command:'cell.set',params:{cell:"'Data'!B2",input:'=A2*2'}}]])
+    expect(rows().size).toBe(0)
+   })
+   it('opens such a workbook in an editor nobody touched without a word',async()=>{
+    entries.touched=[]
+    await start();announce('4');workbook('4',{kind:'addresses',target:'moved'},range)
+    await settle(6000)
+    quiet();expect(opens()).toBe(2);expect(written()).toEqual([])
+   })
+   it.each([
+    ['moved cells',[{kind:'addresses',target:'moved'},range]],
+    ['deleted a sheet',[stays,{kind:'sheet_deleted',target:'Old'},range]],
+    ['did not say',[range]],
+   ])('asks when a workbook changed in one call %s',async(_,changes)=>{
+    await start();const frame=document.querySelector('iframe');edit('2');announce('4');workbook('4',...changes)
+    await settle(9000)
+    asked(frame)
    })
    it('offers the kept copy when the opened editor doesn\'t take the cells',async()=>{
     executed={code:'invalid',error:'refused'}
@@ -901,6 +1036,16 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(screen.getByRole('button',{name:'Download my changes'})).toBeEnabled()
   expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','draft')
  })
+ it('names dropped workbook parts and shows one general warning before editing',async()=>{
+  opened.warnings=['import_notice','vba_dropped','slicer_dropped','unknown_warning'].map(code=>({code,count:1}))
+  await mount('xlsm')
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}))
+  const dialog=screen.getByRole('alertdialog',{name:'Before you edit this workbook'})
+  expect(dialog).toHaveTextContent('Macros (VBA) could not be loaded. Saving here leaves them out.')
+  expect(dialog).toHaveTextContent('Slicers could not be loaded. Saving here leaves them out.')
+  expect(dialog.textContent?.match(/Some parts of this workbook may be missing when you save it here/g)).toHaveLength(1)
+  expect(dialog).not.toHaveTextContent(/import_notice|vba_dropped|slicer_dropped|unknown_warning/)
+ })
  it('asks before the first edit what saving here would change, and takes over only when the person says so',async()=>{
   opened.warnings=[{code:'vba_preserved',count:1},{code:'unsupported_function_held',count:12}];await mount('xlsm')
   fireEvent.click(screen.getByRole('button',{name:'Edit'}))
@@ -991,14 +1136,142 @@ describe('workbook file helpers',()=>{
   expect(fidelityPartsText([{code:'pivot_formats',count:4},{code:'pivot_formats',count:1}])).toBe('4 pivot table formats, 1 pivot table format')
   expect(fidelityPartsText([{code:'vba_project',count:1},{code:'vba_signature',count:1}])).toBe('the macros (VBA), the digital signature of the macros')
  })
- it('says an unknown warning by its code only',()=>{
-  expect(sheetWarningText('slicer_dropped',1)).toBe('Some parts of this workbook may not be kept exactly when you save (slicer_dropped).')
+ it('warns of possible loss without showing unknown codes',()=>{
+  for(const code of ['import_notice','unknown_warning'])expect(sheetWarningText(code,1)).toBe('Some parts of this workbook may be missing when you save it here.')
   expect(sheetWarningText('encrypted_part_dropped',1)).toBe('1 encrypted part cannot be kept. Saving here leaves it out.')
  })
 })
 
 describe('saving a workbook file',()=>{
  const owned={...vacant,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'1',can_write:true,acquired_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:00:00Z'}
+ it('suggests only supported browser languages for sorting',()=>{
+  expect(['cs-CZ','sk-SK','en-GB','de-DE',''].map(browserSortLanguage)).toEqual(['cs','sk','en','',''])
+ })
+ it.each(['lease','chat','lost response' ,'newer head','bad hash','protected','refused save','open failed','undo','unsaved cell','delete','sort','large output','later cell'])('personal line action with %s',async scenario=>{
+  entries.touched=[];opened.calculated=true;realtimeCapabilities=true
+  let version='3'
+  const bytes=scenario==='large output'?new Uint8Array(8*1024*1024+1):new Uint8Array([0x50,0x4b,3,4,8])
+  const receipt={version:'4',baseVersion:'3',operationId:'lines:sha256:'+'1'.repeat(64),contentHash:'sha256:'+createHash('sha256').update(bytes).digest('hex')}
+  const writes:unknown[]=[]
+  lineHandler=async(_gen,_signal,request)=>{
+   if(!request&&version==='4'&&scenario==='large output')return Response.json({version,sheets:[],actions:{}})
+   if(!request)return Response.json({version,sheets:['Data','Other'],sortHints:{Data:{range:'A1:D20',header:true,headings:['Name','Tržby','City','Group']}},actions:{sort:{available:scenario==='sort'},insert_rows:{available:scenario!=='protected'},delete_columns:{available:scenario==='delete'}}})
+   if(typeof request!=='string'){
+    writes.push(request)
+    if(request.action==='undo'){
+     version='5'
+     const snapshot=await client.read()
+     client.read.mockResolvedValue({...snapshot,version,bytes:workbook})
+     return Response.json({...receipt,baseVersion:'4',version,contentHash:'sha256:'+createHash('sha256').update(workbook).digest('hex')})
+    }
+    version='4'
+    rejectActionOpen=scenario==='open failed'
+    const snapshot=await client.read()
+    client.read.mockResolvedValue({...snapshot,version:scenario==='newer head'?'5':'4',bytes:scenario==='bad hash'?workbook:bytes})
+    if(scenario==='lost response')throw Error('offline')
+   }
+   return Response.json(receipt)
+  }
+  if(['lease','unsaved cell','later cell'].includes(scenario))await editing()
+  else await mount('xlsx',undefined,'chat-1','1')
+  const initialFrames=wires.length
+  const previous=document.querySelector('iframe')!
+  let overlap=false
+  if(scenario==='large output'){
+   const container=previous.parentElement!
+   const append=container.append.bind(container)
+   vi.spyOn(container,'append').mockImplementation((...nodes)=>{
+    overlap=previous.isConnected
+    append(...nodes)
+   })
+  }
+  const button=screen.queryByRole('button',{name:'Rows & columns'})
+  if(scenario==='protected'){expect(button).toBeNull();return}
+  fireEvent.click(button!);await settle()
+  if(scenario==='sort'){
+   const change=(name:string,value:string)=>fireEvent.change(screen.getByLabelText(name),{target:{value}})
+   change('Action','sort')
+   expect(screen.getByLabelText('List range')).toHaveValue('A1:D20')
+   expect(screen.getByLabelText('First row')).toHaveValue('yes')
+   expect(screen.getByLabelText('Language of the data')).toHaveValue('en')
+   expect(screen.getByRole('option',{name:'B – Tržby'})).toBeInTheDocument()
+   expect(writes).toHaveLength(0)
+   change('Sheet','Other')
+   expect(screen.getByLabelText('List range')).toHaveValue('')
+   expect(screen.getByLabelText('First row')).toHaveValue('')
+   change('Sheet','Data')
+   change('List range','a2:d20')
+   expect(screen.getByLabelText('First row')).toHaveValue('')
+   change('List range','a1:d20')
+   change('First row','')
+   change('Sort by column','B')
+   const submit=screen.getByText('Save and sort')
+   expect(submit).toBeDisabled()
+   change('First row','yes')
+   change('Language of the data','cs')
+   change('Order','desc')
+   fireEvent.click(screen.getByText('Add column'))
+   change('Then by column','B')
+   expect(submit).toBeDisabled()
+   change('Then by column','E')
+   expect(submit).toBeDisabled()
+   change('Then by column','C')
+   expect(screen.getByText(/Sort A2:D20/)).toBeVisible()
+   fireEvent.click(submit);await settle(2000)
+   expect(writes).toHaveLength(1)
+   expect(writes[0]).toMatchObject({baseVersion:'3',action:'sort',sheet:'Data',range:'A1:D20',header:true,language:'cs',by:[{column:'B',order:'desc'},{column:'C',order:'asc'}]})
+   expect(screen.getByText(/Saved. The Sheet reopened/)).toBeVisible()
+   return
+  }
+  if(scenario==='delete'){
+   fireEvent.change(screen.getByLabelText('Action'),{target:{value:'delete_columns'}})
+   fireEvent.change(screen.getByLabelText('Delete columns'),{target:{value:'B:C'}})
+   fireEvent.click(screen.getByText('Review deletion'));await settle()
+   expect(writes).toHaveLength(0)
+   fireEvent.click(screen.getByText('Confirm deletion'));await settle(2000)
+   expect(writes[0]).toMatchObject({action:'delete_columns',range:'B:C'})
+   return
+  }
+  if(scenario==='unsaved cell'){
+   entries.touched=["'Data'!B2"];revision='2'
+   act(()=>wires.at(-1)!.onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+  }
+  fireEvent.change(screen.getByLabelText('Before row'),{target:{value:'2'}})
+  if(scenario==='refused save')refuse=[{code:'outside_edit_scope',count:1}]
+  fireEvent.click(screen.getByRole('button',{name:'Save and insert'}));await settle(2000)
+  if(scenario==='unsaved cell'){expect(client.save).toHaveBeenCalledOnce();expect(writes).toHaveLength(0);return}
+  if(scenario==='refused save'){expect(writes).toHaveLength(0);return}
+  expect(writes,document.body.textContent??'').toHaveLength(1)
+  expect(writes[0]).toMatchObject({baseVersion:'3',action:'insert_rows',sheet:'Data',range:'2',count:1})
+  if(scenario==='bad hash'||scenario==='newer head'||scenario==='open failed'){
+   expect(document.querySelector('iframe')).not.toBeNull()
+   expect(screen.getByText('Refresh view')).toBeVisible()
+   expect(sent.filter(m=>m.type==='gridcraft:set-access').at(-1)?.readOnly).toBe(true)
+   return
+  }
+  expect(wires).toHaveLength(initialFrames+1)
+  if(scenario==='large output')expect(overlap).toBe(false)
+  expect(sent.filter(m=>m.type==='gridcraft:set-access').at(-1)?.readOnly).toBe(false)
+  expect(screen.getByText(/Saved. The Sheet reopened/)).toBeVisible()
+  if(scenario==='large output'){
+   expect(screen.queryByText('Rows & columns')).toBeNull()
+   fireEvent.click(screen.getByText('Undo last Sheet change'));await settle(2000)
+   expect(writes[1]).toMatchObject({baseVersion:'4',action:'undo',undoOf:receipt.operationId})
+   expect(screen.getByText('Change undone.')).toBeVisible()
+  }
+  if(scenario==='undo'){
+   fireEvent.click(screen.getByText('Rows & columns'));await settle()
+   fireEvent.click(screen.getByText('Undo last row or column change'));await settle(2000)
+   expect(writes[1]).toMatchObject({baseVersion:'4',action:'undo',undoOf:receipt.operationId})
+   expect(screen.getByText('Change undone.')).toBeVisible()
+  }
+  if(scenario==='later cell'){
+   entries.touched=["'Data'!B3"];revision='2'
+   act(()=>wires.at(-1)!.onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+   await settle(12000)
+   expect(client.save.mock.calls.at(-1)?.[0]).toMatchObject({baseVersion:'4'})
+  }
+ })
  async function editing(){
   await mount()
   client.leaseAction.mockImplementation(async(action:string)=>{if(action==='acquire')client.lease.mockResolvedValue(owned);return owned})

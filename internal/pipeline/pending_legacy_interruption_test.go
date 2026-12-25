@@ -36,7 +36,14 @@ func TestPendingLegacyInterruptionNeverLinksPhantomRun(t *testing.T) {
 			// Model shutdown after the executor reserves its generated ID, before
 			// any run row exists. Legacy producers do not supply a planned RunID.
 			if started {
-				result, err := rig.exec.Run(t.Context(), RunInput{RunIDOverride: "actual-start", IdempotencyKey: key, PipelineID: rig.pipeline.ID, WorkspaceID: "ws_test", Mode: ModeRun})
+				// The legacy dispatcher attributed an unlabelled start to
+				// the schedule and used the pending row ID as its source.
+				result, err := rig.exec.Run(t.Context(), RunInput{
+					RunIDOverride: "actual-start", IdempotencyKey: key,
+					PipelineID: rig.pipeline.ID, WorkspaceID: "ws_test", Mode: ModeRun,
+					TriggeredVia: TriggeredViaSchedule, TriggeredByID: claim.ID,
+					InvokingUserID: claim.InvokingUserID,
+				})
 				if err != nil || result == nil || result.Status != "COMPLETED" {
 					t.Fatalf("seed actual start: result=%+v err=%v", result, err)
 				}

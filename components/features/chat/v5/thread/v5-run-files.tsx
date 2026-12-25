@@ -114,14 +114,14 @@ function RunFileCard({ file, agentId, workspaceId, chatId, onOpenDocument, onPre
   const document = Boolean(app?.opens && onOpenDocument)
   const previews = !document && Boolean(onPreview) && isClientArtifactPath(file.relative)
 
-  const open = async () => {
+  const open = async (automatic = false) => {
     if (!document) { onPreview?.(file.path); return }
     if (pending.current) return
     const controller = pending.current = new AbortController()
     setOpening(true); setFailed(null)
     try {
       const att = await attachCopyToChat({ workspaceId, agentId, chatId, download, name: file.name, signal: controller.signal })
-      if (!controller.signal.aborted) onOpenDocument?.(att)
+      if (!controller.signal.aborted && (!automatic || panel?.mayOpenByItself?.())) onOpenDocument?.(att)
     } catch (error) {
       if (!controller.signal.aborted) setFailed(`It couldn’t be opened: ${error instanceof Error && error.message ? error.message : "Try again."}`)
     } finally {
@@ -129,11 +129,11 @@ function RunFileCard({ file, agentId, workspaceId, chatId, onOpenDocument, onPre
       if (!controller.signal.aborted) setOpening(false)
     }
   }
-  // The first file of a reply written just now opens beside the chat by itself, never over unsaved work.
+  // The first file of a reply written just now opens beside the chat by itself, only into an empty panel.
   const panel = useSheetPanel()
   useEffect(() => {
     if (!first || !(document || previews) || !panel?.mayOpenByItself || !takeLiveRun(runId)) return
-    if (panel.mayOpenByItself()) void open()
+    if (panel.mayOpenByItself()) void open(true)
   }, [first, document, previews, panel?.mayOpenByItself, runId]) // eslint-disable-line react-hooks/exhaustive-deps -- once per reply
   const label = <>
     <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

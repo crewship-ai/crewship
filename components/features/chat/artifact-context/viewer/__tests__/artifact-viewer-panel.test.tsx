@@ -6,7 +6,7 @@ vi.mock("@/lib/local-draft-seal", () => ({
 import { act, cleanup, fireEvent, render as renderPlain, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { ReactElement } from "react"
-import { purgeOtherArtifactDrafts, setArtifactDraftStore } from "@/lib/artifact-drafts"
+import { purgeOtherArtifactDrafts, setArtifactDraftStore, suspendOtherArtifactDrafts } from "@/lib/artifact-drafts"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "../../projects/types"
 import type { ArtifactViewerTarget } from "../../projects/artifact-viewer-context"
@@ -360,6 +360,7 @@ it.each([[403, "You can't open this artifact"], [404, "This artifact isn't avail
   state.snapshot = { data: undefined, isLoading: false, error: err(status, "forbidden"), refetch: vi.fn() }
   render(<ArtifactViewerPanel />)
   expect(screen.getByText(message)).toBeInTheDocument()
+  if (status === 404) expect(screen.getByText("Check your workspace or ask the sender for a link you can open.")).toBeVisible()
   expect(screen.queryByText("Launch site")).toBeNull()
 })
 
@@ -401,6 +402,9 @@ it("keeps the last project through a transient refresh failure", async () => {
   state.snapshot = { data: snap(), isLoading: false, error: err(0, "unavailable"), refetch: vi.fn() }
   render(<ArtifactViewerPanel />)
   expect(screen.getByTitle(/Preview of/)).toBeInTheDocument()
+  expect(screen.getByText(/Updates paused.*version 3/)).toBeVisible()
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(state.snapshot.refetch).toHaveBeenCalledOnce()
 })
 
 for (const phase of ["working", "answered"] as const) {
@@ -895,4 +899,72 @@ it("draws what the entry point names, never HTML that lies beside app.json", asy
   const own = show("index.html", app, html("index.html"))
   await waitFor(() => expect(own.container.querySelector("iframe")).not.toBeNull())
   expect(screen.queryByText(/^App (Houses|refused)$/)).toBeNull()
+})
+
+it("opens a stored comment that is slow to read without a word, for its own author only", async () => {
+  vi.useFakeTimers()
+  const mine = JSON.stringify(["author", "artifact-viewer-comment", "ws1", "p1"])
+  const disk = new Map([[mine, "Stored comment"]])
+  let slow = true
+  setArtifactDraftStore({
+    capture: async () => [], removeCaptured: async () => {},
+    get: async row => { if (slow) throw new Error("too slow"); return disk.get(JSON.stringify(row)) },
+    put: async (row, text) => { disk.set(JSON.stringify(row), text) },
+    delete: async row => { disk.delete(JSON.stringify(row)) }, purge: async () => { disk.clear() },
+  })
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const signIn = async (person: string) => { state.userId = person; await suspendOtherArtifactDrafts(person) }
+  const box = () => screen.getByRole("textbox", { name: "Comment" })
+  const words = /You can't write a comment here yet/
+  try {
+    await signIn("author")
+    const view = render(<ArtifactViewerPanel />)
+    await wait(3_000)
+    expect(screen.queryByText(/could not be opened|write a comment here yet/)).toBeNull()
+    selectHero()
+    expect(box()).toBeDisabled()
+    await wait(28_000)
+    expect(screen.getByText(words)).toBeInTheDocument()
+    expect(box()).toBeDisabled()
+    // Back to an earlier project before the next one was read: locked again, and its own text comes.
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    slow = false; await wait(0)
+    expect(box()).toHaveValue("Stored comment")
+    slow = true
+    for (const page of ["p2", "p1"]) { state.snapshot.data = snap({ page_id: page }); view.rerender(<ArtifactViewerPanel />); await wait(0) }
+    expect(box()).toBeDisabled()
+    expect(box()).toHaveValue("")
+    await wait(31_000)
+    expect(screen.getByText(words)).toBeInTheDocument()
+    // Someone else signs in while the read is still being repeated.
+    await signIn("next-person")
+    view.rerender(<ArtifactViewerPanel />)
+    expect(screen.queryByText(words)).toBeNull()
+    slow = false
+    await wait(30_000)
+    view.unmount()
+    const next = render(<ArtifactViewerPanel />)
+    await wait(1_000)
+    selectHero()
+    expect(box()).toHaveValue("")
+    await signIn("author")
+    next.unmount()
+    render(<ArtifactViewerPanel />)
+    await wait(1_000)
+    expect(box()).toHaveValue("Stored comment")
+    expect([...disk]).toEqual([[mine, "Stored comment"]])
+  } finally { setArtifactDraftStore(undefined); vi.useRealTimers(); await suspendOtherArtifactDrafts("user-me") }
+})
+
+it("a person who cannot comment is not told about comment drafts", async () => {
+  vi.useFakeTimers()
+  const get = vi.fn(async () => { throw new Error("too slow") })
+  setArtifactDraftStore({ capture: async () => [], removeCaptured: async () => {}, get, put: async () => {}, delete: async () => {}, purge: async () => {} })
+  state.snapshot.data = snap({ can_write: false, can_comment: false, can_send_to_agent: false })
+  try {
+    render(<ArtifactViewerPanel />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+    expect(screen.queryByText(/write a comment here yet/)).toBeNull()
+    expect(get).not.toHaveBeenCalled()
+  } finally { setArtifactDraftStore(undefined); vi.useRealTimers() }
 })

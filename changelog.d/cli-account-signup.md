@@ -1,0 +1,1 @@
+- **Public registration required a browser.** Use `auth signup` with a hidden password prompt or standard input on servers that allow registration.

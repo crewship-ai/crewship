@@ -73,3 +73,55 @@ func TestAcceptance_InvitationLifecycleBinary(t *testing.T) {
 		t.Fatal("missing actual lifecycle HTTP calls", hits)
 	}
 }
+
+func TestInvitationWorkspaceSwitch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/auth/invitation/accept" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"workspace_id":"invited-team"}`))
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, format, want string
+		switchWorkspace    bool
+	}{
+		{"default unchanged", "table", "previous-team", false},
+		{"explicit switch", "json", "invited-team", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := authPairStubConfig(t, server.URL)
+			before, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before = append(before, []byte("workspace: previous-team\n")...)
+			if err := os.WriteFile(config, before, 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"workspace", "invite", "accept", "--token-stdin", "--format", tc.format}
+			if tc.switchWorkspace {
+				args = append(args, "--switch")
+			}
+			cmd := exec.Command(buildCrewshipBinary(t), args...)
+			cmd.Env = append(os.Environ(), "CREWSHIP_CONFIG="+config, "CREWSHIP_SERVER=", "CREWSHIP_PROFILE=", "CREWSHIP_TOKEN=", "CREWSHIP_WORKSPACE=")
+			cmd.Stdin = strings.NewReader("synthetic-accept-proof\n")
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "invited-team") || strings.Contains(string(out), "synthetic-accept-proof") {
+				t.Fatalf("unexpected accept result: %v %s", err, out)
+			}
+			if tc.format == "json" {
+				var result map[string]any
+				if json.Unmarshal(out, &result) != nil || result["workspace_id"] != "invited-team" {
+					t.Fatal("missing workspace_id")
+				}
+			}
+			after, err := os.ReadFile(config)
+			if err != nil || !strings.Contains(string(after), "workspace: "+tc.want) || (!tc.switchWorkspace && string(after) != string(before)) {
+				t.Fatal("unexpected saved workspace")
+			}
+		})
+	}
+}

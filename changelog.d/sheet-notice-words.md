@@ -1,0 +1,1 @@
+- **Sheet warns about possible data loss before the first edit.** It names dropped macros and slicers when the editor identifies them and shows one general warning for other unrecognized notices.

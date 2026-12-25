@@ -1169,7 +1169,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// is checked again on run (Ask, Page, document and project intents) keep the refusal that
 	// saves nothing; their client puts the message back into the composer. The answer's metadata
 	// (nil when not kept) goes on the refusal's error event.
-	keepable := info.Visibility != "group" && (!msgOpt.HumanResume || resend) && !instructionOnly && rerun == nil &&
+	keepable := msgOpt.AcceptDocument == nil && info.Visibility != "group" && (!msgOpt.HumanResume || resend) && !instructionOnly && rerun == nil &&
 		askEnvelope == nil && pageContext == nil && documentCreation == nil && documentIteration == nil && artifactProject == nil && memoryReview == nil
 	userTurnSaved := msgOpt.UserMessagePersisted
 	// keepNotRunWith is keepNotRun whose note carries noteMeta (B9 marks a
@@ -1397,6 +1397,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 					"crew_slug", info.CrewSlug, "error", enqErr)
 				status = "failed"
 				queueState = "failed"
+			} else if res.Status == "pending" {
+				status = "pending"
+				queueState = "waiting"
 			} else if res.AlreadyRunning {
 				status = "running"
 				queueState = "already_running"
@@ -1459,6 +1462,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			var kept map[string]any
 			missing := errors.Is(enqErr, ErrEnvironmentMissing)
 			note := notRunProvisionReason
+			if errors.Is(enqErr, ErrBuildQueueFull) {
+				note = "Your message was saved but did not run. The workspace build queue is full. Send your message again later."
+			}
 			var noteMeta map[string]any
 			if missing {
 				// The note names the image that was gone, so a chat opened
@@ -1481,6 +1487,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 					evtContent = notRunEnvironmentMissing
 				}
 			}
+		} else if queueState == "waiting" {
+			evtContent = "Your workspace is waiting for a build slot. Your message will run automatically when the workspace is ready."
 		} else {
 			// Actionable, not alarming: this is the first time (or the first
 			// time since its cached image was pruned) that %s needs a build
@@ -1817,6 +1825,16 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 	if !alreadySaved {
 		broadcastUserMsg()
+	} else if resend && msgOpt.AcceptDocument != nil {
+		// This turn was saved on its first attempt. Only the original sender
+		// needs to know that the new attempt passed admission.
+		if msgOpt.SendReservation != "" {
+			if err := b.acceptDirectSend(ctx, msgOpt.SendReservation, triggerMessageID); err != nil {
+				return fmt.Errorf("record resend acceptance: %w", err)
+			}
+			b.settleSendWait(msgOpt.SendReservation)
+		}
+		msgOpt.AcceptDocument()
 	}
 
 	b.autoTitle(ctx, chatID, content)

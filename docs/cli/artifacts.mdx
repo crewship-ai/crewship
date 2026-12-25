@@ -432,6 +432,20 @@ another address. Workspace owners and admins can do this too.
 crewship page artifact clients public-off garden
 ```
 
+#### `crewship page artifact clients preview <slug>`
+
+As the App owner, inspect what clients would see before approving a release.
+The preview requires `pages:write` even though it does not change the release.
+Use `--version` with a saved version, including an unshared draft. Approval
+requires a shared version. Both commands accept the same `--show`, `--form`
+and `--file` choices. The result includes the App, the
+selected data and a `not_seen` list of omitted blocks and files. The preview
+does not publish a release or send any links.
+
+```bash
+crewship page artifact clients preview garden --version 4 --show tasks=title,due --form wishes --file plan.pdf
+```
+
 #### `crewship page artifact clients approve <slug>`
 
 Approve the fields, forms and files of the shared version that clients see.

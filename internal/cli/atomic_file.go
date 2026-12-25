@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,10 +32,16 @@ var ErrUnsafeAtomicFilePath = errors.New("atomic file: unsafe target path")
 // Close on a committed file is a no-op. Close on an uncommitted file
 // removes the tempfile. The target path is only modified by Commit().
 type AtomicFile struct {
-	f         *os.File
+	f         atomicFileWriter
 	target    string
 	tmpPath   string
 	committed bool
+}
+
+type atomicFileWriter interface {
+	io.WriteCloser
+	io.StringWriter
+	Sync() error
 }
 
 // NewAtomicFile creates a tempfile in the target's directory (so the rename
@@ -85,9 +92,9 @@ func (a *AtomicFile) Commit() error {
 		return nil
 	}
 	if err := a.f.Sync(); err != nil {
-		// fsync failures are rare and we still want to attempt the rename
-		// — close + rename will surface the underlying problem if it's real.
-		_ = err
+		_ = a.f.Close()
+		_ = os.Remove(a.tmpPath)
+		return fmt.Errorf("sync tempfile: %w", err)
 	}
 	if err := a.f.Close(); err != nil {
 		_ = os.Remove(a.tmpPath)

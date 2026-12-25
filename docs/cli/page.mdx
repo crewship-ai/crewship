@@ -1023,11 +1023,13 @@ reach the page, never who may reach a crew's data (§7.1 rule 3, §7.1b).
 crewship page grant fleet-201 --agent devops-bot --level produce --panels sluzby,queue-depth
 crewship page grant fleet-201 --crew  finance     --level read
 crewship page grant fleet-201 --user  ops@example.com --level write
+crewship page grant fleet-201 --user  user-id --level read --replace
 ```
 
 | Flag | Description |
 |---|---|
-| `--user <email>` | Grant to a human user |
+| `--user <email-or-id>` | Grant to a human user |
+| `--replace` | Change an existing direct grant by user ID. The CLI sends the current levels with one conditional update, then reads the grants again. It reports effective access and any direct producer grant. A server that ignores the condition may leave both levels in place. The command fails if it cannot verify a single live direct level. |
 | `--crew <slug>` | Grant to a crew |
 | `--agent <slug>` | Grant to an agent |
 | `--everyone` | Grant to everyone in the workspace — every current human member, including anyone who joins later, never an agent. `read`, `comment` or `write`; `produce` names a producer, and everyone is not one. On an artifact, `read` and `comment` reach only the shared version, `write` reaches the latest version, and none of them lets a member share a version. A guest and a non-member gain nothing on a Word, Sheet, project or Design. A private artifact refuses the grant with exit `5`. |
@@ -1997,12 +1999,22 @@ crewship page project build health --revision 1
 
 Backed by `POST /api/v1/pages/{slug}/project/build`. Starts an isolated
 preview build of the given source revision in the pinned build image. Returns
-a **job receipt**, not a ready preview; `preview` reads its state. A busy
-compiler returns 429 without a waiting queue.
+a **job receipt**. Use `preview` to read its state. A new build receives
+429 if the compiler is busy or the previous result for this page is still
+being saved.
+
+The CLI sends a fresh `Idempotency-Key` for each invocation. If the
+receipt is lost, retry the same page and revision with the key printed
+in the error. The same caller receives the original job and its current
+state while that job remains in build history, even if the worker is
+busy or the result is still being saved. Reusing the key for another revision returns 409. Omit the flag
+to intentionally rebuild the same revision. After history cleanup the
+server can no longer recognize a retry.
 
 | Flag | Required | Description |
 |---|:---:|---|
-| `--revision <n>` | ✓ | The source revision to build. A stale value returns 409. |
+| `--revision <n>` | ✓ | The source revision to build. A stale value returns 409 for a new job. |
+| `--idempotency-key <key>` | | Request key of up to 128 visible ASCII characters. |
 
 ### `crewship page project preview <slug>`
 
@@ -2580,11 +2592,17 @@ and element text. This request preserves `409` without retrying a newer version:
 crewship page artifact comment demo --version 1 --path index.html --selector '#artifact-heading' --quote 'Current title' --text 'Make this title shorter' --send-to-agent
 ```
 
-Omit `--send-to-agent` to store only the comment. There is no idempotency key: a
-retry after a lost reply stores a second comment, so read `page artifact comments`
-first. Queuing a task does not confirm
-agent delivery. A protected agent invocation cannot fall back to a saved human
-profile to create the comment. `page artifact comments` remains the read command.
+For a human `--send-to-agent` request, the CLI prints `task queued` only
+after the server confirms the pending task. If the connection drops, check
+`crewship page artifact comments demo --version 1`. To recover a missing
+receipt, repeat the same command with the `--idempotency-key` from the error.
+The same key and selection recover the original task while the version is
+current. Changing the comment or selection returns `409`.
+
+Omit `--send-to-agent` to store only a comment. Check the list before
+resubmitting a plain comment because it has no retry key.
+A protected agent invocation cannot fall back to a saved human profile to
+create the comment.
 
 `--send-to-agent` alone leaves the task `pending`: like the viewer, the task
 starts only when the artifact's source chat receives a message carrying the

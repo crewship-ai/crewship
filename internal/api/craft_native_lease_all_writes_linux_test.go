@@ -41,6 +41,7 @@ var craftNativeWriteRoutes = map[string]craftLeaseClass{
 	"POST /api/v1/pages/{slug}/craft/document/migrate-workbook":     craftLegacyMigration,
 	"POST /api/v1/pages/{slug}/craft/document/restore":              craftFencedContent,
 	"POST /api/v1/pages/{slug}/craft/document/share":                craftFencedContent,
+	"POST /api/v1/pages/{slug}/craft/document/action":               craftFencedContent,
 	"POST /api/v1/pages/{slug}/craft/document/undo":                 craftFencedContent, // workbook Sheets only; TestUndoRefusesAStaleOrMissingLease
 	"POST /api/v1/pages/{slug}/craft/proposals/{proposalID}/accept": craftFencedContent,
 	"POST /api/v1/internal/craft-native/task":                       craftFencedContent,   // agent apply; see the agent test
@@ -157,6 +158,13 @@ func TestCraftNativeFencedWriteRoutesRefuseStaleOrMissingLease(t *testing.T) {
 	}
 	// Every fenced route of the classification table (the agent route has its own test).
 	for route, class := range craftNativeWriteRoutes {
+		if route == "POST /api/v1/pages/{slug}/craft/document/action" {
+			if class != craftFencedContent {
+				t.Fatal("Sheet actions publish document versions")
+			}
+			t.Run("document/action", testSheetActionLeaseFence)
+			continue
+		}
 		if route == "POST /api/v1/internal/craft-native/agent-tools" {
 			if class != craftFencedContent {
 				t.Fatal("agent-tools publishes document versions")

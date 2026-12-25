@@ -17,3 +17,13 @@ it("names a page or slide only when the call does", () => {
 it("says an undo as an undo", () => {
   expect(craftActivitySaved({ app: "wordcraft", tool: "insert_paragraph", undo: { undoesVersion: 3, restoresVersion: 2 } })).toBe("The agent undid a change. Opening the new version…")
 })
+
+it("uses the Word body block index, never unverified paragraph numbers or submitted text", () => {
+  const running = (params: Record<string, unknown>) => craftActivityRunning("wordcraft", "rewrite_paragraph", params)
+  expect(running({ paragraph: 0, text: "private" })).toBe("The agent is rewriting block 1…")
+  expect(craftActivityRunning("wordcraft", "insert_table", { after: 2 })).toBe("The agent is adding a table after block 3…")
+  for (const paragraph of [-1, 0.1, "1", Number.MAX_SAFE_INTEGER]) {
+    expect(running({ paragraph })).toBe("The agent is rewriting a paragraph…")
+  }
+  expect(craftActivityRunning("wordcraft", "replace_text", { paragraph: 1 })).toBe("The agent is replacing text…")
+})

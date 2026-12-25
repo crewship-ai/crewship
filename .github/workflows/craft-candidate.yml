@@ -14,17 +14,32 @@ on:
       - 'internal/api/sheet_recalculation_real_test.go'
       - 'internal/craftsession/recalculate*.go'
       - 'internal/sheetresults/**'
-      - 'tools/craft-components/candidate/**'
+      - 'tools/craft-components/**'
       - 'scripts/build-craft-components.py'
+      - 'scripts/build-mooring-runtime.py'
+      - 'scripts/check-craft-packages.sh'
+      - 'mooring/build-tools.json'
       - 'scripts/ci/craft-package-gate.sh'
       - 'e2e/craft-packages/**'
+  # A pull request can read the packages saved on main, never those of another
+  # pull request. So main builds them once for each change of what they are made of.
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/craft-candidate.yml'
+      - 'tools/craft-components/**'
+      - 'scripts/build-craft-components.py'
+      - 'scripts/build-mooring-runtime.py'
+      - 'scripts/check-craft-packages.sh'
+      - 'mooring/build-tools.json'
   workflow_dispatch: {}
 
 permissions:
   contents: read
 
 concurrency:
-  group: craft-candidate-${{ github.ref }}
+  # By event too, so a push to main does not cancel a full check started there by hand.
+  group: craft-candidate-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -40,9 +55,26 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest scripts.test_build_craft_components
+      - name: Read the compressor version
+        id: tools
+        run: |
+          set -euo pipefail
+          version="$(zstd --version | grep -oE 'v[0-9]+(\.[0-9]+)+' | head -n 1)"
+          echo "zstd=$version" >> "$GITHUB_OUTPUT"
+      # Keyed on everything the package is made of: the inputs of the release packages in ci.yml, this
+      # file with its build command, and the compressor of the runner. Never restored by a partial key.
+      # The catalog and every test after it run on each commit, cached or not.
+      - name: Restore the package built from this recipe
+        id: package
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/craft-candidate/${{ matrix.app }}/crewship-craft-${{ matrix.app }}.craftpkg
+          key: craft-candidate-v1-${{ matrix.app }}-${{ runner.os }}-${{ runner.arch }}-zstd-${{ steps.tools.outputs.zstd }}-rust-1.99.1-${{ hashFiles('.github/workflows/craft-candidate.yml', 'tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
       - name: Install pinned Rust and WebAssembly targets
+        if: steps.package.outputs.cache-hit != 'true'
         run: rustup toolchain install 1.99.1 --profile minimal --target wasm32-wasip1 --target wasm32-unknown-unknown
       - name: Build from the candidate recipe
+        if: steps.package.outputs.cache-hit != 'true'
         env:
           APP: ${{ matrix.app }}
         run: |
@@ -89,6 +121,8 @@ jobs:
 
   qualify:
     needs: catalog
+    # On main the packages are only built and saved. They were qualified in the pull request.
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:

@@ -72,12 +72,14 @@ it("mounts the real card/panel with separate drafts, keeps focused fields throug
   panelTitle.focus(); fireEvent.change(panelTitle, { target: { value: "Panel draft" } })
   current = { ...base, proposal: { ...base.proposal, version: 2, title: "Agent revised proposal" } }
   await refresh()
+  await within(panel).findByRole("heading", { name: current.proposal.title })
   expect(within(panel).getByLabelText("Issue 1 title")).toBe(panelTitle)
   expect(panelTitle).toHaveValue("Panel draft")
   expect(panelTitle).toHaveFocus()
   expect(title).toHaveValue("Card draft")
   readStatus = 500
   await refresh()
+  await within(panel).findByText(/Checking current access/)
   expect(panelTitle).toHaveFocus()
   expect(title).toHaveValue("Card draft")
   expect(within(panel).getByRole("button", { name: "Discard proposal" })).toBeDisabled()
@@ -89,6 +91,20 @@ it("mounts the real card/panel with separate drafts, keeps focused fields throug
   readStatus = 500
   await refresh()
   expect(screen.queryByLabelText("Issue 1 title")).toBeNull()
+})
+
+it("blocks an already reviewed confirmation while access is being checked", async () => {
+  const { refresh } = setup()
+  const review = await screen.findByRole("button", { name: "Review confirmation" })
+  await waitFor(() => expect(review).toBeEnabled())
+  fireEvent.click(review)
+  const confirm = screen.getByRole("button", { name: /Confirm creation/ })
+  expect(confirm).toBeEnabled()
+  readStatus = 500
+  await refresh()
+  await screen.findByText(/Checking current access/)
+  expect(review).toBeDisabled()
+  expect(screen.getByRole("button", { name: /Confirm creation/ })).toBeDisabled()
 })
 
 it("opens the same proposal detail in the mobile sheet and returns focus on close", async () => {

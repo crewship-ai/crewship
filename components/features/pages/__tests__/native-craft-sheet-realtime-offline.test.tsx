@@ -13,7 +13,7 @@ import {SHEET_REALTIME_CAPABILITIES} from '@/lib/mooring/sheet-realtime'
 
 /** What each save sent: its base, the X-Craft-Touched list and X-Craft-Touched-Base. */
 let sent:Array<{base:string;touched:unknown;touchedBase:string|null}>=[]
-type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
+type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'sheet-offer'|'action-result'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn()}))
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
 vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
@@ -41,7 +41,7 @@ const workbook=new Uint8Array([0x50,0x4b,3,4,1,2,3])
 const bytes=btoa(String.fromCharCode(...workbook))
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
 const encoder=new TextEncoder()
-function route(url:string):Route{
+function route(url:string,method='GET'):Route{
  if(url.includes('/draft-key'))return 'draft-key'
  if(url.includes('sessions/reauthorize'))return 'reauthorize'
  if(url.includes('craft/sessions'))return 'sessions'
@@ -50,7 +50,8 @@ function route(url:string):Route{
  if(url.includes('craft/events'))return 'events'
  if(url.includes('craft/proposals'))return 'proposals'
  if(url.includes('craft/document/calculation'))return 'calculation'
- if(url.includes('craft/document/'))return 'save'
+ if(method==='GET'&&url.includes('craft/document/action?'))return new URL(url,'https://test.invalid').searchParams.has('attemptId')?'action-result':'sheet-offer'
+ if(url.includes('craft/document/')&&['POST','PUT','DELETE'].includes(method))return 'save'
  if(url.includes('craft/document'))return 'document'
  return 'other'
 }
@@ -70,7 +71,8 @@ function scriptedServer(){
   count(name:Route){return s.calls.filter(call=>call===name).length},
  }
  m.server=async(input,init)=>{
-  const name=route(String(input));s.calls.push(name)
+  // Count attempts before a network failure can throw.
+  const name=route(String(input),init.method);s.calls.push(name)
   if(name==='draft-key'&&init.signal)s.probes.push(init.signal)
   if(!s.reachable)throw TypeError('Failed to fetch')
   // The server decides when the request arrives; a delay only holds the answer.
@@ -92,6 +94,8 @@ function scriptedServer(){
    case 'sessions':return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p',realtime_sheet:true,can_write:true,generation:'1'},201)
    case 'reauthorize':return json({renewed:false})
    case 'lease':return json(leaseNow())
+   case 'action-result':return json({error:'absent'},410)
+   case 'sheet-offer':return json({})
    case 'action':return json(lease())
    // Nothing sent while offline reached this server: asked about, such an attempt is absent.
    case 'save':{if(String(input).includes('document/reconcile'))return json({error:'absent'},410);const headers=new Headers(init.headers)
@@ -142,11 +146,25 @@ async function untilKept(){
 }
 /** The persisted rows as the journal (and a reload's peek) would offer them. */
 const persistedRows=()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()}))
+async function checkOffline(){
+ await advance(30_000)
+ expect(saves()).toBe(0)
+ expect(server.count('sheet-offer')).toBe(1)
+ expect(server.count('action-result')).toBe(0)
+}
 async function comeBack(){
+ await checkOffline()
  online=true;server.reachable=true
  act(()=>{window.dispatchEvent(new Event('online'))})
 }
 const saves=()=>server.count('save')
+// Opening and reopening each fetch an offer. Saving a new version fetches one more.
+async function checkOffers(expected:number){
+ expect(server.count('sheet-offer')).toBe(expected)
+ await advance(30_000)
+ expect(server.count('sheet-offer')).toBe(expected)
+ expect(server.count('action-result')).toBe(0)
+}
 
 beforeEach(()=>{
  docVersion='1';online=true;sent=[];editorTouched=[];statuses=[]
@@ -170,6 +188,7 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   editorTouched=["'L'!B2"]
   act(()=>options.at(-1)!.onChanged('doc:2','doc'))
   const asked=server.count('calculation');expect(asked).toBeGreaterThan(0)
+  expect(server.count('sheet-offer')).toBe(1)
   await goOffline()
   // Kept in this browser at once, long before the autosave; nothing reached the server.
   await settle(()=>journal.persist.mock.calls.length>0,50)
@@ -178,6 +197,7 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   await untilKept()
   // Well past the point where it used to close ("The connection was closed."): the editor stays, read only.
   await advance(30_000)
+  expect(server.count('sheet-offer')).toBe(1)
   expect(frame()).not.toBeNull()
   expect(screen.queryByText(/The connection was closed/)).toBeNull()
   expect(barText()).toContain('Offline · your changes are kept in this browser')
@@ -188,6 +208,7 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   editorTouched=[]
   await comeBack()
   await settle(()=>sent.length>0&&statuses.at(-1)?.phase==='saved',600)
+  await checkOffers(3)
   // Saved by itself on the version it was made on, with the cells it touched; no "Read only … in the draft".
   expect(sent).toEqual([{base:'1',touched:["'L'!B2"],touchedBase:null}])
   expect(statuses.at(-1)).toMatchObject({editing:true,dirty:false,phase:'saved'})
@@ -215,9 +236,11 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   expect([...seen]).toEqual(['Offline · your changes are kept in this browser'])
   expect(screen.queryByRole('button',{name:/Check/})).toBeNull()
   expect(saves()).toBe(0)
+  expect(server.count('sheet-offer')).toBe(1)
   editorTouched=[]
   await comeBack()
   await settle(()=>sent.length>0&&statuses.at(-1)?.phase==='saved',600)
+  await checkOffers(3)
   expect(sent).toEqual([{base:'1',touched:["'L'!B2"],touchedBase:null}])
   expect(writing()).toBe(true)
   expect(statuses.at(-1)?.offlineText).toBeUndefined()
@@ -236,6 +259,7 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   await comeBack()
   await settle(()=>sent.length>0&&statuses.at(-1)?.phase==='saved',600)
   expect(screen.queryByTestId('sheet-offline-hidden')).toBeNull()
+  await checkOffers(3)
  })
  it('back online after the agent saved meanwhile: writes again and offers the kept change to restore, never saving it over',async()=>{
   await edit()
@@ -247,6 +271,7 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   docVersion='2'
   await comeBack()
   await settle(()=>writing()&&Boolean(screen.queryByRole('button',{name:'Restore my changes'})),600)
+  await checkOffers(2)
   expect(sent).toEqual([])
   expect(writing()).toBe(true)
   expect(screen.getByRole('button',{name:'Restore my changes'})).toBeEnabled()

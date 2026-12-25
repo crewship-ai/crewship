@@ -15,8 +15,8 @@ import { kindOf } from "../kinds"
 import { opensAsProject, type LibraryItem } from "../library-items"
 import { accessSubjects, accessVia, AGENT_LEVELS_DESC, alsoVia, LEVEL_TONE, LEVELS_DESC, lockedReason } from "./access-reason"
 import {
-  ACCESS_LEVEL_LABEL, ACCESS_LEVEL_MEANING, AGENT_LEVEL_MEANING, entryKey, useAccess, useSharingHuman, useSharingMutation,
-  type AccessEntry, type AccessLevel, type AgentLevel, type CreatorAgent, type ShareInput, sharingMessage } from "./sharing-api"
+  ACCESS_LEVEL_LABEL, ACCESS_LEVEL_MEANING, AGENT_LEVEL_MEANING, entryKey, useAccess, useRecipientChoices, useSharingHuman, useSharingMutation,
+  type AccessEntry, type AccessLevel, type AgentLevel, type CreatorAgent, type ShareInput, SharingError, sharingMessage } from "./sharing-api"
 import { ShareClients, useClientPeople } from "./clients/share-clients"
 import { usePublicLink } from "./clients/public-link"
 import { shownLabel } from "./share-controls"
@@ -82,26 +82,43 @@ type StillEdits = CreatorAgent & { label: string }
 
 function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryItem }) {
   const { humanId } = useSharingHuman()
-  const { people } = useIssuePeople(workspaceId)
+  const [attempt, setAttempt] = useState(0)
+  const members = useIssuePeople(workspaceId, true, attempt)
+  const people = members.people.filter(p => p.id !== humanId)
   // Only the owner adds an agent. A private artifact takes one only when it is a Craft document.
   const mayAddAgents = item.ownedByMe === true && (!item.private || item.native)
-  const { agents } = useWorkspaceAgentDirectory(mayAddAgents ? workspaceId : undefined)
+  const directory = useWorkspaceAgentDirectory(mayAddAgents ? workspaceId : undefined, attempt)
+  const agents = mayAddAgents ? directory.agents : null
+  const failed = members.error || (mayAddAgents && directory.error)
+  const loading = members.loading || (mayAddAgents && directory.loading)
   const access = useAccess(workspaceId, item)
+  const [expectedLevels, setExpectedLevels] = useState<AccessLevel[]>([])
   const [subject, setSubject] = useState("")
   const personLevel: AccessLevel = opensOnlyWithEdit(item) ? "write" : "read"
   const [level, setLevel] = useState<AccessLevel>(personLevel)
   const toAgent = subject.startsWith("agent:")
+  const selected = people.find(p => `user:${p.id}` === subject)?.id ?? ""
+  const recipient = useRecipientChoices(workspaceId, item.slug, "page", selected, access.data?.recipients)
   // Levels that would not open the artifact are not offered; one given earlier stays on its row.
-  const offered = (held?: AccessLevel) => LEVELS_DESC.filter(l => !opensOnlyWithEdit(item) || l === "write" || l === held)
+  const offered = (key: string, held?: AccessLevel) => {
+    const allowed = access.data?.recipients
+    const levels = key === subject ? recipient.levels : allowed?.[key.slice(5)]
+    return LEVELS_DESC.filter(l => l === held || ((!opensOnlyWithEdit(item) || l === "write")
+      && (!key.startsWith("user:") || allowed === null || levels?.includes(l))))
+  }
+  const choices: readonly AccessLevel[] = toAgent ? AGENT_LEVELS_DESC : offered(subject)
+  const usable = choices.includes(level)
   const editOnly = toAgent ? null : editOnlyReason(item)
   const choose = (next: string) => {
     // People and agents have different levels, so each starts at its own.
-    if (next.startsWith("agent:") !== toAgent) setLevel(next.startsWith("agent:") ? "read" : personLevel)
+    if (next.startsWith("agent:") !== toAgent || !offered(next).some(l => l === level)) setLevel(next.startsWith("agent:") ? "read" : personLevel)
+    const direct = access.data?.entries.find(entry => entry.via === "grant" && entryKey(entry) === next)
+    setExpectedLevels(direct ? direct.directLevels ?? [direct.level] : [])
     setSubject(next)
   }
   const add = useSharingMutation<ShareInput, void>(workspaceId, (api, input) => api.share(item, input), item.slug)
   const change = useSharingMutation<RowChange, CreatorAgent | null>(workspaceId, (api, { entry, level }) => level
-    ? api.share(item, { subjectType: entry.subjectType, subjectId: entry.subjectId, label: entry.label, level }).then(() => null)
+    ? api.share(item, { subjectType: entry.subjectType, subjectId: entry.subjectId, label: entry.label, level, expectedLevels: entry.directLevels ?? [entry.level] }).then(() => null)
     : api.revoke(item, entry.subjectType, entry.subjectId), item.slug)
   const queryClient = useQueryClient()
   const [stillEdits, setStillEdits] = useState<StillEdits | null>(null)
@@ -119,43 +136,54 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
   // Access opens the shared version, with the files attached to it. Asked only for a chosen person: an administrator's read is audited.
   const files = useShareFiles(workspaceId, item.pageId ? `@${item.pageId}` : item.slug, subject && opensAsProject(item) ? item.sharedVersion : null)
 
-  const entries = accessSubjects(access.data ?? [])
+  const entries = accessSubjects(access.data?.entries ?? [])
   const busyKey = change.isPending && change.variables ? entryKey(change.variables.entry) : null
 
+  const canChoose = !!access.data && !access.isFetching && !access.isError && !add.isPending
   const submit = () => {
-    if (!subject || add.isPending || !files.ready) return
+    if (!canChoose || !usable || failed || loading || !subject || add.isPending || !files.ready) return
     const person = people.find(p => `user:${p.id}` === subject)
     const agent = toAgent ? agents?.find(a => `agent:${a.id}` === subject) : undefined
-    if (toAgent && !agent) return
-    const input: ShareInput = agent ? { subjectType: "agent", subjectId: agent.id, label: agent.name, level }
-      : subject === EVERYONE
-      ? { subjectType: "workspace", subjectId: "", label: "Everyone in this workspace", level }
-      : { subjectType: "user", subjectId: person?.id ?? subject.slice(5), label: person?.name ?? subject.slice(5), level }
-    add.mutate(input, { onSuccess: () => { choose(""); if (agent && agent.id === stillEdits?.agentId) setStillEdits(null) } })
+    let input: ShareInput
+    if (agent) input = { subjectType: "agent", subjectId: agent.id, label: agent.name, level }
+    else if (person) input = { subjectType: "user", subjectId: person.id, label: person.name, level }
+    else if (subject === EVERYONE) input = { subjectType: "workspace", subjectId: "", label: "Everyone in this workspace", level }
+    else return
+    add.mutate({ ...input, expectedLevels }, {
+      onSuccess: () => { choose(""); if (agent && agent.id === stillEdits?.agentId) setStillEdits(null) },
+      onError: error => { if (error instanceof SharingError && error.status === 409) choose("") },
+    })
   }
 
   return <div className="flex min-w-0 flex-col gap-4">
-    <form className="flex flex-col gap-1.5" onSubmit={e => { e.preventDefault(); submit() }}>
+    {failed ? <div role="alert" className="text-xs">
+      We couldn’t load {mayAddAgents ? "people and agents" : "people"}. Try again before sharing.{" "}
+      <Button type="button" size="sm" variant="outline" onClick={() => setAttempt(n => n + 1)}>Retry</Button>
+    </div> : loading ? <p role="status" className="text-xs">Loading {mayAddAgents ? "people and agents" : "people"}…</p>
+    : <form className="flex flex-col gap-1.5" onSubmit={e => { e.preventDefault(); submit() }}>
+      {!people.length && !agents?.length && <p className="text-xs text-muted-foreground">No individual people{mayAddAgents ? " or agents" : ""} to add.</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <select aria-label="Share with" className={`${SELECT} min-w-0 flex-1`} value={subject} disabled={add.isPending} onChange={e => choose(e.target.value)}>
+        <select aria-label="Share with" className={`${SELECT} min-w-0 flex-1`} value={subject} disabled={!canChoose} onChange={e => choose(e.target.value)}>
           <option value="">{mayAddAgents ? "Add a person or an agent…" : "Add a person…"}</option>
           <option value={EVERYONE}>Everyone in this workspace</option>
-          {people.filter(p => p.id !== humanId).map(p => <option key={p.id} value={`user:${p.id}`}>{p.name}</option>)}
+          {people.map(p => <option key={p.id} value={`user:${p.id}`}>{p.name}</option>)}
           {mayAddAgents && !!agents?.length && <optgroup label="Agents">
             {agents.map(a => <option key={a.id} value={`agent:${a.id}`}>{a.name}</option>)}
           </optgroup>}
         </select>
-        <select aria-label="Level" className={SELECT} value={level} disabled={add.isPending} onChange={e => setLevel(e.target.value as AccessLevel)}>
-          {(toAgent ? AGENT_LEVELS_DESC : offered()).map(l => <option key={l} value={l}>{ACCESS_LEVEL_LABEL[l]}</option>)}
+        <select aria-label="Level" className={SELECT} value={level} disabled={!choices.length || add.isPending} onChange={e => setLevel(e.target.value as AccessLevel)}>
+          {choices.map(l => <option key={l} value={l}>{ACCESS_LEVEL_LABEL[l]}</option>)}
         </select>
-        <Button type="submit" size="sm" className="h-8 text-xs" disabled={!subject || add.isPending || !files.ready}>{add.isPending ? "Sharing…" : "Share"}</Button>
+        <Button type="submit" size="sm" className="h-8 text-xs" disabled={!canChoose || !usable || !subject || !files.ready}>{add.isPending ? "Sharing…" : "Share"}</Button>
       </div>
-      <p className="text-micro text-muted-foreground">{ACCESS_LEVEL_LABEL[level]}: {toAgent ? AGENT_LEVEL_MEANING[level as AgentLevel] : ACCESS_LEVEL_MEANING[level]}</p>
+      {subject.startsWith("user:") && !choices.length && <p role="status" className="text-xs">{recipient.loading ? "Checking access…" : recipient.error || access.error ? "Couldn’t check access. Reopen sharing to try again." : "You can’t share this document with this person."}</p>}
+      {subject.startsWith("user:") && choices.length === 1 && choices[0] === "read" && <p role="status" className="text-xs">This person can only view the shared version.</p>}
+      {usable && <p className="text-micro text-muted-foreground">{ACCESS_LEVEL_LABEL[level]}: {toAgent ? AGENT_LEVEL_MEANING[level as AgentLevel] : ACCESS_LEVEL_MEANING[level]}</p>}
       {toAgent && item.native && <p className="text-xs text-foreground">The agent sees this document only in your own private chats with it.</p>}
       {editOnly && <p className="text-xs text-foreground">{editOnly}</p>}
       {files.notice}
       {add.error && <p role="alert" className="text-xs text-destructive">{sharingMessage(add.error)}</p>}
-    </form>
+    </form>}
 
     <section aria-label="People with access" className="flex flex-col gap-1">
       <h3 className="text-xs font-semibold text-muted-foreground">Who has access</h3>
@@ -167,7 +195,7 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
           {entries.map(({ entry, also, grant }, index) => {
             const key = entryKey(entry)
             const locked = lockedReason(entry, item.ownedByMe === true)
-            const rowLevels: readonly AccessLevel[] = entry.subjectType === "agent" ? AGENT_LEVELS_DESC : offered(entry.level)
+            const rowLevels: readonly AccessLevel[] = entry.subjectType === "agent" ? AGENT_LEVELS_DESC : offered(key, entry.level)
             const unopened = unopenedNote(item, { entry, also })
             const busy = busyKey === key
             const more = alsoVia(also)
@@ -177,6 +205,8 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-medium">{shownLabel(entry, humanId)}</p>
                 <p className="text-micro text-muted-foreground">{accessVia(entry)}{locked && entry.via !== "owner" ? ` · ${locked}` : ""}</p>
+                {grant?.effective && grant.effective !== grant.level && <p className="text-micro text-foreground">Effective access is {ACCESS_LEVEL_LABEL[grant.effective]}.</p>}
+                {grant?.produce && <p className="text-micro text-foreground">Also has producer access.</p>}
                 {more && <p className="text-micro text-muted-foreground">{more}</p>}
                 {unopened && <p className="text-micro text-foreground">{unopened}</p>}
               </div>
@@ -186,10 +216,12 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
                 {under && <Button type="button" size="sm" variant="ghost" className="h-8 text-xs coarse:min-h-[44px]" aria-label={`Remove direct access for ${entry.label}`} disabled={change.isPending}
                   onClick={() => change.mutate({ entry: under, level: null })}>{busy && change.variables?.level === null ? "Removing…" : "Remove direct access"}</Button>}
               </span> : <>
-                <select aria-label={`Level for ${entry.label}`} className={SELECT} value={busy && change.variables?.level ? change.variables.level : entry.level} disabled={change.isPending}
+                {entry.subjectType === "user" && access.data?.recipients && !access.data.recipients[entry.subjectId] && key !== subject && people.some(p => p.id === entry.subjectId)
+                  ? <Button type="button" size="sm" variant="outline" aria-label={`Change level for ${entry.label}`} onClick={() => choose(key)}>{ACCESS_LEVEL_LABEL[entry.level]} · Change</Button>
+                  : <select aria-label={`Level for ${entry.label}`} className={SELECT} value={busy && change.variables?.level ? change.variables.level : entry.level} disabled={change.isPending || rowLevels.length < 2}
                   onChange={e => change.mutate({ entry, level: e.target.value as AccessLevel })}>
                   {rowLevels.map(l => <option key={l} value={l}>{ACCESS_LEVEL_LABEL[l]}</option>)}
-                </select>
+                </select>}
                 <Button type="button" size="sm" variant="ghost" className="h-8 text-xs" aria-label={`Remove ${entry.label}`} disabled={change.isPending}
                   onClick={() => remove(entry)}>{busy && change.variables?.level === null ? "Removing…" : "Remove"}</Button>
               </>}

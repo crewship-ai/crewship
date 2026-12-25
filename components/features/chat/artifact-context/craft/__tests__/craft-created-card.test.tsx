@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { TurnPart } from "@/hooks/use-chat"
@@ -32,10 +32,19 @@ describe("craftCreatedOfTool", () => {
 })
 
 describe("the card of a document the agent created", () => {
+  it("reserves the card without flashing a placeholder for a fast read", () => {
+    page.value = { page: null, loading: true, notFound: false }
+    show(false)
+    const card = screen.getByTestId("craft-created-card")
+    expect(card).toHaveAttribute("aria-busy", "true")
+    expect(card).not.toHaveClass("invisible")
+    expect(card.firstElementChild).toHaveClass("invisible")
+  })
+
   let editsOn = true
   const noteChanged = vi.fn()
   const open = vi.fn(), noteDocument = vi.fn(), openDocument = vi.fn()
-  const show = (live: boolean) => render(<QueryClientProvider client={new QueryClient()}>
+  const show = (live: boolean, client = new QueryClient()) => render(<QueryClientProvider client={client}>
     <SheetPanelProvider value={{ open, noteChanged, noteDocument, openDocument, activePageId: null } as SheetPanelValue} workspaceId="ws"><CraftCreatedCard pageId="page-1" workspaceId="ws" chatId="chat-1" live={live} /></SheetPanelProvider>
   </QueryClientProvider>)
   beforeEach(() => {
@@ -73,6 +82,58 @@ describe("the card of a document the agent created", () => {
     fireEvent.click(toggle)
     await waitFor(() => expect(screen.getByRole("switch", { name: "Allow agent edits" })).not.toBeChecked())
     expect(apiFetch).toHaveBeenCalledWith("/api/v1/pages/%40page-1/craft/agent-access?workspace_id=ws", expect.objectContaining({ method: "PUT", body: JSON.stringify({ chat_id: "chat-1", allowed: false }) }))
+  })
+
+  it("retries a failed document read without presenting it as denied", () => {
+    const refetch = vi.fn()
+    page.value = { page: null, error: "internal detail", accessDenied: false, refetch }
+    show(true)
+    expect(screen.queryByText("Not available")).toBeNull()
+    expect(screen.queryByText("internal detail")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    expect(refetch).toHaveBeenCalledOnce()
+    expect(noteChanged).not.toHaveBeenCalled()
+  })
+
+  it.each([403, 404])("keeps a %i response generic", status => {
+    page.value = { page: null, error: "private", accessDenied: true, notFound: status === 404 }
+    show(true)
+    expect(screen.getByText("Not available")).toBeVisible()
+    expect(screen.queryByRole("button")).toBeNull()
+  })
+
+  it.each([401, 403, 404])("hides the document and rechecks the page after agent access returns %i", async status => {
+    const client = new QueryClient()
+    const refetch = vi.fn()
+    page.value.refetch = refetch
+    show(false, client)
+    await screen.findByRole("switch")
+    apiFetch.mockResolvedValueOnce(new Response(null, { status }))
+    await act(async () => { await client.refetchQueries() })
+    expect(await screen.findByText("Not available")).toBeVisible()
+    expect(screen.queryByText("Costs")).toBeNull()
+    expect(screen.queryByRole("button")).toBeNull()
+    expect(refetch).toHaveBeenCalledOnce()
+    expect(apiFetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false)
+  })
+
+  it("retries a temporary service error without writing", async () => {
+    apiFetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    show(false)
+    fireEvent.click(await screen.findByRole("button", { name: "Check now" }))
+    expect(await screen.findByRole("switch")).toBeChecked()
+    expect(apiFetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false)
+  })
+
+  it("shows unknown edit access until a fresh check succeeds", async () => {
+    apiFetch.mockRejectedValueOnce(new Error("network"))
+    show(false)
+    const retry = await screen.findByRole("button", { name: "Check now" })
+    expect(screen.queryByRole("switch")).toBeNull()
+    expect(screen.getByRole("button", { name: "Open Costs" })).toBeVisible()
+    fireEvent.click(retry)
+    expect(await screen.findByRole("switch")).toBeChecked()
+    expect(apiFetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false)
   })
 
   it("names nothing to a reader without access", () => {

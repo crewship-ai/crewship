@@ -43,29 +43,41 @@ export function useV5SessionMemory({ sessionId, document, canRestore, restoreDoc
   restoreDocument: (doc: V5RememberedDocument) => void
 }) {
   const remember = useV5PanelMemory(s => s.remember)
-  const seen = useRef<{ session: string | null | undefined; doc: string | null }>({ session: undefined, doc: null })
+  const seen = useRef<string | null | undefined>(undefined)
   const restored = useRef<string | null>(null)
   const docKey = document ? document.id : null
-  const docMemory = document?.memory ?? null
+  const onScreen = useDrawerStore(s => s.open && ["files", "artifacts"].includes(toV5Tab(s.activeTab))) && document?.visible !== false
+  // Subscribe after overlay entry closed the drawer. Session changes detach the
+  // old listener before the next layout effects run, so entry is never a Close.
+  useLayoutEffect(() => {
+    if (!sessionId) return
+    const memory = useV5PanelMemory.getState().sessions[sessionId]
+    if (memory?.tab) useDrawerStore.setState({ activeTab: memory.tab })
+    return useDrawerStore.subscribe((next, prev) => {
+      const hides = next.activeTab !== prev.activeTab && (next.activeTab === "work" || next.activeTab === "memory")
+      if ((prev.open && !next.open) || hides) remember(sessionId, { document: null })
+    })
+  }, [sessionId, remember])
 
   useEffect(() => {
-    const previous = seen.current
-    seen.current = { session: sessionId, doc: docKey }
+    const entering = seen.current !== sessionId
+    seen.current = sessionId
     if (!sessionId) return
-    if (previous.session !== sessionId) {
-      const memory = useV5PanelMemory.getState().sessions[sessionId]
-      if (memory?.tab) useDrawerStore.setState({ activeTab: memory.tab })
+    if (entering) {
       restored.current = null
       return
     }
-    if (previous.doc !== docKey) remember(sessionId, { document: docMemory })
-  }, [sessionId, docKey]) // eslint-disable-line react-hooks/exhaustive-deps -- the id says when the document changed
+    // A missing viewer or invisible placeholder during loading is not a close.
+    if (!onScreen || !document) return
+    const tab = toV5Tab(useDrawerStore.getState().activeTab)
+    remember(sessionId, { document: document.memory ?? null, tab })
+  }, [sessionId, docKey, onScreen, remember]) // eslint-disable-line react-hooks/exhaustive-deps -- memory follows the document identity
 
   useEffect(() => {
     if (!sessionId || !canRestore || restored.current === sessionId) return
     restored.current = sessionId
     const memory = useV5PanelMemory.getState().sessions[sessionId]
-    if (memory?.document && !document) restoreDocument(memory.document)
+    if (memory?.document && !document && memory.tab !== "work" && memory.tab !== "memory") restoreDocument(memory.document)
   }, [sessionId, canRestore]) // eslint-disable-line react-hooks/exhaustive-deps -- once per session, when it can open
 
   return useCallback((tab: V5PanelTab) => { if (sessionId) remember(sessionId, { tab }) }, [sessionId, remember])
@@ -126,22 +138,29 @@ function Region({ sessionId, agentId, agentName, crewName, executionProfile, wor
   const overlay = useV5PanelLayout() !== "desktop"
   const entering = useV5OverlayEntry(sessionId, overlay)
   // A remembered document opened again on entry is not the person opening it: over the thread it stays closed.
-  const restoring = useRef(false)
-  const restore = useCallback((doc: V5RememberedDocument) => { restoring.current = true; restoreDocument(doc) }, [restoreDocument])
+  const restoring = useRef<{ sessionId: typeof sessionId; docId: string } | null>(null)
+  const restore = useCallback((doc: V5RememberedDocument) => {
+    restoring.current = { sessionId, docId: `sheet:${doc.pageId}` }
+    restoreDocument(doc)
+  }, [sessionId, restoreDocument])
   const rememberTab = useV5SessionMemory({ sessionId, document: openDocument, canRestore: canRestoreDocument, restoreDocument: restore })
   const onTabChange = useCallback((tab: V5PanelTab) => { setTab(tab); rememberTab(tab) }, [setTab, rememberTab])
 
   // A document opened from the thread opens the panel on a tab that shows it.
   const docId = openDocument && openDocument.visible !== false ? openDocument.id : null
   useEffect(() => {
+    if (restoring.current?.sessionId !== sessionId) restoring.current = null
     if (!docId) return
-    const restored = restoring.current
-    restoring.current = false
-    if (restored && overlay) return
+    // A temporary gap in the viewer can deliver the same restoration again.
+    if (restoring.current?.docId === docId) {
+      if (overlay || !sessionId || !useV5PanelMemory.getState().sessions[sessionId]?.document) return
+    } else {
+      restoring.current = null
+    }
     const state = useDrawerStore.getState()
     if (!state.open) state.setOpen(true)
     if (toV5Tab(state.activeTab) !== "artifacts" && toV5Tab(state.activeTab) !== "files") state.setActiveTab("artifacts")
-  }, [docId]) // eslint-disable-line react-hooks/exhaustive-deps -- a resize must not open the panel; only a new document does
+  }, [sessionId, docId]) // eslint-disable-line react-hooks/exhaustive-deps -- evaluate layout on delivery, never reopen on resize
 
   const { upload } = useAttachmentUpload(agentId, sessionId ?? "")
   const onAddFileToMessage = useCallback(async (file: V5PanelFile) => {

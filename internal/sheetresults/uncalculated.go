@@ -47,6 +47,33 @@ type formulaNode struct {
 // the cell of another one, over any number of steps. Where a formula does not
 // say which cells it reads, it counts as reading one of them.
 func Uncalculated(ctx context.Context, file []byte, computed func(formula string, namesComputed bool) bool, without func(sheet, ref string) bool) (func(sheet, ref string) bool, error) {
+	return reached(ctx, file, computed, without, nil)
+}
+
+// Cell is one cell of a workbook, 1-based.
+type Cell struct {
+	Sheet       string
+	Column, Row int
+}
+
+// Reached finds the formulas whose result can differ after the cells changed:
+// those that read one of them over any number of steps, and those that give
+// another result on every calculation. A formula that does not say which cells
+// it reads counts as reading one of them.
+func Reached(ctx context.Context, file []byte, changed []Cell) (func(sheet, ref string) bool, error) {
+	steady := func(formula string, _ bool) bool {
+		for _, name := range Calls(formula) {
+			switch strings.TrimPrefix(strings.ToUpper(name), "_XLFN.") {
+			case "NOW", "TODAY", "RAND", "RANDBETWEEN", "RANDARRAY":
+				return false
+			}
+		}
+		return true
+	}
+	return reached(ctx, file, steady, func(string, string) bool { return false }, changed)
+}
+
+func reached(ctx context.Context, file []byte, computed func(formula string, namesComputed bool) bool, without func(sheet, ref string) bool, changed []Cell) (func(sheet, ref string) bool, error) {
 	book, err := openBook(file)
 	if err != nil {
 		return nil, err
@@ -115,6 +142,11 @@ func Uncalculated(ctx context.Context, file []byte, computed func(formula string
 		}, nil)
 		if err != nil {
 			return nil, err
+		}
+	}
+	for _, c := range changed {
+		if i, known := sheets[strings.ToLower(c.Sheet)]; known {
+			add(i, area{c.Column, c.Row, c.Column, c.Row})
 		}
 	}
 	all := func(string, string) bool { return true }
@@ -211,6 +243,11 @@ type references struct {
 	// resized: SUMIF and AVERAGEIF read as many cells of their last argument as
 	// the first one has.
 	resized bool
+	// exact leaves out nothing that is unsure: a name of one sheet asked for from
+	// another, the cells two ranges share.
+	exact bool
+	// called are the functions called, in names too.
+	called []string
 }
 
 // maxNameDepth is how many defined names may lead to each other.
@@ -225,8 +262,15 @@ func (r *references) read(text string, depth int) bool {
 		return false
 	}
 	at, qualified := r.sheet, false
+	after := false // a reference, and nothing but blanks since
 	for i := 0; i < len(text); {
 		c := text[i]
+		if r.exact && strings.IndexByte(" \t\r\n", c) < 0 {
+			if after && (wordByte(c) || c == '\'' || c == '(') {
+				return false
+			}
+			after = false
+		}
 		switch {
 		case c == '"' || c == '\'':
 			literal, rest, ok := quoted(text[i:])
@@ -281,7 +325,9 @@ func (r *references) read(text string, depth int) bool {
 			a, fixed, ok := r.area(word, last, next == ':')
 			switch {
 			case ok && (depth == 0 || fixed && qualified):
-				r.areas = append(r.areas, sheetArea{at, a})
+				r.areas, after = append(r.areas, sheetArea{at, a}), true
+			case r.exact && qualified:
+				return false
 			case ok || next == ':' || !r.read(r.names[strings.ToLower(word)], depth+1):
 				return false
 			}
@@ -305,6 +351,7 @@ func (r *references) harmless(word string, next byte) bool {
 	upper := strings.ToUpper(word)
 	passed := strings.HasPrefix(upper, "_XLETA.") // a function given as a value
 	if next == '(' || passed {
+		r.called = append(r.called, strings.TrimPrefix(upper, "_XLETA."))
 		switch strings.TrimPrefix(strings.TrimPrefix(upper, "_XLETA."), "_XLFN.") {
 		case "INDIRECT", "OFFSET":
 			return false
@@ -417,10 +464,12 @@ func quoted(text string) (literal, rest string, ok bool) {
 	}
 }
 
-type definedName struct{ name, text string }
+// definedName is a name; sheet is the place of the one sheet it belongs to, ""
+// for a name of the workbook.
+type definedName struct{ name, text, sheet string }
 
 func readName(d *xml.Decoder, start xml.StartElement) (definedName, error) {
-	out := definedName{name: attribute(start, "name")}
+	out := definedName{name: attribute(start, "name"), sheet: attribute(start, "localSheetId")}
 	if d.DecodeElement(&out.text, &start) != nil {
 		return out, ErrUnreadable
 	}

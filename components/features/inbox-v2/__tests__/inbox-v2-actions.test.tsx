@@ -40,7 +40,7 @@ vi.mock("@/hooks/use-workspace", () => ({
   useWorkspace: () => ({ workspaceId: "ws-test", role: m.role }),
   useCurrentWorkspaceId: () => "ws-test",
 }))
-vi.mock("@/hooks/use-auth", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/hooks/use-auth")>()), useSession: () => ({ data: { user: { id: "me" } } }) }))
+vi.mock("@/hooks/use-auth", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/hooks/use-auth")>()), useSessionSafe: () => ({ data: { user: { id: "me" } } }), useSession: () => ({ data: { user: { id: "me" } } }) }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEvent: () => {}, useRealtimeStatusSafe: () => "connected" }))
 vi.mock("@/hooks/use-inbox", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/use-inbox")>()),
@@ -178,9 +178,16 @@ beforeEach(() => {
   m.loading = false
   m.error = null
   m.params = new URLSearchParams()
-  // GETs (missions, routines, issues) answer a list; decisions an object.
-  apiFetch.mockImplementation(async (_url: string, init?: RequestInit) =>
-    new Response(!init?.method || init.method === "GET" ? "[]" : "{}", { status: 200, headers: { "Content-Type": "application/json" } }))
+  apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET"
+    if (method === "GET" && url === "/api/v1/inbox/run?workspace_id=ws-test") {
+      return Response.json(ITEMS.find(row => row.id === "run"))
+    }
+    if (method === "POST" && url.endsWith("/pipelines/nightly/run")) {
+      return Response.json({ run_id: "retry-run" }, { status: 202 })
+    }
+    return Response.json(method === "GET" ? [] : {})
+  })
   waitpointDecide.mockResolvedValue({ ok: true })
   escalationResolve.mockResolvedValue({ ok: true })
   inboxBulk.mockResolvedValue({ ok: true, result: { updated: 1, skipped: 0, not_found: 0 } })
@@ -280,7 +287,8 @@ describe("each kind reaches its own endpoint", () => {
     show()
     open("Scheduled routine failed")
     fireEvent.click(pane().getByRole("button", { name: /^Retry$/ }))
-    await waitFor(() => callTo("/pipelines/nightly/run"))
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("run", "resolved", "retried"))
+    expect(apiFetch.mock.calls.filter(([url, init]) => String(url).endsWith("/pipelines/nightly/run") && init?.method === "POST")).toHaveLength(1)
     const [, init] = callTo("/pipelines/nightly/run")
     expect(JSON.parse(init!.body as string)).toEqual({ inputs: { a: 1 }, triggered_via: "manual" })
     expect(new Headers(init!.headers).get("Prefer")).toBe("respond-async")

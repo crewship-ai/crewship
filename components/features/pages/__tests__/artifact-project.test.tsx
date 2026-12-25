@@ -29,6 +29,11 @@ beforeEach(() => {
  setArtifactDraftStore({
   capture: async () => [], removeCaptured: async rows => { for(const row of rows) disk.delete(JSON.stringify(row.row)) },
   get: async key => disk.get(JSON.stringify(key)),
+  migrate: async (key, expected, text, _revision, current) => {
+   if (disk.get(JSON.stringify(key)) !== expected?.text || !current()) return false
+   disk.set(JSON.stringify(key), text)
+   return true
+  },
   put: (key, text) => new Promise<void>(resolve => { const done = () => { disk.set(JSON.stringify(key), text); resolve() }; if (hold) held.push(done); else done() }),
   delete: async key => { disk.delete(JSON.stringify(key)) },
   purge: async () => { disk.clear() },
@@ -498,4 +503,25 @@ it.each([
   state.data.manifest.files = files
   Object.defineProperty(navigator, "userAgent", { configurable: true, value: original })
  }
+})
+
+it("lets a commenter use either recovered copy without changing either store", async () => {
+ const previous = state.data
+ const name = "artifact-comment:owner:w:demo"
+ try {
+  sharedCommenter()
+  disk.set(row("owner","artifact-comment"),"Saved in the database")
+  vi.mocked(localStorage.getItem).mockImplementation(key => key === name ? "Saved locally" : null)
+  render(<ArtifactProject workspaceId="w" slug="demo" />)
+  selectAnchor()
+  expect(await screen.findByDisplayValue("Saved locally")).toHaveAttribute("readonly")
+  expect(screen.getByDisplayValue("Saved in the database")).toHaveAttribute("readonly")
+  fireEvent.click(screen.getByRole("button",{name:"Use copy 2"}))
+  expect(screen.getByLabelText("Comment")).toHaveValue("Saved in the database")
+  fireEvent.change(screen.getByLabelText("Comment"), {target:{value:"Edited"}})
+  fireEvent.click(screen.getByRole("button", {name:"Post comment"}))
+  await act(async () => { await state.comment.mock.calls[0][1].onSuccess({id:"comment",version:1}) })
+  expect(disk.get(row("owner","artifact-comment"))).toBe("Saved in the database")
+  expect(localStorage.removeItem).not.toHaveBeenCalledWith(name)
+ } finally { state.data = previous; vi.mocked(localStorage.getItem).mockReturnValue(null) }
 })

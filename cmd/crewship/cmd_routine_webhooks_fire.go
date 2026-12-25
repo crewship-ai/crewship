@@ -81,6 +81,9 @@ status is the server's error, exit code included: 401 is a wrong secret, 404
 an unknown or disabled token (or the wrong profile suffix), 409 the same
 delivery id with a different body, 413 an oversized body, 429/503 a retry.
 
+If the connection drops or the receipt is incomplete, repeat the same body
+with the printed --delivery-id. A fresh delivery id can start another run.
+
 Examples:
   crewship routine webhooks fire https://crewship.example.com/api/v1/webhooks/<token> \
       --secret "$SECRET" --body '{"event":"deploy"}' --delivery-id deploy-2026-09-15
@@ -147,7 +150,7 @@ Examples:
 
 		req, err := http.NewRequest(http.MethodPost, target.String(), bytes.NewReader(body))
 		if err != nil {
-			return fmt.Errorf("build request: %w", err)
+			return fmt.Errorf("cannot build webhook request")
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", cli.UserAgent())
@@ -173,12 +176,22 @@ Examples:
 			req.Header.Set("X-Crewship-Event-ID", deliveryID)
 		}
 
-		resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		sender := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+		resp, err := sender.Do(req)
 		if err != nil {
-			return fmt.Errorf("fire webhook: %w", err)
+			// A transport error may contain the public URL and its token.
+			return cli.WithExitCode(uncertainWebhookDelivery(deliveryID), cli.ExitConnection)
 		}
 		defer resp.Body.Close()
-		if err := cli.CheckError(resp); err != nil {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			// A proxy can echo the token-bearing path in any body or JSON
+			// extension. Only the numeric status is trusted.
+			err := cli.CheckError(&http.Response{StatusCode: resp.StatusCode, Body: io.NopCloser(strings.NewReader(http.StatusText(resp.StatusCode)))})
+			if resp.StatusCode >= 500 {
+				return fmt.Errorf("%w. %v", err, uncertainWebhookDelivery(deliveryID))
+			}
 			return err
 		}
 		var answer struct {
@@ -188,9 +201,22 @@ Examples:
 			Duplicate  bool   `json:"duplicate" yaml:"duplicate"`
 			Reason     string `json:"reason" yaml:"reason"`
 		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-		if err := json.Unmarshal(raw, &answer); err != nil {
-			return fmt.Errorf("webhook answered %d but the body is not the dispatch receipt: %w", resp.StatusCode, err)
+		const maxReceipt = 64 << 10
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxReceipt+1))
+		if err != nil || len(raw) > maxReceipt || json.Unmarshal(raw, &answer) != nil {
+			return uncertainWebhookDelivery(deliveryID)
+		}
+		switch resp.StatusCode {
+		case http.StatusAccepted:
+			if answer.RunID == "" || answer.DeliveryID == "" || (answer.Status != "PENDING" && answer.Status != "DEDUPED") {
+				return uncertainWebhookDelivery(deliveryID)
+			}
+		case http.StatusOK:
+			if answer.Status != "IGNORED" && answer.Status != "DELIVERED" {
+				return uncertainWebhookDelivery(deliveryID)
+			}
+		default:
+			return uncertainWebhookDelivery(deliveryID)
 		}
 		result := webhookFireResult{
 			HTTPStatus:       resp.StatusCode,
@@ -224,6 +250,10 @@ Examples:
 	},
 }
 
+func uncertainWebhookDelivery(id string) error {
+	return fmt.Errorf("webhook delivery unconfirmed. The server may have accepted it. Retry the same body at the same endpoint with --delivery-id %s", shellArg(id))
+}
+
 // routineWebhookFireURL resolves the positional argument: an absolute URL is
 // used as given; anything else is a token (optionally already carrying the
 // /github-pull-request suffix) under baseURL's /api/v1/webhooks/.
@@ -231,7 +261,7 @@ func routineWebhookFireURL(arg, baseURL string) (*url.URL, error) {
 	if strings.HasPrefix(arg, "http://") || strings.HasPrefix(arg, "https://") {
 		u, err := url.Parse(arg)
 		if err != nil {
-			return nil, fmt.Errorf("public URL is not parseable: %w", err)
+			return nil, fmt.Errorf("public URL is not parseable")
 		}
 		return u, nil
 	}
@@ -245,7 +275,7 @@ func routineWebhookFireURL(arg, baseURL string) (*url.URL, error) {
 	}
 	u, err := url.Parse(strings.TrimRight(baseURL, "/") + "/api/v1/webhooks/" + url.PathEscape(token) + suffix)
 	if err != nil {
-		return nil, fmt.Errorf("base URL %q: %w", baseURL, err)
+		return nil, fmt.Errorf("base URL is not parseable")
 	}
 	return u, nil
 }

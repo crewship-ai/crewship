@@ -21,12 +21,13 @@ const local = new Map<string,string>()
 const pageRow = (human:string, kind:string, page="page-123") => JSON.stringify([human, kind, "w", page])
 const oldSource = (content:string) => JSON.stringify({path:"index.html",body:{base_version:1,entrypoint:"index.html",files:[{path:"index.html",media_type:"text/html",content}]}})
 let failPut = false
+let holdRead: Promise<void> | undefined
 let holdPut: Promise<void> | undefined
 beforeEach(() => {
- disk.clear(); local.clear(); failPut = false; holdPut = undefined
+ disk.clear(); local.clear(); failPut = false; holdPut = undefined; holdRead = undefined
  setArtifactDraftStore({
   capture: async () => [], removeCaptured: async rows => { for (const row of rows) disk.delete(JSON.stringify(row.row)) },
-  get: async key => disk.get(JSON.stringify(key)),
+  get: async key => { if (holdRead) await holdRead; return disk.get(JSON.stringify(key)) },
   put: async (key, text) => { if (holdPut) await holdPut; if (failPut) throw new Error("quota"); disk.set(JSON.stringify(key), text) },
   putIfAbsent: async (key, text) => { if (holdPut) await holdPut; if (failPut) throw new Error("quota"); if (disk.has(JSON.stringify(key))) return false; disk.set(JSON.stringify(key), text); return true },
   delete: async key => { disk.delete(JSON.stringify(key)) },
@@ -168,4 +169,15 @@ it("does not let the editor be used while a source adoption is pending, so no ed
  expect(screen.queryByLabelText("Source file")).toBeNull()
  release(); holdPut = undefined
  await waitFor(() => expect(screen.getByLabelText("Source file")).toHaveValue("Old slug draft"))
+})
+
+it("explains why typing has to wait for the local comment", async () => {
+ let release!: () => void
+ holdRead = new Promise(resolve => { release = resolve })
+ render(<ArtifactProject workspaceId="w" slug="demo" />)
+ expect(await screen.findByLabelText("Comment for agent")).toBeDisabled()
+ expect(screen.getByText("Loading your draft…")).toBeInTheDocument()
+ release()
+ await waitFor(() => expect(screen.getByLabelText("Comment for agent")).toBeEnabled())
+ expect(screen.queryByText("Loading your draft…")).toBeNull()
 })

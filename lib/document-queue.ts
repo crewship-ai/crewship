@@ -1,4 +1,5 @@
 import { isSignOutRow, pendingSignOutRoots, signOutRowKey } from "./document-draft-sign-out"
+import { noAnswer } from "./draft-storage-wait"
 import { isSealedLocalDraft, MAX_SEALED_WORKBOOK } from "./local-draft-seal"
 
 /** Private, browser-local recovery journal. It never grants replay authority. */
@@ -282,9 +283,10 @@ export function purgeOtherDocumentDrafts(userId: string | null): Promise<void> {
 // first; what this tab last wrote there still names the root.
 const ownRoots = new Map<string, string>()
 
-/** Preserve rows on expiry/account replacement. Editors capture before journals close. */
+/** Preserve rows on expiry/account replacement. Editors capture before journals close.
+ * `answerMs`: how long the storage may take to answer. */
 let suspensionInFlight: Promise<void> | undefined
-export function suspendOtherDocumentDrafts(userId: string | null): Promise<void> {
+export function suspendOtherDocumentDrafts(userId: string | null, answerMs?: number): Promise<void> {
   const previous = journalHuman
   journalHuman = userId
   const perform = () => {
@@ -321,7 +323,7 @@ export function suspendOtherDocumentDrafts(userId: string | null): Promise<void>
           if ((!userId || human !== userId) && !sealed) row.delete()
           row.continue()
         }
-      })
+      }, answerMs)
     })
   }
   // Start the first retirement synchronously. Later transitions select again
@@ -332,12 +334,13 @@ export function suspendOtherDocumentDrafts(userId: string | null): Promise<void>
   return work
 }
 export interface CapturedDocumentDraft { key: [string, string]; revision: string | null; /** The chain this revision belongs to. */ root?: string; draft?: string }
-async function withDraftRows<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore, done: (value: T) => void) => void): Promise<T> {
+async function withDraftRows<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore, done: (value: T) => void) => void, answerMs = STORAGE_OPEN_TIMEOUT_MS): Promise<T> {
   if (typeof indexedDB === "undefined") throw new DocumentStorageError(message)
   return new Promise<T>((resolve, reject) => {
     let settled = false, db: IDBDatabase | undefined, transaction: IDBTransaction | undefined, value: T
-    const fail = () => { if (settled) return; settled = true; clearTimeout(timer); try { transaction?.abort() } catch { /* Already completed. */ }; db?.close(); reject(new DocumentStorageError(message)) }
-    const timer = setTimeout(fail, STORAGE_OPEN_TIMEOUT_MS)
+    const end = (error: Error) => { if (settled) return; settled = true; clearTimeout(timer); try { transaction?.abort() } catch { /* Already completed. */ }; db?.close(); reject(error) }
+    const fail = () => end(new DocumentStorageError(message))
+    const timer = setTimeout(() => end(noAnswer(new DocumentStorageError(message))), answerMs)
     const request = indexedDB.open("crewship-document-drafts", 1)
     request.onupgradeneeded = () => request.result.createObjectStore("drafts", { keyPath: "key" })
     request.onerror = request.onblocked = fail
@@ -353,7 +356,7 @@ async function withDraftRows<T>(mode: IDBTransactionMode, action: (store: IDBObj
     }
   })
 }
-export function captureDocumentDrafts(human: string, workspace?: string, page?: string): Promise<CapturedDocumentDraft[]> {
+export function captureDocumentDrafts(human: string, workspace?: string, page?: string, answerMs?: number): Promise<CapturedDocumentDraft[]> {
   if (typeof indexedDB === "undefined") return Promise.resolve([])
   return withDraftRows("readwrite", (store, done) => {
     const rows: CapturedDocumentDraft[] = []; done(rows)
@@ -371,7 +374,7 @@ export function captureDocumentDrafts(human: string, workspace?: string, page?: 
       } catch { /* Unknown legacy rows are preserved. */ }
       row.continue()
     }
-  })
+  }, answerMs)
 }
 /** Deletes exactly one journal row by its full key, for a journal handle that
  * is already closed (#4348). It needs no Page lock: the key names one mount's

@@ -179,11 +179,11 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('name: go-test-${{ matrix.shard }}-${{ github.sha }}', upload)
         self.assertIn('overwrite: true', upload)
         self.assertIn('if-no-files-found: error', upload)
-        for path in ('api/timings.json', 'packages/timings.json', 'database/timings.json', 'database/database-shard.json'):
+        for path in ('api/timings.json', 'api/api-shard.json', 'packages/timings.json', 'database/timings.json', 'database/database-shard.json'):
             self.assertIn('.ci-results/' + path, upload)
         read = self.step(self.job(ci, 'result'), 'Read database shard receipts')
         self.assertIn("if: needs.go-test.result == 'success'\n", read)
-        self.assertIn('pattern: go-test-[045]-${{ github.sha }}', read)
+        self.assertIn('pattern: go-test-[0-5]-${{ github.sha }}', read)
         self.assertIn('path: ${{ runner.temp }}/ci-database-tests', read)
 
     def test_go_platforms_require_all_native_packages_and_keep_timeouts(self):
@@ -194,6 +194,16 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('runner: macos-15', lane)
         self.assertIn('runner: ubuntu-24.04-arm', lane)
         self.assertIn('go-package-shard.py native "$PLATFORM" "$SHARD_INDEX" 3', lane)
+        import yaml
+        job = yaml.safe_load(ci)['jobs']['go-platforms']
+        fetch, upload, linux = job['steps'][3:6]
+        self.assertEqual(fetch['with']['repository'], 'actions/upload-artifact')
+        self.assertEqual(fetch['with']['ref'], linux['uses'].split('@')[1])
+        self.assertEqual(fetch['if'], "matrix.platform == 'macos-arm64'")
+        self.assertEqual(upload['if'], fetch['if'])
+        self.assertIn('native_coverage_upload.py', upload['with']['script'])
+        self.assertNotIn('continue-on-error', upload)
+        self.assertEqual(linux['if'], "matrix.platform == 'linux-arm64'")
         self.assertIn('if-no-files-found: error', self.step(lane, 'Upload exact native package coverage'))
         native = (ROOT / 'scripts/ci/go-package-shard.py').read_text().split('def run_platform(', 1)[1]
         self.assertIn('["go", "list", "./..."]', native)
@@ -484,16 +494,19 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('needs: [changes, go-race-api-template, go-race-api-shards]', api)
         self.assertIn('test "$BOOTSTRAP_RESULT" = success', api)
         self.assertIn('test "$SHARD_RESULT" = success', api)
-        self.assertIn('api-race-shard.py report .ci-api-shards 6 5359 .ci-api-template', api)
+        self.assertIn('api-race-shard.py report .ci-api-shards 6 6477 .ci-api-template', api)
         self.assertNotIn('merge-multiple: true', api)
         self.assertIn('path: .ci-api-shards/', api)
         self.assertIn('if: always()', api)
         workers = self.job(ci, 'go-race-api-shards')
         self.assertIn('go-race-api-template', re.search(r'^    needs:.*$', workers, re.M).group())
-        self.assertIn('api-race-shard.py run "$SHARD_INDEX" "$SHARD_COUNT" "$timeout_s" .ci-api-template', workers)
+        self.assertIn('api-race-shard.py run "$SHARD_INDEX" "$SHARD_COUNT" "$timeout_s" .ci-api-template .ci-api-binary/api.test', workers)
+        self.assertIn('API_BINARY_DIGEST: ${{ needs.go-race-api-template.outputs.binary_digest }}', workers)
+        self.assertIn('name: ${{ needs.go-race-api-template.outputs.binary_name }}', workers)
         bootstrap = self.job(ci, 'go-race-api-template')
         self.assertIn("if: needs.changes.outputs.go == 'true' && needs.changes.outputs.full == 'true'", bootstrap)
-        self.assertIn('api-race-shard.py bootstrap .ci-api-template 4600', bootstrap)
+        self.assertIn('api-race-shard.py bootstrap .ci-api-template 4600 .ci-api-binary/api.test', bootstrap)
+        self.assertEqual(bootstrap.count('retention-days: 7\n'), 2)
         self.assertIn('api-race-template-${{ github.sha }}', bootstrap)
         self.assertNotIn('continue-on-error:', bootstrap)
         # Four distinct numbers: the partition timeout basis, the measured
@@ -511,10 +524,13 @@ class WorkflowContracts(unittest.TestCase):
         report_step = re.search(r'^      - name: Verify complete API coverage and combined budget\n(.*?)(?=^      - |\Z)', api, re.M | re.S).group(1)
         self.assertEqual(len(re.findall(r'^\s*RACE_COMBINED_ALARM_SECONDS:', ci, re.M)), 1)
         env_block = re.search(r'^        env:\n((?:          .*\n)+)        run: python3 scripts/ci/api-race-shard\.py report ', report_step, re.M).group(1)
+        digest_line = '          API_BINARY_DIGEST: ${{ needs.go-race-api-template.outputs.binary_digest }}\n'
+        self.assertTrue(env_block.startswith(digest_line))
+        env_block = env_block.removeprefix(digest_line)
         alarm = int(re.fullmatch(r'          RACE_COMBINED_ALARM_SECONDS: "(\d+)"\n', env_block).group(1))
-        self.assertRegex(report_step, r'(?m)^        run: python3 scripts/ci/api-race-shard\.py report \.ci-api-shards 6 5359 \.ci-api-template$')
+        self.assertRegex(report_step, r'(?m)^        run: python3 scripts/ci/api-race-shard\.py report \.ci-api-shards 6 6477 \.ci-api-template$')
         self.assertNotIn('shell:', report_step)
-        self.assertEqual((count, report_baseline, alarm), (6, 5359, 8575))
+        self.assertEqual((count, report_baseline, alarm), (6, 6477, 10363))
         self.assertGreater(alarm, report_baseline)
         self.assertEqual(int(re.search(r'timeout-minutes: (\d+)', api).group(1)), 5)
         # Recalibrating the API alarm freezes every neighbouring limit.
@@ -1094,6 +1110,39 @@ class WorkflowContracts(unittest.TestCase):
         self.assertTrue(selected)
         self.assertFalse(selected.difference(paths))
 
+    def test_candidate_package_is_reused_only_for_the_same_inputs(self):
+        import yaml
+        workflow = yaml.load(self.text('craft-candidate.yml'), Loader=yaml.BaseLoader)
+        release = yaml.load(self.text('ci.yml'), Loader=yaml.BaseLoader)
+        inputs = lambda key: re.findall(r"'([^']+)'", re.search(r'hashFiles\((.+)\)', key)[1])
+        steps = workflow['jobs']['package']['steps']
+        cache, = [s for s in steps if s.get('id') == 'package']
+        released, = [s for s in release['jobs']['craft-package']['steps'] if s.get('id') == 'packages']
+        self.assertEqual(cache['uses'], released['uses'])
+        key = cache['with']['key']
+        # What the release packages are made of, and the build command in this workflow itself.
+        self.assertCountEqual(inputs(key), ['.github/workflows/craft-candidate.yml', *inputs(released['with']['key'])])
+        for part in ('${{ matrix.app }}', '${{ runner.os }}', '${{ runner.arch }}', '${{ steps.tools.outputs.zstd }}'):
+            self.assertIn(part, key)
+        self.assertNotIn('restore-keys', cache['with'])
+        rust, = [s for s in steps if 'rustup toolchain install' in s.get('run', '')]
+        build, = [s for s in steps if '--candidate-app' in s.get('run', '')]
+        version = re.search(r'toolchain install (\S+)', rust['run'])[1]
+        self.assertIn(f'-rust-{version}-', key)
+        self.assertIn(f'--toolchain {version} ', build['run'])
+        for step in (rust, build):
+            self.assertEqual(step['if'], "steps.package.outputs.cache-hit != 'true'")
+        # A change of any input is checked in the pull request and saved again on main.
+        paths = workflow['on']['push']['paths']
+        checked = workflow['on']['pull_request']['paths']
+        self.assertEqual(workflow['on']['push']['branches'], ['main'])
+        for path in inputs(key):
+            self.assertIn(path, paths)
+            self.assertIn(path, checked)
+        # Every later check runs in a pull request whether the package was cached or not.
+        self.assertNotIn('if', workflow['jobs']['catalog'])
+        self.assertEqual(workflow['jobs']['qualify']['if'], "github.event_name != 'push'")
+
     def test_candidate_browser_gate_reopens_only_the_verified_sheet_after_cli_install(self):
         gate = (ROOT / 'scripts/ci/craft-package-gate.sh').read_text()
         # A plain operator pin leaves new workbook pairs preview-only. Staging
@@ -1150,12 +1199,26 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(cmd[cmd.index('-tags') + 1], 'real_craft_engines')
             self.assertFalse(any(arg.startswith(('-run', '-skip')) for arg in cmd))
 
+    def test_demo_walk_shards_share_setup_and_report_separately(self):
+        import yaml
+        ci = self.text('ci.yml')
+        jobs = yaml.safe_load(ci)['jobs']
+        uploaders = {
+            name for name, job in jobs.items() for step in job.get('steps', [])
+            if 'seen.png' in str(step.get('with', {}).get('path', ''))
+        }
+        self.assertEqual(uploaders, {'craft-demo'})
+        self.assertEqual(jobs['craft-demo']['outputs'], {
+            'first': '${{ steps.coverage.outputs.first }}',
+            'second': '${{ steps.coverage.outputs.second }}',
+        })
+
     def test_craft_cache_reuses_only_the_build_before_ci_result(self):
         import yaml
         jobs = yaml.safe_load(self.text('ci.yml'))['jobs']
         self.assertEqual(jobs['changes']['outputs']['craft'], '${{ steps.plan.outputs.craft }}')
         self.assertNotIn('verdict', str(jobs['changes']))
-        for name in ('craft-packages-build', 'craft-packages'):
+        for name in ('craft-package', 'craft-compile', 'craft-join', 'craft-packages-build', 'craft-packages', 'craft-concurrency', 'craft-demo'):
             self.assertEqual(jobs[name]['if'], "needs.changes.outputs.code == 'true'")
             self.assertIn(name, jobs['result']['needs'])
             self.assertNotIn('verdict', str(jobs[name]))
@@ -1168,12 +1231,80 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('craft-package', jobs['craft-packages-build']['needs'])
         self.assertIn('craft-packages-build', jobs['craft-packages']['needs'])
         self.assertEqual(jobs['craft-packages-build']['name'], 'Craft packages build')
-        self.assertEqual(jobs['craft-packages']['name'], 'Craft packages browser gate')
+        self.assertEqual(jobs['craft-packages']['name'], 'Craft packages browser gate (editors)')
         self.assertNotIn('continue-on-error', package)
         self.assertIs(package['strategy']['fail-fast'], False)
         recipe = json.loads((ROOT / 'tools/craft-components/components.json').read_text())
-        self.assertEqual(package['strategy']['matrix'], {'app': sorted(c['application'] for c in recipe['components'])})
+        split = ['pdfcraft', 'wordcraft']
+        targets = ['wasm32-wasip1', 'wasm32-unknown-unknown']
+        compile_job, join = jobs['craft-compile'], jobs['craft-join']
+        self.assertEqual(compile_job['strategy']['matrix'], {'app': split, 'target': targets})
+        self.assertEqual(join['strategy']['matrix'], {'app': split})
+        self.assertIn('craft-compile', join['needs'])
+        self.assertIn('craft-join', jobs['craft-packages-build']['needs'])
+        self.assertEqual(sorted(package['strategy']['matrix']['app'] + split),
+                         sorted(c['application'] for c in recipe['components']))
+        for job in (compile_job, join):
+            self.assertNotIn('continue-on-error', job)
+            self.assertIs(job['strategy']['fail-fast'], False)
+        compile_upload = compile_job['steps'][-1]
+        self.assertEqual(compile_upload['with']['if-no-files-found'], 'error')
+        self.assertEqual(compile_upload['with']['name'], 'craft-wasm-${{ matrix.app }}-${{ github.sha }}-${{ matrix.target }}')
+        downloads = [step for step in join['steps'] if step.get('uses', '').startswith('actions/download-artifact@')]
+        self.assertEqual([step['with']['name'] for step in downloads],
+                         [compile_upload['with']['name'].replace('${{ matrix.target }}', target) for target in targets])
+        self.assertEqual([step['with']['path'] for step in downloads], ['build/craft-wasm/' + t for t in targets])
         parts, build, browser = (jobs[name]['steps'] for name in ('craft-package', 'craft-packages-build', 'craft-packages'))
+        concurrency = jobs['craft-concurrency']['steps']
+        self.assertNotIn('TestReleaseCraftPackagesWordAgentProfiles', str(browser))
+        for name, shard in [('craft-packages', 'editors'), ('craft-concurrency', 'concurrency')]:
+            job = jobs[name]
+            self.assertEqual(job['needs'], jobs['craft-packages']['needs'])
+            self.assertEqual(job['outputs']['shard'], '${{ steps.browser.outputs.shard }}')
+            step, prepare, upload = job['steps'][-3:]
+            failure = "failure() && steps.browser.outcome == 'failure'"
+            self.assertEqual(prepare['id'], 'timeline')
+            self.assertEqual(prepare['if'], failure)
+            self.assertEqual(prepare['run'], 'python3 scripts/ci/demo_evidence.py --actions-only craft-gate-results/playwright editor-evidence')
+            self.assertEqual(upload['if'], failure + " && steps.timeline.outcome == 'success'")
+            self.assertTrue(upload['uses'].startswith('actions/upload-artifact@'))
+            self.assertEqual(upload['with']['path'], 'editor-evidence/*/playwright-actions.zip')
+            self.assertEqual(upload['with']['retention-days'], 1)
+            self.assertEqual(upload['with']['name'], 'editor-actions-${{ github.job }}-${{ github.run_attempt }}')
+            self.assertEqual(step['id'], 'browser')
+            self.assertEqual(step['env']['CRAFT_GATE_ONLY'], 'packages')
+            self.assertEqual(step['env']['CRAFT_PACKAGE_SHARD'], shard)
+        demo = jobs['craft-demo']
+        self.assertEqual(demo['needs'], jobs['craft-packages']['needs'])
+        self.assertNotIn('continue-on-error', demo)
+        self.assertGreaterEqual(demo['timeout-minutes'], sum(s['timeout-minutes'] for s in demo['steps']) + 3)
+        coverage = demo['steps'][-1]
+        self.assertEqual(coverage['id'], 'coverage')
+        self.assertNotIn('if', coverage)
+        self.assertIn('python3 scripts/ci/craft_browser_coverage.py demo craft-gate-results-1/demo-walk craft-gate-results-2/demo-walk', coverage['run'])
+        for proof in ('first=1/2', 'second=2/2'):
+            self.assertLess(coverage['run'].index('craft_browser_coverage.py'), coverage['run'].index(proof))
+        gate = (ROOT / 'scripts/ci/craft-package-gate.sh').read_text()
+        self.assertIn('lsof -nP -a -p "$server_pid" -iTCP:"$port" -sTCP:LISTEN', gate)
+        self.assertLess(gate.index('craft_browser_coverage.py packages'), gate.index('echo "shard=$CRAFT_PACKAGE_SHARD"'))
+        for index, group in enumerate((demo['steps'][-7:-4], demo['steps'][-4:-1]), 1):
+            step, prepare, upload = group
+            self.assertEqual(step['env']['CRAFT_GATE_PORT'], f'1848{index}')
+            self.assertEqual(step['env']['DEMO_WALK_SHARD'], f'{index}/2')
+            self.assertEqual(step['id'], f'walk{index}')
+            for evidence in (prepare, upload):
+                self.assertEqual(evidence['if'], f"failure() && steps.walk{index}.outcome == 'failure'")
+            self.assertEqual(prepare['run'], f'python3 scripts/ci/demo_evidence.py craft-gate-results-{index}/demo-walk/playwright demo-evidence-{index}')
+            self.assertTrue(upload['uses'].startswith('actions/upload-artifact@'))
+            self.assertEqual(upload['with']['path'].splitlines(), [f'demo-evidence-{index}/*/playwright-actions.zip', f'demo-evidence-{index}/*/seen.png'])
+            self.assertIn(f'demo-evidence-{index}-', upload['with']['name'])
+            self.assertEqual(step['env']['CRAFT_GATE_ONLY'], 'demo')
+            self.assertEqual(step['run'], browser[-3]['run'] + f'-{index}')
+            if index == 1:
+                self.assertNotIn('if', step)
+            else:
+                self.assertEqual(step['if'], "!cancelled() && (steps.walk1.outcome == 'success' || steps.walk1.outcome == 'failure')")
+            self.assertNotIn('continue-on-error', step)
         # The packages travel under the commit's name and are assembled only under it.
         handed, = [s for s in parts if s.get('uses', '').startswith('actions/upload-artifact@')]
         self.assertEqual(handed['with']['name'], 'craft-package-${{ matrix.app }}-${{ github.sha }}')
@@ -1195,7 +1326,16 @@ class WorkflowContracts(unittest.TestCase):
         self.assertTrue(cache['uses'].startswith('actions/cache@'))
         self.assertNotIn('restore-keys', cache['with'])
         rebuild = "steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'"
+        for step in [*downloads, compile_upload]:
+            self.assertEqual(step['if'], rebuild)
+            self.assertNotIn('continue-on-error', step)
+        for job in (compile_job, join):
+            lookup, = [step for step in job['steps'] if step.get('id') == 'packages']
+            self.assertEqual(lookup['with'], {**cache['with'], **({'lookup-only': True} if job is compile_job else {})})
+        self.assertEqual(join['steps'][-1], handed)
         for steps, command, condition in [
+            (compile_job['steps'], '--compile-target "$TARGET"', rebuild),
+            (join['steps'], '--join-targets', rebuild),
             (parts, 'rustup toolchain install', rebuild),
             (parts, 'python3 scripts/build-craft-components.py --application', rebuild),
             (parts, 'python3 -m unittest scripts/test_build_craft_components.py', None),
@@ -1204,7 +1344,8 @@ class WorkflowContracts(unittest.TestCase):
             (build, 'cmp build/craft-components/dist/catalog.txt', None),
             (build, 'bash scripts/check-craft-packages.sh', None),
             (build, '-run ReleaseCraftPackages', None),
-            (browser, 'TestReleaseCraftPackagesWordAgentProfiles', "env.CRAFT_GATE_RETAINED_WORD_DIR != ''"),
+            (concurrency, 'bash scripts/ci/craft-package-gate.sh', None),
+            (concurrency, 'TestReleaseCraftPackagesWordAgentProfiles', "env.CRAFT_GATE_RETAINED_WORD_DIR != ''"),
             (browser, 'bash scripts/ci/craft-package-gate.sh', None),
         ]:
             with self.subTest(command=command):

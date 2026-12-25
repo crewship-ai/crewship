@@ -55,7 +55,7 @@ func TestAcceptanceGuestAccessCLI(t *testing.T) {
 				t.Errorf("rights missing: %+v", body)
 			}
 			w.WriteHeader(http.StatusCreated)
-			_, _ = io.WriteString(w, `{"id":"invitation-1","email":"client@example.test","role":"VIEWER","created_user":true,"setup_url":""}`)
+			_, _ = io.WriteString(w, `{"id":"invitation-1","email":"client@example.test","role":"VIEWER","created_user":true,"setup_url":"https://example.test/setup"}`)
 		case "/api/v1/auth/invitation/accept":
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {

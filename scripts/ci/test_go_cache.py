@@ -101,7 +101,7 @@ class GoCacheTests(unittest.TestCase):
                         self.assertTrue(any(s.get('id') == 'go-cache' and s['uses'] == EMBED for s in steps[:i]))
         self.assertEqual(writers, {'ci/cli-command-smoke', 'ci/go-platforms'})
         self.assertEqual(cold, {'ci/changes', 'ci/shell'})
-        self.assertEqual(plain, {'ci/craft-packages-build', 'ci/craft-packages', 'docs-surface/surface',
+        self.assertEqual(plain, {'ci/craft-packages-build', 'ci/craft-concurrency', 'docs-surface/surface',
                                  'migration-lint/lint', 'runtime-conformance/docker', 'runtime-conformance/podman',
                                  'smoke-test/package-smoke-pr'})
         # Keep PR heads, separately verified sources and privileged jobs independent of checkout-local helpers.

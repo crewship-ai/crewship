@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/crewship-ai/crewship/internal/craftagent"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -333,6 +334,9 @@ func (m *craftNativeAgentManager) craftAgentCreatedLines(ctx context.Context, a 
 		if adapter, ok := m.config.CraftAgents.Lookup(d.App); ok {
 			line.Handoff = adapter.Handoff(craftagent.Document{WorkspaceID: a.WorkspaceID, PageID: d.PageID, App: d.App, Format: line.Format, Name: d.Name, Head: head})
 		}
+		if d.App == craftapps.PDF {
+			line.MadeFrom = craftMadeFromOf(ctx, db, a.WorkspaceID, d.PageID)
+		}
 		lines = append(lines, line)
 		return nil
 	}
@@ -351,6 +355,13 @@ func (m *craftNativeAgentManager) craftAgentCreatedLines(ctx context.Context, a 
 		}
 		if err != nil {
 			return nil, err
+		}
+	}
+	// What a PDF was made from is said to a run that has that document too.
+	for i := range lines {
+		from := lines[i].MadeFrom
+		if from != nil && from.PageID != listed && !slices.ContainsFunc(lines, func(l craftAgentDocumentLine) bool { return l.PageID == from.PageID }) {
+			lines[i].MadeFrom = nil
 		}
 	}
 	return lines, nil

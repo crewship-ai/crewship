@@ -24,6 +24,15 @@ const wrap = (value: SheetPanelValue | null, node: ReactNode) => <SheetPanelProv
 const panel = () => ({ open: vi.fn<SheetPanelValue["open"]>(), noteChanged: vi.fn<SheetPanelValue["noteChanged"]>(), activePageId: null } satisfies SheetPanelValue)
 
 describe("SheetChatCard", () => {
+  it("reserves the card without flashing a placeholder for a fast read", () => {
+    usePage.mockReturnValue({ page: null, loading: true, notFound: false })
+    render(<SheetChatCard activity={done} turnStreaming={false} />)
+    const card = screen.getByTestId("sheet-chat-card")
+    expect(card).toHaveAttribute("aria-busy", "true")
+    expect(card).not.toHaveClass("invisible")
+    expect(card.firstElementChild).toHaveClass("invisible")
+  })
+
   beforeEach(() => { cleanup(); usePage.mockReset() })
 
   it("shows the name the server gives, never anything from the tool text", () => {
@@ -118,7 +127,7 @@ describe("SheetChatCard", () => {
     apiFetch.mockResolvedValue(new Response(JSON.stringify({ version: "9", skipped: [{ sheet: "L", cell: "B9" }, { sheet: "L", cell: "B10" }] }), { status: 201 }))
     render(wrap(panel(), <SheetChatCard activity={changed} turnStreaming={false} />))
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Undo" })) })
-    expect(screen.getByRole("status")).toHaveTextContent("Undone · 2 later edits kept.")
+    expect(screen.getByRole("status")).toHaveTextContent("Undone · 2 cells were left unchanged.")
     expect(screen.getByRole("link", { name: "Version history" })).toHaveAttribute("href", "/artifacts/pg_1?workspace_id=ws1")
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull()
   })
@@ -134,9 +143,9 @@ describe("SheetChatCard", () => {
   it("says how many cells it left when the server gives their number", async () => {
     usePage.mockReturnValue({ page: sheetPage, loading: false, notFound: false })
     for (const [status, body, text] of [
-      [201, { version: "9", skipped: 3 }, "Undone · 3 later edits kept."],
+      [201, { version: "9", skipped: 3 }, "Undone · 3 cells were left unchanged."],
       [201, { version: "9", skipped: 0 }, "Undone"],
-      [200, { version: "9", skipped: 570 }, "Undone · 570 later edits kept."],
+      [200, { version: "9", skipped: 570 }, "Undone · 570 cells were left unchanged."],
     ] as const) {
       cleanup(); apiFetch.mockReset(); apiFetch.mockResolvedValue(new Response(JSON.stringify(body), { status }))
       render(wrap(panel(), <SheetChatCard activity={changed} turnStreaming={false} />))

@@ -1,0 +1,1 @@
+- **Changing direct access takes one step.** Sharing and the CLI now apply the change in one conditional update, verify the result and show when broader access still applies.

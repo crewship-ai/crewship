@@ -16,18 +16,40 @@ mutations.
 crewship auth <subcommand>
 ```
 
-**Auth:** requires `crewship login`.
+Registration and password recovery are available before login. Other account changes require `crewship login`.
 
 ## Subcommands
 
 | Command | Purpose |
 | --- | --- |
+| `auth signup <email> --full-name <name>` | Request an account when public registration is open. |
+| `auth forgot <email>` | Request a password reset email. |
+| `auth reset` | Use a one-time reset token and choose a new password. |
 | `auth passwd` | Change your own account password. |
 | `auth avatar-get <user-id> --output <path>` | Download a stored user avatar, atomically replacing the destination after success. |
 | `auth avatar` | Upload or clear your profile picture. |
 | `auth profile` | Update your display name. |
 
 | `auth pair` | Issue a device-code so another CLI can log in without a browser. |
+
+## Register an account
+
+Check `crewship system setup-status` for public registration, then run
+`crewship auth signup person@example.com --full-name "Alex Chen"`.
+Enter your password at the hidden prompt or supply one line on standard
+input. An HTTP 202 response confirms receipt without revealing whether
+the address was already registered. Use `crewship login` to sign in.
+
+## Recover a password
+
+Run `crewship auth forgot person@example.com` on the intended server.
+The response is the same whether or not the address is registered.
+If the server can send email, check your inbox for a reset link.
+
+Run `crewship auth reset` and enter the token from the link and the new
+password at the hidden prompts. For automation, supply those two lines
+in that order on standard input. The password must be at least eight
+characters long. Sign in again with `crewship login`.
 
 ## `auth passwd`
 
@@ -68,6 +90,9 @@ crewship auth passwd --revoke-cli-tokens
 | Flag | Default | Description |
 |---|---|---|
 | `--revoke-cli-tokens` | `false` | Also revoke every CLI token on your account (body field `revoke_cli_tokens`; the response reports `cli_tokens_revoked`). |
+
+Use `-f json` to read `success`, `sessions_revoked`, and `cli_tokens_revoked`
+after a password change. The counts include zero.
 
 ## `auth avatar`
 

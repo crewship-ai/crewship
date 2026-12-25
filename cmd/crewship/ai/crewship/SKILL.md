@@ -63,6 +63,38 @@ on endpoints that implement it. Tool errors carry `error.exit_code`; fix bad inp
 missing authentication, or permissions before retrying. API success does not
 necessarily mean background work finished: inspect the returned run/receipt.
 
+### Recovering CLI writes
+
+Keep the same local CLI config, server, workspace and account. If account
+verification fails, stop and sign in again.
+
+- For an uncertain `chat start`, repeat the same agent, message, files and
+  options with the original `--request-id` from the error. Keep it for
+  `409 in_progress` and after a chat was created but capacity was exhausted.
+- For `routine run` (immediate, `--delay` or `--fire-at`), inspect run history
+  and pending starts first. A `pending_id` identifies a start. Inspect it with
+  `crewship routine pending get <pending_id>`, especially for `UNKNOWN`.
+  Wait for a `run_id` before using `routine result`.
+- To recover a missing receipt for those starts, `routine schedules create`,
+  `routine schedules now` or a human `page artifact comment --send-to-agent`,
+  repeat the same command with the original `--idempotency-key` from the
+  error. Respect the deduplication window. Check plain comments manually.
+- On `chat outcome unknown`, inspect the chat. To retry `chat answer-again`
+  or `chat edit-last` within 24 hours, repeat the identical command here,
+  including the same text and flags. Leave `--idempotency-key` omitted if
+  originally omitted. The CLI reuses the original key, target and revision.
+  Stop on mismatch or expiry. A new key can start another run.
+- On `live step outcome unknown` from `routine step-run`, check external
+  writes and model charges. There is no server run record. Use
+  `--confirm-repeat <attempt-id>` from the warning only when the user
+  authorizes another live execution. Never automate confirmation.
+- After a lost `workspace member invite` receipt, the CLI checks membership
+  and role. If confirmed, do not invite again. Claimed accounts sign in
+  normally. Only for an unclaimed account may an instance administrator
+  replace the link with `crewship admin instance setup-link <email>`.
+  For a different role or `invite outcome unknown`, inspect
+  `crewship workspace member list` before any change.
+
 ## Common workflows
 
 - Discover with `crewship_list_agents`, `crewship_list_crews` and

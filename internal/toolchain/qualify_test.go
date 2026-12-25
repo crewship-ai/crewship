@@ -1,11 +1,14 @@
 package toolchain
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,5 +125,19 @@ echo 'codex-cli 0.160.0'
 	inventory := &devcontainer.ToolchainInventory{ImageID: "fixture-image", Tools: []devcontainer.ToolchainTool{{Binary: "codex", Path: shim, Version: "0.160.0", Status: "observed"}}}
 	if got := Qualify(t.Context(), &shimQualificationRuntime{}, inventory, ""); got.Status != "passed" {
 		t.Fatalf("mise shim cannot use a read-only image home for state/cache: %+v", got)
+	}
+}
+
+func TestQualificationLogsOnlySandboxLabels(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+	cause := errors.New("sensitive daemon response")
+	logSandboxFailure(t.Context(), "create", "ContainerCreate", &provider.SandboxError{Phase: "audit", Field: "BoundingCaps", Err: cause})
+	logSandboxFailure(t.Context(), "cleanup", "RemoveSandbox", cause)
+	got := buf.String()
+	if strings.Contains(got, cause.Error()) || !strings.Contains(got, "phase=audit field=BoundingCaps") || !strings.Contains(got, "phase=cleanup field=RemoveSandbox") {
+		t.Fatalf("unexpected diagnostics: %s", got)
 	}
 }

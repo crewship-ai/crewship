@@ -1,16 +1,16 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { noteCraftAgentCall } from "@/lib/craft-agent-activity"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 
-const m = vi.hoisted(() => ({ status: undefined as ((status: NativeCraftHostStatus) => void) | undefined }))
+const m = vi.hoisted(() => ({ reading: false, onVersion: undefined as ((v?: string) => void) | undefined, status: undefined as ((status: NativeCraftHostStatus) => void) | undefined }))
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ isLoading: false, isError: false, gridcraftWorkbook: true, wordcraftNative: true, craftFiles: { cadcraft: true, figcraft: true, pdfcraft: true } }) }))
 vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: vi.fn(async () => ({ pageId: "page-1" })) }))
 vi.mock("@/components/features/chat/files/authenticated-download", () => ({ AuthenticatedDownload: (p: { children: React.ReactNode }) => <a>{p.children}</a> }))
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({
   ArtifactNativeEditor: (p: { onStatus?: (status: NativeCraftHostStatus) => void }) => { m.status = p.onStatus; return <div data-testid="native-editor" /> },
 }))
-// These are about the editor; the view a file opens in first has its own tests.
-vi.mock("../readable-document", () => ({ hasReadableView: () => false, ReadableDocument: () => null }))
+vi.mock("../readable-document", () => ({ hasReadableView: () => m.reading, ReadableDocument: (p: { onVersion(v?: string): void }) => { m.onVersion = p.onVersion; return null } }))
 
 import { ChatAttachmentOpen } from "../chat-attachment-open"
 import { currentOpenDocument, resetOpenDocumentsForTest, withOpenDocument } from "@/components/features/chat/artifact-context/open-document"
@@ -20,7 +20,31 @@ const status = (over: Partial<NativeCraftHostStatus>): NativeCraftHostStatus =>
   ({ ready: true, phase: "saved", dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, ...over })
 
 describe("a chat file opened from Files is the open document (P1b)", () => {
-  beforeEach(() => { cleanup(); resetOpenDocumentsForTest(); m.status = undefined })
+  beforeEach(() => { cleanup(); resetOpenDocumentsForTest(); m.status = undefined; m.reading = false })
+
+  it.each([
+    ["Form.pdf", "comment_add", "adding a comment on page 3"],
+    ["Plan.dxf", "line", "drawing a line"],
+    ["UI.figcraft", "text.set", "changing text"],
+  ])("reserves a line for activity on just the open %s", async (name, tool, action) => {
+    m.reading = true
+    render(<ChatAttachmentOpen att={file(name)} workspaceId="w" agentId="a" onClose={() => {}} />)
+    const line = await screen.findByRole("group", { name: "Document activity" })
+    const call = { agentName: "Alex", tool, params: { page: 3 } }
+    let end!: () => void
+    act(() => { end = noteCraftAgentCall("other", "1", call) })
+    expect(line.textContent).toBe("")
+    act(() => { end(); end = noteCraftAgentCall("page-1", "2", call, "w") })
+    expect(line.outerHTML).not.toContain("Alex")
+    expect(line.outerHTML).not.toContain(action)
+    act(() => m.onVersion?.("7"))
+    expect(line.querySelector("[title]")?.textContent).toBe("Showing version 7")
+    expect(line.outerHTML).not.toContain("Alex")
+    act(() => m.onVersion?.(undefined))
+    act(() => end())
+    expect(line.textContent).toBe("")
+    expect(line).toBeInTheDocument()
+  })
 
   for (const [name, format] of [["Brief.docx", "docx"], ["Plan.DXF", "dxf"], ["UI.figcraft", "figcraft"], ["Form.pdf", "pdf"], ["Sales.xlsx", "xlsx"]] as const) {
     it(`reports ${format}: the file at once, its page, version and view once the editor shows them`, async () => {

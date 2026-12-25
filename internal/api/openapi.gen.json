@@ -9956,6 +9956,27 @@
             "description": "What the page is: sheet, word, pdf, cad, fig, app, dashboard or other. New kinds may be added.",
             "type": "string"
           },
+          "last": {
+            "properties": {
+              "body": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ContentPreviewSheet"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ContentPreviewPicture"
+                  }
+                ]
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "version"
+            ],
+            "type": "object"
+          },
           "renderer": {
             "description": "What prepared the body, with its version, such as sheet/1.",
             "type": "string"
@@ -16927,10 +16948,14 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "workspace_id": {
+            "type": "string"
           }
         },
         "required": [
-          "ok"
+          "ok",
+          "workspace_id"
         ],
         "type": "object"
       },
@@ -23656,6 +23681,271 @@
         "required": [
           "artifacts",
           "artifacts_partial"
+        ],
+        "type": "object"
+      },
+      "NativeSheetActionReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "baseVersion": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "contentHash": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "version": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "baseVersion",
+          "contentHash",
+          "operationId"
+        ],
+        "type": "object"
+      },
+      "NativeSheetActionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "insert_rows",
+              "delete_rows",
+              "insert_columns",
+              "delete_columns",
+              "sort",
+              "undo"
+            ],
+            "type": "string"
+          },
+          "attemptId": {
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "type": "string"
+          },
+          "baseVersion": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "by": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "column": {
+                  "type": "string"
+                },
+                "order": {
+                  "enum": [
+                    "asc",
+                    "desc"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "column",
+                "order"
+              ],
+              "type": "object"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "type": "array"
+          },
+          "count": {
+            "description": "Insert only. Defaults to one.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "enginePin": {
+            "type": "string"
+          },
+          "header": {
+            "description": "Sort only. Keep the first row in place.",
+            "type": "boolean"
+          },
+          "language": {
+            "enum": [
+              "cs",
+              "sk",
+              "en"
+            ],
+            "type": "string"
+          },
+          "range": {
+            "description": "The row or column to insert before, or the inclusive range to delete, such as 3:5 or B:D. For sort, supply the whole list such as A1:D20.",
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "sheet": {
+            "type": "string"
+          },
+          "undoOf": {
+            "description": "Undo only. The operationId of your own action at the current head.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId",
+          "enginePin",
+          "baseVersion",
+          "attemptId",
+          "action"
+        ],
+        "type": "object"
+      },
+      "NativeSheetActions": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "additionalProperties": false,
+            "properties": {
+              "delete_columns": {
+                "additionalProperties": false,
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "delete_rows": {
+                "additionalProperties": false,
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "insert_columns": {
+                "additionalProperties": false,
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "insert_rows": {
+                "additionalProperties": false,
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "sort": {
+                "additionalProperties": false,
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "reason"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "insert_rows",
+              "delete_rows",
+              "insert_columns",
+              "delete_columns",
+              "sort"
+            ],
+            "type": "object"
+          },
+          "sheets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sortHints": {
+            "additionalProperties": {
+              "additionalProperties": false,
+              "properties": {
+                "header": {
+                  "description": "True only when the first row looks like headings.",
+                  "type": "boolean"
+                },
+                "headings": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "range": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "range",
+                "header"
+              ],
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "version": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "sheets",
+          "actions"
         ],
         "type": "object"
       },
@@ -150059,6 +150349,36 @@
             },
             "description": "Not Found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "500": {
             "content": {
               "application/json": {
@@ -152540,6 +152860,27 @@
             }
           },
           {
+            "description": "Limit sharing choices to this workspace user ID. Requires recipient_options=1.",
+            "in": "query",
+            "name": "recipient_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Set to 1 to request sharing choices. Without recipient_id, only callers allowed to view member access receive the directory-wide list.",
+            "in": "query",
+            "name": "recipient_options",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "description": "Workspace ID or slug.",
             "in": "header",
             "name": "X-Workspace-ID",
@@ -152634,6 +152975,10 @@
                       },
                       "type": "array"
                     },
+                    "conditional_writes": {
+                      "description": "The server checks sharing preconditions in the write transaction.",
+                      "type": "boolean"
+                    },
                     "entry": {
                       "properties": {
                         "can_read": {
@@ -152686,6 +153031,20 @@
                     },
                     "folder": {
                       "type": "string"
+                    },
+                    "recipient_levels": {
+                      "additionalProperties": {
+                        "items": {
+                          "enum": [
+                            "read",
+                            "write"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "description": "Available sharing levels by user ID. An empty array means no level is available. The map is omitted when no options were requested, visible or found.",
+                      "type": "object"
                     }
                   },
                   "required": [
@@ -152817,6 +153176,16 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Apply this entry change only at this folder ACL version.",
+            "in": "query",
+            "name": "acl_version",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
             }
           }
         ],
@@ -153176,6 +153545,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Apply this entry change only at this folder ACL version.",
+            "in": "query",
+            "name": "acl_version",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -153264,6 +153643,24 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "500": {
             "content": {
@@ -171083,6 +171480,464 @@
         "x-crewship-read-only": true
       }
     },
+    "/api/v1/pages/{slug}/craft/document/action": {
+      "get": {
+        "description": "List available row and column actions and editable sheets for this human editor. Supply attemptId to look up this session's committed action. A missing receipt does not rule out an in-flight write.",
+        "operationId": "get_api_v1_pages_slug_craft_document_action",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "attemptId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private original-human admission for this exact Page; sessionId in JSON is the distinct public connection ID.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The edit lease generation the caller holds, or the generation of a writable real-time chat Sheet admission.",
+            "in": "header",
+            "name": "X-Craft-Generation",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NativeSheetActions"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NativeSheetActionReceipt"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get Sheet actions or receipt",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
+      },
+      "post": {
+        "description": "Insert or delete rows or columns of a workbook created in Crewship. Supply sheet and range, or use undo with undoOf at the unchanged head. Requires a writable editor session. Returns 201 for a new version, 200 for a matching retry and 409 for a changed base or reused attempt with different input.",
+        "operationId": "post_api_v1_pages_slug_craft_document_action",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private original-human admission for this exact Page; sessionId in JSON is the distinct public connection ID.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The edit lease generation the caller holds, or the generation of a writable real-time chat Sheet admission.",
+            "in": "header",
+            "name": "X-Craft-Generation",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeSheetActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeSheetActionReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeSheetActionReceipt"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Apply a Sheet action",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
     "/api/v1/pages/{slug}/craft/document/calculation": {
       "get": {
         "description": "Say whether the formula results in the current file of a workbook Sheet can be used. A Sheet whose results are missing is calculated before it can be edited. A file nobody checked yet answers unchecked and this read has it checked. While one is pending or could not finish, changes by people and all access by agents are refused with 409 (calculating or not_calculated). A Sheet with formulas Crewship cannot calculate can be read by agents, but not changed by them.",
@@ -187899,6 +188754,27 @@
             }
           },
           {
+            "description": "Limit sharing choices to this workspace user ID. Requires recipient_options=1.",
+            "in": "query",
+            "name": "recipient_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Set to 1 to request sharing choices. Without recipient_id, only callers allowed to view member access receive the directory-wide list.",
+            "in": "query",
+            "name": "recipient_options",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "description": "Workspace ID or slug.",
             "in": "header",
             "name": "X-Workspace-ID",
@@ -187921,6 +188797,10 @@
                     "changed": {
                       "description": "Rows affected by an issue or a revoke. 0 on a revoke naming a subject that held no grant — a revoke that changed nothing still succeeded.",
                       "type": "integer"
+                    },
+                    "conditional_writes": {
+                      "description": "The server checks sharing preconditions in the write transaction.",
+                      "type": "boolean"
                     },
                     "creator_agent": {
                       "description": "Only for the owner of a Craft document that an agent made in their private chat. While `edits_on`, that agent may change the document in that chat without any grant, so removing its grant does not stop it; `PUT /api/v1/pages/{slug}/craft/agent-access` with `chat_id` and `allowed: false` does.",
@@ -187996,6 +188876,21 @@
                     },
                     "page": {
                       "type": "string"
+                    },
+                    "recipient_levels": {
+                      "additionalProperties": {
+                        "items": {
+                          "enum": [
+                            "read",
+                            "comment",
+                            "write"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "description": "Available sharing levels by user ID. An empty array means no level is available. The map is omitted when no options were requested, visible or found.",
+                      "type": "object"
                     }
                   },
                   "type": "object"
@@ -188057,6 +188952,24 @@
               }
             },
             "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           }
         },
         "security": [
@@ -188094,6 +189007,21 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "expected_levels": {
+                    "description": "Add only if these direct levels still match. An empty set requires no direct non-producer access. Exclusive with replace_levels.",
+                    "items": {
+                      "enum": [
+                        "read",
+                        "comment",
+                        "propose",
+                        "write"
+                      ],
+                      "type": "string"
+                    },
+                    "maxItems": 3,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
                   "level": {
                     "enum": [
                       "read",
@@ -188110,6 +189038,22 @@
                       "type": "string"
                     },
                     "type": "array"
+                  },
+                  "replace_levels": {
+                    "description": "Replace this exact set of direct levels in one transaction. Producer grants are preserved. Omit for an additive grant.",
+                    "items": {
+                      "enum": [
+                        "read",
+                        "comment",
+                        "propose",
+                        "write"
+                      ],
+                      "type": "string"
+                    },
+                    "maxItems": 3,
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
                   },
                   "subject": {
                     "type": "string"
@@ -191002,7 +191946,7 @@
     },
     "/api/v1/pages/{slug}/preview": {
       "get": {
-        "description": "Read the small prepared preview a card draws: for a Sheet, up to 12 rows and 6 columns of its first visible worksheet as text, with the saved values of formulas. The page is checked on every request and the server picks the version: the latest for a caller who may read it, otherwise the shared one. Every refusal is the same 404. The workspace administrator's right to read other people's content is not used, so nothing is audited. state is pending until the preview is prepared (ask again after retry_after_ms), unsupported when this kind has none, failed for an unreadable file. slide asks for one slide of a presentation to read, counted from 1 without the hidden ones; it is unsupported for a caller who may not read the whole document.",
+        "description": "Read the small prepared preview a card draws: for a Sheet, up to 12 rows and 6 columns of its first visible worksheet as text, with the saved values of formulas. The page is checked on every request and the server picks the version: the latest for a caller who may read it, otherwise the shared one. Every refusal is the same 404. The workspace administrator's right to read other people's content is not used, so nothing is audited. state is pending until the preview is prepared (ask again after retry_after_ms), unsupported when this kind has none, failed for an unreadable file. With last=1 a pending answer also has the newest earlier preview in last, if there is one, the workspace shows version history and the caller may read the whole document; never for a PDF, whose new version may be a redacted one. held names the version whose preview the caller already has: when last is that one, it comes without body. A caller that gets no last drops what it held. slide asks for one slide of a presentation to read, counted from 1 without the hidden ones; it is unsupported for a caller who may not read the whole document.",
         "operationId": "get_api_v1_pages_slug_preview",
         "parameters": [
           {
@@ -191761,6 +192705,15 @@
             "name": "slug",
             "required": true,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reuse the same key as the same caller to retrieve the retained job for this page. A different revision with that key returns 409.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "pattern": "^[!-~]{1,128}$",
               "type": "string"
             }
           }
@@ -211245,6 +212198,24 @@
               }
             },
             "description": "OK"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [],
@@ -225852,6 +226823,24 @@
               }
             },
             "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "500": {
             "content": {

@@ -58,7 +58,7 @@ func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 	first, err := config.resolveInstalledSkills(req, agent.ID)
 	firstCraft := installedSkillBySlug(first, "crewship-craft")
 	if err != nil || len(first) != len(bundled.DefaultAgentSkills) || firstCraft == nil ||
-		!strings.Contains(firstCraft.Content, `version: "1.14.0"`) ||
+		!strings.Contains(firstCraft.Content, `version: "1.16.1"`) ||
 		!strings.Contains(firstCraft.Content, "read_range") || !strings.Contains(firstCraft.Content, "formulas: true") ||
 		!strings.Contains(firstCraft.Content, "formula_not_allowed") {
 		t.Fatalf("first-run skills: %v (%v)", first, err)
@@ -67,7 +67,7 @@ func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 	if excel == nil {
 		t.Fatal("first run lacks the bundled Excel guide")
 	}
-	if !strings.Contains(excel.Content, `version: "1.5.0"`) || !strings.Contains(excel.Content, "Live Sheet from Files") {
+	if !strings.Contains(excel.Content, `version: "1.6.0"`) || !strings.Contains(excel.Content, "Live Sheet from Files") {
 		t.Fatal("first run lacks the current Excel guide for open workbooks")
 	}
 	// What is particular to one application is in its kind guide, which the

@@ -1,7 +1,7 @@
 ---
 kind: word
 title: Word (native Craft)
-version: 2.0.0
+version: 2.2.1
 modes: [ask, propose, edit]
 task_commands: [read.text, apply.caretDocStart, apply.caretDocEnd, apply.textInsert]
 application: wordcraft
@@ -38,7 +38,19 @@ paragraph" is the second body paragraph after the title or heading, as
 To rewrite a paragraph and keep its formatting, send `runs` with one new text
 per run, in order; `text` gives the whole paragraph the first run's
 formatting. Send `expect` with the paragraph's text as read. Give headings a
-heading style, not bold text. A document whose original file had content the
+heading style, not bold text. In a table align the columns of amounts to the
+right with `columns`. An invoice, offer or letter gets its page header, footer
+and page number in the same `insert_blocks` call (`page_header`, `page_footer`,
+`page_number`). A logo or a photo is a `picture` block there: `attachment:<id>`
+of a file the person attached to this chat, or a file in your output folder or
+`/crew/shared/`. `alt` says what it shows. Location and camera data are removed. Look for the company's logo in
+`/crew/shared/` first and otherwise ask the person to attach it; never use a web
+address or draw a logo of your own. `files` in the answer says where each
+picture came from; tell the person. On `needs_confirmation` the chat asks the
+person whether workspace owners and administrators may see an attached file: end your turn. When an attachment is refused because others
+can open the document, tell the person: only they may put it into Crew shared.
+Never carry an attachment of a private chat to people who can't open the chat,
+not through a file of your own either. A document whose original file had content the
 editor can't keep reads `writable: false`; say so and stop.
 
 ## Limits

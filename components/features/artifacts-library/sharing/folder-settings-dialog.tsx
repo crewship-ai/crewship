@@ -10,7 +10,7 @@ import {
 import { KINDS, storedKind } from "../kinds"
 import { LevelSelect, SubjectSelect, useSubjects, type Subject } from "./share-controls"
 import {
-  entryKey, SharingError, useFolderSettings, useSharingApi, useSharingHuman, useSharingMutation,
+  entryKey, FolderReopenRequired, SharingError, uncertainWrite, useFolderSettings, useRecipientChoices, useSharingApi, useSharingHuman, useSharingMutation,
   FOLDER_AGENT_LABEL, FOLDER_AGENT_LEVELS,
   type AccessEntry, type DefaultAudience, type FolderAgentLevel, type FolderSettings, type ShareLevel, type SharingApi, type SharingCapabilities,
 } from "./sharing-api"
@@ -66,8 +66,15 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
   const [entries, setEntries] = useState<AccessEntry[]>(initial.entries)
   const [subject, setSubject] = useState<Subject | null>(null)
   const [level, setLevel] = useState<ShareLevel>("read")
-  const { subjects, error: peopleError } = useSubjects(workspaceId, true)
+  const { subjects: directory, error: peopleError } = useSubjects(workspaceId, true)
+  const bulk = initial.recipientLevels && Object.keys(initial.recipientLevels).length > 0
+  const subjects = directory.filter(person => person.subjectType !== "user" || !bulk || initial.recipientLevels?.[person.subjectId]?.length)
+  const selected = subject?.subjectType === "user" ? subject.subjectId : ""
+  const recipient = useRecipientChoices(workspaceId, folder.slug, "folder", selected, initial.recipientLevels)
+  const canAdd = Boolean(subject && subjects.some(s => entryKey(s) === entryKey(subject)) &&
+    (!selected || !initial.recipientLevels || recipient.levels?.includes(level)))
   const [agents, setAgents] = useState<FolderAgentLevel | null>(initial.agents?.level ?? null)
+  const entriesSaved = useRef(initial.entries)
   const agentsSaved = useRef(initial.agents ?? null)
   // Can suggest is offered only for the kinds the server says take a real proposal (#5317 step 5.2: Docs).
   const suggestKinds = [...new Set((initial.agents?.suggestKinds ?? []).flatMap(k => storedKind(k) ?? []))]
@@ -98,13 +105,23 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
     const was = agentsSaved.current
     if (input.agents !== null && was && input.agents !== was.level) {
       // Remember what the server took, so a retry after a failed entry save neither resends it nor fences on the old version.
-      agentsSaved.current = { level: input.agents, aclVersion: await saveAgents(api, input.agents, was) }
+      try {
+        agentsSaved.current = { level: input.agents, aclVersion: await saveAgents(api, input.agents, was) }
+      } catch (error) {
+        if (!uncertainWrite(error)) throw error
+        const fresh = await api.folderSettings(folder.slug).catch(() => null)
+        if (!fresh?.agents) throw new FolderReopenRequired()
+        if (fresh.agents.level === was.level) throw error
+        if (fresh.agents.level !== input.agents) throw new FolderReopenRequired()
+        agentsSaved.current = fresh.agents
+        throw new SharingError("Confirmed the crew agents level after checking access. Review the remaining changes before saving.", 409)
+      }
     }
-    await api.saveFolderSettings(folder.slug, { defaultAudience: input.defaultAudience, entries: input.entries })
+    await api.saveFolderSettings(folder.slug, { defaultAudience: input.defaultAudience, entries: input.entries }, entriesSaved.current, confirmed => { entriesSaved.current = confirmed })
   }, folder.slug)
 
   const add = () => {
-    if (!subject) return
+    if (!subject || !canAdd) return
     setEntries(list => [...list.filter(e => entryKey(e) !== entryKey(subject)), { ...subject, level, via: "folder" }])
     setSubject(null)
     setLevel("read")
@@ -114,7 +131,8 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
 
   const summary = `${entries.length} ${entries.length === 1 ? "entry" : "entries"}${audience === null ? "" : ` · new artifacts ${audience === "private" ? "private" : "shared like the folder"}`}`
 
-  const submit = () => { if (!save.isPending) save.mutate({ defaultAudience: audience, entries, agents }, { onSuccess: onClose }) }
+  const reopen = save.error instanceof FolderReopenRequired
+  const submit = () => { if (!reopen && !save.isPending) save.mutate({ defaultAudience: audience, entries, agents }, { onSuccess: onClose }) }
 
   return <>
   <CreateSurfaceBody className="flex flex-col gap-4 text-xs">
@@ -139,8 +157,10 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
       <div className="flex flex-wrap items-center gap-2">
         <SubjectSelect label="Add person or everyone" subjects={subjects} value={subject} onChange={setSubject} exclude={entries.map(entryKey)} />
         <LevelSelect label="Level to add" levels={levels} value={level} onChange={setLevel} />
-        <Button type="button" variant="outline" size="xs" disabled={!subject} onClick={add}>Add</Button>
+        <Button type="button" variant="outline" size="xs" disabled={!canAdd} onClick={add}>Add</Button>
       </div>
+      {bulk && <p className="text-muted-foreground">Guests can’t open folders. Share an individual item with them instead.</p>}
+      {selected && !canAdd && <p role="status" className="text-muted-foreground">{recipient.loading ? "Checking access…" : recipient.error ? "Couldn’t check access. Select the person again to retry." : "This person can’t open folders. Share an individual item with them instead."}</p>}
       {peopleError && <p role="status" className="text-muted-foreground">People could not be read; Everyone is still available.</p>}
       {!levels.includes("comment") && <p className="text-muted-foreground">A folder shares Read or Edit. Give Comment on each artifact from Share.</p>}
       <p className="text-muted-foreground">PDF, CAD and FigCraft files in the folder open only with Edit.</p>
@@ -167,8 +187,8 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
 
     <p role="status" data-slot="folder-settings-summary" className="text-muted-foreground">{summary}</p>
     {!capabilities.atomicFolderSave && <p className="text-muted-foreground">Each change is saved on its own; if one fails, the ones before it stay saved.</p>}
-    {save.error && <p role="alert" className="text-destructive">Not saved: {save.error.message}</p>}
+    {save.error && <p role="alert" className="text-destructive">{save.error.message}</p>}
   </CreateSurfaceBody>
-  <CreateSurfaceFooter hint={null} onCancel={onClose} primaryLabel={save.isPending ? "Saving…" : "Save"} onPrimary={submit} busy={save.isPending} />
+  <CreateSurfaceFooter hint={null} onCancel={onClose} primaryLabel={save.isPending ? "Saving…" : "Save"} onPrimary={submit} primaryDisabled={reopen} busy={save.isPending} />
   </>
 }

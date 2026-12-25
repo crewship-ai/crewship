@@ -30,6 +30,8 @@ const (
 type craftAgentDBLedger struct {
 	m   *craftNativeAgentManager
 	now func() time.Time
+	// pictures says which files an answer given again may still name.
+	pictures *craftRunPictures
 }
 
 func (l *craftAgentDBLedger) clock() time.Time {
@@ -74,6 +76,7 @@ func (l *craftAgentDBLedger) Claim(ctx context.Context, b craftagent.Binding, id
 		if !outcome.Valid || json.Unmarshal([]byte(outcome.String), &out) != nil {
 			return nil, craftagent.Refuse(craftagent.ReasonUncertain, nil)
 		}
+		l.pictures.repeated(ctx, tx, &out)
 		return &out, nil
 	case until > now.Unix():
 		return nil, craftagent.Refuse(craftagent.ReasonInFlight, nil)
@@ -234,6 +237,8 @@ func craftAgentOutcomeJSON(out craftagent.Outcome) (string, error) {
 				ev.Changes = out.Changes
 				out.Editor = &ev
 			}
+		case out.Stored != nil:
+			out.Stored = nil
 		default:
 			out.Changes, out.Editor = nil, nil
 		}

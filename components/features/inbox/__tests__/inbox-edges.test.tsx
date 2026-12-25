@@ -1,3 +1,4 @@
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "member" } } }) }))
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { render, screen, fireEvent, cleanup, within, waitFor } from "@testing-library/react"
 
@@ -105,11 +106,18 @@ describe("failure paths that would otherwise pass silently", () => {
   })
 
   it("reports a network failure on a retry", async () => {
-    apiFetch.mockRejectedValueOnce(new Error("offline"))
+    const current = () => Response.json(item({ kind: "failed_run", payload: { pipeline_slug: "nightly" } }))
+    apiFetch.mockResolvedValueOnce(current()).mockRejectedValueOnce(new Error("offline"))
     mount(item({ kind: "failed_run", payload: { pipeline_slug: "nightly" } }))
     fireEvent.click(screen.getByRole("button", { name: /Retry/ }))
 
-    await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/offline/), { duration: Infinity }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/couldn’t confirm/i), { duration: Infinity }))
+    apiFetch.mockResolvedValueOnce(current()).mockResolvedValueOnce(Response.json({ run_id: "recovered" }))
+    fireEvent.click(screen.getByRole("button", { name: /Retry/ }))
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(4))
+    const keys = apiFetch.mock.calls.filter(([, options]) => options.method === "POST").map(([, options]) => options.headers["Idempotency-Key"])
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
   })
 
   it("reports a network failure on a consolidation decision", async () => {
@@ -259,4 +267,29 @@ describe("the detail's own edges", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: "Message options" }), { key: "ArrowDown" })
     expect(screen.queryByRole("menuitem", { name: /Restore/ })).not.toBeInTheDocument()
   })
+})
+
+it("only retries resolving the Inbox item after a confirmed start", async () => {
+  sessionStorage.clear()
+  onResolve.mockRejectedValueOnce(new Error("offline"))
+  const failed = item({ kind: "failed_run", payload: { pipeline_slug: "daily" } })
+  apiFetch.mockResolvedValueOnce(Response.json(failed)).mockResolvedValueOnce(Response.json({ run_id: "r1" })).mockResolvedValueOnce(Response.json(failed))
+  const view = mount(failed)
+  fireEvent.click(screen.getByRole("button", { name: /Retry/ }))
+  await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/mark this Inbox item resolved/), { duration: Infinity }))
+  view.unmount()
+  mount(failed)
+  fireEvent.click(screen.getByRole("button", { name: /Retry/ }))
+  await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(2))
+  expect(apiFetch.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(1)
+})
+
+it("rechecks a stale failed run without starting a resolved item", async () => {
+  const failed = item({ kind: "failed_run", payload: { pipeline_slug: "daily" } })
+  apiFetch.mockResolvedValueOnce(Response.json({ ...failed, state: "resolved" }))
+  mount(failed)
+  fireEvent.click(screen.getByRole("button", { name: /Retry/ }))
+  await waitFor(() => expect(onRefresh).toHaveBeenCalled())
+  expect(apiFetch).toHaveBeenCalledTimes(1)
+  expect(apiFetch.mock.calls[0][0]).toBe("/api/v1/inbox/i?workspace_id=ws")
 })

@@ -8,6 +8,23 @@ import (
 	"github.com/spf13/cobra"
 )
 
+func newChatContentRequestCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "content-request <agent-id> <chat-id> <request-id>",
+		Short: "Read an agent's request to add content in your private chat",
+		Long:  "Read the server's request, eligible pages and current permission. Only a signed-in person can allow or decline on the chat card in the web app.",
+		Args:  cobra.ExactArgs(3),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			for _, id := range args {
+				if err := validateEntityCLIIdentifier(id); err != nil {
+					return err
+				}
+			}
+			return printChatResult(cmd, "/api/v1/agents/"+url.PathEscape(args[0])+"/chats/"+url.PathEscape(args[1])+"/content-requests/"+url.PathEscape(args[2]))
+		},
+	}
+}
+
 func newChatArtifactRefsCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "artifact-refs <chat-id>",
@@ -102,5 +119,5 @@ func printChatResult(cmd *cobra.Command, path string) error {
 }
 
 func init() {
-	chatCmd.AddCommand(newChatArtifactRefsCommand(), newChatRunAuditCommand(), newChatNetworkRequestsCommand())
+	chatCmd.AddCommand(newChatContentRequestCommand(), newChatArtifactRefsCommand(), newChatRunAuditCommand(), newChatNetworkRequestsCommand())
 }

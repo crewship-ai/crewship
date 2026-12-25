@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { MessageSquareText, WifiOff } from "lucide-react"
 import { motion } from "motion/react"
 import { useSession } from "@/hooks/use-auth"
+import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { useChat, type ChatMessage, type ChatTurn, type HistoryPart } from "@/hooks/use-chat"
@@ -110,6 +111,7 @@ interface OnboardingSetupChatProps {
    *  state (the user hasn't reached step 3 yet), not a dead end the way
    *  "unavailable" is, and the parent can treat the two differently (e.g.
    *  keep offering a way back to chat only for the former). */
+  onChooseTemplate?: () => void
   onUnavailable: (reason: SetupAgentUnavailableReason) => void
   /** Fires once a proposal has actually been applied. `result` is whatever
    *  the apply endpoint returned (fields optional — its response shape is
@@ -153,6 +155,7 @@ export function OnboardingSetupChat({
   onUnavailable,
   onProposalApplied,
   onProposalPrepared,
+  onChooseTemplate,
   embedded = false,
 }: OnboardingSetupChatProps) {
   const [session, setSession] = useState<SetupAgentSession | null>(null)
@@ -231,6 +234,7 @@ export function OnboardingSetupChat({
         workspaceId={session.workspaceId}
         onProposalApplied={onProposalApplied}
         onProposalPrepared={onProposalPrepared}
+        onChooseTemplate={onChooseTemplate}
         embedded={embedded}
       />
     </RealtimeProvider>
@@ -280,11 +284,13 @@ function ConnectedSetupChat({
   workspaceId,
   onProposalApplied,
   onProposalPrepared,
+  onChooseTemplate,
   embedded = false,
 }: {
   agentId: string
   sessionId: string
   workspaceId: string
+  onChooseTemplate?: () => void
   onProposalApplied: (result: ApplyProposalResult, proposal: OnboardingProposal) => void
   onProposalPrepared?: (proposal: OnboardingProposal | null) => void
   embedded?: boolean
@@ -423,7 +429,8 @@ function ConnectedSetupChat({
   // before there is anything to put on a card.
   const [proposal, setProposal] = useState<OnboardingProposal | null>(null)
   const [proposalLoading, setProposalLoading] = useState(false)
-  const [proposalPrepError, setProposalPrepError] = useState<string | null>(null)
+  const [proposalPrepError, setProposalPrepError] = useState(false)
+  const [previewAttempt, setPreviewAttempt] = useState(0)
   // Which TURN's marker has already been materialised.
   //
   // Keyed on the turn, not on the suggestion's content, and that is the whole
@@ -514,11 +521,11 @@ function ConnectedSetupChat({
     let cancelled = false
     let request = proposalRequestRef.current
     if (!request || request.turnId !== suggestionTurnId || request.workspaceId !== workspaceId) {
-      request = { turnId: suggestionTurnId, workspaceId, promise: createOnboardingProposal(suggestion, workspaceId) }
+      request = { turnId: suggestionTurnId, workspaceId, promise: createOnboardingProposal(suggestion, workspaceId, JSON.stringify([sessionId, suggestionTurnId])) }
       proposalRequestRef.current = request
       setProposal(null)
       onProposalPrepared?.(null)
-      setProposalPrepError(null)
+      setProposalPrepError(false)
       setProposalLoading(true)
     }
     // Reuse an in-flight preview when only the transcript array changes,
@@ -527,16 +534,17 @@ function ConnectedSetupChat({
       try {
         const created = await request.promise
         if (cancelled) return
+        if (created.status === "APPLIED") return
         setProposal(created)
         onProposalPrepared?.(created)
-      } catch (err) {
-        if (!cancelled) setProposalPrepError(err instanceof Error ? err.message : "Could not prepare the proposal")
+      } catch {
+        if (!cancelled) setProposalPrepError(true)
       } finally {
         if (!cancelled) setProposalLoading(false)
       }
     })()
     return () => { cancelled = true }
-  }, [turns, workspaceId, onProposalPrepared])
+  }, [turns, workspaceId, sessionId, onProposalPrepared, previewAttempt])
 
   // Manual fallback only — see PendingResume's doc comment for why this is
   // safe even while a build is genuinely still running (coalescing in
@@ -769,7 +777,14 @@ function ConnectedSetupChat({
         )}
         {proposalPrepError && !proposal && (
           <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
-            {proposalPrepError}
+            <p>We couldn’t load the crew preview. Try the preview again or choose a template.</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button type="button" size="sm" onClick={() => {
+                proposalRequestRef.current = null
+                setPreviewAttempt(n => n + 1)
+              }}>Retry preview</Button>
+              {onChooseTemplate && <Button type="button" size="sm" variant="outline" onClick={onChooseTemplate}>Choose a template</Button>}
+            </div>
           </div>
         )}
         {/* Only while the proposal is still a QUESTION. Once Create has

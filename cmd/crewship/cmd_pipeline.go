@@ -16,6 +16,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 // pipelineCmd groups all routine commands. Routines are workspace-
@@ -656,9 +657,34 @@ belong to --author-crew.`,
 	},
 }
 
+const longRoutineHint = "For long runs use --async --wait --idempotency-key <unique-key>. The wait timeout stops polling and leaves the run active."
+
+func routineStartUnconfirmed(err error, async bool, key string) error {
+	message := "The routine may still be running."
+	if !async {
+		message = "Disconnecting before a human wait can cancel a synchronous run. Completed steps may still have taken effect."
+		if errors.Is(err, context.DeadlineExceeded) {
+			message = fmt.Sprintf("The synchronous request timed out after %s. %s", evalRunTimeout, message)
+		}
+	}
+	message += " Please check the run history before starting again."
+	if key != "" {
+		message += " Within the deduplication window, retry with the same idempotency key and inputs using --idempotency-key " + shellArg(key) + "."
+	}
+	return fmt.Errorf("%w\n%s %s", err, message, longRoutineHint)
+}
+
+func routineCancelled(reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		return errors.New("routine run cancelled. Check the run history for completed steps")
+	}
+	return fmt.Errorf("routine run cancelled: %s", reason)
+}
+
 var pipelineRunCmd = &cobra.Command{
 	Use:   "run <slug>",
 	Short: "Invoke a saved routine against the live execution tier",
+	Long:  "Invoke a saved routine. The synchronous request lasts up to ten minutes. Disconnecting before a human wait can cancel the run. " + longRoutineHint,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
@@ -812,9 +838,13 @@ var pipelineRunCmd = &cobra.Command{
 		// (same contract as webhook dispatch); the TTL bounds the dedupe
 		// window server-side. A duplicate key within the window returns
 		// the ORIGINAL run with status DEDUPED instead of executing again.
-		runClient := client.WithTimeout(evalRunTimeout)
-		if v, _ := cmd.Flags().GetString("idempotency-key"); v != "" {
-			runClient = runClient.WithHeader("Idempotency-Key", v)
+		runClient := client.WithTimeout(evalRunTimeout).WithoutPostReplay()
+		key, _ := cmd.Flags().GetString("idempotency-key")
+		if runBody["debounce_key"] == nil {
+			key = newCLIIdempotencyKey(key)
+		}
+		if key != "" {
+			runClient = runClient.WithHeader("Idempotency-Key", key)
 			if ttl, _ := cmd.Flags().GetInt("idempotency-ttl"); ttl > 0 {
 				runBody["idempotency_key_ttl_seconds"] = ttl
 			}
@@ -827,11 +857,22 @@ var pipelineRunCmd = &cobra.Command{
 		if async {
 			runClient = runClient.WithHeader("Prefer", "respond-async")
 		}
-		// Synchronous run — blocks on the agent (and grader loop); lift the
-		// per-call timeout above the 30s default.
+		immediate := runBody["fire_at"] == nil && runBody["delay_seconds"] == nil && runBody["debounce_key"] == nil
+		if immediate && !async && resolvedFormatter(cmd).RoutesToHuman() && term.IsTerminal(int(os.Stderr.Fd())) {
+			fmt.Fprintln(os.Stderr, "This synchronous request can cancel the run if it disconnects before approval or exceeds ten minutes.", longRoutineHint)
+		}
 		resp, err := runClient.Do("POST", fmt.Sprintf("/api/v1/workspaces/%s/pipelines/%s/run", ws, args[0]), runBody)
-		if err != nil {
-			return err
+		unconfirmed := func(cause error) error {
+			if !immediate {
+				return unconfirmedStart("Routine start", "--idempotency-key", key, resp, cause)
+			}
+			return routineStartUnconfirmed(startReceiptError("Routine start", resp, cause), async, key)
+		}
+		if err != nil || uncertainStartResponse(resp) {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			return unconfirmed(err)
 		}
 		defer resp.Body.Close()
 		// Convert "routine not found" 404s into actionable
@@ -845,6 +886,9 @@ var pipelineRunCmd = &cobra.Command{
 			// --pinned-version, and rewriting that into a slug hint would
 			// suggest the very slug the caller typed.
 			var apiErr *cli.APIError
+			if errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden && resolvedFormat(cmd) == "table" {
+				return fmt.Errorf("%w\nCheck your account and workspace. You need permission to run routines.", err)
+			}
 			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound &&
 				(apiErr.Detail == "pipeline not found" || apiErr.Detail == "routine not found") {
 				if hint := suggestSimilarRoutineSlugs(client, ws, args[0]); hint != "" {
@@ -871,17 +915,28 @@ var pipelineRunCmd = &cobra.Command{
 			WaitpointToken string            `json:"waitpoint_token" yaml:"waitpoint_token"`
 			CurrentStep    string            `json:"current_step" yaml:"current_step"`
 			// Deferred-dispatch receipt (delay/debounce path).
-			PendingID string `json:"pending_id" yaml:"pending_id"`
-			FireAt    string `json:"fire_at" yaml:"fire_at"`
-			Coalesced bool   `json:"coalesced" yaml:"coalesced"`
+			PendingID     string `json:"pending_id" yaml:"pending_id"`
+			FireAt        string `json:"fire_at" yaml:"fire_at"`
+			Coalesced     bool   `json:"coalesced" yaml:"coalesced"`
+			PinnedVersion *int   `json:"pinned_version,omitempty" yaml:"pinned_version,omitempty"`
+			Priority      *int   `json:"priority,omitempty" yaml:"priority,omitempty"`
 			// Queued: an immediate start accepted into the deferred queue
 			// because its concurrency slot was full (Reason
 			// "concurrency_limit").
 			Queued bool   `json:"queued,omitempty" yaml:"queued,omitempty"`
 			Reason string `json:"reason,omitempty" yaml:"reason,omitempty"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-			return fmt.Errorf("decode run response: %w", err)
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil || result.Status == "" {
+			return unconfirmed(err)
+		}
+		// Restricted jobs already have a run ID while scheduled. A deferred
+		// routine instead has a pending ID until the dispatcher starts it.
+		if result.Status == "SCHEDULED" && !result.Restricted {
+			if result.PendingID == "" || !result.Queued && result.FireAt == "" {
+				return unconfirmed(nil)
+			}
+		} else if result.RunID == "" && !(result.Status == "UNKNOWN" && result.PendingID != "") {
+			return unconfirmed(nil)
 		}
 		waitForRun, _ := cmd.Flags().GetBool("wait")
 		waitTimeout, _ := cmd.Flags().GetDuration("wait-timeout")
@@ -901,12 +956,19 @@ var pipelineRunCmd = &cobra.Command{
 			if err := f.Machine(result); err != nil {
 				return err
 			}
+			if result.Status == "CANCELLED" || result.Status == "CANCELED" {
+				return errors.New("routine run cancelled")
+			}
 			if result.Status == "FAILED" {
 				return fmt.Errorf("routine run failed")
 			}
 			if waitForRun && result.Status == "SCHEDULED" {
 				cli.PrintWarning("--wait ignored: a deferred run has no run id until it fires")
 			}
+			return nil
+		}
+		if result.Status == "UNKNOWN" && result.PendingID != "" {
+			fmt.Printf("Pending %s: UNKNOWN. Check the run history and crewship routine pending get %s before starting again.\n", result.PendingID, result.PendingID)
 			return nil
 		}
 		if result.Status == "SCHEDULED" {
@@ -948,6 +1010,9 @@ var pipelineRunCmd = &cobra.Command{
 			return nil
 		}
 		fmt.Printf("Run %s: %s (%dms, %s)\n", result.RunID, result.Status, result.DurationMs, usdOrDash("$%.4f", result.CostUSD))
+		if result.Status == "CANCELLED" || result.Status == "CANCELED" {
+			return routineCancelled(result.ErrorMessage)
+		}
 		if result.Status == "FAILED" {
 			fmt.Printf("  failed at step: %s\n  error: %s\n", result.FailedAtStep, result.ErrorMessage)
 			return fmt.Errorf("routine run failed")
@@ -1084,7 +1149,7 @@ func waitForPipelineRun(cmd *cobra.Command, client *cli.Client, runID string, ti
 		fmt.Printf("  failed at step: %s\n  error: %s\n", detail.FailedAtStep, detail.ErrorMessage)
 		return fmt.Errorf("routine run failed")
 	case "cancelled", "canceled":
-		return fmt.Errorf("routine run cancelled")
+		return routineCancelled(detail.ErrorMessage)
 	case "needs_reconciliation":
 		return fmt.Errorf("routine run needs_reconciliation; inspect the run before retrying")
 	}

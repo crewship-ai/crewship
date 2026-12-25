@@ -270,3 +270,16 @@ func openReadOnlyLocalDB(cmd *cobra.Command, what, alternative string) (*databas
 	}
 	return database.Open(target.DSN, database.WithQueryOnly())
 }
+
+// requirePrivateLocalDB enforces the same local-only selection without
+// echoing paths, server profiles or resolver diagnostics into upgrade reports.
+func requirePrivateLocalDB(cmd *cobra.Command, what string) (localDBTarget, error) {
+	if _, named := explicitServerTarget(); named && !localOnlyFlag(cmd) {
+		return localDBTarget{}, cli.WithExitCode(fmt.Errorf("%s reads the local database only. Pass --local to confirm", what), cli.ExitValidation)
+	}
+	target, err := resolveLocalDBTarget()
+	if err != nil {
+		return localDBTarget{}, fmt.Errorf("cannot resolve the local database")
+	}
+	return target, nil
+}

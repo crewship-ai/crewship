@@ -1,0 +1,1 @@
+- **Insert or delete rows and columns in Sheets created in Crewship.** Choose **Rows & columns**, select the sheet and enter a range. Review deletions before confirming. You can undo your last change while it is still the latest version. The Sheet reopens after a change, so the selection and scroll position may reset.
