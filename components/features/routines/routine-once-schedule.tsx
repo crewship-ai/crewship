@@ -1,5 +1,6 @@
 "use client"
 
+import { useRoutineStart } from "@/hooks/use-routine-start"
 import { useAbilities } from "@/hooks/use-abilities"
 import { routinePermissions } from "@/lib/routine-governance"
 
@@ -37,6 +38,7 @@ export function RoutineOnceSchedule({
 }) {
   const { role, capabilities } = useAbilities()
   const permissions = routinePermissions(role, capabilities)
+  const startRoutine = useRoutineStart()
   const [at, setAt] = useState("")
   const { starts, error: loadError, refresh } = usePendingStarts(workspaceId)
   const [error, setError] = useState<string | null>(null)
@@ -58,15 +60,7 @@ export function RoutineOnceSchedule({
     setBusy(true)
     setError(null)
     try {
-      const res = await apiFetch(`${base}/pipelines/${encodeURIComponent(slug)}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fire_at: new Date(at).toISOString(), inputs }),
-      })
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error || "Could not schedule run")
-      }
+      await startRoutine(`${base}/pipelines/${encodeURIComponent(slug)}/run`, { fire_at: new Date(at).toISOString(), inputs })
       setSpecs(null)
       setAt("")
       setPicking(false)

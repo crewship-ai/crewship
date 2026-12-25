@@ -1,5 +1,6 @@
 "use client"
 
+import { useRoutineStart } from "@/hooks/use-routine-start"
 import { HumanDecisionForm } from "@/components/features/approvals/human-decision-form"
 import { isDecisionForm } from "@/lib/decision-form"
 import { useEffect, useState } from "react"
@@ -124,6 +125,7 @@ export function KindActions({
   /** Where the crew this row belongs to lives, when the page could resolve it. */
   crewHref?: string | null
 }) {
+  const startRoutine = useRoutineStart()
   const [busy, setBusy] = useState<string | null>(null)
   const wrap = async (action: string, fn: () => Promise<void>) => {
     setBusy(action)
@@ -841,32 +843,14 @@ export function KindActions({
                   )
                   return
                 }
-                // Same try/catch pattern as approve-hire above: fetch()
-                // rejects on network failure (offline, DNS, CORS); the
-                // wrap() helper clears busy state on return, so without
-                // explicit error handling the user sees no toast and
-                // the retry appears to silently succeed.
-                let res: Response
                 try {
-                  res = await apiFetch(
+                  await startRoutine(
                     `/api/v1/workspaces/${encodeURIComponent(item.workspace_id)}/pipelines/${encodeURIComponent(slug)}/run`,
-                    {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json", Prefer: "respond-async" },
-                      body: JSON.stringify({ inputs, triggered_via: "manual" }),
-                    },
+                    { inputs, triggered_via: "manual" },
+                    item.id,
                   )
                 } catch (e) {
-                  toast.error(
-                    e instanceof Error
-                      ? `Retry failed: ${e.message}`
-                      : "Retry failed (network error)",
-                  )
-                  return
-                }
-                if (!res.ok) {
-                  const body = await res.json().catch(() => null)
-                  toast.error(body?.error ?? "Retry failed")
+                  toast.error(e instanceof Error ? e.message : "We couldn’t confirm the start.")
                   return
                 }
                 toast.success(`Routine ${slug} re-queued — see /activity`)

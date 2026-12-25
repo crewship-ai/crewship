@@ -109,7 +109,13 @@ describe("failure paths that would otherwise pass silently", () => {
     mount(item({ kind: "failed_run", payload: { pipeline_slug: "nightly" } }))
     fireEvent.click(screen.getByRole("button", { name: /Retry/ }))
 
-    await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/offline/), { duration: Infinity }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/couldn’t confirm/i), { duration: Infinity }))
+    apiFetch.mockResolvedValueOnce(Response.json({ run_id: "recovered" }))
+    fireEvent.click(screen.getByRole("button", { name: /Retry/ }))
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2))
+    const keys = apiFetch.mock.calls.map(([, options]) => options.headers["Idempotency-Key"])
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
   })
 
   it("reports a network failure on a consolidation decision", async () => {

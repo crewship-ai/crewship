@@ -1,5 +1,6 @@
 "use client"
 
+import { useRoutineStart } from "@/hooks/use-routine-start"
 import { useEffect, useId, useMemo, useState } from "react"
 import { CalendarClock } from "lucide-react"
 import { toast } from "@/lib/toast"
@@ -54,6 +55,7 @@ export function ScheduleStartDialog({
   onClose: () => void
   onScheduled: () => void
 }) {
+  const startRoutine = useRoutineStart()
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`
   const eligible = routines.filter((r) => !r.status || r.status === "active")
   const [slug, setSlug] = useState(eligible.length === 1 ? eligible[0].slug : "")
@@ -135,13 +137,7 @@ export function ScheduleStartDialog({
     setSaving(true)
     setError(null)
     try {
-      const res = await apiFetch(`${base}/pipelines/${encodeURIComponent(slug)}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fire_at: at.toISOString(), inputs }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok || !data.pending_id) throw new Error(data.error || data.detail || "Could not schedule this routine.")
+      await startRoutine(`${base}/pipelines/${encodeURIComponent(slug)}/run`, { fire_at: at.toISOString(), inputs })
       toast.success(`Start planned · ${formatRoutineTime(at)}`)
       onScheduled()
     } catch (e) {

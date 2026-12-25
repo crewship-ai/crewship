@@ -1,5 +1,6 @@
 "use client"
 
+import { useRoutineStart } from "@/hooks/use-routine-start"
 import { useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
@@ -60,6 +61,7 @@ export function useCalendarItemActions({
   /** The item's detail should close (a run started, a start was cancelled). */
   onDone: () => void
 }) {
+  const startRoutine = useRoutineStart()
   const router = useRouter()
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`
   const [cancelItem, setCancelItem] = useState<CalendarItem | null>(null)
@@ -88,17 +90,11 @@ export function useCalendarItemActions({
     const { item } = run
     setRun((r) => r && { ...r, busy: true, error: null })
     try {
-      const res = await apiFetch(`${base}/pipelines/${encodeURIComponent(item.slug)}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Prefer: "respond-async", "Idempotency-Key": crypto.randomUUID() },
-        body: JSON.stringify({ inputs }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok || typeof data.run_id !== "string") throw new Error(data.error || data.detail || "Could not start the routine.")
+      const runId = await startRoutine(`${base}/pipelines/${encodeURIComponent(item.slug)}/run`, { inputs }, item.entry.id)
       setRun(null)
       onDone()
       toast.success(`${item.title} started`)
-      router.push(runHref(item.slug, data.run_id))
+      router.push(runHref(item.slug, runId))
     } catch (e) {
       setRun((r) => r && { ...r, busy: false, error: e instanceof Error ? e.message : String(e) })
     }

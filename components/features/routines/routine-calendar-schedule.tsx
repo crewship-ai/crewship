@@ -1,5 +1,6 @@
 "use client"
 
+import { useRoutineStart } from "@/hooks/use-routine-start"
 import { formatRoutineTime } from "@/lib/routine-time"
 
 import { useEffect, useId, useState } from "react"
@@ -30,6 +31,7 @@ export function RoutineCalendarSchedule({
   onClose: () => void
   onScheduled: () => void
 }) {
+  const startRoutine = useRoutineStart()
   const [slug, setSlug] = useState("")
   const [day, setDay] = useState(dateKey(date))
   const [time, setTime] = useState(
@@ -81,17 +83,7 @@ export function RoutineCalendarSchedule({
     setSaving(true)
     setError(null)
     try {
-      const res = await apiFetch(
-        `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(slug)}/run`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fire_at: at.toISOString(), inputs }),
-        },
-      )
-      const data = await res.json()
-      if (!res.ok || !data.pending_id)
-        throw new Error(data.error || data.detail || "Could not schedule this routine.")
+      await startRoutine(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(slug)}/run`, { fire_at: at.toISOString(), inputs })
       toast.success(`Routine scheduled for ${formatRoutineTime(at)}`)
       onScheduled()
     } catch (e) {
