@@ -122,8 +122,10 @@ install and route code the gate drives is spread over the tree;
 `scripts/ci/test_gates.py` proves that for every host file of the packaged editors
 (`test_gate_runs_when_the_host_changes`). Each application is built in a job of its
 own (`--application`); **Craft packages build** joins them (`--assemble`) and refuses a
-missing or repeated package, one from another commit and any pin other than the
-committed one. The packages are
+missing or repeated package, a part handed over for another commit and any pin other
+than the committed one. The recipe and the pins prove what a package holds; its part's
+name does not, since a cached package may come from an earlier commit with the same
+inputs. The packages are
 cached by the hash of the recipe inputs (this directory, the build scripts,
 `mooring/build-tools.json`, `scripts/check-craft-packages.sh` and the Rust pin)
 and rebuilt exactly as the release builds them on a cache miss, or when `plan.py`'s

@@ -1179,6 +1179,11 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(handed['with']['name'], 'craft-package-${{ matrix.app }}-${{ github.sha }}')
         self.assertEqual(handed['with']['if-no-files-found'], 'error')
         self.assertNotIn('if', handed)
+        self.assertIs(handed['with']['overwrite'], True)
+        # The script's tests run before a build that can fail, not in a job that failure skips.
+        order = [next(i for i, s in enumerate(parts) if text in s.get('run', ''))
+                 for text in ('unittest scripts/test_build_craft_components.py', '--application')]
+        self.assertEqual(order, sorted(order))
         collected, = [s for s in build if s.get('uses', '').startswith('actions/download-artifact@')]
         self.assertEqual(collected['with'], {'pattern': 'craft-package-*', 'path': 'build/craft-parts'})
         shared, = [s for s in build if s.get('uses', '').startswith('actions/upload-artifact@')]
@@ -1192,7 +1197,7 @@ class WorkflowContracts(unittest.TestCase):
         for steps, command, condition in [
             (parts, 'rustup toolchain install', rebuild),
             (parts, 'python3 scripts/build-craft-components.py --application', rebuild),
-            (build, 'python3 -m unittest scripts/test_build_craft_components.py', None),
+            (parts, 'python3 -m unittest scripts/test_build_craft_components.py', None),
             (build, '--assemble build/craft-parts --source-sha "$GITHUB_SHA"', None),
             (build, '--verify-packages build/craft-components/dist', None),
             (build, 'cmp build/craft-components/dist/catalog.txt', None),

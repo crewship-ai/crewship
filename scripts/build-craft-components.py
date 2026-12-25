@@ -697,13 +697,15 @@ def build_application(rust_bin, app):
 
 
 def part_name(app, source_sha):
-    """The directory and CI artifact that carry one application built from a Crewship commit."""
+    """The directory and CI artifact that carry one application to the assembly of a Crewship commit."""
     return f'craft-package-{app}-{source_sha}'
 
 
 def assemble(parts, source_sha, out=None):
     """Join the applications built on their own into the release set. It takes exactly one part per
-    application, each built from source_sha, and the pins the committed catalog holds."""
+    application, each handed over under source_sha, so parts of two runs never mix. What a package
+    holds is proved by the recipe and the committed pins, not by that name: a cached one may come
+    from an earlier commit with the same recipe."""
     if not HEX40.fullmatch(source_sha):
         raise ValueError('--source-sha must be a full commit id')
     recipe = load_recipe()
@@ -858,7 +860,7 @@ if __name__ == '__main__':
     candidates.add_argument('--preview-app', choices=PREVIEW_APPLICATIONS)
     candidates.add_argument('--assemble-candidate', action='store_true')
     candidates.add_argument('--verify-packages', type=Path, help='verify both catalogs and all package manifests before installation')
-    parser.add_argument('--source-sha', help='with --assemble: the commit every part must be built from')
+    parser.add_argument('--source-sha', help='with --assemble: the commit every part must be handed over under')
     args = parser.parse_args()
     if bool(args.assemble) != bool(args.source_sha):
         parser.error('--assemble and --source-sha belong together')

@@ -3092,8 +3092,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Keyed on the recipe inputs and the toolchain pin only. A hit is still
-      # checked against catalog.txt and the pins in craft-packages-build before anything uses it.
+      # Before the build and in every job, so neither a wrong pin nor another application's failure skips it.
+      - name: Test the build script and committed catalog
+        run: python3 -m unittest scripts/test_build_craft_components.py
+      # Keyed on the recipe inputs and the toolchain pin only, so a hit may have been built for another
+      # commit with the same inputs. craft-packages-build accepts it by the recipe and the pins in catalog.txt.
       - name: Restore the package built from this recipe
         id: packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3111,7 +3114,7 @@ jobs:
         env:
           APP: ${{ matrix.app }}
         run: python3 scripts/build-craft-components.py --application "$APP" --rust-bin "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
-      # The name carries the commit; the assembly takes no other.
+      # The name ties the hand-over to this run's commit. It does not say where the package was built.
       - name: Hand the package over
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -3120,6 +3123,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+          # A repeated job replaces its own part.
+          overwrite: true
 
   # Joins the packages into the exact release set, checks it and runs it through the server.
   craft-packages-build:
@@ -3132,8 +3137,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test the build script and committed catalog
-        run: python3 -m unittest scripts/test_build_craft_components.py
       # A pattern keeps one directory per artifact, so two packages never overwrite each other.
       - name: Collect the packages of this commit
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
