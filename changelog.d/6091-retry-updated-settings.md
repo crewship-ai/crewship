@@ -1,0 +1,1 @@
+- **Saving corrected environment settings during a failing build could leave a crew stuck.** Crewship now retries with the updated settings within the same build’s retry limit and keeps waiting messages attached.
