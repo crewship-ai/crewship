@@ -12,6 +12,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 )
 
 type originalCredentialSnapshot struct {
@@ -19,6 +20,8 @@ type originalCredentialSnapshot struct {
 	scopes          sql.NullString
 	tokenHash, tier string
 }
+
+const originalSessionQuery accessreads.Query = `SELECT s.created_at,s.expires_at,s.revoked_at,CAST(u.authority_revision AS TEXT) FROM user_sessions s JOIN users u ON u.id=s.user_id AND u.suspended_at IS NULL WHERE s.id=? AND s.user_id=?`
 
 // Credential liveness, user identity and the global revocation counter are read
 // in one SQL snapshot. A separate later user-counter lookup could refresh an
@@ -31,7 +34,7 @@ func loadOriginalCredential(ctx context.Context, q pageAuthQueryer, user, kind, 
 	var err error
 	switch kind {
 	case AuthKindSession:
-		err = q.QueryRowContext(ctx, `SELECT s.created_at,s.expires_at,s.revoked_at,CAST(u.authority_revision AS TEXT) FROM user_sessions s JOIN users u ON u.id=s.user_id AND u.suspended_at IS NULL WHERE s.id=? AND s.user_id=?`, id, user).Scan(&created, &expires, &revoked, &result.reference.UserAuthorityRevision)
+		err = originalSessionQuery.Row(ctx, q, id, user).Scan(&created, &expires, &revoked, &result.reference.UserAuthorityRevision)
 	case AuthKindCLIToken:
 		err = q.QueryRowContext(ctx, `SELECT c.created_at,c.expires_at,c.revoked_at,c.token_hash,c.tier,c.scopes,CAST(u.authority_revision AS TEXT) FROM cli_tokens c JOIN users u ON u.id=c.user_id AND u.suspended_at IS NULL WHERE c.id=? AND c.user_id=?`, id, user).Scan(&created, &expires, &revoked, &result.tokenHash, &result.tier, &result.scopes, &result.reference.UserAuthorityRevision)
 	default:

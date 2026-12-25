@@ -9,6 +9,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -143,12 +144,14 @@ func (h *PageHandler) validateArtifactPrincipalOriginalCredential(ctx context.Co
 	return validateOriginalHumanCredential(ctx, h.pageAuthReader(ctx), reference, requiredScope)
 }
 
+const liveArtifactPrincipalQuery accessreads.Query = `SELECT COUNT(*) FROM artifact_run_principals p JOIN users human ON human.id=p.human_user_id AND human.suspended_at IS NULL AND (p.user_authority_revision='' OR p.user_authority_revision=CAST(human.authority_revision AS TEXT)) JOIN workspace_members wm ON wm.workspace_id=p.workspace_id AND wm.user_id=p.human_user_id AND wm.id=p.member_id AND wm.access_revision=p.member_revision JOIN chats c ON c.id=p.chat_id AND c.workspace_id=p.workspace_id AND c.agent_id=p.agent_id AND c.authority_generation=p.chat_generation AND c.authority_revision=p.chat_revision WHERE p.run_id=? AND NOT EXISTS(SELECT 1 FROM workspace_members WHERE user_id=p.human_user_id AND access_mode='restricted')`
+
 // Checked again through pageAuthReader after the publication's SQLite write
 // fence. Journal terminal commits and ledger generation changes serialize with it.
 func (h *PageHandler) checkArtifactRunPrincipal(ctx context.Context, a *artifactRunAuthority) error {
 	q := h.pageAuthReader(ctx)
 	var liveHuman int
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM artifact_run_principals p JOIN users human ON human.id=p.human_user_id AND human.suspended_at IS NULL AND (p.user_authority_revision='' OR p.user_authority_revision=CAST(human.authority_revision AS TEXT)) JOIN workspace_members wm ON wm.workspace_id=p.workspace_id AND wm.user_id=p.human_user_id AND wm.id=p.member_id AND wm.access_revision=p.member_revision JOIN chats c ON c.id=p.chat_id AND c.workspace_id=p.workspace_id AND c.agent_id=p.agent_id AND c.authority_generation=p.chat_generation AND c.authority_revision=p.chat_revision WHERE p.run_id=? AND NOT EXISTS(SELECT 1 FROM workspace_members WHERE user_id=p.human_user_id AND access_mode='restricted')`, a.RunID).Scan(&liveHuman); err != nil || liveHuman != 1 {
+	if err := liveArtifactPrincipalQuery.Row(ctx, q, a.RunID).Scan(&liveHuman); err != nil || liveHuman != 1 {
 		return errors.New("human chat authority changed")
 	}
 	var expiry string

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -43,16 +44,18 @@ func privatePageCustodian(rec *pageRecord, viewer *pageViewer) bool {
 	return viewer != nil && (rec.OwnerUserID == viewer.UserID || viewer.Role == "OWNER")
 }
 
+const privatePageReaderQuery accessreads.Query = `SELECT CASE WHEN EXISTS(SELECT 1 FROM workspace_members restricted WHERE restricted.user_id=m.user_id AND restricted.access_mode='restricted') THEN '' ELSE m.role END
+FROM workspace_members m JOIN users u ON u.id=m.user_id AND u.suspended_at IS NULL
+JOIN workspaces w ON w.id=m.workspace_id AND w.deleted_at IS NULL
+WHERE m.workspace_id=? AND m.user_id=?`
+
 // Custody is a read audience, not a grant of trusted workspace power. A
 // restricted membership suppresses the OWNER override, while the live human
 // custodian can still read their own output. Missing membership is a denial;
 // operational database failures remain errors for the caller.
 func (h *PageHandler) livePrivatePageReader(ctx context.Context, workspace, user string) (*pageViewer, error) {
 	var role string
-	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT CASE WHEN EXISTS(SELECT 1 FROM workspace_members restricted WHERE restricted.user_id=m.user_id AND restricted.access_mode='restricted') THEN '' ELSE m.role END
-FROM workspace_members m JOIN users u ON u.id=m.user_id AND u.suspended_at IS NULL
-JOIN workspaces w ON w.id=m.workspace_id AND w.deleted_at IS NULL
-WHERE m.workspace_id=? AND m.user_id=?`, workspace, user).Scan(&role)
+	err := privatePageReaderQuery.Row(ctx, h.pageAuthReader(ctx), workspace, user).Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

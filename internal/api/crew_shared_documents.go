@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 )
 
 // Crew content access to a document made from a file shared in a chat.
@@ -37,6 +39,14 @@ type crewContentQuerier interface {
 // edit. VIEWER is read-only by its role (owner decision 2026-12-08).
 var crewContentWriteRoles = map[string]bool{"OWNER": true, "ADMIN": true, "MANAGER": true, "MEMBER": true}
 
+const crewDocumentAccessQuery accessreads.Query = `SELECT 1 FROM crew_shared_documents d
+		JOIN pages p ON p.id = d.page_id AND p.workspace_id = d.workspace_id AND p.private_audience = 0
+		JOIN crews c ON c.id = d.crew_id AND c.workspace_id = d.workspace_id AND c.deleted_at IS NULL
+		JOIN crew_members cm ON cm.crew_id = d.crew_id AND cm.user_id = ?
+		JOIN workspace_members wm ON wm.workspace_id = d.workspace_id AND wm.user_id = cm.user_id AND wm.access_mode = 'trusted'
+		WHERE d.page_id = ? AND d.workspace_id = ? AND d.state = 'ready'
+		  AND NOT EXISTS (SELECT 1 FROM workspace_members g WHERE g.user_id = cm.user_id AND g.access_mode = 'restricted')`
+
 // crewSharedContentAccess answers what a person may do with the content of
 // pageID by crew membership alone. role is the caller's live workspace role.
 // A restricted (guest) member gets nothing through the crew.
@@ -45,13 +55,7 @@ func crewSharedContentAccess(ctx context.Context, q crewContentQuerier, workspac
 		return false, false, nil
 	}
 	var one int
-	err = q.QueryRowContext(ctx, `SELECT 1 FROM crew_shared_documents d
-		JOIN pages p ON p.id = d.page_id AND p.workspace_id = d.workspace_id AND p.private_audience = 0
-		JOIN crews c ON c.id = d.crew_id AND c.workspace_id = d.workspace_id AND c.deleted_at IS NULL
-		JOIN crew_members cm ON cm.crew_id = d.crew_id AND cm.user_id = ?
-		JOIN workspace_members wm ON wm.workspace_id = d.workspace_id AND wm.user_id = cm.user_id AND wm.access_mode = 'trusted'
-		WHERE d.page_id = ? AND d.workspace_id = ? AND d.state = 'ready'
-		  AND NOT EXISTS (SELECT 1 FROM workspace_members g WHERE g.user_id = cm.user_id AND g.access_mode = 'restricted')`, userID, pageID, workspaceID).Scan(&one)
+	err = crewDocumentAccessQuery.Row(ctx, q, userID, pageID, workspaceID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
 	}
