@@ -958,14 +958,24 @@ describe("a save of a Craft file that got no answer is checked on the server", (
   })
 
   it("does not wait forever for one answer", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { send } = await mounted()
+    vi.useFakeTimers()
     try {
-      const { send } = await mounted()
+      const firstCheck = Promise.withResolvers<AbortSignal>()
       m.client.save.mockRejectedValueOnce(LOST)
-      m.client.reconcile.mockImplementationOnce((_: unknown, signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(Error("aborted")))))
-        .mockResolvedValueOnce({ version: "2" })
+      m.client.reconcile.mockImplementationOnce((_: unknown, signal: AbortSignal) => {
+        firstCheck.resolve(signal)
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(Error("aborted"))))
+      }).mockResolvedValueOnce({ version: "2" })
+      // WebCrypto runs outside the fake clock. Wait for the first check before advancing time.
       press(send, 1)
-      await act(async () => { await vi.advanceTimersByTimeAsync(12_000) })
+      await act(async () => { await firstCheck.promise })
+      expect(text()).toBe("Checking the save…")
+      await pass(10_000)
+      expect((await firstCheck.promise).aborted).toBe(true)
+      expect(m.client.reconcile).toHaveBeenCalledOnce()
+      await pass(2_000)
+      expect(m.client.reconcile).toHaveBeenCalledTimes(2)
       expect(text()).toBe("Saved")
     } finally { vi.useRealTimers() }
   })
