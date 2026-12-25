@@ -20,14 +20,11 @@ import (
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 )
 
-// Keep the daemon integration test separate. The fixture must already be
-// present locally. Neither this test nor the engine should contact a registry.
+// The live integration test pulls Alpine from the registry when the daemon
+// lacks the fixture. The Unix socket test below runs even without a registry.
 func TestRestartCrewAgents_RealDocker(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping real-Docker restart test in short mode")
-	}
-	if host := os.Getenv("DOCKER_HOST"); host != "" && !strings.HasPrefix(host, "unix://") {
-		t.Skip("requires a local Docker socket")
 	}
 	testRestartCrewAgents(t, true)
 }
@@ -106,6 +103,9 @@ func testRestartCrewAgents(t *testing.T, live bool) {
 	defer cancel()
 	docker, err := client.New(client.FromEnv)
 	if err != nil {
+		if live {
+			t.Skipf("docker client unavailable: %v", err)
+		}
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = docker.Close() })
@@ -116,10 +116,16 @@ func testRestartCrewAgents(t *testing.T, live bool) {
 		t.Fatal(err)
 	}
 	if _, err := docker.ImageInspect(ctx, "alpine:3"); err != nil {
-		if live && cerrdefs.IsNotFound(err) {
-			t.Skip("real Docker integration requires a preloaded alpine:3 image")
+		if !live || !cerrdefs.IsNotFound(err) {
+			t.Fatal(err)
 		}
-		t.Fatal(err)
+		pull, pullErr := docker.ImagePull(ctx, "alpine:3", client.ImagePullOptions{})
+		if pullErr != nil {
+			t.Skipf("cannot pull alpine: %v", pullErr)
+		}
+		if pullErr = pull.Wait(ctx); pullErr != nil {
+			t.Skipf("cannot pull alpine: %v", pullErr)
+		}
 	}
 
 	db := setupTestDB(t)
