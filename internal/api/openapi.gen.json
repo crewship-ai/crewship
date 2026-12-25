@@ -23719,6 +23719,7 @@
               "delete_rows",
               "insert_columns",
               "delete_columns",
+              "sort",
               "undo"
             ],
             "type": "string"
@@ -23733,6 +23734,31 @@
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
+          "by": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "column": {
+                  "type": "string"
+                },
+                "order": {
+                  "enum": [
+                    "asc",
+                    "desc"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "column",
+                "order"
+              ],
+              "type": "object"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "type": "array"
+          },
           "count": {
             "description": "Insert only. Defaults to one.",
             "minimum": 1,
@@ -23741,8 +23767,20 @@
           "enginePin": {
             "type": "string"
           },
+          "header": {
+            "description": "Sort only. Keep the first row in place.",
+            "type": "boolean"
+          },
+          "language": {
+            "enum": [
+              "cs",
+              "sk",
+              "en"
+            ],
+            "type": "string"
+          },
           "range": {
-            "description": "The row or column to insert before, or the inclusive range to delete, such as 3:5 or B:D.",
+            "description": "The row or column to insert before, or the inclusive range to delete, such as 3:5 or B:D. For sort, supply the whole list such as A1:D20.",
             "type": "string"
           },
           "sessionId": {
@@ -23834,13 +23872,30 @@
                   "reason"
                 ],
                 "type": "object"
+              },
+              "sort": {
+                "additionalProperties": false,
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "reason"
+                ],
+                "type": "object"
               }
             },
             "required": [
               "insert_rows",
               "delete_rows",
               "insert_columns",
-              "delete_columns"
+              "delete_columns",
+              "sort"
             ],
             "type": "object"
           },

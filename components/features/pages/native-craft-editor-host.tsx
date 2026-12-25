@@ -2141,7 +2141,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    try{
     const response=await client.sheetAction(r.generation,r.abort.signal)
     const offer:SheetActions=response.ok?await response.json():undefined
-    if(live(r)&&r.writable&&r.lineVersion===version)setLineOffer(offeredActions(offer)&&offer.version===r.coordinator?.currentBase()?offer:undefined)
+    if(live(r)&&r.writable&&r.lineVersion===version)setLineOffer(offer?.version===r.coordinator?.currentBase()?offer:undefined)
    }catch{if(live(r)&&r.lineVersion===version)setLineOffer(undefined)}
   }
 
@@ -2739,9 +2739,12 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const shownPresence=realtimeSheet&&readVerified&&!connectionRetired
   ?sheetWaits??agentLabel??(agentActive?`${agentName?.trim()||'The agent'} is editing…`:undefined)
   :undefined
+ const lineDisabled=busy||networkDown||uncertain||agentWorking
  const lineButton=sheetEditing&&lineOffer&&readVerified&&!hostBlocked&&!hostRetiring&&!fidelityAsk&&!refusalAsk&&
-  <SheetLineActions key={lineOffer.version} offer={lineOffer} disabled={busy||networkDown||uncertain||agentWorking} undo={lineUndo}
-    apply={(action,base)=>runLine.current(action,base)}/>
+  (offeredActions(lineOffer)?<SheetLineActions key={lineOffer.version} offer={lineOffer} disabled={lineDisabled} undo={lineUndo}
+    apply={(action,base)=>runLine.current(action,base)}/>:
+   lineUndo?.version===lineOffer.version&&<Button size="sm" variant="outline" className="coarse:min-h-12" disabled={lineDisabled}
+    onClick={()=>void runLine.current({action:"undo",undoOf:lineUndo.operationId},lineOffer.version)}>Undo last Sheet change</Button>)
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
   {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} inlineAccess={{
    verified:opening===reopened&&readVerified&&view!==vacant&&!accessCheck&&!hostBlocked&&!hostRetiring&&!error,
