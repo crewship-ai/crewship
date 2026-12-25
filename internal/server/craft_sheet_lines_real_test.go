@@ -248,7 +248,12 @@ func TestRealEngineTotalsMove(t *testing.T) {
 	if beside, err = editWorkbook(t, e, moved.File, `{"sheets":[{"sheet":"Data","insert_columns":[{"before":"D"}]}]}`); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(beside.Saved.Short, " "); got != `'Data'!E2 does not include the new column D of sheet "Data" 'Data'!E3 does not include the new column D of sheet "Data"` || !strings.Contains(beside.Saved.Tell, "not_counted") {
+	// E and F end right before the new column; E4 names C4 by itself.
+	want := ""
+	for _, cell := range []string{"E2", "F2", "E3", "F3", "E4"} {
+		want += "'Data'!" + cell + ` does not include the new column D of sheet "Data" `
+	}
+	if got := strings.Join(beside.Saved.Short, " ") + " "; got != want || !strings.Contains(beside.Saved.Tell, "not_counted") {
 		t.Errorf("%q, %s", got, beside.Saved.Tell)
 	}
 }
@@ -284,9 +289,15 @@ func TestRealEngineTotalsAndSizesOfNewLines(t *testing.T) {
 type wrongEngine struct {
 	*sheetEditor
 	turn func(sheetedit.Command) (sheetedit.Command, bool)
+	// right is how many runs go well first.
+	right *int
 }
 
 func (w wrongEngine) Run(ctx context.Context, file []byte, commands []sheetedit.Command) ([]byte, error) {
+	if *w.right > 0 {
+		*w.right--
+		return w.sheetEditor.Run(ctx, file, commands)
+	}
 	var out []sheetedit.Command
 	for _, c := range commands {
 		if c, ok := w.turn(c); ok {
@@ -331,12 +342,18 @@ func TestRealEngineLinesAreChecked(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = r.Apply(t.Context(), wrongEngine{e, c.turn}, base)
-			var differs sheetproof.Differences
-			if !errors.As(err, &differs) {
-				t.Fatalf("%v", err)
+			// The comparison of results runs the lines first. An engine that is
+			// wrong from the start may be stopped there, one that is wrong only
+			// in the file to be saved must be stopped by the proof.
+			for _, right := range []int{0, 1} {
+				left := right
+				_, err = r.Apply(t.Context(), wrongEngine{e, c.turn, &left}, base)
+				var differs sheetproof.Differences
+				if !errors.As(err, &differs) && (right == 1 || err == nil || !strings.Contains(err.Error(), "alone would change results")) {
+					t.Fatalf("%d right: %v", right, err)
+				}
+				t.Log(right, err)
 			}
-			t.Log(differs)
 		})
 	}
 }
