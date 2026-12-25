@@ -846,6 +846,21 @@ func TestPipelineSaveRunE_ServerSideErrors(t *testing.T) {
 func TestPipelineRunRunE_ServerSideErrors(t *testing.T) {
 	runPath := pipelinesPathCov() + "/email-fetch/run"
 
+	for _, format := range []string{"table", "json", "ndjson", "yaml"} {
+		t.Run("forbidden "+format, func(t *testing.T) {
+			stub := clitest.NewStubServer()
+			defer stub.Close()
+			setupStubCLICov(t, stub)
+			setFormatCov(t, format)
+			stub.OnPost(runPath, clitest.ErrorResponse(403, "Forbidden"))
+			err := pipelineRunCmd.RunE(pipelineRunCmd, []string{"email-fetch"})
+			if cli.ExitCodeFor(err) != cli.ExitAuth || !strings.Contains(err.Error(), "Forbidden") ||
+				strings.Contains(err.Error(), "You need permission to run routines.") != (format == "table") {
+				t.Fatalf("unexpected %s denial: %v", format, err)
+			}
+		})
+	}
+
 	t.Run("non-404 error surfaced directly", func(t *testing.T) {
 		stub := clitest.NewStubServer()
 		defer stub.Close()

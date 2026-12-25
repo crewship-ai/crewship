@@ -845,6 +845,9 @@ var pipelineRunCmd = &cobra.Command{
 			// --pinned-version, and rewriting that into a slug hint would
 			// suggest the very slug the caller typed.
 			var apiErr *cli.APIError
+			if errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden && resolvedFormat(cmd) == "table" {
+				return fmt.Errorf("%w\nCheck your account and workspace. You need permission to run routines.", err)
+			}
 			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound &&
 				(apiErr.Detail == "pipeline not found" || apiErr.Detail == "routine not found") {
 				if hint := suggestSimilarRoutineSlugs(client, ws, args[0]); hint != "" {
