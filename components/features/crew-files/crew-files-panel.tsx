@@ -51,7 +51,11 @@ const CHAT_FILES_CAP = 40
 const GROUP_CAP = 6
 const GROUP_ICON: Record<OriginGroupId, LucideIcon> = { chats: MessageSquare, routines: Workflow, issues: CircleDot, auto: CalendarClock }
 type Origins = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; groups: AgentOrigins; totals: Record<OriginGroupId, number>; truncated: boolean }
-type ChatListing = { key: string; controller: AbortController; pending?: () => void; busy: boolean }
+function transientListingError(error: unknown) {
+  return error instanceof FileRequestError && (error.status === 0 || error.status >= 500 || error.status === 408 || error.status === 429)
+}
+
+type ChatListing = { latestHidden: boolean; key: string; controller: AbortController; pending?: () => void; busy: boolean }
 type ChatFiles = { folder: ChatFolder | null; error: string | null }
 type ChatAtts = { items: ChatAttachment[] | null; error: string | null }
 
@@ -262,17 +266,33 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       const start = () => {
         const controller = new AbortController()
         const { signal } = controller
-        const entry: ChatListing = { key, controller, busy: true }
+        const entry: ChatListing = { key, controller, busy: true, latestHidden: showHidden }
         active.set(chatId, entry)
         const args = { workspaceId, agentId, chatId, signal }
         setChatFiles(c => c[chatId] ? c : { ...c, [chatId]: { folder: null, error: null } })
         setChatAtts(c => c[chatId] ? c : { ...c, [chatId]: { items: null, error: null } })
         const files = listChatFiles({ ...args, hidden: showHidden })
-          .then(folder => { if (!signal.aborted && !entry.pending) setChatFiles(c => ({ ...c, [chatId]: { folder, error: null } })) })
-          .catch(error => { if (!signal.aborted) setChatFiles(c => ({ ...c, [chatId]: { folder: null, error: fileErrorMessage(error) } })) })
+          .then(folder => {
+            if (!signal.aborted && entry.latestHidden === showHidden) {
+              setChatFiles(c => ({ ...c, [chatId]: { folder, error: null } }))
+            }
+          })
+          .catch(error => {
+            if (signal.aborted || (entry.latestHidden !== showHidden && transientListingError(error))) return
+            setChatFiles(c => ({ ...c, [chatId]: {
+              folder: transientListingError(error) ? c[chatId]?.folder ?? null : null,
+              error: fileErrorMessage(error),
+            } }))
+          })
         const attachments = listChatAttachments(args)
-          .then(items => { if (!signal.aborted && !entry.pending) setChatAtts(c => ({ ...c, [chatId]: { items, error: null } })) })
-          .catch(error => { if (!signal.aborted) setChatAtts(c => ({ ...c, [chatId]: { items: null, error: fileErrorMessage(error) } })) })
+          .then(items => { if (!signal.aborted) setChatAtts(c => ({ ...c, [chatId]: { items, error: null } })) })
+          .catch(error => {
+            if (signal.aborted) return
+            setChatAtts(c => ({ ...c, [chatId]: {
+              items: transientListingError(error) ? c[chatId]?.items ?? null : null,
+              error: fileErrorMessage(error),
+            } }))
+          })
         void Promise.all([files, attachments]).then(() => {
           if (signal.aborted) return
           if (entry.pending) entry.pending()
@@ -281,6 +301,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       }
       if (previous?.busy) {
         previous.key = key
+        previous.latestHidden = showHidden
         previous.pending = start
       } else start()
     }
@@ -371,8 +392,8 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
     const chatFolderRows = (chatId: string, attKey: string, depth: number, attPlace: Place, filePlace: Place, empty: string) => {
       const atts = chatAtts[chatId]
       const made = chatFiles[chatId]
-      if (atts?.error && !atts.items) out.push({ type: "note", key: `err:att:${chatId}`, text: `Attachments couldn’t be listed: ${atts.error}`, depth, tone: "error" })
-      if (made?.error && !made.folder) out.push({ type: "note", key: `err:files:${chatId}`, text: `Files couldn’t be listed: ${made.error}`, depth, tone: "error" })
+      if (atts?.error) out.push({ type: "note", key: `err:att:${chatId}`, text: `Attachments couldn’t be listed: ${atts.error}`, depth, tone: "error" })
+      if (made?.error) out.push({ type: "note", key: `err:files:${chatId}`, text: `Files couldn’t be listed: ${made.error}`, depth, tone: "error" })
       const loading = !atts || !made || (!atts.items && !atts.error) || (!made.folder && !made.error)
       const { results, working } = splitWorkingFiles((made?.folder?.files ?? []).filter(visible))
       const time = (iso?: string) => Date.parse(iso ?? "") || 0
@@ -976,7 +997,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
     {more && <MenuShell label="More file actions" x={more.x} y={more.y} close={() => setMore(null)} testId="crew-files-more-menu">
       {destinations.map(place => <MenuButton key={place.id} icon={FolderPlus} label={`New folder in ${label(place)}`} run={() => { setMore(null); startNewFolder(place.root) }} />)}
       <MenuButton icon={RefreshCw} label="Refresh" run={() => { setMore(null); refresh() }} separated={destinations.length > 0} />
-      <MenuButton icon={showHidden ? Check : FileIcon} label={showHidden ? "Hide hidden files" : "Show hidden files"} run={() => { setMore(null); setShowHidden(v => !v) }} />
+      <MenuButton icon={showHidden ? Check : FileIcon} label={showHidden ? "Hide hidden files" : "Show hidden files"} run={() => { setMore(null); if (showHidden) setChatFiles({}); setShowHidden(v => !v) }} />
     </MenuShell>}
     {pending && <UploadDialog pending={pending} destinations={destinations} sections={sections} label={label} targetLabel={targetLabel}
       loading={!folders[pending.target] || (folders[pending.target].items === null && !folders[pending.target].error)}

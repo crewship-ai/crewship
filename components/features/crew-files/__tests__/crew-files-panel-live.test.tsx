@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
 const rt = vi.hoisted(() => ({ listeners: new Map<string, Set<(e: { payload: Record<string, unknown>; channel?: string }) => void>>(), channels: [] as (string | null)[] }))
@@ -70,9 +70,10 @@ describe("the chat Files panel stays current", () => {
     await screen.findByText("original.csv")
     const respond = api.fetch.getMockImplementation()!
     const pending = Promise.withResolvers<Response>()
+    const trailing = Promise.withResolvers<Response>()
     let requests = 0
     api.fetch.mockImplementation((url: string) => {
-      if (url.includes("/chats/chat1/files?") && ++requests === 1) return pending.promise
+      if (url.includes("/chats/chat1/files?")) return ++requests === 1 ? pending.promise : trailing.promise
       return respond(url)
     })
     vi.useFakeTimers()
@@ -90,21 +91,64 @@ describe("the chat Files panel stays current", () => {
       expect(screen.queryByText("Loading…")).not.toBeInTheDocument()
       files = [output("final.csv")]
       await act(async () => {
-        pending.resolve(await json({ files: [], truncated: false }))
+        pending.resolve(await json({ files: [output("progress.csv")], truncated: false }))
         await vi.advanceTimersByTimeAsync(0)
       })
       expect(requests).toBe(2)
+      expect(screen.getByText("progress.csv")).toBeInTheDocument()
+      await act(async () => {
+        trailing.resolve(await json({ files, truncated: false }))
+        await vi.advanceTimersByTimeAsync(0)
+      })
       expect(screen.getByText("final.csv")).toBeInTheDocument()
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it("drops cached file names when a refresh loses access to the chat", async () => {
+  it("ignores a hidden listing that arrives after hidden files were turned off", async () => {
+    panel()
+    await waitFor(() => expect(calls("/chats/chat1/files?")).toBe(1))
+    const respond = api.fetch.getMockImplementation()!
+    const pending = Promise.withResolvers<Response>()
+    const trailing = Promise.withResolvers<Response>()
+    api.fetch.mockImplementation((url: string) => {
+      if (!url.includes("/chats/chat1/files?")) return respond(url)
+      return url.includes("hidden=true") ? pending.promise : trailing.promise
+    })
+    for (const name of ["Show hidden files", "Hide hidden files"]) {
+      fireEvent.click(screen.getByRole("button", { name: "More file actions" }))
+      fireEvent.click(screen.getByRole("menuitem", { name }))
+    }
+    const hidden = { id: "h", path: "c1/scout/runs/run1/.secret", rel_path: ".secret", name: ".secret", size: 1, place: "runs", actions: ["read"], versions: [] }
+    await act(async () => { pending.resolve(await json({ files: [hidden] })) })
+    expect(calls("/chats/chat1/files?")).toBe(3)
+    expect(screen.queryByText(".secret")).not.toBeInTheDocument()
+    await act(async () => { trailing.resolve(await json({ files: [] })) })
+  })
+
+  it.each([0, 502])("keeps the previous file list on transient failure %i and shows the error", async status => {
+    files = [{ id: "f1", path: "c1/scout/runs/run1/report.csv", rel_path: "report.csv", name: "report.csv", size: 1, place: "runs", actions: ["read"], versions: [] }]
+    panel()
+    await screen.findByText("report.csv")
+    const respond = api.fetch.getMockImplementation()!
+    api.fetch.mockImplementation((url: string) => {
+      if (!url.includes("/chats/chat1/files?")) return respond(url)
+      return status ? json({ error: "Gateway failed" }, status) : Promise.reject(new TypeError("Offline"))
+    })
+    emit("run.completed", { run_id: "run1", agent_id: "a1" })
+    await screen.findByText(/Files couldn’t be listed/, {}, later)
+    expect(screen.getByText("report.csv")).toBeInTheDocument()
+    server()
+    emit("run.started", { run_id: "run2", agent_id: "a1" })
+    await waitFor(() => expect(screen.queryByText(/Files couldn’t be listed/)).not.toBeInTheDocument(), later)
+  })
+
+  it.each([401, 403, 404])("drops cached file names on access failure %i", async status => {
     files = [{ id: "f1", path: "c1/scout/runs/run1/report.csv", rel_path: "report.csv", name: "report.csv", size: 1, place: "runs", actions: ["read"], versions: [] }]
     panel()
     expect(await screen.findByText("report.csv")).toBeInTheDocument()
-    api.fetch.mockImplementation(() => json({ error: "Chat not found" }, 404))
+    api.fetch.mockImplementation(() => json({ error: "Chat not found" }, status))
     emit("run.completed", { run_id: "run1", agent_id: "a1", status: "COMPLETED" })
     await waitFor(() => expect(screen.queryByText("report.csv")).not.toBeInTheDocument(), later)
     expect(screen.getByText(/Files couldn’t be listed/)).toBeInTheDocument()
