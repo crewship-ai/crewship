@@ -243,6 +243,11 @@ type references struct {
 	// resized: SUMIF and AVERAGEIF read as many cells of their last argument as
 	// the first one has.
 	resized bool
+	// exact leaves out nothing that is unsure: a name of one sheet asked for from
+	// another, the cells two ranges share.
+	exact bool
+	// called are the functions called, in names too.
+	called []string
 }
 
 // maxNameDepth is how many defined names may lead to each other.
@@ -257,8 +262,15 @@ func (r *references) read(text string, depth int) bool {
 		return false
 	}
 	at, qualified := r.sheet, false
+	after := false // a reference, and nothing but blanks since
 	for i := 0; i < len(text); {
 		c := text[i]
+		if r.exact && strings.IndexByte(" \t\r\n", c) < 0 {
+			if after && (wordByte(c) || c == '\'' || c == '(') {
+				return false
+			}
+			after = false
+		}
 		switch {
 		case c == '"' || c == '\'':
 			literal, rest, ok := quoted(text[i:])
@@ -313,7 +325,9 @@ func (r *references) read(text string, depth int) bool {
 			a, fixed, ok := r.area(word, last, next == ':')
 			switch {
 			case ok && (depth == 0 || fixed && qualified):
-				r.areas = append(r.areas, sheetArea{at, a})
+				r.areas, after = append(r.areas, sheetArea{at, a}), true
+			case r.exact && qualified:
+				return false
 			case ok || next == ':' || !r.read(r.names[strings.ToLower(word)], depth+1):
 				return false
 			}
@@ -337,6 +351,7 @@ func (r *references) harmless(word string, next byte) bool {
 	upper := strings.ToUpper(word)
 	passed := strings.HasPrefix(upper, "_XLETA.") // a function given as a value
 	if next == '(' || passed {
+		r.called = append(r.called, strings.TrimPrefix(upper, "_XLETA."))
 		switch strings.TrimPrefix(strings.TrimPrefix(upper, "_XLETA."), "_XLFN.") {
 		case "INDIRECT", "OFFSET":
 			return false
@@ -449,10 +464,12 @@ func quoted(text string) (literal, rest string, ok bool) {
 	}
 }
 
-type definedName struct{ name, text string }
+// definedName is a name; sheet is the place of the one sheet it belongs to, ""
+// for a name of the workbook.
+type definedName struct{ name, text, sheet string }
 
 func readName(d *xml.Decoder, start xml.StartElement) (definedName, error) {
-	out := definedName{name: attribute(start, "name")}
+	out := definedName{name: attribute(start, "name"), sheet: attribute(start, "localSheetId")}
 	if d.DecodeElement(&out.text, &start) != nil {
 		return out, ErrUnreadable
 	}

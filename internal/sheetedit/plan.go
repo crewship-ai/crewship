@@ -29,6 +29,18 @@ type Plan struct {
 	Deleted []string
 	// Taken are the areas that took the format of the cells beside them.
 	Taken []string
+	// Inserted are the rows and columns put in, Extended what grew to take them
+	// in, Short the formulas that leave out rows or columns at the edge of
+	// what they read.
+	Inserted, Extended, Short []string
+	// Check are formulas that may mean other cells now.
+	Check []string
+	// alone are the commands that only put lines in and take them away, moved
+	// what they do to each sheet.
+	alone []Command
+	moved map[string][]sheetproof.Moved
+	// notes are what Extended, Short and Check are made of.
+	notes []note
 	// Moved: a cell may no longer be where, or what, it was under its address.
 	Moved bool
 	// Gone names the sheets deleted.
@@ -89,7 +101,9 @@ func (p *planner) after(param, name string) (*target, error) {
 }
 
 // Plan checks the request against the workbook.
-func (r Request) Plan(book sheetproof.Outline) (Plan, error) {
+// The book is as it is after the request's rows and columns came and went;
+// moved says for each sheet what that did.
+func (r Request) Plan(book sheetproof.Outline, moved map[string][]sheetproof.Moved) (Plan, error) {
 	p := &planner{}
 	number := 0
 	for i := range book.Sheets {
@@ -118,9 +132,16 @@ func (r Request) Plan(book sheetproof.Outline) (Plan, error) {
 		if t.entry == nil {
 			continue
 		}
+		from := len(p.Commands)
 		if t.before != "" && t.hidden && t.entry.hidden != nil && !*t.entry.hidden {
 			p.do(t.entry.param+".hidden", "sheet.unhide", map[string]any{"sheet": t.before})
 			t.hidden = false
+		}
+		if err := p.lines(t, moved[t.before]); err != nil {
+			return Plan{}, err
+		}
+		if len(t.entry.lines) > 0 {
+			p.alone, p.moved = append(p.alone, p.Commands[from:]...), moved
 		}
 		if err := p.oldCharts(t); err != nil {
 			return Plan{}, err
@@ -187,6 +208,7 @@ func (r Request) Plan(book sheetproof.Outline) (Plan, error) {
 			p.Sheets = append(p.Sheets, s.Name)
 		}
 	}
+	p.say()
 	return p.Plan, nil
 }
 

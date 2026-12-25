@@ -26,9 +26,25 @@ import (
 
 	goapi "github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/sheetedit"
 	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
+
+var (
+	compileOnce  sync.Once
+	compileCache string
+)
+
+// runSheetTests runs the tests and takes the compiled engine away after them.
+func runSheetTests(m *testing.M) int {
+	defer func() {
+		if compileCache != "" {
+			_ = os.RemoveAll(compileCache)
+		}
+	}()
+	return m.Run()
+}
 
 func realSheetEditor(t *testing.T) *sheetEditor {
 	t.Helper()
@@ -37,6 +53,17 @@ func realSheetEditor(t *testing.T) *sheetEditor {
 	if err != nil {
 		t.Fatalf("GRIDCRAFT_ENGINE_WASM: %v", err)
 	}
+	// As the server does: the engine is compiled once, not for every step.
+	compileOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "craft-compile-cache-")
+		if err == nil {
+			compileCache = dir
+			err = craftengine.EnableCompileCache(dir)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 	sum := sha256.Sum256(module)
 	s := &sheetSessions{}
 	t.Cleanup(s.Close)

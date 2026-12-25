@@ -53,14 +53,25 @@ type Result struct {
 
 // Saved tells the caller what the file holds, read from the file itself.
 type Saved struct {
-	Checked string            `json:"checked"`
-	Sheets  []SavedSheet      `json:"sheets"`
-	Written []string          `json:"written,omitempty"`
-	Format  string            `json:"format,omitempty"`
-	Deleted []string          `json:"deleted,omitempty"`
-	Tell    string            `json:"tell,omitempty"`
-	Results map[string]string `json:"results,omitempty"`
-	More    string            `json:"more,omitempty"`
+	Checked string       `json:"checked"`
+	Sheets  []SavedSheet `json:"sheets"`
+	Written []string     `json:"written,omitempty"`
+	Format  string       `json:"format,omitempty"`
+	Deleted []string     `json:"deleted,omitempty"`
+	// Inserted, Extended and Short are those of Plan.
+	Inserted []string `json:"inserted,omitempty"`
+	Extended []string `json:"extended,omitempty"`
+	Short    []string `json:"not_counted,omitempty"`
+	// Check is that of Plan.
+	Check []string `json:"check_formulas,omitempty"`
+	// Changed are the results that differ between the workbook before a request
+	// with rows or columns and the one saved.
+	Changed []string `json:"changed_results,omitempty"`
+	// Unchecked names those of them that depend on the time or random numbers.
+	Unchecked string            `json:"not_checked,omitempty"`
+	Tell      string            `json:"tell,omitempty"`
+	Results   map[string]string `json:"results,omitempty"`
+	More      string            `json:"more,omitempty"`
 }
 
 // SavedSheet is one sheet, in the workbook's order.
@@ -81,14 +92,18 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 		return Result{}, err
 	}
 	defer release()
-	before, err := sheetproof.Read(ctx, base)
+	before, moved, err := r.shifted(ctx, base)
 	if errors.Is(err, sheetproof.ErrTooLarge) {
 		return Result{}, ErrWorkbookTooLarge
 	}
 	if err != nil {
 		return Result{}, err
 	}
-	plan, err := r.Plan(before)
+	plan, err := r.Plan(before, moved)
+	if err != nil {
+		return Result{}, err
+	}
+	was, err := r.drift(ctx, engine, base, plan)
 	if err != nil {
 		return Result{}, err
 	}
@@ -150,7 +165,13 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{File: final, Plan: plan, Saved: saved(plan, after)}, nil
+	var changed, unsure []string
+	if was != nil {
+		if changed, unsure, err = plan.results(ctx, was, final); err != nil {
+			return Result{}, err
+		}
+	}
+	return Result{File: final, Plan: plan, Saved: saved(plan, after, changed, unsure)}, nil
 }
 
 // avoidable is the problem of the request, when that is all that differs.
@@ -174,6 +195,7 @@ const (
 	maxSaidResults = 20
 	maxSaidText    = 60
 	maxSaidTaken   = 6
+	maxSaidUnsure  = 5
 )
 
 func short(s string) string {
@@ -193,7 +215,7 @@ func result(s sheetproof.SheetOutline, col, row int) string {
 	return shown
 }
 
-func saved(plan Plan, book sheetproof.Outline) Saved {
+func saved(plan Plan, book sheetproof.Outline, changed, unsure []string) Saved {
 	out := Saved{Checked: "Compared with the saved file: what was asked for is in it and nothing else changed, so do not read it again. Results come from the Sheet engine; whether a formula is the right one is not checked.", Written: plan.Areas}
 	if n := len(plan.Taken); n > maxSaidTaken {
 		out.Format = strings.Join(plan.Taken[:maxSaidTaken], "; ") + fmt.Sprintf("; %d more", n-maxSaidTaken)
@@ -204,7 +226,37 @@ func saved(plan Plan, book sheetproof.Outline) Saved {
 	if out.Deleted = plan.Deleted; len(out.Deleted) > 0 {
 		out.Tell = "Tell the person what was deleted, by name, and that undo brings it back."
 	}
+	out.Inserted, out.Extended, out.Short = plan.Inserted, plan.Extended, plan.Short
+	if len(out.Extended) > 0 {
+		out.Tell = strings.TrimSpace(out.Tell + " Tell the person which ranges now take the new rows in, by name.")
+	}
+	if len(out.Short) > 0 {
+		out.Tell = strings.TrimSpace(out.Tell + " What not_counted names does not include the new rows or columns. Write those formulas, charts or names again if they should; then tell the person, by cell, which you changed and which still leave the new ones out.")
+	}
+	if out.Changed = changed; len(changed) > 0 {
+		out.Tell = strings.TrimSpace(out.Tell + " changed_results compares the workbook before this call with the saved one, all of the call together: tell the person which results changed.")
+	}
+	if n := len(unsure); n > 0 {
+		more := ""
+		if n > maxSaidUnsure {
+			unsure, more = unsure[:maxSaidUnsure], fmt.Sprintf(" and %d more", n-maxSaidUnsure)
+		}
+		out.Unchecked = "These results depend on the current time or random numbers and are other ones now; whether this call changed them can't be told: " + strings.Join(unsure, ", ") + more
+		out.Tell = strings.TrimSpace(out.Tell + " Tell the person what not_checked says.")
+	}
+	if out.Check = plan.Check; len(out.Check) > 0 {
+		out.Tell = strings.TrimSpace(out.Tell + " Read the formulas in check_formulas and write them again where they now mean other cells; tell the person.")
+	}
 	var more []string
+	for _, x := range []struct {
+		list *[]string
+		name string
+	}{{&out.Extended, "extended"}, {&out.Short, "not_counted"}, {&out.Check, "check_formulas"}, {&out.Changed, "changed_results"}} {
+		if n := len(*x.list) - maxSaidAreas; n > 0 {
+			*x.list = (*x.list)[:maxSaidAreas]
+			more = append(more, fmt.Sprintf("%d more in %s", n, x.name))
+		}
+	}
 	if n := len(book.Sheets) - maxSaidSheets; n > 0 {
 		more = append(more, fmt.Sprintf("%d more sheets", n))
 	}

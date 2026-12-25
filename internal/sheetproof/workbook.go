@@ -58,6 +58,7 @@ type sheet struct {
 	cols        []column
 	groups      []group
 	rest        map[string][]*node // the other top-level elements, by name
+	moved       map[ref]bool       // cells whose results may differ after lines came or went
 }
 
 // group is a formula that several cells share, or that fills them.
@@ -86,6 +87,7 @@ type book struct {
 	names    []definedName
 	reserved map[*part]bool // the parts compared as something other than a tree
 	copied   int            // see maxCopied
+	above    map[int]int    // see lastFilled; for the rows being put in
 }
 
 type definedName struct {
@@ -694,7 +696,15 @@ func (s *sheet) readGroups() error {
 	return nil
 }
 
+// hidesRest: rows that the sheet does not list are hidden, so an empty one it
+// lists is seen.
+func (s *sheet) hidesRest() bool {
+	v := strings.TrimSpace(s.part.doc.child("sheetFormatPr").get("zeroHeight"))
+	return v != "" && v != "0" && v != "false"
+}
+
 func (b *book) readRows(s *sheet, data *node, strs, texts []string) error {
+	rest := s.hidesRest()
 	at := 0
 	for _, k := range data.kids {
 		if !k.is("row") {
@@ -713,8 +723,11 @@ func (b *book) readRows(s *sheet, data *node, strs, texts []string) error {
 			return err
 		}
 		r := &row{format: f, styled: k.get("customFormat") == "1" || k.get("customFormat") == "true",
-			height: attrsOnly(k, "ht", "customHeight"), attrs: attrsWithout(k, "r", "spans", "s", "ht", "customHeight")}
-		if r.attrs != "" || r.height != "" || r.format != b.xfs[0] {
+			height: attrsOnly(k, "ht", "customHeight"), attrs: attrsWithout(k, "r", "spans", "s", "ht", "customHeight", "customFormat")}
+		if rest {
+			r.attrs += " listed"
+		}
+		if r.attrs != "" || r.height != "" || r.styled || r.format != b.xfs[0] {
 			s.rows[at] = r
 		}
 		col := 0

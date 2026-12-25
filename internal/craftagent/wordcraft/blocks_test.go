@@ -275,3 +275,12 @@ func TestAlignedColumnsAreCompared(t *testing.T) {
 		}
 	}
 }
+
+// The start of a new document has to show insert_blocks, whatever is
+// added to its schema.
+func TestInsertBlocksFitsTheStart(t *testing.T) {
+	spec := tools["insert_blocks"]
+	if !craftagent.StartFits(App, craftagent.EngineTool{Name: "insert_blocks", Description: spec.description, InputSchema: json.RawMessage(spec.schema)}) {
+		t.Errorf("%d bytes of schema leave insert_blocks out", len(spec.schema)+len(spec.description))
+	}
+}

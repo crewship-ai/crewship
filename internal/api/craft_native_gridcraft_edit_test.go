@@ -423,3 +423,16 @@ func TestEditFailuresAreBounded(t *testing.T) {
 		t.Error("an old record stays")
 	}
 }
+
+// The start of a new document has to show edit_workbook, whatever is
+// added to its schema.
+func TestEditWorkbookFitsTheStart(t *testing.T) {
+	tool := craftagent.EngineTool{Name: gridCraftEditTool, Description: sheetedit.Description, InputSchema: json.RawMessage(sheetedit.Schema)}
+	if !craftagent.StartFits(craftapps.Sheet, tool) {
+		t.Errorf("%d bytes of schema leave edit_workbook out", len(tool.InputSchema)+len(tool.Description))
+	}
+	tool.Description = strings.Repeat("x", craftagent.MaxStartBytes)
+	if craftagent.StartFits(craftapps.Sheet, tool) {
+		t.Error("a schema over the limit fits")
+	}
+}

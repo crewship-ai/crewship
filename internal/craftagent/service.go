@@ -345,11 +345,16 @@ func (s *Service) call(ctx context.Context, a Adapter, b Binding, call Call) Out
 	return s.write(ctx, a, b, t, call)
 }
 
-// useInstead names the tool to call in place of one withheld for it.
+// useInstead names the tool to call in place of one withheld for it, or says that
+// this server lacks the tool: then nothing is wrong with the document or the call.
 func useInstead(r *Refusal, w Tool) *Refusal {
 	if name, ok := strings.CutPrefix(w.Withheld, WithheldUse); ok {
 		r.Message = "This document has a better tool for that; nothing was changed."
 		r.Hint = "Call " + name + " instead, with a new request_id. craft_tools with tool " + name + " gives its schema."
+	}
+	if w.Withheld == WithheldNotInEngine || w.Withheld == WithheldHostDisabled {
+		r.Message = "This server does not offer that tool for this document; nothing was changed."
+		r.Hint = "Do what the offered tools can do. Tell the person what is left, and that an administrator can check whether a newer version of this editor is needed or the feature is turned off. Do not rebuild the document to get around it."
 	}
 	return r
 }

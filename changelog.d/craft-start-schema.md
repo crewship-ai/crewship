@@ -1,0 +1,1 @@
+- **An agent sees at once how to fill a new Sheet.** The answer to a new document has room for the whole description of `edit_workbook`, so the agent makes the workbook in one step instead of writing it piece by piece.

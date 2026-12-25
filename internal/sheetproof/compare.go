@@ -44,6 +44,7 @@ type comparer struct {
 	reached func(sheet, ref string) bool
 	results bool // some result is not the one the file held
 	out     Differences
+	spill   *Difference // a new formula that the engine keeps as one that can spill
 	ctx     context.Context
 	stopped error // why it could not be finished
 	steps   int
@@ -78,6 +79,17 @@ func Compare(ctx context.Context, base, candidate []byte, change Change) error {
 	if err != nil {
 		return fmt.Errorf("before: %w", err)
 	}
+	lines := map[string][]Lines{}
+	for _, s := range change.Sheets {
+		if s.From != "" && len(s.Lines) > 0 {
+			lines[s.From] = s.Lines
+		}
+	}
+	if len(lines) > 0 {
+		if _, err := a.shift(ctx, lines); err != nil {
+			return fmt.Errorf("the change: %w", err)
+		}
+	}
 	files, err := open(ctx, candidate)
 	if err != nil {
 		return fmt.Errorf("after: %w", err)
@@ -92,7 +104,11 @@ func Compare(ctx context.Context, base, candidate []byte, change Change) error {
 		return fmt.Errorf("after: %w", err)
 	}
 	c := &comparer{ctx: ctx, a: a, b: b, change: change, renamed: map[string]string{}, open: map[[2]*part]bool{}, same: map[[2]*part]string{}}
-	return c.run(candidate)
+	err = c.run(candidate)
+	if c.spill != nil && errors.As(err, new(Differences)) {
+		return Differences{*c.spill} // the rest comes with it, and another formula avoids it
+	}
+	return err
 }
 
 func (c *comparer) add(where, what string) {
@@ -159,6 +175,11 @@ func (c *comparer) run(candidate []byte) (err error) {
 		for _, s := range sheets {
 			for _, w := range s.Cells {
 				changed = append(changed, sheetresults.Cell{Sheet: s.Name, Column: w.Col, Row: w.Row})
+			}
+			if old := before[s.From]; old != nil {
+				for r := range old.moved {
+					changed = append(changed, sheetresults.Cell{Sheet: s.Name, Column: r.col, Row: r.row})
+				}
 			}
 		}
 		if c.reached, err = sheetresults.Reached(c.ctx, candidate, changed); err != nil {

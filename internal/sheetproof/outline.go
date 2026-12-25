@@ -115,7 +115,11 @@ func Read(ctx context.Context, file []byte) (Outline, error) {
 	if err != nil {
 		return Outline{}, err
 	}
-	out := Outline{Fixed: b.unplain(), Locked: on(b.main.doc.child("workbookProtection"), "lockStructure")}
+	return b.outline(), nil
+}
+
+func (b *book) outline() Outline {
+	out := Outline{Fixed: b.odd(), Locked: on(b.main.doc.child("workbookProtection"), "lockStructure")}
 	for _, v := range b.main.doc.child("bookViews").list() {
 		out.Active, _ = strconv.Atoi(v.get("activeTab"))
 		break
@@ -170,7 +174,7 @@ func Read(ctx context.Context, file []byte) (Outline, error) {
 		}
 		out.Sheets = append(out.Sheets, o)
 	}
-	return out, nil
+	return out
 }
 
 // Shows is the text or the number of a cell, as it is stored.
