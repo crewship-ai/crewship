@@ -224,7 +224,7 @@ func TestMemberInviteFullName(t *testing.T) {
 			setStubCLI(t, stub.URL())
 			flagFormat = "json"
 			path := "/api/v1/workspaces/" + covWS + "/members/provision"
-			stub.OnPost(path, clitest.JSONResponse(201, map[string]any{"email": "member@example.test", "user_id": "member-7", "role": "MEMBER"}))
+			stub.OnPost(path, clitest.JSONResponse(201, map[string]any{"email": "member@example.test", "user_id": "member-7", "role": "MEMBER", "created_user": false, "setup_url": ""}))
 			flags := map[string]string{"role": "MEMBER"}
 			if name != "" {
 				flags["full-name"] = name

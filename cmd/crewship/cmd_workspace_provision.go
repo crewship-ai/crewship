@@ -71,14 +71,18 @@ var workspaceMemberInviteCmd = &cobra.Command{
 		}
 
 		var out struct {
-			UserID      string `json:"user_id" yaml:"user_id"`
-			Email       string `json:"email" yaml:"email"`
-			Role        string `json:"role" yaml:"role"`
-			CreatedUser bool   `json:"created_user" yaml:"created_user"`
-			SetupURL    string `json:"setup_url" yaml:"setup_url"`
-			ExpiresAt   string `json:"expires_at" yaml:"expires_at"`
+			UserID      string  `json:"user_id" yaml:"user_id"`
+			Email       string  `json:"email" yaml:"email"`
+			Role        string  `json:"role" yaml:"role"`
+			CreatedUser *bool   `json:"created_user" yaml:"created_user"`
+			SetupURL    *string `json:"setup_url" yaml:"setup_url"`
+			ExpiresAt   string  `json:"expires_at" yaml:"expires_at"`
 		}
-		if err := cli.ReadJSON(resp, &out); err != nil || emailidentity.Canonical(out.Email) != emailidentity.Canonical(args[0]) || out.Role != strings.ToUpper(strings.TrimSpace(role)) || (out.CreatedUser && out.SetupURL == "") {
+		// Omitted or null fields cannot establish that the account is claimed.
+		if err := cli.ReadJSON(resp, &out); err != nil ||
+			emailidentity.Canonical(out.Email) != emailidentity.Canonical(args[0]) ||
+			out.Role != strings.ToUpper(strings.TrimSpace(role)) ||
+			out.CreatedUser == nil || out.SetupURL == nil || (*out.CreatedUser && *out.SetupURL == "") {
 			return verify()
 		}
 
@@ -102,9 +106,9 @@ var workspaceMemberInviteCmd = &cobra.Command{
 		// the floor and told the operator the person signs in with a password
 		// they do not have. See ProvisionMember for the claimed predicate.
 		switch {
-		case out.CreatedUser:
+		case *out.CreatedUser:
 			cli.PrintSuccess(fmt.Sprintf("Created %s as %s.", out.Email, out.Role))
-		case out.SetupURL != "":
+		case *out.SetupURL != "":
 			cli.PrintSuccess(fmt.Sprintf("Added %s as %s — the account existed but had never been set up, so here is a fresh link.", out.Email, out.Role))
 		default:
 			// Genuinely claimed: no link, and one would reset the credential
@@ -115,7 +119,7 @@ var workspaceMemberInviteCmd = &cobra.Command{
 		// Printed on its own line, unadorned, so it survives a copy-paste and
 		// a pipe into another command. It is the only time it is shown.
 		fmt.Println()
-		fmt.Println(out.SetupURL)
+		fmt.Println(*out.SetupURL)
 		fmt.Println()
 		fmt.Printf("Send that link to %s — it expires %s and is shown only once.\n", out.Email, out.ExpiresAt)
 		return nil
