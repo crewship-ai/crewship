@@ -838,3 +838,24 @@ func TestProposal_CardRendersFromTheSameStructApplyExecutes(t *testing.T) {
 		t.Errorf("created %d agents, card named %d", len(seen), len(card.Payload.Agents))
 	}
 }
+
+func TestOnboardingProposalCreate_ReplayedSuggestion(t *testing.T) {
+	h, userID, wsID := opFixture(t)
+	opSeedTemplate(t, h.db, wsID, "eng-crew", opTwoAgentRoster())
+	body := map[string]string{"crew_name": "First", "template_slug": "eng-crew", "suggestion_id": "session:turn"}
+	rr, first := opCreate(t, h, userID, wsID, body)
+	if rr.Code != http.StatusCreated || first.ID == "" {
+		t.Fatalf("create: %d %s", rr.Code, rr.Body.String())
+	}
+	rr, again := opCreate(t, h, userID, wsID, body)
+	if rr.Code != http.StatusCreated || first.ID != again.ID {
+		t.Fatalf("retry created another preview: %d %s", rr.Code, rr.Body.String())
+	}
+	if res := opApply(h, userID, wsID, first.ID, "OWNER", nil); res.Code >= 300 {
+		t.Fatalf("apply: %s", res.Body.String())
+	}
+	_, restored := opCreate(t, h, userID, wsID, body)
+	if restored.ID != first.ID || restored.Status != onboardingProposalStatusApplied {
+		t.Fatalf("reload lost applied result: %+v", restored)
+	}
+}

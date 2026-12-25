@@ -267,6 +267,7 @@ async function readErrorDetail(res: Response, fallback: string): Promise<string>
 export async function createOnboardingProposal(
   suggestion: ProposalSuggestion,
   workspaceId: string,
+  suggestionId?: string,
 ): Promise<OnboardingProposal> {
   const res = await apiFetch(
     `/api/v1/onboarding/proposals?workspace_id=${encodeURIComponent(workspaceId)}`,
@@ -275,6 +276,7 @@ export async function createOnboardingProposal(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       crew_name: suggestion.crewName,
+      ...(suggestionId ? { suggestion_id: suggestionId } : {}),
       ...(suggestion.templateSlug ? { template_slug: suggestion.templateSlug } : {}),
       ...(suggestion.crewSlug ? { crew_slug: suggestion.crewSlug } : {}),
       ...(suggestion.crewIcon ? { crew_icon: suggestion.crewIcon } : {}),

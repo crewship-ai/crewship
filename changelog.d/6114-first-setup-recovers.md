@@ -1,0 +1,1 @@
+- **First setup can recover from an interrupted connection.** Retry the administrator, runtime and crew checks without starting over. Retrying a Guide preview restores the same proposal, including whether it was already applied.

@@ -155,3 +155,29 @@ describe("login card", () => {
     await vi.waitFor(() => expect(nav.router.replace).toHaveBeenCalledWith("/bootstrap?next=%2Fissues"))
   })
 })
+
+it("never opens sign in until a retry confirms setup status", async () => {
+  nav.query = ""
+  vi.mocked(serverFetch).mockResolvedValueOnce(Response.json({}, { status: 503 }))
+  setupStatus({ needs_bootstrap: true })
+  render(<LoginPage />)
+  const retry = await screen.findByRole("button", { name: "Try again" })
+  expect(screen.queryByLabelText("Email")).toBeNull()
+  await act(async () => fireEvent.click(retry))
+  expect(nav.router.replace).toHaveBeenCalledWith("/bootstrap")
+})
+
+it("times out a stalled check and ignores its late answer after retry", async () => {
+  vi.useFakeTimers()
+  try {
+    let finish!: (response: Response) => void
+    vi.mocked(serverFetch).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    setupStatus({ needs_bootstrap: false, allow_signup: false })
+    render(<LoginPage />)
+    await act(async () => vi.advanceTimersByTimeAsync(10_001))
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Try again" })) })
+    await act(async () => finish(Response.json({ needs_bootstrap: true })))
+    expect(screen.getByRole("heading", { name: "Sign in to Crewship" })).toBeVisible()
+    expect(nav.router.replace).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
