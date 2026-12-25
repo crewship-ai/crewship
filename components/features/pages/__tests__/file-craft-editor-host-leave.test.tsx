@@ -1007,17 +1007,72 @@ describe("a save of a Craft file that got no answer is checked on the server", (
     expect(m.client.save).toHaveBeenCalledTimes(2)
   }))
 
-  it("gives a large file on a slow uplink time while its bytes move", timed(async () => {
+  // A sending whose bytes and answer the test moves.
+  const upload = async () => {
     const { send } = await mounted()
-    let sentSome!: () => void, finish!: (value: unknown) => void
-    m.client.save.mockImplementationOnce((_request: unknown, _signal: unknown, progress: (sent: number, total: number) => void) => { sentSome = () => progress(1, 9); return new Promise(resolve => { finish = resolve }) })
+    let report!: (sent: number) => void, finish!: (value: unknown) => void, signal!: AbortSignal
+    m.client.save.mockImplementationOnce((_: unknown, ask: AbortSignal, progress: (sent: number, total: number) => void) => { signal = ask; report = sent => progress(sent, 1_000); return new Promise(resolve => { finish = resolve }) })
+    m.client.reconcile.mockImplementation(never)
     press(send, 1)
     await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
-    for (let i = 0; i < 5; i++) { await pass(20_000); sentSome() }
+    return { send, sent: (bytes: number) => report(bytes), finish: (value: unknown) => act(async () => finish(value)), over: () => signal.aborted }
+  }
+
+  it("gives a large file on a slow uplink time while its bytes move", timed(async () => {
+    const { sent, finish } = await upload()
+    for (let i = 1; i <= 5; i++) { await pass(20_000); sent(i) }
     expect(text()).toBe("Saving…")
-    await act(async () => finish({ version: "2" }))
+    await finish({ version: "2" })
     await waitFor(() => expect(text()).toBe("Saved"))
     expect(m.client.reconcile).not.toHaveBeenCalled()
+  }))
+
+  it("ends the whole save ten minutes after it began, also when bytes still move", timed(async () => {
+    const { sent, over } = await upload()
+    for (let i = 1; i <= 29; i++) { await pass(20_000); sent(i) }
+    await pass(18_000) // 9:58
+    sent(30)
+    expect(over()).toBe(false)
+    await pass(2_100) // 10:00
+    expect(over()).toBe(true)
+    expect(text()).toBe(UNCONFIRMED)
+    expect(m.client.reconcile).not.toHaveBeenCalled()
+  }))
+
+  it("gives no more time for a report without new bytes", timed(async () => {
+    const { sent, over } = await upload()
+    await pass(10_000)
+    sent(5)
+    await pass(10_000)
+    sent(5)
+    await pass(14_000) // 24 s after the last new bytes
+    expect(over()).toBe(false)
+    await pass(1_100)
+    expect(over()).toBe(true)
+  }))
+
+  it("gives no more time for a report after the sending ended", timed(async () => {
+    const { sent, over } = await upload()
+    await pass(25_100)
+    expect(over()).toBe(true)
+    expect(text()).toBe("Checking the save…")
+    sent(5)
+    await pass(19_800)
+    await pass(200)
+    expect(text()).toBe(UNCONFIRMED)
+  }))
+
+  it("sends nothing when the time ran out before the first sending", timed(async () => {
+    const { send } = await mounted()
+    let hashed!: () => void
+    const digest = vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(() => new Promise(resolve => { hashed = () => resolve(new ArrayBuffer(32)) }))
+    press(send, 1)
+    await waitFor(() => expect(digest).toHaveBeenCalledOnce())
+    await pass(45_000)
+    await act(async () => hashed())
+    await waitFor(() => expect(text()).toBe("Not saved. Try saving again."))
+    expect(m.client.save).not.toHaveBeenCalled()
+    expect(screen.getByRole("button", { name: "Download my version" })).toBeInTheDocument()
   }))
 
   // While the server is asked, the lease goes and comes back, in between with a version another person saved.

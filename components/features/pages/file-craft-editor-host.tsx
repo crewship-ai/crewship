@@ -125,10 +125,10 @@ const SHOW_START_MS = 10_000
 const SAVE_CHECK_PAUSES_MS = [0, 1_500, 4_000, 10_000]
 const SAVE_CHECK_MS = 10_000
 /** One save has this long for its answer, and with its checks and the second sending this long in all. Both count
- * from the last bytes sent, so a large file on a slow uplink gets the time it needs, up to SAVE_UPLOAD_MS. */
+ * from the last bytes sent, so a large file on a slow uplink gets the time it needs. SAVE_UPLOAD_MS ends it all. */
 export const SAVE_ANSWER_MS = 25_000
 export const SAVE_LIMIT_MS = 45_000
-const SAVE_UPLOAD_MS = MAX_PROGRESS_DEADLINE_MS
+export const SAVE_UPLOAD_MS = MAX_PROGRESS_DEADLINE_MS
 /** How long leaving waits for a save or a take-over already on its way: a whole save. */
 const LEAVE_SETTLE_MS = 70_000
 const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("")
@@ -605,7 +605,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       const finish = (done: () => void) => { if (over) return; over = true; clearTimeout(timer); signal.removeEventListener("abort", giveUp); done() }
       const giveUp = () => finish(() => { ask.abort(); reject(Error("native_save_unanswered")) })
       const more = (next: number) => { if (over) return; clearTimeout(timer); timer = setTimeout(giveUp, Math.max(0, next)) }
-      if (signal.aborted) { giveUp(); return }
+      // Without any time left nothing is asked or sent at all.
+      if (signal.aborted || ms <= 0) { giveUp(); return }
       signal.addEventListener("abort", giveUp, { once: true })
       more(ms)
       run(ask.signal, more).then(value => finish(() => resolve(value)), cause => finish(() => reject(cause)))
@@ -637,7 +638,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     // person's own choice (Take over), so whatever became of the file says nothing about what is on screen.
     const send = async (generation: string): Promise<string | undefined> => {
       const { from } = current!
-      const progress = Date.now() + SAVE_UPLOAD_MS
+      const ends = Date.now() + SAVE_UPLOAD_MS
       saveUntil = Date.now() + SAVE_LIMIT_MS
       for (let again = false; ; again = true) {
         if (unknown && unknown.baseVersion === snapshot!.version) {
@@ -658,21 +659,26 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         if (dead) throw Error("ended")
         if (frame !== from) return undefined
         if (!lease?.generation || !writable()) throw new NativeSaveError("write_revoked")
-        if (lease.generation !== generation || again && timeLeft() <= 0) throw new NativeSaveError("absent")
+        if (lease.generation !== generation || timeLeft() <= 0) throw new NativeSaveError("absent")
         const request: NativeSaveRequest = { workspaceId, pageId, applicationId, enginePin: snapshot!.enginePin, baseVersion: snapshot!.version, generation, sessionId, editorRevision: String(++revision), bytes, contentHash: hash, attemptId: requestId() }
         let found: string
+        // Only more bytes of this very sending give it more time, never past the end of the whole save.
+        let sent = 0, sending = true
         try {
-          found = savedAs(await limited(Math.min(SAVE_ANSWER_MS, timeLeft()), (ask, more) => client.save(request, ask, () => {
-            if (Date.now() > progress) return
-            saveUntil = Date.now() + SAVE_LIMIT_MS
-            more(SAVE_ANSWER_MS)
+          found = savedAs(await limited(Math.min(SAVE_ANSWER_MS, timeLeft()), (ask, more) => client.save(request, ask, bytesSent => {
+            if (!sending || ask.aborted || bytesSent <= sent) return
+            sent = bytesSent
+            saveUntil = Math.min(Date.now() + SAVE_LIMIT_MS, ends)
+            more(Math.min(SAVE_ANSWER_MS, timeLeft()))
           })))
         } catch (cause) {
+          sending = false
           if (dead || cause instanceof NativeSaveError) throw cause
           unknown = request
           found = await check(request)
           unknown = undefined
         }
+        sending = false
         if (dead) throw Error("ended")
         if (frame !== from) return undefined
         if (found !== "absent") return found
