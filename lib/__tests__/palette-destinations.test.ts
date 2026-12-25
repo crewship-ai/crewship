@@ -35,7 +35,7 @@ describe("paletteDestinations", () => {
   it("links each settings card to a card that exists, by the slug its title makes", () => {
     const dir = join(process.cwd(), "components/features/settings/sections")
     const source = readdirSync(dir).filter((f) => f.endsWith(".tsx")).map((f) => readFileSync(join(dir, f), "utf8")).join("\n")
-    const titles = [...source.matchAll(/<Settings(?:Danger)?Card[^>]*?title="([^"]+)"/gs)].map((m) => settingsCardSlug(m[1].replace(/&amp;/g, "&")))
+    const titles = [...source.matchAll(/<(?:Settings|SettingsDanger|Flag)Card[^>]*?title="([^"]+)"/gs)].map((m) => settingsCardSlug(m[1].replace(/&amp;/g, "&")))
     const cards = owner.filter((d) => d.href.includes("card="))
     expect(cards.length).toBeGreaterThan(10)
     for (const d of cards) {

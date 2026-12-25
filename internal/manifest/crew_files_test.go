@@ -71,7 +71,7 @@ spec:
   agents:
     - slug: lead
       name: Lead
-      role: LEAD
+      agent_role: LEAD
 `
 	b, err := Load([]byte(yaml))
 	if err != nil {

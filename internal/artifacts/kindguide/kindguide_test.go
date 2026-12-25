@@ -12,8 +12,8 @@ import (
 
 // The UI's kinds (components/features/artifacts-library/kinds.ts) in its
 // order: the Artifact family, Library (the Design mode whose content is a
-// design system) after Design, then the native Craft kinds Word and Sheet.
-var wantKinds = []string{"docs", "slides", "design", "library", "dashboard", "app", "word", "sheet"}
+// design system) after Design, then the native Craft kinds by their craft_create name.
+var wantKinds = []string{"docs", "slides", "design", "library", "dashboard", "app", "word", "sheet", "cad", "figcraft", "pdf", "presentation"}
 
 func TestEveryArtifactKindShipsAVersionedGuide(t *testing.T) {
 	list := List()
@@ -107,6 +107,7 @@ func TestLookupAcceptsKnownKindsAndAliasesOnly(t *testing.T) {
 		"design-system": "library", "design_system": "library", "library": "library",
 		"doc": "docs", "deck": "slides", "project": "app",
 		"word": "word", "wordcraft": "word", "Sheet": "sheet", "gridcraft": "sheet",
+		"cadcraft": "cad", "figcraft": "figcraft", "pdfcraft": "pdf", "deckcraft": "presentation",
 	} {
 		g, err := Lookup(in)
 		if err != nil || g.Kind != want {
@@ -139,7 +140,7 @@ func TestLookupReturnsDetachedDeclarations(t *testing.T) {
 }
 
 // Native Word and Sheet are Craft files, not Artifacts: their guides name the
-// original engine, say that an agent cannot create one, and point at the
+// original engine, say how an agent creates one, and point at the
 // crewship-craft tools a confirmed task offers (#5597).
 func TestCraftGuidesDescribeNativeWordAndSheet(t *testing.T) {
 	for kind, application := range map[string]string{"word": "wordcraft", "sheet": "gridcraft"} {
@@ -149,7 +150,7 @@ func TestCraftGuidesDescribeNativeWordAndSheet(t *testing.T) {
 		}
 		flat := strings.Join(strings.Fields(g.Content), " ")
 		for _, want := range []string{
-			"native Craft", "application `" + application + "`", "You cannot create",
+			"native Craft", "application `" + application + "`", "craft_create",
 			"crewship craft initialize", "craft_read", "craft_apply", "craft_propose", "crewship-craft",
 		} {
 			if !strings.Contains(flat, want) {
@@ -159,10 +160,8 @@ func TestCraftGuidesDescribeNativeWordAndSheet(t *testing.T) {
 		if !strings.Contains(g.Title, "native Craft") {
 			t.Errorf("%s title %q does not say native Craft", kind, g.Title)
 		}
-		for _, unsupported := range []string{"create", "comment"} {
-			if !slices.Contains(g.Capabilities.Unsupported, unsupported) {
-				t.Errorf("%s does not declare %q unsupported", kind, unsupported)
-			}
+		if !slices.Contains(g.Capabilities.Supported, "craft_create") {
+			t.Errorf("%s does not declare craft_create", kind)
 		}
 	}
 	word, _ := Lookup("word")

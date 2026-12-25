@@ -1,0 +1,1 @@
+{ "schema_version": 1, "collections": ["tasks", "tasks-done", "later", "later-done"] }

@@ -1,0 +1,9 @@
+<!doctype html><style>body{margin:0}</style><canvas id=c></canvas><script type="importmap">{"imports":{"three":"/three/build/three.module.js"}}</script>
+<script type="module">
+import * as T from "three";import {GLTFLoader} from "/three/examples/jsm/loaders/GLTFLoader.js"
+window.shot=async(o)=>{const r=new T.WebGLRenderer({canvas:document.getElementById("c"),antialias:true,preserveDrawingBuffer:true});r.setPixelRatio(2);r.setSize(o.w,o.h);r.shadowMap.enabled=true;r.shadowMap.type=T.PCFSoftShadowMap;r.toneMapping=T.ACESFilmicToneMapping;r.toneMappingExposure=o.exp??.92
+const s=new T.Scene();s.background=new T.Color(o.bg);const h=new T.HemisphereLight(0xffffff,0xb7c4d6,o.amb??1.5);s.add(h);const l=new T.DirectionalLight(o.sun??0xfff1dc,3.2);l.position.set(...(o.light??[-9,14,7]));l.castShadow=true;l.shadow.mapSize.set(4096,4096);Object.assign(l.shadow.camera,{left:-12,right:12,top:12,bottom:-12});l.shadow.bias=-.0004;l.shadow.normalBias=.03;s.add(l)
+const g=(await new GLTFLoader().loadAsync(o.glb)).scene;g.traverse(m=>{if(m.isMesh){m.castShadow=m.material.name!="glass";m.receiveShadow=true;m.material.side=T.DoubleSide}});s.add(g)
+const c=new T.PerspectiveCamera(o.fov??32,o.w/o.h,.05,200);c.position.set(...o.at);c.lookAt(...o.to);r.render(s,c);return 1}
+window.ready=1
+</script>

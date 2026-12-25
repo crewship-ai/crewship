@@ -292,6 +292,10 @@ type RestoreResult struct {
 	// and the bundle was taken before them (database.RestoreReplayFor). On
 	// a dry run: the ones it would re-apply.
 	MigrationReplays []int
+	// AddressesKeptOut names the short addresses this restore did not bring
+	// back: a copy under a new name takes none, and one that another
+	// workspace uses now stays there.
+	AddressesKeptOut []string
 }
 
 // warnSecurityLevelClamps emits the operator-facing warning for a restore
@@ -705,6 +709,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// token rows the fork re-keyed instead of silently losing them to a
 	// UNIQUE collision (#2274). Non-empty only on a forked restore.
 	var capabilityTokensReminted map[string]int
+	var addressesKeptOut []string
 	var checkpointSourceWorkspaces []string
 	var checkpointSourceIDs []string
 	// The workspace whose member removals this restore honours, read before
@@ -730,6 +735,12 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			ws, _ := r["workspace_id"].(string)
 			checkpointSourceWorkspaces = append(checkpointSourceWorkspaces, ws)
 			checkpointSourceIDs = append(checkpointSourceIDs, rowString(r, "id"))
+		}
+		if addressesKeptOut, err = keepOutArtifactAddresses(ctx, db, extracted.DBDump, opts.AsWorkspace != "" || opts.AsCrew != ""); err != nil {
+			return nil, err
+		}
+		if err := withoutErasedClients(ctx, db, extracted.DBDump); err != nil {
+			return nil, err
 		}
 		if opts.AsWorkspace != "" {
 			rewriteWorkspaceSlug(extracted.DBDump, opts.AsWorkspace)
@@ -1285,6 +1296,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			IssueCountersMigrated:     issueCountersMigrated,
 			PayloadRowCountMismatches: payloadMismatches,
 			MigrationReplays:          replayVersions,
+			AddressesKeptOut:          addressesKeptOut,
 
 			// A dry run of a FORKED restore already performed the
 			// re-sign, in memory, on its way here — reporting 0 would
@@ -1685,6 +1697,9 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	if _, recorded := expectedInserts[journalEntriesTable]; recorded {
 		expectedInserts[journalEntriesTable] += journalChainResigned.Workspaces
 	}
+	if n, recorded := expectedInserts[artifactAddressesTable]; recorded {
+		expectedInserts[artifactAddressesTable] = max(0, n-len(addressesKeptOut))
+	}
 	rowsInsertedShortfalls := compareRowCounts(expectedInserts, stats.RowsInsertedByTable)
 	warnRowCountMismatches(opts.Logger, "rows inserted", rowsInsertedShortfalls)
 
@@ -1726,6 +1741,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			AttachmentsConflicts:      attachmentStats.Conflicts,
 			Incomplete:                restoreIncomplete(),
 			RevokedRowsKept:           stats.RevokedRowsKept,
+			AddressesKeptOut:          addressesKeptOut,
 		}, fmt.Errorf("%w: 0 of %d rows inserted — every primary key collided with an existing row. Restore into a clean target instance, or supply --as-workspace to re-scope IDs (workspace scope only)", ErrNoOpRestore, stats.RowsSeen)
 	}
 
@@ -1762,6 +1778,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		RevokedRowsKept:            stats.RevokedRowsKept,
 		EnvironmentRebuilds:        stats.EnvironmentRebuilds,
 		MigrationReplays:           migrationReplays,
+		AddressesKeptOut:           addressesKeptOut,
 	}, nil
 }
 

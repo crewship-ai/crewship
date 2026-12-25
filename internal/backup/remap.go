@@ -581,7 +581,7 @@ func RemapIDs(ctx context.Context, db *sql.DB, dump *DBDump) error {
 	// Dataset keys and live Design state belong to a Page. Rewrite their
 	// composite anchors, which reference heads rather than pages; authored node
 	// IDs and opaque Yjs bytes remain unchanged.
-	for _, table := range []string{"artifact_data_collections", "artifact_data_documents", "artifact_data_runs", "artifact_design_documents"} {
+	for _, table := range []string{"artifact_data_collections", "artifact_data_documents", "artifact_entry_photos", "artifact_entry_proposals", "artifact_entry_approved", "artifact_entry_approved_photos", "artifact_data_runs", "artifact_design_documents"} {
 		for _, row := range dump.Tables[table] {
 			for column, anchor := range map[string]string{"workspace_id": "workspaces", "page_id": "pages"} {
 				if old, ok := row[column].(string); ok {
@@ -635,6 +635,7 @@ func RemapIDs(ctx context.Context, db *sql.DB, dump *DBDump) error {
 	if err := remapApprovalSources(dump, idMap); err != nil {
 		return err
 	}
+	dropForkedVouching(dump)
 	remapDocumentCreationRuns(dump)
 	remapChatEntityHistory(dump, idMap)
 	remapChatAttachmentKeys(dump, idMap)

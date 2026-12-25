@@ -362,6 +362,16 @@ async function gotoChat(page: Page, t: Target) {
 }
 /** The open document's view: the Files document view, or the Sheet panel a workbook goes to in a realtime chat. */
 const docView = (page: Page): Locator => page.locator('[data-testid="chat-attachment-craft"], [data-testid="sheet-side-panel"]:not([hidden])').first()
+/** A PDF, a drawing and a design open to read first: Edit opens their editor. */
+async function openEditor(page: Page) {
+  const reading = page.locator('[data-testid="chat-attachment-craft"][data-view="reading"]')
+  const edit = reading.getByRole("button", { name: "Edit", exact: true })
+  // A view that cannot be made gives way to the editor on its own.
+  await expect(async () => {
+    if (await edit.isVisible()) await edit.click({ timeout: 2000 })
+    await expect(reading).toHaveCount(0, { timeout: 1000 })
+  }).toPass({ timeout: 60_000 })
+}
 async function openFromFiles(page: Page, name: string, previewOk = false) {
   // The pane beside the chat may hold a Sheet (a realtime Sheet comes back with the chat) or be closed.
   for (let i = 0; i < 6 && !(await tree(page).isVisible().catch(() => false)); i++) {
@@ -379,6 +389,7 @@ async function openFromFiles(page: Page, name: string, previewOk = false) {
     const why = await page.getByTestId("chat-attachment-fallback").first().innerText({ timeout: 2000 }).catch(() => "preview without a notice (application off)")
     throw new PreviewOnly(why)
   }
+  await openEditor(page)
   const version = await shownVersion(page, 120_000, true)
   if (!version) throw new Error("Editor did not show a document version within 120 s")
   return version
@@ -870,6 +881,7 @@ test.describe("Craft native agents QA", () => {
         await page.reload()
         await page.getByRole("button", { name: new RegExp("^Open " + name.replace(".", "[.]") + " ") }).first().click()
         await expect(docView(page)).toHaveAttribute("data-app", "pdfcraft", { timeout: 30_000 })
+        await openEditor(page)
         await expect(docView(page).locator("iframe")).toBeVisible({ timeout: 30_000 })
         await expect(page.getByTestId("v5-attachment-preview")).toHaveCount(0)
         verdict(c.app, "17 PDF tile opens PdfCraft", Boolean(editorFrame(page)), "saved PDF tile opened in the document editor")

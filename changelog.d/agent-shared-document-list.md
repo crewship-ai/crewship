@@ -1,0 +1,1 @@
+- **An agent no longer lists a shared document as one it can change.** A document the agent had created in the chat stayed marked as writable in its list after the person shared it, although the server refused every direct change. The list now says what the server allows.

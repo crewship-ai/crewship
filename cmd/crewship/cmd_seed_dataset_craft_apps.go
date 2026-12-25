@@ -57,7 +57,7 @@ func seedDatasetCraftApps(ctx context.Context, instance *cli.Client, wait time.D
 	c := instance.WithContext(ctx)
 	var results []datasetStepResult
 	var failure error
-	for _, app := range []string{craftapps.Sheet, craftapps.Word, craftapps.CAD, craftapps.Fig, craftapps.PDF} {
+	for _, app := range []string{craftapps.Sheet, craftapps.Word, craftapps.CAD, craftapps.Fig, craftapps.PDF, craftapps.Deck} {
 		r := datasetStepResult{Step: "craft-app." + app, Status: "EXISTING"}
 		apps, err := datasetCraftApps(c)
 		if err != nil {

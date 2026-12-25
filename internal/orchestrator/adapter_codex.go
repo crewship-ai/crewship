@@ -51,6 +51,14 @@ func (codexAdapter) BuildCommand(req AgentRunRequest) []string {
 	// workdirs are not repositories unless a task cloned one, and the
 	// sandbox policy below is the safety boundary here, not the repo check.
 	cmd := []string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false"}
+	// A ChatGPT sign-in brings the account's own apps and shared plugins into
+	// every session. A document made there lands in that person's ChatGPT, not
+	// in Crewship, and nobody here could see, share or remove it. Agents use
+	// the tools Crewship gives them. Without plugins the CLI also stops fetching
+	// its plugin catalog at every start (github.com, then a copy on
+	// files.openai.com), which a restricted crew refused and showed the person
+	// as the agent asking for access.
+	cmd = append(cmd, "--config", "features.apps=false", "--config", "features.remote_plugin=false", "--config", "features.plugins=false")
 	model := req.LLMModel
 
 	// Codex supports custom OpenAI Responses providers through its native

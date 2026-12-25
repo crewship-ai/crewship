@@ -124,8 +124,32 @@ func chatSheetRunFor(ctx context.Context, workspace string) bool {
 	return ok && w != "" && w == workspace
 }
 
+// craftAgentModes reports whether agent access modes open native Craft
+// documents in this workspace. The flag's instance default is on, and that
+// default never overrules an instance administrator who turned agents in Word
+// and Sheet off: it counts only while that switch is open. A workspace that
+// turned the flag on itself keeps its choice.
+func craftAgentModes(ctx context.Context, q featureflags.RowQuerier, agents *craftapps.Policy, workspace string) bool {
+	if workspace == "" {
+		return false
+	}
+	if on, err := featureflags.IsEnabledWith(ctx, q, workspace, ArtifactAgentAccessModesFlag); err != nil || !on {
+		return false
+	}
+	if chosen, err := featureflags.HasOverrideWith(ctx, q, workspace, ArtifactAgentAccessModesFlag); err != nil {
+		return false
+	} else if chosen {
+		return true
+	}
+	return craftapps.AgentsOpen(ctx, agents, q)
+}
+
+func (h *PageHandler) craftAgentModesOn(ctx context.Context, workspace string) bool {
+	return craftAgentModes(ctx, h.pageAuthReader(ctx), h.instanceAgents, workspace)
+}
+
 // chatSheetModesOn is the gate on the chat Sheet path: the stored flag, or
 // the instance switch for this page.
 func (h *PageHandler) chatSheetModesOn(ctx context.Context, workspace, page string) bool {
-	return h.artifactRunModesOn(ctx, workspace) || chatSheetAgentsOpen(ctx, h.pageAuthReader(ctx), h.instanceAgents, workspace, page)
+	return h.craftAgentModesOn(ctx, workspace) || chatSheetAgentsOpen(ctx, h.pageAuthReader(ctx), h.instanceAgents, workspace, page)
 }

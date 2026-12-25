@@ -1,11 +1,29 @@
 import type { ArtifactFile } from "@/hooks/use-artifact-project"
 
 export interface DashboardManifest { schema_version: 1; collections: string[] }
+export interface EntryPhotoCopy { sha256: string; width: number; height: number }
+/** A photo the server keeps beside a row. Nothing in the values of the row can name one. */
+export interface EntryPhoto { alt: string; media_type: string; large: EntryPhotoCopy; small: EntryPhotoCopy }
 export interface DashboardDocument {
   id: string; version: number; value: Record<string, unknown>; updated_at: string
   source_label: string; source_kind: "human" | "agent" | "unknown"
+  /** Only for an entry whose sender was told that their name is shown. An agent has no name here. */
+  author?: { name: string; kind: "member" | "agent" }
+  /** null in the place of one that could not be read, so nobody approves a row without knowing. */
+  photos?: (EntryPhoto | null)[]
+  /** Only in an App that has clients, for a row that is or was with photos: they may see it. */
+  photos_shown?: boolean
+  /** Only for the owner: clients have not seen the row since before the server kept why. */
+  older_waiting?: boolean
+  /** While `photos_shown` is false: clients go on seeing the row as the owner approved it last. */
+  earlier_shown?: boolean
+  /** The owner has hidden the row by itself: showing the chart it belongs to leaves it hidden. */
+  kept_hidden?: boolean
 }
-export interface DashboardCollection { collection: string; code_version: number; documents: DashboardDocument[] }
+/** The rows of a chart that clients do not get, and which the owner shows or hides as a whole. `digest` names them as they were read. */
+export interface WaitingSet { digest: string; waiting: number; hidden: boolean; earlier_shown: boolean; refresh?: "running" | "failed" }
+/** `can_show_photos`: this person decides which rows with photos clients see. `has_clients`: somebody has a valid client link; said only to those who may change the App. */
+export interface DashboardCollection { collection: string; code_version: number; documents: DashboardDocument[]; can_show_photos?: boolean; has_clients?: boolean; waiting_set?: WaitingSet }
 export interface DashboardPreviewOptions { hostOrigin: string; codeVersion: number; collections: string[] }
 export const DASHBOARD_DATA_MESSAGE = "crewship-dashboard-data"
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
@@ -15,12 +33,12 @@ export const dashboardField = (value: unknown): value is string => typeof value 
 const version = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0
 
 /** A closed, bounded declaration in the authorized code manifest, never a URL or script. */
-export function parseDashboardManifest(files: ArtifactFile[]): DashboardManifest | null {
+export function parseDashboardManifest(files: ArtifactFile[], least = 1): DashboardManifest | null {
   const candidates = files.filter(file => file.path === "dashboard.json")
   if (candidates.length !== 1 || candidates[0].content.length > 16384) return null
   try {
     const source = candidates[0].content, value: unknown = JSON.parse(source)
-    if (!object(value) || value.schema_version !== 1 || Object.keys(value).length !== 2 || !Array.isArray(value.collections) || !value.collections.length || value.collections.length > 32 || !value.collections.every(dashboardName) || new Set(value.collections).size !== value.collections.length) return null
+    if (!object(value) || value.schema_version !== 1 || Object.keys(value).length !== 2 || !Array.isArray(value.collections) || value.collections.length < least || value.collections.length > 32 || !value.collections.every(dashboardName) || new Set(value.collections).size !== value.collections.length) return null
     // Valid declarations contain no nested objects; count even escaped/duplicate keys.
     const keys = [...source.matchAll(/"(?:\\.|[^"\\])*"\s*:/g)].map(match => JSON.parse(match[0].slice(0, -1).trim()) as string)
     if (keys.length !== 2 || new Set(keys).size !== 2 || !keys.includes("schema_version") || !keys.includes("collections")) return null
@@ -82,6 +100,27 @@ export function parseDashboardDatasets(files: readonly { path: string; content: 
   return spelled === keys ? { status: "ok", datasets } : invalid
 }
 
+const PHOTO_TYPES = ["image/jpeg", "image/png"]
+function photoCopy(raw: unknown): EntryPhotoCopy | null {
+  return object(raw) && typeof raw.sha256 === "string" && /^[0-9a-f]{64}$/.test(raw.sha256) && version(raw.width) && version(raw.height) ? { sha256: raw.sha256, width: raw.width, height: raw.height } : null
+}
+const MAX_PHOTOS = 10
+/** A photo that cannot be read, or one too many, is null and never left out in silence. */
+export function entryPhotos(raw: unknown): (EntryPhoto | null)[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw)) return [null]
+  return raw.slice(0, MAX_PHOTOS + 1).map((item, index) => {
+    const large = object(item) && photoCopy(item.large), small = object(item) && photoCopy(item.small)
+    return index < MAX_PHOTOS && object(item) && large && small && PHOTO_TYPES.includes(item.media_type as string) ? { alt: typeof item.alt === "string" ? item.alt.trim().slice(0, 300) : "", media_type: item.media_type as string, large, small } : null
+  })
+}
+
+/** One that cannot be read shows nothing, and its rows can still not be decided about one by one. */
+function waitingSet(raw: unknown): WaitingSet | undefined {
+  if (!object(raw)) return undefined
+  return { digest: typeof raw.digest === "string" ? raw.digest : "", waiting: Number.isSafeInteger(raw.waiting) ? raw.waiting as number : 0, hidden: raw.hidden === true, earlier_shown: raw.earlier_shown === true, ...((raw.refresh === "running" || raw.refresh === "failed") && { refresh: raw.refresh }) }
+}
+
 /** Project only the reader-safe wire fields. No raw actor, chat or run identity crosses the frame. */
 export function parseDashboardCollection(raw: unknown, collection: string, codeVersion: number): DashboardCollection | null {
   if (!object(raw) || raw.collection !== collection || raw.code_version !== codeVersion || !version(codeVersion) || !Array.isArray(raw.documents) || raw.documents.length > 4096) return null
@@ -90,10 +129,14 @@ export function parseDashboardCollection(raw: unknown, collection: string, codeV
     if (!object(item) || !dashboardName(item.id) || ids.has(item.id) || !version(item.version) || !object(item.value) || typeof item.updated_at !== "string" || item.updated_at.length > 64 || !Number.isFinite(Date.parse(item.updated_at))) return null
     ids.add(item.id)
     const kind = item.source_kind === "human" || item.source_kind === "agent" ? item.source_kind : "unknown"
+    const by = object(item.author) ? item.author : null
+    const author = by?.kind === "agent" ? { name: "", kind: "agent" as const } : by?.kind === "member" && typeof by.name === "string" && by.name && by.name.length <= 400 ? { name: by.name, kind: "member" as const } : undefined
+    const photos = entryPhotos(item.photos)
     documents.push({ id: item.id, version: item.version, value: item.value, updated_at: item.updated_at,
-      source_kind: kind, source_label: typeof item.source_label === "string" && item.source_label.length <= 80 ? item.source_label : kind === "agent" ? "Agent" : kind === "human" ? "Person" : "Unknown source" })
+      source_kind: kind, source_label: typeof item.source_label === "string" && item.source_label.length <= 80 ? item.source_label : kind === "agent" ? "Agent" : kind === "human" ? "Person" : "Unknown source", ...(author && { author }), ...(photos.length > 0 && { photos }), ...(typeof item.photos_shown === "boolean" && { photos_shown: item.photos_shown }), ...(item.older_waiting === true && { older_waiting: true }), ...(item.earlier_shown === true && { earlier_shown: true }), ...(item.kept_hidden === true && { kept_hidden: true }) })
   }
-  return { collection, code_version: codeVersion, documents: documents.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0) }
+  const set = waitingSet(raw.waiting_set)
+  return { collection, code_version: codeVersion, documents: documents.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0), ...(raw.can_show_photos === true && { can_show_photos: true }), ...(raw.has_clients === true && { has_clients: true }), ...(set && { waiting_set: set }) }
 }
 
 /** Closure-free, host-owned code serialized into the opaque frame after sanitization. */

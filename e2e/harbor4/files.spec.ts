@@ -130,6 +130,11 @@ test.describe("Harbor 4 Files explorer", () => {
     const fallback = page.getByTestId("chat-attachment-fallback")
     await expect(craft.or(fallback)).toBeVisible({ timeout: 30_000 })
     if (await craft.isVisible()) {
+      // A drawing or a design opens to read first; Edit opens its editor.
+      const edit = craft.getByRole("button", { name: "Edit", exact: true })
+      const editor = craft.locator("iframe, [data-testid=native-editor]").first()
+      await expect(edit.or(editor).first()).toBeVisible({ timeout: 60_000 })
+      if (await edit.isVisible()) await edit.click()
       await expect(craft.locator("iframe, [data-testid=native-editor]").first()).toBeVisible({ timeout: 60_000 })
       await expect(craft.getByRole("button", { name: /Share as artifact/ })).toBeVisible()
       // Read only: nothing is shared. Back to the files.

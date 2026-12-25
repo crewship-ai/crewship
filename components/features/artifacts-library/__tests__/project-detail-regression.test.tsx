@@ -1,17 +1,18 @@
 // UI lifecycle tests use a cipher seam (as in artifact-viewer-panel.test.tsx);
 // real-browser tests cover draft encryption and server admission.
-vi.mock("@/hooks/use-workspace", async original => ({ ...await original<object>(), useWorkspace: () => ({ workspaceId: "ws1", role: "ADMIN", capabilities: null, loading: false }) }))
+vi.mock("@/hooks/use-workspace", async original => ({ ...await original<object>(), useWorkspace: () => ({ workspaceId: "ws1", role: state.role, capabilities: null, loading: false }) }))
 vi.mock("@/lib/local-draft-seal", () => ({
  createLocalDraftCipher: async () => ({ seal: async (text: string) => text, open: async (text: string) => text, close() {} }),
  forgetLocalDraftPage() {}, isSealedLocalDraft: () => true, LocalDraftReadRevoked: class extends Error {},
 }))
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "@/components/features/chat/artifact-context/projects/types"
 import type { PageView } from "@/hooks/use-pages"
 
 const state = vi.hoisted(() => ({
   projects: true,
+  role: "ADMIN",
   pages: [] as PageView[],
   snapshot: undefined as ArtifactProjectSnapshot | undefined,
   error: null as Error | null,
@@ -64,6 +65,10 @@ vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-proje
 import { toPageView } from "@/hooks/use-pages"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ArtifactsLibrary } from "../artifacts-library"
+import { fetchLater } from "../later"
+
+// Here already, as after a moment on the library; later.test.tsx covers the wait.
+beforeAll(async () => { await fetchLater() })
 const withQuery = (ui: React.ReactElement) => <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{ui}</QueryClientProvider>
 
 const saved: ArtifactComment = {
@@ -88,7 +93,7 @@ beforeEach(() => {
   state.refetch.mockReset().mockImplementation(async () => ({ data: state.snapshot, error: state.error }))
   state.comment.mockReset().mockImplementation((_body: unknown, callbacks: { onSuccess: (comment: ArtifactComment) => void }) => callbacks.onSuccess(saved))
 })
-afterEach(() => { cleanup(); state.projects = true; vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); state.projects = true; state.role = "ADMIN"; vi.unstubAllGlobals() })
 vi.mock("@/hooks/use-artifact-project", () => ({ useArtifactProject: () => ({
   query: { data: state.snapshot }, restore: {}, share: {}, comment: {}, save: {},
 }) }))
@@ -262,4 +267,32 @@ it.each([390, 1440])("shows the missing domain directly in the hosted library at
   expect(await screen.findByRole("dialog", { name: "Status" })).toHaveTextContent("CREWSHIP_PAGE_RUNTIME_ORIGIN")
   expect(screen.queryByTitle("Artifact preview")).toBeNull()
   expect(screen.queryByText("Edit source")).toBeNull()
+})
+
+// People with Edit have no Share, where the list used to be alone.
+it.each([
+  ["a person with Edit", { can_write: true, can_share: false }, true],
+  ["a reader", { can_write: false, can_share: false }, false],
+])("offers what clients sent to %s: %o", async (_who, rights, offered) => {
+  state.role = "MEMBER"
+  state.pages = [toPageView({ id: "page-1", slug: "launch", name: "Launch", owner: "user/someone-else", artifact_kind: "project" })]
+  const content = JSON.stringify({ schema_version: 1, title: "Garden", screens: [{ id: "a", title: "A", blocks: [{ id: "h", type: "heading", text: "Hello", level: 1 }] }] })
+  state.snapshot = { ...state.snapshot!, ...rights, can_restore: false, can_send_to_agent: false, manifest: { version: 3, entrypoint: "app.json", files: [{ path: "app.json", media_type: "application/json", content }] } }
+  const asked: string[] = []
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (String(url).includes("client-links")) asked.push(String(url))
+    return new Response(JSON.stringify(String(url).includes("client-links") ? { email_configured: false, links_enabled: true, standing: "edit", clients: [{ id: "c1", name: "Jana", state: "active", expires_at: "2027-01-21T00:00:00Z", answers_closed: false, has_code: false, devices: 1 }] } : {}))
+  }))
+  open()
+  await screen.findByRole("heading", { name: "Hello" })
+  expect(screen.queryByRole("button", { name: "Share" })).toBeNull()
+  if (!offered) {
+    await menuItem("Copy link")
+    expect(screen.queryByRole("menuitem", { name: "Client answers" })).toBeNull()
+    return expect(asked).toEqual([])
+  }
+  await waitFor(() => expect(asked).toHaveLength(1))
+  fireEvent.click(await menuItem("Client answers"))
+  expect(await screen.findByRole("button", { name: "Answers and messages: Jana" })).toBeVisible()
+  expect(screen.queryByRole("button", { name: /Revoke|New link|Close answers|Delete client/ })).toBeNull()
 })

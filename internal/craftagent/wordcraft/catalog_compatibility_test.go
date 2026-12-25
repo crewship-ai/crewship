@@ -16,14 +16,14 @@ func TestCatalogRequiresEveryWordPlanCommand(t *testing.T) {
 	policy := craftagent.MustPolicy(App)
 	complete := map[string]string{}
 	for _, spec := range tools {
-		for _, id := range spec.engine {
+		for _, id := range spec.commands() {
 			complete[id] = ""
 		}
 	}
 	for _, pt := range policy.Tools {
 		spec := tools[pt.Name]
 		t.Run(pt.Name, func(t *testing.T) {
-			for _, missing := range append([]string{""}, spec.engine...) {
+			for _, missing := range append([]string{""}, spec.commands()...) {
 				id := missing
 				if id == "" {
 					id = "complete"

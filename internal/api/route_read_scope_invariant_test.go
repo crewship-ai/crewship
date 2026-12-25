@@ -160,6 +160,11 @@ var readRoutesWithoutWorkspace = map[string]string{
 	// What keeps it honest is that the token names exactly one page: the handler
 	// reads that page's workspace, serves only the panels a HUMAN marked public,
 	// and strips provenance. The scope is narrower than a workspace, not wider.
+	"GET /api/v1/client/{id}/app":            "client link: the cookie of one recipient names one App, checked in the transaction; there is no session to scope from",
+	"GET /api/v1/client/{id}/data":           "client link: the cookie of one recipient names one App, checked in the transaction; there is no session to scope from",
+	"GET /api/v1/client/{id}/files/{sha256}": "client link: the cookie of one recipient names one App, checked in the transaction; there is no session to scope from",
+	"GET /api/v1/client/{id}/forms/{form}":   "client link: the cookie of one recipient names one App, checked in the transaction; there is no session to scope from",
+	"GET /api/v1/client/{id}/messages":       "client link: the cookie of one recipient names one App, checked in the transaction; there is no session to scope from",
 	"GET /api/v1/public/pages/{token}": "public link: the token names one page and resolves its own workspace; " +
 		"there is no session to scope from (§7.3.1)",
 
@@ -172,6 +177,7 @@ var readRoutesWithoutWorkspace = map[string]string{
 	"GET /api/v1/provider-logins/device/{deviceId}": "polls the caller's own device-code sign-in; the row is read by (id, user_id) and any other id is a 404 (#2428)",
 	"GET /api/v1/ws-token":                          "mints a websocket token for the caller",
 	"GET /api/v1/me/preferences":                    "caller's own preferences",
+	"GET /api/v1/artifact-addresses/{name}":         "a short address names one artifact and its workspace; the handler joins the caller's membership there and checks the right to read it",
 	"GET /api/v1/onboarding/status":                 "per-user onboarding progress",
 	"GET /api/v1/users/{id}/avatar":                 "avatar blob; no tenant rows",
 	"GET /api/v1/workspaces/{workspaceId}/logo":     "logo blob; no tenant rows (drawn to instance admins and in the switcher)",

@@ -60,6 +60,9 @@ type VersionRequest struct {
 	EntryPoint  string                 `json:"entry_point"`
 	Files       map[string]VersionFile `json:"files"`
 	Message     string                 `json:"message,omitempty"`
+	// Attached are the files a first version starts with. Later versions keep
+	// theirs and change them through ApplyFiles.
+	Attached []AttachedFile `json:"-"`
 
 	// Record, when set, runs on the saving transaction after the new version is
 	// inserted and before the commit, with that version's receipt. Its error
@@ -160,7 +163,7 @@ func NewVersionStore(db *sql.DB, opts VersionOptions) *VersionStore {
 		opts.MaxAttachedVersionBytes = 256 << 20
 	}
 	if opts.MaxAttachedHistoryBytes <= 0 {
-		opts.MaxAttachedHistoryBytes = 1 << 30
+		opts.MaxAttachedHistoryBytes = maxAttachedHistoryBytes
 	}
 	return &VersionStore{db: db, opts: opts}
 }
@@ -399,6 +402,12 @@ func readStoredManifest(ctx context.Context, tx *sql.Tx, k VersionKey, version i
 	return m, err
 }
 
+// ReadVersionTx reads one version inside the caller's transaction. It checks no
+// access: the caller has done so in the same transaction.
+func ReadVersionTx(ctx context.Context, tx *sql.Tx, k VersionKey, version int64) (VersionManifest, error) {
+	return readVersion(ctx, tx, k, version)
+}
+
 func readVersion(ctx context.Context, tx *sql.Tx, k VersionKey, version int64) (out VersionManifest, err error) {
 	var raw []byte
 	out.Version = version
@@ -547,6 +556,10 @@ func (s *VersionStore) publish(ctx context.Context, tx *sql.Tx, k VersionKey, r 
 	if err = checkSourcesAgainstFiles(ctx, tx, k, filesFrom, m.Files); err != nil {
 		return VersionReceipt{}, err
 	}
+	attached, err := s.firstFiles(ctx, tx, k, latest, r.Attached, m.Files)
+	if err != nil {
+		return VersionReceipt{}, err
+	}
 	raw, err := json.Marshal(m)
 	if err != nil {
 		return VersionReceipt{}, err
@@ -589,6 +602,9 @@ func (s *VersionStore) publish(ctx context.Context, tx *sql.Tx, k VersionKey, r 
 		return VersionReceipt{}, err
 	}
 	if err = carryVersionFiles(ctx, tx, k, filesFrom, version); err != nil {
+		return VersionReceipt{}, err
+	}
+	if err = insertVersionFiles(ctx, tx, k, version, attached); err != nil {
 		return VersionReceipt{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO artifact_version_heads(workspace_id,page_id,latest_version,shared_version,content_type) VALUES(?,?,?,0,?) ON CONFLICT(workspace_id,page_id) DO UPDATE SET latest_version=excluded.latest_version`, k.WorkspaceID, k.PageID, version, s.opts.ContentType); err != nil {

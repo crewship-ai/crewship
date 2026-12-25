@@ -49,6 +49,7 @@ function route(url:string):Route{
  if(url.includes('craft/lease'))return 'lease'
  if(url.includes('craft/events'))return 'events'
  if(url.includes('craft/proposals'))return 'proposals'
+ if(url.includes('craft/document/versions'))return 'other'
  if(url.includes('craft/document/'))return 'save'
  if(url.includes('craft/document'))return 'document'
  return 'other'
@@ -206,12 +207,24 @@ describe('Restore',()=>{
   await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
   fireEvent.click(screen.getByRole('button',{name:'Restore'}))
   await advance(2_000)
-  expect(m.confirmNewer).toHaveBeenCalledWith('1','2');expect(saves()).toBe(0);expect(server.count('action')).toBe(0)
+  expect(m.confirmNewer).toHaveBeenCalledWith('1','2','unknown');expect(saves()).toBe(0);expect(server.count('action')).toBe(0)
   expect(screen.getByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
   m.confirmNewer.mockResolvedValue(true);leaseNow=mineLease
   fireEvent.click(screen.getByRole('button',{name:'Restore my changes'}))
   await settle(()=>saves()>0&&journal.discardRecovered.mock.calls.length>0)
   expect(saves()).toBe(1);expect(journal.discardRecovered).toHaveBeenCalledWith(row)
+ })
+ it('says that history is turned off when it asks, and asks once however often Restore is clicked',async()=>{
+  leaseNow=vacant;docVersion='2';const row=kept();m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
+  const answer=m.server
+  m.server=async(input,init)=>String(input).includes('/document/versions?')?new Response('{"error":"native version history is not enabled","code":"version_history_off"}',{status:404}):answer(input,init)
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  const button=screen.getByRole('button',{name:'Restore'})
+  fireEvent.click(button);fireEvent.click(button)
+  await settle(()=>m.confirmNewer.mock.calls.length>0)
+  await advance(500)
+  expect(m.confirmNewer.mock.calls).toEqual([['1','2','off']])
  })
  it('asks again when somebody saved while the person decided, and saves nothing on No',async()=>{
   leaseNow=vacant;docVersion='2';const row=kept();m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
@@ -221,7 +234,7 @@ describe('Restore',()=>{
   m.confirmNewer.mockImplementationOnce(async()=>{docVersion='3';return true}).mockResolvedValueOnce(false)
   fireEvent.click(screen.getByRole('button',{name:'Restore'}))
   await settle(()=>m.confirmNewer.mock.calls.length>1)
-  expect(m.confirmNewer.mock.calls).toEqual([['1','2'],['1','3']])
+  expect(m.confirmNewer.mock.calls).toEqual([['1','2','unknown'],['1','3','unknown']])
   await advance(2_000)
   expect(saves()).toBe(0);expect(journal.discardRecovered).not.toHaveBeenCalled()
  })
@@ -241,7 +254,7 @@ describe('Restore',()=>{
   expect(m.port.mock.calls.length).toBeGreaterThan(readers)
   await act(async()=>{answer(true)})
   await settle(()=>saves()>0&&journal.discardRecovered.mock.calls.length>0)
-  expect(m.confirmNewer.mock.calls).toEqual([['1','2'],['1','3']])
+  expect(m.confirmNewer.mock.calls).toEqual([['1','2','unknown'],['1','3','unknown']])
   expect(saves()).toBe(1);expect(journal.discardRecovered).toHaveBeenCalledWith(row)
  })
  it('does not ask again, and saves nothing, when giving the edit access back was not confirmed',async()=>{
@@ -333,13 +346,15 @@ describe('back after a lost network with nothing unsaved',()=>{
   expect(options.at(-1)?.scope.baseVersion).toBe('2')
   expect(saves()).toBe(0)
  })
+ // The lease is back before its editor has opened: editing is back once that editor takes input.
+ const unlocked=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===false&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/}))
  it('takes the editing back by itself, without a save',async()=>{
   await edit()
   await offlineClean()
   leaseNow=vacant
   await comeBack()
   leaseNow=mineLease
-  await settle(()=>server.count('action')>1&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})),600)
+  await settle(()=>server.count('action')>1&&unlocked(),600)
   expect(server.count('action')).toBe(2)
   expect(screen.getByRole('button',{name:/^(Stop editing|Done)$/})).toBeInTheDocument()
   expect((m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]).toBe(false)
@@ -363,7 +378,7 @@ describe('back after a lost network with nothing unsaved',()=>{
   expect(barText()).not.toContain('View only')
   expect(screen.queryByText(/Your earlier session ends in a moment/)).toBeNull()
   expect(screen.queryByRole('button',{name:/^(Take over editing|Edit)$/})??{disabled:true}).toHaveProperty('disabled',true)
-  await settle(()=>Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})),1_200)
+  await settle(()=>unlocked(),1_200)
   expect(screen.getByRole('button',{name:/^(Stop editing|Done)$/})).toBeInTheDocument()
   expect(refused,'nothing is asked before the earlier session lapsed').toBe(0)
   expect(server.count('action')-actions).toBe(1)

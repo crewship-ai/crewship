@@ -1,6 +1,6 @@
 // Package craftapps holds the instance administrator's policy for the
 // bundled Craft applications (see registry.go: Word = WordCraft, Sheet = GridCraft,
-// PDF, CAD and FigCraft) and the
+// PDF, CAD, FigCraft and Presentation = DeckCraft) and the
 // separate switch for agents working in them (#5315).
 //
 // The policy is a desired state, stored in the database, that takes effect on

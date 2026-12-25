@@ -1,0 +1,65 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "part": "Roles and crews",
+        "does": "Who sees and changes what, checked on every request.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "part": "Approvals",
+        "does": "Steps that wait for a person.",
+        "state": "Early"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "part": "Vault",
+        "does": "Passwords and keys, encrypted.",
+        "state": "Early"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "part": "Keeper",
+        "does": "A second model that judges whether an agent needs a secret it asks for. Off until you turn it on.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "part": "Activity",
+        "does": "A signed record of what agents and people did.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r06",
+      "ifVersion": 0,
+      "value": {
+        "order": 6,
+        "part": "Costs",
+        "does": "What each question to a paid model cost.",
+        "state": "Early"
+      }
+    }
+  ]
+}

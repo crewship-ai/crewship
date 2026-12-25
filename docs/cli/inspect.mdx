@@ -39,6 +39,12 @@ Requires an authenticated session and a selected workspace (`requireAuthAndWorks
   command (exit code `3`), rather than a bare `404`.
 </Note>
 
+Chat, scheduled, webhook, assignment and peer runs all journal their tool calls
+as `run.agent_span` entries, which the footer counts. Scheduled, webhook,
+assignment and peer runs made before this was added have none, so their footer
+shows `tool calls: 0`. A failed or refused call also shows its cause when it is
+known.
+
 ## Flags
 
 | Flag | Default | Purpose |

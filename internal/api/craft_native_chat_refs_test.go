@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -136,6 +137,43 @@ func TestChatArtifactRefsListASheetOpenedFromAFileInTheChat(t *testing.T) {
 	code, second := s.chatRefs(s.f.a.ChatID, first.NextCursor, "1")
 	if code != 200 || len(second.Refs) != 1 || second.Refs[0].PageID != "sheet-upload" {
 		t.Fatalf("second %d %+v", code, second)
+	}
+}
+
+// What an agent made in the chat is listed once its first version is stored, and once only when a
+// message attaches it later. A design connected to the chat was not made there.
+func TestChatArtifactRefsListWhatAnAgentMadeInTheChat(t *testing.T) {
+	s := newChatRunScenario(t, true)
+	origin := func(page, message string) {
+		s.seedSheet(page, s.f.a.HumanUserID)
+		mustExec(t, s.f.rig.db, `INSERT INTO artifact_project_origins(page_id,workspace_id,human_user_id,chat_id,agent_id,message_id,created_at) VALUES(?,?,?,?,?,?,?)`,
+			page, s.f.a.WorkspaceID, s.f.a.HumanUserID, s.f.a.ChatID, s.f.a.AgentID, message, "2026-12-23T10:00:00.000Z")
+	}
+	origin("made-ready", "m1")
+	origin("made-preparing", "m1")
+	origin("connected", "")
+	for page, state := range map[string]string{"made-ready": "ready", "made-preparing": "preparing"} {
+		mustExec(t, s.f.rig.db, `INSERT INTO craft_agent_created_documents(page_id,workspace_id,run_id,request_id,params_sha256,application,state,created_at) VALUES(?,?,'run-refs',?,?,'gridcraft',?,?)`,
+			page, s.f.a.WorkspaceID, page, strings.Repeat("a", 64), state, "2026-12-23T10:00:00.000Z")
+	}
+	code, page := s.chatRefs(s.f.a.ChatID, "", "100")
+	if code != 200 || len(page.Refs) != 1 || page.Refs[0].PageID != "made-ready" || page.Refs[0].Source != "created" || page.Refs[0].MessageID != "" {
+		t.Fatalf("created %d %+v", code, page)
+	}
+	s.attachOnly("made-ready")
+	if code, page = s.chatRefs(s.f.a.ChatID, "", "100"); code != 200 || len(page.Refs) != 1 || page.Refs[0].Source != "message" {
+		t.Fatalf("attached %d %+v", code, page)
+	}
+	// Someone else's private page is not listed, whatever the origin says.
+	other := s.f.rig.adminID
+	if other == s.f.a.HumanUserID {
+		other = s.f.rig.userID
+	}
+	mustExec(t, s.f.rig.db, `UPDATE workspace_members SET role='MEMBER' WHERE workspace_id=? AND user_id=?`, s.f.a.WorkspaceID, s.f.a.HumanUserID)
+	mustExec(t, s.f.rig.db, `UPDATE craft_agent_created_documents SET state='ready' WHERE page_id='made-preparing'`)
+	mustExec(t, s.f.rig.db, `UPDATE pages SET owner_user_id=? WHERE id='made-preparing'`, other)
+	if code, page = s.chatRefs(s.f.a.ChatID, "", "100"); code != 200 || len(page.Refs) != 1 || page.Refs[0].PageID != "made-ready" {
+		t.Fatalf("hidden %d %v", code, refPages(page))
 	}
 }
 

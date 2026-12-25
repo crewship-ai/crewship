@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 5984a110..d8d53d58 100644
+index 5984a110..08b1c43b 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -3068,9 +3068,11 @@ dependencies = [
@@ -14,6 +14,14 @@ index 5984a110..d8d53d58 100644
  ]
  
  [[package]]
+@@ -3087,6 +3089,7 @@ dependencies = [
+  "craft-xls",
+  "craft-xlsx",
+  "craft-xml",
++ "gridcraft-calc",
+  "gridcraft-core",
+  "gridcraft-formula",
+  "gridcraft-functions",
 diff --git a/README.md b/README.md
 index 9e624bc0..c94c614a 100644
 --- a/README.md
@@ -133,7 +141,7 @@ index 83c45d0f..8e353d65 100644
 +[dev-dependencies]
 +zip = { workspace = true }
 diff --git a/apps/gridcraft-cli/src/main.rs b/apps/gridcraft-cli/src/main.rs
-index d0497572..67b2c21f 100644
+index d0497572..95d647e6 100644
 --- a/apps/gridcraft-cli/src/main.rs
 +++ b/apps/gridcraft-cli/src/main.rs
 @@ -2,11 +2,11 @@
@@ -333,12 +341,12 @@ index d0497572..67b2c21f 100644
      }
      for (name, range) in &a.opts {
          if name == "print" {
-@@ -559,7 +643,25 @@ fn functions(args: &[String]) -> Result<(), String> {
+@@ -559,7 +643,31 @@ fn functions(args: &[String]) -> Result<(), String> {
  /// started with `gridcraft --control PORT`). JSON-RPC on stdin/stdout; logs on stderr.
  fn mcp(args: &[String]) -> Result<(), String> {
      use gridcraft_mcp::{Backend, Headless, Remote, Server, control_addr};
 -    let a = Args::parse(args, &["connect", "in", "sample"], &[])?;
-+    let a = Args::parse(args, &["connect", "in", "sample"], &["saved-values", "crewship-hosted"])?;
++    let a = Args::parse(args, &["connect", "in", "sample"], &["saved-values", "crewship-hosted", "crewship-structural"])?;
 +    if a.has("crewship-hosted") {
 +        a.no_extra(0)?;
 +        let path = a.opt("in").ok_or("hosted mode requires a workbook")?;
@@ -354,13 +362,19 @@ index d0497572..67b2c21f 100644
 +        exec(&mut session, "file.open", json!({
 +            "path": path, "calculate": false, "autoFit": false, "preservePackage": true,
 +        }))?;
-+        let backend = gridcraft_mcp::hosted::CrewshipBackend::new(session, format).map_err(str::to_string)?;
++        // PROTOTYPE (variant C): --crewship-structural adds the official structural tools.
++        let backend = if a.has("crewship-structural") {
++            gridcraft_mcp::hosted::CrewshipBackend::new_structural(session, format)
++        } else {
++            gridcraft_mcp::hosted::CrewshipBackend::new(session, format)
++        }
++        .map_err(str::to_string)?;
 +        return gridcraft_mcp::hosted::serve(backend, std::io::stdin().lock(), std::io::stdout().lock()).map_err(|e| e.to_string());
 +    }
      a.no_extra(0)?;
      let backend: Box<dyn Backend> = match a.opt("connect") {
          Some(c) => {
-@@ -571,7 +673,22 @@ fn mcp(args: &[String]) -> Result<(), String> {
+@@ -571,7 +679,22 @@ fn mcp(args: &[String]) -> Result<(), String> {
          }
          None => {
              let session = match (a.opt("in"), a.opt("sample")) {
@@ -384,7 +398,7 @@ index d0497572..67b2c21f 100644
                  (None, Some(name)) => {
                      let mut s = Session::new();
                      exec(&mut s, "file.new", json!({"sample": name}))?;
-@@ -608,11 +725,33 @@ fn send(args: &[String]) -> Result<(), String> {
+@@ -608,11 +731,33 @@ fn send(args: &[String]) -> Result<(), String> {
      Ok(())
  }
  
@@ -2612,10 +2626,10 @@ index 00000000..55f4931c
 +}
 diff --git a/apps/gridcraft-web/src/port_host.rs b/apps/gridcraft-web/src/port_host.rs
 new file mode 100644
-index 00000000..5edac9ef
+index 00000000..6d0620b9
 --- /dev/null
 +++ b/apps/gridcraft-web/src/port_host.rs
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,405 @@
 +//! `?host=port&parent_origin=<canonical HTTP(S) origin>`: a sandboxed, opaque editor frame
 +//! bound to its embedding page over one private `MessagePort` (mooring protocol 2).
 +//!
@@ -2637,6 +2651,10 @@ index 00000000..5edac9ef
 +//!   the archived save. A changed live revision returns `stale_revision` without replay.
 +//! - `adopt-merged {requestId, captureId, document, captureRevision, version, contentHash, bytes,
 +//!   agentRanges, headRanges}` answers `merged-adopted`. Both range lists are required.
++//! - `adopt-version {requestId, document, version, bytes}` answers `version-adopted {requestId,
++//!   document, revision, savedRevision, dirty}`: the host's next version, made from the saved one
++//!   by an official structural command, becomes the saved version under the person's unsaved
++//!   cells. Anything but the writer's structural classes is refused `not_replayable`.
 +//! - `presence {document, actors, reducedMotion, truncated?}` paints an advisory snapshot.
 +//!   `truncated` may be set when the host sends a subset of the activity ranges.
 +//! - `changed {document, revision, dirty}`, `dirty {dirty}`, `closed {}`, `edit-attempt`,
@@ -3019,10 +3037,10 @@ index 00000000..5edac9ef
 +}
 diff --git a/apps/gridcraft-web/src/port_protocol.rs b/apps/gridcraft-web/src/port_protocol.rs
 new file mode 100644
-index 00000000..76e48a04
+index 00000000..9be06562
 --- /dev/null
 +++ b/apps/gridcraft-web/src/port_protocol.rs
-@@ -0,0 +1,698 @@
+@@ -0,0 +1,710 @@
 +//! Mooring protocol 2 on the private port: the exact shape of every message a host sends,
 +//! checked before anything acts on it, and the editor's ledger of saves awaiting the host.
 +//!
@@ -3064,6 +3082,9 @@ index 00000000..76e48a04
 +        request_id: String, capture_id: String, document: String, capture_revision: String,
 +        version: String, content_hash: String, bytes: usize, agent_ranges: Vec<SheetRange>, head_ranges: Vec<SheetRange>,
 +    },
++    /// The host's next stored version, made from the saved one by an official structural command
++    /// (Crewship variant C2): taken as the new saved version under the person's unsaved cells.
++    AdoptVersion { request_id: String, document: String, version: String, bytes: usize },
 +    ExecuteAgent { request_id: String, commands: String, base_revision: String, capture_revision: Option<u64> },
 +    Presence { document: String, actors: Vec<PresenceActor>, reduced_motion: bool },
 +    Open { request_id: String, name: String, bytes: usize, calculate: bool, auto_fit: bool },
@@ -3114,6 +3135,7 @@ index 00000000..76e48a04
 +            ("captureRevision", Str, true), ("version", Version, true), ("contentHash", Str, true),
 +            ("bytes", Bytes, true), ("agentRanges", List, true), ("headRanges", List, true),
 +        ],
++        "gridcraft:adopt-version" => &[("requestId", Str, true), ("document", Str, true), ("version", Version, true), ("bytes", Bytes, true)],
 +        "gridcraft:presence" => &[
 +            ("document", Str, true), ("actors", List, true), ("reducedMotion", Bool, true), ("truncated", Bool, false),
 +        ],
@@ -3198,6 +3220,14 @@ index 00000000..76e48a04
 +            Inbound::AdoptMerged {
 +                request_id, capture_id, document, capture_revision, version, content_hash, bytes: *bytes, agent_ranges, head_ranges,
 +            }
++        }
++        "gridcraft:adopt-version" => {
++            let (document, version) = (s("document"), s("version"));
++            let Some(Field::Bytes(bytes)) = get("bytes") else { return Err("adopt-version: expected workbook bytes.".into()) };
++            if !is_decimal(&document) || !is_decimal(&version) {
++                return Err("adopt-version: document and version are decimal ids.".into());
++            }
++            Inbound::AdoptVersion { request_id, document, version, bytes: *bytes }
 +        }
 +        "gridcraft:open" => {
 +            let name = s("name");
@@ -3723,10 +3753,10 @@ index 00000000..76e48a04
 +}
 diff --git a/apps/gridcraft-web/src/port_session.rs b/apps/gridcraft-web/src/port_session.rs
 new file mode 100644
-index 00000000..0ed73d3a
+index 00000000..4d31ecc0
 --- /dev/null
 +++ b/apps/gridcraft-web/src/port_session.rs
-@@ -0,0 +1,1409 @@
+@@ -0,0 +1,1641 @@
 +//! The editor's side of mooring protocol 2 on the private port, apart from JavaScript: what
 +//! each host message does to the app and what the editor answers. `port_host` only moves these
 +//! messages across the `MessagePort`.
@@ -3819,6 +3849,7 @@ index 00000000..0ed73d3a
 +        request_id: String, capture_id: String, document: String, capture_revision: String,
 +        version: String, content_hash: String, bytes: Vec<u8>, agent_ranges: Vec<port_protocol::SheetRange>, head_ranges: Vec<port_protocol::SheetRange>,
 +    },
++    AdoptVersion { request_id: String, document: String, version: String, bytes: Vec<u8> },
 +    ExecuteAgent { request_id: String, commands: String, base_revision: String, capture_revision: Option<u64> },
 +    Open { request_id: String, name: String, bytes: Vec<u8>, calculate: bool, auto_fit: bool },
 +    Save { request_id: String, announce: bool },
@@ -3874,7 +3905,7 @@ index 00000000..0ed73d3a
 +            vec![("version", s(env!("CARGO_PKG_VERSION"))), ("accessProtocol", Value::Num(1.0)), ("readOnly", Value::Bool(self.access.read_only()))];
 +        fields.push(("capabilities", Value::Addresses(vec![
 +            "merge-capture-v1".into(), "agent-wins-v1".into(), "presence-v1".into(),
-+            "agent-capture-fence-v1".into(), "head-ranges-v1".into(),
++            "agent-capture-fence-v1".into(), "head-ranges-v1".into(), "adopt-version-v1".into(),
 +        ])));
 +        if let Some(build) = build_identity(option_env!("CRAFT_SOURCE_COMMIT"), option_env!("CRAFT_PATCH_SHA256")) {
 +            fields.push(("build", s(&build)));
@@ -3897,6 +3928,15 @@ index 00000000..0ed73d3a
 +                self.queue.push_back(Queued::Adopt {
 +                    request_id, capture_id, document, capture_revision, version, content_hash, bytes: bytes(), agent_ranges, head_ranges,
 +                });
++            }
++            Inbound::AdoptVersion { request_id, document, version, bytes: size } => {
++                if full || self.queue.iter().any(|event| matches!(event, Queued::AdoptVersion { .. })) {
++                    return vec![Out::error("version-adopted", &request_id, "busy", "A version already awaits adoption.")];
++                }
++                if size == 0 || size > 64 << 20 {
++                    return vec![Out::error("version-adopted", &request_id, "too_large", "The version exceeds the host file limit.")];
++                }
++                self.queue.push_back(Queued::AdoptVersion { request_id, document, version, bytes: bytes() });
 +            }
 +            Inbound::ExecuteAgent { request_id, commands, base_revision, capture_revision } => {
 +                if full {
@@ -3974,7 +4014,7 @@ index 00000000..0ed73d3a
 +
 +    #[cfg(target_arch = "wasm32")]
 +    pub fn has_remote_frame(&self) -> bool {
-+        self.pending_presence.is_some() || self.queue.iter().any(|item| matches!(item, Queued::Adopt { .. } | Queued::ExecuteAgent { .. }))
++        self.pending_presence.is_some() || self.queue.iter().any(|item| matches!(item, Queued::Adopt { .. } | Queued::AdoptVersion { .. } | Queued::ExecuteAgent { .. }))
 +    }
 +
 +    /// After each frame: runs the queued requests and reports changes.
@@ -3989,6 +4029,9 @@ index 00000000..0ed73d3a
 +                Queued::Save { request_id, announce } => out.extend(self.save(app, &request_id, announce)),
 +                Queued::Adopt { request_id, capture_id, document, capture_revision, version, content_hash, bytes, agent_ranges, head_ranges } => {
 +                    out.push(self.adopt(app, &request_id, &capture_id, &document, &capture_revision, &version, &content_hash, bytes, &agent_ranges, &head_ranges));
++                }
++                Queued::AdoptVersion { request_id, document, version, bytes } => {
++                    out.push(self.adopt_version_out(app, &request_id, &document, &version, bytes));
 +                }
 +                Queued::ExecuteAgent { request_id, commands, base_revision, capture_revision } => {
 +                    out.push(self.execute_agent(app, &request_id, &commands, &base_revision, capture_revision));
@@ -4260,6 +4303,50 @@ index 00000000..0ed73d3a
 +            ("version", s(version)), ("revision", s(&revision)), ("savedRevision", s(&saved_revision)),
 +            ("dirty", Value::Bool(crate::draft_state::dirty(app))),
 +        ])
++    }
++
++    /// `adopt-version`: answers `version-adopted {requestId, document, revision, savedRevision,
++    /// dirty}`, or an error whose code says why the editor kept what it has (`stale_base`, `busy`,
++    /// `not_replayable`, `open_failed`); the host then offers the version instead.
++    fn adopt_version_out(&mut self, app: &mut SheetApp, request_id: &str, document: &str, version: &str, bytes: Vec<u8>) -> Out {
++        let refuse = |code| Out::error("version-adopted", request_id, code, "The version could not be adopted safely.");
++        if !self.bound.as_ref().is_some_and(|b| b.document.to_string() == document)
++            || !app.session.active().is_some_and(|d| d.uid.to_string() == document)
++        {
++            return refuse("stale_base");
++        }
++        if let Err(code) = self.adopt_version(app, version, bytes) {
++            return refuse(code);
++        }
++        let saved_revision = self.bound.as_ref().map(|b| b.saved_revision.clone()).unwrap_or_default();
++        Out::new("version-adopted", vec![
++            ("requestId", s(request_id)), ("document", s(document)), ("revision", s(&self.revisions.revision())),
++            ("savedRevision", s(&saved_revision)), ("dirty", Value::Bool(crate::draft_state::dirty(app))),
++        ])
++    }
++
++    /// Adopt the host's next version, made by an official structural command from the saved
++    /// one, under the person's unsaved cell edits (`realtime::adopt_version`).
++    pub(crate) fn adopt_version(&mut self, app: &mut SheetApp, version: &str, bytes: Vec<u8>) -> Result<(), &'static str> {
++        let bound = self.bound.as_ref().filter(|b| !b.needs_reload).ok_or("stale_base")?;
++        let version_number = version.parse::<u64>().map_err(|_| "stale_base")?;
++        if version_number == 0 || bound.acknowledged.is_some_and(|old| version_number <= old) {
++            return Err("stale_base");
++        }
++        if self.held.replaying() || self.saves.len() != 0 {
++            return Err("busy");
++        }
++        let update = crate::realtime::adopt_version(app, &bound.name, bytes)?;
++        let doc = app.session.active_mut().ok_or("stale_base")?;
++        update.publish(doc);
++        self.revisions.observe(app);
++        let saved_revision = format!("saved-{}", self.revisions.revision());
++        if let Some(bound) = &mut self.bound {
++            bound.saved_revision = saved_revision;
++            bound.acknowledged = Some(version_number);
++            bound.refused = None;
++        }
++        Ok(())
 +    }
 +
 +    fn execute_agent(&mut self, app: &mut SheetApp, request_id: &str, commands: &str, base_revision: &str, capture_revision: Option<u64>) -> Out {
@@ -5060,6 +5147,181 @@ index 00000000..0ed73d3a
 +        assert_eq!(adopt(&mut port, &mut app, "capture-1", document, &hash, vec![range("B3")]).get("code"), Some(&s("stale_base")));
 +    }
 +
++    /// PROTOTYPE (variant C2, insert_chart end to end in the engine): the host runs the official
++    /// command on the saved version and writes it into the package (only new parts and three
++    /// insertions); the open editor adopts those bytes under the person's unsaved B2; the person's
++    /// save refreshes the chart's cached points; the file reopens with the chart; the agent's
++    /// change is undone as a new version from v1 with the person's later cells, without the chart.
++    #[test]
++    fn c2_insert_chart_adopted_under_unsaved_input_and_undone_as_a_version() {
++        use gridcraft_engine::core::Value as CellValue;
++        use gridcraft_engine::package_edit::{Allow, write_package_edits};
++        use std::io::Read;
++        let part = |bytes: &[u8], name: &str| -> Option<Vec<u8>> {
++            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
++            let mut f = zip.by_name(name).ok()?;
++            let mut out = Vec::new();
++            f.read_to_end(&mut out).unwrap();
++            Some(out)
++        };
++        let names = |bytes: &[u8]| -> Vec<String> {
++            zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap().file_names().map(|n| n.unwrap().into_owned()).collect()
++        };
++        // v1: the Sales table, written as a file.
++        let mut s = Session::new();
++        s.new_workbook();
++        let rows = [["Region", "Q1", "Q2", "Q3"], ["North", "120", "135", "150"], ["South", "90", "110", "105"], ["East", "70", "80", "95"], ["West", "140", "150", "155"]];
++        for (r, row) in rows.iter().enumerate() {
++            for (c, v) in row.iter().enumerate() {
++                let cell = format!("{}{}", (b'A' + c as u8) as char, r + 1);
++                s.execute("cell.set", json!({"cell": cell, "input": v})).unwrap();
++            }
++        }
++        let v1 = gridcraft_engine::io::save_bytes(&s.active().unwrap().wb, "Sales.xlsx").unwrap();
++
++        // The editor opens v1; the person types B2 = 999 and doesn't save.
++        let (mut port, mut app) = (PortSession::default(), app());
++        let opened = open(&mut port, &mut app, "Sales.xlsx", v1.clone(), false);
++        assert_eq!(opened.get("code"), None, "{opened:?}");
++        app.set_read_only(false);
++        app.run("cell.set", json!({"cell": "B2", "input": "999"})).unwrap();
++
++        // The host's worker: the official command on the saved version, written in place.
++        let mut host = Session::new();
++        host.import_bytes_with("Sales.xlsx", &v1, false, false).unwrap();
++        let sheet = host.active().unwrap().wb.sheets[0].name.clone();
++        host.execute("insert.chart", json!({"range": format!("'{sheet}'!A1:D5"), "type": "column", "title": "Sales 2026", "at": "H2"})).unwrap();
++        let doc = host.active().unwrap();
++        let base = doc.package_base.as_ref().unwrap();
++        let v2 = write_package_edits(&base.bytes, &base.model, &doc.wb, "xlsx", Allow::CHARTS).unwrap();
++        assert_eq!(v2.changed, ["[Content_Types].xml", "xl/worksheets/sheet1.xml"]);
++        assert_eq!(v2.added, ["xl/charts/chart1.xml", "xl/drawings/_rels/drawing1.xml.rels", "xl/drawings/drawing1.xml", "xl/worksheets/_rels/sheet1.xml.rels"]);
++        for name in names(&v1) {
++            if !v2.changed.contains(&name) {
++                assert_eq!(part(&v1, &name), part(&v2.bytes, &name), "{name} keeps its bytes");
++            }
++        }
++        let chart_v2 = String::from_utf8(part(&v2.bytes, "xl/charts/chart1.xml").unwrap()).unwrap();
++        assert!(chart_v2.contains("<c:v>120</c:v>"), "the chart caches the saved cells");
++        // Without the chart class the same change is refused, as today.
++        assert!(gridcraft_engine::package_edit::write_package_cells(&base.bytes, &base.model, &doc.wb, "xlsx").is_err());
++
++        // The editor adopts v2: chart in, the person's 999 still unsaved on top.
++        port.adopt_version(&mut app, "2", v2.bytes.clone()).unwrap();
++        let doc = app.session.active().unwrap();
++        assert_eq!(doc.wb.sheets[0].charts.len(), 1, "the chart is in the live workbook");
++        assert_eq!(doc.saved.sheets[0].charts.len(), 1, "and in the saved version");
++        assert_eq!(typed_cell(&app, "B2"), CellValue::Number(999.0));
++        assert!(crate::draft_state::dirty(&app), "the person's edit is still unsaved");
++        assert_eq!(&*app.session.active().unwrap().package_base.as_ref().unwrap().bytes, &v2.bytes[..]);
++        // An older or repeated version is refused.
++        assert_eq!(port.adopt_version(&mut app, "2", v2.bytes.clone()), Err("stale_base"));
++
++        // The person saves: B2 and the chart's cached points, nothing else.
++        let doc = app.session.active().unwrap();
++        let base = doc.package_base.as_ref().unwrap();
++        let v3 = write_package_edits(&base.bytes, &base.model, &doc.wb, "xlsx", Allow::CELLS).unwrap();
++        assert_eq!(v3.changed, ["xl/charts/chart1.xml", "xl/worksheets/sheet1.xml"]);
++        assert!(v3.added.is_empty());
++        let chart_v3 = String::from_utf8(part(&v3.bytes, "xl/charts/chart1.xml").unwrap()).unwrap();
++        assert!(chart_v3.contains("<c:v>999</c:v>") && !chart_v3.contains("<c:v>120</c:v>"), "{chart_v3}");
++        let strip = |x: &str| regex_lite_strip(x);
++        assert_eq!(strip(&chart_v2), strip(&chart_v3), "only the caches changed");
++        for name in names(&v2.bytes) {
++            if !v3.changed.contains(&name) {
++                assert_eq!(part(&v2.bytes, &name), part(&v3.bytes, &name), "{name} keeps its bytes");
++            }
++        }
++
++        // Reopened: the chart and the person's value.
++        let mut again = Session::new();
++        again.import_bytes_with("Sales.xlsx", &v3.bytes, false, false).unwrap();
++        let wb = &again.active().unwrap().wb;
++        assert_eq!(wb.sheets[0].charts.len(), 1);
++        assert_eq!(wb.sheets[0].charts[0].title.as_deref(), Some("Sales 2026"));
++
++        // Undo the agent: a new version from v1 with the person's later cells (v3's B2), no chart.
++        let mut undo = Session::new();
++        undo.import_bytes_with("Sales.xlsx", &v1, false, false).unwrap();
++        undo.execute("cell.set", json!({"cell": "B2", "input": "999"})).unwrap();
++        let doc = undo.active().unwrap();
++        let base = doc.package_base.as_ref().unwrap();
++        let v4 = write_package_edits(&base.bytes, &base.model, &doc.wb, "xlsx", Allow::CELLS).unwrap();
++        assert_eq!(v4.changed, ["xl/worksheets/sheet1.xml"]);
++        assert_eq!(names(&v4.bytes), names(&v1));
++        assert_eq!(part(&v4.bytes, "xl/worksheets/sheet1.xml"), part(&v3.bytes, "xl/worksheets/sheet1.xml").map(|x| {
++            String::from_utf8(x).unwrap().replace("<drawing xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"rId1\"/>", "").into_bytes()
++        }));
++    }
++
++    /// The host's message: a version with a column width made by the official command is adopted
++    /// under the person's unsaved cell; one with a cell format is refused and changes nothing.
++    #[test]
++    fn adopt_version_message_takes_a_column_width_and_refuses_a_format() {
++        use gridcraft_engine::core::Value as CellValue;
++        use gridcraft_engine::package_edit::{Allow, write_package_edits};
++        let mut book = Session::new();
++        book.new_workbook();
++        for (cell, v) in [("A1", "Region"), ("B1", "Q1"), ("A2", "North"), ("B2", "120")] {
++            book.execute("cell.set", json!({"cell": cell, "input": v})).unwrap();
++        }
++        let v1 = gridcraft_engine::io::save_bytes(&book.active().unwrap().wb, "Sales.xlsx").unwrap();
++        let (mut port, mut app) = (PortSession::default(), app());
++        let opened = open(&mut port, &mut app, "Sales.xlsx", v1.clone(), false);
++        let document = str_of(&opened, "document").to_owned();
++        app.set_read_only(false);
++        app.run("cell.set", json!({"cell": "B2", "input": "999"})).unwrap();
++
++        let host_version = |command: &str, params: serde_json::Value| {
++            let mut host = Session::new();
++            host.import_bytes_with("Sales.xlsx", &v1, false, false).unwrap();
++            host.execute(command, params).unwrap();
++            let doc = host.active().unwrap();
++            let base = doc.package_base.as_ref().unwrap();
++            write_package_edits(&base.bytes, &base.model, &doc.wb, "xlsx", Allow::STRUCTURAL).map(|e| e.bytes)
++        };
++        // A cell format is not a class the writer saves; a version made some other way is refused here too.
++        assert!(host_version("home.bold", json!({"range": "B2"})).is_err());
++        let width = host_version("home.columnWidth", json!({"cols": "B:B", "width": 140})).unwrap();
++
++        let mut bolded = Session::new();
++        bolded.import_bytes_with("Sales.xlsx", &v1, false, false).unwrap();
++        bolded.execute("home.bold", json!({"range": "A1"})).unwrap();
++        let styled = gridcraft_engine::io::save_bytes(&bolded.active().unwrap().wb, "Sales.xlsx").unwrap();
++        let adopt = |port: &mut PortSession, app: &mut SheetApp, id: &str, version: &str, bytes: Vec<u8>| {
++            let size = bytes.len();
++            let early = port.receive(Inbound::AdoptVersion { request_id: id.into(), document: document.clone(), version: version.into(), bytes: size }, || bytes);
++            assert!(early.is_empty());
++            port.sync(app).into_iter().find(|o| o.kind == "version-adopted").unwrap()
++        };
++        let refused = adopt(&mut port, &mut app, "a1", "2", styled);
++        assert_eq!(refused.get("code"), Some(&s("not_replayable")));
++        assert_eq!(app.session.active().unwrap().wb.sheets[0].cols.len(), 0, "nothing changed");
++
++        let adopted = adopt(&mut port, &mut app, "a2", "2", width.clone());
++        assert_eq!(adopted.get("code"), None, "{adopted:?}");
++        assert_eq!(adopted.get("dirty"), Some(&Value::Bool(true)));
++        let doc = app.session.active().unwrap();
++        assert_eq!(doc.wb.sheets[0].cols.get(&1).and_then(|c| c.size), Some(140.0));
++        assert_eq!(doc.saved.sheets[0].cols.get(&1).and_then(|c| c.size), Some(140.0));
++        assert_eq!(&*doc.package_base.as_ref().unwrap().bytes, &width[..]);
++        assert_eq!(typed_cell(&app, "B2"), CellValue::Number(999.0), "the person's unsaved cell stays");
++        assert_eq!(adopt(&mut port, &mut app, "a3", "2", width).get("code"), Some(&s("stale_base")));
++    }
++
++    /// A chart part without its cached points.
++    fn regex_lite_strip(x: &str) -> String {
++        let mut out = String::new();
++        let mut rest = x;
++        while let Some(start) = rest.find("<c:numCache>").or_else(|| rest.find("<c:strCache>")) {
++            out.push_str(&rest[..start]);
++            let end = ["</c:numCache>", "</c:strCache>"].iter().filter_map(|t| rest[start..].find(t).map(|i| start + i + t.len())).min().unwrap();
++            rest = &rest[end..];
++        }
++        out.push_str(rest);
++        out
++    }
++
 +    #[test]
 +    fn head_only_undo_never_overwrites_input_entered_after_capture() {
 +        use gridcraft_engine::core::{CellRef, Value as CellValue};
@@ -5138,10 +5400,10 @@ index 00000000..0ed73d3a
 +}
 diff --git a/apps/gridcraft-web/src/realtime.rs b/apps/gridcraft-web/src/realtime.rs
 new file mode 100644
-index 00000000..291e8d8d
+index 00000000..18bf3704
 --- /dev/null
 +++ b/apps/gridcraft-web/src/realtime.rs
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,356 @@
 +//! Staged updates of a hosted workbook. Workbook identities and typed cell
 +//! changes are verified before publishing any of the new state into the app.
 +
@@ -5427,8 +5689,79 @@ index 00000000..291e8d8d
 +        .map_err(|_| "fidelity_loss")?;
 +    stage_local(doc, &doc.saved, Arc::new(baseline), bytes.into(), &scopes, true, applied)
 +}
++
++/// Variant C2, adoption: `new` is `old` changed only in the preserving writer's structural
++/// classes: charts appended to sheets, column widths and row heights. No cell, style, sheet,
++/// name or unmodelled content. Only the kept original of each appended chart may be new in a
++/// sheet's preserved content.
++fn only_structural_classes(old: &Workbook, new: &Workbook) -> Result<(), &'static str> {
++    let mut shape = new.clone();
++    shape.sheets.clone_from(&old.sheets);
++    shape.active_sheet = old.active_sheet.clone();
++    shape.structure = old.structure;
++    if &shape != old || old.sheets.len() != new.sheets.len() {
++        return Err("not_replayable");
++    }
++    for (old, new) in old.sheets.iter().zip(&new.sheets) {
++        let kept = old.charts.len();
++        if new.charts.len() < kept || new.charts[..kept] != old.charts[..] {
++            return Err("not_replayable");
++        }
++        let added: Vec<u32> = new.charts[kept..].iter().map(|c| c.id).collect();
++        let mut sheet = (**new).clone();
++        sheet.uid = old.uid;
++        sheet.view_active = old.view_active;
++        sheet.view_top_left = old.view_top_left;
++        sheet.zoom = old.zoom;
++        sheet.charts.clone_from(&old.charts);
++        // Lines: the writer's own refusal of a line style holds here too.
++        if gridcraft_engine::package_edit::Allow::STRUCTURAL.lines && old.default_col_width == new.default_col_width && old.default_row_height == new.default_row_height {
++            let styles = |a: &std::collections::BTreeMap<u32, gridcraft_engine::model::LineInfo>, b: &std::collections::BTreeMap<u32, gridcraft_engine::model::LineInfo>| {
++                a.keys().chain(b.keys()).all(|k| a.get(k).and_then(|i| i.style) == b.get(k).and_then(|i| i.style))
++            };
++            if styles(&old.cols, &new.cols) && styles(&old.rows, &new.rows) {
++                sheet.cols.clone_from(&old.cols);
++                sheet.rows.clone_from(&old.rows);
++            }
++        }
++        if let Some(p) = &new.preserved {
++            let mut p = (**p).clone();
++            p.charts.retain(|c| !added.contains(&c.id));
++            sheet.preserved = (!p.is_empty() || old.preserved.is_some()).then(|| Arc::new(p));
++        }
++        if &sheet != old.as_ref() {
++            return Err("not_replayable");
++        }
++    }
++    Ok(())
++}
++
++/// PROTOTYPE (variant C2, adoption): the host stored a new version made from the saved one by an
++/// official structural command (an agent's chart). The editor takes the host's bytes as its new
++/// saved version, as they are, and puts the person's unsaved cell edits back on top: the same
++/// rebase `adopt` does for merged cells. The agent's command is never replayed here, so the
++/// editor's saved model is always the host's file. Anything but appended charts is refused
++/// (`not_replayable`), and the editor keeps what it has.
++pub(crate) fn adopt_version(app: &SheetApp, name: &str, bytes: Vec<u8>) -> Result<Update, &'static str> {
++    let doc = active_doc(app)?;
++    let base = doc.package_base.as_ref().ok_or("stale_base")?;
++    let mut staging = Session::new();
++    staging.import_bytes_with(name, &bytes, false, false).map_err(|_| "open_failed")?;
++    let imported = staging.active().ok_or("open_failed")?;
++    if imported.package_base.is_none() || !same_sheet_ids(&base.model, &imported.wb, true) || imported.wb.styles != base.model.styles {
++        return Err("not_replayable");
++    }
++    let mut baseline = (*imported.wb).clone();
++    match_view(&mut baseline, &doc.wb);
++    let mut base_model = (*base.model).clone();
++    match_view(&mut base_model, &doc.wb);
++    only_structural_classes(&base_model, &baseline)?;
++    let scopes = RangeScopes { agent: &[], head: &[] };
++    protect_draft(app, doc, &scopes)?;
++    stage_local(doc, &doc.saved, Arc::new(baseline), bytes.into(), &scopes, false, 0)
++}
 diff --git a/apps/gridcraft-web/src/web.rs b/apps/gridcraft-web/src/web.rs
-index 428772f3..4734976f 100644
+index 428772f3..9984cf9d 100644
 --- a/apps/gridcraft-web/src/web.rs
 +++ b/apps/gridcraft-web/src/web.rs
 @@ -42,8 +42,13 @@ pub fn start() {
@@ -5506,7 +5839,7 @@ index 428772f3..4734976f 100644
      prefs: crate::prefs::PrefsSync,
  }
  
-@@ -143,8 +168,12 @@ fn stored(key: &str) -> Option<String> {
+@@ -143,8 +168,15 @@ fn stored(key: &str) -> Option<String> {
  
  impl eframe::App for WebShell {
      fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -5515,12 +5848,15 @@ index 428772f3..4734976f 100644
 +        }
          let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
 -        for f in dropped {
-+        // A port-hosted editor opens only the workbook its host sends.
++        // A port-hosted editor opens only the workbook its host sends, and says so.
++        if self.port.is_some() && !dropped.is_empty() {
++            self.app.run_or_alert("file.open", serde_json::json!({}));
++        }
 +        for f in dropped.into_iter().filter(|_| self.port.is_none()) {
              let inbox = self.inbox.clone();
              let ctx = ctx.clone();
              wasm_bindgen_futures::spawn_local(async move {
-@@ -178,15 +207,28 @@ impl eframe::App for WebShell {
+@@ -178,15 +210,28 @@ impl eframe::App for WebShell {
  
      /// Forwards a browser frame's raw input to the shared app before eframe handles it.
      fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -6616,7 +6952,7 @@ index 94ab1504..7e7048fa 100644
                  match cell {
                      Some(cell) => sh.set_cell(c, cell),
 diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
-index 1887b06a..35b120ec 100644
+index 1887b06a..ec430e36 100644
 --- a/crates/engine/src/cmd/file.rs
 +++ b/crates/engine/src/cmd/file.rs
 @@ -8,10 +8,10 @@ use crate::{DocState, EngineError};
@@ -6742,7 +7078,7 @@ index 1887b06a..35b120ec 100644
      let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
          Some(p) => p,
          None => {
-@@ -209,12 +266,58 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
+@@ -209,12 +266,68 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
      save(s, p)
  }
  
@@ -6759,8 +7095,13 @@ index 1887b06a..35b120ec 100644
 +    if matches!(fmt, "xlsx" | "xlsm")
 +        && let Some(base) = &d.package_base
 +    {
-+        let bytes = match crate::package_edit::write_package_cells(&base.bytes, &base.model, &d.wb, fmt) {
-+            Ok(bytes) => bytes,
++        let unrefreshed: Vec<(String, String)>;
++        let edits = crate::package_edit::write_package_save(&base.bytes, &base.model, &d.wb, fmt);
++        let bytes = match edits {
++            Ok(edits) => {
++                unrefreshed = edits.unrefreshed_chart_caches;
++                edits.bytes
++            }
 +            Err(err) => {
 +                let mut part = json!({"code": err.code, "count": 1});
 +                if let Some(detail) = err.detail {
@@ -6771,7 +7112,12 @@ index 1887b06a..35b120ec 100644
 +                return Ok(json!({"name": name, "format": fmt, "parts": [part]}));
 +            }
 +        };
-+        let encoded = json!({"name": name, "format": fmt, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len(), "parts": []});
++        let mut encoded = json!({"name": name, "format": fmt, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len(), "parts": []});
++        // Chart references whose cached points this save could not prove current (a name, a
++        // union, another workbook): said, never silently left stale.
++        if !unrefreshed.is_empty() {
++            encoded["unrefreshed_chart_caches"] = json!(unrefreshed.iter().map(|(part, f)| json!({"part": part, "ref": f})).collect::<Vec<_>>());
++        }
 +        if fidelity {
 +            // The server either retains this session by the returned package's
 +            // digest or discards it. The browser advances only on host acknowledgement.
@@ -6802,7 +7148,7 @@ index 1887b06a..35b120ec 100644
      if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
          s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
      }
-@@ -327,3 +430,58 @@ fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
+@@ -327,3 +440,58 @@ fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
      s.close_window(id);
      Ok(json!({"closed": true, "document": true}))
  }
@@ -8101,15 +8447,16 @@ index e345ee0e..a89157b6 100644
  /// Read/write timeout on the control connection.
 diff --git a/crates/mcp/src/hosted.rs b/crates/mcp/src/hosted.rs
 new file mode 100644
-index 00000000..d394a84f
+index 00000000..7236fc02
 --- /dev/null
 +++ b/crates/mcp/src/hosted.rs
-@@ -0,0 +1,481 @@
+@@ -0,0 +1,820 @@
 +//! Private GridCraft RPC for a host-owned, isolated workbook worker.
 +use std::io::{self, BufRead, Read, Write};
 +
 +use gridcraft_engine::core::{CellRef, RangeRef, split_sheet};
 +use gridcraft_engine::formula::{BinOp, Expr, SheetSel};
++use gridcraft_engine::package_edit::{Allow, EditClass};
 +use gridcraft_engine::{Session, Target};
 +use serde_json::{Map, Value, json};
 +
@@ -8143,6 +8490,80 @@ index 00000000..d394a84f
 +COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS DATE DAY EDATE EOMONTH EXACT FALSE FIND HLOOKUP IF IFERROR IFNA IFS INDEX INT ISBLANK ISERROR ISNUMBER ISTEXT
 +LARGE LEFT LEN LOWER MATCH MAX MAXIFS MEDIAN MID MIN MINIFS MOD MONTH NOT OR POWER PRODUCT PROPER RANK RIGHT ROUND ROUNDDOWN ROUNDUP ROW ROWS SEARCH
 +SMALL SQRT SUBSTITUTE SUBTOTAL SUM SUMIF SUMIFS SUMPRODUCT SWITCH TEXT TEXTJOIN TRIM TRUE UPPER VALUE VLOOKUP XLOOKUP XMATCH YEAR";
++// Official structural tools and commands (Crewship variant C2), only when the host starts the
++// worker with the structural profile. Each one names the preserving-writer class its change
++// needs; it is offered and reachable only while `STRUCTURAL_ALLOW` permits that class, so the
++// catalog lists exactly what a save can write without loss. One table, read by the catalog,
++// `list_commands`, `prepare` and the session's command restriction alike.
++const STRUCTURAL_ALLOW: Allow = Allow::STRUCTURAL;
++const STRUCTURAL_TOOL_CLASSES: &[(&str, EditClass)] =
++    &[("insert_chart", EditClass::AddCharts), ("create_table", EditClass::Tables), ("format_range", EditClass::Styles)];
++const STRUCTURAL_COMMAND_CLASSES: &[(&str, EditClass)] = &[
++    ("insert.chart", EditClass::AddCharts),
++    ("insert.table", EditClass::Tables),
++    ("home.bold", EditClass::Styles),
++    ("home.italic", EditClass::Styles),
++    ("home.underline", EditClass::Styles),
++    ("home.fontName", EditClass::Styles),
++    ("home.fontSize", EditClass::Styles),
++    ("home.fontColor", EditClass::Styles),
++    ("home.fillColor", EditClass::Styles),
++    ("home.numberFormat", EditClass::Styles),
++    ("home.alignLeft", EditClass::Styles),
++    ("home.alignCenter", EditClass::Styles),
++    ("home.alignRight", EditClass::Styles),
++    ("home.justify", EditClass::Styles),
++    ("home.wrapText", EditClass::Styles),
++    ("home.borders", EditClass::Styles),
++    ("home.columnWidth", EditClass::Lines),
++    ("home.rowHeight", EditClass::Lines),
++    ("home.insertSheet", EditClass::Sheets),
++];
++
++fn structural_class(table: &[(&str, EditClass)], name: &str) -> Option<EditClass> {
++    table.iter().find(|(id, _)| *id == name).map(|(_, class)| *class).filter(|class| STRUCTURAL_ALLOW.permits(*class))
++}
++
++/// A structural command the writer can save, by id.
++fn structural_command(id: &str) -> Option<&'static str> {
++    STRUCTURAL_COMMAND_CLASSES.iter().map(|(c, _)| *c).find(|c| *c == id && structural_class(STRUCTURAL_COMMAND_CLASSES, c).is_some())
++}
++
++/// A structural tool the writer can save. `execute_command` is one while any structural command is.
++fn structural_tool(name: &str) -> Option<EditClass> {
++    if name == "execute_command" {
++        return STRUCTURAL_COMMAND_CLASSES.iter().any(|(c, _)| structural_command(c).is_some()).then_some(EditClass::Lines);
++    }
++    structural_class(STRUCTURAL_TOOL_CLASSES, name)
++}
++
++/// The class a tool's change needs, for the catalog.
++fn tool_class(name: &str, structural: bool) -> Option<&'static str> {
++    if READ_TOOLS.contains(&name) {
++        return Some("read");
++    }
++    if WRITE_TOOLS.contains(&name) || name == "clear_range" {
++        return Some(EditClass::Cells.name());
++    }
++    if !structural {
++        return None;
++    }
++    if name == "execute_command" {
++        return structural_tool(name).map(|_| "commands");
++    }
++    structural_tool(name).map(EditClass::name)
++}
++
++/// The hosted session's command restriction in the structural profile: the cell profile plus
++/// every structural command the writer can save.
++fn hosted_structural_commands() -> &'static [&'static str] {
++    static COMMANDS: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
++    COMMANDS.get_or_init(|| {
++        let mut all: Vec<&'static str> = HOSTED_COMMANDS.to_vec();
++        all.extend(STRUCTURAL_COMMAND_CLASSES.iter().map(|(c, _)| *c).filter(|c| structural_command(c).is_some()));
++        Box::leak(all.into_boxed_slice())
++    })
++}
 +const MAX_CELLS: u64 = 10_000;
 +const MAX_VALUE_BYTES: usize = 16 << 10;
 +const MAX_RESULT_BYTES: usize = 8 << 20;
@@ -8159,10 +8580,21 @@ index 00000000..d394a84f
 +    format: &'static str,
 +    attempted_mutation: bool,
 +    mutation_succeeded: bool,
++    structural: bool,
++    structural_change: bool,
 +}
 +
 +impl CrewshipBackend {
-+    pub fn new(mut session: Session, format: &'static str) -> HostedResult<Self> {
++    pub fn new(session: Session, format: &'static str) -> HostedResult<Self> {
++        Self::with_profile(session, format, false)
++    }
++
++    /// PROTOTYPE: the hosted profile plus the official structural tools (variant C).
++    pub fn new_structural(session: Session, format: &'static str) -> HostedResult<Self> {
++        Self::with_profile(session, format, true)
++    }
++
++    fn with_profile(mut session: Session, format: &'static str, structural: bool) -> HostedResult<Self> {
 +        if !registry_matches_profile() {
 +            return Err(UNAVAILABLE);
 +        }
@@ -8171,18 +8603,39 @@ index 00000000..d394a84f
 +            return Err(INVALID);
 +        }
 +        let default_sheet = doc.wb.active().ok_or(INVALID)?.name.clone();
-+        session.restrict_hosted_commands(HOSTED_COMMANDS);
-+        Ok(Self { engine: Headless::with_session(session), default_sheet, format, attempted_mutation: false, mutation_succeeded: false })
++        session.restrict_hosted_commands(if structural { hosted_structural_commands() } else { HOSTED_COMMANDS });
++        Ok(Self {
++            engine: Headless::with_session(session),
++            default_sheet,
++            format,
++            attempted_mutation: false,
++            mutation_succeeded: false,
++            structural,
++            structural_change: false,
++        })
 +    }
 +
 +    fn catalog(&self) -> Value {
 +        let mut tools: Vec<_> = tool_definitions()
 +            .into_iter()
-+            .filter(|tool| tool["name"].as_str().is_some_and(|name| READ_TOOLS.contains(&name) || WRITE_TOOLS.contains(&name)))
++            .filter(|tool| {
++                tool["name"].as_str().is_some_and(|name| {
++                    READ_TOOLS.contains(&name) || WRITE_TOOLS.contains(&name) || self.structural && structural_tool(name).is_some()
++                })
++            })
 +            .map(|mut tool| {
 +                if let Some(properties) = tool["inputSchema"]["properties"].as_object_mut() {
 +                    properties.remove("doc");
 +                    properties.remove("window");
++                }
++                let class = tool["name"].as_str().and_then(|name| tool_class(name, self.structural));
++                tool["x-crewship-class"] = json!(class);
++                if tool["name"] == "execute_command" {
++                    // Only the commands a save can write, each with its class.
++                    tool["x-crewship-commands"] = json!(STRUCTURAL_COMMAND_CLASSES.iter()
++                        .filter(|(c, _)| structural_command(c).is_some())
++                        .map(|(c, class)| json!({"id": c, "class": class.name()}))
++                        .collect::<Vec<_>>());
 +                }
 +                tool
 +            })
@@ -8192,6 +8645,7 @@ index 00000000..d394a84f
 +            "description": "Clear cell contents using GridCraft's Clear Contents command. Formatting and filtered-out rows are preserved.",
 +            "inputSchema": {"type": "object", "additionalProperties": false, "required": ["range"],
 +                "properties": {"range": {"type": "string", "description": "A bounded A1 cell or rectangle, optionally sheet-qualified."}}},
++            "x-crewship-class": EditClass::Cells.name(),
 +        }));
 +        json!({"tools": tools, "resources": [
 +            resource(WORKBOOK_URI, "workbook", "Attached workbook"),
@@ -8263,6 +8717,9 @@ index 00000000..d394a84f
 +    }
 +
 +    fn prepare(&self, name: &str, args: &Map<String, Value>) -> HostedResult<Value> {
++        if STRUCTURAL_TOOL_CLASSES.iter().any(|(t, _)| *t == name) || name == "execute_command" {
++            return if self.structural && structural_tool(name).is_some() { self.prepare_structural(name, args) } else { Err(UNAVAILABLE) };
++        }
 +        let (command, mut params) = if name == "clear_range" {
 +            ("edit.clearContents", json!({"range": args["range"]}))
 +        } else {
@@ -8311,12 +8768,119 @@ index 00000000..d394a84f
 +        Ok(json!({"command": command, "params": params, "footprint": {"sheet": sheet, "range": footprint.a1()}}))
 +    }
 +
++    /// PROTOTYPE: a structural tool's plan names the sheet it acts on and the official tool call
++    /// with every address qualified by that sheet. No path, file, window, script or macro command
++    /// is reachable: the tool's command must be one `structural_command` allows, and the session refuses
++    /// any other id, nested ones included (restrict_hosted_commands).
++    fn prepare_structural(&self, name: &str, args: &Map<String, Value>) -> HostedResult<Value> {
++        let qualify = |sheet: &str, a1: &str| format!("'{}'!{a1}", sheet.replace('\'', "''"));
++        let mut arguments = args.clone();
++        let (command, params): (&str, Map<String, Value>) = match name {
++            "execute_command" => {
++                let id = args.get("command").and_then(Value::as_str).ok_or(INVALID)?;
++                let id = structural_command(id).ok_or(UNAVAILABLE)?;
++                let params = match args.get("params") {
++                    None | Some(Value::Null) => Map::new(),
++                    Some(Value::Object(o)) => o.clone(),
++                    Some(_) => return Err(INVALID),
++                };
++                (id, params)
++            }
++            "insert_chart" => ("insert.chart", args.clone()),
++            "create_table" => ("insert.table", args.clone()),
++            _ => ("format_range", args.clone()),
++        };
++        if params.values().any(|v| v.to_string().len() > MAX_VALUE_BYTES) {
++            return Err(INVALID);
++        }
++        let footprint;
++        let mut params = params;
++        match command {
++            "home.insertSheet" => {
++                if params.keys().any(|k| k != "name") {
++                    return Err(INVALID);
++                }
++                let sheet = params.get("name").and_then(Value::as_str).ok_or(INVALID)?;
++                let bad = sheet.is_empty() || sheet.chars().count() > 31 || sheet.contains(['[', ']', ':', '*', '?', '/', '\\']);
++                let wb = &self.engine.session.active().ok_or(FAILED)?.wb;
++                if bad || wb.sheet_index(sheet).is_some() || wb.sheets.len() >= 255 {
++                    return Err(INVALID);
++                }
++                footprint = json!({"sheet": sheet, "range": "A1", "kind": "sheet"});
++            }
++            "home.columnWidth" => {
++                if params.keys().any(|k| !matches!(k.as_str(), "cols" | "width" | "chars" | "sheet")) {
++                    return Err(INVALID);
++                }
++                let cols = params.get("cols").and_then(Value::as_str).ok_or(INVALID)?.to_owned();
++                let wants = params.get("sheet").and_then(Value::as_str).map(str::to_owned);
++                let (sheet, area) = self.resolve(&cols, wants.as_deref())?;
++                if !area.is_full_cols() {
++                    return Err(INVALID);
++                }
++                let (_, local) = split_sheet(&cols);
++                let local = local.to_owned();
++                params.insert("cols".into(), json!(local));
++                params.insert("sheet".into(), json!(sheet));
++                footprint = json!({"sheet": sheet, "range": local, "kind": "columns"});
++            }
++            "home.rowHeight" => {
++                if params.keys().any(|k| !matches!(k.as_str(), "rows" | "height" | "points" | "sheet")) {
++                    return Err(INVALID);
++                }
++                if !params.get("height").or(params.get("points")).is_some_and(Value::is_number) {
++                    return Err(INVALID);
++                }
++                let rows = params.get("rows").and_then(Value::as_str).ok_or(INVALID)?.to_owned();
++                let wants = params.get("sheet").and_then(Value::as_str).map(str::to_owned);
++                let (sheet, area) = self.resolve(&rows, wants.as_deref())?;
++                if !area.is_full_rows() {
++                    return Err(INVALID);
++                }
++                let (_, local) = split_sheet(&rows);
++                let local = local.to_owned();
++                params.insert("rows".into(), json!(local));
++                params.insert("sheet".into(), json!(sheet));
++                footprint = json!({"sheet": sheet, "range": local, "kind": "rows"});
++            }
++            _ => {
++                let range = params.get("range").and_then(Value::as_str).ok_or(INVALID)?;
++                let (sheet, area) = self.resolve(range, None)?;
++                if area.count() > MAX_CELLS && !area.is_full_cols() && !area.is_full_rows() {
++                    return Err(INVALID);
++                }
++                if let Some(at) = params.get("at") {
++                    let at = at.as_str().ok_or(INVALID)?;
++                    CellRef::parse(at).filter(|c| c.is_valid()).ok_or(INVALID)?;
++                }
++                params.insert("range".into(), json!(qualify(&sheet, &area.a1())));
++                footprint = json!({"sheet": sheet, "range": area.a1(), "kind": "format"});
++            }
++        }
++        if name == "execute_command" {
++            arguments.insert("params".into(), Value::Object(params));
++        } else {
++            arguments = params;
++        }
++        Ok(json!({"tool": name, "command": command, "arguments": arguments, "footprint": footprint}))
++    }
++
 +    fn apply(&mut self, name: &str, args: &Map<String, Value>, expected: &Value) -> HostedResult<Value> {
 +        let plan = self.prepare(name, args)?;
 +        if &plan != expected || self.attempted_mutation {
 +            return Err(INVALID);
 +        }
 +        self.attempted_mutation = true;
++        if self.structural && structural_tool(name).is_some() {
++            let tool = plan["tool"].as_str().ok_or(INVALID)?;
++            let reply = call_tool(&mut self.engine, tool, &plan["arguments"]);
++            if reply.is_error {
++                return Err(FAILED);
++            }
++            self.mutation_succeeded = true;
++            self.structural_change = true;
++            return Ok(reply.to_value());
++        }
 +        let command = plan.get("command").and_then(Value::as_str).ok_or(INVALID)?;
 +        let params = plan.get("params").cloned().ok_or(INVALID)?;
 +        let value = self.engine.session.execute_headless_in(Target::Active, command, params).map_err(|_| FAILED)?;
@@ -8357,21 +8921,56 @@ index 00000000..d394a84f
 +        if self.attempted_mutation && !self.mutation_succeeded {
 +            return refusal(FAILED);
 +        }
++        if self.structural_change {
++            return self.structural_snapshot();
++        }
 +        match self.engine.session.hosted_workbook_snapshot(self.format) {
 +            Ok(out) if out.get("parts").and_then(Value::as_array).is_some_and(|parts| !parts.is_empty()) => {
 +                json!({"ok":false,"reason":"fidelity_loss","parts":out["parts"]})
 +            }
-+            Ok(out) if out.get("base64").is_some() => json!({"ok":true,"snapshot":{
-+                "format":out["format"], "base64":out["base64"], "parts": out["parts"]
-+            }}),
++            Ok(out) if out.get("base64").is_some() => {
++                let mut snapshot = json!({"format":out["format"], "base64":out["base64"], "parts": out["parts"]});
++                if let Some(stale) = out.get("unrefreshed_chart_caches") {
++                    snapshot["unrefreshed_chart_caches"] = stale.clone();
++                }
++                json!({"ok":true,"snapshot":snapshot})
++            }
 +            _ => refusal(FAILED),
++        }
++    }
++
++    /// PROTOTYPE: a structural change is written into the opened package by the preserving
++    /// writer (`package_edit::write_package_edits`): every part it doesn't name in `changed` or
++    /// `added` keeps its bytes. A change that writer can't make exactly is refused with its
++    /// reason; the workbook is never written again from the model.
++    fn structural_snapshot(&mut self) -> Value {
++        use gridcraft_engine::package_edit::write_package_edits;
++        let Some(doc) = self.engine.session.active() else { return refusal(FAILED) };
++        let Some(base) = doc.package_base.as_ref() else { return refusal(FAILED) };
++        match write_package_edits(&base.bytes, &base.model, &doc.wb, self.format, STRUCTURAL_ALLOW) {
++            Ok(edits) => {
++                let unrefreshed: Vec<Value> = edits.unrefreshed_chart_caches.iter().map(|(part, f)| json!({"part": part, "ref": f})).collect();
++                json!({"ok":true,"snapshot":{
++                    "format": self.format, "base64": gridcraft_engine::io::base64_encode(&edits.bytes), "parts": [],
++                    "changed": edits.changed, "added": edits.added, "unrefreshed_chart_caches": unrefreshed
++                }})
++            }
++            Err(err) => {
++                let mut part = json!({"code": err.code, "count": 1});
++                if let Some(detail) = err.detail {
++                    part["part"] = json!(detail.part);
++                    part["element"] = json!(detail.element);
++                    part["check"] = json!(detail.check);
++                }
++                json!({"ok":false,"reason":"fidelity_loss","parts":[part]})
++            }
 +        }
 +    }
 +
 +    fn commands(&mut self, params: &Value) -> HostedResult<Value> {
 +        let list = self.engine.call("engine.commands", params.clone()).map_err(|_| FAILED)?;
 +        let rows = list.as_array().ok_or(FAILED)?;
-+        Ok(Value::Array(rows.iter().filter(|row| row["id"].as_str().is_some_and(|id| DISCOVERABLE.contains(&id))).cloned().collect()))
++        Ok(Value::Array(rows.iter().filter(|row| row["id"].as_str().is_some_and(|id| DISCOVERABLE.contains(&id) || self.structural && structural_command(id).is_some())).cloned().collect()))
 +    }
 +
 +    fn execute_read(&mut self, command: &str, params: &mut Value) -> HostedResult<Value> {
@@ -8464,7 +9063,8 @@ index 00000000..d394a84f
 +            },
 +            "crewship.read" | "crewship.prepare" | "crewship.apply" => {
 +                let keys = if method == "crewship.apply" { &["name", "arguments", "plan"][..] } else { &["name", "arguments"][..] };
-+                let parsed = object_keys(params, keys).then(|| tool_call(params)).unwrap_or(Err(INVALID));
++                let structural = self.structural;
++                let parsed = object_keys(params, keys).then(|| tool_call(params, structural)).unwrap_or(Err(INVALID));
 +                match parsed.and_then(|(name, args)| match method {
 +                    "crewship.read" => self.read(name, args).map(|result| json!({"ok":true,"result":result})),
 +                    "crewship.prepare" => self.prepare(name, args).map(|plan| json!({"ok":true,"plan":plan})),
@@ -8504,11 +9104,11 @@ index 00000000..d394a84f
 +    value.as_object().is_some_and(|obj| obj.len() == keys.len() && keys.iter().all(|key| obj.contains_key(*key)))
 +}
 +
-+fn tool_call(params: &Value) -> HostedResult<(&str, &Map<String, Value>)> {
++fn tool_call(params: &Value, structural: bool) -> HostedResult<(&str, &Map<String, Value>)> {
 +    let name = params.get("name").and_then(Value::as_str).ok_or(INVALID)?;
 +    let arguments = params.get("arguments").ok_or(INVALID)?;
 +    let fields = arguments.as_object().ok_or(INVALID)?;
-+    if !READ_TOOLS.contains(&name) && !WRITE_TOOLS.contains(&name) {
++    if !READ_TOOLS.contains(&name) && !WRITE_TOOLS.contains(&name) && !(structural && structural_tool(name).is_some()) {
 +        return Err(UNAVAILABLE);
 +    }
 +    if name == "clear_range" {
@@ -8584,6 +9184,91 @@ index 00000000..d394a84f
 +    #[test]
 +    fn hosted_registry_matches_the_reviewed_pin() {
 +        assert!(registry_matches_profile());
++    }
++
++    fn hosted(structural: bool) -> CrewshipBackend {
++        let mut s = Session::new();
++        s.new_workbook();
++        s.execute("cell.set", json!({"cell": "A1", "input": "Region"})).unwrap();
++        s.execute("cell.set", json!({"cell": "B1", "input": "Q1"})).unwrap();
++        s.execute("cell.set", json!({"cell": "A2", "input": "North"})).unwrap();
++        s.execute("cell.set", json!({"cell": "B2", "input": "120"})).unwrap();
++        let bytes = gridcraft_engine::io::save_bytes(&s.active().unwrap().wb, "Sales.xlsx").unwrap();
++        let mut host = Session::new();
++        host.import_bytes_with("Sales.xlsx", &bytes, false, false).unwrap();
++        if structural { CrewshipBackend::new_structural(host, "xlsx") } else { CrewshipBackend::new(host, "xlsx") }.ok().unwrap()
++    }
++
++    /// The catalog is the writer's classes: a tool or command is listed, planned and reachable
++    /// only when a save can write its change without loss. One table decides all four.
++    #[test]
++    fn structural_catalog_lists_only_what_the_writer_can_save() {
++        let names = |catalog: &Value| -> Vec<String> {
++            catalog["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
++        };
++        let cells = hosted(false).catalog();
++        assert!(!names(&cells).iter().any(|n| matches!(n.as_str(), "insert_chart" | "execute_command" | "format_range" | "create_table")));
++        assert!(cells["tools"].as_array().unwrap().iter().all(|t| t["x-crewship-class"].is_string()));
++
++        let mut backend = hosted(true);
++        let catalog = backend.catalog();
++        let listed = names(&catalog);
++        assert!(listed.contains(&"insert_chart".to_owned()) && listed.contains(&"execute_command".to_owned()));
++        assert!(!listed.contains(&"format_range".to_owned()) && !listed.contains(&"create_table".to_owned()), "{listed:?}");
++        let tool = |name: &str| catalog["tools"].as_array().unwrap().iter().find(|t| t["name"] == name).unwrap().clone();
++        assert_eq!(tool("insert_chart")["x-crewship-class"], "add_charts");
++        assert_eq!(tool("set_cell")["x-crewship-class"], "cells");
++        assert_eq!(tool("read_range")["x-crewship-class"], "read");
++        let commands: Vec<String> = tool("execute_command")["x-crewship-commands"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_owned()).collect();
++        assert_eq!(commands, ["insert.chart", "home.columnWidth", "home.rowHeight", "home.insertSheet"]);
++
++        // Not offered is not reachable: planning refuses, list_commands leaves it out.
++        let args = |v: Value| v.as_object().unwrap().clone();
++        assert_eq!(backend.prepare("format_range", &args(json!({"range": "A1", "bold": true}))), Err(UNAVAILABLE));
++        assert_eq!(backend.prepare("create_table", &args(json!({"range": "A1:B2"}))), Err(UNAVAILABLE));
++        assert_eq!(backend.prepare("execute_command", &args(json!({"command": "home.bold", "params": {"range": "A1"}}))), Err(UNAVAILABLE));
++        assert_eq!(backend.prepare("execute_command", &args(json!({"command": "file.save", "params": {}}))), Err(UNAVAILABLE));
++        let listed: Vec<String> = backend.commands(&json!({})).unwrap().as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect();
++        assert!(listed.contains(&"home.columnWidth".to_owned()) && listed.contains(&"insert.chart".to_owned()));
++        assert!(!listed.iter().any(|id| id.starts_with("home.bold") || id == "insert.table"));
++    }
++
++    #[test]
++    fn inserted_sheet_is_saved_by_the_structural_profile() {
++        let mut backend = hosted(true);
++        let args = json!({"command":"home.insertSheet","params":{"name":"Graf"}});
++        let args = args.as_object().unwrap().clone();
++        let plan = backend.prepare("execute_command", &args).unwrap();
++        assert_eq!(plan["footprint"]["kind"], "sheet");
++        backend.apply("execute_command", &args, &plan).unwrap();
++        let snapshot = backend.snapshot();
++        assert_eq!(snapshot["ok"], json!(true), "{snapshot}");
++        assert_eq!(snapshot["snapshot"]["added"].as_array().unwrap().len(), 1);
++    }
++
++    /// A column width through the official command: planned, applied in the session, and saved
++    /// by the preserving writer as one changed worksheet.
++    #[test]
++    fn a_column_width_is_planned_applied_and_saved_in_place() {
++        let mut backend = hosted(true);
++        let args = json!({"command": "home.columnWidth", "params": {"cols": "B:B", "width": 140}});
++        let args = args.as_object().unwrap().clone();
++        let plan = backend.prepare("execute_command", &args).unwrap();
++        assert_eq!(plan["footprint"]["kind"], "columns");
++        backend.apply("execute_command", &args, &plan).unwrap();
++        let snapshot = backend.snapshot();
++        assert_eq!(snapshot["ok"], json!(true), "{snapshot}");
++        assert_eq!(snapshot["snapshot"]["changed"], json!(["xl/worksheets/sheet1.xml"]));
++        assert_eq!(snapshot["snapshot"]["added"], json!([]));
++
++        let mut rows = hosted(true);
++        let args = json!({"command": "home.rowHeight", "params": {"rows": "1:1", "height": 40}});
++        let args = args.as_object().unwrap().clone();
++        let plan = rows.prepare("execute_command", &args).unwrap();
++        rows.apply("execute_command", &args, &plan).unwrap();
++        let snapshot = rows.snapshot();
++        assert_eq!(snapshot["ok"], json!(true), "{snapshot}");
++        assert_eq!(snapshot["snapshot"]["changed"], json!(["xl/worksheets/sheet1.xml"]));
 +    }
 +}
 diff --git a/crates/mcp/src/lib.rs b/crates/mcp/src/lib.rs
@@ -9116,14 +9801,23 @@ index 00000000..e86f0583
 +    }
 +}
 diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
-index 68694b00..53148c80 100644
+index 68694b00..ee73f01a 100644
 --- a/crates/ui-egui/src/app/commands.rs
 +++ b/crates/ui-egui/src/app/commands.rs
-@@ -17,6 +17,18 @@ impl SheetApp {
+@@ -17,6 +17,24 @@ impl SheetApp {
      }
  
      pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
 +        // Refuse before file/window commands can settle native drafts.
++        if self.session.is_managed_document() {
++            // The host loads its workbook through `import_host_bytes`, never through a command.
++            if matches!(id, "file.new" | "file.open") {
++                return Err(super::managed_document::HOST_OPENS_WORKBOOKS.into());
++            }
++            if matches!(id, "file.close" | "window.close" | "view.newWindow") {
++                return Err("The embedding host owns document creation and closing.".into());
++            }
++        }
 +        if self.is_read_only() {
 +            if let Some(spec) = gridcraft_engine::find_command(id) {
 +                spec.availability(&self.session)?;
@@ -9132,13 +9826,10 @@ index 68694b00..53148c80 100644
 +                return Err("The workbook is read-only; native drafts are retained.".into());
 +            }
 +        }
-+        if self.session.is_managed_document() && matches!(id, "file.new" | "file.close" | "window.close" | "view.newWindow") {
-+            return Err("The embedding host owns document creation and closing.".into());
-+        }
          let switches_window = id.starts_with("window.")
              || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
              || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
-@@ -29,6 +41,12 @@ impl SheetApp {
+@@ -29,6 +47,12 @@ impl SheetApp {
          if let Some(refused) = dialogs::refuse_sheet_change(self, id) {
              return Err(refused);
          }
@@ -9151,7 +9842,7 @@ index 68694b00..53148c80 100644
          if matches!(
              id,
              "sheet.activate"
-@@ -43,7 +61,8 @@ impl SheetApp {
+@@ -43,7 +67,8 @@ impl SheetApp {
                  | "edit.redo"
                  | "object.delete"
                  | "object.move"
@@ -9161,7 +9852,7 @@ index 68694b00..53148c80 100644
              self.commit_text_box_edit()?;
          }
          if let Some(r) = self.run_ui_command(id, &params) {
-@@ -69,7 +88,9 @@ impl SheetApp {
+@@ -69,7 +94,9 @@ impl SheetApp {
          }
          // Requests the command made (a dialog, a draft) belong to the window it left active.
          self.follow_active_window();
@@ -9172,7 +9863,7 @@ index 68694b00..53148c80 100644
          if id == "formulas.autoSum"
              && let Some(ed) = self.editor.as_mut()
              && ed.text.starts_with('=')
-@@ -120,7 +141,7 @@ impl SheetApp {
+@@ -120,7 +147,7 @@ impl SheetApp {
      pub fn run_or_alert(&mut self, id: &str, params: Json) {
          // A menu/shortcut opens the settings first; the Print page's button submits explicitly.
          if id == "file.print" {
@@ -9181,7 +9872,7 @@ index 68694b00..53148c80 100644
                  self.open_backstage(backstage::Page::Print);
                  return;
              }
-@@ -377,6 +398,13 @@ impl SheetApp {
+@@ -377,6 +404,13 @@ impl SheetApp {
  
      /// Picks up requests commands made (dialogs, edit mode…).
      pub fn after_engine(&mut self) {
@@ -9195,7 +9886,7 @@ index 68694b00..53148c80 100644
          // The requests belong to the window the command left active.
          self.follow_active_window();
          self.prune_selected_object();
-@@ -396,13 +424,16 @@ impl SheetApp {
+@@ -396,13 +430,16 @@ impl SheetApp {
                  }
                  UiRequest::InsertName(name) => dialogs::insert_name(self, &name),
                  UiRequest::OpenUrl(u) => {
@@ -9213,7 +9904,7 @@ index 68694b00..53148c80 100644
      }
  
      /// Whether the active sheet of the active document is protected (drives the Protect/Unprotect
-@@ -416,7 +447,13 @@ impl SheetApp {
+@@ -416,7 +453,13 @@ impl SheetApp {
      }
  
      pub fn open_dialog(&mut self, name: &str, params: Json) {
@@ -9228,15 +9919,24 @@ index 68694b00..53148c80 100644
              self.message = Some(("Text Box".into(), clean_error(&e)));
              return;
          }
-@@ -504,7 +541,7 @@ impl SheetApp {
-     /// Opens the File tab's Backstage view on `page`, committing a cell still being edited first
-     /// (File actions work on the whole workbook). A draft that can't be committed keeps the sheet.
-     pub fn open_backstage(&mut self, page: backstage::Page) {
--        if !self.chrome.file_tab {
-+        if !self.chrome.file_tab || !self.show_command("file.new") && page == backstage::Page::New {
+@@ -449,6 +492,8 @@ impl SheetApp {
              return;
          }
+         match name {
++            // The picker would only hand over a workbook that is then refused.
++            "open" if self.session.is_managed_document() => self.alert(super::managed_document::HOST_OPENS_WORKBOOKS.into()),
+             "open" => {
+                 if let Some(start) = &self.services.open_async {
+                     start();
+@@ -507,6 +552,8 @@ impl SheetApp {
+         if !self.chrome.file_tab {
+             return;
+         }
++        // Home, New and Open are there to open or make a workbook; the host's own starts at Info.
++        let page = if !self.show_command("file.open") && page.opens_workbooks() { backstage::Page::Info } else { page };
          if !self.commit_edit(0, 0, false, false) {
+             return;
+         }
 diff --git a/crates/ui-egui/src/app/editing.rs b/crates/ui-egui/src/app/editing.rs
 index 3cd9f9eb..44683e59 100644
 --- a/crates/ui-egui/src/app/editing.rs
@@ -9304,11 +10004,14 @@ index 3cd9f9eb..44683e59 100644
  
 diff --git a/crates/ui-egui/src/app/managed_document.rs b/crates/ui-egui/src/app/managed_document.rs
 new file mode 100644
-index 00000000..b07031b7
+index 00000000..0a1ff184
 --- /dev/null
 +++ b/crates/ui-egui/src/app/managed_document.rs
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,149 @@
 +use super::SheetApp;
++
++/// What opening or making another workbook answers while the host owns the one shown.
++pub(super) const HOST_OPENS_WORKBOOKS: &str = "Add this file to Crewship to open it. Your document was not changed.";
 +
 +impl SheetApp {
 +    /// Keep the host-owned lifecycle and unsupported clipboard reads out of
@@ -9334,7 +10037,7 @@ index 00000000..b07031b7
 +        if id == "file.print" {
 +            return self.services.print_native.is_some() || self.services.print.is_some();
 +        }
-+        if matches!(id, "file.new" | "file.close" | "window.close" | "view.newWindow") {
++        if matches!(id, "file.new" | "file.open" | "file.close" | "window.close" | "view.newWindow") {
 +            return false;
 +        }
 +        !matches!(id, "edit.paste" | "edit.pasteSpecial" | "ui:pasteSpecial" | "dialog:pasteSpecial") || self.services.paste_text.is_some()
@@ -9412,7 +10115,7 @@ index 00000000..b07031b7
 +
 +    #[test]
 +    fn managed_lifecycle_refuses_before_settling_the_current_draft() {
-+        for id in ["file.new", "file.close", "window.close", "view.newWindow"] {
++        for id in ["file.new", "file.open", "file.close", "window.close", "view.newWindow"] {
 +            let (mut app, _, _) = app();
 +            app.begin_edit(Some("retained".into()), false);
 +            let before = app.session.active().unwrap().wb.clone();
@@ -9423,12 +10126,21 @@ index 00000000..b07031b7
 +    }
 +
 +    #[test]
-+    fn managed_open_keeps_a_settled_draft_when_the_import_is_refused() {
-+        let (mut app, _, _) = app();
-+        app.begin_edit(Some("previous pending content".into()), false);
-+        assert!(app.run("file.open", json!({"name":"other.json","base64":"e30="})).is_err());
-+        assert_eq!(app.run("cell.get", json!({"cell":"A1"})).unwrap()["value"], "previous pending content");
-+        assert!(app.session.active().unwrap().is_dirty());
++    fn another_workbook_never_takes_the_place_of_the_hosts() {
++        let (mut app, saves, _) = app();
++        app.run("cell.set", json!({"cell":"A1","input":"the host's"})).unwrap();
++        let other = app.native_snapshot_bytes_as("xlsx").unwrap()["base64"].clone();
++        let document = app.session.active().unwrap().uid;
++        app.begin_edit(Some("still being typed".into()), false);
++        let refused = app.run("file.open", json!({"name":"other.xlsx","base64":other})).unwrap_err();
++        assert_eq!(refused, super::HOST_OPENS_WORKBOOKS);
++        app.open_dialog("open", json!({}));
++        assert!(app.message.as_ref().is_some_and(|(_, text)| text == super::HOST_OPENS_WORKBOOKS), "the picker says why it stays closed");
++        assert_eq!(app.session.active().unwrap().uid, document);
++        assert_eq!(app.session.documents().len(), 1);
++        assert_eq!(app.cell_draft().unwrap().text, "still being typed");
++        assert_eq!(saves.load(Ordering::SeqCst), 0);
++        assert!(!app.show_command("file.open"));
 +    }
 +
 +    #[test]
@@ -9591,20 +10303,32 @@ index 00000000..2122f496
 +    }
 +}
 diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
-index 01484423..19c4680a 100644
+index 01484423..138a5584 100644
 --- a/crates/ui-egui/src/backstage.rs
 +++ b/crates/ui-egui/src/backstage.rs
-@@ -205,6 +205,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+@@ -46,6 +46,11 @@ pub enum Page {
+ }
+ 
+ impl Page {
++    /// The pages that are there to open or make a workbook.
++    pub(crate) fn opens_workbooks(self) -> bool {
++        matches!(self, Page::Home | Page::New | Page::Open)
++    }
++
+     pub const ALL: [Page; 9] = [Page::Home, Page::New, Page::Open, Page::Info, Page::SaveAs, Page::Print, Page::Export, Page::Options, Page::Account];
+ 
+     /// The id `ui.backstage` and `ui.dialog {"name": "backstage", "page": …}` take.
+@@ -205,6 +210,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
              }
              ui.add_space(10.0);
              for page in [Page::Home, Page::New, Page::Open] {
-+                if page == Page::New && !app.show_command("file.new") {
++                if page.opens_workbooks() && !app.show_command("file.open") {
 +                    continue;
 +                }
                  if nav_item(ui, page.icon(), lang.tr(page.label()), bs.page == page, nav_text, nav_sel).clicked() {
                      out.page = Some(page);
                  }
-@@ -221,7 +224,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+@@ -221,7 +229,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                      out.page = Some(page);
                  }
              }
@@ -9613,7 +10337,7 @@ index 01484423..19c4680a 100644
                  // A cell still being edited is part of the workbook; Close keeps the unsaved prompt.
                  if app.commit_edit(0, 0, false, false) {
                      app.run_or_alert("file.close", json!({}));
-@@ -278,7 +281,7 @@ fn save(app: &mut SheetApp, out: &mut Outcome) {
+@@ -278,7 +286,7 @@ fn save(app: &mut SheetApp, out: &mut Outcome) {
      if !app.commit_edit(0, 0, false, false) {
          return;
      }
@@ -9622,7 +10346,7 @@ index 01484423..19c4680a 100644
          app.run_or_alert("file.save", json!({}));
          out.close = true;
      } else {
-@@ -364,6 +367,9 @@ fn tile(ui: &mut Ui, label: &str, sample: Option<usize>) -> egui::Response {
+@@ -364,6 +372,9 @@ fn tile(ui: &mut Ui, label: &str, sample: Option<usize>) -> egui::Response {
  
  /// Blank workbook and the built-in samples.
  fn new_tiles(app: &mut SheetApp, ui: &mut Ui, out: &mut Outcome) {
@@ -9632,7 +10356,7 @@ index 01484423..19c4680a 100644
      let lang = app.ui.language;
      ui.horizontal_wrapped(|ui| {
          ui.spacing_mut().item_spacing = vec2(18.0, 14.0);
-@@ -630,6 +636,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
+@@ -630,6 +641,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
      };
      let title = d.display_title();
      let path = d.path.clone();
@@ -9640,7 +10364,7 @@ index 01484423..19c4680a 100644
      let sheets = d.wb.sheets.len();
      let protected = d.wb.protected_structure;
      let current: Vec<String> = {
-@@ -641,10 +648,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
+@@ -641,10 +653,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
          ui.add_space(38.0);
          ui.vertical(|ui| {
              ui.label(RichText::new(&title).font(theme::ui_bold(16.0)).color(t.text));
@@ -9652,7 +10376,7 @@ index 01484423..19c4680a 100644
          });
      });
      ui.add_space(18.0);
-@@ -668,7 +672,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
+@@ -668,7 +677,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
      section(ui, lang, "Properties");
      egui::Grid::new("backstage_props").num_columns(2).spacing(vec2(18.0, 8.0)).show(ui, |ui| {
          ui.label(RichText::new(lang.tr("Location")).color(t.text_dim));
@@ -10959,7 +11683,7 @@ index d68b7e3d..97935bbc 100644
          std::mem::swap(&mut self.backstage, backstage);
          std::mem::swap(&mut self.message, message);
 diff --git a/crates/ui-egui/tests/it/clipboard.rs b/crates/ui-egui/tests/it/clipboard.rs
-index 38c6ea25..9da50b3c 100644
+index 38c6ea25..db51c84b 100644
 --- a/crates/ui-egui/tests/it/clipboard.rs
 +++ b/crates/ui-egui/tests/it/clipboard.rs
 @@ -559,3 +559,64 @@ fn ribbon_paste_prefers_clipboard_text_over_a_picture() {
@@ -11018,11 +11742,11 @@ index 38c6ea25..9da50b3c 100644
 +    }
 +    let mut h = harness(Services::default());
 +    h.state_mut().run("edit.copy", json!({})).unwrap();
-+    for id in ["edit.paste", "edit.pasteSpecial", "file.new", "file.close", "window.close", "view.newWindow"] {
++    for id in ["edit.paste", "edit.pasteSpecial", "file.new", "file.open", "file.close", "window.close", "view.newWindow"] {
 +        assert!(offered(&mut h, id), "standalone offers {id}");
 +    }
 +    h.state_mut().set_managed_document_save(Some(Box::new(|| Ok(()))));
-+    for id in ["edit.paste", "edit.pasteSpecial", "file.new", "file.close", "window.close", "view.newWindow"] {
++    for id in ["edit.paste", "edit.pasteSpecial", "file.new", "file.open", "file.close", "window.close", "view.newWindow"] {
 +        assert!(!offered(&mut h, id), "managed search must not offer {id}");
 +    }
 +    assert!(h.state().session.commands().into_iter().any(|c| c.id == "edit.paste"), "engine introspection remains intact");
@@ -11667,6 +12391,37 @@ index 20f251f9..175c43a3 100644
 +        assert!(offered(&mut h, id), "functional palette action remains: {id}");
 +    }
 +}
+diff --git a/crates/xlsx/Cargo.toml b/crates/xlsx/Cargo.toml
+index 8e2f42cb..a3926f6a 100644
+--- a/crates/xlsx/Cargo.toml
++++ b/crates/xlsx/Cargo.toml
+@@ -14,6 +14,7 @@ workspace = true
+ test-support = []
+ 
+ [dependencies]
++gridcraft-calc = { workspace = true }
+ gridcraft-core = { workspace = true }
+ gridcraft-formula = { workspace = true }
+ gridcraft-math = { workspace = true }
+diff --git a/crates/xlsx/src/chart.rs b/crates/xlsx/src/chart.rs
+index fca63645..7d9cfe73 100644
+--- a/crates/xlsx/src/chart.rs
++++ b/crates/xlsx/src/chart.rs
+@@ -852,6 +852,14 @@ fn ref_target(wb: &Workbook, sheet_idx: usize, f: &str) -> Option<(usize, RangeR
+     Some((si, r.range()))
+ }
+ 
++/// The sheet and cells of a sheet-qualified, same-workbook reference (`Sheet1!$B$2:$B$9`).
++pub(crate) fn ref_area(wb: &Workbook, f: &str) -> Option<(usize, RangeRef)> {
++    match gridcraft_formula::parse(f).ok()? {
++        Expr::Ref(r) if matches!(r.sheet, SheetSel::Named(_)) => ref_target(wb, 0, f),
++        _ => None,
++    }
++}
++
+ /// Values of a same-workbook reference (`Sheet1!$B$2:$B$9`), row-major.
+ pub(crate) fn ref_values(wb: &Workbook, sheet_idx: usize, f: &str) -> Option<Vec<Value>> {
+     let (si, mut range) = ref_target(wb, sheet_idx, f)?;
 diff --git a/crates/xlsx/src/fidelity.rs b/crates/xlsx/src/fidelity.rs
 new file mode 100644
 index 00000000..c8e7f941
@@ -12031,10 +12786,10 @@ index 561dce41..6dbdc66f 100644
      }
 diff --git a/crates/xlsx/src/package_edit.rs b/crates/xlsx/src/package_edit.rs
 new file mode 100644
-index 00000000..bd9f5e16
+index 00000000..ffa47414
 --- /dev/null
 +++ b/crates/xlsx/src/package_edit.rs
-@@ -0,0 +1,1108 @@
+@@ -0,0 +1,1573 @@
 +//! Write cell edits into the exact OPC package from which they were made.
 +//! Nothing outside the edited cells is serialized from GridCraft's model.
 +
@@ -12091,9 +12846,116 @@ index 00000000..bd9f5e16
 +const TYPES_PART: &str = "[Content_Types].xml";
 +const WORKBOOK_RELS: &str = "xl/_rels/workbook.xml.rels";
 +
++mod charts;
++mod lines;
++mod sheets;
++
 +/// Preserve the source package, including its original names, relationships and
 +/// indices. Only support changes that can be proved to be ordinary cell edits.
 +pub fn write_package_cells(source: &[u8], before: &Workbook, after: &Workbook, format: &str) -> Result<Vec<u8>> {
++    write_package_save(source, before, after, format).map(|edits| edits.bytes)
++}
++
++/// The structural edits a save may write into the source package besides cells.
++#[derive(Clone, Copy, Debug, Default)]
++pub struct Allow {
++    /// Charts appended to a sheet that has no drawing yet.
++    pub add_charts: bool,
++    /// The cached points of existing charts whose source cells this save changed are rewritten
++    /// in place (only the `numCache`/`strCache` elements), so a file never shows a chart
++    /// with values its cells no longer hold.
++    pub refresh_chart_caches: bool,
++    /// Column widths and row heights (with their hidden and outline state): only the changed
++    /// `<col>` elements and `<row>` start tags are written. A column or row style is not.
++    pub lines: bool,
++    pub sheets: bool,
++}
++
++/// One kind of structural edit the preserving writer can make. A hosted profile offers an
++/// official command only when the class it needs is one [`Allow::permits`].
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum EditClass {
++    /// Cell values and formulas.
++    Cells,
++    /// Charts appended to a sheet without a drawing.
++    AddCharts,
++    /// Column widths and row heights.
++    Lines,
++    /// Cell formats (fonts, fills, borders, number formats, alignment). Not written yet: needs
++    /// appending to `styles.xml` and the `s` of the range's cells.
++    Styles,
++    /// Tables. Not written yet: a new table part and `tableParts`.
++    Tables,
++    /// Sheets added. One empty sheet and its package declarations.
++    Sheets,
++}
++
++impl EditClass {
++    /// The name hosts see in a catalog.
++    pub const fn name(self) -> &'static str {
++        match self {
++            EditClass::Cells => "cells",
++            EditClass::AddCharts => "add_charts",
++            EditClass::Lines => "lines",
++            EditClass::Styles => "styles",
++            EditClass::Tables => "tables",
++            EditClass::Sheets => "sheets",
++        }
++    }
++}
++
++impl Allow {
++    /// An ordinary cell save: cells, and the chart caches those cells feed.
++    pub const CELLS: Allow = Allow { add_charts: false, refresh_chart_caches: true, lines: false, sheets: false };
++    /// A cell save plus appended charts.
++    pub const CHARTS: Allow = Allow { add_charts: true, refresh_chart_caches: true, lines: false, sheets: false };
++    /// Every structural class this writer supports.
++    pub const STRUCTURAL: Allow = Allow { add_charts: true, refresh_chart_caches: true, lines: true, sheets: true };
++
++    /// Whether a save with `self` can write a change of `class`.
++    pub const fn permits(self, class: EditClass) -> bool {
++        match class {
++            EditClass::Cells => true,
++            EditClass::AddCharts => self.add_charts,
++            EditClass::Lines => self.lines,
++            EditClass::Sheets => self.sheets,
++            EditClass::Styles | EditClass::Tables => false,
++        }
++    }
++}
++
++/// The package a save wrote, and which parts it changed or added. Every other part of the
++/// source is in it byte for byte, under its own name.
++#[derive(Debug, Default)]
++pub struct PackageEdits {
++    pub bytes: Vec<u8>,
++    pub changed: Vec<String>,
++    pub added: Vec<String>,
++    /// Chart references (part, formula) whose cached points may be out of date: they could not
++    /// be resolved to cells (a name, a union, another workbook). Excel redraws them from cells.
++    pub unrefreshed_chart_caches: Vec<(String, String)>,
++}
++
++/// A manual save may insert one blank sheet, but cannot combine it with cell changes.
++pub fn write_package_save(source: &[u8], before: &Workbook, after: &Workbook, format: &str) -> Result<PackageEdits> {
++    write_package_edits(source, before, after, format, Allow { sheets: true, ..Allow::CELLS })
++}
++
++/// A newly inserted sheet has file_id zero in the live model until the next open.
++/// Match that sheet by its unique name, never fall back for an existing nonzero ID.
++fn sheet_path<'a>(sheets: &'a BTreeMap<(u32, String), String>, old: &Sheet) -> Result<&'a String> {
++    if old.file_id != 0 {
++        return sheets.get(&(old.file_id, old.name.clone())).ok_or(WORKSHEET);
++    }
++    let mut matching = sheets.iter().filter(|((_, name), _)| name == &old.name);
++    let (_, part) = matching.next().ok_or(WORKSHEET)?;
++    if matching.next().is_some() { return Err(WORKSHEET); }
++    Ok(part)
++}
++
++/// [`write_package_cells`], plus the structural edits `allow` names. Anything else is refused
++/// as before; nothing is ever dropped.
++pub fn write_package_edits(source: &[u8], before: &Workbook, after: &Workbook, format: &str, allow: Allow) -> Result<PackageEdits> {
 +    let mut package = Package::open(source).map_err(|_| PACKAGE)?;
 +    let types = package.read_limited("[Content_Types].xml", 1 << 20).map_err(|_| PACKAGE)?.ok_or(PACKAGE)?;
 +    let types = std::str::from_utf8(&types).map_err(|_| PACKAGE)?.to_ascii_lowercase();
@@ -12103,7 +12965,7 @@ index 00000000..bd9f5e16
 +    {
 +        return Err(EditRefusal::unsupported("content_types", "override", "workbook_format"));
 +    }
-+    let mut zip = ZipArchive::new(Cursor::new(source)).map_err(|_| PACKAGE)?;
++    let zip = ZipArchive::new(Cursor::new(source)).map_err(|_| PACKAGE)?;
 +    let names = zip.file_names().collect::<std::result::Result<Vec<_>, _>>().map_err(|_| PACKAGE)?;
 +    if types.contains("digital-signature") || names.iter().any(|name| name.to_ascii_lowercase().starts_with("_xmlsignatures/")) {
 +        return Err(EditRefusal::new("xml_signatures"));
@@ -12115,10 +12977,18 @@ index 00000000..bd9f5e16
 +        return Err(EditRefusal::new("vba_signature"));
 +    }
 +
++    if allow.sheets && before.sheets.len() + 1 == after.sheets.len() {
++        let writes = sheets::insert(&mut package, before, after)?;
++        return finish_package(zip, writes, false, Vec::new());
++    }
 +    let mut workbook = after.clone();
 +    workbook.sheets.clone_from(&before.sheets);
 +    workbook.active_sheet = before.active_sheet.clone();
-+    if &workbook != before || !before.structure.same(after.structure) || before.sheets.len() != after.sheets.len() {
++    // A row height marks the edit structural (it can hide rows, which SUBTOTAL reads) though no
++    // cell moves. Only the lines class may carry a new structure, and only with no cell change
++    // at all: then nothing can have moved (checked per sheet below).
++    let restructured = !before.structure.same(after.structure);
++    if &workbook != before || restructured && !allow.lines || before.sheets.len() != after.sheets.len() {
 +        return Err(EditRefusal::unsupported("workbook", "workbook", "non_cell_change"));
 +    }
 +
@@ -12126,12 +12996,26 @@ index 00000000..bd9f5e16
 +    let mut invalidate_chain = false;
 +    let sheets = sheet_parts(&mut package)?;
 +    let mut replacements = BTreeMap::new();
-+    for (old, new) in before.sheets.iter().zip(&after.sheets) {
++    let mut added_charts = Vec::new();
++    let mut touched: Vec<(usize, CellRef)> = Vec::new();
++    let mut line_edits = Vec::new();
++    for (si, (old, new)) in before.sheets.iter().zip(&after.sheets).enumerate() {
 +        if std::sync::Arc::ptr_eq(old, new) {
 +            continue;
 +        }
 +        let mut shape = (**new).clone();
 +        shape.cells = old.cells.clone();
++        if allow.add_charts
++            && let Some(appended) = charts::appended(old, new)
++        {
++            shape.charts.clone_from(&old.charts);
++            added_charts.push((si, old, appended));
++        }
++        if allow.lines && lines::line_change(old, new)? {
++            shape.cols.clone_from(&old.cols);
++            shape.rows.clone_from(&old.rows);
++            line_edits.push((old, new));
++        }
 +        // The caret and scroll position belong to the editor session.
 +        shape.view_active = old.view_active;
 +        shape.view_top_left = old.view_top_left;
@@ -12154,22 +13038,39 @@ index 00000000..bd9f5e16
 +        if edits.is_empty() {
 +            continue;
 +        }
++        if restructured {
++            return Err(EditRefusal::unsupported("workbook", "workbook", "non_cell_change"));
++        }
++        // A new cached result of an unchanged formula is written only when this engine
++        // computed all of it. A held formula is refused below as unsupported_formula_kind.
++        for (old, new) in edits.values() {
++            if let (Some(old), Some(new)) = (old, new)
++                && let (Some(before), Some(formula)) = (old.formula.as_deref(), new.formula.as_deref())
++                && same_formula(Some(before), Some(formula))
++                && !before.document_value
++                && !formula.document_value
++                && old.value != new.value
++                && !engine_computed(formula, &after.names)
++            {
++                return Err(FORMULA_CACHE_TYPE);
++            }
++        }
++        touched.extend(edits.keys().map(|at| (si, *at)));
 +        invalidate_chain |= chain.is_some() && edits.values().any(|(old, new)| {
 +            let old = old.and_then(|cell| cell.formula.as_deref());
 +            let new = new.and_then(|cell| cell.formula.as_deref());
 +            !same_formula(old, new) && !same_concat_dependency(old, new)
 +        });
-+        let part = sheets.get(&(old.file_id, old.name.clone())).ok_or(WORKSHEET)?;
++        let part = sheet_path(&sheets, old)?;
 +        let data = package.read(part).map_err(|_| PACKAGE)?.ok_or(WORKSHEET)?;
 +        let updated = edit_sheet(&data, edits)?;
 +        if replacements.insert(normalize(part), updated).is_some() {
 +            return Err(WORKSHEET);
 +        }
 +    }
-+    if replacements.is_empty() {
-+        return Ok(source.to_vec());
++    if restructured && line_edits.is_empty() {
++        return Err(EditRefusal::unsupported("workbook", "workbook", "non_cell_change"));
 +    }
-+
 +    if invalidate_chain {
 +        if chain.is_some_and(|name| &name[..] != CHAIN_PART) {
 +            return Err(CALC_CHAIN);
@@ -12177,8 +13078,48 @@ index 00000000..bd9f5e16
 +        remove_calc_chain_declarations(&mut package, &mut replacements)?;
 +    }
 +
++    let part_names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
++    let mut writes = charts::Writes { changed: std::mem::take(&mut replacements), ..charts::Writes::default() };
++    for (old, new) in line_edits {
++        let part = sheet_path(&sheets, old)?;
++        let key = normalize(part);
++        let data = match writes.changed.remove(&key) {
++            Some(data) => data,
++            None => package.read(part).map_err(|_| PACKAGE)?.ok_or(WORKSHEET)?,
++        };
++        let data = lines::edit_cols(&data, old, new)?;
++        let data = lines::edit_rows(&data, old, new)?;
++        writes.changed.insert(key, data);
++    }
++    for (si, old, appended) in added_charts {
++        let part = sheet_path(&sheets, old)?;
++        let key = normalize(part);
++        let data = match writes.changed.remove(&key) {
++            Some(data) => data,
++            None => package.read(part).map_err(|_| PACKAGE)?.ok_or(WORKSHEET)?,
++        };
++        let updated = charts::add_charts(&mut package, &part_names, &mut writes, after, si, part, data, appended)?;
++        writes.changed.insert(key, updated);
++    }
++    let mut unrefreshed = Vec::new();
++    if allow.refresh_chart_caches {
++        let mut sheets_touched: Vec<usize> = touched.iter().map(|(si, _)| *si).collect();
++        sheets_touched.dedup();
++        let hit = |si: usize, range: RangeRef| touched.iter().any(|(s, at)| *s == si && range.contains(*at));
++        unrefreshed = charts::refresh_caches(&mut package, &mut writes, after, &hit, &sheets_touched)?;
++    }
++    finish_package(zip, writes, invalidate_chain, unrefreshed)
++}
++
++fn finish_package(mut zip: ZipArchive<Cursor<&[u8]>>, mut writes: charts::Writes, invalidate_chain: bool, unrefreshed: Vec<(String, String)>) -> Result<PackageEdits> {
++    let mut replacements = std::mem::take(&mut writes.changed);
++    if replacements.is_empty() && writes.added.is_empty() {
++        return Ok(PackageEdits { bytes: zip.into_inner().into_inner().to_vec(), unrefreshed_chart_caches: unrefreshed, ..PackageEdits::default() });
++    }
++
 +    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
 +    let mut seen = HashSet::new();
++    let mut changed: Vec<String> = Vec::new();
 +    for i in 0..zip.len() {
 +        let file = zip.by_index(i).map_err(|_| PACKAGE)?;
 +        let name = file.name().map_err(|_| PACKAGE)?.into_owned();
@@ -12193,6 +13134,7 @@ index 00000000..bd9f5e16
 +            continue;
 +        }
 +        if let Some(data) = replacements.remove(&normalize(&name)) {
++            changed.push(name.clone());
 +            let options = SimpleFileOptions::default().compression_method(file.compression());
 +            out.start_file(name, options).map_err(|_| PACKAGE)?;
 +            out.write_all(&data).map_err(|_| PACKAGE)?;
@@ -12203,7 +13145,19 @@ index 00000000..bd9f5e16
 +    if !replacements.is_empty() {
 +        return Err(WORKSHEET);
 +    }
-+    Ok(out.finish().map_err(|_| PACKAGE)?.into_inner())
++    let added: Vec<String> = writes.added.keys().cloned().collect();
++    for (name, data) in writes.added {
++        if !seen.insert(name.to_ascii_lowercase()) {
++            return Err(PACKAGE);
++        }
++        out.start_file(name, SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).map_err(|_| PACKAGE)?;
++        out.write_all(&data).map_err(|_| PACKAGE)?;
++    }
++    if invalidate_chain {
++        changed.push(CHAIN_PART.to_string());
++    }
++    changed.sort();
++    Ok(PackageEdits { bytes: out.finish().map_err(|_| PACKAGE)?.into_inner(), changed, added, unrefreshed_chart_caches: unrefreshed })
 +}
 +
 +// A formula edit invalidates Excel's calculation-order cache, which Excel can
@@ -12280,6 +13234,50 @@ index 00000000..bd9f5e16
 +        _ => false,
 +    }
 +}
++
++/// Functions this engine registers whose result is not a calculation: they stand in for an
++/// outside service (a web request, an OLAP cube) or describe the machine they run on.
++const NOT_COMPUTED: [&str; 10] = [
++    "CUBEKPIMEMBER", "CUBEMEMBER", "CUBEMEMBERPROPERTY", "CUBERANKEDMEMBER", "CUBESET", "CUBESETCOUNT", "CUBEVALUE",
++    "FILTERXML", "INFO", "WEBSERVICE",
++];
++
++/// Whether this engine calculates the function `name` (upper case, without `_xlfn.`) itself.
++/// Crewship's server mirrors this list (`computed_function_names` below).
++fn computes(name: &str) -> bool {
++    let name = name.to_ascii_uppercase();
++    gridcraft_calc::is_known_function(&name) && !NOT_COMPUTED.contains(&name.as_str())
++}
++
++/// Whether this engine computes all of `formula`'s result: it parsed the formula, every
++/// function it calls is one the engine calculates, it calls no expression result, and when
++/// it reads a name, every defined name of the workbook passes the same test. A formula that
++/// fails it keeps the result its file holds. A cached result is never proof of a calculation.
++fn engine_computed(formula: &Formula, names: &[gridcraft_model::DefinedName]) -> bool {
++    fn computed(expr: &Expr, reads_name: &mut bool) -> bool {
++        let mut known = true;
++        expr.walk(&mut |e| match e {
++            Expr::Call(name, _) => known &= computes(name),
++            Expr::Invoke(..) => known = false,
++            Expr::Name(_) => *reads_name = true,
++            _ => {}
++        });
++        known
++    }
++    let Some(expr) = formula.expr.as_deref() else { return false };
++    let mut reads_name = false;
++    computed(expr, &mut reads_name)
++        && (!reads_name
++            || names.iter().all(|name| {
++                let text = name.formula.strip_prefix('=').unwrap_or(&name.formula);
++                gridcraft_formula::parse(text).is_ok_and(|expr| computed(&expr, &mut false))
++            }))
++}
++
++/// The errors an ordinary formula's cached result may hold. `#NAME?` is left out: an
++/// unchanged formula that turns into it calls something Excel knows and this engine does not.
++/// The others (`#GETTING_DATA`, `#SPILL!`, `#CALC!`) and GridCraft's own errors stay refused.
++const FORMULA_CACHE_ERRORS: [&str; 6] = ["#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NUM!", "#N/A"];
 +
 +// Changing the leading text in a concatenation with the same local cell
 +// reference cannot change the calculation chain.
@@ -12676,8 +13674,10 @@ index 00000000..bd9f5e16
 +    match kind {
 +        "n" | "" => value.bytes().all(|b| b.is_ascii_digit() || b".+-Ee".contains(&b))
 +            && value.parse::<f64>().is_ok_and(f64::is_finite),
-+        "str" => !value.is_empty(),
++        // An empty text result (Excel writes `=""` so) is a valid cache.
++        "str" => true,
 +        "b" => matches!(value, "0" | "1"),
++        "e" => FORMULA_CACHE_ERRORS.contains(&value),
 +        _ => false,
 +    }
 +}
@@ -12825,6 +13825,8 @@ index 00000000..bd9f5e16
 +        Value::Empty if new_formula.is_none() => ("", String::new()),
 +        Value::Number(n) if n.is_finite() => ("n", format!("<v>{}</v>", num(*n))),
 +        Value::Text(s) if new_formula.is_some() => ("str", format!("<v>{}</v>", esc(&encode_xstring(s)))),
++        // A formula whose result is empty (a reference to a blank cell) is cached as empty text.
++        Value::Empty if new_formula.is_some() => ("str", "<v></v>".to_string()),
 +        Value::Text(s) => ("inlineStr", format!("<is><t xml:space=\"preserve\">{}</t></is>", esc(&encode_xstring(s)))),
 +        Value::Bool(b) => ("b", format!("<v>{}</v>", u8::from(*b))),
 +        Value::Error(e) => ("e", format!("<v>{}</v>", esc(&e.to_string()))),
@@ -12832,7 +13834,9 @@ index 00000000..bd9f5e16
 +        _ => return Err(EditRefusal::unsupported("worksheet", "value", "unsupported_value_kind")),
 +    };
 +    if unchanged_formula {
-+        if ty == "e" || value_xml == "<v></v>" {
++        if let Value::Error(e) = value
++            && !FORMULA_CACHE_ERRORS.contains(&e.as_str())
++        {
 +            return Err(FORMULA_CACHE_TYPE);
 +        }
 +        let same_kind = ty == if old_type.is_empty() { "n" } else { &old_type };
@@ -12881,6 +13885,7 @@ index 00000000..bd9f5e16
 +#[allow(clippy::unwrap_used)]
 +mod tests {
 +    use super::*;
++    use gridcraft_core::CellError;
 +    use std::io::Read;
 +
 +    fn package(macro_enabled: bool, signed: bool) -> Vec<u8> {
@@ -13054,6 +14059,14 @@ index 00000000..bd9f5e16
 +            ("", "2", Value::text("2"), " t=\"str\"", "2"),
 +            (" t='n'", "1", Value::Bool(true), " t='b'", "1"),
 +            (" t='b'", "1", Value::Number(2.0), " t='n'", "2"),
++            // A result that turns into an error, an empty text or an empty value, and back.
++            ("", "2", Value::Error(gridcraft_core::CellError::Value), " t=\"e\"", "#VALUE!"),
++            (" t='e'", "#VALUE!", Value::Number(2.0), " t='n'", "2"),
++            (" t='e'", "#N/A", Value::text("2"), " t='str'", "2"),
++            ("", "2", Value::text(""), " t=\"str\"", ""),
++            ("", "2", Value::Empty, " t=\"str\"", ""),
++            (" t='str'", "", Value::Number(2.0), " t='n'", "2"),
++            (" t='b'", "0", Value::Error(gridcraft_core::CellError::Div0), " t='e'", "#DIV/0!"),
 +        ] {
 +            let source = format!("<c r='B1' s='0'{old_kind}> <f>Data!C1*3</f> <v>{old_cache}</v> </c>");
 +            let mut edited = old.clone();
@@ -13066,11 +14079,20 @@ index 00000000..bd9f5e16
 +        let mut edited = old.clone();
 +        edited.value = Value::Number(2.0);
 +        for source in [
-+            "<c r='B1' t='e'><f>Data!C1*3</f><v>#VALUE!</v></c>",
 +            "<c r='B1' t='b'><f>Data!C1*3</f><v>2</v></c>",
 +            "<c r='B1' t='str'><f>Data!C1*3</f><v/></c>",
++            // Only Excel's fixed error literals, and not #NAME?, are a valid cache.
++            "<c r='B1' t='e'><f>Data!C1*3</f><v>#FOO</v></c>",
++            "<c r='B1' t='e'><f>Data!C1*3</f><v>#NAME?</v></c>",
++            "<c r='B1' t='e'><f>Data!C1*3</f><v>#CIRC!</v></c>",
++            "<c r='B1' t='e'><f>Data!C1*3</f><v> #VALUE!x</v></c>",
 +        ] {
 +            assert_eq!(render(source, &edited).unwrap_err().code, "formula_cache_type", "{source}");
++        }
++        for error in [CellError::Name, CellError::Circ, CellError::Spill, CellError::Calc, CellError::GettingData, CellError::Python] {
++            let mut edited = old.clone();
++            edited.value = Value::Error(error);
++            assert_eq!(render("<c r='B1'><f>Data!C1*3</f><v>6</v></c>", &edited).unwrap_err().code, "formula_cache_type", "{error:?}");
 +        }
 +        assert_eq!(render("<c r='B1' t='str' cm='1'><f>Data!C1*3</f><v>2</v></c>", &edited).unwrap_err().code, "package_edit");
 +        assert_eq!(render("<c r='B1' t='str'><f t='shared' si='0'>Data!C1*3</f><v>2</v></c>", &edited).unwrap_err().code, "package_edit");
@@ -13112,6 +14134,14 @@ index 00000000..bd9f5e16
 +            assert_eq!(edit_sheet(worksheet(&malformed).as_bytes(), edits.clone()).unwrap_err().detail, SHARED_GROUP.detail);
 +        }
 +        assert_eq!(edit_sheet(worksheet(&rows.replacen("<v>2</v>", "<v/>", 1)).as_bytes(), edits).unwrap_err().code, "formula_cache_type");
++        // A member's result may turn into an error and back; the group's bytes stay.
++        let failing = Cell { value: Value::Error(CellError::Div0), ..old_follower.clone() };
++        let to_error = BTreeMap::from([(follower, (Some(&old_follower), Some(&failing)))]);
++        let errored = edit_sheet(worksheet(rows).as_bytes(), to_error).unwrap();
++        let expected = rows.replace("<c r='B2' t='n'><f si='9' t='shared'/><v>2</v>", "<c r='B2' t='e'><f si='9' t='shared'/><v>#DIV/0!</v>");
++        assert_eq!(errored, worksheet(&expected).as_bytes());
++        let back = BTreeMap::from([(follower, (Some(&failing), Some(&old_follower)))]);
++        assert_eq!(edit_sheet(&errored, back).unwrap(), worksheet(rows).as_bytes());
 +        let changed = formula("A1+2");
 +        let direct = BTreeMap::from([(master, (Some(&old_master), Some(&changed)))]);
 +        assert_eq!(
@@ -13131,6 +14161,196 @@ index 00000000..bd9f5e16
 +        assert!(!same_concat_dependency(Some(&old), Some(&indirect)));
 +    }
 +
++    /// The synthetic package with Calc formulas that read Data across sheets, and a defined
++    /// name `Rate`.
++    fn formula_package(rate: &str) -> Vec<u8> {
++        let calc = format!(
++            r#"<worksheet xmlns="{NS_MAIN}"><sheetData><row r="1"><c r="B1"><f>Data!C1*3</f><v>6</v></c><c r="C1" s="0"><f>B1+1</f><v>7</v></c><c r="D1"><f>Data!D1</f><v>0</v></c><c r="E1"><f>_xlfn.WEBSERVICE("https://example.invalid/")</f><v>5</v></c><c r="F1"><f>Rate*2</f><v>4</v></c><c r="G1"><f>IF(Data!C1="","",Data!C1)</f><v>2</v></c></row></sheetData></worksheet>"#
++        );
++        let mut parts = entries(&package(false, false));
++        let book = String::from_utf8(parts["xl/workbook.xml"].clone()).unwrap();
++        let book = book.replace("</definedNames>", &format!(r#"<definedName name="Rate">{rate}</definedName></definedNames>"#));
++        parts.insert("xl/workbook.xml".into(), book.into_bytes());
++        parts.insert("xl/worksheets/sheet2.xml".into(), calc.into_bytes());
++        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
++        for (name, data) in parts {
++            zip.start_file(name, SimpleFileOptions::default()).unwrap();
++            zip.write_all(&data).unwrap();
++        }
++        zip.finish().unwrap().into_inner()
++    }
++
++    /// Gives a cell the value the calculation produced, keeping its formula and style.
++    fn calculated(book: &mut Workbook, sheet: usize, a1: &str, value: Value) {
++        let at = CellRef::parse(a1).unwrap();
++        let mut cell = book.sheet(sheet).unwrap().cells.get(at).cloned().unwrap_or_default();
++        cell.value = value;
++        book.sheet_mut(sheet).unwrap().set_cell(at, cell);
++    }
++
++    fn calc_xml(bytes: &[u8]) -> String {
++        String::from_utf8(entries(bytes)["xl/worksheets/sheet2.xml"].clone()).unwrap()
++    }
++
++    #[test]
++    fn formula_results_turn_into_errors_or_empty_text_and_back_across_sheets() {
++        let original = formula_package("2");
++        let (v1, _) = crate::read_xlsx(&original).unwrap();
++        let value = |book: &Workbook, sheet: usize, a1: &str| book.sheet(sheet).unwrap().value(CellRef::parse(a1).unwrap());
++
++        // Data!C1 becomes text and Data!D1 stays blank: Calc's results turn into #VALUE!,
++        // an empty text and an empty value.
++        let mut edit = v1.clone();
++        edit.sheet_mut(0).unwrap().set_value(CellRef::parse("C1").unwrap(), Value::text("x"));
++        calculated(&mut edit, 1, "B1", Value::Error(CellError::Value));
++        calculated(&mut edit, 1, "C1", Value::Error(CellError::Value));
++        calculated(&mut edit, 1, "D1", Value::Empty);
++        calculated(&mut edit, 1, "G1", Value::text("x"));
++        let v2_bytes = write_package_cells(&original, &v1, &edit, "xlsx").unwrap();
++        let calc = calc_xml(&v2_bytes);
++        assert!(calc.contains(r#"<c r="B1" t="e"><f>Data!C1*3</f><v>#VALUE!</v></c>"#), "{calc}");
++        assert!(calc.contains(r#"<c r="C1" s="0" t="e"><f>B1+1</f><v>#VALUE!</v></c>"#), "{calc}");
++        assert!(calc.contains(r#"<c r="D1" t="str"><f>Data!D1</f><v></v></c>"#), "{calc}");
++        assert!(calc.contains(r#"<c r="G1" t="str"><f>IF(Data!C1="","",Data!C1)</f><v>x</v></c>"#), "{calc}");
++        let (v2, _) = crate::read_xlsx(&v2_bytes).unwrap();
++        assert_eq!(value(&v2, 1, "B1"), Value::Error(CellError::Value));
++        assert_eq!(value(&v2, 1, "C1"), Value::Error(CellError::Value));
++        // An empty result reopens as empty text, never as a number.
++        assert_eq!(value(&v2, 1, "D1"), Value::text(""));
++
++        // An empty text result (`=""`), a zero, and back to numbers.
++        let mut edit = v2.clone();
++        edit.sheet_mut(0).unwrap().set_value(CellRef::parse("C1").unwrap(), Value::Empty);
++        calculated(&mut edit, 1, "B1", Value::Number(0.0));
++        calculated(&mut edit, 1, "C1", Value::Number(1.0));
++        calculated(&mut edit, 1, "G1", Value::text(""));
++        let v3_bytes = write_package_cells(&v2_bytes, &v2, &edit, "xlsx").unwrap();
++        let calc = calc_xml(&v3_bytes);
++        assert!(calc.contains(r#"<c r="B1" t="n"><f>Data!C1*3</f><v>0</v></c>"#), "{calc}");
++        assert!(calc.contains(r#"<c r="G1" t="str"><f>IF(Data!C1="","",Data!C1)</f><v></v></c>"#), "{calc}");
++        let (v3, _) = crate::read_xlsx(&v3_bytes).unwrap();
++        assert_eq!(value(&v3, 1, "B1"), Value::Number(0.0));
++        assert_eq!(value(&v3, 1, "G1"), Value::text(""));
++
++        let mut edit = v3.clone();
++        edit.sheet_mut(0).unwrap().set_value(CellRef::parse("C1").unwrap(), Value::Number(4.0));
++        edit.sheet_mut(0).unwrap().set_value(CellRef::parse("D1").unwrap(), Value::Number(5.0));
++        calculated(&mut edit, 1, "B1", Value::Number(12.0));
++        calculated(&mut edit, 1, "C1", Value::Number(13.0));
++        calculated(&mut edit, 1, "D1", Value::Number(5.0));
++        calculated(&mut edit, 1, "G1", Value::Number(4.0));
++        let v4_bytes = write_package_cells(&v3_bytes, &v3, &edit, "xlsx").unwrap();
++        let (v4, _) = crate::read_xlsx(&v4_bytes).unwrap();
++        for (a1, number) in [("B1", 12.0), ("C1", 13.0), ("D1", 5.0), ("G1", 4.0)] {
++            assert_eq!(value(&v4, 1, a1), Value::Number(number), "{a1}");
++        }
++
++        // Only cell values changed: every formula keeps its text, every other part its bytes.
++        let before = entries(&original);
++        for bytes in [&v2_bytes, &v3_bytes, &v4_bytes] {
++            let parts = entries(bytes);
++            assert_eq!(parts.len(), before.len());
++            for (name, data) in &before {
++                if !name.starts_with("xl/worksheets/sheet") {
++                    assert_eq!(&parts[name], data, "{name}");
++                }
++            }
++            let calc = calc_xml(bytes);
++            for formula in [
++                "<f>Data!C1*3</f>", "<f>B1+1</f>", "<f>Data!D1</f>", "<f>Rate*2</f>", "<f>IF(Data!C1=\"\",\"\",Data!C1)</f>",
++                "<f>_xlfn.WEBSERVICE(\"https://example.invalid/\")</f><v>5</v>",
++            ] {
++                assert!(calc.contains(formula), "{formula}: {calc}");
++            }
++        }
++        for a1 in ["B1", "C1", "D1", "E1", "F1", "G1"] {
++            let at = CellRef::parse(a1).unwrap();
++            assert_eq!(v4.sheet(1).unwrap().cells.get(at).unwrap().formula, v1.sheet(1).unwrap().cells.get(at).unwrap().formula, "{a1}");
++        }
++    }
++
++    #[test]
++    fn a_result_this_engine_did_not_compute_keeps_its_cache() {
++        let original = formula_package("2");
++        let (book, _) = crate::read_xlsx(&original).unwrap();
++        let refused = |edit: &Workbook| write_package_cells(&original, &book, edit, "xlsx").unwrap_err();
++
++        // WEBSERVICE is a function this engine lacks: its file value is never replaced, by
++        // a number, an error or an empty text, whether or not the engine held it.
++        for result in [Value::Number(6.0), Value::Error(CellError::Name), Value::Error(CellError::Value), Value::text(""), Value::Empty] {
++            let mut edit = book.clone();
++            calculated(&mut edit, 1, "E1", result.clone());
++            assert_eq!(refused(&edit).code, "formula_cache_type", "{result:?}");
++            let mut held = edit.clone();
++            let at = CellRef::parse("E1").unwrap();
++            let mut cell = held.sheet(1).unwrap().cells.get(at).cloned().unwrap();
++            std::sync::Arc::make_mut(cell.formula.as_mut().unwrap()).document_value = true;
++            held.sheet_mut(1).unwrap().set_cell(at, cell);
++            assert_eq!(refused(&held).detail.unwrap().check, "unsupported_formula_kind", "{result:?}");
++        }
++        // #NAME? from an unchanged formula means the engine lacks a name or function Excel has.
++        let mut edit = book.clone();
++        calculated(&mut edit, 1, "B1", Value::Error(CellError::Name));
++        assert_eq!(refused(&edit).code, "formula_cache_type");
++
++        // A formula that reads a name is recalculated only when every defined name is.
++        let mut edit = book.clone();
++        calculated(&mut edit, 1, "F1", Value::Error(CellError::Value));
++        let written = write_package_cells(&original, &book, &edit, "xlsx").unwrap();
++        assert!(calc_xml(&written).contains(r#"<c r="F1" t="e"><f>Rate*2</f><v>#VALUE!</v></c>"#));
++        let untrusted = formula_package("IFERROR(_xlfn.WEBSERVICE(&quot;x&quot;),2)");
++        let (untrusted_book, _) = crate::read_xlsx(&untrusted).unwrap();
++        for result in [Value::Number(6.0), Value::Error(CellError::Value)] {
++            let mut edit = untrusted_book.clone();
++            calculated(&mut edit, 1, "F1", result);
++            assert_eq!(write_package_cells(&untrusted, &untrusted_book, &edit, "xlsx").unwrap_err().code, "formula_cache_type");
++        }
++        // A formula that reads no name does not depend on them.
++        let mut edit = untrusted_book.clone();
++        calculated(&mut edit, 1, "B1", Value::Error(CellError::Div0));
++        assert!(write_package_cells(&untrusted, &untrusted_book, &edit, "xlsx").is_ok());
++    }
++
++    /// The functions whose recalculated result may replace a cached one, one per line.
++    fn computed_function_names() -> String {
++        let mut names: Vec<String> = gridcraft_functions::all().iter().map(|spec| spec.name.to_string())
++            .chain(gridcraft_calc::SPECIAL_FUNCTIONS.iter().map(|name| name.to_string()))
++            .filter(|name| computes(name))
++            .collect();
++        names.sort();
++        names.dedup();
++        names.join("\n") + "\n"
++    }
++
++    /// Crewship's server accepts a new cached result only for formulas that call these
++    /// functions (internal/api/craft_workbook_computed_functions.txt). A change of the list
++    /// changes this digest and has to be mirrored there. Print it with
++    /// `cargo test -p gridcraft-xlsx print_computed_function_names -- --ignored --nocapture`.
++    #[test]
++    fn computed_function_names_match_the_server_mirror() {
++        use sha2::{Digest, Sha256};
++        let digest = Sha256::digest(computed_function_names().as_bytes());
++        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
++        assert_eq!(hex, COMPUTED_FUNCTIONS_SHA256, "update the server mirror, then this digest");
++        // Every stand-in is a registered function, and every registered stand-in for an
++        // outside service is listed.
++        for name in NOT_COMPUTED {
++            assert!(gridcraft_calc::is_known_function(name), "{name}");
++        }
++        for spec in gridcraft_functions::all() {
++            let stand_in = ["not available", "no cube connections"].iter().any(|text| spec.description.contains(text));
++            assert!(!stand_in || NOT_COMPUTED.contains(&spec.name), "{}", spec.name);
++        }
++    }
++
++    #[test]
++    #[ignore = "prints the server mirror"]
++    fn print_computed_function_names() {
++        print!("{}", computed_function_names());
++    }
++
++    const COMPUTED_FUNCTIONS_SHA256: &str = "f3cd9a141d391752b153788663c808bffd04e7b62c5a1f2fea088dc6f512ff94";
++
 +    #[test]
 +    fn package_edits_refuse_signatures_and_unsupported_operations() {
 +        let signed = package(true, true);
@@ -13141,6 +14361,1159 @@ index 00000000..bd9f5e16
 +        let mut edited = base.clone();
 +        edited.sheet_mut(0).unwrap().name = "Renamed".into();
 +        assert_eq!(write_package_cells(&original, &base, &edited, "xlsx").unwrap_err().code, "package_edit");
++    }
++}
+diff --git a/crates/xlsx/src/package_edit/sheets.rs b/crates/xlsx/src/package_edit/sheets.rs
+new file mode 100644
+index 00000000..3d9dbf56
+--- /dev/null
++++ b/crates/xlsx/src/package_edit/sheets.rs
+@@ -0,0 +1,156 @@
++use super::*;
++use std::sync::Arc;
++
++const BOOK: &str = "xl/workbook.xml";
++const EMPTY: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
++const BAD: EditRefusal = EditRefusal::unsupported("workbook", "workbook", "non_cell_change");
++
++fn text(package: &mut Package<'_>, part: &str) -> Result<String> {
++    String::from_utf8(package.read_limited(part, 8 << 20).map_err(|_| BAD)?.ok_or(BAD)?).map_err(|_| BAD)
++}
++
++fn append(xml: &mut String, end: &str, value: &str) -> Result<()> {
++    let pos = xml.rfind(end).ok_or(BAD)?;
++    if !xml[pos + end.len()..].trim().is_empty() {
++        return Err(BAD);
++    }
++    xml.insert_str(pos, value);
++    Ok(())
++}
++
++// Only a new, empty worksheet. All existing sheets must be unchanged.
++// Scoped names use zero-based positions, unlike the stable sheetId.
++pub(super) fn insert(package: &mut Package<'_>, before: &Workbook, after: &Workbook) -> Result<charts::Writes> {
++    if before.protected_structure || after.sheets.len() != before.sheets.len() + 1 {
++        return Err(BAD);
++    }
++    let i = before.sheets.iter().zip(&after.sheets).position(|(a, b)| a.name != b.name).unwrap_or(before.sheets.len());
++    let name = &after.sheets[i].name;
++    before.check_sheet_name(name, None).map_err(|_| BAD)?;
++    if name.contains(['&', '<', '>', '"', '\''])
++        || name.contains("_x")
++        || name.encode_utf16().count() > 31
++        || name.trim().is_empty()
++        || name.chars().any(char::is_control)
++    {
++        return Err(BAD);
++    }
++    let mut expected = before.clone();
++    expected.sheets.insert(i, Arc::new(Sheet::new(name.clone())));
++    for n in &mut expected.names {
++        if let Some(sc) = n.scope.as_mut()
++            && *sc >= i
++        {
++            *sc += 1;
++        }
++    }
++    expected.active_sheet = after.active_sheet.clone();
++    for (a, b) in expected.sheets.iter_mut().zip(&after.sheets) {
++        if !Arc::ptr_eq(a, b) {
++            let a = Arc::make_mut(a);
++            a.view_active = b.view_active;
++            a.view_top_left = b.view_top_left;
++        }
++    }
++    if &expected != after {
++        return Err(BAD);
++    }
++    let map = sheet_parts(package)?;
++    if map.len() != before.sheets.len() {
++        return Err(BAD);
++    }
++    let id = map.keys().map(|k| k.0).max().ok_or(BAD)?.checked_add(1).ok_or(BAD)?;
++    let rid = format!("rIdCrewSheet{id}");
++    let target = format!("worksheets/sheet{id}.xml");
++    let path = format!("xl/{target}");
++    let mut book = text(package, BOOK)?;
++    let mut rels = text(package, WORKBOOK_RELS)?;
++    let mut types = text(package, TYPES_PART)?;
++    if package.has(&path) || rels.contains(&rid) || types.contains(&path) {
++        return Err(BAD);
++    }
++    let mut offsets = Vec::new();
++    let mut edits = Vec::new();
++    let mut reader = Reader::from_reader(book.as_bytes());
++    loop {
++        let start = reader.buffer_position() as usize;
++        match reader.read_event().map_err(|_| BAD)? {
++            Event::Start(el) | Event::Empty(el) => {
++                if el.name().as_ref() == b"sheet" {
++                    offsets.push(start);
++                }
++                for key in ["localSheetId", "activeTab", "firstSheet"] {
++                    if let Some(value) = attr(&el, key.as_bytes())? {
++                        let n = value.parse::<usize>().map_err(|_| BAD)?;
++                        if n >= i {
++                            let old = format!(" {key}=\"{value}\"");
++                            let tag = &book[start..reader.buffer_position() as usize];
++                            let pos = start + tag.find(&old).ok_or(BAD)?;
++                            edits.push((pos..pos + old.len(), format!(" {key}=\"{}\"", n.checked_add(1).ok_or(BAD)?)));
++                        }
++                    }
++                }
++            }
++            Event::End(el) if el.name().as_ref() == b"sheets" => offsets.push(start),
++            Event::Eof => break,
++            Event::DocType(_) => return Err(BAD),
++            _ => {}
++        }
++    }
++    if offsets.len() != after.sheets.len() {
++        return Err(BAD);
++    }
++    let at = offsets[i];
++    edits.push((at..at, format!(r#"<sheet name="{name}" sheetId="{id}" r:id="{rid}"/>"#)));
++    edits.sort_by_key(|e| e.0.start);
++    for (range, replacement) in edits.into_iter().rev() {
++        book.replace_range(range, &replacement);
++    }
++    append(
++        &mut rels,
++        "</Relationships>",
++        &format!(
++            r#"<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="{target}"/>"#
++        ),
++    )?;
++    append(
++        &mut types,
++        "</Types>",
++        &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#),
++    )?;
++    let mut writes = charts::Writes::default();
++    for (part, xml) in [(BOOK, book), (WORKBOOK_RELS, rels), (TYPES_PART, types)] {
++        writes.changed.insert(normalize(part), xml.into_bytes());
++    }
++    writes.added.insert(path, EMPTY.as_bytes().to_vec());
++    Ok(writes)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn insert_and_reopen() {
++        let mut b = Workbook::new();
++        b.sheets.push(Arc::new(Sheet::new("B")));
++        let src = crate::write_xlsx(&b).unwrap();
++        let (before, _) = crate::read_xlsx(&src).unwrap();
++        let mut after = before.clone();
++        after.sheets.insert(1, Arc::new(Sheet::new("Graf")));
++        let out = write_package_cells(&src, &before, &after, "xlsx").unwrap();
++        let (read, _) = crate::read_xlsx(&out).unwrap();
++        assert_eq!(read.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Sheet1", "Graf", "B"]);
++        // Immediately editing the new sheet must also work in the live
++        // session, before a reload supplies its persisted file_id.
++        let mut edited = after.clone();
++        let a1 = CellRef::parse("A1").unwrap();
++        edited.sheet_mut(1).unwrap().set_value(a1, Value::Number(42.0));
++        let next = write_package_cells(&out, &after, &edited, "xlsx").unwrap();
++        let (read, _) = crate::read_xlsx(&next).unwrap();
++        assert_eq!(read.sheet(1).unwrap().value(a1), Value::Number(42.0));
++        assert!(write_package_edits(&src, &before, &after, "xlsx", Allow::CELLS).is_err());
++        assert!(write_package_cells(&src, &before, &edited, "xlsx").is_err());
++        Arc::make_mut(&mut after.sheets[2]).name = "changed".into();
++        assert!(write_package_cells(&src, &before, &after, "xlsx").is_err());
++    }
++}
+diff --git a/crates/xlsx/src/package_edit/charts.rs b/crates/xlsx/src/package_edit/charts.rs
+new file mode 100644
+index 00000000..92bc1c58
+--- /dev/null
++++ b/crates/xlsx/src/package_edit/charts.rs
+@@ -0,0 +1,414 @@
++//! Structural edits written into the source package: a chart added to a sheet, and the cached
++//! points of charts whose source cells changed. Every part these edits don't touch keeps its
++//! bytes. What they can't write exactly is refused with a named reason, never dropped.
++
++use std::collections::BTreeMap;
++use std::ops::Range;
++
++use gridcraft_core::{RangeRef, Value};
++use gridcraft_model::{Chart, Sheet, Workbook};
++use quick_xml::Reader;
++use quick_xml::events::Event;
++
++use super::{EditRefusal, Result, absolute, attr, elements};
++use crate::package::{Package, normalize};
++use crate::write::{CT_CHART, CT_DRAWING, NS_REL};
++use crate::xml::{esc, esc_attr, num};
++
++const TYPES_PART: &str = "[Content_Types].xml";
++const NS_PKG_REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
++
++const fn refused(part: &'static str, element: &'static str, check: &'static str) -> EditRefusal {
++    EditRefusal::unsupported(part, element, check)
++}
++
++/// Worksheet children that follow `<drawing>` in CT_Worksheet's sequence.
++const AFTER_DRAWING: &[&[u8]] = &[
++    b"legacyDrawing", b"legacyDrawingHF", b"drawingHF", b"picture", b"oleObjects", b"controls", b"webPublishItems", b"tableParts", b"extLst",
++];
++
++/// The charts `after` appends to `before` on one sheet, `None` when the charts differ otherwise.
++pub(super) fn appended<'a>(before: &Sheet, after: &'a Sheet) -> Option<&'a [Chart]> {
++    let kept = before.charts.len();
++    (after.charts.len() > kept && after.charts[..kept] == before.charts[..]).then(|| &after.charts[kept..])
++}
++
++/// Parts written or added for one save, by normalized part name.
++#[derive(Default)]
++pub(super) struct Writes {
++    pub changed: BTreeMap<String, Vec<u8>>,
++    pub added: BTreeMap<String, Vec<u8>>,
++}
++
++impl Writes {
++    fn name_taken(&self, names: &[String], candidate: &str) -> bool {
++        let lower = candidate.to_ascii_lowercase();
++        names.iter().any(|n| normalize(n).to_ascii_lowercase() == lower) || self.added.keys().any(|n| n.to_ascii_lowercase() == lower)
++    }
++
++    fn free_name(&self, names: &[String], stem: &str, ext: &str) -> String {
++        (1..).map(|n| format!("{stem}{n}.{ext}")).find(|c| !self.name_taken(names, c)).unwrap_or_default()
++    }
++}
++
++/// The relationships part of `part` (`xl/worksheets/sheet1.xml` → `xl/worksheets/_rels/sheet1.xml.rels`).
++fn rels_name(part: &str) -> String {
++    match part.rsplit_once('/') {
++        Some((dir, file)) => format!("{dir}/_rels/{file}.rels"),
++        None => format!("_rels/{part}.rels"),
++    }
++}
++
++/// `target` relative to the folder of `from` (both package part names).
++fn relative(from: &str, target: &str) -> String {
++    let from_dir: Vec<&str> = from.split('/').collect::<Vec<_>>().split_last().map(|(_, d)| d.to_vec()).unwrap_or_default();
++    let to: Vec<&str> = target.split('/').collect();
++    let common = from_dir.iter().zip(&to).take_while(|(a, b)| a == b).count();
++    let mut out: Vec<&str> = std::iter::repeat_n("..", from_dir.len() - common).collect();
++    out.extend_from_slice(&to[common..]);
++    out.join("/")
++}
++
++/// Adds `charts` (already on `after`'s sheet `si`) to the worksheet part `sheet_part`, whose
++/// current bytes are `sheet_xml`. Writes a new drawing part holding only these charts, one chart
++/// part each (written by GridCraft's own chart writer, with caches from the cells), the drawing's
++/// relationships, one new relationship on the sheet and one `<drawing>` element in it, and the
++/// content types. A sheet that already has a drawing is refused: anchors are not merged yet.
++pub(super) fn add_charts(
++    package: &mut Package<'_>, names: &[String], writes: &mut Writes, after: &Workbook, si: usize, sheet_part: &str, sheet_xml: Vec<u8>, charts: &[Chart],
++) -> Result<Vec<u8>> {
++    if charts.iter().any(|ch| crate::chartex::is_chartex(ch.kind) || ch.pivot.is_some()) {
++        return Err(refused("chart", "chart", "chartex_or_pivot_chart"));
++    }
++    let sheet = after.sheet(si).ok_or(refused("worksheet", "sheet", "missing"))?;
++
++    // Where `<drawing>` goes, and that the sheet has none yet.
++    let mut insert_at = None;
++    let mut rel_prefix = None;
++    let mut has_drawing = false;
++    elements(&sheet_xml, |root| {
++        if root.start.local_name().as_ref() != b"worksheet" {
++            return Err(refused("worksheet", "worksheet", "root"));
++        }
++        for a in root.start.attributes() {
++            let a = a.map_err(|_| refused("worksheet", "worksheet", "attributes"))?;
++            if a.value.as_ref() == NS_REL.as_bytes()
++                && let Some(prefix) = a.key.as_ref().strip_prefix(b"xmlns:")
++            {
++                rel_prefix = Some(String::from_utf8_lossy(prefix).into_owned());
++            }
++        }
++        let body = root.body.clone().ok_or(refused("worksheet", "worksheet", "empty"))?;
++        insert_at = Some(body.end);
++        elements(&sheet_xml[body.clone()], |el| {
++            let name = el.start.local_name();
++            if name.as_ref() == b"drawing" {
++                has_drawing = true;
++            }
++            if AFTER_DRAWING.contains(&name.as_ref()) && insert_at == Some(body.end) {
++                insert_at = Some(absolute(body.start, el.whole).start);
++            }
++            Ok(())
++        })
++    })
++    .map_err(|e| if e.code == "package_edit" { e } else { refused("worksheet", "worksheet", "parse") })?;
++    if has_drawing {
++        return Err(refused("worksheet", "drawing", "existing_drawing"));
++    }
++    let insert_at = insert_at.ok_or(refused("worksheet", "worksheet", "parse"))?;
++
++    // The sheet's relationships: kept as they are, one relationship appended.
++    let sheet_rels = rels_name(sheet_part);
++    let existing = package.read_limited(&sheet_rels, 16 << 20).map_err(|_| refused("worksheet_rels", "rels", "read"))?;
++    let used_ids: Vec<String> = package.rels(sheet_part).map_err(|_| refused("worksheet_rels", "rels", "read"))?.into_iter().map(|r| r.id).collect();
++    let rid = (1..).map(|n| format!("rId{n}")).find(|id| !used_ids.contains(id)).unwrap_or_default();
++
++    let drawing = writes.free_name(names, "xl/drawings/drawing", "xml");
++    let mut drels = crate::write::Rels::default();
++    let mut objs = Vec::with_capacity(charts.len());
++    let mut chart_parts = Vec::with_capacity(charts.len());
++    for ch in charts {
++        let name = writes.free_name(names, "xl/charts/chart", "xml");
++        let xml = crate::chart::write_chart(after, si, ch, "");
++        writes.added.insert(name.clone(), xml.into_bytes());
++        let id = drels.add("chart", &relative(&drawing, &name));
++        objs.push(crate::drawing::Obj::Chart(ch, id));
++        chart_parts.push(name);
++    }
++    let drawing_xml = crate::drawing::write_drawing(sheet, &after.theme, &objs);
++    writes.added.insert(drawing.clone(), drawing_xml.into_bytes());
++    writes.added.insert(rels_name(&drawing), drels.xml().into_bytes());
++
++    let rel = format!(
++        "<Relationship Id=\"{}\" Type=\"{NS_REL}/drawing\" Target=\"{}\"/>",
++        esc_attr(&rid),
++        esc_attr(&relative(sheet_part, &drawing))
++    );
++    match existing {
++        Some(data) => {
++            let at = close_tag(&data, b"Relationships").ok_or(refused("worksheet_rels", "rels", "parse"))?;
++            let mut out = data[..at].to_vec();
++            out.extend_from_slice(rel.as_bytes());
++            out.extend_from_slice(&data[at..]);
++            writes.changed.insert(normalize(&sheet_rels), out);
++        }
++        None => {
++            let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"{NS_PKG_REL}\">{rel}</Relationships>");
++            writes.added.insert(sheet_rels.clone(), xml.into_bytes());
++        }
++    }
++
++    let element = match &rel_prefix {
++        Some(p) => format!("<drawing {p}:id=\"{}\"/>", esc_attr(&rid)),
++        None => format!("<drawing xmlns:r=\"{NS_REL}\" r:id=\"{}\"/>", esc_attr(&rid)),
++    };
++    let mut out = Vec::with_capacity(sheet_xml.len() + element.len());
++    out.extend_from_slice(&sheet_xml[..insert_at]);
++    out.extend_from_slice(element.as_bytes());
++    out.extend_from_slice(&sheet_xml[insert_at..]);
++
++    let mut overrides = vec![(drawing, CT_DRAWING)];
++    overrides.extend(chart_parts.into_iter().map(|c| (c, CT_CHART)));
++    add_overrides(package, writes, &overrides)?;
++    Ok(out)
++}
++
++/// The position of `</…name>` closing the document's root element.
++fn close_tag(data: &[u8], local: &[u8]) -> Option<usize> {
++    let mut reader = Reader::from_reader(data);
++    let mut depth = 0usize;
++    loop {
++        let at = reader.buffer_position() as usize;
++        match reader.read_event().ok()? {
++            Event::Start(_) => depth += 1,
++            Event::End(e) => {
++                depth -= 1;
++                if depth == 0 {
++                    return (e.local_name().as_ref() == local).then_some(at);
++                }
++            }
++            Event::Eof => return None,
++            _ => {}
++        }
++    }
++}
++
++/// Appends `<Override>`s to `[Content_Types].xml` (the copy already changed by this save, if any).
++fn add_overrides(package: &mut Package<'_>, writes: &mut Writes, parts: &[(String, &str)]) -> Result<()> {
++    let key = normalize(TYPES_PART);
++    let data = match writes.changed.remove(&key) {
++        Some(data) => data,
++        None => package.read_limited(TYPES_PART, 16 << 20).map_err(|_| refused("content_types", "types", "read"))?.ok_or(refused("content_types", "types", "read"))?,
++    };
++    let text = String::from_utf8_lossy(&data).to_ascii_lowercase();
++    let mut add = String::new();
++    for (part, ct) in parts {
++        let name = format!("/{part}");
++        if text.contains(&format!("\"{}\"", name.to_ascii_lowercase())) {
++            return Err(refused("content_types", "override", "part_name_taken"));
++        }
++        add.push_str(&format!("<Override PartName=\"{}\" ContentType=\"{ct}\"/>", esc_attr(&name)));
++    }
++    let at = close_tag(&data, b"Types").ok_or(refused("content_types", "types", "parse"))?;
++    let mut out = data[..at].to_vec();
++    out.extend_from_slice(add.as_bytes());
++    out.extend_from_slice(&data[at..]);
++    writes.changed.insert(key, out);
++    Ok(())
++}
++
++/// The chart parts the content types declare.
++fn chart_parts(package: &mut Package<'_>, writes: &Writes) -> Result<Vec<String>> {
++    let key = normalize(TYPES_PART);
++    let data = match writes.changed.get(&key) {
++        Some(d) => d.clone(),
++        None => package.read_limited(TYPES_PART, 16 << 20).map_err(|_| refused("content_types", "types", "read"))?.ok_or(refused("content_types", "types", "read"))?,
++    };
++    let mut out = Vec::new();
++    elements(&data, |root| {
++        let body = root.body.ok_or(refused("content_types", "types", "parse"))?;
++        elements(&data[body], |el| {
++            if el.start.local_name().as_ref() == b"Override"
++                && attr(&el.start, b"ContentType")?.is_some_and(|ct| ct.eq_ignore_ascii_case(CT_CHART))
++                && let Some(name) = attr(&el.start, b"PartName")?
++            {
++                out.push(normalize(name.trim_start_matches('/')));
++            }
++            Ok(())
++        })
++    })
++    .map_err(|_| refused("content_types", "types", "parse"))?;
++    Ok(out)
++}
++
++/// Charts whose cached points this save could not prove current: (part, reference).
++pub type Unrefreshed = Vec<(String, String)>;
++
++/// Rewrites, in place, the cached points of every chart reference that reads a cell `touched`
++/// names, from `after`'s cells, the way GridCraft's chart writer caches them. Nothing else in
++/// the chart part changes; a part none of whose references was touched keeps its bytes.
++/// References this can't resolve (names, unions, other workbooks, multi-level categories) that
++/// may read a touched sheet are returned, not guessed.
++pub(super) fn refresh_caches(
++    package: &mut Package<'_>, writes: &mut Writes, after: &Workbook, touched: &dyn Fn(usize, RangeRef) -> bool, touched_sheets: &[usize],
++) -> Result<Unrefreshed> {
++    let mut unrefreshed = Vec::new();
++    if touched_sheets.is_empty() {
++        return Ok(unrefreshed);
++    }
++    for part in chart_parts(package, writes)? {
++        let source = match writes.added.get(&part) {
++            Some(_) => continue, // written from the cells by this save
++            None => match writes.changed.get(&part) {
++                Some(d) => d.clone(),
++                None => match package.read_limited(&part, 64 << 20).map_err(|_| refused("chart", "chart", "read"))? {
++                    Some(d) => d,
++                    None => continue,
++                },
++            },
++        };
++        let (updated, mut missed) = refresh_part(&source, after, touched, touched_sheets)?;
++        unrefreshed.extend(missed.drain(..).map(|f| (part.clone(), f)));
++        if let Some(updated) = updated {
++            writes.changed.insert(part, updated);
++        }
++    }
++    Ok(unrefreshed)
++}
++
++struct RefSpan {
++    tag: Vec<u8>,
++    formula: String,
++    cache: Option<Range<usize>>,
++    format_code: Option<Range<usize>>,
++    prefix: Vec<u8>,
++}
++
++fn refresh_part(data: &[u8], wb: &Workbook, touched: &dyn Fn(usize, RangeRef) -> bool, touched_sheets: &[usize]) -> Result<(Option<Vec<u8>>, Vec<String>)> {
++    let bad = refused("chart", "chart", "parse");
++    let mut reader = Reader::from_reader(data);
++    let mut splices: Vec<(Range<usize>, Vec<u8>)> = Vec::new();
++    let mut missed = Vec::new();
++    let mut current: Option<RefSpan> = None;
++    let mut in_f = false;
++    let mut cache_start = None;
++    let mut fmt_start = None;
++    loop {
++        let at = reader.buffer_position() as usize;
++        let event = reader.read_event().map_err(|_| bad)?;
++        let end = reader.buffer_position() as usize;
++        match event {
++            Event::Start(e) => {
++                let local = e.local_name().as_ref().to_vec();
++                match local.as_slice() {
++                    b"numRef" | b"strRef" | b"multiLvlStrRef" => {
++                        let name = e.name().as_ref().to_vec();
++                        let prefix = name.iter().position(|&b| b == b':').map(|i| name[..=i].to_vec()).unwrap_or_default();
++                        current = Some(RefSpan { tag: local, formula: String::new(), cache: None, format_code: None, prefix });
++                    }
++                    b"f" if current.is_some() => in_f = true,
++                    b"numCache" | b"strCache" | b"multiLvlStrCache" if current.is_some() => cache_start = Some(at),
++                    b"formatCode" if cache_start.is_some() => fmt_start = Some(at),
++                    _ => {}
++                }
++            }
++            Event::Text(t) if in_f => {
++                if let Some(c) = current.as_mut() {
++                    c.formula.push_str(&t.xml_content(quick_xml::XmlVersion::Explicit1_0).map_err(|_| bad)?);
++                }
++            }
++            Event::GeneralRef(r) if in_f => {
++                if let Some(c) = current.as_mut() {
++                    let name = String::from_utf8_lossy(r.as_ref()).into_owned();
++                    c.formula.push_str(match name.as_str() {
++                        "amp" => "&",
++                        "lt" => "<",
++                        "gt" => ">",
++                        "quot" => "\"",
++                        "apos" => "'",
++                        _ => return Err(bad),
++                    });
++                }
++            }
++            Event::End(e) => match e.local_name().as_ref() {
++                b"f" => in_f = false,
++                b"formatCode" => {
++                    if let (Some(s), Some(c)) = (fmt_start.take(), current.as_mut()) {
++                        c.format_code = Some(s..end);
++                    }
++                }
++                b"numCache" | b"strCache" | b"multiLvlStrCache" => {
++                    if let (Some(s), Some(c)) = (cache_start.take(), current.as_mut()) {
++                        c.cache = Some(s..end);
++                    }
++                }
++                b"numRef" | b"strRef" | b"multiLvlStrRef" => {
++                    let Some(r) = current.take() else { return Err(bad) };
++                    let text = crate::chart::chart_ref_from_file(&r.formula);
++                    match crate::chart::ref_area(wb, &text) {
++                        Some((si, range)) if !touched(si, range) => {}
++                        Some((si, _)) if r.tag == b"multiLvlStrRef" => {
++                            let _ = si;
++                            missed.push(r.formula.clone());
++                        }
++                        Some(_) => {
++                            let Some(cache) = r.cache.clone() else { continue };
++                            let Some(values) = crate::chart::ref_values(wb, 0, &text) else {
++                                missed.push(r.formula.clone());
++                                continue;
++                            };
++                            let p = String::from_utf8_lossy(&r.prefix).into_owned();
++                            let mut s = String::new();
++                            if r.tag == b"numRef" {
++                                s.push_str(&format!("<{p}numCache>"));
++                                match &r.format_code {
++                                    Some(fc) => s.push_str(&String::from_utf8_lossy(&data[fc.clone()])),
++                                    None => s.push_str(&format!("<{p}formatCode>General</{p}formatCode>")),
++                                }
++                                s.push_str(&format!("<{p}ptCount val=\"{}\"/>", values.len()));
++                                for (i, v) in values.iter().enumerate() {
++                                    if let Value::Number(n) = v {
++                                        s.push_str(&format!("<{p}pt idx=\"{i}\"><{p}v>{}</{p}v></{p}pt>", num(*n)));
++                                    }
++                                }
++                                s.push_str(&format!("</{p}numCache>"));
++                            } else {
++                                s.push_str(&format!("<{p}strCache><{p}ptCount val=\"{}\"/>", values.len()));
++                                for (i, v) in values.iter().enumerate() {
++                                    if !v.is_empty() {
++                                        s.push_str(&format!("<{p}pt idx=\"{i}\"><{p}v>{}</{p}v></{p}pt>", esc(&v.display())));
++                                    }
++                                }
++                                s.push_str(&format!("</{p}strCache>"));
++                            }
++                            if data[cache.clone()] != *s.as_bytes() {
++                                splices.push((cache, s.into_bytes()));
++                            }
++                        }
++                        // Not a plain reference: it may read a touched sheet; say so.
++                        None => {
++                            if !touched_sheets.is_empty() {
++                                missed.push(r.formula.clone());
++                            }
++                        }
++                    }
++                }
++                _ => {}
++            },
++            Event::Eof => break,
++            _ => {}
++        }
++    }
++    if splices.is_empty() {
++        return Ok((None, missed));
++    }
++    let mut out = Vec::with_capacity(data.len());
++    let mut written = 0;
++    for (range, bytes) in splices {
++        out.extend_from_slice(&data[written..range.start]);
++        out.extend_from_slice(&bytes);
++        written = range.end;
++    }
++    out.extend_from_slice(&data[written..]);
++    Ok((Some(out), missed))
++}
+diff --git a/crates/xlsx/src/package_edit/lines.rs b/crates/xlsx/src/package_edit/lines.rs
+new file mode 100644
+index 00000000..0b4675cc
+--- /dev/null
++++ b/crates/xlsx/src/package_edit/lines.rs
+@@ -0,0 +1,565 @@
++//! Column widths and row heights written into the source package. Only the `<col>` elements of
++//! columns whose properties changed, and the start tags of rows whose height changed, are
++//! written; everything else in the worksheet keeps its bytes. A change these can't write exactly
++//! (a column or row style, an unreadable `<cols>`) is refused with a named reason.
++
++use std::collections::{BTreeMap, BTreeSet};
++use std::ops::Range;
++
++use gridcraft_model::{LineInfo, Sheet};
++use quick_xml::events::BytesStart;
++
++use super::{EditRefusal, Result, absolute, attr, elements};
++use crate::tables::{px_to_col_width, px_to_pt};
++use crate::write::NS_MAIN;
++use crate::xml::num;
++
++const fn refused(element: &'static str, check: &'static str) -> EditRefusal {
++    EditRefusal::unsupported("worksheet", element, check)
++}
++
++/// `<col>` attributes GridCraft models; any other attribute is carried over unchanged.
++const COL_MODELED: &[&[u8]] = &[b"min", b"max", b"width", b"customWidth", b"bestFit", b"hidden", b"outlineLevel", b"collapsed", b"style"];
++/// `<row>` attributes this class writes; every other attribute (`r`, `spans`, `s`, `x14ac:dyDescent`…) is kept.
++const ROW_WRITTEN: &[&[u8]] = &[b"ht", b"customHeight", b"hidden", b"outlineLevel", b"collapsed"];
++/// Worksheet children that precede `<cols>` in CT_Worksheet's sequence.
++const BEFORE_COLS: &[&[u8]] = &[b"sheetPr", b"dimension", b"sheetViews", b"sheetFormatPr"];
++
++/// The lines (columns or rows) whose properties differ, with their new properties.
++fn changed(before: &BTreeMap<u32, LineInfo>, after: &BTreeMap<u32, LineInfo>) -> BTreeMap<u32, Option<LineInfo>> {
++    let keys: BTreeSet<u32> = before.keys().chain(after.keys()).copied().collect();
++    keys.into_iter().filter(|k| before.get(k) != after.get(k)).map(|k| (k, after.get(&k).copied())).collect()
++}
++
++/// Whether `before` and `after` differ in columns or rows only in what this class writes.
++pub(super) fn line_change(before: &Sheet, after: &Sheet) -> Result<bool> {
++    if before.default_col_width != after.default_col_width || before.default_row_height != after.default_row_height {
++        return Err(refused("sheetFormatPr", "default_size"));
++    }
++    let mut any = false;
++    for (map_before, map_after, element) in [(&before.cols, &after.cols, "col"), (&before.rows, &after.rows, "row")] {
++        for (k, new) in changed(map_before, map_after) {
++            any = true;
++            let old_style = map_before.get(&k).and_then(|i| i.style);
++            if new.and_then(|i| i.style) != old_style {
++                return Err(refused(element, "style_changed"));
++            }
++        }
++    }
++    Ok(any)
++}
++
++struct RawAttr {
++    key: Vec<u8>,
++    value: Vec<u8>,
++}
++
++fn raw_attrs(start: &BytesStart<'_>) -> Result<Vec<RawAttr>> {
++    let mut out = Vec::new();
++    for a in start.attributes() {
++        let a = a.map_err(|_| refused("worksheet", "attributes"))?;
++        // Re-emitted inside double quotes: a raw value holding one was single-quoted.
++        if a.value.contains(&b'"') {
++            return Err(refused("worksheet", "attribute_quote"));
++        }
++        out.push(RawAttr { key: a.key.as_ref().to_vec(), value: a.value.to_vec() });
++    }
++    Ok(out)
++}
++
++fn start_tag(name: &[u8], attrs: &[(Vec<u8>, Vec<u8>)], empty: bool) -> Vec<u8> {
++    let mut out = vec![b'<'];
++    out.extend_from_slice(name);
++    for (k, v) in attrs {
++        out.push(b' ');
++        out.extend_from_slice(k);
++        out.extend_from_slice(b"=\"");
++        out.extend_from_slice(v);
++        out.push(b'"');
++    }
++    out.extend_from_slice(if empty { b"/>" } else { b">" });
++    out
++}
++
++fn col_attrs(first: u32, last: u32, info: &LineInfo, default_width: f32, style: Option<&[u8]>, extra: &[RawAttr]) -> Vec<(Vec<u8>, Vec<u8>)> {
++    let mut a: Vec<(Vec<u8>, Vec<u8>)> = vec![(b"min".to_vec(), (first + 1).to_string().into_bytes()), (b"max".to_vec(), (last + 1).to_string().into_bytes())];
++    // As GridCraft's worksheet writer (`build_craft_cols`) writes a column.
++    a.push((b"width".to_vec(), num(px_to_col_width(info.size.unwrap_or(default_width))).into_bytes()));
++    if let Some(s) = style {
++        a.push((b"style".to_vec(), s.to_vec()));
++    }
++    if info.hidden {
++        a.push((b"hidden".to_vec(), b"1".to_vec()));
++    }
++    if info.size.is_some() && !info.custom {
++        a.push((b"bestFit".to_vec(), b"1".to_vec()));
++    }
++    if info.size.is_some() {
++        a.push((b"customWidth".to_vec(), b"1".to_vec()));
++    }
++    if info.outline > 0 {
++        a.push((b"outlineLevel".to_vec(), info.outline.min(7).to_string().into_bytes()));
++    }
++    if info.collapsed {
++        a.push((b"collapsed".to_vec(), b"1".to_vec()));
++    }
++    a.extend(extra.iter().filter(|x| !COL_MODELED.contains(&x.key.as_slice())).map(|x| (x.key.clone(), x.value.clone())));
++    a
++}
++
++struct SourceCol {
++    first: u32,
++    last: u32,
++    attrs: Vec<RawAttr>,
++}
++
++/// Writes the columns of `after` that differ from `before` into the worksheet `data`: every
++/// existing `<col>` covering no changed column keeps its bytes; one covering a changed column is
++/// split, its unchanged columns keeping their attributes. Rows are written by [`edit_rows`].
++pub(super) fn edit_cols(data: &[u8], before: &Sheet, after: &Sheet) -> Result<Vec<u8>> {
++    let cols = changed(&before.cols, &after.cols);
++    if cols.is_empty() {
++        return Ok(data.to_vec());
++    }
++    let mut existing: Option<(Range<usize>, Vec<SourceCol>)> = None;
++    let mut insert_at = None;
++    let mut unexpected = false;
++    elements(data, |root| {
++        if root.start.name().as_ref() != b"worksheet" || attr(&root.start, b"xmlns")?.as_deref() != Some(NS_MAIN) {
++            return Err(refused("worksheet", "root"));
++        }
++        let body = root.body.clone().ok_or(refused("worksheet", "empty"))?;
++        elements(&data[body.clone()], |el| {
++            let name = el.start.name();
++            if name.as_ref() == b"cols" {
++                if existing.is_some() {
++                    return Err(refused("cols", "duplicate"));
++                }
++                let inner = el.body.clone().ok_or(refused("cols", "empty"))?;
++                let abs = absolute(body.start, inner);
++                let mut list = Vec::new();
++                elements(&data[abs.clone()], |c| {
++                    if c.start.name().as_ref() != b"col" || c.body.as_ref().is_some_and(|b| !b.is_empty()) {
++                        return Err(refused("col", "unknown_child"));
++                    }
++                    let min: u32 = attr(&c.start, b"min")?.and_then(|v| v.parse().ok()).ok_or(refused("col", "min"))?;
++                    let max: u32 = attr(&c.start, b"max")?.and_then(|v| v.parse().ok()).ok_or(refused("col", "max"))?;
++                    if min == 0 || max < min || list.last().is_some_and(|p: &SourceCol| p.last >= min - 1) {
++                        return Err(refused("col", "order"));
++                    }
++                    list.push(SourceCol { first: min - 1, last: max - 1, attrs: raw_attrs(&c.start)? });
++                    Ok(())
++                })?;
++                existing = Some((absolute(body.start, el.whole), list));
++            } else if name.as_ref() == b"sheetData" {
++                insert_at.get_or_insert(absolute(body.start, el.whole).start);
++            } else if insert_at.is_none() && !BEFORE_COLS.contains(&name.as_ref()) {
++                // Something unexpected before sheetData: don't guess where <cols> goes.
++                unexpected = true;
++            }
++            Ok(())
++        })
++    })
++    .map_err(|e| if e.code == "package_edit" { e } else { refused("worksheet", "parse") })?;
++
++    let (whole, source) = match existing {
++        Some((whole, list)) => (whole, list),
++        None => {
++            if unexpected {
++                return Err(refused("cols", "position"));
++            }
++            let at = insert_at.ok_or(refused("sheetData", "missing"))?;
++            (at..at, Vec::new())
++        }
++    };
++    // Pieces: (first, xml). Unchanged runs of a source <col> keep its attributes.
++    let mut pieces: Vec<(u32, Vec<u8>)> = Vec::new();
++    let mut style_of: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
++    for col in &source {
++        let style = col.attrs.iter().find(|a| a.key == b"style").map(|a| a.value.clone());
++        let mut run: Option<u32> = None;
++        let emit = |pieces: &mut Vec<(u32, Vec<u8>)>, a: u32, b: u32| {
++            if a == col.first && b == col.last {
++                let attrs: Vec<_> = col.attrs.iter().map(|x| (x.key.clone(), x.value.clone())).collect();
++                pieces.push((a, start_tag(b"col", &attrs, true)));
++            } else {
++                let attrs: Vec<_> = col
++                    .attrs
++                    .iter()
++                    .map(|x| match x.key.as_slice() {
++                        b"min" => (x.key.clone(), (a + 1).to_string().into_bytes()),
++                        b"max" => (x.key.clone(), (b + 1).to_string().into_bytes()),
++                        _ => (x.key.clone(), x.value.clone()),
++                    })
++                    .collect();
++                pieces.push((a, start_tag(b"col", &attrs, true)));
++            }
++        };
++        for c in col.first..=col.last {
++            if cols.contains_key(&c) {
++                if let Some(s) = &style {
++                    style_of.insert(c, s.clone());
++                }
++                if let Some(a) = run.take() {
++                    emit(&mut pieces, a, c - 1);
++                }
++            } else if run.is_none() {
++                run = Some(c);
++            }
++        }
++        if let Some(a) = run {
++            emit(&mut pieces, a, col.last);
++        }
++    }
++    let extra_of = |c: u32| source.iter().find(|s| s.first <= c && c <= s.last).map(|s| s.attrs.as_slice()).unwrap_or(&[]);
++    // Changed columns, consecutive ones with equal properties and source in one <col>.
++    let mut run: Option<(u32, u32, LineInfo)> = None;
++    let flush = |pieces: &mut Vec<(u32, Vec<u8>)>, (a, b, info): (u32, u32, LineInfo)| -> Result<()> {
++        let style = style_of.get(&a).map(Vec::as_slice);
++        if info.style.is_some() && style.is_none() {
++            return Err(refused("col", "style_changed"));
++        }
++        pieces.push((a, start_tag(b"col", &col_attrs(a, b, &info, after.default_col_width, style, extra_of(a)), true)));
++        Ok(())
++    };
++    for (&c, info) in &cols {
++        let Some(info) = info else {
++            if let Some(r) = run.take() {
++                flush(&mut pieces, r)?;
++            }
++            continue;
++        };
++        run = match run {
++            Some((a, b, i)) if b + 1 == c && i == *info && style_of.get(&a) == style_of.get(&c) && std::ptr::eq(extra_of(a), extra_of(c)) => Some((a, c, i)),
++            Some(r) => {
++                flush(&mut pieces, r)?;
++                Some((c, c, *info))
++            }
++            None => Some((c, c, *info)),
++        };
++    }
++    if let Some(r) = run {
++        flush(&mut pieces, r)?;
++    }
++    pieces.sort_by_key(|(first, _)| *first);
++
++    let mut out = Vec::with_capacity(data.len() + 64);
++    out.extend_from_slice(&data[..whole.start]);
++    if !pieces.is_empty() {
++        out.extend_from_slice(b"<cols>");
++        for (_, xml) in pieces {
++            out.extend_from_slice(&xml);
++        }
++        out.extend_from_slice(b"</cols>");
++    }
++    out.extend_from_slice(&data[whole.end..]);
++    Ok(out)
++}
++
++/// Writes the rows of `after` whose height, visibility or outline differ from `before` into the
++/// worksheet `data`: only those `<row>` start tags change (their other attributes kept); a row
++/// with no element yet gets an empty one in order.
++pub(super) fn edit_rows(data: &[u8], before: &Sheet, after: &Sheet) -> Result<Vec<u8>> {
++    let rows = changed(&before.rows, &after.rows);
++    if rows.is_empty() {
++        return Ok(data.to_vec());
++    }
++    let row_attrs = |info: &LineInfo| {
++        let mut a: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
++        if let Some(px) = info.size {
++            a.push((b"ht".to_vec(), num(px_to_pt(px)).into_bytes()));
++            if info.custom {
++                a.push((b"customHeight".to_vec(), b"1".to_vec()));
++            }
++        }
++        if info.hidden {
++            a.push((b"hidden".to_vec(), b"1".to_vec()));
++        }
++        if info.outline > 0 {
++            a.push((b"outlineLevel".to_vec(), info.outline.min(7).to_string().into_bytes()));
++        }
++        if info.collapsed {
++            a.push((b"collapsed".to_vec(), b"1".to_vec()));
++        }
++        a
++    };
++    let mut splices: Vec<(Range<usize>, Vec<u8>)> = Vec::new();
++    let mut found = BTreeSet::new();
++    let mut data_body = None;
++    elements(data, |root| {
++        if root.start.name().as_ref() != b"worksheet" || attr(&root.start, b"xmlns")?.as_deref() != Some(NS_MAIN) {
++            return Err(refused("worksheet", "root"));
++        }
++        let body = root.body.clone().ok_or(refused("worksheet", "empty"))?;
++        elements(&data[body.clone()], |el| {
++            if el.start.name().as_ref() != b"sheetData" {
++                return Ok(());
++            }
++            let inner = absolute(body.start, el.body.clone().ok_or(refused("sheetData", "empty"))?);
++            data_body = Some(inner.clone());
++            elements(&data[inner.clone()], |row| {
++                if row.start.name().as_ref() != b"row" {
++                    return Err(refused("sheetData", "unknown_child"));
++                }
++                let r: u32 = attr(&row.start, b"r")?.and_then(|v| v.parse().ok()).filter(|r| *r > 0).ok_or(refused("row", "r"))?;
++                let Some(info) = rows.get(&(r - 1)) else { return Ok(()) };
++                found.insert(r - 1);
++                let attrs = raw_attrs(&row.start)?;
++                let mut out: Vec<(Vec<u8>, Vec<u8>)> = attrs.into_iter().filter(|a| !ROW_WRITTEN.contains(&a.key.as_slice())).map(|a| (a.key, a.value)).collect();
++                // Written attributes go right after `r`/`spans`/`s`/`customFormat`, before prefixed ones.
++                let at = out.iter().position(|(k, _)| k.contains(&b':')).unwrap_or(out.len());
++                let new = info.map(|i| row_attrs(&i)).unwrap_or_default();
++                out.splice(at..at, new);
++                let whole = absolute(inner.start, row.whole.clone());
++                let tag_len = {
++                    // The start tag ends at the first '>' outside quotes.
++                    let bytes = &data[whole.clone()];
++                    let mut quote = None;
++                    bytes.iter().position(|&b| match quote {
++                        Some(q) if b == q => {
++                            quote = None;
++                            false
++                        }
++                        Some(_) => false,
++                        None if b == b'"' || b == b'\'' => {
++                            quote = Some(b);
++                            false
++                        }
++                        None => b == b'>',
++                    })
++                    .ok_or(refused("row", "parse"))?
++                        + 1
++                };
++                let empty = row.body.is_none();
++                splices.push((whole.start..whole.start + tag_len, start_tag(b"row", &out, empty)));
++                Ok(())
++            })
++        })
++    })
++    .map_err(|e| if e.code == "package_edit" { e } else { refused("worksheet", "parse") })?;
++    let inner = data_body.ok_or(refused("sheetData", "missing"))?;
++    // Rows that have no element yet: insert empty ones before the next higher row.
++    for (&r, info) in &rows {
++        if found.contains(&r) {
++            continue;
++        }
++        let Some(info) = info else { continue };
++        let mut attrs = vec![(b"r".to_vec(), (r + 1).to_string().into_bytes())];
++        attrs.extend(row_attrs(info));
++        let xml = start_tag(b"row", &attrs, true);
++        let mut at = inner.end;
++        elements(&data[inner.clone()], |row| {
++            let n: u32 = attr(&row.start, b"r")?.and_then(|v| v.parse().ok()).unwrap_or(0);
++            if n > r + 1 && at == inner.end {
++                at = absolute(inner.start, row.whole.clone()).start;
++            }
++            Ok(())
++        })?;
++        splices.push((at..at, xml));
++    }
++    splices.sort_by_key(|(range, _)| (range.start, range.end));
++    let mut out = Vec::with_capacity(data.len() + 64 * splices.len());
++    let mut written = 0;
++    for (range, bytes) in splices {
++        if range.start < written {
++            return Err(refused("row", "overlap"));
++        }
++        out.extend_from_slice(&data[written..range.start]);
++        out.extend_from_slice(&bytes);
++        written = range.end;
++    }
++    out.extend_from_slice(&data[written..]);
++    Ok(out)
++}
++
++#[cfg(test)]
++#[allow(clippy::unwrap_used)]
++mod tests {
++    use std::collections::BTreeMap;
++    use std::io::{Cursor, Read, Write};
++
++    use gridcraft_core::{CellRef, Value};
++    use gridcraft_model::LineInfo;
++    use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
++
++    use super::super::{Allow, EditDetail, write_package_edits};
++    use crate::write::NS_MAIN;
++
++    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
++
++    /// A workbook packaged as Excel writes one: unknown attributes and an extension list in the
++    /// sheet, a `<cols>` with a style and an attribute GridCraft doesn't model.
++    fn package(sheet: &str) -> Vec<u8> {
++        let parts = [
++            ("[Content_Types].xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/customXml/item1.xml" ContentType="application/xml"/></Types>"#.to_string()),
++            ("_rels/.rels", format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#)),
++            ("xl/workbook.xml", format!(r#"<workbook xmlns="{NS_MAIN}" xmlns:r="{REL}"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets></workbook>"#)),
++            ("xl/_rels/workbook.xml.rels", format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{REL}/styles" Target="styles.xml"/><Relationship Id="rId3" Type="{REL}/customXml" Target="../customXml/item1.xml"/></Relationships>"#)),
++            ("xl/styles.xml", format!(r#"<styleSheet xmlns="{NS_MAIN}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1"/></cellXfs></styleSheet>"#)),
++            ("xl/worksheets/sheet1.xml", sheet.to_string()),
++            ("customXml/item1.xml", "<label xmlns=\"urn:x-sensitivity\">General</label>".to_string()),
++        ];
++        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
++        for (name, content) in parts {
++            zip.start_file(name, SimpleFileOptions::default()).unwrap();
++            zip.write_all(content.as_bytes()).unwrap();
++        }
++        zip.finish().unwrap().into_inner()
++    }
++
++    fn sheet(cols: &str, rows: &str) -> String {
++        format!(
++            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<worksheet xmlns="{NS_MAIN}" xmlns:r="{REL}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x14ac" xmlns:x14ac="http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac"><dimension ref="A1:C2"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15" x14ac:dyDescent="0.25"/>{cols}<sheetData>{rows}</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><extLst><ext uri="{{11111111-2222-3333-4444-555555555555}}"><x14ac:unknown/></ext></extLst></worksheet>"#
++        )
++    }
++
++    const ROWS: &str = r#"<row r="1" spans="1:3" x14ac:dyDescent="0.25"><c r="A1" s="1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c></row><row r="2" spans="1:3" x14ac:dyDescent="0.25"><c r="A2"><v>4</v></c></row>"#;
++
++    fn entries(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
++        let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
++        (0..zip.len())
++            .map(|i| {
++                let mut entry = zip.by_index(i).unwrap();
++                let name = entry.name().unwrap().into_owned();
++                let mut data = Vec::new();
++                entry.read_to_end(&mut data).unwrap();
++                (name, data)
++            })
++            .collect()
++    }
++
++    fn text(bytes: &[u8], part: &str) -> String {
++        String::from_utf8(entries(bytes).remove(part).unwrap()).unwrap()
++    }
++
++    /// Every part but the worksheet keeps its bytes; the worksheet differs from `want` nowhere.
++    fn only_sheet_changed(source: &[u8], out: &[u8]) {
++        let (a, b) = (entries(source), entries(out));
++        assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>(), "no part added or removed");
++        for (name, data) in &a {
++            if name != "xl/worksheets/sheet1.xml" {
++                assert_eq!(Some(data), b.get(name), "{name} keeps its bytes");
++            }
++        }
++    }
++
++    fn width(px: f32) -> LineInfo {
++        LineInfo { size: Some(px), custom: true, ..LineInfo::default() }
++    }
++
++    #[test]
++    fn a_column_width_inserts_cols_and_nothing_else() {
++        let source = package(&sheet("", ROWS));
++        let (base, _) = crate::read_xlsx(&source).unwrap();
++        let mut after = base.clone();
++        after.sheet_mut(0).unwrap().cols.insert(1, width(140.0));
++        let edits = write_package_edits(&source, &base, &after, "xlsx", Allow::STRUCTURAL).unwrap();
++        assert_eq!(edits.changed, ["xl/worksheets/sheet1.xml"]);
++        assert!(edits.added.is_empty());
++        only_sheet_changed(&source, &edits.bytes);
++        let written = text(&edits.bytes, "xl/worksheets/sheet1.xml");
++        let cols = r#"<cols><col min="2" max="2" width="20.00390625" customWidth="1"/></cols>"#;
++        assert_eq!(written, sheet(cols, ROWS), "one <cols> before sheetData; every other byte kept");
++        let (reopened, _) = crate::read_xlsx(&edits.bytes).unwrap();
++        assert_eq!(reopened.sheet(0).unwrap().cols.get(&1), Some(&width(140.0)));
++        assert_eq!(reopened.sheet(0).unwrap().cols.len(), 1);
++
++        // The cell save of today refuses the same change, by name.
++        let refused = write_package_edits(&source, &base, &after, "xlsx", Allow::CELLS).unwrap_err();
++        assert_eq!(refused.detail, Some(EditDetail { part: "worksheet", element: "cols", check: "non_cell_change" }));
++    }
++
++    #[test]
++    fn a_changed_column_splits_its_col_and_keeps_the_others_attributes() {
++        let cols = r#"<cols><col min="1" max="3" width="12.7109375" style="1" customWidth="1" x14ac:unknown="7"/><col min="5" max="5" width="30.7109375" customWidth="1"/></cols>"#;
++        let source = package(&sheet(cols, ROWS));
++        let (base, _) = crate::read_xlsx(&source).unwrap();
++        let mut after = base.clone();
++        let mut b = *base.sheet(0).unwrap().cols.get(&1).unwrap();
++        b.size = Some(200.0);
++        after.sheet_mut(0).unwrap().cols.insert(1, b);
++        let edits = write_package_edits(&source, &base, &after, "xlsx", Allow::STRUCTURAL).unwrap();
++        only_sheet_changed(&source, &edits.bytes);
++        let written = text(&edits.bytes, "xl/worksheets/sheet1.xml");
++        let want = r#"<cols><col min="1" max="1" width="12.7109375" style="1" customWidth="1" x14ac:unknown="7"/><col min="2" max="2" width="28.57421875" style="1" customWidth="1" x14ac:unknown="7"/><col min="3" max="3" width="12.7109375" style="1" customWidth="1" x14ac:unknown="7"/><col min="5" max="5" width="30.7109375" customWidth="1"/></cols>"#;
++        assert_eq!(written, sheet(want, ROWS));
++        let (reopened, _) = crate::read_xlsx(&edits.bytes).unwrap();
++        let s = reopened.sheet(0).unwrap();
++        assert_eq!(s.cols.get(&1).unwrap().size, Some(200.0));
++        assert_eq!(s.cols.get(&0), base.sheet(0).unwrap().cols.get(&0));
++        assert_eq!(s.cols.get(&2), base.sheet(0).unwrap().cols.get(&2));
++        assert_eq!(s.cols.get(&4), base.sheet(0).unwrap().cols.get(&4));
++    }
++
++    #[test]
++    fn a_row_height_rewrites_only_that_rows_start_tag() {
++        let source = package(&sheet("", ROWS));
++        let (base, _) = crate::read_xlsx(&source).unwrap();
++        let mut after = base.clone();
++        after.sheet_mut(0).unwrap().rows.insert(0, LineInfo { size: Some(40.0), custom: true, ..LineInfo::default() });
++        after.sheet_mut(0).unwrap().rows.insert(4, LineInfo { size: Some(30.0), custom: true, ..LineInfo::default() });
++        // A cell in the same save.
++        after.sheet_mut(0).unwrap().set_value(CellRef::new(1, 1), Value::from(9.0));
++        let edits = write_package_edits(&source, &base, &after, "xlsx", Allow::STRUCTURAL).unwrap();
++        only_sheet_changed(&source, &edits.bytes);
++        let written = text(&edits.bytes, "xl/worksheets/sheet1.xml");
++        assert!(written.contains(r#"<row r="1" spans="1:3" ht="30" customHeight="1" x14ac:dyDescent="0.25"><c r="A1" s="1"><v>1</v></c>"#), "{written}");
++        assert!(written.contains(r#"<row r="5" ht="22.5" customHeight="1"/></sheetData>"#), "{written}");
++        assert!(written.contains(r#"<extLst><ext uri="{11111111-2222-3333-4444-555555555555}"><x14ac:unknown/></ext></extLst>"#));
++        let (reopened, _) = crate::read_xlsx(&edits.bytes).unwrap();
++        let s = reopened.sheet(0).unwrap();
++        assert_eq!(s.rows.get(&0).unwrap().size, Some(40.0));
++        assert_eq!(s.rows.get(&4).unwrap().size, Some(30.0));
++        assert_eq!(s.cells.get(CellRef::new(1, 1)).unwrap().value, Value::from(9.0));
++    }
++
++    /// The engine marks a row height edit structural (it may hide rows). With no cell change the
++    /// new structure carries nothing that moved: the lines class saves it. A cell change in the
++    /// same step, or the same structure change without the lines class, is refused.
++    #[test]
++    fn a_restructured_row_height_saves_only_without_cell_changes() {
++        let source = package(&sheet("", ROWS));
++        let (base, _) = crate::read_xlsx(&source).unwrap();
++        let mut after = base.clone();
++        after.structure = gridcraft_model::StructureId::fresh();
++        after.sheet_mut(0).unwrap().rows.insert(0, LineInfo { size: Some(40.0), custom: true, ..LineInfo::default() });
++        let edits = write_package_edits(&source, &base, &after, "xlsx", Allow::STRUCTURAL).unwrap();
++        only_sheet_changed(&source, &edits.bytes);
++        let refused = write_package_edits(&source, &base, &after, "xlsx", Allow::CELLS).unwrap_err();
++        assert_eq!(refused.detail, Some(EditDetail { part: "workbook", element: "workbook", check: "non_cell_change" }));
++        let mut moved = after.clone();
++        moved.sheet_mut(0).unwrap().set_value(CellRef::new(1, 1), Value::from(9.0));
++        let refused = write_package_edits(&source, &base, &moved, "xlsx", Allow::STRUCTURAL).unwrap_err();
++        assert_eq!(refused.detail, Some(EditDetail { part: "workbook", element: "workbook", check: "non_cell_change" }));
++        let mut nothing = base.clone();
++        nothing.structure = gridcraft_model::StructureId::fresh();
++        assert!(write_package_edits(&source, &base, &nothing, "xlsx", Allow::STRUCTURAL).is_err());
++    }
++
++    #[test]
++    fn line_styles_default_sizes_and_unreadable_cols_are_refused() {
++        let cols = r#"<cols><col min="1" max="1" width="12.7109375" customWidth="1"/></cols>"#;
++        let source = package(&sheet(cols, ROWS));
++        let (base, _) = crate::read_xlsx(&source).unwrap();
++        let detail = |after: &gridcraft_model::Workbook| write_package_edits(&source, &base, after, "xlsx", Allow::STRUCTURAL).unwrap_err().detail.unwrap();
++
++        let mut styled = base.clone();
++        let style = base.sheet(0).unwrap().cells.get(CellRef::new(0, 0)).unwrap().style;
++        styled.sheet_mut(0).unwrap().cols.insert(3, LineInfo { style: Some(style), ..LineInfo::default() });
++        assert_eq!(detail(&styled).check, "style_changed");
++
++        let mut sized = base.clone();
++        sized.sheet_mut(0).unwrap().default_col_width += 7.0;
++        assert_eq!(detail(&sized).check, "default_size");
++
++        // A <cols> GridCraft can't read back exactly (overlapping ranges) is never rewritten.
++        let bad = package(&sheet(r#"<cols><col min="1" max="3" width="9"/><col min="2" max="2" width="9"/></cols>"#, ROWS));
++        let (base, _) = crate::read_xlsx(&bad).unwrap();
++        let mut after = base.clone();
++        after.sheet_mut(0).unwrap().cols.insert(5, width(100.0));
++        let refused = write_package_edits(&bad, &base, &after, "xlsx", Allow::STRUCTURAL).unwrap_err();
++        assert_eq!(refused.detail.map(|d| d.check), Some("order"));
 +    }
 +}
 diff --git a/crates/xlsx/src/pivot.rs b/crates/xlsx/src/pivot.rs

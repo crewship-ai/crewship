@@ -4,7 +4,7 @@ import "strings"
 
 // Storage formats of a Craft application's documents. Word keeps its native
 // JSON model; Sheet keeps the xlsx/xlsm workbook itself; a file application
-// keeps its own native file (a PDF, a DXF drawing, a FigCraft file) as each
+// keeps its own native file (a PDF, a DXF drawing, a FigCraft file, a PowerPoint file) as each
 // version, byte for byte, and its editor speaks the upstream craft-web-host
 // contract through Crewship's private port.
 const (
@@ -21,6 +21,9 @@ type FileKind struct {
 	// Magic is the prefix every file of this kind starts with; empty when the
 	// kind has none (text formats). Detect then checks the content shape.
 	Magic string
+	// MainType is the content type of the main part of an Office package
+	// (.pptx), which its magic cannot tell from any other ZIP.
+	MainType string
 }
 
 // App is one bundled Craft application. The registry is the single list the
@@ -52,6 +55,9 @@ var registry = []App{
 		Files: []FileKind{{Extension: "dxf", MediaType: "image/vnd.dxf"}}},
 	{ID: Fig, Label: "FigCraft", Alias: "fig", Format: FormatFile, MemoryMiB: 1024,
 		Files: []FileKind{{Extension: "figcraft", MediaType: "application/vnd.figcraft", Magic: "PK\x03\x04"}}},
+	{ID: Deck, Label: "Presentation", Alias: "presentation", Format: FormatFile, MemoryMiB: 1024,
+		Files: []FileKind{{Extension: "pptx", MediaType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", Magic: "PK\x03\x04",
+			MainType: "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"}}},
 }
 
 // Ids of the file applications.
@@ -59,6 +65,9 @@ const (
 	PDF = "pdfcraft"
 	CAD = "cadcraft"
 	Fig = "figcraft"
+	// Deck is DeckCraft. No package of it is released yet, so it reports
+	// component_missing until a release pins one.
+	Deck = "deckcraft"
 )
 
 // Apps lists the bundled applications in display order. The slice is a copy.

@@ -259,6 +259,13 @@ describe("jumpFor", () => {
     expect(jumpFor(item({ kind: "message" }))).toBeNull()
   })
 
+  it("leads from what a client sent to the answers in the App", () => {
+    for (const subkind of ["client_answers", "client_message"]) {
+      const href = jumpFor(item({ kind: "message", workspace_id: "ws1", payload: { subkind, page_id: "p1", recipient_id: "c1" } }))?.href
+      expect(href).toBe("/artifacts/p1?workspace_id=ws1&clients=1")
+    }
+  })
+
   // The label alone was all this ever returned, so the detail pane rendered a
   // button that NAMED a destination and went nowhere. A jump target without an
   // href is not a jump target.

@@ -164,7 +164,7 @@ func TestChatAttachmentDocxOpensAsTheChatsWordDocument(t *testing.T) {
 func TestChatAttachmentDocxRefusals(t *testing.T) {
 	g := newCrewDocRig(t)
 	g.wordAttachment(t, "att-off", "Off.docx", []byte("PK\x03\x04word off"))
-	if w := g.openInChat(g.upload, "att-off"); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"app_off"`) || !strings.Contains(w.Body.String(), "Word isn't turned on.") {
+	if w := g.openInChat(g.upload, "att-off"); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"app_off"`) || !strings.Contains(w.Body.String(), "Word isn't available on this server.") {
 		t.Fatalf("Word off: %d %s", w.Code, w.Body)
 	}
 

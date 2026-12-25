@@ -118,11 +118,16 @@ func TestRunScopeDesign_WritesOnlyThroughWritableReach(t *testing.T) {
 	folder := g.design(t, g.f.rig.adminID, "OWNER", "design-folder")
 	g.grant(t, folder, "user", g.f.a.HumanUserID, "write")
 	g.folder(t, "designs", g.f.a.CrewID, "propose", folder)
-	g.start(t, own)
+	attached := g.design(t, g.f.a.HumanUserID, "MEMBER", "design-attached")
+	g.madeHere(t, own)
+	g.start(t, own, attached)
+	if w := g.designTool("design_apply", "design-attached", designRunOp); w.Code == 200 {
+		t.Fatalf("an attachment alone wrote a Design: %s", w.Body)
+	}
 
 	for i := 0; i < 2; i++ {
 		if w := g.designTool("design_apply", "design-own", designRunOp); w.Code != 200 {
-			t.Fatalf("write %d to the human's own attached Design: %d %s", i, w.Code, w.Body)
+			t.Fatalf("write %d to the Design created in this chat: %d %s", i, w.Code, w.Body)
 		}
 	}
 	for _, slug := range []string{"design-standing", "design-folder"} {
@@ -145,7 +150,7 @@ func TestRunScopeDesign_WritesOnlyThroughWritableReach(t *testing.T) {
 			t.Fatalf("a refused write versioned %s: %d -> %d", slug, before, after)
 		}
 	}
-	want := map[string]string{own + "/write": "referenced", standing + "/read": "standing", folder + "/read": "folder"}
+	want := map[string]string{own + "/write": "created", standing + "/read": "standing", folder + "/read": "folder"}
 	rows := runAuditRows(t, g)
 	got := map[string]string{}
 	for _, r := range rows {
@@ -282,6 +287,7 @@ func TestRunScopeDesign_AuditFailsClosed(t *testing.T) {
 		t.Run(strings.Fields(trigger)[2], func(t *testing.T) {
 			g := newDesignRunRig(t)
 			id := g.design(t, g.f.a.HumanUserID, "MEMBER", "design-closed")
+			g.madeHere(t, id)
 			g.start(t, id)
 			mustExec(t, g.f.rig.db, trigger)
 			before := designVersionCount(t, g.f, id)
@@ -383,6 +389,7 @@ func TestRunScopeDesign_ProjectFamilyOffKeepsDesignAndRefusesProjects(t *testing
 func TestRunScopeDesign_ApplyWithoutChangesIsAVersionAndAWrite(t *testing.T) {
 	g := newDesignRunRig(t)
 	id := g.design(t, g.f.a.HumanUserID, "MEMBER", "design-noop")
+	g.madeHere(t, id)
 	if w := g.designHuman(t, g.router.pages.ApplyDesign, g.f.a.HumanUserID, "MEMBER", "design-noop", designRunOp); w.Code != 200 {
 		t.Fatalf("human edit: %d %s", w.Code, w.Body)
 	}
@@ -398,5 +405,5 @@ func TestRunScopeDesign_ApplyWithoutChangesIsAVersionAndAWrite(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("want one write record, got %+v", rows)
 	}
-	g.wantAudit(t, rows[0], id, "referenced", "write")
+	g.wantAudit(t, rows[0], id, "created", "write")
 }

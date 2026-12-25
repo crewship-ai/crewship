@@ -54,6 +54,34 @@ func IsEnabledWith(ctx context.Context, db RowQuerier, workspaceID, key string) 
 	return enabledInt != 0, nil
 }
 
+// IsChosenOnWith reports whether the workspace itself turned key on. The
+// flag's instance default never counts, on or off, and neither does an
+// override of a flag that no longer exists.
+func IsChosenOnWith(ctx context.Context, db RowQuerier, workspaceID, key string) (bool, error) {
+	var n int
+	err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM feature_flags f
+		JOIN feature_flag_overrides o ON o.flag_id = f.id AND o.workspace_id = ?
+		WHERE f.key = ? AND o.enabled <> 0`, workspaceID, key,
+	).Scan(&n)
+	return err == nil && n > 0, err
+}
+
+// HasOverrideWith reports whether the workspace has its own value for key, on
+// or off, instead of the instance default.
+func HasOverrideWith(ctx context.Context, db RowQuerier, workspaceID, key string) (bool, error) {
+	var n int
+	err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM feature_flags f
+		JOIN feature_flag_overrides o
+		  ON o.flag_id = f.id AND o.workspace_id = ?
+		WHERE f.key = ? AND o.enabled IS NOT NULL`, workspaceID, key,
+	).Scan(&n)
+	return n > 0, err
+}
+
 // IsEnabledDefaultOnWith resolves key as on unless the workspace has an
 // explicit override; the override (on or off) still wins. It is for a flag
 // whose instance default another, stronger switch has already turned on, so

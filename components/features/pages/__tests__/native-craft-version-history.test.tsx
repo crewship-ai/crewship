@@ -59,7 +59,23 @@ describe("native Craft version history",()=>{
   await opened({canRestore:true,pending:true})
   for(const button of screen.getAllByRole("button",{name:"Restore"}))expect(button).toBeDisabled()
  })
- it("renders nothing while the flag is off",async()=>{
+ it.each([true,false])("says that history is turned off and who turns it on, and offers nothing else (embedded: %s)",async embedded=>{
+  render(<NativeCraftVersionHistory load={async()=>"off"} canRestore embedded={embedded}/>)
+  expect(await screen.findByRole("status")).toHaveTextContent("Version history is turned off in this workspace. Every save is still kept as a version on the server; to see and restore them here, ask a workspace owner or admin to turn it on. An instance administrator may have to make it available first.")
+  expect(screen.queryByRole("button")).toBeNull()
+ })
+ it("does not call a failed read turned off, and shows the list once history is turned on",async()=>{
+  const load=vi.fn<()=>Promise<NativeVersionList|"off">>().mockRejectedValueOnce(new Error("native_versions_unavailable")).mockResolvedValueOnce("off").mockResolvedValue(list)
+  const {rerender}=render(<NativeCraftVersionHistory load={load} refreshKey="1" canRestore embedded/>)
+  expect(await screen.findByRole("alert")).toHaveTextContent("The version history could not be loaded.")
+  expect(screen.queryByText(/turned off/)).toBeNull()
+  rerender(<NativeCraftVersionHistory load={load} refreshKey="2" canRestore embedded/>)
+  expect(await screen.findByText(/turned off/)).toBeInTheDocument()
+  rerender(<NativeCraftVersionHistory load={load} refreshKey="3" canRestore embedded/>)
+  await waitFor(()=>expect(screen.queryByText(/turned off/)).toBeNull())
+  expect(screen.getAllByRole("listitem").length).toBeGreaterThan(1)
+ })
+ it("renders nothing without an answer to show",async()=>{
   const load=vi.fn(async()=>null)
   const {container}=render(<NativeCraftVersionHistory load={load} canRestore/>)
   await waitFor(()=>expect(load).toHaveBeenCalled())

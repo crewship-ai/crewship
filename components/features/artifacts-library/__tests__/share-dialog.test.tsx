@@ -9,6 +9,13 @@ vi.mock("@/lib/api-fetch", () => ({ apiFetch: flags.fetch }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "me" } }, status: "authenticated" }) }))
 vi.mock("@/hooks/use-issue-people", () => ({ useIssuePeople: () => ({ people: [{ id: "me", name: "Me Myself" }, { id: "u2", name: "Ada Lovelace" }, { id: "u3", name: "Alan Turing" }], error: false }) }))
 
+vi.mock("../sharing/share-address", () => ({ ShareAddress: () => null }))
+vi.mock("../sharing/share-content-access", () => ({ ShareContentAccess: () => null }))
+const clients = vi.hoisted(() => ({ people: undefined as { clients: { state: string }[] } | undefined }))
+vi.mock("../sharing/clients/share-clients", () => ({ ShareClients: () => null, useClientPeople: () => ({ data: clients.people }) }))
+const anyone = vi.hoisted(() => ({ state: "off" }))
+vi.mock("../sharing/clients/public-link", () => ({ usePublicLink: () => ({ data: anyone }) }))
+
 import { mockSharingApi, resetSharingMock } from "../sharing/sharing-api"
 import { ShareDialog } from "../sharing/share-dialog"
 
@@ -177,6 +184,96 @@ it("shows an agent's Propose grant as Can propose, and the owner changes it to E
   ])
 })
 
+const AGENTS = [{ id: "a1", slug: "scribe", name: "Scribe" }]
+const withAgents = () => {
+  const served = flags.fetch.getMockImplementation()!
+  flags.fetch.mockImplementation(async (url: string, init?: RequestInit) => url.startsWith("/api/v1/agents?") ? Response.json(AGENTS) : served(url, init))
+}
+
+it.each([false, true])("the owner adds an agent with its own levels (private: %s)", async isPrivate => {
+  flags.mock = false
+  const writes: unknown[] = []
+  serve([], () => undefined)
+  withAgents()
+  const inner = flags.fetch.getMockImplementation()!
+  flags.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (init?.method === "PUT") writes.push(JSON.parse(String(init.body)))
+    return inner(url, init)
+  })
+  renderDialog(item({ slug: "agents-own", ownedByMe: true, private: isPrivate }))
+  await screen.findByRole("option", { name: "Scribe" })
+  fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "agent:a1" } })
+  const level = screen.getByRole("combobox", { name: "Level" }) as HTMLSelectElement
+  expect(level.value).toBe("read")
+  expect([...level.options].map(o => o.text)).toEqual(["Edit", "Can propose", "Read"])
+  fireEvent.change(level, { target: { value: "write" } })
+  expect(screen.getByText(/It never shares it/)).toBeTruthy()
+  expect(screen.getByText("The agent sees this document only in your own private chats with it.")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Share" }))
+  await waitFor(() => expect(writes).toEqual([{ subject_type: "agent", subject: "a1", level: "write" }]))
+})
+
+it.each([["someone else's", { ownedByMe: false }], ["a private one that is no Craft document", { ownedByMe: true, private: true, native: false, kind: "page" as const }]])("offers no agents for %s", async (_name, over) => {
+  flags.mock = false
+  serve([])
+  withAgents()
+  renderDialog(item({ slug: "agents-none", ...over }))
+  await within(list()).findByText("You")
+  expect(screen.queryByRole("option", { name: "Scribe" })).toBeNull()
+  expect(flags.fetch.mock.calls.some(([url]) => String(url).startsWith("/api/v1/agents?"))).toBe(false)
+})
+
+/** Removing scribe answers with the agent that made the document. */
+const serveCreator = (creator: unknown, off = 200) => {
+  let grants: unknown[] = [AGENT_GRANT]
+  const puts: [string, unknown][] = []
+  flags.mock = false
+  flags.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/v1/agents?")) return Response.json(AGENTS)
+    if (url.includes("/craft/agent-access")) { puts.push([url.split("?")[0], JSON.parse(String(init?.body))]); return Response.json({ created_by_agent: true, edits_on: false }, { status: off }) }
+    if (init?.method === "DELETE") grants = []
+    return Response.json(url.includes("/grants") ? { page: "brief", grants, ...(creator ? { creator_agent: creator } : {}) } : { page: "brief", page_id: "p1", pages_version: 3, subjects: [OWNER] })
+  })
+  return puts
+}
+const removeScribe = async () => fireEvent.click(await within(list()).findByRole("button", { name: "Remove scribe" }))
+
+it("says that a removed agent which created the document still changes it, and turns that off", async () => {
+  const puts = serveCreator({ agent_id: "a1", chat_id: "c1", edits_on: true })
+  renderDialog(item({ slug: "creator-on", ownedByMe: true }))
+  await within(list()).findByText("scribe")
+  expect(screen.queryByText(/created this document/)).toBeNull()
+  await removeScribe()
+  await screen.findByText("scribe created this document, so it can still change it in that chat.")
+  expect(puts).toEqual([])
+  fireEvent.click(screen.getByRole("button", { name: "Turn off agent edits" }))
+  await screen.findByText("scribe can no longer change this document in the chat where it created it.")
+  expect(puts).toEqual([["/api/v1/pages/creator-on/craft/agent-access", { chat_id: "c1", allowed: false }]])
+  expect(screen.queryByRole("button", { name: "Turn off agent edits" })).toBeNull()
+})
+
+it("keeps the offer when turning the edits off fails", async () => {
+  serveCreator({ agent_id: "a1", chat_id: "c1", edits_on: true }, 500)
+  renderDialog(item({ slug: "creator-fails", ownedByMe: true }))
+  await removeScribe()
+  fireEvent.click(await screen.findByRole("button", { name: "Turn off agent edits" }))
+  expect((await screen.findByRole("alert")).textContent).toBe("Agent edits could not be turned off. Try again.")
+  expect(screen.getByRole("button", { name: "Turn off agent edits" })).toBeTruthy()
+})
+
+it.each([
+  ["another agent created", { agent_id: "a2", chat_id: "c1", edits_on: true }],
+  ["no agent created", null],
+  ["it created with its edits already off", { agent_id: "a1", chat_id: "c1", edits_on: false }],
+])("adds nothing when the removed agent leaves a document %s", async (name, creator) => {
+  serveCreator(creator)
+  renderDialog(item({ slug: `creator-none-${name.length}`, ownedByMe: true }))
+  await removeScribe()
+  await waitFor(() => expect(within(list()).queryByText("scribe")).toBeNull())
+  expect(screen.queryByText(/created this document/)).toBeNull()
+  expect(screen.queryByRole("button", { name: "Turn off agent edits" })).toBeNull()
+})
+
 it("a non-owner sees an agent's Can propose read-only", async () => {
   flags.mock = false
   serve([AGENT_GRANT])
@@ -270,6 +367,23 @@ it("lists the shared version's attached files before a person is added", async (
   await act(async () => answer(Response.json({ manifest: { version: 2 }, attached_files: [{ path: "plan.pdf", sha256: "a".repeat(64), size: 5, media_type: "application/pdf", inline: true }] })))
   expect(await screen.findByText("Includes 1 attached file")).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Share" })).toBeEnabled()
+})
+
+it("does not say workspace only of an App that clients can open", async () => {
+  const app = item({ kind: "project", projectBacked: true, pageId: "p1", sharedVersion: 2 })
+  clients.people = { clients: [{ state: "revoked" }] }
+  renderDialog(app)
+  expect(screen.getByText("Workspace only. A link alone doesn’t grant access.")).toBeInTheDocument()
+  cleanup()
+  clients.people = { clients: [{ state: "active" }] }
+  renderDialog(app)
+  expect(screen.getByText("People in this workspace, and clients with their own link.")).toBeInTheDocument()
+  cleanup()
+  anyone.state = "on"
+  renderDialog(app)
+  expect(screen.getByText("Public. Anyone with the link can see this App.")).toBeInTheDocument()
+  anyone.state = "off"
+  clients.people = undefined
 })
 
 it("asks nothing about attached files for a Design, which has none", async () => {

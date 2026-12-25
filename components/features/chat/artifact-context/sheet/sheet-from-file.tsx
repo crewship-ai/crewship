@@ -5,6 +5,7 @@ import { FileSpreadsheet, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { XLSX_IMPORT_LIMIT, XlsxImportError } from "@/lib/craft-xlsx-import"
 import { uploadWorkbook, WORKBOOK_REFUSAL, workbookUploadLimitBytes } from "./workbook-upload"
+import { pageSlug } from "@/lib/pages/page-slug"
 import { uploadLimitBytes } from "@/lib/upload-limit"
 import { useWordDocumentCreation } from "@/components/features/pages/use-word-document-creation"
 import { artifactsItemHref } from "../artifacts-href"
@@ -13,10 +14,7 @@ import { workbookBaseName } from "./workbook-file"
 
 const mb = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`
 /** Unique without listing Pages, so the address says nothing about Pages this person cannot see. */
-const freeSlug = (name: string) => {
-  const base = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48).replace(/-$/, "") || "sheet"
-  return `${base}-${crypto.randomUUID().slice(0, 8)}`
-}
+const freeSlug = (name: string) => `${pageSlug(name, "sheet", 48)}-${crypto.randomUUID().slice(0, 8)}`
 
 /** What the person can do after a failed import, for each reason the server names. */
 const NEXT: Record<string, string> = {

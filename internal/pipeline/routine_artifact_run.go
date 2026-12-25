@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifactrun"
-	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
@@ -29,6 +28,8 @@ const (
 	withheldScheduleStanding      = "schedule_creator_not_in_good_standing"
 	withheldScheduleTarget        = "schedule_target_mismatch"
 	withheldScheduleRoutineAgent  = "schedule_routine_agent_authored"
+	withheldScheduleChanged       = "schedule_routine_changed_since_saved"
+	withheldScheduleScript        = "schedule_routine_runs_script"
 )
 
 // scheduleCreatorRoles may create schedules on their own role (MANAGER+);
@@ -45,7 +46,8 @@ var withheldJournaled artifactrun.Once
 //
 //   - a person's own start (UI, CLI or API, admitted as routine.run or
 //     routine.batch, trigger manual): yes, as a routine run that also needs
-//     this person's own access to each artifact;
+//     this person's own access to each artifact; a replay only when it
+//     repeats such a start (replaysPersonsStart);
 //   - the host's own fire of a schedule (the cron scheduler or the
 //     schedule's "run now"): yes, as a scheduled run, only when a person
 //     created or last changed what the schedule runs and, checked now at
@@ -78,7 +80,39 @@ func routineArtifactAdmission(ctx context.Context, db *sql.DB, req AgentStepRequ
 	if req.TriggeredVia != "" && req.TriggeredVia != TriggeredViaManual {
 		return "", "", "", false, nil
 	}
+	if req.ReplayOf != "" {
+		person, err := replaysPersonsStart(ctx, db, req.WorkspaceID, req.ReplayOf)
+		if err != nil || !person {
+			return "", "", "", false, err
+		}
+	}
 	return artifactrun.TriggerRoutine, "", "", true, nil
+}
+
+// replaysPersonsStart reports whether the run a replay repeats, through any
+// earlier replays, was itself a person's own start. A replay repeats inputs
+// that a schedule, a webhook, an agent or another routine chose, so it reaches
+// no artifact: neither with the access of the schedule's creator nor with that
+// of the person replaying it. An original that is gone counts the same.
+func replaysPersonsStart(ctx context.Context, db *sql.DB, workspaceID, runID string) (bool, error) {
+	for range 100 {
+		var via, agent, person, replayOf string
+		err := db.QueryRowContext(ctx, `SELECT COALESCE(triggered_via,''),COALESCE(invoking_agent_id,''),COALESCE(invoking_user_id,''),COALESCE(replay_of,'') FROM pipeline_runs WHERE id=? AND workspace_id=?`, runID, workspaceID).Scan(&via, &agent, &person, &replayOf)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if (via != "" && TriggeredVia(via) != TriggeredViaManual) || agent != "" || person == "" {
+			return false, nil
+		}
+		if replayOf == "" {
+			return true, nil
+		}
+		runID = replayOf
+	}
+	return false, nil
 }
 
 func scheduleFireAdmission(ctx context.Context, db *sql.DB, req AgentStepRequest) (trigger, withheld, detail string, ok bool, err error) {
@@ -87,7 +121,11 @@ func scheduleFireAdmission(ctx context.Context, db *sql.DB, req AgentStepRequest
 	}
 	var c ScheduleCreator
 	var target string
-	err = db.QueryRowContext(ctx, `SELECT COALESCE(creator_kind,''),COALESCE(creator_user_id,''),COALESCE(creator_member_id,''),COALESCE(creator_set_at,''),target_pipeline_id FROM pipeline_schedules WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, req.ArtifactScheduleID, req.WorkspaceID).Scan(&c.Kind, &c.UserID, &c.MemberID, &c.SetAt, &target)
+	var ran string
+	// The definition is the one this run started with, where it is recorded.
+	err = db.QueryRowContext(ctx, `SELECT COALESCE(creator_kind,''),COALESCE(creator_user_id,''),COALESCE(creator_member_id,''),COALESCE(creator_set_at,''),COALESCE(creator_setup_sha256,''),
+ COALESCE((SELECT COALESCE(NULLIF(r.definition_hash,''),'unknown') FROM pipeline_runs r WHERE r.id=? AND r.workspace_id=pipeline_schedules.workspace_id),''),target_pipeline_id FROM pipeline_schedules WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, req.PipelineRunID, req.ArtifactScheduleID, req.WorkspaceID).Scan(&c.Kind, &c.UserID, &c.MemberID, &c.SetAt, &c.SavedAs, &ran, &target)
+	c.RunsAs = func(ctx context.Context) (string, error) { return ScheduleSetup(ctx, db, req.ArtifactScheduleID, ran) }
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", withheldScheduleUnverified, "", false, nil
 	}
@@ -110,6 +148,10 @@ func scheduleFireAdmission(ctx context.Context, db *sql.DB, req AgentStepRequest
 		return "", withheldScheduleCreatorAgent, "", false, nil
 	case ScheduleStoppedCreatorUnknown:
 		return "", withheldScheduleCreatorLegacy, "", false, nil
+	case ScheduleStoppedChanged:
+		return "", withheldScheduleChanged, "", false, nil
+	case ScheduleStoppedScript:
+		return "", withheldScheduleScript, "", false, nil
 	}
 	return "", withheldScheduleStanding, stopped, false, nil
 }
@@ -127,6 +169,12 @@ const (
 	ScheduleStoppedRole                 = "creator_role"
 	ScheduleStoppedRestricted           = "creator_restricted"
 	ScheduleStoppedNotInGoodStanding    = "creator_not_in_good_standing"
+	// ScheduleStoppedChanged: what the schedule runs is not what its creator
+	// saved it with (or that was never recorded).
+	ScheduleStoppedChanged = "changed_since_saved"
+	// ScheduleStoppedScript: a step of the routine, or of one it calls, runs a
+	// script file, which nobody can vouch for (ErrSetupScript).
+	ScheduleStoppedScript = "routine_runs_script"
 )
 
 // ScheduleStoppedIsPersonal reports whether a stopped reason says something
@@ -139,12 +187,19 @@ func ScheduleStoppedIsPersonal(reason string) bool {
 	return false
 }
 
-// ScheduleCreator is a schedule's recorded creator.
-type ScheduleCreator struct{ Kind, UserID, MemberID, SetAt string }
+// ScheduleCreator is a schedule's recorded creator. SavedAs is the digest of
+// what the schedule ran when the creator was written (ScheduleSetup, or
+// AgentSetup for an agent's own) and RunsAs computes it as it is now; it is
+// asked only once everything else is in order.
+type ScheduleCreator struct {
+	Kind, UserID, MemberID, SetAt, SavedAs string
+	RunsAs                                 func(context.Context) (string, error)
+}
 
-// CreatorOf is the schedule's recorded creator.
-func CreatorOf(s *Schedule) ScheduleCreator {
-	return ScheduleCreator{Kind: s.CreatorKind, UserID: s.CreatorUserID, MemberID: s.CreatorMemberID, SetAt: s.CreatorSetAt}
+// CreatorOf is the schedule's recorded creator; q reads what it runs now.
+func CreatorOf(q SetupQuerier, s *Schedule) ScheduleCreator {
+	return ScheduleCreator{Kind: s.CreatorKind, UserID: s.CreatorUserID, MemberID: s.CreatorMemberID, SetAt: s.CreatorSetAt, SavedAs: s.CreatorSetup,
+		RunsAs: func(ctx context.Context) (string, error) { return ScheduleSetup(ctx, q, s.ID, "") }}
 }
 
 // ScheduleAccess is the one check of whether a schedule's fire reaches
@@ -174,7 +229,7 @@ func NewScheduleAccess(q RowQuerier, workspaceID string) *ScheduleAccess {
 // person vouches only while they hold the same membership they saved it with
 // (not left and rejoined), are not suspended, have had no access revocation
 // since the save, hold a MANAGER+ role and are a trusted (not restricted)
-// member.
+// member. What the schedule runs must still be what they saved it with.
 func (a *ScheduleAccess) Stopped(ctx context.Context, c ScheduleCreator, routineAuthorAgentID string) (string, error) {
 	switch {
 	case routineAuthorAgentID != "":
@@ -209,6 +264,18 @@ func (a *ScheduleAccess) Stopped(ctx context.Context, c ScheduleCreator, routine
 		return ScheduleStoppedRole, nil
 	case mode != "trusted":
 		return ScheduleStoppedRestricted, nil
+	case c.RunsAs == nil:
+		return ScheduleStoppedChanged, nil
+	}
+	now, err := c.RunsAs(ctx)
+	if errors.Is(err, ErrSetupScript) {
+		return ScheduleStoppedScript, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if c.SavedAs == "" || now != c.SavedAs {
+		return ScheduleStoppedChanged, nil
 	}
 	return "", nil
 }
@@ -235,14 +302,15 @@ func routineStepMetadata(req AgentStepRequest) map[string]interface{} {
 // recordRoutineArtifactRun records a routine step's run as a run without a
 // human (#5339) before its agent starts and returns its artifact capability
 // plus a function that ends it. "" means the step reaches no artifact. With
-// the flag off nothing is recorded or journaled.
+// the flag not turned on by the workspace itself nothing is recorded or
+// journaled.
 func recordRoutineArtifactRun(ctx context.Context, db *sql.DB, logger *slog.Logger, emitter journal.Emitter, req AgentStepRequest, crewID, agentID, runID string, timeout time.Duration) (string, func()) {
 	noop := func() {}
 	if db == nil || crewID == "" || runID == "" {
 		return "", noop
 	}
 	// Flag first: with it off nothing is read, recorded or journaled.
-	if on, err := featureflags.IsEnabledWith(ctx, db, req.WorkspaceID, artifactrun.FlagKey); err != nil || !on {
+	if on, err := artifactrun.On(ctx, db, req.WorkspaceID); err != nil || !on {
 		return "", noop
 	}
 	trigger, withheld, detail, ok, err := routineArtifactAdmission(ctx, db, req)
@@ -284,6 +352,14 @@ func recordRoutineArtifactRun(ctx context.Context, db *sql.DB, logger *slog.Logg
 	}
 }
 
+// withheldText is what a person reads in the run's history.
+func withheldText(reason string) string {
+	if reason == withheldScheduleScript {
+		return "it has a script step, and the script's file can change after the schedule was saved"
+	}
+	return reason
+}
+
 // reportWithheldRoutineArtifactRun logs (with detail) and journals (without
 // it) why a schedule's fire got no artifact access, once per fire. It never
 // changes the decision. The schedule is named only when the host vouched for
@@ -314,7 +390,7 @@ func reportWithheldRoutineArtifactRun(ctx context.Context, logger *slog.Logger, 
 		ActorType:   journal.ActorOrchestrator,
 		ActorID:     req.PipelineRunID,
 		TraceID:     runID,
-		Summary:     "Scheduled routine runs without artifact access: " + reason,
+		Summary:     "Scheduled routine runs without artifact access: " + withheldText(reason),
 		Payload:     payload,
 	}); err != nil && logger != nil {
 		logger.Warn("journal entry for withheld artifact access not written", "run_id", runID, "error", err)

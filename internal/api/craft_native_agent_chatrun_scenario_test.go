@@ -255,6 +255,7 @@ func newChatRunScenario(t *testing.T, flagOn bool) *chatRunScenario {
 	mustExec(t, db, `INSERT INTO workspace_artifact_creation_policy(workspace_id,enabled,version,updated_at) VALUES(?,1,1,'2026-10-17T00:00:00Z')`, workspace)
 	mustExec(t, db, `INSERT INTO workspace_artifact_creation_crews(workspace_id,crew_id) VALUES(?,?)`, workspace, f.a.CrewID)
 	seedScenarioSheet(t, f, "sheet-own", f.a.HumanUserID)
+	agentModesDefaultOff(t, db)
 	if flagOn {
 		mustExec(t, db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('scenario-flag-on','ff_artifact_agent_access_modes',?,1)`, workspace)
 	}

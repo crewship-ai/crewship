@@ -338,6 +338,16 @@ func TestCheckErrorSuccess(t *testing.T) {
 	}
 }
 
+// A refused app.json lists every problem in the message and once more by place.
+func TestCheckErrorKeepsALongList(t *testing.T) {
+	list := strings.Repeat("- a problem\\n", 1000)
+	err := CheckError(&http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"error":"` + list + `last","code":"app_invalid"}`))})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || !strings.HasSuffix(apiErr.Detail, "last") || apiErr.Extensions["code"] != "app_invalid" {
+		t.Fatalf("%.200v", err)
+	}
+}
+
 func TestCheckError4xx(t *testing.T) {
 	tests := []struct {
 		code int

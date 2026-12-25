@@ -1,0 +1,1 @@
+- **Word documents and Sheets open on slow connections.** The first opening ended with "The editor did not connect safely" when downloading the editor took longer than 20 seconds. Crewship now waits for the download.

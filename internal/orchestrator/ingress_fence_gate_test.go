@@ -34,6 +34,9 @@ func TestIngressFenceGate_Orchestrator(t *testing.T) {
 		"task.Description", // mission task body (mission_tasks.go)
 		"missionDesc",      // mission goal/description (mission_tasks.go)
 		"m.Description",    // crew-member free-text bio (lead.go / peer.go)
+		"m.RoleTitle",      // crew-member role (peer.go)
+		"a.RoleTitle",      // role in a linked crew (lead.go)
+		"c.Name",           // linked crew's name (lead.go)
 	}
 	// A line interpolates only if it also carries a printf verb.
 	verbs := []string{"%s", "%v", "%q", "%+v", "%[1]s"}

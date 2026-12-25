@@ -1588,11 +1588,12 @@ sending any byte.
 
 `POST /api/v1/crews/{crewId}/shared-files/{attachmentId}/document`
 
-Makes, or returns, the crew's document for a shared Excel or Word file
-(`.docx`, `.doc`, converted with the Word engine first). The person
+Makes, or returns, the crew's document for a shared Excel, Word (`.docx`,
+`.doc`, converted with the Word engine first), PDF, DXF, FigCraft or
+PowerPoint file. The person
 who shared the file opens it first: the server creates a Page owned by them,
 reads the stored file, checks it against the digest recorded at upload and
-publishes it as version 1. Crew members then edit it in the Sheet or Word editor
+publishes it as version 1. Crew members then edit it in that application
 (workspace VIEWERs read it); an agent only proposes changes to it. The crew's
 access comes from the workspace, not from the Page's folder: moving the Page
 into a restricted folder does not take it from the crew.
@@ -1608,8 +1609,8 @@ crew, with an interactive session or CLI token (not an agent).
 
 **Statuses:** `403` not a member of the crew, or `cannot_create` (the person
 who shared the file may no longer create Pages); `404` crew or file not found;
-`409` `not_opened` (the uploader has not opened it yet), `app_off` (Word is
-not turned on), `preparing` (being made; retry) or `source_changed` (the
+`409` `not_opened` (the uploader has not opened it yet), `app_off` (the
+application is not turned on), `preparing` (being made; retry) or `source_changed` (the
 stored file no longer matches); `413` larger than 32 MiB; `422` `unsupported`
 file type or `conversion_failed` (Word could not read the file); `502` the file could
 not be read; `503` documents unavailable.

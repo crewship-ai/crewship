@@ -37,6 +37,9 @@ const KNOWN: Record<string, string> = {
   "/api/v1/admin/users/X/X": "person sessions pick the tail (sessions, revoke) at run time",
   "/api/v1/workspaces/X/X": "invite picks invitations or members/provision at run time",
   "/api/v1/hooks/X/X": "enable or disable chosen at run time",
+  "/api/v1/client/X": "the page of a client joins a caller-built tail",
+  "/api/v1/pages/X/X": "a document to read picks preview or craft/view at run time; both are checked below",
+  "/api/v1/pages/X/artifact/X": "client links in Share join a caller-built tail",
 }
 
 // Proposed clients may ship behind a default-off surface before their API.
@@ -147,6 +150,12 @@ describe("frontend → router", () => {
     expect(calls).toEqual(["/api/v1/pages/X/craft/document/nowhere"])
     expect(unroutedBaseCalls(calls)).toEqual(["/api/v1/pages/X/craft/document/nowhere"])
     expect(unroutedBaseCalls(["/api/v1/pages/X/craft/document/undo"], ["/api/v1/pages/{slug}/craft/document/save"]), "undo is checked against the router, not assumed").toEqual(["/api/v1/pages/X/craft/document/undo"])
+  })
+  it("both views a document is read from are registered", () => {
+    const source = readFileSync(path.join(ROOT, "components/features/crew-files/readable-document.tsx"), "utf8")
+    const views = [...source.matchAll(/viewURL\(workspaceId, pageId, ([^{]*?), \{/g)].flatMap(call => [...call[1].matchAll(/"([^"]+)"/g)].map(m => m[1]))
+    expect([...new Set(views)].sort()).toEqual(["craft/view", "preview"])
+    expect(unroutedBaseCalls(views.map(view => `/api/v1/pages/X/${view}`))).toEqual([])
   })
   it("every /api/v1 path the app calls is registered, or a listed exception", () => {
     const missing = missingRoutes(calledPaths())

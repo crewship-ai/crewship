@@ -208,6 +208,9 @@ type AgentRunRequest struct {
 	// a turn of their own. Default false — a new dispatch path is watchable by
 	// construction, which is the point of #1823.
 	SuppressSessionStream bool
+	// RecordToolSpans journals this run's tool calls (see ChatSpanRecorder).
+	// The chat bridge and routine steps install their own recorder instead.
+	RecordToolSpans bool
 	// RequireCompleteChatOutput protects the durable transcript owned by the chat bridge.
 	RequireCompleteChatOutput bool
 	// RecordChatAudit stores bounded, credential-redacted capture under the caller's chat and run.
@@ -215,8 +218,10 @@ type AgentRunRequest struct {
 	RecordChatAudit      func(context.Context, string, []byte) error
 	strictContentPrivacy bool // Host-only; JSON cannot create or clear this policy.
 	withoutMemory        bool // Host-only: no memory read, no memory tools (WithoutMemory).
+	memoryOnRequest      bool // Host-only: told to save only what a person asks for (savesMemoryOnRequest).
 	mooringDocumentTools bool // Host-only actual D1 task: fixed MCP surface, no builtin tools.
 	nativeCraftTools     bool // Host-only confirmed whole-native-document task.
+	craftAgentTools      bool // With nativeCraftTools: the document's own tools (craft_call).
 	// mcpGatewayV1 and credDeliveryV2 are the credentials-v2 rollout flags
 	// (config.CredentialsConfig), stamped from the orchestrator in runAgent.
 	// Host-only: a request body can neither set nor clear them.
@@ -245,6 +250,7 @@ type AgentRunRequest struct {
 	MCPServers           []MCPServerConfig // Resolved MCP server configs for this agent
 	CrewMCPConfigJSON    string            // Raw crew .mcp.json (merged with agent's at runtime)
 	AgentMCPConfigJSON   string            // Raw agent .mcp.json additions
+	MCPConfigNotices     []string          // What the user should know about the MCP servers of this run
 	PreferredLanguage    string            // Workspace language (e.g. "Czech", "English")
 	Skills               []SkillBundle     // Installed skills, written to per-CLI discovery paths in addition to the [SKILLS AVAILABLE] system-prompt block
 
@@ -676,6 +682,7 @@ type Orchestrator struct {
 	userModelReader          func(context.Context, string, string) (string, error)
 	feedbackPreferenceReader func(context.Context, string, string, string) (string, error)
 	personalizationAllowed   func(context.Context, string, string) (bool, error)
+	chatWithArtifacts        func(context.Context, string) (bool, error)
 	// agentLive refuses process creation for an agent that may no longer run
 	// (soft-deleted). Asked at the creation boundary of every run.
 	agentLive func(context.Context, string) error

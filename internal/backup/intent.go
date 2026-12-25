@@ -45,14 +45,21 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 
 	"artifact_data_collections":        IntentInclude,
 	"artifact_data_documents":          IntentInclude,
+	"artifact_entry_photos":            IntentInclude, // cleaned photos of a row; the bytes ride attachment-blobs/
+	"artifact_entry_proposals":         IntentInclude, // what waits for the owner; the agent needs a new permission to go on
+	"artifact_entry_approved":          IntentInclude, // what clients see of an entry while a change of it waits
+	"artifact_entry_approved_photos":   IntentInclude,
 	"artifact_data_runs":               IntentInclude, // bounded producer run history; started_by is erased with the identity
 	"artifact_design_documents":        IntentInclude, // durable live Yjs content, including unsnapshotted edits; never awareness or authority
 	"artifact_project_comments":        IntentInclude,
 	"artifact_project_comment_tasks":   IntentInclude,
 	"artifact_project_comment_replies": IntentInclude,
 	"artifact_project_origins":         IntentInclude,
+	"craft_agent_created_documents":    IntentInclude, // keeps the person's "agent edits off" with the document
 	"artifact_project_run_consents":    IntentExcludeRuntime,
 	"artifact_project_message_intents": IntentExcludeRuntime,
+	"artifact_content_consents":        IntentExcludeRuntime, // the owner allows an agent again after a restore
+	"artifact_content_requests":        IntentExcludeRuntime,
 	"artifact_chat_refs":               IntentExcludeRuntime, // private chat references require fresh admission after a portable restore
 	"chat_attachment_documents":        IntentInclude,        // saved chat file versions stay linked to their attachment
 	"agent_files":                      IntentExcludeRuntime, // fresh attachment required for agent access on a target
@@ -64,9 +71,16 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"artifact_file_blobs":    IntentInclude, // digests of attached files; the bytes ride attachment-blobs/
 	"artifact_version_files": IntentInclude, // immutable attached file list of every version
 
-	"artifact_library_publications": IntentInclude, // owner-selected published library version
-	"artifact_library_pins":         IntentInclude, // consumer's self-contained design-system copy
-	"artifact_library_pin_files":    IntentInclude, // fonts and licences the pin carries
+	"artifact_addresses":               IntentInclude,        // short addresses; only into their own workspace (keepOutArtifactAddresses)
+	"artifact_client_releases":         IntentInclude,        // what clients of an App see
+	"artifact_client_release_drawings": IntentInclude,        // the PDFs clients were given with it
+	"artifact_client_recipients":       IntentInclude,        // clients; their links come back revoked (withoutClientLink)
+	"artifact_client_answers":          IntentInclude,        // answers and drafts of clients and members
+	"artifact_client_messages":         IntentInclude,        // messages with clients
+	"artifact_client_sessions":         IntentExcludeRuntime, // sign-ins of clients never travel
+	"artifact_library_publications":    IntentInclude,        // owner-selected published library version
+	"artifact_library_pins":            IntentInclude,        // consumer's self-contained design-system copy
+	"artifact_library_pin_files":       IntentInclude,        // fonts and licences the pin carries
 
 	"mooring_authority_generations":  IntentExcludeRuntime, // target-local non-ABA tombstones never travel or reset in portable restore
 	"mooring_page_grant_generations": IntentExcludeRuntime, // target-local (Page, recipient) grant tombstones never travel or reset in portable restore
@@ -106,6 +120,7 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"craft_native_retired_attempts":   IntentExcludeRuntime, // fences in-flight save attempts of live admissions; never portable
 	"craft_realtime_attempts":         IntentExcludeRuntime, // receipts and fences expire with the originating chat editor admission
 	"content_previews":                IntentExcludeRuntime, // card previews, made again from the stored versions
+	"artifact_drawings":               IntentExcludeRuntime, // drawings as PDF, made again from the attached files
 
 	// Workbook content and immutable receipts travel; live authority does not.
 	"gridcraft_heads":        IntentInclude,
@@ -908,6 +923,11 @@ var NonBackedUpTables = map[string]struct{}{
 	// in #1554: its new credential_id FK makes the reverse-FK walk discover it,
 	// and a discovered table must be classified there, not here. Same verdict —
 	// instance-global evaluator wiring, never exported.
+	// IDs of clients whose data was erased on THIS installation. A restore reads
+	// it from the target (withoutErasedClients) so that an older bundle does not
+	// bring them back. In a bundle it would make another installation refuse
+	// clients nobody erased there.
+	"artifact_client_erasures": {},
 	"feature_flags":            {}, // global flag defaults (per-ws feature_flag_overrides IS backed up)
 	"scheduler_leader":         {}, // leader-election lease
 	"pipeline_run_idempotency": {}, // dispatch dedup keys, runtime

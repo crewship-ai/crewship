@@ -5,11 +5,14 @@ import {ArtifactNativeEditor} from '../native-editor'
 // #5381: while an administrator has Word or Sheet draining or off, the editor
 // opens read-only, says why, and never mounts the editing host.
 const m=vi.hoisted(()=>({fetch:vi.fn(),readLoss:vi.fn()}))
+// The parallel read and the surface over the opening have their own tests.
+vi.mock('@/components/features/pages/native-early-open', () => ({ startEarlyOpen: () => undefined }))
+vi.mock('@/hooks/use-content-preview', () => ({ useContentPreview: () => ({ state: 'none' }) }))
 vi.mock('@/hooks/use-auth',()=>({useSessionSafe:()=>({status:'authenticated',data:{user:{id:'human'}}})}))
 vi.mock('@/lib/api-fetch',()=>({apiFetch:m.fetch}))
 vi.mock('@/lib/mooring/native-read-loss',()=>({verifyNativeReadLoss:m.readLoss}))
 vi.mock('@/components/features/pages/native-craft-editor-host',()=>({NativeCraftEditorHost:()=><div>host</div>}))
-vi.mock('@/components/features/pages/file-craft-editor-host',()=>({FileCraftEditorHost:(p:{onStatus?:unknown;leaveRef?:unknown})=><div data-status={p.onStatus?'yes':'no'} data-leave={p.leaveRef?'yes':'no'}>file host</div>}))
+vi.mock('@/components/features/pages/file-craft-editor-host',()=>({FileCraftEditorHost:(p:{onStatus?:unknown;leaveRef?:unknown;fileName?:string})=><div data-file-name={p.fileName} data-status={p.onStatus?'yes':'no'} data-leave={p.leaveRef?'yes':'no'}>file host</div>}))
 vi.mock('@/components/features/pages/native-craft-preview',()=>({NativeCraftPreview:()=><div>preview</div>}))
 vi.mock('@/components/features/pages/native-craft-reader-history',()=>({NativeCraftReaderHistory:()=>null}))
 const answer=(value:unknown)=>m.fetch.mockImplementation(()=>Promise.resolve(new Response(JSON.stringify(value))))
@@ -52,8 +55,9 @@ it('keeps the plain read-only text when this person has no Edit',async()=>{
 
 it('hands a file application (CAD) the same status and leave contract as Sheet and Word',async()=>{
  answer({enabled:true,can_edit:true,preview_enabled:true,application:'cadcraft',applications:{wordcraft:'open',gridcraft:'open',cadcraft:'open'}})
- render(<ArtifactNativeEditor workspaceId="w" pageId="p" fallback={null} onStatus={()=>{}} leaveRef={{current:null}}/>)
+ render(<ArtifactNativeEditor workspaceId="w" pageId="p" fallback={null} fileName="Floor plan" onStatus={()=>{}} leaveRef={{current:null}}/>)
  const host=await screen.findByText('file host')
  expect(host.dataset.status).toBe('yes')
  expect(host.dataset.leave).toBe('yes')
+ expect(host.dataset.fileName).toBe('Floor plan')
 })

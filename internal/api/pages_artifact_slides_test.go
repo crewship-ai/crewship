@@ -245,6 +245,44 @@ func TestArtifactSlidesCreationNeedsFlag(t *testing.T) {
 	}
 }
 
+// With the flag off an App does not become a deck by its next version, and a deck keeps getting
+// versions of its own, also after one that was not a deck.
+func TestArtifactSlidesVersionNeedsFlagOrDeck(t *testing.T) {
+	start := func(t *testing.T, body string) (*PageHandler, func(string) *httptest.ResponseRecorder) {
+		t.Helper()
+		h, _, owner, call := artifactProjectFixture(t)
+		t.Setenv("CREWSHIP_ARTIFACT_SLIDES_ENABLED", "true")
+		if w := call(owner, "POST", "artifacts", `{"slug":"three-screens","name":"Start",`+strings.TrimPrefix(body, "{")); w.Code != 201 {
+			t.Fatalf("create: %d %s", w.Code, w.Body)
+		}
+		t.Setenv("CREWSHIP_ARTIFACT_SLIDES_ENABLED", "")
+		return h, func(body string) *httptest.ResponseRecorder {
+			return call(owner, "POST", "three-screens/artifact/versions", body)
+		}
+	}
+	t.Run("app", func(t *testing.T) {
+		h, publish := start(t, artifactProjectBody(0, "Default"))
+		if w := publish(slidesArtifactBody(1, "Deck")); w.Code != 403 || !strings.Contains(w.Body.String(), "artifact_slides_disabled") {
+			t.Fatalf("an App became a deck: %d %s", w.Code, w.Body)
+		}
+		var versions int
+		if err := h.db.QueryRow(`SELECT count(*) FROM artifact_versions`).Scan(&versions); err != nil || versions != 1 {
+			t.Fatalf("versions after a refusal: %d %v", versions, err)
+		}
+		if w := publish(artifactProjectBody(1, "Second")); w.Code != 200 {
+			t.Fatalf("an ordinary version: %d %s", w.Code, w.Body)
+		}
+	})
+	t.Run("deck", func(t *testing.T) {
+		_, publish := start(t, slidesArtifactBody(0, "One"))
+		for i, body := range []string{slidesArtifactBody(1, "Two"), artifactProjectBody(2, "Not a deck"), slidesArtifactBody(3, "Repaired")} {
+			if w := publish(body); w.Code != 200 {
+				t.Fatalf("version %d of a stored deck: %d %s", i+2, w.Code, w.Body)
+			}
+		}
+	})
+}
+
 // The flag admits new decks only; a stored deck opens wherever Projects do.
 func TestArtifactSlidesReadableWithFlagOff(t *testing.T) {
 	h, ws, owner, _, page := slidesAPIFixture(t)

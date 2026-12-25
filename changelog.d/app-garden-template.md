@@ -1,0 +1,1 @@
+- **Start a customer's page from a template.** New artifact, App, From template offers "Garden project", in English or Czech. It makes a private App with pictures, a 3D model, a sample price offer and a drawing in PDF, tasks and a diary, with dates around today. The command is `crewship page artifact create <slug> --name "<name>" --template garden`.

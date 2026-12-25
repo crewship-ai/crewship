@@ -35,6 +35,11 @@ func (h *PageHandler) DesignTool(w http.ResponseWriter, r *http.Request) {
 			designError(w, errDesignAccess)
 			return
 		}
+		// Only names the page of the human's own mandate, if there is one; the
+		// Design's authorization decides the access.
+		if page, err := h.artifactProjectRunPage(r.Context(), run); err == nil {
+			bound = page
+		}
 	} else {
 		var err error
 		bound, err = h.artifactProjectRunPage(r.Context(), run)
@@ -57,7 +62,7 @@ func (h *PageHandler) DesignTool(w http.ResponseWriter, r *http.Request) {
 	reference := p.Slug
 	// The original human mandate already disambiguates this immutable ID.
 	// Never treat arbitrary bare IDs as Page references or widen the mandate.
-	if !scoped && reference == bound.String {
+	if bound.Valid && reference == bound.String {
 		reference = "@" + bound.String
 	}
 	forward.SetPathValue("slug", reference)

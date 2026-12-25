@@ -23,9 +23,15 @@ func (s *Server) handleNativeCraftMCP(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, 403, map[string]string{"error": "live native Craft task required"})
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, (128<<10)+1))
+	// The host chose at launch which tools the task has. This only lists and
+	// forwards them; the host decides about every call.
+	document, limit := r.URL.Query().Get("tools") == "document", 128<<10
+	if document {
+		limit = craftAgentToolsBodyLimit + 4<<10
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 	var req memoryMCPRequest
-	if err != nil || len(raw) > 128<<10 || decodeMooringMCP(raw, &req) != nil || req.JSONRPC != "2.0" {
+	if err != nil || len(raw) > limit || decodeMooringMCP(raw, &req) != nil || req.JSONRPC != "2.0" {
 		writeJSONResponse(w, 400, memoryMCPResponse{JSONRPC: "2.0", ID: mcpNullID, Error: &memoryMCPRPCError{Code: -32600, Message: "invalid bounded request"}})
 		return
 	}
@@ -36,6 +42,10 @@ func (s *Server) handleNativeCraftMCP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 	case "tools/list":
 		tools := []memoryMCPToolDescriptor{}
+		if document {
+			writeJSONResponse(w, 200, memoryMCPResponse{JSONRPC: "2.0", ID: req.ID, Result: mustJSON(map[string]any{"tools": craftAgentTaskCatalog()})})
+			return
+		}
 		for _, op := range nativeCraftOperations {
 			tools = append(tools, memoryMCPToolDescriptor{Name: "craft_" + op, Description: nativeCraftToolDescription(op), InputSchema: nativeCraftToolSchema(op)})
 		}
@@ -54,6 +64,10 @@ func (s *Server) handleNativeCraftMCP(w http.ResponseWriter, r *http.Request) {
 		// subject to the unchanged closed operation validator below.
 		if len(params.Arguments) == 0 {
 			params.Arguments = json.RawMessage(`{}`)
+		}
+		if document {
+			s.callCraftAgentTaskTool(w, r, req, slug, params.Name, params.Arguments)
+			return
 		}
 		packet, ok := nativeCraftToolPacket(params.Name, params.Arguments)
 		if !ok {

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useRouter } from "next/navigation"
+import { useGuardedRouter as useRouter } from "@/hooks/use-navigation-guard"
 import { Code2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useArtifactViewer, type ArtifactViewerTarget } from "@/components/features/chat/artifact-context/projects/artifact-viewer-context"

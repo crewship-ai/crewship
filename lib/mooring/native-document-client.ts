@@ -4,7 +4,7 @@ import {GZIP_THRESHOLD,base64Parts,gzipBlob} from "./native-compact"
 import { requestTrace } from "./save-trace"
 import {craftApp,craftFileKind,isCraftApp,isCraftFileApp} from "./craft-apps"
 import { engineBuildToken } from "./native-editor-port"
-import { routeCraftAgentStreamEvent } from "./craft-agent-tools"
+import { routeCraftAgentStreamEvent, type CraftAgentLeaseKept } from "./craft-agent-tools"
 import { wordDroppedList, type WordDroppedMarkup } from "./craft-agent-word"
 import { apiFetch,tryRefresh,type RefreshResult } from "../api-fetch"
 import {getAuthMode} from "../server-base"
@@ -14,7 +14,7 @@ import {uploadWithProgress,type NativeUpload} from "./native-upload"
 import {nativeAppOffFrom} from "./native-app-off"
 import {parseSheetCalculation,sheetNotCalculatedFrom,sheetShareRefusedFrom,type SheetCalculation,type SheetCalculationAction} from "./sheet-calculation"
 import {NATIVE_REAUTHORIZE_DEADLINE_MS} from "./native-revocation-bounds"
-import {parseNativeRestoreReceipt,parseNativeVersionDocument,parseNativeVersionList,type NativeRestoreReceipt,type NativeRestoreRequest,type NativeVersionDocument,type NativeVersionList} from "./native-versions"
+import {NATIVE_HISTORY_OFF,nativeHistoryOff,parseNativeRestoreReceipt,parseNativeVersionDocument,parseNativeVersionList,type NativeRestoreReceipt,type NativeRestoreRequest,type NativeVersionDocument,type NativeVersionList} from "./native-versions"
 
 export interface NativeDocumentClientOptions {
  workspaceId:string;pageId:string;chatId?:string;fetch?:typeof fetch
@@ -68,7 +68,7 @@ export interface NativeDocumentClient {
  events(signal:AbortSignal,onEvent:(event:NativeDocumentEvent,value:Record<string,unknown>)=>void):Promise<void>
  reauthorize(signal:AbortSignal):Promise<boolean>
  lease(signal:AbortSignal):Promise<unknown>
- leaseAction(action:"acquire"|"release"|"request-handoff"|"handoff",body:{generation?:string;request_id?:string;/** acquire only: to restore a version of a Sheet that could not be calculated */purpose?:"restore"},signal:AbortSignal):Promise<unknown>
+ leaseAction(action:"acquire"|"renew"|"release"|"request-handoff"|"handoff",body:{generation?:string;request_id?:string;/** renew only: why this editor keeps the lease an agent waits for */agent_answer?:CraftAgentLeaseKept;/** acquire only: to restore a version of a Sheet that could not be calculated */purpose?:"restore"},signal:AbortSignal):Promise<unknown>
  share(request:NativeShareRequest,signal:AbortSignal):Promise<NativeShareReceipt>
  /** A Sheet: whether its formula results can be used, and the person's answer when they cannot. */
  calculation?(signal:AbortSignal):Promise<SheetCalculation>
@@ -80,7 +80,7 @@ export interface NativeDocumentClient {
  /** Accept is this admission's own fenced save; a "stale" result changed nothing. */
  decideProposal(id:string,decision:'accept'|'reject',generation:string|undefined,signal:AbortSignal):Promise<NativeProposal>
  /** Read-only history under this admission's Read authority; null while the workspace flag is off (404). */
- versions(signal:AbortSignal):Promise<NativeVersionList|null>
+ versions(signal:AbortSignal):Promise<NativeVersionList|typeof NATIVE_HISTORY_OFF>
  /** One saved version's bytes under this admission's Read authority, read-only; never a lease or a write. */
  version(version:string,signal:AbortSignal):Promise<NativeVersionDocument>
  /** The Sheet as an .xlsx file under this admission's Read authority: the confirmed head, or a saved version. */
@@ -345,7 +345,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   },
   async leaseAction(action,body,signal){
    ready()
-   if(!["acquire","release","request-handoff","handoff"].includes(action)||!body||Object.keys(body).some(key=>key!=="generation"&&key!=="request_id"&&key!=="purpose")||body.purpose!==undefined&&(action!=="acquire"||body.purpose!=="restore")||(action==="release"||action==="handoff")&&(!validNativeVersion(body.generation)||body.generation==="0")||action==="handoff"&&!identifier(body.request_id))throw new Error("invalid_native_lease_action")
+   if(!["acquire","renew","release","request-handoff","handoff"].includes(action)||!body||Object.keys(body).some(key=>key!=="generation"&&key!=="request_id"&&key!=="purpose"&&key!=="agent_answer")||body.agent_answer!==undefined&&action!=="renew"||body.purpose!==undefined&&(action!=="acquire"||body.purpose!=="restore")||(action==="renew"||action==="release"||action==="handoff")&&(!validNativeVersion(body.generation)||body.generation==="0")||action==="handoff"&&!identifier(body.request_id))throw new Error("invalid_native_lease_action")
    const response=await send(`${base}lease/${action}?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json","X-Craft-Session":token!},body:JSON.stringify({...body})})
    ready()
    // The administrator turned the application off or it is draining (#5381).
@@ -577,7 +577,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   },
   async versions(signal){
    ready();const response=await send(`${base}document/versions?${query}`,{method:'GET',cache:'no-store',signal,headers:{'X-Craft-Session':token!}})
-   ready();if(response.status===404)return null
+   ready();if(await nativeHistoryOff(response)){ready();return NATIVE_HISTORY_OFF}
    if(!response.ok)throw new Error('native_versions_unavailable')
    const list=parseNativeVersionList(await response.json());ready()
    if(!list)throw new Error('invalid_native_versions')

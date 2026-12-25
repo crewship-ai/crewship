@@ -1,0 +1,137 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "d01",
+      "ifVersion": 0,
+      "value": {
+        "client": "Linden Bakery",
+        "stage": "Proposal",
+        "due": "2027-01-10",
+        "chance": 0.35,
+        "amount": 940000
+      }
+    },
+    {
+      "id": "d02",
+      "ifVersion": 0,
+      "value": {
+        "client": "Willow Studio",
+        "stage": "Negotiation",
+        "due": "2027-02-11",
+        "chance": 0.6,
+        "amount": 878500
+      }
+    },
+    {
+      "id": "d03",
+      "ifVersion": 0,
+      "value": {
+        "client": "Oak & Sons Timber",
+        "stage": "Contract",
+        "due": "2027-03-12",
+        "chance": 0.85,
+        "amount": 817000
+      }
+    },
+    {
+      "id": "d04",
+      "ifVersion": 0,
+      "value": {
+        "client": "Bridge Cafe",
+        "stage": "Proposal",
+        "due": "2027-04-13",
+        "chance": 0.5,
+        "amount": 755500
+      }
+    },
+    {
+      "id": "d05",
+      "ifVersion": 0,
+      "value": {
+        "client": "Eagle Print",
+        "stage": "Negotiation",
+        "due": "2027-05-14",
+        "chance": 0.35,
+        "amount": 694000
+      }
+    },
+    {
+      "id": "d06",
+      "ifVersion": 0,
+      "value": {
+        "client": "Maple Gardens",
+        "stage": "Contract",
+        "due": "2027-06-15",
+        "chance": 0.6,
+        "amount": 632500
+      }
+    },
+    {
+      "id": "d07",
+      "ifVersion": 0,
+      "value": {
+        "client": "Northside Motors",
+        "stage": "Proposal",
+        "due": "2027-01-16",
+        "chance": 0.85,
+        "amount": 571000
+      }
+    },
+    {
+      "id": "d08",
+      "ifVersion": 0,
+      "value": {
+        "client": "Harbour Storage",
+        "stage": "Negotiation",
+        "due": "2027-02-17",
+        "chance": 0.5,
+        "amount": 509500
+      }
+    },
+    {
+      "id": "d09",
+      "ifVersion": 0,
+      "value": {
+        "client": "Lakeside Hotel",
+        "stage": "Contract",
+        "due": "2027-03-18",
+        "chance": 0.35,
+        "amount": 448000
+      }
+    },
+    {
+      "id": "d10",
+      "ifVersion": 0,
+      "value": {
+        "client": "Birch Electric",
+        "stage": "Proposal",
+        "due": "2027-04-19",
+        "chance": 0.6,
+        "amount": 386500
+      }
+    },
+    {
+      "id": "d11",
+      "ifVersion": 0,
+      "value": {
+        "client": "Sunny Pharmacy",
+        "stage": "Negotiation",
+        "due": "2027-05-20",
+        "chance": 0.85,
+        "amount": 325000
+      }
+    },
+    {
+      "id": "d12",
+      "ifVersion": 0,
+      "value": {
+        "client": "Rock Brewery",
+        "stage": "Contract",
+        "due": "2027-06-21",
+        "chance": 0.5,
+        "amount": 263500
+      }
+    }
+  ]
+}

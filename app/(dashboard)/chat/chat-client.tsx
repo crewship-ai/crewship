@@ -2,6 +2,7 @@
 
 import { useFoldWhile } from "@/hooks/use-fold-while"
 import { useAttachmentScopePrefix } from "@/hooks/use-attachment-scope"
+import { chatHistoryState, useChatArrival } from "@/components/features/chat/chat-arrival"
 import { AttachmentLifecycle } from "@/components/features/chat/composer/attachment-lifecycle"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useSearchParams } from "next/navigation"
@@ -132,10 +133,11 @@ const V5_RUNNING_POLL_MS = 15_000
 /** One wrapper above both layouts, so the lifecycle owner is the same instance
  *  across a breakpoint crossing and unmounts only when the person leaves /chat. */
 export function ChatClient() {
+  const arrival = useChatArrival()
   return (
     <>
       <AttachmentLifecycle />
-      <ChatClientBody />
+      <ChatClientBody key={arrival} />
     </>
   )
 }
@@ -527,8 +529,8 @@ function ChatClientBody() {
     const workspaceParam = new URLSearchParams(window.location.search).get("workspace_id")
     if (workspaceParam) query.set("workspace_id", workspaceParam)
     const url = `/chat/${encodeURIComponent(slug)}?${query}`
-    if (clearRoom && push && `${window.location.pathname}${window.location.search}` !== url) window.history.pushState(null, "", url)
-    else window.history.replaceState(null, "", url)
+    if (clearRoom && push && `${window.location.pathname}${window.location.search}` !== url) window.history.pushState(chatHistoryState(), "", url)
+    else window.history.replaceState(chatHistoryState(), "", url)
   }, [clearRoom])
 
   /**
@@ -783,7 +785,7 @@ function ChatClientBody() {
     else if (!openedNewChatRef.current) {
       openedNewChatRef.current = true
       setV5NewChat({ agent: null })
-      window.history.replaceState(null, "", newChatHref(null, window.location.search))
+      window.history.replaceState(chatHistoryState(), "", newChatHref(null, window.location.search))
     }
   }, [
     humanConversationId,
@@ -969,7 +971,7 @@ function ChatClientBody() {
             setAgentSlug(null)
             setV5Step("list")
             const workspaceParam = new URLSearchParams(window.location.search).get("workspace_id")
-            window.history.pushState(null, "", workspaceParam ? `/chat?${new URLSearchParams({ workspace_id: workspaceParam })}` : "/chat")
+            window.history.pushState(chatHistoryState(), "", workspaceParam ? `/chat?${new URLSearchParams({ workspace_id: workspaceParam })}` : "/chat")
           }}
           sessionTitle={activeThread?.title ?? null}
           onSessionRenamed={() => tree.retryThreads()}
@@ -1019,7 +1021,7 @@ function ChatClientBody() {
       clearRoom?.()
       setV5NewChat({ agent: agentRef ?? null })
       setV5Step("thread")
-      window.history.pushState(null, "", newChatHref(agentRef, window.location.search))
+      window.history.pushState(chatHistoryState(), "", newChatHref(agentRef, window.location.search))
     }
     if (navigationAllowed(open)) open()
   }

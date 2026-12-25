@@ -12,7 +12,7 @@
       "repository": "https://github.com/storytold/wordcraft.git",
       "commit": "261c6192c03d90fe6de6ca2ccd4beae37f865159",
       "patch": "patches/wordcraft-wasi.patch",
-      "patch_sha256": "01de642be27e8aacd2eec3548e193f9e73b7db71b0f8a2fcebbff4f7a6666dad",
+      "patch_sha256": "9ccb0bf667d6da57c6e5799f573552b72e76e7808708ec9e512be48cd78a51a4",
       "cli_package": "wordcraft-cli",
       "web_package": "wordcraft-web",
       "license": {"name": "WordCraft", "spdx": "MIT OR Apache-2.0"},
@@ -24,7 +24,7 @@
       "commit": "fc9fd456b70041e7beced6d295085b83349c3ea3",
       "patch": "patches/gridcraft-wasi.patch",
       "document_format": "workbook",
-      "patch_sha256": "e83a62279ab44e621b57a3a9c4f37c7a372c93ea343cb75c7031e259bc1f5b74",
+      "patch_sha256": "17787abf2c06759b6b71f31dfec6e462e0369511f756ba4905a28971f0633a8d",
       "cli_package": "gridcraft-cli",
       "web_package": "gridcraft-web",
       "license": {"name": "GridCraft", "spdx": "MIT OR Apache-2.0"},
@@ -40,7 +40,7 @@
       "web_package": "cadcraft-web",
       "license": {"name": "CADCraft", "spdx": "MIT OR Apache-2.0"},
       "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
-      "patch_sha256": "7ea53b6b6522f730dcb71cb715eac9cbf67151fd80a3d2421616228fe7937454"
+      "patch_sha256": "0fa256813fc618219b54f6e15fab3776c8ff125db8facf56c0d06b4fa764b23d"
     },
     {
       "application": "figcraft",
@@ -54,7 +54,7 @@
       "license": {"name": "FigCraft", "spdx": "MIT OR Apache-2.0"},
       "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
       "web_profile": "web-release",
-      "patch_sha256": "f0461c43360f3d59d6ab41ccbd2ee64a962b2efc06938fde6eb75a551cb21c52"
+      "patch_sha256": "8196084dfa5ed0a4af235b3b6dc88eeb1c3e04415b06f312cb170b00158ab1e2"
     },
     {
       "application": "pdfcraft",
@@ -66,7 +66,7 @@
       "web_package": "pdfcraft-web",
       "license": {"name": "PdfCraft", "spdx": "MIT OR Apache-2.0"},
       "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
-      "patch_sha256": "a4666102416e03df99e8492b03496281fae056db4eaa9d7bc6ee401ae1c098ca"
+      "patch_sha256": "e44605a6cb0b9dc66e08ec147815cc29926e222a2f868e4ab952860d4984dd49"
     }
   ]
 }

@@ -560,9 +560,6 @@ test("Artifacts creates and opens installed CAD, FigCraft and PDF samples in the
     ] as const) {
       await page.getByRole("button", { name: "All ways to make an artifact" }).click()
       await menu.getByRole("button", { name: /^All kinds/ }).click()
-      const craft = menu.getByRole("button", { name: "Craft", exact: true })
-      await craft.click()
-      await expect(craft).toHaveAttribute("aria-pressed", "true")
       const entry = menu.getByRole("button", { name: `New ${label}`, exact: true })
       await expect(entry).toBeVisible()
       await expect(entry).toBeEnabled()

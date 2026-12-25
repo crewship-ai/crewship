@@ -72,7 +72,7 @@ func TestKindOrder_DeleteReversal(t *testing.T) {
 	}
 }
 
-func TestMCPBodyDiffers(t *testing.T) {
+func TestMCPPatch_Drift(t *testing.T) {
 	strp := func(s string) *string { return &s }
 	existing := &MCPServerResponse{Transport: "stdio", Command: strp("run"), Endpoint: strp("http://e")}
 	cases := []struct {
@@ -88,8 +88,8 @@ func TestMCPBodyDiffers(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := mcpBodyDiffers(existing, &tc.m); got != tc.want {
-				t.Errorf("mcpBodyDiffers = %v, want %v", got, tc.want)
+			if patch, _, _, _ := mcpPatch(existing, &tc.m); (len(patch) > 0) != tc.want {
+				t.Errorf("mcpPatch = %v, want a patch: %v", patch, tc.want)
 			}
 		})
 	}
@@ -117,11 +117,9 @@ func TestBuildMCPBody(t *testing.T) {
 	if body["command"] != "gh-mcp" || body["endpoint"] != "http://e" || body["icon"] != "github" {
 		t.Errorf("fields lost: %v", body)
 	}
-	if _, ok := body["args"].([]string); !ok {
-		t.Errorf("args missing: %v", body)
-	}
-	if _, ok := body["env_mapping"].(map[string]string); !ok {
-		t.Errorf("env_mapping missing: %v", body)
+	// The names and the ${NAME} form the server reads.
+	if body["args_json"] != `["--verbose"]` || body["env_json"] != `{"GITHUB_TOKEN":"${GH_TOKEN}"}` {
+		t.Errorf("args/env not in the server's form: %v", body)
 	}
 
 	// Defaults: display_name falls back to name, enabled defaults true.
@@ -165,6 +163,8 @@ func TestAgentBodyDiffers_Matrix(t *testing.T) {
 		{"memory", func(a *Agent) { a.MemoryEnabled = false }},
 		{"prompt", func(a *Agent) { a.Prompt = "bye" }},
 		{"role title", func(a *Agent) { a.RoleTitle = "VP" }},
+		{"description", func(a *Agent) { a.Description = "Other" }},
+		{"lead mode", func(a *Agent) { a.LeadMode = "passive" }},
 	}
 	for _, m := range mutate {
 		t.Run(m.name, func(t *testing.T) {
@@ -481,7 +481,7 @@ spec:
 		if it.Kind != "mcp" {
 			continue
 		}
-		if it.Action == ActionUnchanged && strings.Contains(it.Description, "drift detected") {
+		if it.Action == ActionUpdate && strings.Contains(it.Description, "github") {
 			driftItem = it
 		}
 		if it.Action == ActionDelete && strings.Contains(it.Description, "legacy") {
@@ -489,7 +489,7 @@ spec:
 		}
 	}
 	if driftItem == nil {
-		t.Errorf("expected drift-detected unchanged item for github; items=%+v", plan.Items)
+		t.Errorf("expected an update for github; items=%+v", plan.Items)
 	}
 	if deleteItem == nil {
 		t.Fatalf("expected delete item for undeclared mcp legacy; items=%+v", plan.Items)

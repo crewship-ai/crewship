@@ -412,3 +412,28 @@ func TestChatStreamCmd_RequiresAuth(t *testing.T) {
 		t.Fatal("want an auth error with no token configured")
 	}
 }
+
+// Text before a tool step and text after it are two paragraphs on stdout, also
+// when the steps themselves are not shown.
+func TestChatStreamRenderer_SeparatesTextAroundSteps(t *testing.T) {
+	r := &chatStreamRenderer{quiet: true}
+	out, err := captureStdoutCov(t, func() error {
+		for _, line := range []string{
+			`{"type":"text","seq":1,"content":"Both "}`,
+			`{"type":"text","seq":2,"content":"exist."}`,
+			`{"type":"tool_call","seq":3,"content":"craft_tools"}`,
+			`{"type":"tool_result","seq":4,"content":"{}"}`,
+			`{"type":"text","seq":5,"content":"Do"}`,
+			`{"type":"tool_call","seq":6,"content":"Read","metadata":{"subagent":true}}`,
+			`{"type":"text","seq":7,"content":"ne."}`,
+		} {
+			if err := r.line([]byte(line)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil || out != "Both exist.\n\nDone." {
+		t.Fatalf("stdout = %q, err = %v", out, err)
+	}
+}

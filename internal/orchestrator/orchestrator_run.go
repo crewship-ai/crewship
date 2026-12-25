@@ -30,6 +30,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/scrubber"
 	"github.com/crewship-ai/crewship/internal/telemetry"
+	"github.com/crewship-ai/crewship/internal/textblock"
 	"github.com/crewship-ai/crewship/internal/tokenutil"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -131,6 +132,7 @@ func (o *Orchestrator) RunAgentForAssignment(ctx context.Context, req AgentRunRe
 	// agent's reply and render as one confused turn. The delegation surfaces
 	// (peer_query_running / assignment events) are how those runs are reported.
 	req.SuppressSessionStream = true
+	req.RecordToolSpans = true
 	return o.RunAgent(ctx, req, handler)
 }
 
@@ -963,13 +965,16 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// preserving the typical "thinking + final answer" payload size.
 	const responseCap = 8 * 1024
 	var responseBuf strings.Builder
+	var responseBlocks textblock.Joiner
 	journalTap := EventHandler(func(event AgentEvent) {
+		separator := textSeparator(&responseBlocks, event)
 		if !req.strictContentPrivacy && event.Type == "text" && responseBuf.Len() < responseCap {
 			remaining := responseCap - responseBuf.Len()
-			if len(event.Content) <= remaining {
-				responseBuf.WriteString(event.Content)
+			text := separator + event.Content
+			if len(text) <= remaining {
+				responseBuf.WriteString(text)
 			} else {
-				responseBuf.WriteString(event.Content[:remaining])
+				responseBuf.WriteString(text[:remaining])
 			}
 		}
 		// handler may be nil (no live consumer); the scrubber still runs so the
@@ -1660,7 +1665,7 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 
 	// Inject lead crew context into system prompt (before memory, after conversation history)
 	if req.AgentRole == "LEAD" && (len(req.CrewMembers) > 0 || len(req.ConnectedCrews) > 0) {
-		if leadCtx := BuildLeadContext(req.CrewMembers, req.ConnectedCrews); leadCtx != "" {
+		if leadCtx := BuildLeadContext(req.CrewMembers, req.ConnectedCrews, o.rosterFence(req.AgentID)); leadCtx != "" {
 			promptBuf.WriteString("\n\n")
 			promptBuf.WriteString(leadCtx)
 		}
@@ -1668,7 +1673,7 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 
 	// Inject peer communication context for non-LEAD agents in a crew
 	if req.AgentRole != "LEAD" && len(req.CrewMembers) > 0 {
-		if peerCtx := BuildPeerContext(req.CrewMembers, req.AgentSlug); peerCtx != "" {
+		if peerCtx := BuildPeerContext(req.CrewMembers, req.AgentSlug, o.rosterFence(req.AgentID)); peerCtx != "" {
 			promptBuf.WriteString("\n\n")
 			promptBuf.WriteString(peerCtx)
 		}
@@ -1735,13 +1740,15 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 
 	// Inject agent memory context into system prompt (after conversation history)
 	if req.MemoryEnabled {
+		req.memoryOnRequest = o.savesMemoryOnRequest(ctx, *req)
 		if memoryCtx := o.buildMemoryContext(ctx, *req, tokenutil.CharsForTokens(memTokenBudget)); memoryCtx != "" {
 			promptBuf.WriteString("\n\n")
 			promptBuf.WriteString(memoryCtx)
 		}
-		// A disabled run must not be nudged to write memory. Like the
-		// cost block, the nudge belongs in the volatile user turn.
-		if nudge := o.buildNudgeBlock(ctx, *req); nudge != "" {
+		// A disabled run must not be nudged to write memory, nor one told to
+		// write only on request. Like the cost block, the nudge belongs in the
+		// volatile user turn.
+		if nudge := o.buildNudgeBlock(ctx, *req); nudge != "" && !req.memoryOnRequest {
 			if volatile.Len() > 0 {
 				volatile.WriteString("\n")
 			}
@@ -2419,6 +2426,8 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	if mcpAdapter.SupportsMCP() {
 		o.reportMCPLaunchDiagnostics(ctx, req)
 		o.reportStdioMCPCredentialFindings(ctx, req)
+		o.reportUndeliveredMCPBindings(ctx, req)
+		o.reportMCPConfigNotices(ctx, req)
 		if err := mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
 			if hasMCP {
 				o.failRun(ctx, req, runID, "error")
@@ -2937,8 +2946,9 @@ chmod 0666 "$f"`
 
 // ReplyLanguageInstruction describes the default for agent conversation.
 func ReplyLanguageInstruction(preference string) string {
+	const notes = " Short notes between tool steps are part of the reply: write them in the same language, or leave them out."
 	if preference == "" || preference == "English" {
-		return "Default reply language: English. Use the user’s language when they write or ask to converse in another language."
+		return "Default reply language: English. Use the user’s language when they write or ask to converse in another language." + notes
 	}
-	return "Default reply language: " + preference + ". Write issue comments, summaries and handoffs in it too. Follow the user's requested language when they ask to switch."
+	return "Default reply language: " + preference + ". Write issue comments, summaries and handoffs in it too. Follow the user's requested language when they ask to switch." + notes
 }

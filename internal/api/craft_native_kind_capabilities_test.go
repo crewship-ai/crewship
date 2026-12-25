@@ -23,7 +23,7 @@ func nativeCapabilityCommand(capability string) (role, command string, ok bool) 
 	return role, name, true
 }
 
-// The native Word and Sheet guides declare in their header exactly the
+// The native Word and Sheet guides declare as task commands exactly the
 // operations the host engine accepts for a confirmed native task, each in
 // its role: a read capability is a query, an apply capability a command.
 func TestNativeKindCapabilitiesMatchTheHostEngine(t *testing.T) {
@@ -37,11 +37,7 @@ func TestNativeKindCapabilitiesMatchTheHostEngine(t *testing.T) {
 	// unknown command.
 	changes := map[string]string{"wordcraft": `{"command":"text.insert","params":{"text":"x"}}`, "gridcraft": `{"command":"cell.set","params":{"cell":"A1","input":"x"}}`}
 	for kind, application := range map[string]string{"word": "wordcraft", "sheet": "gridcraft"} {
-		guide, err := kindguide.Lookup(kind)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, capability := range guide.Capabilities.Supported {
+		for _, capability := range kindguide.TaskCommands(kind) {
 			role, command, ok := nativeCapabilityCommand(capability)
 			if !ok {
 				continue

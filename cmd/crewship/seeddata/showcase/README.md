@@ -1,44 +1,56 @@
 # Seed showcase content
 
 Files posted by the `crewship seed` showcase phase
-(`cmd/crewship/cmd_seed_showcase.go`, catalogue in `../showcase.go`). Only the
-`*.json` files are embedded in the binary; the `.md` and `.jsonl` files are the
-sources they were produced from and are kept so the content can be edited and
-regenerated rather than hand-patched.
+(`cmd/crewship/cmd_seed_showcase.go`, catalogue in `../showcase.go`). All
+samples look like www.crewship.ai (`source/look.py`, App style `crewship`). Some
+tell how a weekly report becomes a routine; the others are sets for six lines of
+work: jobs for a client, accounting, manufacturing, an agency, IT services and an
+online shop. Files of one set use the same numbers, so change them together. Every number, person and company is made up. Text
+about Crewship must be true for the release it ships with.
 
-| Directory | Files | Posted to |
+| Files | What | Posted to |
 | --- | --- | --- |
-| `word/` | `NN-*.json` (native WordCraft) from `NN-*.md` | `POST /api/v1/pages/{slug}/craft/initialize` with `application_id: wordcraft` |
-| `sheet/` | `*.json` (native GridCraft) from `*.jsonl` | `POST /api/v1/pages/{slug}/craft/initialize` with `application_id: gridcraft` |
-| `art/m-*.json` | complete artifact manifests `{entrypoint, files, message}` | `POST /api/v1/pages/artifacts` |
-| `art/data-*.json` | dashboard data batches `{base_version, documents}` | `POST /api/v1/pages/{slug}/artifact/data/{collection}` |
-| `art/design-*.json` | Design operations `{operations}` | `POST /api/v1/pages/{slug}/design/operations` |
+| `app/<slug>/app.json`, `dashboard.json` | an App made of blocks | `POST /api/v1/pages/artifacts` |
+| `app/<slug>/rows/<collection>.json` | its rows; dates are moved to around today | `POST /api/v1/pages/{slug}/artifact/data/{collection}` |
+| `app/<slug>/` other files | pictures, model, drawing, PDF | `POST /api/v1/pages/{slug}/artifact/files` |
+| `word/*.json` | native WordCraft | `POST /api/v1/pages/{slug}/craft/initialize` |
+| `sheet/*.xlsx` | workbooks with stored results | same |
+| `file/*` | PDF, DXF, FigCraft and PowerPoint files | same |
+
+`sheet/*.json` are the native GridCraft documents that
+`TestShowcaseSheetsStoreFormulaResults` compares the workbooks with. They are
+not embedded, and neither are `source/`, `word/02-zapis-z-porady.*` (a fixture of
+`e2e/craft-packages`) and `mirror/` (fixtures of web tests).
 
 ## Regenerating
 
-Word documents:
+The scripts in `source/` need Python with `ezdxf`, `numpy`, `openpyxl`,
+`fonttools`, `brotli`, `pillow`, `python-docx` and `reportlab`, and Node.
 
-1. `wordcraft-cli convert word/01-nabidka.md word/01-nabidka.json`
-2. Set every table's style to `GridTable4AccentBlue`.
-3. Set `core.title` to the document title.
+| Script | Makes |
+| --- | --- |
+| `apps.py <app dir>` | `app.json`, `dashboard.json` and the rows of Meet Crewship, Crew at work and Harbour office |
+| `kits.py <app dir>` | the same for the other Apps; what Crewship, explained says must match `docs/features.mdx` |
+| `models.mjs <checkout with node_modules> <showcase dir>` | their 3D models and product pictures, from `models.html` |
+| `logo.mjs <checkout with node_modules> <showcase dir>` | the Crewship logo as pictures; every sample shows it |
+| `bracket.py <showcase dir>` | the drawing of the motor bracket |
+| `kit_pdfs.py <showcase dir>` | the quote, the data sheet, the month summary and the catalogue |
+| `kit_docs.py <out dir>` | the other Word documents; then `wordcraft-cli convert` to `.json` |
+| `kit_sheets.py <out dir>` | the other workbooks; then `gridcraft-cli convert` to `.xlsx` and `.json` |
+| `kit_decks.py <showcase dir>` | the campaign pitch and the quarter in IT |
+| `hero.py`, `scenes.html`, `scenes.mjs` | pictures of Meet Crewship; the ship comes from `docs/assets/readme/banner-day.png` |
+| `plan.py <out dir>` | the floor plan as DXF and as three GLB models, from one list of walls |
+| `render.html`, `render.mjs` | pictures of Harbour office, from the models |
+| `pdfs.py <showcase dir>` | the offer and Crewship on one page |
+| `quote.py <out.xlsx>` | the price quote; then the same as `cost.py` |
+| `cost.py <out.xlsx>` | the cost plan; then `gridcraft-cli convert` to `.xlsx` (stores the results) and `.json` |
+| `week.py <ship.jpg> <out.docx>` | the first week; then `wordcraft-cli convert` to `.json` |
+| `deck.py <showcase dir>` | the presentation Meet Crewship, from the pictures and text of the App; needs only Python |
+| `fig.py <out.figcraft>`, `fig_banners.py <out.figcraft>` | the designs; then `fig_run.py`, which places the logo, opens it in FigCraft and saves it with its thumbnail |
 
-Sheets:
+`eng.mjs` runs the WASI engine of an unpacked Craft package in Node, for a
+computer without the command-line tools.
 
-```bash
-gridcraft-cli run --script sheet/nabidka.jsonl --out sheet/nabidka.json
-```
-
-The server keeps a Sheet as an xlsx workbook, so the seed uploads
-`sheet/*.xlsx`. Convert each native document with openpyxl (values, formulas,
-bold text, number formats and column widths); a native document whose cell
-indices are zero-based starts at B2 when its first cell is (1, 1).
-openpyxl leaves the result of a formula empty and a viewer does not calculate
-it, so copy each result from the native document into the cell's `<v>`.
-`TestShowcaseSheetsStoreFormulaResults` compares the two.
-
-Artifact manifests, data batches and Design operations are authored by hand.
-
-After regenerating, run `go test ./cmd/crewship/ -run 'TestShowcaseCatalogue|TestSeedShowcase'`
-(through `crewship-heavy` on crewship-dev), then a seed against a dev server and
-open each item. Slugs and names live in `../showcase.go`; changing one changes
+After regenerating, run `go test ./cmd/crewship/ -run 'TestShowcase|TestSeedShowcase'`,
+then a seed against a dev server and open each item. Changing a slug changes
 what an already-seeded workspace considers "already present".

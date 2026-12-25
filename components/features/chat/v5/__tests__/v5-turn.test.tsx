@@ -6,6 +6,7 @@ vi.mock("@/components/ai-elements/message", () => ({ MessageResponse: ({ childre
 vi.mock("@/hooks/use-smooth-text", () => ({ useSmoothText: (text: string) => text }))
 vi.mock("../../artifact-context/sheet/sheet-run-audit", () => ({ useSheetRunAudit: () => [] }))
 vi.mock("../../artifact/inline-run-images", () => ({ InlineRunImages: () => null }))
+vi.mock("../thread/v5-run-files", () => ({ V5RunFiles: ({ runId, fallback }: { runId: string; fallback?: React.ReactNode }) => <div data-testid="run-files" data-run={runId}>{fallback}</div> }))
 vi.mock("../../messages/message-sheets", () => ({ MessageSheets: () => null }))
 vi.mock("@/hooks/use-chat-decision-answer", () => ({ useChatDecisionAnswer: () => ({ answer: vi.fn(), recovery: null, reviewConflict: vi.fn(), message: "" }) }))
 vi.mock("../thread/v5-turn-actions", () => ({ V5TurnActions: ({ onAnswerAgain, meta }: { onAnswerAgain?: () => void; meta?: string | null }) => <div data-testid="actions">{onAnswerAgain && <button type="button" onClick={onAnswerAgain}>Answer again</button>}{meta}</div> }))
@@ -107,6 +108,16 @@ describe("V5Turn", () => {
     render(<V5Turn {...base} onFileClick={onFileClick} turn={t({ parts: [part({ id: "x", type: "text", content: "File created: `reports/q3.pdf`" })] })} />)
     fireEvent.click(screen.getByRole("button", { name: /File created: reports\/q3\.pdf/ }))
     expect(onFileClick).toHaveBeenCalledWith("reports/q3.pdf")
+  })
+
+  it("lists the files of a finished reply in a trusted chat only", () => {
+    const turn = t({ runId: "run1", parts: [part({ id: "x", type: "text", content: "Done." })] })
+    const { rerender } = render(<V5Turn {...base} turn={turn} />)
+    expect(screen.getByTestId("run-files")).toHaveAttribute("data-run", "run1")
+    rerender(<V5Turn {...base} turn={{ ...turn, isStreaming: true }} />)
+    expect(screen.queryByTestId("run-files")).toBeNull()
+    rerender(<V5Turn {...base} executionProfile="restricted" turn={turn} />)
+    expect(screen.queryByTestId("run-files")).toBeNull()
   })
 
   it("follows the server's run state on the last turn: interrupted, saved, Continue only when the person may send", () => {

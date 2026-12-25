@@ -162,6 +162,26 @@ func (h *PersonaHandler) crewSharedMemoryDir(crewID string) string {
 	return filepath.Join(h.outputBasePath, "crews", crewID, "shared", ".memory")
 }
 
+// changePersona writes a persona file (an agent's, or a crew's for all its
+// agents) and in one step renews those agents' persona revision, which is part
+// of their setup: a schedule saved or a webhook key confirmed before the change
+// reaches no artifact until a person vouches for it again. Nothing is written
+// when that cannot be recorded.
+func (h *PersonaHandler) changePersona(r *http.Request, agentID, crewID string, write func() error) error {
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(r.Context(), `UPDATE agents SET persona_revision=? WHERE workspace_id=? AND (id=? OR (?!='' AND crew_id=?))`, generateCUID(), WorkspaceIDFromContext(r.Context()), agentID, crewID, crewID); err != nil {
+		return err
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // GetAgentPersona returns the resolved persona — agent layer if
 // non-empty, else crew layer, else the synthesized default. The
 // "source" field tells the caller (and the UI) which layer rendered.
@@ -223,7 +243,7 @@ func (h *PersonaHandler) PutAgentPersona(w http.ResponseWriter, r *http.Request)
 		replyError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	if err := memory.WritePersona(paths, memory.PersonaAgent, body.Content); err != nil {
+	if err := h.changePersona(r, agentID, "", func() error { return memory.WritePersona(paths, memory.PersonaAgent, body.Content) }); err != nil {
 		if errors.Is(err, memory.ErrPersonaEmpty) {
 			replyError(w, http.StatusBadRequest, err.Error())
 			return
@@ -261,7 +281,7 @@ func (h *PersonaHandler) DeleteAgentPersona(w http.ResponseWriter, r *http.Reque
 		h.replyAgentLookup(w, err)
 		return
 	}
-	if err := memory.ResetPersona(paths, memory.PersonaAgent); err != nil {
+	if err := h.changePersona(r, agentID, "", func() error { return memory.ResetPersona(paths, memory.PersonaAgent) }); err != nil {
 		h.logger.Error("reset agent persona failed", "agent_id", agentID, "error", err)
 		replyError(w, http.StatusInternalServerError, "failed to reset persona")
 		return
@@ -429,7 +449,7 @@ func (h *PersonaHandler) SuggestAgentPersona(w http.ResponseWriter, r *http.Requ
 		// (the journal emitter we'd need is wired at the crew /
 		// orchestration layer); we record the version so the
 		// timeline tooling has the row to link back to.
-		if err := memory.WritePersona(paths, memory.PersonaAgent, body.Content); err != nil {
+		if err := h.changePersona(r, agentID, "", func() error { return memory.WritePersona(paths, memory.PersonaAgent, body.Content) }); err != nil {
 			h.logger.Error("persona suggest auto-apply write failed", "agent_id", agentID, "error", err)
 			replyError(w, http.StatusInternalServerError, "failed to write persona")
 			return
@@ -702,7 +722,7 @@ func (h *PersonaHandler) PutCrewPersona(w http.ResponseWriter, r *http.Request) 
 		replyError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	if err := memory.WritePersona(paths, memory.PersonaCrew, body.Content); err != nil {
+	if err := h.changePersona(r, "", crewID, func() error { return memory.WritePersona(paths, memory.PersonaCrew, body.Content) }); err != nil {
 		if errors.Is(err, memory.ErrPersonaEmpty) {
 			replyError(w, http.StatusBadRequest, err.Error())
 			return
@@ -740,7 +760,7 @@ func (h *PersonaHandler) DeleteCrewPersona(w http.ResponseWriter, r *http.Reques
 		replyError(w, http.StatusInternalServerError, "crew lookup failed")
 		return
 	}
-	if err := memory.ResetPersona(paths, memory.PersonaCrew); err != nil {
+	if err := h.changePersona(r, "", crewID, func() error { return memory.ResetPersona(paths, memory.PersonaCrew) }); err != nil {
 		h.logger.Error("reset crew persona failed", "crew_id", crewID, "error", err)
 		replyError(w, http.StatusInternalServerError, "failed to reset persona")
 		return

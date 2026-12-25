@@ -124,20 +124,28 @@ func DecodeDataBatch(raw []byte) (DataBatch, error) {
 // code version. Call inside DataStore's authority transaction, never as a stale
 // preflight replacing the current ACL, selected shared pin or final recheck.
 func DashboardCollectionsTx(ctx context.Context, tx *sql.Tx, key VersionKey, version int64) ([]string, error) {
-	var raw []byte
-	err := tx.QueryRowContext(ctx, `SELECT b.content FROM artifact_versions v JOIN artifact_version_blobs b ON b.workspace_id=v.workspace_id AND b.page_id=v.page_id AND b.hash=json_extract(v.manifest_json,'$.files."dashboard.json".hash') WHERE v.workspace_id=? AND v.page_id=? AND v.version=? AND length(b.content)<=16384`, key.WorkspaceID, key.PageID, version).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrVersionNotFound
-	}
+	raw, err := versionSourceTx(ctx, tx, key, version, `$.files."dashboard.json".hash`, 16384)
 	if err != nil {
 		return nil, err
 	}
 	return ParseDashboardCollections(raw)
 }
 
+// versionSourceTx reads one bounded source file of an immutable code version.
+func versionSourceTx(ctx context.Context, tx *sql.Tx, key VersionKey, version int64, place string, limit int) ([]byte, error) {
+	var raw []byte
+	err := tx.QueryRowContext(ctx, `SELECT b.content FROM artifact_versions v JOIN artifact_version_blobs b ON b.workspace_id=v.workspace_id AND b.page_id=v.page_id AND b.hash=json_extract(v.manifest_json,?) WHERE v.workspace_id=? AND v.page_id=? AND v.version=? AND length(b.content)<=?`, place, key.WorkspaceID, key.PageID, version, limit).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrVersionNotFound
+	}
+	return raw, err
+}
+
 // ParseDashboardCollections validates the bounded code declaration shared by
 // authorized data reads and Page kind metadata.
-func ParseDashboardCollections(raw []byte) ([]string, error) {
+func ParseDashboardCollections(raw []byte) ([]string, error) { return parseCollections(raw, 1) }
+
+func parseCollections(raw []byte, least int) ([]string, error) {
 	if len(raw) > 16384 || !validDataObject(raw) {
 		return nil, ErrVersionInvalid
 	}
@@ -147,7 +155,7 @@ func ParseDashboardCollections(raw []byte) ([]string, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if !canonicalDataFields(raw, "schema_version", "collections") || d.Decode(&declaration) != nil || declaration.SchemaVersion != 1 || len(declaration.Collections) < 1 || len(declaration.Collections) > MaxDataCollections {
+	if !canonicalDataFields(raw, "schema_version", "collections") || d.Decode(&declaration) != nil || declaration.SchemaVersion != 1 || declaration.Collections == nil || len(declaration.Collections) < least || len(declaration.Collections) > MaxDataCollections {
 		return nil, ErrVersionInvalid
 	}
 	seen := map[string]bool{}

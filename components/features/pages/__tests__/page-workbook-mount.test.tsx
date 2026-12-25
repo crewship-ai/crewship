@@ -44,7 +44,7 @@ it("has_workbook selects the read-only workbook view instead of panels", async (
   expect(screen.getByText("Revision 4")).toBeInTheDocument()
   expect(screen.getByText("Apples")).toBeInTheDocument()
   expect(htmlHost).not.toHaveBeenCalled()
-  expect(screen.queryByText(/declares no panels/i)).toBeNull()
+  expect(screen.queryByText(/This App is empty|Nothing here yet/)).toBeNull()
   // The panel editor cannot edit a workbook, so neither Edit nor Share (which opens it) is offered.
   expect(screen.queryByRole("button", { name: "Edit" })).toBeNull()
   expect(screen.queryByRole("button", { name: "Share" })).toBeNull()

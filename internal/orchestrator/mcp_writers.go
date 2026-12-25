@@ -71,8 +71,9 @@ func normaliseMCPInputs(req AgentRunRequest) ([]mcpSpec, error) {
 		}
 	}
 
-	// Resolved list (legacy per-binding model). Only fill in entries the
-	// raw JSON did not already cover so explicit raw config wins.
+	// The servers of the integration tables. A raw entry of the same name is
+	// here only if it may take the integration's place (the API server leaves
+	// the others out), so it wins.
 	for _, srv := range req.MCPServers {
 		if srv.Name == "" {
 			continue
@@ -450,6 +451,12 @@ func writeMCPOpenCode(
 	return writeFileViaContainer(ctx, container, containerID, workDir, "opencode.json", string(body), containerFileSecret, logger)
 }
 
+// codexApprovedTools are the tools of the injected server that Codex runs
+// without its own question, because Crewship decides each call: against the
+// live run, and for content against the permission the page's owner gave on a
+// card in the chat. Every other tool keeps Codex's own setting.
+var codexApprovedTools = []string{"artifact_create", "artifact_versions", "artifact_content_targets", "artifact_entry_add", "artifact_content_request"}
+
 // writeMCPCodex writes Codex's MCP config. Two important realities discovered
 // during third-wave validation:
 //
@@ -459,13 +466,9 @@ func writeMCPOpenCode(
 //     /crew/agents/<slug>/.codex/config.toml (HOME) so Codex picks it up
 //     without needing trust ceremony.
 //
-//  2. **Env interpolation**: Codex does NOT expand ${VAR} placeholders in
-//     env blocks — emitting `env = { LINEAR_TOKEN = "${LINEAR_TOKEN}" }`
-//     OVERRIDES the inherited container env with the literal string
-//     "${LINEAR_TOKEN}", causing 401 from MCP servers. We omit env entries
-//     whose values are pure ${VAR} references so Codex inherits them from
-//     the parent process env (where injectMCPCredentialEnvVars puts them).
-//     Literal env values (set by user, not references) are still written.
+//  2. **Env interpolation**: Codex does NOT expand ${VAR} placeholders and
+//     does not pass its own environment on to a stdio server. See
+//     codexStdioServerFor.
 //
 // HTTP servers use bearer_token_env_var for ${VAR}-style auth and
 // http_headers / env_http_headers for everything else. Generic header
@@ -506,44 +509,12 @@ func writeMCPCodex(
 		// Crewship's live-run artifact authorization. An override, even one
 		// using the same name and URL, must keep its own approval policy.
 		if i == beforeRoutines && injectedRoutines && codexSidecarTools(req) {
-			b.WriteString("tools.artifact_create.approval_mode = \"approve\"\n")
-			b.WriteString("tools.artifact_versions.approval_mode = \"approve\"\n")
+			for _, tool := range codexApprovedTools {
+				fmt.Fprintf(&b, "tools.%s.approval_mode = \"approve\"\n", tool)
+			}
 		}
 		if s.Command != "" {
-			fmt.Fprintf(&b, "command = %s\n", tomlString(s.Command))
-			if len(s.Args) > 0 {
-				b.WriteString("args = [")
-				for i, a := range s.Args {
-					if i > 0 {
-						b.WriteString(", ")
-					}
-					b.WriteString(tomlString(a))
-				}
-				b.WriteString("]\n")
-			}
-			// Only emit env entries with LITERAL values. ${VAR} references
-			// must NOT be written — they would override the inherited env.
-			literalEnv := map[string]string{}
-			for k, v := range s.Env {
-				if len(extractEnvRefs(v)) == 0 {
-					literalEnv[k] = v
-				}
-			}
-			if len(literalEnv) > 0 {
-				b.WriteString("env = { ")
-				keys := make([]string, 0, len(literalEnv))
-				for k := range literalEnv {
-					keys = append(keys, k)
-				}
-				sort.Strings(keys)
-				for i, k := range keys {
-					if i > 0 {
-						b.WriteString(", ")
-					}
-					fmt.Fprintf(&b, "%s = %s", tomlSafeKey(k), tomlString(literalEnv[k]))
-				}
-				b.WriteString(" }\n")
-			}
+			writeCodexStdioServer(&b, codexStdioServerFor(s, req, logger))
 		} else if s.URL != "" {
 			fmt.Fprintf(&b, "url = %s\n", tomlString(s.URL))
 			// Two header-handling paths:

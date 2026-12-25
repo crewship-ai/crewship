@@ -1,11 +1,14 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { toPageView, type PageView, type WirePage } from "@/hooks/use-pages"
 
 // A native Word or Sheet opens in the one Craft editor inside its Artifacts
 // detail, behind the single-home switch and the server's availability answer;
 // every other kind, and every refusal, keeps the detail it had.
 const state = vi.hoisted(() => ({ pages: [] as unknown[], userId: "u1", availability: { enabled: true, can_edit: true } as unknown, status: 200, fetch: vi.fn(), read: "ready" }))
+// The parallel read and the surface over the opening have their own tests.
+vi.mock("@/components/features/pages/native-early-open", () => ({ startEarlyOpen: () => undefined }))
+vi.mock("@/hooks/use-content-preview", () => ({ useContentPreview: () => ({ state: "none" }) }))
 vi.mock("@/hooks/use-pages", async importOriginal => ({
   ...(await importOriginal<typeof import("@/hooks/use-pages")>()),
   usePages: () => ({ pages: state.pages, loading: false, error: null, refresh: vi.fn() }),
@@ -46,6 +49,10 @@ vi.mock("@/components/features/chat/artifact-context/craft/use-craft-lease", () 
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ArtifactsLibrary } from "../artifacts-library"
+import { fetchLater } from "../later"
+
+// Here already, as after a moment on the library; later.test.tsx covers the wait.
+beforeAll(async () => { await fetchLater() })
 
 const page = (extra: Record<string, unknown>): PageView => toPageView({ id: "page-brief", slug: "brief", name: "Brief", owner: "user/u1", reach: ["owner"], ...extra } as WirePage)
 const open = () => render(<QueryClientProvider client={new QueryClient()}><ArtifactsLibrary workspaceId="ws1" item="page-brief" onSelect={vi.fn()} /></QueryClientProvider>)
@@ -105,7 +112,8 @@ it("asks again after an unconfirmed availability answer and opens the editor onc
   state.status = 200
   fireEvent.click(retry)
   expect(await screen.findByTestId("native-host")).toBeInTheDocument()
-  expect(state.fetch).toHaveBeenCalledTimes(2)
+  // Who else has the document open is asked too, a moment later on its own timer.
+  expect(state.fetch.mock.calls.filter(([url]) => String(url).includes("/craft/availability?"))).toHaveLength(2)
 })
 
 it("a native Sheet whose editor is off says so instead of an empty detail", async () => {

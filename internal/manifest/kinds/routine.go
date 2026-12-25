@@ -642,11 +642,20 @@ func (d *RoutineDocument) Plan(ctx context.Context, c internalapi.Client, remote
 
 // ---------- diff helpers ----------
 
+// description is spec.description, or metadata.description when the spec has
+// none.
+func (d *RoutineDocument) description() string {
+	if d.Spec.Description != "" {
+		return d.Spec.Description
+	}
+	return d.Metadata.Description
+}
+
 func routineDiffers(d *RoutineDocument, remote *RoutineRemote) bool {
 	if d.Metadata.Name != remote.Name {
 		return true
 	}
-	if d.Spec.Description != remote.Description {
+	if d.description() != remote.Description {
 		return true
 	}
 	// The strongest signal is the definition hash; compare the
@@ -703,7 +712,7 @@ func (d *RoutineDocument) buildSaveBody() map[string]any {
 	return map[string]any{
 		"slug":        d.Metadata.Slug,
 		"name":        d.Metadata.Name,
-		"description": d.Spec.Description,
+		"description": d.description(),
 		"definition":  def,
 	}
 }
@@ -730,8 +739,8 @@ func definitionJSONShape(d *RoutineDocument) map[string]any {
 	out["dsl_version"] = d.Spec.DSLVersion
 	out["name"] = d.Metadata.Slug
 	out["steps"] = d.Spec.Steps
-	if d.Spec.Description != "" {
-		out["description"] = d.Spec.Description
+	if d.description() != "" {
+		out["description"] = d.description()
 	}
 	if len(d.Spec.Inputs) > 0 {
 		out["inputs"] = d.Spec.Inputs

@@ -142,7 +142,9 @@ type craftNativeImportSource struct {
 	crew   *crewSharedPublication
 	// chat: a chat file's document published by the server; application names
 	// its Craft application ("" is a Sheet).
-	chat        *chatAttachmentPublication
+	chat *chatAttachmentPublication
+	// agent: a document an agent creates for its person (craft_agent_create.go).
+	agent       *agentCreatedPublication
 	application string
 }
 
@@ -184,6 +186,14 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 			e = errCraftNativeAccess
 		}
 		craftNativeInitializeRefused(w, "chat_attachment", e)
+		return
+	}
+	// A document an agent creates likewise starts only from what the server publishes for that run.
+	if allowed, e := agentCreatedInitializeAllowed(r.Context(), m.pages.db, WorkspaceIDFromContext(r.Context()), recForUpload.ID, held); e != nil || !allowed {
+		if e == nil {
+			e = errCraftNativeAccess
+		}
+		craftNativeInitializeRefused(w, "agent_created", e)
 		return
 	}
 	// X-Craft-Chat: the Sheet is opened from a file in this chat and belongs to it from version 1.
@@ -453,6 +463,11 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	if held != nil && held.chat != nil {
 		record = chatAttachmentRecord(record, held.chat)
 	}
+	if held != nil && held.agent != nil {
+		// The agent made this version: its record, and its name in the history.
+		record = agentCreatedRecord(scope, entry.application, held.agent)
+		cfg.FirstVersionActor = "agent:" + held.agent.run.AgentID
+	}
 	lease, receipt, err := mooring.NewNativeStore(m.pages.db, cfg).InitializeRecorded(nativeCtx, scope, craftNativePrincipal(entry), body.Bytes, record)
 	if err != nil {
 		if errors.Is(err, errCraftPrivateRequired) {
@@ -466,6 +481,16 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 		} else {
 			craftNativeInitializeFault(w, "store", err)
 		}
+		return
+	}
+	if held != nil && held.agent != nil {
+		// Nobody edits it yet: the lease is given back and no session is left,
+		// so no human credential of this publication outlives it.
+		if err := m.leases.Release(nativeCtx, lease); err != nil {
+			craftNativeInitializeLog("agent_release", err)
+		}
+		held.agent.version = receipt.Version
+		w.WriteHeader(http.StatusCreated)
 		return
 	}
 	m.mu.Lock()

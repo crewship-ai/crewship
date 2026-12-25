@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { LibraryItem } from "../library-items"
 import type { BulkRequest, SharingApi } from "../sharing/sharing-api"
 
-const m = vi.hoisted(() => ({ dryRuns: [] as BulkRequest[] }))
+const m = vi.hoisted(() => ({ dryRuns: [] as BulkRequest[], refuse: "" }))
 vi.mock("@/lib/feature-flags", async importOriginal => ({ ...(await importOriginal<typeof import("@/lib/feature-flags")>()), artifactsSharingMock: () => true }))
 vi.mock("@/hooks/use-issue-people", () => ({ useIssuePeople: () => ({ people: [{ id: "u2", name: "Ann Novak" }], error: false }) }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: vi.fn(() => { throw new Error("no HTTP in the mock") }), broadcastSessionExpired: vi.fn() }))
@@ -14,6 +14,14 @@ vi.mock("../sharing/sharing-api", async importOriginal => {
   const { useMemo } = await import("react")
   return {
     ...real,
+    // The write goes through the mutation: one item can be refused there, as a server would after the preview.
+    useSharingMutation: ((workspaceId, run, scope) => real.useSharingMutation(workspaceId, (api, input) => run({
+      ...api,
+      bulk: async request => {
+        const result = await api.bulk(request)
+        return { ...result, items: result.items.map(row => row.slug === m.refuse ? { ...row, ok: false, reason: "the page changed since the preview" } : row) }
+      },
+    }, input), scope)) as typeof real.useSharingMutation,
     useSharingApi: (workspaceId: string): SharingApi => useMemo(() => {
       const api = real.mockSharingApi(workspaceId)
       return { ...api, bulk: request => { m.dryRuns.push(request); return api.bulk(request) } }
@@ -30,7 +38,7 @@ const item = (slug: string, name: string, over: Partial<LibraryItem> = {}): Libr
 })
 const FOLDERS = [{ slug: "design", name: "Design" }, { slug: "sales", name: "Sales" }]
 
-beforeEach(() => { resetSharingMock(); localStorage.clear(); m.dryRuns = [] })
+beforeEach(() => { resetSharingMock(); localStorage.clear(); m.dryRuns = []; m.refuse = "" })
 afterEach(cleanup)
 
 const wrap = (ui: React.ReactNode) => <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{ui}</QueryClientProvider>
@@ -124,4 +132,34 @@ it("refuses more than the limit without asking the server", async () => {
   expect(m.dryRuns).toEqual([])
   expect(screen.queryByRole("list", { name: "Impact for each artifact" })).toBeNull()
   expect(screen.queryByRole("button", { name: /^Archive \d/ })).toBeNull()
+})
+
+it("delete is offered only in the archive, says it is permanent, and keeps what failed on screen", async () => {
+  renderBar([item("a", "Alpha")])
+  expect(screen.queryByRole("button", { name: "Delete…" })).toBeNull()
+  cleanup()
+  const archived = [item("a", "Alpha", { archived: true }), item("c", "Crew notes", { archived: true, ownerLabel: "Sales crew" }), item("l", "Live")]
+  const { onDone } = renderBar(archived, { archivedView: true })
+  fireEvent.click(screen.getByRole("button", { name: "Delete…" }))
+  const rows = await impact()
+  expect(screen.getByText(/cannot be undone/)).toBeTruthy()
+  expect(screen.getByText("1 will be deleted, 2 skipped")).toBeTruthy()
+  expect(rows[1].textContent).toContain("Only its owner can delete it")
+  expect(rows[2].textContent).toContain("Not archived")
+  expect(mockSharingApi("ws1").libraryState([]).deleted?.size).toBe(0)
+  fireEvent.click(screen.getByRole("button", { name: "Delete 1" }))
+  await vi.waitFor(() => expect(onDone).toHaveBeenCalled())
+  expect([...mockSharingApi("ws1").libraryState([]).deleted!]).toEqual(["a"])
+})
+
+it("a partial failure stays readable after the selection is gone", async () => {
+  const bar = (selected: LibraryItem[]) => wrap(<BulkBar workspaceId="ws1" selected={selected} folders={FOLDERS} archivedView onClear={vi.fn()} onDone={() => view.rerender(bar([]))} />)
+  const view = render(bar([item("a", "Alpha", { archived: true }), item("b", "Beta", { archived: true })]))
+  fireEvent.click(screen.getByRole("button", { name: "Delete…" }))
+  await impact()
+  m.refuse = "b"
+  fireEvent.click(screen.getByRole("button", { name: "Delete 2" }))
+  expect(await screen.findByText("1 deleted, 1 not")).toBeTruthy()
+  expect(within(screen.getByRole("list", { name: "Not applied" })).getByText("the page changed since the preview")).toBeTruthy()
+  expect(screen.queryByRole("toolbar", { name: "Selection" })).toBeNull()
 })

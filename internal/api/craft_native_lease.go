@@ -19,6 +19,10 @@ type craftNativeAvailabilityResponse struct {
 	CanEdit        bool `json:"can_edit"`
 	PreviewEnabled bool `json:"preview_enabled"`
 	AgentsEnabled  bool `json:"agents_enabled"`
+	// AgentsRefusal is set when agents are on and the caller could hand a
+	// document over, but not this one: "chat_only" for a Sheet, whose agent
+	// tools belong to a chat run. agents_enabled is then false.
+	AgentsRefusal string `json:"agents_refusal,omitempty"`
 	// Applications is each application's mode set by the instance
 	// administrator: "open", "draining" (finish and save only) or "closed"
 	// (read only). Absent when Craft documents are unavailable.
@@ -31,6 +35,11 @@ type craftNativeAvailabilityResponse struct {
 	// "app_disabled", the reason lease/acquire answers with). can_edit is
 	// then false.
 	EditRefusal craftapps.Reason `json:"edit_refusal,omitempty"`
+	// EditorState is set while this server cannot open the document's editor:
+	// "preparing" (it is being installed), "failed" (an administrator has to
+	// finish the installation) or "off" (turned off). Ask again to learn that
+	// it is ready; the reason itself is only in Admin.
+	EditorState string `json:"editor_state,omitempty"`
 }
 type craftNativeRenewalResponse struct {
 	Renewed bool `json:"renewed"`
@@ -76,7 +85,12 @@ type craftNativeLeaseBody struct {
 	// Purpose "restore" acquires the lease of a Sheet that cannot be edited
 	// because it could not be calculated. Only a restore or an import goes through.
 	Purpose string `json:"purpose"`
+	// AgentAnswer, on renew only, is why this editor keeps the lease an agent
+	// waits for (craftLeaseAnswer*). It goes to the log and changes nothing.
+	AgentAnswer string `json:"agent_answer"`
 }
+
+const craftNativeAgentsChatOnly = "chat_only"
 
 func craftNativeGeneration(raw string) (int64, error) {
 	v, err := strconv.ParseInt(raw, 10, 64)
@@ -90,8 +104,10 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 	canEdit := false
 	previewEnabled := false
 	agentsEnabled := false
+	agentsRefusal := ""
 	application := ""
 	var refusal craftapps.Reason
+	editorState := ""
 	apps := m.apps
 	if m.enabled && m.pages != nil {
 		source, err := craftNativeHuman(r.Context())
@@ -110,8 +126,14 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 					if enabled {
 						application = proof.application
 					}
-					_, previewErr := m.pageAuthorityForView(ctx, tx, source, mooring.EditLeaseScope{WorkspaceID: ws, ArtifactID: rec.ID}, false, true)
+					shared, previewErr := m.pageAuthorityForView(ctx, tx, source, mooring.EditLeaseScope{WorkspaceID: ws, ArtifactID: rec.ID}, false, true)
 					previewEnabled = previewErr == nil
+					if !enabled {
+						proof = shared
+					}
+					if m.editorState != nil && (enabled || previewEnabled) {
+						editorState = m.editorState(ctx, apps, proof.application, proof.pin)
+					}
 					_, writeErr := m.pageAuthority(ctx, tx, source, mooring.EditLeaseScope{WorkspaceID: ws, ArtifactID: rec.ID}, true)
 					canEdit = writeErr == nil && m.checkChatSheetWrite(ctx, tx, mooring.EditLeaseScope{WorkspaceID: ws, ArtifactID: rec.ID}, application) == nil
 					// Never offer editing that lease/acquire would refuse (#5381).
@@ -122,7 +144,7 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 					agentsEnabled = enabled && canEdit && m.agents != nil && m.agents.runtimeReady()
 					if agentsEnabled && m.agents.documents != nil {
 						if profile, ok := m.agents.documents.application(application); ok && profile.Store.Format == mooring.NativeFormatWorkbook {
-							agentsEnabled = false
+							agentsEnabled, agentsRefusal = false, craftNativeAgentsChatOnly
 						}
 					}
 				}
@@ -135,11 +157,19 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 		for _, app := range craftapps.Applications {
 			modes[app] = apps.mode(r.Context(), app)
 		}
-		agentsEnabled = agentsEnabled && apps.mode(r.Context(), craftapps.Agents) == craftapps.ModeOpen
+		if apps.mode(r.Context(), craftapps.Agents) != craftapps.ModeOpen {
+			agentsEnabled, agentsRefusal = false, ""
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, craftNativeAvailabilityResponse{Enabled: enabled, CanEdit: canEdit, PreviewEnabled: previewEnabled, AgentsEnabled: agentsEnabled, Applications: modes, Application: application, EditRefusal: refusal})
+	writeJSON(w, 200, craftNativeAvailabilityResponse{Enabled: enabled, CanEdit: canEdit, PreviewEnabled: previewEnabled, AgentsEnabled: agentsEnabled, AgentsRefusal: agentsRefusal, Applications: modes, Application: application, EditRefusal: refusal, EditorState: editorState})
 }
+
+// CraftLeaseChanged is the sentence of the 409 for a lease somebody else holds
+// or that has moved on. It is exported for the CLI, which tells it from other
+// conflicts.
+const CraftLeaseChanged = "native editor lease changed"
+
 func craftNativeHTTPError(w http.ResponseWriter, err error) {
 	if artifactStorageRefusal(w, err) {
 		return
@@ -149,8 +179,13 @@ func craftNativeHTTPError(w http.ResponseWriter, err error) {
 		replySheetNotCalculated(w, notCalculated)
 		return
 	}
+	var refusal craftNativeChatRefusal
+	if errors.As(err, &refusal) && (refusal.reason == CraftSheetReasonEditsOff || refusal.reason == CraftSheetReasonQuestion) {
+		replyChatSheetRefusal(w, 403, refusal.reason)
+		return
+	}
 	if errors.Is(err, mooring.ErrEditLeaseBusy) || errors.Is(err, mooring.ErrEditLeaseStale) {
-		replyError(w, 409, "native editor lease changed")
+		replyError(w, 409, CraftLeaseChanged)
 		return
 	}
 	replyError(w, 403, "native Craft access denied")
@@ -315,6 +350,10 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 		replyError(w, 400, "invalid native lease request")
 		return
 	}
+	if body.AgentAnswer != "" && (operation != "renew" || !validCraftLeaseAnswer(body.AgentAnswer)) {
+		replyError(w, 400, "invalid native lease request")
+		return
+	}
 	ctx := r.Context()
 	if body.Purpose == "restore" {
 		if ctx, err = m.recalculations.replacing(ctx, entry.scope, sheetPersonOf(entry)); err != nil {
@@ -335,6 +374,9 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 		l, err = m.leases.AcquireReplacingGone(ctx, entry.scope, p, m.sessionGone)
 	case "renew":
 		l, err = m.leases.Renew(r.Context(), l)
+		if err == nil && body.AgentAnswer != "" {
+			m.agentWaiting.note(entry.scope, body.Generation, func(v *craftAgentLeaseWanted) { v.answer = body.AgentAnswer })
+		}
 	case "release":
 		err = m.leases.Release(r.Context(), l)
 		if err == nil {
@@ -406,6 +448,7 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 		return
 	}
 	if operation != "renew" {
+		m.leaseAges.held(l)
 		// Who edits changed: every open editor of the document shows it now.
 		m.agentVersions.signal(entry.scope)
 	}

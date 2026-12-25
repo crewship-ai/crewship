@@ -6,6 +6,7 @@ import { createHttpSlidesClient } from "@/lib/slides/http-client"
 import type { SlideDeck } from "@/lib/slides/model"
 import { PageSlides } from "@/components/features/pages/page-slides"
 import { PageWorkbookSurface } from "@/components/features/pages/workbook-editor-host"
+import { AskBeforeLosingWork } from "@/components/features/pages/document-leave-guard"
 import { SlideCanvas } from "@/components/features/slides/slide-canvas"
 import { orderedSlides } from "@/components/features/slides/native-model"
 
@@ -51,11 +52,13 @@ export function SavedDeckPreview({ workspaceId, pageId }: { workspaceId: string;
  * saved deck read-only everywhere else.
  */
 export function LegacyDeckBody({ workspaceId, pageId, name }: { workspaceId: string; pageId: string; name: string }) {
-  if (slidesEditorMount()) return <div className="flex min-h-0 flex-1 flex-col"><PageSlides workspaceId={workspaceId} pageId={pageId} name={name} /></div>
+  const [dirty, setDirty] = React.useState(false)
+  if (slidesEditorMount()) return <div className="flex min-h-0 flex-1 flex-col"><PageSlides workspaceId={workspaceId} pageId={pageId} name={name} onDirtyChange={setDirty} />{dirty && <AskBeforeLosingWork />}</div>
   return <SavedDeckPreview workspaceId={workspaceId} pageId={pageId} />
 }
 
 /** A workbook stored before native Craft: the read-only preview, or the embedded editor where the workspace turned it on, as on Pages. */
 export function LegacyWorkbookBody({ workspaceId, pageId, name }: { workspaceId: string; pageId: string; name: string }) {
-  return <div className="flex min-h-0 flex-1 flex-col"><PageWorkbookSurface key={`${workspaceId}:${pageId}`} workspaceId={workspaceId} pageId={pageId} name={name} /></div>
+  const [dirty, setDirty] = React.useState(false)
+  return <div className="flex min-h-0 flex-1 flex-col"><PageWorkbookSurface key={`${workspaceId}:${pageId}`} workspaceId={workspaceId} pageId={pageId} name={name} onDirtyChange={setDirty} />{dirty && <AskBeforeLosingWork />}</div>
 }

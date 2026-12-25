@@ -47,6 +47,12 @@ var hotForeignKeys = [][2]string{
 	{"craft_agent_message_documents", "page_id"},
 	{"craft_agent_message_documents", "chat_id"},
 	{"craft_agent_message_documents", "message_id"},
+	// Clients of an App (20261223020000): a client is erased and an App is
+	// deleted in normal use, and both take the answers and messages along.
+	{"artifact_client_answers", "recipient_id"},
+	{"artifact_client_answers", "page_id"},
+	{"artifact_client_messages", "recipient_id"},
+	{"artifact_client_messages", "page_id"},
 }
 
 // leadingIndexedColumns returns every column that is the FIRST column of some
@@ -261,11 +267,18 @@ func unindexedForeignKeyCount(t *testing.T, db *DB) {
 	// a rare one-off that may scan these tables once; each table's crew_id,
 	// the parent deleted in normal operation and the column every read
 	// filters on, leads an index.
+	// The 44th to 47th are the users FKs of client links (v20261223020000):
+	// artifact_client_releases.approved_by_user_id,
+	// artifact_client_recipients.issued_by_user_id,
+	// artifact_client_answers.member_user_id and
+	// artifact_client_messages.author_user_id. Users are only soft-deleted, so
+	// no delete needs them; the client and the App, which are deleted, lead an
+	// index in each table.
 	//
 	// The remainder are the documented exclusions: parents that are never
 	// hard-deleted (`users`) or child tables that do not grow (settings rows,
 	// small config tables).
-	const want = 43
+	const want = 47
 	if len(unindexed) != want {
 		sort.Strings(unindexed)
 		t.Errorf("unindexed foreign key columns = %d, want %d.\n"+

@@ -21,6 +21,7 @@ vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id
 vi.mock("@/hooks/use-artifact-agent-dispatch", () => ({ useArtifactAgentDispatch: () => ({ ready: false }) }))
 import { ArtifactViewerPanel } from "../../viewer/artifact-viewer-panel"
 import { ArtifactChatCard } from "../artifact-chat-card"
+import { SheetPanelProvider } from "../../sheet/sheet-panel-context"
 import { ArtifactViewerProvider, useArtifactViewer } from "../artifact-viewer-context"
 
 afterEach(() => { cleanup(); h.calls = []; vi.unstubAllEnvs() })
@@ -196,4 +197,22 @@ it("opens the viewer from an agent create card and explains a missing runtime do
   fireEvent.click(screen.getByRole("button", { name: "Open Onboarding flow" }))
   expect(screen.getByRole("article")).toHaveAttribute("data-open", "true")
   expect(screen.getByText(/This is a static view/)).toHaveTextContent("CREWSHIP_PAGE_RUNTIME_ORIGIN")
+})
+
+it("reports an App the agent made in the running turn, and none from history, a failed step or without access", () => {
+  const noteProject = vi.fn()
+  const panel = { open() {}, noteChanged() {}, activePageId: null, noteProject }
+  const show = (live: boolean, state: "done" | "failed") => {
+    renderCard(<SheetPanelProvider value={panel} workspaceId="ws-1"><ArtifactChatCard slug="onboarding" source="call-1" live={live} activity={{ tool: "create", state }} /></SheetPanelProvider>)
+    cleanup()
+  }
+  h.result = query({ data: snapshot() })
+  show(false, "done")
+  show(true, "failed")
+  h.result = query({ error: new ArtifactRequestError(404, "not_found", "gone") })
+  show(true, "done")
+  expect(noteProject).not.toHaveBeenCalled()
+  h.result = query({ data: snapshot() })
+  show(true, "done")
+  expect(noteProject.mock.calls).toEqual([["onboarding", "call-1"]])
 })

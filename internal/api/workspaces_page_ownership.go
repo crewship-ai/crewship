@@ -347,6 +347,13 @@ func (h *WorkspaceHandler) TransferPageOwnership(w http.ResponseWriter, r *http.
 			selfTransfer[auditActorGainsEdit], selfTransfer[auditActorEditVia] = true, actorEditViaTransfer
 		}
 	}
+	// Clients and the public were let in by the owner before. The links end for good, so none of
+	// them works again when the App returns to that person.
+	notifyLinks, err := endClientLinksOfOwner(ctx, tx, h.journal, ws, id, actor.ID)
+	if err != nil {
+		replyInternalError(w, h.logger, "end client links of the previous owner", err)
+		return
+	}
 	custodyTerm, custodyArgs := workbookCustodySQL("pages", pagesKind, actor.ID, time.Now())
 	result, err := tx.ExecContext(ctx, `UPDATE pages SET owner_user_id=?,owner_crew_id=NULL,updated_at=? WHERE id=? AND workspace_id=? AND owner_user_id=? AND `+custodyTerm, append([]any{body.SuccessorUserID, now, id, ws, body.ExpectedOwnerUserID}, custodyArgs...)...)
 	if err != nil {
@@ -411,6 +418,7 @@ func (h *WorkspaceHandler) TransferPageOwnership(w http.ResponseWriter, r *http.
 		return
 	}
 	notifyTransfer()
+	notifyLinks()
 	response := WorkspacePageOwnershipSummary(refreshed[0])
 	writeJSON(w, 200, response)
 }

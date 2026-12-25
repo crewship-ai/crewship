@@ -1,6 +1,7 @@
 "use client"
 
 import { useState } from "react"
+import { useQueryClient } from "@tanstack/react-query"
 import { Lock, Share2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
@@ -8,15 +9,21 @@ import {
 } from "@/components/layout/create-surface"
 import { StatusPill } from "@/components/ui/status-pill"
 import { useIssuePeople } from "@/hooks/use-issue-people"
+import { useWorkspaceAgentDirectory } from "@/hooks/use-workspace-agent-directory"
+import { sheetAgentAccessKey } from "@/components/features/chat/artifact-context/sheet/use-sheet-agent-access"
 import { kindOf } from "../kinds"
 import { opensAsProject, type LibraryItem } from "../library-items"
 import { accessSubjects, accessVia, AGENT_LEVELS_DESC, alsoVia, LEVEL_TONE, LEVELS_DESC, lockedReason } from "./access-reason"
 import {
-  ACCESS_LEVEL_LABEL, entryKey, SHARE_LEVEL_LABEL, SHARE_LEVEL_MEANING, useAccess, useSharingHuman, useSharingMutation,
-  type AccessEntry, type AccessLevel, type ShareInput, type ShareLevel, sharingMessage } from "./sharing-api"
+  ACCESS_LEVEL_LABEL, ACCESS_LEVEL_MEANING, AGENT_LEVEL_MEANING, entryKey, useAccess, useSharingHuman, useSharingMutation,
+  type AccessEntry, type AccessLevel, type AgentLevel, type CreatorAgent, type ShareInput, sharingMessage } from "./sharing-api"
+import { ShareClients, useClientPeople } from "./clients/share-clients"
+import { usePublicLink } from "./clients/public-link"
 import { shownLabel } from "./share-controls"
 import { editOnlyReason, opensOnlyWithEdit, publishedNote, unopenedNote } from "./craft-readers"
 import { useShareFiles } from "./share-files"
+import { ShareAddress } from "./share-address"
+import { ShareContentAccess } from "./share-content-access"
 import { ShareVersion, type ShareVersionState } from "./share-version"
 
 const SELECT = "h-8 rounded-md border bg-transparent px-2 text-xs disabled:opacity-50"
@@ -40,6 +47,9 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
   // The open project knows its shared version sooner than the library's list does.
   const item = versions ? { ...listed, sharedVersion: versions.shared || null } : listed
   const app = item.projectBacked && kindOf(item).kind === "app"
+  const slug = item.pageId ? `@${item.pageId}` : item.slug
+  const clients = useClientPeople(workspaceId, slug, open && app).data?.clients?.some(client => client.state !== "revoked") === true
+  const anyone = usePublicLink(workspaceId, slug, open && app).data?.state === "on"
   // Slides and Designs are read in their shared version too.
   const pinned = item.projectBacked && !app && !versions
   const published = publishedNote(item, latest)
@@ -48,6 +58,7 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
     <CreateSurfaceHeader icon={Share2} title={`Share “${item.name}”`} description="Choose who in this workspace can open it, and how." onClose={close} />
     <CreateSurfaceBody>
       {open && versions && <ShareVersion workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} versions={versions} />}
+      {open && app && <ShareAddress key={item.pageId ?? item.slug} workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} />}
       {open && app && <p className="mb-3 text-xs text-muted-foreground">
         {!versions && <>{item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).` : "The owner must share a version before readers can open it."}{" "}</>}
         {item.private ? "Guests can’t access private apps." : "For guest access, select the guest by name and choose Read. Guests see a static view: an app’s own code doesn’t run for them."}
@@ -58,26 +69,52 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
       </p>}
       {open && published && <p data-share-published className="mb-3 text-xs text-muted-foreground">{published}</p>}
       {open && <ShareBody key={`${humanId ?? ""}:${workspaceId}:${item.slug}`} workspaceId={workspaceId} item={item} />}
+      {open && app && <ShareClients key={`clients:${slug}`} workspaceId={workspaceId} slug={slug} shared={item.sharedVersion ?? 0} privateApp={item.private} mine={item.ownerLabel === "You"} />}
+      {open && app && <ShareContentAccess key={`content:${item.pageId ?? item.slug}`} workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} />}
     </CreateSurfaceBody>
-    <CreateSurfaceFooter hint={null} lead={<p className="mr-auto text-micro text-muted-foreground-soft">{app ? "Workspace only. A link alone doesn’t grant access." : "Only people in this workspace. No public links."}</p>} onCancel={close} cancelLabel="Done" />
+    <CreateSurfaceFooter hint={null} lead={<p className="mr-auto text-micro text-muted-foreground-soft">{anyone ? "Public. Anyone with the link can see this App." : clients ? "People in this workspace, and clients with their own link." : app ? "Workspace only. A link alone doesn’t grant access." : "Only people in this workspace. No public links."}</p>} onCancel={close} cancelLabel="Done" />
   </CreateSurface>
 }
 
 type RowChange = { entry: AccessEntry; level: AccessLevel | null }
+/** An agent removed here that made the document, so its own edits in that chat go on. */
+type StillEdits = CreatorAgent & { label: string }
 
 function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryItem }) {
   const { humanId } = useSharingHuman()
   const { people } = useIssuePeople(workspaceId)
+  // Only the owner adds an agent. A private artifact takes one only when it is a Craft document.
+  const mayAddAgents = item.ownedByMe === true && (!item.private || item.native)
+  const { agents } = useWorkspaceAgentDirectory(mayAddAgents ? workspaceId : undefined)
   const access = useAccess(workspaceId, item)
   const [subject, setSubject] = useState("")
-  const [level, setLevel] = useState<ShareLevel>(opensOnlyWithEdit(item) ? "write" : "read")
+  const personLevel: AccessLevel = opensOnlyWithEdit(item) ? "write" : "read"
+  const [level, setLevel] = useState<AccessLevel>(personLevel)
+  const toAgent = subject.startsWith("agent:")
   // Levels that would not open the artifact are not offered; one given earlier stays on its row.
   const offered = (held?: AccessLevel) => LEVELS_DESC.filter(l => !opensOnlyWithEdit(item) || l === "write" || l === held)
-  const editOnly = editOnlyReason(item)
+  const editOnly = toAgent ? null : editOnlyReason(item)
+  const choose = (next: string) => {
+    // People and agents have different levels, so each starts at its own.
+    if (next.startsWith("agent:") !== toAgent) setLevel(next.startsWith("agent:") ? "read" : personLevel)
+    setSubject(next)
+  }
   const add = useSharingMutation<ShareInput, void>(workspaceId, (api, input) => api.share(item, input), item.slug)
-  const change = useSharingMutation<RowChange, void>(workspaceId, (api, { entry, level }) => level
-    ? api.share(item, { subjectType: entry.subjectType, subjectId: entry.subjectId, label: entry.label, level })
+  const change = useSharingMutation<RowChange, CreatorAgent | null>(workspaceId, (api, { entry, level }) => level
+    ? api.share(item, { subjectType: entry.subjectType, subjectId: entry.subjectId, label: entry.label, level }).then(() => null)
     : api.revoke(item, entry.subjectType, entry.subjectId), item.slug)
+  const queryClient = useQueryClient()
+  const [stillEdits, setStillEdits] = useState<StillEdits | null>(null)
+  const stop = useSharingMutation<StillEdits, void>(workspaceId, (api, { chatId }) => api.stopCreatorEdits(item, chatId), item.slug)
+  const remove = (entry: AccessEntry) => change.mutate({ entry, level: null }, { onSuccess: creator => {
+    if (entry.subjectType !== "agent") return
+    stop.reset()
+    setStillEdits(creator?.editsOn && creator.agentId === entry.subjectId ? { ...creator, label: entry.label } : null)
+  } })
+  // An open chat shows the same switch, so it is read again there.
+  const stopEdits = (agent: StillEdits) => stop.mutate(agent, { onSuccess: () => {
+    void queryClient.invalidateQueries({ queryKey: sheetAgentAccessKey(workspaceId, item.pageId ?? null, agent.chatId) })
+  } })
 
   // Access opens the shared version, with the files attached to it. Asked only for a chosen person: an administrator's read is audited.
   const files = useShareFiles(workspaceId, item.pageId ? `@${item.pageId}` : item.slug, subject && opensAsProject(item) ? item.sharedVersion : null)
@@ -88,26 +125,33 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
   const submit = () => {
     if (!subject || add.isPending || !files.ready) return
     const person = people.find(p => `user:${p.id}` === subject)
-    const input: ShareInput = subject === EVERYONE
+    const agent = toAgent ? agents?.find(a => `agent:${a.id}` === subject) : undefined
+    if (toAgent && !agent) return
+    const input: ShareInput = agent ? { subjectType: "agent", subjectId: agent.id, label: agent.name, level }
+      : subject === EVERYONE
       ? { subjectType: "workspace", subjectId: "", label: "Everyone in this workspace", level }
       : { subjectType: "user", subjectId: person?.id ?? subject.slice(5), label: person?.name ?? subject.slice(5), level }
-    add.mutate(input, { onSuccess: () => setSubject("") })
+    add.mutate(input, { onSuccess: () => { choose(""); if (agent && agent.id === stillEdits?.agentId) setStillEdits(null) } })
   }
 
   return <div className="flex min-w-0 flex-col gap-4">
     <form className="flex flex-col gap-1.5" onSubmit={e => { e.preventDefault(); submit() }}>
       <div className="flex flex-wrap items-center gap-2">
-        <select aria-label="Share with" className={`${SELECT} min-w-0 flex-1`} value={subject} disabled={add.isPending} onChange={e => setSubject(e.target.value)}>
-          <option value="">Add a person…</option>
+        <select aria-label="Share with" className={`${SELECT} min-w-0 flex-1`} value={subject} disabled={add.isPending} onChange={e => choose(e.target.value)}>
+          <option value="">{mayAddAgents ? "Add a person or an agent…" : "Add a person…"}</option>
           <option value={EVERYONE}>Everyone in this workspace</option>
           {people.filter(p => p.id !== humanId).map(p => <option key={p.id} value={`user:${p.id}`}>{p.name}</option>)}
+          {mayAddAgents && !!agents?.length && <optgroup label="Agents">
+            {agents.map(a => <option key={a.id} value={`agent:${a.id}`}>{a.name}</option>)}
+          </optgroup>}
         </select>
-        <select aria-label="Level" className={SELECT} value={level} disabled={add.isPending} onChange={e => setLevel(e.target.value as ShareLevel)}>
-          {offered().map(l => <option key={l} value={l}>{SHARE_LEVEL_LABEL[l]}</option>)}
+        <select aria-label="Level" className={SELECT} value={level} disabled={add.isPending} onChange={e => setLevel(e.target.value as AccessLevel)}>
+          {(toAgent ? AGENT_LEVELS_DESC : offered()).map(l => <option key={l} value={l}>{ACCESS_LEVEL_LABEL[l]}</option>)}
         </select>
         <Button type="submit" size="sm" className="h-8 text-xs" disabled={!subject || add.isPending || !files.ready}>{add.isPending ? "Sharing…" : "Share"}</Button>
       </div>
-      <p className="text-micro text-muted-foreground">{SHARE_LEVEL_LABEL[level]}: {SHARE_LEVEL_MEANING[level]}</p>
+      <p className="text-micro text-muted-foreground">{ACCESS_LEVEL_LABEL[level]}: {toAgent ? AGENT_LEVEL_MEANING[level as AgentLevel] : ACCESS_LEVEL_MEANING[level]}</p>
+      {toAgent && item.native && <p className="text-xs text-foreground">The agent sees this document only in your own private chats with it.</p>}
       {editOnly && <p className="text-xs text-foreground">{editOnly}</p>}
       {files.notice}
       {add.error && <p role="alert" className="text-xs text-destructive">{sharingMessage(add.error)}</p>}
@@ -147,11 +191,18 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
                   {rowLevels.map(l => <option key={l} value={l}>{ACCESS_LEVEL_LABEL[l]}</option>)}
                 </select>
                 <Button type="button" size="sm" variant="ghost" className="h-8 text-xs" aria-label={`Remove ${entry.label}`} disabled={change.isPending}
-                  onClick={() => change.mutate({ entry, level: null })}>{busy && change.variables?.level === null ? "Removing…" : "Remove"}</Button>
+                  onClick={() => remove(entry)}>{busy && change.variables?.level === null ? "Removing…" : "Remove"}</Button>
               </>}
             </li>
           })}
         </ul>}
+      {stillEdits && <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-foreground">
+        {stop.isSuccess ? <p>{stillEdits.label} can no longer change this document in the chat where it created it.</p> : <>
+          <p className="min-w-0 flex-1">{stillEdits.label} created this document, so it can still change it in that chat.</p>
+          <Button type="button" size="sm" variant="outline" className="h-8 text-xs coarse:min-h-[44px]" disabled={stop.isPending} onClick={() => stopEdits(stillEdits)}>{stop.isPending ? "Turning off…" : "Turn off agent edits"}</Button>
+        </>}
+      </div>}
+      {stop.error && <p role="alert" className="text-xs text-destructive">Agent edits could not be turned off. Try again.</p>}
       {change.error && <p role="alert" className="text-xs text-destructive">{sharingMessage(change.error)}</p>}
     </section>
   </div>

@@ -468,7 +468,7 @@ ensure_web_build_fresh() {
       -type f -newer "$marker" 2>/dev/null | head -1)
     if [[ -z "$newer" ]]; then
       newer=$(cd "$PROJECT_DIR" && find . -maxdepth 1 -type f \
-        \( -name 'next.config.*' -o -name 'tailwind.config.*' -o -name 'postcss.config.*' \) \
+        \( -name 'next.config.*' -o -name 'vite.client-page.config.*' -o -name 'tailwind.config.*' -o -name 'postcss.config.*' \) \
         -newer "$marker" 2>/dev/null | head -1)
     fi
     if [[ -z "$newer" ]]; then

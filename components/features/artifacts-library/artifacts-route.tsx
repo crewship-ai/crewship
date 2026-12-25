@@ -1,8 +1,9 @@
 "use client"
 
-import { useRouter, useSearchParams } from "next/navigation"
+import { useSearchParams } from "next/navigation"
 import dynamic from "next/dynamic"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useGuardedRouter } from "@/hooks/use-navigation-guard"
 import { usePageWorkspace } from "@/hooks/use-page-workspace"
 import { useAccessMode } from "@/hooks/use-access-mode"
 import { useAccessContext } from "@/components/features/restricted/access-notice"
@@ -26,7 +27,7 @@ export function artifactHref(id: string, params: URLSearchParams) {
  */
 export function ArtifactsRoute({ item, bySlug }: { item: string | null; bySlug?: boolean }) {
   const params = useSearchParams()
-  const router = useRouter()
+  const router = useGuardedRouter()
   const { workspaceId, loading, linkUnavailable } = usePageWorkspace()
   // Session-level: one restricted membership restricts every request (#2861).
   const accessMode = useAccessMode()
@@ -61,6 +62,7 @@ export function ArtifactsRoute({ item, bySlug }: { item: string | null; bySlug?:
     const ref = params?.get("ref")
     if (ref) next.set("ref", ref)
     if (params?.get("edit") === "1") next.set("edit", "1")
+    if (params?.get("clients") === "1") next.set("clients", "1")
     router.replace(artifactHref(id, next))
   }
   // A filter change replaces the entry: typing a search is not a trail of Back steps.
@@ -75,15 +77,17 @@ export function ArtifactsRoute({ item, bySlug }: { item: string | null; bySlug?:
   }
   // `?edit=1` opens the editor inside the frame; leaving it replaces the entry, so Back leaves the artifact.
   const edit = item !== null && params?.get("edit") === "1"
-  const editChange = (next: boolean) => {
+  const mark = (name: "edit" | "clients", on: boolean) => {
     const query = new URLSearchParams(params?.toString() ?? "")
-    if (next) query.set("edit", "1"); else query.delete("edit")
+    if (on) query.set(name, "1"); else query.delete(name)
     router.replace(`${window.location.pathname}${query.size ? `?${query}` : ""}`)
   }
+  // `?clients=1`, from the Inbox: what clients sent, over the open App.
+  const clients = item !== null && params?.get("clients") === "1"
   const designSlug = params?.get("design") === "1" ? params.get("item") : null
   if (designSlug) return <div className="h-full p-4"><DesignEditor workspaceId={workspaceId} slug={designSlug} initialVersion={pinned} /></div>
   return <ArtifactsLibrary workspaceId={workspaceId} item={item} version={item ? pinned : undefined} bySlug={bySlug} onSelect={select} onCanonical={canonical} filters={filters} onFiltersChange={filter}
-    edit={edit} onEditChange={editChange} onList={list} />
+    edit={edit} onEditChange={next => mark("edit", next)} clients={clients} onClientsClose={() => mark("clients", false)} onList={list} />
 }
 
 /**

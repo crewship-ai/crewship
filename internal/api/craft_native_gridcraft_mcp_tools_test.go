@@ -36,6 +36,10 @@ func TestGridCraftMCPHostToolPolicy(t *testing.T) {
 		{"evaluate ordinary formula", `{"name":"evaluate_formula","arguments":{"formula":"SUM(A1:A2)"}}`, ""},
 		{"explicit null boolean", `{"name":"read_range","arguments":{"formulas":null}}`, CraftSheetReasonInvalid},
 		{"null set_cell", `{"name":"set_cell","arguments":{"cell":"A1","input":null}}`, CraftSheetReasonInvalid},
+		{"sheet that is no name", `{"name":"write_range","arguments":{"range":"A1","sheet":"a/b","values":[[1]]}}`, CraftSheetReasonInvalid},
+		{"sheet is null", `{"name":"write_range","arguments":{"range":"A1","sheet":null,"values":[[1]]}}`, CraftSheetReasonInvalid},
+		{"two different sheets", `{"name":"write_range","arguments":{"range":"Data!A1","sheet":"Notes","values":[[1]]}}`, CraftSheetReasonInvalid},
+		{"sheet without a range", `{"name":"write_range","arguments":{"sheet":"Notes","values":[[1]]}}`, CraftSheetReasonInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, reason := parseGridCraftMCPTool(json.RawMessage(tc.params), true)
@@ -47,5 +51,31 @@ func TestGridCraftMCPHostToolPolicy(t *testing.T) {
 	_, reason := parseGridCraftMCPTool(json.RawMessage(`{"name":"set_cell","arguments":{"cell":"A1","input":"=SUM(A2:A4)"}}`), false)
 	if reason != CraftSheetReasonFormula {
 		t.Fatalf("formulas disabled returned %q", reason)
+	}
+}
+
+// The agent names the sheet beside the address as often as in it; the engine
+// always gets one address.
+func TestGridCraftMCPSheetArgument(t *testing.T) {
+	for _, tc := range []struct{ params, key, want string }{
+		{`{"name":"write_range","arguments":{"range":"A1","sheet":"Poznámky","values":[["x"]]}}`, "range", "'Poznámky'!A1"},
+		{`{"name":"write_range","arguments":{"range":"Poznámky!A1","sheet":"Poznámky","values":[["x"]]}}`, "range", "Poznámky!A1"},
+		{`{"name":"clear_range","arguments":{"range":"'It''s'!A1:B2","sheet":"It's"}}`, "range", "'It''s'!A1:B2"},
+		{`{"name":"set_cell","arguments":{"cell":"B2","sheet":"It's","input":1}}`, "cell", "'It''s'!B2"},
+		{`{"name":"get_cell","arguments":{"cell":"B2","sheet":"Q1 plan"}}`, "cell", "'Q1 plan'!B2"},
+		{`{"name":"get_cell","arguments":{"cell":"B2"}}`, "cell", "B2"},
+	} {
+		call, reason := parseGridCraftMCPTool(json.RawMessage(tc.params), true)
+		var args map[string]any
+		if err := json.Unmarshal(call.Arguments, &args); reason != "" || err != nil {
+			t.Fatalf("%s: reason %q, %v", tc.params, reason, err)
+		}
+		if _, left := args["sheet"]; left || args[tc.key] != tc.want {
+			t.Errorf("%s: engine arguments %v, want %s", tc.params, args, tc.want)
+		}
+	}
+	call, reason := parseGridCraftMCPTool(json.RawMessage(`{"name":"read_range","arguments":{"range":"A1","sheet":"Notes"}}`), true)
+	if reason != "" || string(call.Arguments) != `{"range":"A1","sheet":"Notes"}` {
+		t.Errorf("read_range keeps its own sheet: %s, %q", call.Arguments, reason)
 	}
 }

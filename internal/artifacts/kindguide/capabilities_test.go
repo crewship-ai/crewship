@@ -9,11 +9,49 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/documents"
 )
 
+// craftKinds is every native Craft kind with its application.
+var craftKinds = map[string]string{"word": "wordcraft", "sheet": "gridcraft", "cad": "cadcraft", "figcraft": "figcraft", "pdf": "pdfcraft", "presentation": "deckcraft"}
+
+// An agent told a person that a heading style cannot be set because the Word
+// guide listed formatting as unsupported, while craft_tools offered
+// set_paragraph_style. The guide must offer every tool the catalog may, and
+// may call nothing in the catalog unsupported, in its header or in its text.
+func TestCraftGuidesNeverDenyWhatTheCatalogOffers(t *testing.T) {
+	denial := regexp.MustCompile(`(?i)(have|has|is|are) no (agent )?(command|tool)|there is no [a-z ]*(command|tool)|unsupported|not supported|not possible|cannot be done`)
+	for kind, application := range craftKinds {
+		guide, err := Lookup(kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy := craftagent.MustPolicy(application)
+		for _, tool := range policy.Tools {
+			offered := tool.Blocked == ""
+			if slices.Contains(guide.Capabilities.Supported, tool.Name) != offered {
+				t.Errorf("%s: catalog offers %s: %v, the guide says otherwise", kind, tool.Name, offered)
+			}
+		}
+		if len(guide.Capabilities.Unsupported) > 0 {
+			t.Errorf("%s calls %v unsupported; only craft_tools may say what is missing", kind, guide.Capabilities.Unsupported)
+		}
+		raw, err := files.ReadFile("guides/" + kind + ".md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := denial.FindString(string(raw)); found != "" {
+			t.Errorf("%s guide denies a capability in its text: %q", kind, found)
+		}
+		if !strings.Contains(guide.Content, "`craft_tools` is the only list") {
+			t.Errorf("%s guide does not send the agent to craft_tools", kind)
+		}
+	}
+}
+
 func TestEveryKindDeclaresModesAndCapabilities(t *testing.T) {
-	name := regexp.MustCompile(`^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)*$`)
+	name := regexp.MustCompile(`^[a-z][A-Za-z0-9_]*(\.[a-z][A-Za-z0-9]*)*$`)
 	for _, g := range List() {
 		if len(g.Modes) == 0 || g.Modes[0] != "ask" {
 			t.Errorf("%s: modes %v must start with ask", g.Kind, g.Modes)
@@ -26,8 +64,12 @@ func TestEveryKindDeclaresModesAndCapabilities(t *testing.T) {
 			}
 			last = i
 		}
-		if len(g.Capabilities.Supported) == 0 || len(g.Capabilities.Unsupported) == 0 {
-			t.Errorf("%s: declare both supported and unsupported capabilities", g.Kind)
+		_, craft := craftKinds[g.Kind]
+		if len(g.Capabilities.Supported) == 0 || g.Capabilities.Describes == "" {
+			t.Errorf("%s: declare supported capabilities and say what they describe", g.Kind)
+		}
+		if craft == (len(g.Capabilities.Unsupported) > 0) {
+			t.Errorf("%s: unsupported %v; an artifact kind names what it lacks, a native Craft kind leaves that to craft_tools", g.Kind, g.Capabilities.Unsupported)
 		}
 		seen := map[string]bool{}
 		for _, c := range append(append([]string{}, g.Capabilities.Supported...), g.Capabilities.Unsupported...) {
@@ -37,15 +79,13 @@ func TestEveryKindDeclaresModesAndCapabilities(t *testing.T) {
 			seen[c] = true
 		}
 		// A mode the kind has no path for is declared unsupported, never silently absent.
-		if !slices.Contains(g.Modes, "propose") && !slices.Contains(g.Capabilities.Unsupported, "propose") {
+		if !craft && !slices.Contains(g.Modes, "propose") && !slices.Contains(g.Capabilities.Unsupported, "propose") {
 			t.Errorf("%s: no propose path but propose is not declared unsupported", g.Kind)
 		}
 		// Comment never implies Propose: comment is its own mode. Only the
-		// native Craft kinds, which have no comment tool, may instead declare
-		// it unsupported by name.
-		craft := g.Kind == "word" || g.Kind == "sheet"
-		if !slices.Contains(g.Modes, "comment") && (!craft || !slices.Contains(g.Capabilities.Unsupported, "comment")) {
-			t.Errorf("%s: comment mode missing", g.Kind)
+		// native Craft kinds have no comment mode.
+		if slices.Contains(g.Modes, "comment") == craft {
+			t.Errorf("%s: comment mode %v, native Craft %v", g.Kind, !craft, craft)
 		}
 		if slices.Contains(g.Modes, "comment") && slices.Contains(g.Capabilities.Unsupported, "comment") {
 			t.Errorf("%s: comment is both a mode and unsupported", g.Kind)

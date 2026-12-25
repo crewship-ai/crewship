@@ -1,0 +1,53 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "name": "Web shop",
+        "where": "Server A",
+        "note": "Answers in 180 ms",
+        "status": "Fine",
+        "state": "ok"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "name": "Accounting",
+        "where": "Server B",
+        "note": "Update 14.2 is waiting",
+        "status": "Fine",
+        "state": "ok"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "name": "Files",
+        "where": "Server B",
+        "note": "Last night's backup stopped, disk full",
+        "status": "Decide today",
+        "state": "critical"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "name": "Mail",
+        "where": "Partner company",
+        "note": "Certificate ends in about two weeks",
+        "status": "Take a look",
+        "state": "warning"
+      }
+    }
+  ]
+}

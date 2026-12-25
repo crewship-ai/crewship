@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"sort"
@@ -102,6 +103,9 @@ func autoResolveMCPCredentials(
 	coveredVars := make(map[string]bool)
 	for _, c := range existing {
 		coveredVars[c.EnvVar] = true
+		for _, f := range c.Fields {
+			coveredVars[f.EnvVar] = true
+		}
 	}
 	var missing []string
 	for envVar := range refs {
@@ -129,7 +133,14 @@ func autoResolveMCPCredentials(
 	return existing
 }
 
-// resolveOneEnvVar finds a credential for a single ${VAR} reference.
+// mcpRefExactName matches a credential named like the variable itself, with
+// dashes or underscores. It goes before a name that only starts that way.
+const mcpRefExactName = `(REPLACE(LOWER(c.name), '_', '-') = ?)`
+
+// resolveOneEnvVar finds a credential for a single ${VAR} reference: one of
+// exactly that name, or else the newest whose name starts with it. Nothing
+// stands in for a credential the name or the variable already belongs to
+// (noteMissingRef).
 func resolveOneEnvVar(
 	ctx context.Context,
 	db *sql.DB,
@@ -139,6 +150,7 @@ func resolveOneEnvVar(
 ) (mcpCredEntry, bool) {
 	workspaceID := scope.workspaceID
 	if len(scope.granted) == 0 {
+		scope.noteMissingRef(ctx, db, logger, envVar)
 		return mcpCredEntry{}, false
 	}
 	grantedIDs := make([]string, 0, len(scope.granted))
@@ -179,19 +191,19 @@ func resolveOneEnvVar(
 				c.oauth_refresh_token_enc, c.oauth_token_expires_at, COALESCE(c.oauth_resource, '')
 			FROM credentials c
 			WHERE c.workspace_id = ? AND c.deleted_at IS NULL AND c.status = 'ACTIVE'
-			  AND (c.name LIKE ? OR (c.type = 'OAUTH2' AND c.name LIKE ? AND c.oauth_client_id != '' AND c.oauth_client_id IS NOT NULL))` + grantedSQL + `
-			ORDER BY c.created_at DESC LIMIT 1`
-		queryArgs = append([]interface{}{workspaceID, prefix + "%", oauthNamePrefix + "%"}, grantedArgs...)
+			  AND (` + mcpRefExactName + ` OR c.name LIKE ? OR (c.type = 'OAUTH2' AND c.name LIKE ? AND c.oauth_client_id != '' AND c.oauth_client_id IS NOT NULL))` + grantedSQL + `
+			ORDER BY ` + mcpRefExactName + ` DESC, c.created_at DESC LIMIT 1`
+		queryArgs = append([]interface{}{workspaceID, prefix, prefix + "%", oauthNamePrefix + "%"}, append(grantedArgs, prefix)...)
 	} else {
 		query = `
 			SELECT ` + credDeliveryMetaColumns + `, c.encrypted_value,
 				c.oauth_client_id, c.oauth_client_secret_enc, c.oauth_token_url,
 				c.oauth_refresh_token_enc, c.oauth_token_expires_at, COALESCE(c.oauth_resource, '')
 			FROM credentials c
-			WHERE c.workspace_id = ? AND c.name LIKE ? AND c.deleted_at IS NULL
+			WHERE c.workspace_id = ? AND (` + mcpRefExactName + ` OR c.name LIKE ?) AND c.deleted_at IS NULL
 			  AND c.status = 'ACTIVE'` + grantedSQL + `
-			ORDER BY c.created_at DESC LIMIT 1`
-		queryArgs = append([]interface{}{workspaceID, prefix + "%"}, grantedArgs...)
+			ORDER BY ` + mcpRefExactName + ` DESC, c.created_at DESC LIMIT 1`
+		queryArgs = append([]interface{}{workspaceID, prefix, prefix + "%"}, append(grantedArgs, prefix)...)
 	}
 
 	row := db.QueryRowContext(ctx, query, queryArgs...)
@@ -204,7 +216,13 @@ func resolveOneEnvVar(
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			logger.Warn("auto-resolve MCP credential", "env_var", envVar, "error", err)
+		} else {
+			scope.noteMissingRef(ctx, db, logger, envVar)
 		}
+		return mcpCredEntry{}, false
+	}
+	exact := strings.ReplaceAll(strings.ToLower(meta.Name), "_", "-") == prefix
+	if !exact && scope.noteMissingRef(ctx, db, logger, envVar) {
 		return mcpCredEntry{}, false
 	}
 
@@ -261,6 +279,10 @@ func resolveOneEnvVar(
 	}
 
 	logger.Debug("auto-resolved MCP credential", "env_var", envVar, "credential_id", id)
+	// An OAuth credential is named after its server on purpose.
+	if !exact && credType != "OAUTH2" {
+		scope.gate.note(fmt.Sprintf("MCP servers ask for ${%s}. This agent has no credential of that name, so they get credential %s, whose name only starts the same. The next release stops doing this: if it is the right credential, assign it to the agent as %s.", envVar, id, envVar))
+	}
 	// The three returns above and this one all omit AgentIDs, so these entries
 	// are crew-wide (#2052). That is correct for what they are — an MCP server's
 	// ${VAR} reference, resolved into the agent's own environment rather than
@@ -290,6 +312,41 @@ type mcpRefScope struct {
 	// it from (collectMCPEnvVarRefConsumers). A name without an entry is the
 	// agent env.
 	consumers map[string]map[creddelivery.Consumer]bool
+}
+
+// noteMissingRef reports whether a reference belongs to a credential this agent
+// cannot use, and then tells the user that the variable is missing: one of the
+// workspace has exactly that name, or the variable is assigned or bound for
+// this agent; <variable>_<FIELD> belongs to it the same way. Another credential must not stand in for it, or taking one away
+// would hand out another. A deleted credential counts: its row and its name
+// stay until a new one takes the name. If it cannot be checked, it belongs.
+func (s mcpRefScope) noteMissingRef(ctx context.Context, db *sql.DB, logger *slog.Logger, envVar string) bool {
+	agentID := ""
+	if s.gate != nil {
+		agentID = s.gate.agentID
+	}
+	var taken bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM (
+			SELECT c.id AS credential_id, c.name AS variable FROM credentials c WHERE c.workspace_id = ?1
+			UNION ALL
+			SELECT ac.credential_id, ac.env_var_name FROM agent_credentials ac WHERE ac.agent_id = ?3
+			UNION ALL
+			SELECT b.credential_id, b.slot FROM credential_bindings b LEFT JOIN agents a ON a.id = ?3
+			WHERE b.workspace_id = ?1
+			  AND (b.scope = 'WORKSPACE' OR (b.scope = 'CREW' AND b.crew_id = a.crew_id) OR (b.scope = 'AGENT' AND b.agent_id = a.id))
+		) v
+		WHERE REPLACE(LOWER(v.variable), '_', '-') = ?2
+		   OR EXISTS (SELECT 1 FROM credential_fields f WHERE f.credential_id = v.credential_id
+				AND REPLACE(LOWER(v.variable || '_' || f.key), '_', '-') = ?2))`,
+		s.workspaceID, strings.ToLower(strings.ReplaceAll(envVar, "_", "-")), agentID).Scan(&taken)
+	if err != nil {
+		logger.Warn("check who an MCP reference belongs to", "env_var", envVar, "error", err)
+		return true
+	}
+	if taken {
+		s.gate.note(fmt.Sprintf("MCP servers ask for ${%s}, but the credential for it is not available to this agent, so the variable is missing. Check that the credential is valid and assigned to the agent.", envVar))
+	}
+	return taken
 }
 
 // refConsumers lists the consumers of one reference, sorted.

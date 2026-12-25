@@ -77,7 +77,7 @@ describe("Mooring SDK native Craft versions", () => {
   })
 
   it("is unavailable while the history flag is off and never restores without a lease generation", async () => {
-    const client = { versions: vi.fn(async () => null), restore: vi.fn() }
+    const client = { versions: vi.fn(async () => "off" as const), restore: vi.fn() }
     await expect(createVersionHistory(nativeCraftVersions(client, binding)).list()).rejects.toMatchObject({ reason: "versions_unavailable" })
     await expect(createVersionHistory(nativeCraftVersions(client, binding)).restore("1", { base: "3" })).rejects.toMatchObject({ reason: "unknown_version" })
     expect(client.restore).not.toHaveBeenCalled()

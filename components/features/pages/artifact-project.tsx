@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { flushSync } from "react-dom"
+import dynamic from "next/dynamic"
 import Link from "next/link"
 import { ChevronDown } from "lucide-react"
 import { cn } from "@/lib/utils"
@@ -18,10 +19,14 @@ import { parseInteractive } from "@/components/features/chat/artifact-context/pr
 import { ArtifactInteractivePreview } from "@/components/features/chat/artifact-context/viewer/artifact-interactive-preview"
 import { missingInteractiveRuntime } from "@/lib/pages/interactive-artifact"
 import { ArtifactDashboardPreview } from "@/components/features/chat/artifact-context/viewer/artifact-dashboard-preview"
+import { checkApp, isAppKit } from "@/lib/pages/app-kit/check"
+import { accessTo } from "@/components/features/app-kit/context"
 import { artifactSlidesMode } from "@/lib/pages/artifact-slides"
 import { ArtifactSlidesPreview } from "@/components/features/chat/artifact-context/viewer/artifact-slides-preview"
 import { createLocalDraftCipher, LocalDraftReadRevoked } from "@/lib/local-draft-seal"
 import { artifactDraftKey, loadArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision, purgeLocalDraftPage, captureLocalDraftPage, findSlugArtifactDraft, adoptSlugArtifactDraft, discardSlugArtifactDraft, type SlugArtifactDraft } from "@/lib/artifact-drafts"
+
+const AppKitView = dynamic(() => import("@/components/features/app-kit/app-kit-view"), { ssr: false })
 
 // A return read that failed or never settled is asked again, with the draft still off screen.
 const RETURN_READ_RETRY_MS=10_000
@@ -135,7 +140,8 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
  const agent = useArtifactAgentDispatch(workspaceId, data?.page_id, data?.origin, data?.can_write === true && data?.can_send_to_agent === true && !query.isError)
  const [delivery, setDelivery] = useState<Record<string,string>>({})
  const manifest = data?.manifest
- const slidesMode = artifactSlidesMode(data?.artifact_kind, manifest?.files ?? [])
+ const appKit = useMemo(() => manifest && isAppKit(manifest) ? checkApp(manifest.files) : null, [manifest])
+ const slidesMode = appKit ? null : artifactSlidesMode(data?.artifact_kind, manifest?.files ?? [])
  const path = manifest?.files.some(file => file.path === screenPath) ? screenPath : manifest?.entrypoint ?? ""
  const canComment = !query.isError && (data?.can_write === true || (data?.can_comment === true && data.shared_version > 0 && manifest?.version === data.shared_version))
  const selectionScope = JSON.stringify([session?.data?.user?.id, workspaceId, slug, data?.page_id, manifest?.version, path, canComment, data?.can_write, data?.can_comment, data?.can_send_to_agent])
@@ -315,8 +321,9 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
   {mutationError && <p role="alert" className="px-4 py-2 text-sm text-destructive">{mutationError.message}</p>}
   <div className="flex min-h-0 flex-1 flex-col md:flex-row">
    <section aria-label="Project screens" className="flex min-h-0 flex-1 flex-col">
-    <nav aria-label="Screens" className="flex flex-wrap gap-2 border-b p-3">{!slidesMode && manifest?.files.filter(file => file.media_type === "text/html" || /\.html?$/.test(file.path)).map(file => <Button key={file.path} variant={file.path === path ? "secondary" : "ghost"} onClick={() => { setScreenPath(file.path); setAnchor(undefined) }}>{file.path}</Button>)}{canComment && slidesMode !== "unsupported" && <Button className="ml-auto" variant={selecting ? "secondary" : "outline"} aria-pressed={selecting} onClick={() => setSelecting(!selecting)}>{selecting ? "Cancel selection" : "Select an element"}</Button>}</nav>
-    {sourceError?.scope===sourceScope&&sourceError.hidePreview ? <p role="alert">Project preview is unavailable. Reload to confirm access.</p> : slidesMode === "unsupported" ? <p role="alert" className="p-4">This Slides format is unsupported.</p>
+    <nav aria-label="Screens" className="flex flex-wrap gap-2 border-b p-3">{!appKit && !slidesMode && manifest?.files.filter(file => file.media_type === "text/html" || /\.html?$/.test(file.path)).map(file => <Button key={file.path} variant={file.path === path ? "secondary" : "ghost"} onClick={() => { setScreenPath(file.path); setAnchor(undefined) }}>{file.path}</Button>)}{canComment && !appKit && slidesMode !== "unsupported" && <Button className="ml-auto" variant={selecting ? "secondary" : "outline"} aria-pressed={selecting} onClick={() => setSelecting(!selecting)}>{selecting ? "Cancel selection" : "Select an element"}</Button>}</nav>
+    {sourceError?.scope===sourceScope&&sourceError.hidePreview ? <p role="alert">Project preview is unavailable. Reload to confirm access.</p> : appKit && manifest ? <div className="relative min-h-72 flex-1"><AppKitView check={appKit} pageId={data.page_id} files={manifest.files} source={{ workspaceId, slug: "@" + data.page_id, version: manifest.version, files: data.attached_files, onRefused: () => void query.refetch() }} screen={screenPath} onScreen={setScreenPath} access={accessTo(changes && writable, manifest.version, data.latest_version, data.shared_version)} onChanged={() => void query.refetch()} sharing={{ version: data.shared_version, ...(changes && writable && data.can_share === true && { ask: () => setSharing(true) }) }} /></div>
+     : slidesMode === "unsupported" ? <p role="alert" className="p-4">This Slides format is unsupported.</p>
      : slidesMode === "slides" && manifest ? <ArtifactSlidesPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} artifactKind={data.artifact_kind} path={screenPath} title="Artifact preview" selectMode={selecting && canComment}
        className="min-h-72 flex-1" onSelect={selection => { if (!canComment || !selecting) return; setAnchor({ version: manifest.version, path, ...selection }); setSelecting(false) }} onNavigate={next => { setScreenPath(next); setAnchor(undefined) }} />
      : unavailable ? <p role="alert" className="p-4 text-sm">{unavailable}</p>

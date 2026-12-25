@@ -22,7 +22,7 @@ func TestCraftFileApps_WidensEveryCheck(t *testing.T) {
 		}
 	}
 	const insert = `INSERT INTO craft_application_settings(subject,desired,updated_at) VALUES(?,'enabled','2026-12-08T00:00:00Z')`
-	for _, good := range []string{"pdfcraft", "cadcraft", "figcraft", "agents"} {
+	for _, good := range []string{"pdfcraft", "cadcraft", "figcraft", "deckcraft", "agents"} {
 		if _, err := db.ExecContext(ctx, insert, good); err != nil {
 			t.Fatalf("%s refused as a settings subject: %v", good, err)
 		}

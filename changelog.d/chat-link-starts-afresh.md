@@ -1,0 +1,1 @@
+- **A link to another agent's chat no longer mixes the two agents.** Opening it, or going Back to it, starts the chat page for that agent afresh. An issue opened from another issue no longer asks for data of the previous one.

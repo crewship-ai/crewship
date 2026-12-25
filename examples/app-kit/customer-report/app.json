@@ -1,0 +1,221 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "Customer report (sample)",
+  "theme": {
+    "style": "vivid",
+    "accent": "#6D28D9"
+  },
+  "screens": [
+    {
+      "id": "report",
+      "title": "Report",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "December: a website faster by a third",
+          "subtitle": "Sample monthly report for a made-up customer"
+        },
+        {
+          "id": "numbers",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "visits",
+                  "type": "metric",
+                  "label": "Visits",
+                  "source": {
+                    "collection": "report",
+                    "document": "december"
+                  },
+                  "fields": {
+                    "value": "visits",
+                    "delta": "visits_change"
+                  },
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "orders",
+                  "type": "metric",
+                  "label": "Orders",
+                  "source": {
+                    "collection": "report",
+                    "document": "december"
+                  },
+                  "fields": {
+                    "value": "orders",
+                    "delta": "orders_change"
+                  },
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "rate",
+                  "type": "metric",
+                  "label": "Completed baskets",
+                  "source": {
+                    "collection": "report",
+                    "document": "december"
+                  },
+                  "fields": {
+                    "value": "rate"
+                  },
+                  "format": "percent"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "outages",
+                  "type": "metric",
+                  "label": "Outages",
+                  "source": {
+                    "collection": "report",
+                    "document": "december"
+                  },
+                  "fields": {
+                    "value": "outages",
+                    "delta": "outages_change"
+                  },
+                  "good": "down"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "body",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 2,
+              "blocks": [
+                {
+                  "id": "speed",
+                  "type": "chart",
+                  "kind": "bar",
+                  "title": "Loading the home page",
+                  "unit": "s",
+                  "source": {
+                    "collection": "weeks",
+                    "sort": "order"
+                  },
+                  "label": "week",
+                  "series": [
+                    {
+                      "field": "before",
+                      "name": "Old website"
+                    },
+                    {
+                      "field": "after",
+                      "name": "New website"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "done",
+                  "type": "section",
+                  "title": "Finished",
+                  "blocks": [
+                    {
+                      "id": "done-list",
+                      "type": "text",
+                      "content": [
+                        {
+                          "list": [
+                            "New home page",
+                            "Smaller pictures",
+                            "Basket on one screen"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "next",
+          "type": "table",
+          "title": "Next steps",
+          "source": {
+            "collection": "tasks",
+            "sort": "due"
+          },
+          "columns": [
+            {
+              "field": "task",
+              "label": "Task"
+            },
+            {
+              "field": "who",
+              "label": "Who"
+            },
+            {
+              "field": "due",
+              "label": "Due",
+              "format": "date"
+            },
+            {
+              "field": "done",
+              "label": "Done",
+              "format": "percent"
+            }
+          ]
+        },
+        {
+          "id": "look",
+          "type": "gallery",
+          "title": "How it looks",
+          "layout": "strip",
+          "images": [
+            {
+              "file": "photos/home.png",
+              "alt": "Drawing of the new home page",
+              "caption": "Home page"
+            },
+            {
+              "file": "photos/basket.png",
+              "alt": "Drawing of the new basket",
+              "caption": "Basket"
+            },
+            {
+              "file": "photos/product.png",
+              "alt": "Drawing of a product page",
+              "caption": "Product"
+            }
+          ]
+        },
+        {
+          "id": "full",
+          "type": "file",
+          "file": "docs/report.pdf",
+          "title": "Full report (sample)",
+          "description": "Detailed measurements"
+        }
+      ]
+    }
+  ]
+}

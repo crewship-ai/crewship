@@ -55,6 +55,11 @@ verify() {
     failed=1
   fi
 
+  if [ ! -f "$DST/c/index.html" ]; then
+    echo "ERROR: $DST/c/index.html is missing — links for clients would open nothing." >&2
+    failed=1
+  fi
+
   if [ "$failed" -ne 0 ]; then
     echo "" >&2
     echo "Refusing to build a binary with no embedded web UI." >&2

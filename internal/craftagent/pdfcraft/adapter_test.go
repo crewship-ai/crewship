@@ -270,6 +270,21 @@ func TestFullRewriteIsNeverSaved(t *testing.T) {
 	}
 }
 
+// A form value replaces the earlier one, so PdfCraft writes an unsigned form
+// anew; a signed file must keep its signed bytes.
+func TestAFormValueMayRewriteOnlyAnUnsignedFile(t *testing.T) {
+	for name, saved := range map[string]bool{"invoice.pdf": true, "signed.pdf": false} {
+		svc, st, _, _, _ := craftagenttest.Service("pdfcraft", fixture(t, name))
+		e := &scripted{tools: engineTools(), out: fixture(t, "invoice-page-deleted.pdf"), results: map[string]string{
+			"doc_save": `{"incremental":false}`, "sign_list": `{"signatures":[]}`,
+		}}
+		out := svc.Call(context.Background(), adapterOver(e, st), pdfBinding(true, 1), craftagent.Call{Tool: "form_fill", Params: json.RawMessage(`{"values":{"name":"x"}}`), BaseVersion: 1, RequestID: "r-1"})
+		if (out.Status == craftagent.StatusSaved) != saved || (len(st.Versions) == 2) != saved {
+			t.Errorf("%s: %+v %+v", name, out, out.Refusal)
+		}
+	}
+}
+
 func TestAChangeTheSignatureDoesNotPermitIsRefused(t *testing.T) {
 	signed := fixture(t, "signed.pdf")
 	svc, st, _, _, _ := craftagenttest.Service("pdfcraft", signed)

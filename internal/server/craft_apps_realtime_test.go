@@ -48,6 +48,24 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 	if !craftRealtimeChatSheetPin(formulaCache) {
 		t.Fatal("the GridCraft 0.20.0 formula-cache pair should be admitted")
 	}
+	oneDocument := formulaCache
+	oneDocument.Engine.SHA256 = "ab85ccf02560cae606c5183ae1a6538138a729e4227f3e0608185fcad39c677d"
+	oneDocument.Editor.Digest = "00588471e2ee1f1b18e85bf5e37f25c5db7cdfb9351ed393c69c04b7a373d9eb"
+	if !craftRealtimeChatSheetPin(oneDocument) {
+		t.Fatal("the GridCraft 0.20.0 one-document pair should be admitted")
+	}
+	// A person edits with the pair; an agent needs its engine too. The pilot
+	// engine has no tools for agents.
+	for _, component := range []craftassets.Component{hosted, clear, preserveLayout, v020, formulaCache, oneDocument} {
+		if !hostedGridCraftEngine(component.Engine.SHA256) {
+			t.Fatalf("engine %s edits chat workbooks but gives agents no Sheet tools", component.Engine.SHA256)
+		}
+	}
+	if hostedGridCraftEngine(pilot.Engine.SHA256) || hostedGridCraftEngine("") {
+		t.Fatal("an engine without agent tools was admitted")
+	}
+	oneDocumentEngine, oneDocumentEditor := oneDocument, oneDocument
+	oneDocumentEngine.Editor, oneDocumentEditor.Engine = formulaCache.Editor, formulaCache.Engine
 	formulaCacheEngine, formulaCacheEditor := formulaCache, formulaCache
 	formulaCacheEngine.Editor, formulaCacheEditor.Engine = v020.Editor, v020.Engine
 	v020Engine, v020Editor := v020, v020
@@ -64,20 +82,22 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 	previous.Engine, previous.Editor = otherEngine.Engine, otherEditor.Editor
 	native.DocumentFormat = ""
 	for name, component := range map[string]craftassets.Component{
-		"previous engine with current editor":        otherEngine,
-		"current engine with previous editor":        otherEditor,
-		"previous pair serves preview only":          previous,
-		"native document format":                     native,
-		"pilot engine with hosted editor":            pilotEngine,
-		"hosted engine with pilot editor":            hostedEngine,
-		"clear engine with previous editor":          clearEngine,
-		"previous engine with clear editor":          clearEditor,
-		"layout-preserving engine with clear editor": layoutEngine,
-		"clear engine with layout-preserving editor": layoutEditor,
-		"0.20.0 engine with 0.19.1 editor":           v020Engine,
-		"0.19.1 engine with 0.20.0 editor":           v020Editor,
-		"formula-cache engine with 0.20.0 editor":    formulaCacheEngine,
-		"0.20.0 engine with formula-cache editor":    formulaCacheEditor,
+		"previous engine with current editor":           otherEngine,
+		"current engine with previous editor":           otherEditor,
+		"previous pair serves preview only":             previous,
+		"native document format":                        native,
+		"pilot engine with hosted editor":               pilotEngine,
+		"hosted engine with pilot editor":               hostedEngine,
+		"clear engine with previous editor":             clearEngine,
+		"previous engine with clear editor":             clearEditor,
+		"layout-preserving engine with clear editor":    layoutEngine,
+		"clear engine with layout-preserving editor":    layoutEditor,
+		"0.20.0 engine with 0.19.1 editor":              v020Engine,
+		"0.19.1 engine with 0.20.0 editor":              v020Editor,
+		"formula-cache engine with 0.20.0 editor":       formulaCacheEngine,
+		"0.20.0 engine with formula-cache editor":       formulaCacheEditor,
+		"one-document engine with formula-cache editor": oneDocumentEngine,
+		"formula-cache engine with one-document editor": oneDocumentEditor,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if craftRealtimeChatSheetPin(component) {

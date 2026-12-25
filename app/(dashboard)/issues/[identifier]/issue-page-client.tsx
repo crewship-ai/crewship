@@ -50,9 +50,10 @@ export function IssuePageClient() {
   const identifier = useUrlSegment(ISSUE_PATH_RE)
   if (mode === "loading") return null
   if (mode === "restricted") return identifier ? <RestrictedIssues identifier={identifier} /> : null
-  // The issue's edits wait for one Save bar; Back asks while any wait.
+  // The issue's edits wait for one Save bar; Back asks while any wait. Another
+  // issue starts afresh: what was loaded for the last one never answers for it.
   return (
-    <PageSaveProvider>
+    <PageSaveProvider key={identifier ?? ""}>
       <IssuePage />
     </PageSaveProvider>
   )

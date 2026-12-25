@@ -249,10 +249,10 @@ func BodyCap(max int64) func(http.Handler) http.Handler {
 }
 
 // bodyCapExempt names the streaming routes that enforce their own, larger
-// limit while reading the body. Chat uploads spill to disk. The encrypted backup
+// limit while reading the body. Chat uploads spill to disk, files for an artifact go there directly. The encrypted backup
 // upload accepts archives up to 64 GiB, a Word or Sheet package 512 MiB.
 func bodyCapExempt(r *http.Request) bool {
-	return r.Method == http.MethodPost && (r.URL.Path == instanceBackupUploadPath || craftPackageUploadPath(r.URL.Path) || craftNativeLargeBodyPath(r.URL.Path) || chatMultipartUpload(r))
+	return r.Method == http.MethodPost && (r.URL.Path == instanceBackupUploadPath || craftPackageUploadPath(r.URL.Path) || craftNativeLargeBodyPath(r.URL.Path) || chatMultipartUpload(r) || entryPhotoUpload(r) || artifactFilesUpload(r))
 }
 
 // The import, initialize and save handlers enforce their own limits after

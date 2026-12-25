@@ -28,6 +28,10 @@ package sidecar
 // was sent and not answered is never resolved locally: the tool returns
 // memory_mutation_unknown and the remedy is a retry under the same
 // operation_id, which the host's ledger answers with the original result.
+//
+// A local WRITE by a caller with a run capability first asks the host whether
+// that run may write memory (localMemoryWriteRefusal), so the tiers above
+// follow the host's decision too, and an unreachable host refuses the write.
 
 import (
 	"encoding/json"

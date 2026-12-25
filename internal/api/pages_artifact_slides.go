@@ -52,6 +52,49 @@ func (h *PageHandler) artifactSlidesEnabled(ctx context.Context) bool {
 	return err == nil && enabled
 }
 
+var errArtifactSlidesOff = errors.New("new Slides decks are turned off")
+
+func replyArtifactSlidesOff(w http.ResponseWriter) {
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": "New Slides decks are turned off for this workspace. Existing decks still open.", "code": "artifact_slides_disabled"})
+}
+
+// artifactSlidesKeptAuthority lets a deck be published only where a deck already is: some version up to
+// base is one. Any version counts, so a deck broken by one version can be repaired by the next.
+func artifactSlidesKeptAuthority(next artifacts.VersionAuthorize, k artifacts.VersionKey, base int64) artifacts.VersionAuthorize {
+	return func(ctx context.Context, tx *sql.Tx) (string, error) {
+		actor, err := next(ctx, tx)
+		if err != nil {
+			return "", err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT version FROM artifact_versions WHERE workspace_id=? AND page_id=? AND version<=? AND instr(CAST(manifest_json AS TEXT),'"deck.json"')>0 ORDER BY version DESC`, k.WorkspaceID, k.PageID, base)
+		if err != nil {
+			return "", err
+		}
+		defer rows.Close()
+		var versions []int64
+		for rows.Next() {
+			var v int64
+			if err = rows.Scan(&v); err != nil {
+				return "", err
+			}
+			versions = append(versions, v)
+		}
+		if err = rows.Err(); err != nil {
+			return "", err
+		}
+		for _, v := range versions {
+			m, err := artifacts.ReadVersionTx(ctx, tx, k, v)
+			if err != nil {
+				return "", err
+			}
+			if _, err = artifacts.ParseSlidesArtifact(k.PageID, m.Files); err == nil {
+				return actor, nil
+			}
+		}
+		return "", errArtifactSlidesOff
+	}
+}
+
 // The closure is shared by both View transactions. It pins selection mode and
 // actual source bytes, not just the actor identity. The writer fence makes its
 // per-transaction source digest cache valid through View's final authorization.

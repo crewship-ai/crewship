@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
-	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 )
 
@@ -115,22 +114,6 @@ func datasetFileEditorUnavailable(apps []verifyObject, app string) string {
 
 func (v *datasetVerifier) showcase() {
 	status, statusErr := v.object("/api/v1/documents/status")
-	docKey := "showcase." + seeddata.MirrorQakfDoc.Slug
-	switch {
-	case statusErr != nil:
-		v.evidence(docKey, statusErr)
-	case status["enabled"] == false:
-		v.row(docKey, "PREREQ")
-	case status["enabled"] != true:
-		v.row(docKey, "FAILED")
-	default:
-		p, e := v.object("/api/v1/pages/" + seeddata.MirrorQakfDoc.Slug)
-		id := ""
-		if vfBool(p, "has_document") {
-			id = vfString(p, "id")
-		}
-		v.evidence(docKey, e, id)
-	}
 	instanceApps := sync.OnceValues(func() ([]verifyObject, error) {
 		return v.list(datasetCraftAppsPath, "applications")
 	})
@@ -178,41 +161,31 @@ func (v *datasetVerifier) showcase() {
 		}
 		v.evidence(key, e, id)
 	}
-	for _, a := range seeddata.ShowcaseArtifacts {
+	for _, a := range seeddata.ShowcaseApps {
 		base := "/api/v1/pages/" + url.PathEscape(a.Slug)
 		p, e := v.object(base)
-		complete := vfBool(p, "has_artifact_project")
-		for _, data := range a.Data {
-			batch, err := artifacts.DecodeDataBatch(seeddata.ShowcaseFile(data.File))
-			if err != nil {
-				e = err
-				break
+		app, complete := a.Files(), vfBool(p, "has_artifact_project")
+		if complete && e == nil {
+			var state verifyObject
+			state, e = v.object(base + "/artifact")
+			files, _ := vfArray(state["attached_files"])
+			// Somebody may have removed a file or a row since; a sample that
+			// lost all of them was never finished.
+			complete = len(app.Attached) == 0 || len(files) > 0
+			for collection := range app.Rows {
+				if e != nil || !complete {
+					break
+				}
+				var rows []verifyObject
+				rows, e = v.list(base+"/artifact/data/"+url.PathEscape(collection)+queryString("version", fmt.Sprint(state["latest_version"])), "documents")
+				complete = len(rows) > 0
 			}
-			rows, err := v.list(base+"/artifact/data/"+url.PathEscape(data.Collection)+queryString("version", fmt.Sprint(batch.BaseVersion)), "documents")
-			if err != nil {
-				e = err
-				break
-			}
-			complete = complete && len(rows) > 0
 		}
 		id := ""
 		if complete {
 			id = vfString(p, "id")
 		}
 		v.evidence("showcase."+a.Slug, e, id)
-	}
-	for _, d := range seeddata.ShowcaseDesigns {
-		base := "/api/v1/pages/" + url.PathEscape(d.Slug)
-		p, e := v.object(base)
-		id := ""
-		if e == nil {
-			var nodes []verifyObject
-			nodes, e = v.list(base+"/design", "nodes")
-			if len(nodes) > 0 {
-				id = vfString(p, "id")
-			}
-		}
-		v.evidence("showcase."+d.Slug, e, id)
 	}
 }
 

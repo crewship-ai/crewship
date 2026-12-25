@@ -63,6 +63,7 @@ var craftNativeWriteRoutes = map[string]craftLeaseClass{
 	"POST /api/v1/pages/{slug}/craft/sessions":                      craftNoDocumentWrite,
 	"POST /api/v1/pages/{slug}/craft/sessions/reauthorize":          craftNoDocumentWrite,
 	"POST /api/v1/pages/{slug}/craft/tasks":                         craftNoDocumentWrite,
+	"PUT /api/v1/pages/{slug}/craft/agent-access":                   craftNoDocumentWrite, // the owner's switch for the agent's edits; TestCraftAgentEditsAreTheOwnersChoiceOnly
 	"POST /api/v1/pages/{slug}/craft/tasks/cancel":                  craftNoDocumentWrite,
 }
 

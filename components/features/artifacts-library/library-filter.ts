@@ -2,7 +2,7 @@ import { LIBRARY_KINDS, repeatedSeries, type LibraryItem } from "./library-items
 import { needsAttention as attentionRule } from "./attention"
 import { KIND_ORDER, KINDS, kindOf, type ArtifactKind } from "./kinds"
 
-/** The places the panel offers. Empty, Clean up, Test items and Archive only show; changes go through a previewed bulk action, and nothing is deleted. */
+/** The places the panel offers. Empty, Clean up, Test items and Archive only show; changes go through a previewed bulk action, and only Archive offers deletion. */
 export type LibraryView = "home" | "all" | "attention" | "opened" | "mine" | "favorites" | "empty" | "series" | "test" | "archive"
 
 /** What only this person knows: when they last opened each item, what they starred and what they made here. Kept per user. */
@@ -35,6 +35,8 @@ export interface LibraryFilters {
   access: Access[]
   version: VersionState[]
   owners: string[]
+  /** Only what is recorded as created by an agent; the rest is of unknown origin, so there is no opposite. */
+  byAgent?: boolean
   /** A folder slug, "" for Unfiled, or null for every folder. */
   folder: string | null
 }
@@ -113,12 +115,13 @@ function matchesIs(item: LibraryItem, is: string): boolean {
     case "shared": return versionOf(item) === "shared"
     case "unshared": case "draft": return versionOf(item) === "unshared"
     case "empty": return item.empty
+    case "agent": return item.createdByAgent === true
     default: return true
   }
 }
 
 /** Every filter but the view; facet counts use it with their own facet left out. */
-export function matches(item: LibraryItem, filters: LibraryFilters, skip?: "kinds" | "access" | "version" | "owners"): boolean {
+export function matches(item: LibraryItem, filters: LibraryFilters, skip?: "kinds" | "access" | "version" | "owners" | "agent"): boolean {
   const query = parseQuery(filters.q)
   if (query.text && !item.name.toLowerCase().includes(query.text) && !item.slug.toLowerCase().includes(query.text)) return false
   if ((query.kinds.length || query.dataApps) && !query.kinds.includes(uiKind(item)) && !(query.dataApps && kindOf(item).data)) return false
@@ -128,6 +131,7 @@ export function matches(item: LibraryItem, filters: LibraryFilters, skip?: "kind
   if (skip !== "access" && filters.access.length && !filters.access.includes(item.private ? "private" : "open")) return false
   if (skip !== "version" && filters.version.length && !filters.version.includes(versionOf(item))) return false
   if (skip !== "owners" && filters.owners.length && !filters.owners.includes(ownerKey(item))) return false
+  if (skip !== "agent" && filters.byAgent && !item.createdByAgent) return false
   if (filters.folder !== null && (item.folder?.slug ?? "") !== filters.folder) return false
   return true
 }
@@ -182,6 +186,7 @@ export interface FacetCounts {
   access: [Access, number][]
   version: [VersionState, number][]
   owners: [string, number][]
+  byAgent: number
 }
 
 /** Counts over the view with every other facet applied, so a value's count is what choosing it would show. */
@@ -201,6 +206,7 @@ export function facetCounts(items: LibraryItem[], filters: LibraryFilters, perso
     access: (["open", "private"] as const).map(key => [key, access.get(key) ?? 0] as [Access, number]),
     version: (["shared", "unshared", "unversioned"] as const).map(key => [key, version.get(key) ?? 0] as [VersionState, number]).filter(([key, n]) => n > 0 || filters.version.includes(key)),
     owners: [...owners.entries()].sort((a, b) => b[1] - a[1]),
+    byAgent: base.filter(item => item.createdByAgent && matches(item, filters, "agent")).length,
   }
 }
 
@@ -223,12 +229,13 @@ export function serverCatalogParams(filters: LibraryFilters, sort: SortKey): URL
   if (query.text) params.set("q", query.text)
   if (filters.access.length) params.set("access", filters.access.join(","))
   if (filters.version.length) params.set("version", filters.version.join(","))
+  if (filters.byAgent) params.set("created_by_agent", "only")
   if (filters.folder !== null) params.set("folder", filters.folder === "" ? UNFILED : filters.folder)
   return params
 }
 
 export const activeFacetCount = (filters: LibraryFilters) =>
-  filters.kinds.length + filters.access.length + filters.version.length + filters.owners.length + (filters.folder !== null ? 1 : 0)
+  filters.kinds.length + filters.access.length + filters.version.length + filters.owners.length + (filters.byAgent ? 1 : 0) + (filters.folder !== null ? 1 : 0)
 
 const VIEWS: readonly LibraryView[] = ["home", "all", "attention", "opened", "mine", "favorites", "empty", "series", "test", "archive"]
 const UNFILED = "~unfiled"
@@ -237,13 +244,14 @@ const list = (value: string | null) => (value ? value.split(",").map(entry => en
 /** The filters as URL parameters, so a view survives reload and can be shared. Defaults are left out. */
 export function filtersToParams(filters: LibraryFilters, params: URLSearchParams = new URLSearchParams()): URLSearchParams {
   const next = new URLSearchParams(params)
-  for (const key of ["view", "q", "kind", "access", "version", "owner", "folder"]) next.delete(key)
+  for (const key of ["view", "q", "kind", "access", "version", "owner", "created_by", "folder"]) next.delete(key)
   if (filters.view !== EMPTY_FILTERS.view) next.set("view", filters.view)
   if (filters.q) next.set("q", filters.q)
   if (filters.kinds.length) next.set("kind", filters.kinds.join(","))
   if (filters.access.length) next.set("access", filters.access.join(","))
   if (filters.version.length) next.set("version", filters.version.join(","))
   if (filters.owners.length) next.set("owner", filters.owners.join(","))
+  if (filters.byAgent) next.set("created_by", "agent")
   if (filters.folder !== null) next.set("folder", filters.folder === "" ? UNFILED : filters.folder)
   return next
 }
@@ -264,6 +272,7 @@ export function filtersFromParams(params: URLSearchParams | null | undefined): L
     access: list(params.get("access")).filter(access => access === "private" || access === "open") as Access[],
     version: list(params.get("version")).filter(version => version === "shared" || version === "unshared" || version === "unversioned") as VersionState[],
     owners: list(params.get("owner")),
+    ...(params.get("created_by") === "agent" ? { byAgent: true } : {}),
     folder: folder === null ? null : folder === UNFILED ? "" : folder,
   }
 }

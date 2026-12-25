@@ -1,0 +1,75 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "mon",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "day": "Mon",
+        "finished": 17,
+        "stopped": 1
+      }
+    },
+    {
+      "id": "tue",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "day": "Tue",
+        "finished": 24,
+        "stopped": 2
+      }
+    },
+    {
+      "id": "wed",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "day": "Wed",
+        "finished": 30,
+        "stopped": 1
+      }
+    },
+    {
+      "id": "thu",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "day": "Thu",
+        "finished": 21,
+        "stopped": 3
+      }
+    },
+    {
+      "id": "fri",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "day": "Fri",
+        "finished": 32,
+        "stopped": 2
+      }
+    },
+    {
+      "id": "sat",
+      "ifVersion": 0,
+      "value": {
+        "order": 6,
+        "day": "Sat",
+        "finished": 8,
+        "stopped": 0
+      }
+    },
+    {
+      "id": "sun",
+      "ifVersion": 0,
+      "value": {
+        "order": 7,
+        "day": "Sun",
+        "finished": 7,
+        "stopped": 0
+      }
+    }
+  ]
+}

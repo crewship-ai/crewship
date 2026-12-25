@@ -1,21 +1,25 @@
 "use client"
 
 import * as React from "react"
+import type { EarlyOpen } from "./native-early-open"
 import { createNativeDocumentClient, type NativeDocumentClient, type NativeDocumentSnapshot } from "@/lib/mooring/native-document-client"
 import { FileNeedsEdit } from "./file-needs-edit"
 import { verifyEditorHello } from "@/lib/mooring/channel"
 import { craftApp, craftFileKind } from "@/lib/mooring/craft-apps"
 import { NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
 import { NativeSaveError } from "@/lib/mooring/single-editor-save"
-import { createEditorFrame } from "./workbook-editor-host"
+import { createAgentVersionPace } from "./agent-version-pace"
+import { craftActivitySaved, useCraftAgentLabel } from "@/lib/craft-agent-activity"
+import { createEditorFrame, editorFrameSupported } from "./workbook-editor-host"
 import { nativeCraftFrameURL, type NativeCraftHostStatus, type NativeLeaveOutcome } from "./native-craft-editor-host"
 import { useLeaveGuard } from "@/lib/editor-lifecycle/use-leave-guard"
-import { confirmStopEditingUnsaved, confirmTakeOverUnsaved } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
+import { confirmFirstFileSave, confirmStopEditingUnsaved, confirmTakeOverUnsaved } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
 import { CraftStatusBar, type CraftStatusAction, type CraftStatusTone } from "./craft-status-bar"
 import { Button } from "@/components/ui/button"
 import { subscribeAgentVersions } from "@/lib/mooring/native-agent-version"
 import { fileCraftAgentStep } from "@/lib/mooring/file-craft-agent-handoff"
-import { AGENT_LEASE_HOLD_OFF_MS, decideCraftAgentLeaseWanted, subscribeCraftAgentLeaseWanted, type CraftAgentLeaseWanted } from "@/lib/mooring/craft-agent-tools"
+import { NativeCraftVersionHistory } from "./native-craft-version-history"
+import { AGENT_LEASE_HOLD_OFF_MS, decideCraftAgentLeaseWanted, subscribeCraftAgentLeaseWanted, type CraftAgentLeaseKept, type CraftAgentLeaseWanted } from "@/lib/mooring/craft-agent-tools"
 
 /**
  * The editor of a Craft file application (PDF, CAD, FigCraft). Each version is the application's
@@ -62,6 +66,31 @@ async function contentHash(bytes: Uint8Array): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice()))
   return "sha256:" + Array.from(digest, b => b.toString(16).padStart(2, "0")).join("")
 }
+/** Hands bytes to the person as a file; the name is the app's, so only its last part and safe characters stay. */
+function downloadFile(name: string, bytes: Uint8Array, mediaType = "application/octet-stream") {
+  const url = URL.createObjectURL(new Blob([bytes.slice()], { type: mediaType }))
+  const a = document.createElement("a"); a.href = url; a.download = name.replace(/^.*[\\/]/, "").replace(/[\u0000-\u001f:*?"<>|]/g, "_") || "document"; a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+/** A download's file name: the document's own name with the file's extension once. A name can hold a slash; a file name can't. */
+export function craftDownloadName(name: string | undefined, extension: string, suffix = ""): string {
+  const clean = (name ?? "").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim()
+  const stem = clean.toLowerCase().endsWith(`.${extension}`) ? clean.slice(0, -extension.length - 1).trim() : clean
+  return `${Array.from(stem).slice(0, 120).join("") || "document"}${suffix}.${extension}`
+}
+/** Opening takes this long before the page says what it waits for, and then before it offers a reload. */
+const OPEN_SLOW_MS = 4_000
+const OPEN_STUCK_MS = 60_000
+/** The app says it took a document, not that it drew it: the view before stays this much longer. */
+const DRAW_MS = 300
+/** An app that never says it took the document is shown after this long all the same. */
+const OPENED_WAIT_MS = 10_000
+/** The same for the first document, where the wait would only hide an app that is already there. */
+const FIRST_DRAW_MS = 1_500
+/** A larger file is closed before its next version opens, so the browser never holds it twice. */
+const KEEP_VIEW_MAX_BYTES = 8 * 1024 * 1024
+/** How long the editor has to start a slide show. */
+const SHOW_START_MS = 10_000
 /** How long leaving waits for a save or a take-over already on its way: a whole save. */
 const LEAVE_SETTLE_MS = 70_000
 const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("")
@@ -84,14 +113,25 @@ export function statusTone(phase: Phase, holder: Holder | null): CraftStatusTone
   return "editing"
 }
 
-export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSaved, onStatus, leaveRef }: { workspaceId: string; pageId: string; applicationId: string
+export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileName, onSaved, onStatus, leaveRef, placeHistory, earlyOpen, openingShown = false }: { workspaceId: string; pageId: string; applicationId: string
+  /** The opening the surroundings already started for this document; the first start continues it. */
+  earlyOpen?: EarlyOpen
+  /** The surroundings show the opening, so this host does not say "Connecting…" under it. */
+  openingShown?: boolean
+  /** The document's name, or the chat file's: what a download is called. */
+  fileName?: string
   /** Runs once the server confirmed a save, with the new version. */
   onSaved?: (version: string) => void
   /** The save and lock state, in the shape Sheet and Word report it. */
   onStatus?: (status: NativeCraftHostStatus) => void
   /** Filled with the leave routine, answering what leaving came to (released, kept…). */
-  leaveRef?: React.MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null> }) {
+  leaveRef?: React.MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>
+  /** Puts the version history in its place, e.g. a drawer tab. Without it the history opens above the editor. */
+  placeHistory?: (history: React.ReactNode) => React.ReactNode }) {
   const app = craftApp(applicationId)
+  // A rename reaches the next download without opening the document again.
+  const nameRef = React.useRef(fileName)
+  React.useEffect(() => { nameRef.current = fileName }, [fileName])
   const savedSink = React.useRef(onSaved)
   React.useEffect(() => { savedSink.current = onSaved }, [onSaved])
   const statusSink = React.useRef(onStatus)
@@ -102,6 +142,14 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
   const [error, setError] = React.useState<string>()
   const [fatal, setFatal] = React.useState<string>()
   // Read or Comment only: the server does not give this person the file.
+  // Opening takes long: the browser downloads the application, some 10 to 20 MB the first time.
+  const [slow, setSlow] = React.useState<"slow" | "stuck">()
+  const [drawn, setDrawn] = React.useState(false)
+  React.useEffect(() => {
+    if (phase !== "connecting" || fatal) return
+    const timers = [setTimeout(() => setSlow("slow"), OPEN_SLOW_MS), setTimeout(() => setSlow("stuck"), OPEN_STUCK_MS)]
+    return () => { timers.forEach(clearTimeout); setSlow(undefined) }
+  }, [phase, fatal])
   const [needsEdit, setNeedsEdit] = React.useState(false)
   const [canTake, setCanTake] = React.useState(false)
   const [extension, setExtension] = React.useState<string>()
@@ -111,15 +159,25 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
   const [canEdit, setCanEdit] = React.useState(false)
   const [version, setVersion] = React.useState<string>()
   const [savedVersion, setSavedVersion] = React.useState<string>()
+  // A slide show runs in the editor; `canPresent` once the document is open in it.
+  const stage = React.useRef<HTMLDivElement>(null)
+  const [presenting, setPresenting] = React.useState(false)
+  const [canPresent, setCanPresent] = React.useState(false)
   // Stop editing is on its way: waiting for a save, asking, or releasing.
   const [stopping, setStopping] = React.useState(false)
+  const [restoring, setRestoring] = React.useState(false)
   // An agent waits for the lease this person edits under; `waiting`: hand over once the app's save is in.
   const [handover, setHandover] = React.useState<{ name: string; waiting: boolean }>()
   // The version the editor frame was given (an agent's version shows here once its fresh frame opened it),
-  // and a line about an agent's version: waiting for the person's save, or now shown.
+  // and a line about an agent's version: waiting for the person's save, or now shown. A show or a
+  // download that failed says so there too: the document's own state did not change.
   const [shownVersion, setShownVersion] = React.useState<string>()
   const [agentNote, setAgentNote] = React.useState<string>()
-  const control = React.useRef<{ take: () => void; release: () => void; download: () => void; handOver: () => void; keepEditing: () => void } | null>(null)
+  // What the agent changed in the version that is on its way here.
+  const [agentSaved, setAgentSaved] = React.useState<string>()
+  const agentLabel = useCraftAgentLabel(pageId, applicationId, agentSaved)
+  const control = React.useRef<{ take: () => void; release: () => void; download: () => void; original: () => void; present: () => void; endShow: () => void; handOver: () => void; keepEditing: () => void
+    versions: (signal: AbortSignal) => ReturnType<NativeDocumentClient["versions"]>; restore: (version: string) => void; downloadVersion: (version: string) => void } | null>(null)
   const leave = React.useRef<() => Promise<NativeLeaveOutcome>>(async () => ({ state: "left" }))
   React.useEffect(() => {
     if (!leaveRef) return
@@ -132,17 +190,23 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
 
   React.useEffect(() => {
     if (!app || app.format !== "file" || !host.current) { setFatal("This application cannot be opened here."); return }
+    // Without such a frame the server refuses the editor and the page would connect forever.
+    if (!editorFrameSupported()) { setFatal(`${app.label} documents open in Chrome or Edge on a computer. Open this page there.`); return }
     const lifetime = new AbortController()
     const signal = lifetime.signal
-    const client: NativeDocumentClient = createNativeDocumentClient({ workspaceId, pageId })
+    const started = earlyOpen?.take({ workspaceId, pageId }, signal)
+    const client: NativeDocumentClient = started?.client ?? createNativeDocumentClient({ workspaceId, pageId })
     let dead = false, snapshot: NativeDocumentSnapshot | undefined, sessionId = "", lease: LeaseView | undefined
     let port: MessagePort | undefined, frame: HTMLIFrameElement | null = null, loads = 0, editorReady = false, revision = 0
     let reauthorize: ReturnType<typeof setInterval> | undefined
     // `edits` counts the app's dirty reports, so a confirmed save clears only what it carried.
+    // `refused`: the app counts its last save as done, but no version holds it, so its "clean" is not believed.
+    let refused = false
     let unsaved = false, edits = 0, saving = false, taking = false, releasedGeneration: string | null = null
     // A version an agent saved while the person had unsaved work: shown once that work is saved or given up.
     let agentPending: string | undefined
-    const markDirty = (value: boolean) => { unsaved = value; setDirty(value) }
+    const markDirty = (value: boolean) => { unsaved = value; if (!value) refused = false; setDirty(value) }
+    const keepUnsaved = () => { refused = true; markDirty(true) }
     // A save or a take-over already on its way finishes before leaving or stopping decides; false when it did not in time.
     const settled = async () => {
       const settleBy = Date.now() + LEAVE_SETTLE_MS
@@ -154,29 +218,35 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
     const post = (message: Record<string, unknown>, transfer: Transferable[] = []) => port?.postMessage({ ...message, protocol: 1 }, transfer)
     const writable = () => Boolean(lease && lease.mine && lease.canWrite && lease.generation)
     // Agents waiting for the lease this person holds, from either source: the document stream's
-    // agent_waiting_for_lease (core, KONTRAKT 7a) or the lease's hand-over requests of kind agent. Keyed by
-    // run or request; `kept` are the ones answered Keep editing.
+    // agent_waiting_for_lease (core, KONTRAKT 7a) or the lease's hand-over requests of kind agent. Both
+    // name the run, so one request has one key; the lease generation in it makes the run's next request a new one
+    // once this editor has the lease again. `kept` are the answered ones.
     type Ask = { key: string; name: string; requestId?: string; generation?: string; until?: number }
+    const askKey = (requestId: string, generation: string | null) => `${requestId}@${generation}`
     const streamAsks = new Map<string, Ask>()
     const kept = new Set<string>()
     // Asks the person was shown: those go to the agent only on Save and hand over, never by themselves.
     const asked = new Set<string>()
     let handingOver: string | undefined
     // The lease was handed to an agent by this editor: it takes the lease again after the agent's version or the hold-off.
-    let retakeTimer: ReturnType<typeof setTimeout> | undefined, retakeWanted = false
+    let retakeTimer: ReturnType<typeof setTimeout> | undefined, retakeWanted = false, retakeDue = false, retaking = false
     const currentAsk = (): Ask | undefined => {
       if (!lease || !writable()) return undefined
       const now = Date.now()
-      const asks: Ask[] = [...streamAsks.values(), ...lease.agentAsks.map(a => ({ key: `request:${a.requestId}`, name: a.name, requestId: a.requestId }))]
+      const asks: Ask[] = [...streamAsks.values(), ...lease.agentAsks.map(a => ({ key: askKey(a.requestId, lease!.generation), name: a.name, requestId: a.requestId }))]
       return asks.find(a => !kept.has(a.key) && (a.until === undefined || a.until > now) && (a.generation === undefined || a.generation === lease!.generation))
     }
     // The clean-editor rule (KONTRAKT 7a): with nothing unsaved and no save on its way the lease goes to the agent at
     // once; with unsaved work the person is asked, and nothing of theirs is given up.
+    // Tells the server's log why the agent does not get the lease. Nothing depends on it.
+    const tellKept = (answer: CraftAgentLeaseKept) => {
+      if (lease?.mine && lease.generation) void client.leaseAction("renew", { generation: lease.generation, agent_answer: answer }, signal).catch(() => {})
+    }
     const showAsk = () => {
       const ask = currentAsk()
       if (handingOver && ask?.key !== handingOver) handingOver = undefined
       if (ask && !unsaved && !saving && !asked.has(ask.key)) { handOverNow(ask); return }
-      if (ask) asked.add(ask.key)
+      if (ask && !asked.has(ask.key)) { asked.add(ask.key); tellKept(unsaved ? "unsaved" : "saving") }
       setHandover(ask ? { name: ask.name, waiting: handingOver === ask.key } : undefined)
     }
     const handOverNow = (ask: Ask) => {
@@ -198,29 +268,32 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
           return
         }
         retakeWanted = true
+        retakeDue = false
         clearTimeout(retakeTimer)
-        retakeTimer = setTimeout(retake, AGENT_LEASE_HOLD_OFF_MS)
+        retakeTimer = setTimeout(() => { retakeDue = true; retake() }, AGENT_LEASE_HOLD_OFF_MS)
       }).catch(() => { if (!dead) { kept.delete(ask.key); setError("Handing over did not finish. Try again."); showAsk() } })
     }
     // After a hand-over the person keeps editing here: the lease comes back once it is free, with the newest version.
+    // While the agent still holds it the wish stays, and the lease's next change tries again.
     const retake = () => {
       clearTimeout(retakeTimer)
-      if (dead || !retakeWanted || lease?.mine || unsaved || saving || taking) return
-      retakeWanted = false
+      if (dead || !retakeWanted || lease?.mine || unsaved || saving || taking || retaking) return
+      retaking = true
       void client.leaseAction("acquire", {}, signal).then(async raw => {
         const view = leaseView(raw)
         if (dead) return
         if (view.mine) {
+          retakeWanted = false
           const next = await client.read(signal)
           if (dead) return
           if (snapshot && BigInt(next.version) > BigInt(snapshot.version) && !unsaved) { snapshot = next; setVersion(next.version); setSavedVersion(next.version); sendOpen() }
         }
         showLease(view)
-      }).catch(() => {})
+      }).catch(() => {}).finally(() => { retaking = false })
     }
     const onLeaseWanted = (event: CraftAgentLeaseWanted) => {
       if (dead) return
-      const key = `run:${event.runId}`
+      const key = askKey(`agent:${event.runId}`, event.generation)
       if (decideCraftAgentLeaseWanted(event, { generation: lease?.generation ?? undefined, dirty: unsaved, saving }) === "stale") return
       streamAsks.set(key, { key, name: event.agentName, generation: event.generation, until: event.until })
       // The agent stops waiting at `until`: the prompt goes then.
@@ -239,16 +312,83 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
     // An app opens a document once per instance: CAD adds a second drawing on a second open, so a later
     // version (take over, stop editing, an agent's version) goes to a fresh instance of the editor instead.
     let opened = false
+    // The frame shown until the next one has drawn its version. It has no port any more and takes no input.
+    let outgoing: HTMLIFrameElement | undefined, openRequest: string | undefined, swapTimer: ReturnType<typeof setTimeout> | undefined
+    let shownBytes = 0
+    // The first document: whoever covers the opening uncovers it once the app has drawn it.
+    let drawnOnce = false, firstRequest: string | undefined, drawnTimer: ReturnType<typeof setTimeout> | undefined
+    // The newest version that waits for a pause.
+    let paused: string | undefined
+    const pace = createAgentVersionPace()
+    // Said once that version is in view, not while it opens.
+    let shownNote: string | undefined
+    const showFrame = () => {
+      clearTimeout(swapTimer)
+      openRequest = undefined
+      if (dead || !frame || !snapshot) return
+      const replaced = outgoing !== undefined
+      if (outgoing) {
+        const focused = document.activeElement === outgoing
+        outgoing.remove()
+        outgoing = undefined
+        frame.style.opacity = ""
+        frame.removeAttribute("inert")
+        if (focused) frame.focus({ preventScroll: true })
+      }
+      shownBytes = snapshot.bytes.byteLength
+      if (paused === undefined || BigInt(paused) <= BigInt(snapshot.version)) setAgentSaved(undefined)
+      if (replaced) pace.opened()
+      setShownVersion(snapshot.version)
+      if (shownNote) setAgentNote(shownNote)
+      shownNote = undefined
+      connectShow()
+    }
+    // The slide show has a port of its own, so nothing on it can reach the document.
+    let showPort: MessagePort | undefined, showTimer: ReturnType<typeof setTimeout> | undefined
+    const showOver = () => {
+      clearTimeout(showTimer)
+      setPresenting(false)
+      if (document.fullscreenElement && document.fullscreenElement === stage.current) void document.exitFullscreen().catch(() => {})
+    }
+    const closeShow = () => { showPort?.close(); showPort = undefined; setCanPresent(false); showOver() }
+    const connectShow = () => {
+      if (!app.presents || showPort || !frame?.contentWindow) return
+      const channel = new MessageChannel()
+      showPort = channel.port1
+      showPort.onmessage = event => {
+        const m = event.data
+        if (!object(m) || m.protocol !== 1) return
+        if (m.type === "started") clearTimeout(showTimer)
+        if (m.type === "ended") showOver()
+        if (m.type === "failed") { showOver(); setAgentNote("The slide show could not start. Try again.") }
+      }
+      showPort.start()
+      frame.contentWindow.postMessage({ type: `${applicationId}:show-connect`, protocol: 1 }, "*", [channel.port2])
+      setCanPresent(true)
+    }
+    // Esc in full screen belongs to the browser: leaving full screen ends the show.
+    const onFullscreen = () => { if (!document.fullscreenElement) showPort?.postMessage({ type: "end", protocol: 1 }) }
+    if (app.presents) document.addEventListener("fullscreenchange", onFullscreen)
     const mountFrame = (): boolean => {
       if (!snapshot || !host.current) return false
       const src = nativeCraftFrameURL(snapshot, window.location.origin)
       const next = src ? createEditorFrame(document, src, () => { loads++ }) : null
       if (!next) return false
       port?.close()
+      closeShow()
       port = undefined; editorReady = false; loads = 0; opened = false
       next.title = `${app.label} editor`
+      clearTimeout(swapTimer)
+      // A frame that is itself still hidden goes; the one the person sees stays until the newest is drawn.
+      if (frame && !outgoing && shownBytes > 0 && Math.max(shownBytes, snapshot.bytes.byteLength) <= KEEP_VIEW_MAX_BYTES) outgoing = frame
       frame = next
-      host.current.replaceChildren(next)
+      if (outgoing) {
+        outgoing.setAttribute("inert", "")
+        // Opacity, not visibility: a hidden frame stops rendering (#5060).
+        next.style.opacity = "0"
+        next.setAttribute("inert", "")
+        host.current.replaceChildren(outgoing, next)
+      } else host.current.replaceChildren(next)
       return true
     }
     const sendOpen = () => {
@@ -258,17 +398,39 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
       opened = true
       const kind = craftFileKind(app, snapshot.bytes)
       const bytes = snapshot.bytes.slice()
-      post({ type: "open", requestId: requestId(), name: `document.${snapshot.fileFormat ?? kind?.extension ?? "bin"}`, bytes: bytes.buffer }, [bytes.buffer])
-      setShownVersion(snapshot.version)
+      const request = requestId()
+      post({ type: "open", requestId: request, name: craftDownloadName(nameRef.current, snapshot.fileFormat ?? kind?.extension ?? "bin"), bytes: bytes.buffer }, [bytes.buffer])
+      if (!drawnOnce) { drawnOnce = true; firstRequest = request; drawnTimer = setTimeout(() => setDrawn(true), FIRST_DRAW_MS) }
+      if (outgoing) { openRequest = request; clearTimeout(swapTimer); swapTimer = setTimeout(showFrame, OPENED_WAIT_MS) } else showFrame()
       post({ type: "set-access", requestId: requestId(), readOnly: !writable() })
       setPhase(writable() ? "editing" : "viewing")
     }
-    const save = async (bytes: Uint8Array, id?: string) => {
+    // One save at a time: a save that arrives while the person is asked or an earlier one is on its way
+    // waits here, the newest replacing an older one.
+    let asking = false
+    type WaitingSave = { bytes: Uint8Array; id?: string; carried: number }
+    let waiting: WaitingSave | undefined
+    const takeWaiting = () => { const next = waiting; waiting = undefined; return next }
+    const save = async (bytes: Uint8Array, id?: string, carried = edits) => {
       if (!snapshot || !lease?.generation || !writable()) { post({ type: "save-refused", ...(id ? { id } : {}) }); return }
-      if (!craftFileKind(app, bytes)) { setPhase("failed"); setError(`Not saved: the app did not produce a ${app.label} file.`); return }
+      if (!craftFileKind(app, bytes)) { keepUnsaved(); setPhase("failed"); setError(app.refusedKind ?? `Not saved: the app did not produce a ${app.label} file.`); return }
+      if (asking || saving) { waiting = { bytes, id, carried }; return }
+      if (app.firstSave && snapshot.version === "1") {
+        const base = snapshot.version
+        // Before the first wait: the app reports itself saved right after it hands the file over.
+        keepUnsaved()
+        asking = true
+        const yes = await contentHash(snapshot.bytes) === app.firstSave.blank || await confirmFirstFileSave(app.label, app.firstSave)
+        asking = false
+        // Yes is about the presentation as it is now, so the newest file goes; Not now drops them all.
+        const newer = takeWaiting()
+        if (dead || !yes) return
+        if (newer) ({ bytes, id, carried } = newer)
+        if (snapshot.version !== base) { setPhase("failed"); setError("Not saved: the document changed since you opened it. Reload to continue."); return }
+        if (!writable()) { setPhase("failed"); setError("Not saved: your edit access ended. Take over editing, then save again."); return }
+      }
       setPhase("saving"); setError(undefined)
       saving = true
-      const carried = edits
       try {
         const value = await client.save({ workspaceId, pageId, applicationId, enginePin: snapshot.enginePin, baseVersion: snapshot.version, generation: lease.generation, sessionId, editorRevision: String(++revision), bytes, contentHash: await contentHash(bytes) }, signal)
         if (!object(value) || typeof value.version !== "string" || !/^[1-9]\d{0,18}$/.test(value.version)) throw Error("invalid_receipt")
@@ -276,49 +438,71 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
         if (id) post({ type: "saved", id })
         setPhase("saved")
         setVersion(value.version); setSavedVersion(value.version)
+        refused = false
         if (edits === carried) markDirty(false)
         savedSink.current?.(value.version)
       } catch (cause) {
         if (dead) return
         const reason = cause instanceof NativeSaveError ? cause.message : ""
         setPhase("failed")
-        markDirty(true)
+        keepUnsaved()
+        waiting = undefined
         setError(/conflict|moved/.test(reason) ? "Not saved: the document changed since you opened it. Reload to continue." : /revoked/.test(reason) ? "Not saved: your edit access ended." : /quota|too_large|headroom/.test(reason) ? "Not saved: the file is too large for the space left." : "Not saved. Try saving again.")
       } finally {
         saving = false
+        const next = dead ? undefined : takeWaiting()
+        const more = next && !(next.bytes.length === bytes.length && next.bytes.every((b, i) => b === bytes[i])) ? next : undefined
+        if (more) void save(more.bytes, more.id, more.carried)
         // A version an agent saved meanwhile is shown once the person's work is saved; the save a hand-over
         // waited for is in, so the lease goes to the agent (a failed save leaves the work unsaved, nothing moves).
-        if (!dead && agentPending && !unsaved) void takeAgentVersion(agentPending)
-        if (!dead && handingOver && !unsaved) { const ask = currentAsk(); if (ask?.key === handingOver) handOverNow(ask) }
+        if (!dead && !more && agentPending && !unsaved) void takeAgentVersion(agentPending)
+        if (!dead && !more && handingOver && !unsaved) { const ask = currentAsk(); if (ask?.key === handingOver) handOverNow(ask) }
       }
     }
     // An agent saved a version (lease hand-off): a clean editor opens it whole, the way taking over
     // editing does; unsaved work in the app is never replaced, the version waits for it.
-    const takeAgentVersion = async (version: string) => {
+    const takeAgentVersion = async (version: string, afterPause = false): Promise<void> => {
       const step = fileCraftAgentStep(version, { shownVersion: snapshot?.version, dirty: unsaved, saving })
+      if (step !== "reload" && paused === undefined && !outgoing) setAgentSaved(undefined)
       if (step === "ignore") { if (agentPending === version) agentPending = undefined; return }
       if (step === "defer") { agentPending = version; setAgentNote(FILE_HANDOVER.agentWaiting); return }
       agentPending = undefined
+      // Versions one right after another open together, as the newest; a person who waits to edit again does not wait.
+      if (!afterPause && !retakeWanted && pace.recent()) {
+        const waiting = paused !== undefined
+        if (!waiting || BigInt(version) > BigInt(paused!)) paused = version
+        if (waiting) return
+        await pace.settled(signal)
+        const newest = paused!
+        paused = undefined
+        if (!dead) await takeAgentVersion(newest, true)
+        return
+      }
+      pace.opened()
       try {
         const next = await client.read(signal)
-        if (dead || !snapshot || unsaved || saving || BigInt(next.version) <= BigInt(snapshot.version)) return
+        if (dead || !snapshot || unsaved || saving || BigInt(next.version) <= BigInt(snapshot.version)) { if (!dead) setAgentSaved(undefined); return }
         snapshot = next
         setVersion(next.version); setSavedVersion(next.version)
-        setAgentNote(FILE_HANDOVER.agentShown(next.version))
+        shownNote = FILE_HANDOVER.agentShown(next.version)
         sendOpen()
         // The agent's version is in: the person takes the lease back (after a hand-over from this editor).
-        if (retakeWanted) retake()
-      } catch { if (!dead) setError("The agent's change could not be opened here. Reload the page to see it.") }
+        if (retakeWanted) { retakeDue = true; retake() }
+      } catch { if (!dead) { setAgentSaved(undefined); setError("The agent's change could not be opened here. Reload the page to see it.") } }
     }
     const onPort = (event: MessageEvent) => {
       const m = event.data
       if (!object(m) || m.protocol !== 1 || typeof m.type !== "string") return
       if (m.type === "ready") { editorReady = true; sendOpen(); return }
+      if (m.type === "opened" && firstRequest !== undefined && m.requestId === firstRequest) { firstRequest = undefined; clearTimeout(drawnTimer); drawnTimer = setTimeout(() => setDrawn(true), DRAW_MS); return }
+      if (m.type === "opened" && openRequest !== undefined && m.requestId === openRequest) { openRequest = undefined; clearTimeout(swapTimer); swapTimer = setTimeout(showFrame, DRAW_MS); return }
+      if (m.type === "save" && m.bytes instanceof ArrayBuffer && app.copies && m.saveAs === true) { downloadFile(typeof m.name === "string" ? m.name : "document", new Uint8Array(m.bytes)); return }
       if (m.type === "save" && m.bytes instanceof ArrayBuffer) { void save(new Uint8Array(m.bytes), typeof m.id === "string" ? m.id : undefined); return }
+      if (m.type === "save-refused" && m.reason === "too_large" && writable()) { keepUnsaved(); setPhase("failed"); setError("Not saved: the file is over 32 MiB."); return }
       if (m.type === "save-refused") { setPhase("viewing"); return }
       // Only the lease holder's changes can be saved; a viewer's pointer changes never count as unsaved work.
       if (m.type === "dirty" && m.dirty === true && writable()) { edits++; markDirty(true); setPhase(p => p === "saving" ? p : "editing"); if (!agentPending) setAgentNote(undefined) }
-      if (m.type === "dirty" && m.dirty === false && !saving) { markDirty(false); if (agentPending) void takeAgentVersion(agentPending) }
+      if (m.type === "dirty" && m.dirty === false && !saving && !refused) { markDirty(false); if (agentPending) void takeAgentVersion(agentPending) }
       if (m.type === "failed" && typeof m.error === "string" && !m.error.startsWith("fonts:")) { setPhase("failed"); setError(`The editor reported: ${m.error.slice(0, 200)}`) }
     }
     const onWindow = (event: MessageEvent) => {
@@ -333,25 +517,40 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
       frame.contentWindow!.postMessage({ type: `${applicationId}:connect`, protocol: 1 }, "*", [channel.port2])
     }
     window.addEventListener("message", onWindow)
-    const unsubscribeAgent = subscribeAgentVersions(pageId, event => { if (!dead) void takeAgentVersion(event.version) })
+    const unsubscribeAgent = subscribeAgentVersions(pageId, event => {
+      if (dead) return
+      pace.saved()
+      if (event.craft && !unsaved && !saving && (!snapshot || BigInt(event.version) > BigInt(snapshot.version))) setAgentSaved(craftActivitySaved(event.craft))
+      void takeAgentVersion(event.version)
+    })
     const unsubscribeLeaseWanted = subscribeCraftAgentLeaseWanted(pageId, onLeaseWanted)
 
     void (async () => {
       try {
-        const admission = await client.open(signal)
+        const admission = await (started?.admission ?? client.open(signal))
         if (admission.applicationId !== applicationId) throw Error("application_mismatch")
         sessionId = admission.sessionId
-        snapshot = await client.read(signal)
+        // Asked together; a refused read is what the person is told, whichever answer comes first.
+        const asked = client.lease(signal)
+        asked.catch(() => {})
+        snapshot = await (started?.snapshot ?? client.read(signal))
         setVersion(snapshot.version)
         setExtension(snapshot.fileFormat ?? craftFileKind(app, snapshot.bytes)?.extension)
-        let view = leaseView(await client.lease(signal))
+        let view = leaseView(await asked)
         if (view.canEdit && !view.holder) view = leaseView(await client.leaseAction("acquire", {}, signal).catch(() => client.lease(signal)))
         lease = view
         showAsk()
         setHolder(view.holder); setCanTake(view.canEdit && !view.mine); setMine(view.mine); setCanEdit(view.canEdit)
         void client.events(signal, (event) => {
           if (dead) return
-          if (event === "lease") void client.lease(signal).then(raw => showLease(leaseView(raw))).catch(() => {})
+          if (event === "lease") void client.lease(signal).then(raw => {
+            if (dead) return
+            const view = leaseView(raw)
+            showLease(view)
+            // Another person took over since: this editor stops waiting for the lease.
+            if (view.holder && !view.mine && view.holder.kind !== "agent") retakeWanted = false
+            if (retakeWanted && retakeDue && !view.holder) retake()
+          }).catch(() => {})
           if (event === "session_retired") stop("The editing session ended. Reload the page to continue.")
         }).catch(() => { if (!dead) stop(typeof navigator !== "undefined" && navigator.onLine === false ? "Offline · the connection was lost. Reload the page when the network is back." : "The connection was closed. Reload the page to continue.") })
         reauthorize = setInterval(() => { void client.reauthorize(signal).catch(() => stop("Editor access was not confirmed.")) }, NATIVE_REAUTHORIZE_INTERVAL_MS)
@@ -404,22 +603,75 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
       handOver: () => {
         const ask = currentAsk()
         if (!ask) return
-        if (unsaved || saving) { handingOver = ask.key; showAsk(); return }
+        if (unsaved || saving) { handingOver = ask.key; tellKept("save_first"); showAsk(); return }
         handOverNow(ask)
       },
       keepEditing: () => {
         const ask = currentAsk()
-        if (ask) kept.add(ask.key)
+        if (ask) { kept.add(ask.key); tellKept("keep_editing") }
         handingOver = undefined
         showAsk()
       },
       download: () => {
         if (!snapshot) return
         const kind = craftFileKind(app, snapshot.bytes)
-        const url = URL.createObjectURL(new Blob([snapshot.bytes.slice()], { type: kind?.mediaType ?? "application/octet-stream" }))
-        const a = document.createElement("a"); a.href = url; a.download = `document.${snapshot.fileFormat ?? kind?.extension ?? "bin"}`; a.click()
-        setTimeout(() => URL.revokeObjectURL(url), 1000)
+        downloadFile(craftDownloadName(nameRef.current, snapshot.fileFormat ?? kind?.extension ?? "bin"), snapshot.bytes, kind?.mediaType)
       },
+      original: () => {
+        void client.version("1", signal).then(first => {
+          const kind = craftFileKind(app, first.bytes)
+          if (!dead) downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", " (original)"), first.bytes, kind?.mediaType)
+        }).catch(() => { if (!dead) setAgentNote("Version 1 could not be downloaded. Version history may be turned off in this workspace.") })
+      },
+      versions: asked => client.versions(asked),
+      downloadVersion: target => {
+        void client.version(target, signal).then(old => {
+          const kind = craftFileKind(app, old.bytes)
+          if (!dead) downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", ` (version ${target})`), old.bytes, kind?.mediaType)
+        }).catch(() => { if (!dead) setAgentNote(`Version ${target} could not be downloaded. Try again.`) })
+      },
+      // Brings an old version back as a new one, then opens it. Never over changes the app has not saved.
+      restore: target => {
+        const generation = lease?.generation
+        if (!snapshot || !generation || !writable() || unsaved || saving || taking || asking) return
+        const from = snapshot
+        taking = true; setRestoring(true); setAgentNote(undefined)
+        post({ type: "set-access", requestId: requestId(), readOnly: true })
+        void (async () => {
+          let restored: string
+          try {
+            restored = (await client.restore({ workspaceId, pageId, applicationId, enginePin: from.enginePin, sessionId, generation, baseVersion: from.version, targetVersion: target }, signal)).version
+          } catch { if (!dead) setAgentNote(`Version ${target} was not restored. Nothing changed. Reload the page and try again.`); return }
+          if (dead) return
+          savedSink.current?.(restored)
+          const changed = `Version ${target} is restored as version ${restored}.`
+          try {
+            const next = await client.read(signal)
+            if (dead) return
+            if (unsaved) { setPhase("failed"); setError(`${changed} Changes made meanwhile are not part of it. Reload to see it.`); return }
+            snapshot = next
+            setVersion(next.version); setSavedVersion(next.version); setError(undefined)
+            sendOpen()
+            setAgentNote(changed)
+          } catch { if (!dead) { setPhase("failed"); setError(`${changed} Reload to see it.`) } }
+        })().finally(() => {
+          taking = false
+          if (dead) return
+          setRestoring(false)
+          if (lease) showLease(lease)
+        })
+      },
+      present: () => {
+        if (!showPort) return
+        setAgentNote(undefined); setPresenting(true)
+        // A phone may have no full screen for a part of a page; the stage then covers the window.
+        void stage.current?.requestFullscreen?.().catch(() => {})
+        frame?.focus()
+        showPort.postMessage({ type: "start", protocol: 1 })
+        clearTimeout(showTimer)
+        showTimer = setTimeout(() => { showOver(); setAgentNote("The slide show could not start. Try again.") }, SHOW_START_MS)
+      },
+      endShow: () => { showPort?.postMessage({ type: "end", protocol: 1 }); showOver() },
     }
     // Back inside Crewship: a save on its way finishes first. Changes the app has not saved keep the editor open,
     // since the app can't be asked to save from here; leaving anyway is the person's choice, and the lease then
@@ -460,6 +712,10 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
       unsubscribeAgent()
       unsubscribeLeaseWanted()
       clearTimeout(retakeTimer)
+      clearTimeout(swapTimer)
+      clearTimeout(drawnTimer)
+      document.removeEventListener("fullscreenchange", onFullscreen)
+      closeShow()
       port?.close()
       lifetime.abort()
       if (!held) client.close()
@@ -468,14 +724,20 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
   }, [workspaceId, pageId, applicationId]) // eslint-disable-line react-hooks/exhaustive-deps -- app derives from applicationId
 
   React.useEffect(() => {
-    statusSink.current?.({ ready: phase !== "connecting" && !fatal, phase, savedVersion, dirty, canEdit, editing: mine && phase !== "viewing" && phase !== "connecting",
+    statusSink.current?.({ ready: phase !== "connecting" && !fatal, ...(!fatal && !drawn ? { opening: phase === "connecting" && slow ? "noted" as const : true } : {}), phase, savedVersion, dirty, canEdit, editing: mine && phase !== "viewing" && phase !== "connecting",
       holder: holder ? { kind: holder.kind === "agent" ? "agent" : "human", name: holder.display_name } : null, holderIsMe: mine, openProposals: 0, recoveredDrafts: 0, version })
-  }, [phase, fatal, savedVersion, dirty, canEdit, mine, holder, version])
+  }, [phase, fatal, drawn, slow, savedVersion, dirty, canEdit, mine, holder, version])
 
   const actions: CraftStatusAction[] = []
   if (canTake) actions.push({ key: "take", label: holder ? "Take over" : "Edit", variant: "primary", onClick: () => control.current?.take() })
   if (phase !== "viewing" && phase !== "connecting") actions.push({ key: "release", label: "Stop editing", variant: "outline", disabled: stopping, onClick: () => control.current?.release() })
+  if (canPresent) actions.push({ key: "present", label: "Present", variant: "outline", disabled: presenting, onClick: () => control.current?.present() })
   if (phase === "failed" && /Reload/.test(error ?? "")) actions.push({ key: "reload", label: "Reload", variant: "outline", onClick: () => window.location.reload() })
+  const history = version && !fatal ? <NativeCraftVersionHistory embedded={Boolean(placeHistory)} place={placeHistory} refreshKey={version}
+    load={async signal => control.current?.versions(signal) ?? null} pending={restoring || phase === "saving"}
+    canRestore={mine && canEdit && !dirty && phase !== "viewing" && phase !== "connecting"}
+    restoreHint={dirty ? "Save your changes in the app before you restore a version." : !canEdit ? "You need permission to edit this document to restore a version." : phase === "connecting" ? "You can restore a version when the document is open." : "Choose Edit to restore a version."}
+    onRestore={target => control.current?.restore(target)} onDownload={target => control.current?.downloadVersion(target)} /> : null
   if (fatal && needsEdit && app) return <FileNeedsEdit label={app.label} />
   if (fatal) return <p role="alert" className="p-4 text-sm text-muted-foreground">{fatal}</p>
   return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden" data-testid="file-craft-editor" data-version={version} data-shown-version={shownVersion}>
@@ -487,9 +749,21 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
         <Button size="sm" variant="outline" onClick={() => control.current?.keepEditing()}>{FILE_HANDOVER.keepEditing}</Button>
       </span>
     </div>}
+    {phase === "connecting" && slow && <div role="status" aria-live="polite" data-testid="file-craft-slow" className="relative z-20 bg-background flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-sm text-muted-foreground">
+      <span>{slow === "slow" ? `Downloading ${app?.label}. This is needed only the first time.` : `${app?.label} is still loading. Check your connection, or try again.`}</span>
+      {slow === "stuck" && <Button size="sm" variant="outline" className="ml-auto" onClick={() => window.location.reload()}>Reload</Button>}
+    </div>}
     {agentNote && !handover && <p role="status" aria-live="polite" data-testid="craft-agent-version-note" className="border-b px-3 py-1.5 text-sm text-muted-foreground">{agentNote}</p>}
-    <CraftStatusBar tone={statusTone(phase, holder)} text={statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole
-      menu={[{ key: "download", label: extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() }]} />
-    <div ref={host} className="relative flex-1" />
+    <CraftStatusBar tone={statusTone(phase, holder)} text={openingShown && phase === "connecting" ? "" : statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole
+      menu={[{ key: "download", label: extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() },
+        ...(app?.firstSave && version && version !== "1" ? [{ key: "original", label: "Download the original (version 1)", onSelect: () => control.current?.original() }] : [])]} />
+    {history}
+    <div ref={stage} data-testid="file-craft-stage" className={presenting ? "fixed inset-0 z-50 flex flex-col bg-black" : "relative flex flex-1 flex-col"}>
+      <div ref={host} className="relative flex-1" />
+      {agentLabel && phase !== "connecting" && !presenting && <div className="pointer-events-none absolute inset-x-2 top-2 z-10 flex justify-center text-sm">
+        <p role="status" data-testid="agent-working" className="max-w-full rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">{agentLabel}</p>
+      </div>}
+      {presenting && <Button size="sm" variant="secondary" className="absolute right-3 top-3 opacity-60 hover:opacity-100 focus-visible:opacity-100" onClick={() => control.current?.endShow()}>End show</Button>}
+    </div>
   </div>
 }

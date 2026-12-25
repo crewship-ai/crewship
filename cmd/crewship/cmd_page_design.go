@@ -40,10 +40,12 @@ func newPageDesignCommand() *cobra.Command {
 		action := action
 		child := &cobra.Command{Use: action + " <slug>", Args: cobra.ExactArgs(1), Short: "Read the Design view or versions permitted by current authority", RunE: func(cmd *cobra.Command, args []string) error {
 			endpoint := "/api/v1/pages/" + pagePathEscape(args[0]) + "/design"
-			if action != "get" {
-				endpoint += "/" + action
-			}
-			if action == "get" {
+			switch action {
+			case "versions":
+				endpoint = "/api/v1/pages/" + pagePathEscape(args[0]) + "/design/versions"
+			case "comments":
+				endpoint = "/api/v1/pages/" + pagePathEscape(args[0]) + "/design/comments"
+			default:
 				version, _ := cmd.Flags().GetInt64("version")
 				if version < 0 || version > 9007199254740991 {
 					return fmt.Errorf("version must be a nonnegative safe integer")

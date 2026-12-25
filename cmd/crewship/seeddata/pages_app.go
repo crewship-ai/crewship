@@ -37,9 +37,41 @@ func operationsPage() PageDef {
 		if v.OnFailure != nil {
 			panel.OnFailure = v.OnFailure
 		}
+		// Somebody presses a button for each reading, so an old one is not late.
+		panel.SLA = "168h"
+		panel.Demo = operationsSamples()[v.ID]
 		p.Panels = append(p.Panels, panel)
 	}
+	p.Panels = append(p.Panels,
+		PagePanelDef{ID: "sample", Schema: "status.v1", Title: "Sample metrics", Icon: "container", Owner: "crew/ops", Producer: "script/demo-fixture", SLA: "8760h", Span: 12, Demo: sampleStatus()},
+		PagePanelDef{ID: "sample-response", Schema: "metric.v1", Title: "Sample response time", Icon: "clock", Owner: "crew/ops", Producer: "script/demo-fixture", SLA: "8760h", Span: 12,
+			Demo: map[string]any{"value": 240, "unit": "ms (sample)", "sparkline": []int{310, 285, 292, 260, 274, 251, 246, 240}}})
 	return p
+}
+
+// operationsSamples fill the live panels until the first real reading. They have
+// the collector's shape, so the App draws both the same way.
+func operationsSamples() map[string]any {
+	row := func(crew, cpu, memory string) map[string]any {
+		return map[string]any{"crew": crew, "container": "sample", "status": "running", "cpu": cpu, "memory": memory}
+	}
+	return map[string]any{
+		"services": map[string]any{"items": []map[string]string{
+			{"name": "Sample result", "state": "ok", "label": "Press Refresh metrics for a real reading. The Operations crew must be running."},
+			{"name": "Crews in workspace", "state": "ok", "label": "3"},
+			{"name": "Running containers", "state": "ok", "label": "3"},
+			{"name": "Ops memory used", "state": "ok", "label": "348 MB"},
+			{"name": "Ops memory limit", "state": "ok", "label": "4096 MB"},
+			{"name": "Ops CPU used", "state": "ok", "label": "0.12 / 2 cores"},
+		}},
+		"memory": sampleMemory(),
+		"fleet": map[string]any{
+			"columns": []map[string]string{{"key": "crew", "label": "Sample crew"}, {"key": "container", "label": "Container"}, {"key": "status", "label": "Status"}, {"key": "cpu", "label": "CPU"}, {"key": "memory", "label": "Memory"}},
+			"rows": []map[string]any{
+				row("Sales & Shipping", "6.4%", "486 MB"), row("Finance & Marketing", "4.1%", "402 MB"), row("Operations", "6.0%", "348 MB"),
+			},
+		},
+	}
 }
 
 func operationsRoutine() RoutineDef {

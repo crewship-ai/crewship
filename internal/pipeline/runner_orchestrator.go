@@ -517,7 +517,7 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	// recordRoutineArtifactRun for which routine runs qualify).
 	capability, endArtifactRun := recordRoutineArtifactRun(ctx, r.db, r.logger, r.journalE, req, info.CrewID, agentID, childRunID, time.Duration(runReq.TimeoutSecs)*time.Second)
 	defer endArtifactRun()
-	runReq.ArtifactRunCapability = capability
+	runReq = runReq.WithArtifactRun(capability)
 	runErr := r.orch.RunAgent(ctx, runReq, finalHandler)
 	recorder.Finish()
 	if terminalErr := r.recordChildTerminal(ctx, childRunID, runErr); terminalErr != nil && runErr == nil {
@@ -542,7 +542,7 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 			// explicit new authorization, so nothing runs the agent twice
 			// from here.
 			r.recordChatTurn(ctx, chatID, agentID, acc.Text(), partAcc.Parts(), promptPersisted)
-			costUSD, tokIn, tokOut := orchestrator.ParseResultUsage(acc.ResultMeta())
+			costUSD, tokIn, tokOut := acc.Usage()
 			return AgentStepResult{
 				Output:     acc.Text(),
 				DurationMs: time.Since(startedAt).Milliseconds(),
@@ -556,7 +556,7 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 		// spent; report it so a cancel mid-agent-step records the real
 		// partial cost instead of $0 (the cost cap + paymaster otherwise
 		// undercount every interrupted run).
-		costUSD, tokIn, tokOut := orchestrator.ParseResultUsage(acc.ResultMeta())
+		costUSD, tokIn, tokOut := acc.Usage()
 		// A failed step keeps whatever the agent managed to say. An in-band
 		// failure — the CLI exits 0 and its own terminal event reports the turn
 		// failed — is the failure shape that usually DID produce text, and the
@@ -581,7 +581,7 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	// 8. Extract token + cost from result metadata if the adapter
 	//    surfaced any. CLI adapters that wrap CLI tools may not —
 	//    that's fine, we report zero rather than fabricating.
-	costUSD, tokIn, tokOut := orchestrator.ParseResultUsage(acc.ResultMeta())
+	costUSD, tokIn, tokOut := acc.Usage()
 
 	// Local-model observability (#974/U3): a run on a local ("ollama/…")
 	// endpoint costs $0 and its traffic never reaches the sidecar's cost path

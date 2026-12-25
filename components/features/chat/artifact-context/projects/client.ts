@@ -1,5 +1,8 @@
 import { apiFetch } from "@/lib/api-fetch"
-import type { VersionFile } from "@/lib/pages/version-files"
+import { checkApp, isAppKit, picturesOf } from "@/lib/pages/app-kit/check"
+import { parseProposals, type Decision, type Proposals } from "@/lib/pages/artifact-proposals"
+import { parseDrawing, type DrawingPreview } from "@/lib/pages/drawing-preview"
+import { isVersionImage, type VersionFile } from "@/lib/pages/version-files"
 import type {
   ArtifactComment, ArtifactCommentReply, ArtifactCommentStatus, ArtifactErrorCode, ArtifactFile, ArtifactInteractiveRuntime, ArtifactManifest,
   ArtifactProjectSnapshot, ArtifactQuota, ArtifactVersionInfo, CreateArtifactCommentBody,
@@ -22,12 +25,14 @@ export class ArtifactRequestError extends Error {
   }
 }
 
-const CODES: ArtifactErrorCode[] = ["artifact_version_conflict", "artifact_anchor_mismatch", "artifact_history_quota", "artifact_file_missing", "pages_limit", "forbidden", "not_found", "invalid", "unavailable"]
+const CODES: ArtifactErrorCode[] = ["artifact_version_conflict", "artifact_anchor_mismatch", "artifact_history_quota", "artifact_file_missing", "app_invalid", "app_files_missing", "pages_limit", "forbidden", "not_found", "invalid", "unavailable"]
 const GENERIC: Record<ArtifactErrorCode, string> = {
   artifact_version_conflict: "A newer version exists. Reload to see it.",
   artifact_anchor_mismatch: "The selected element changed. Pick it again.",
   artifact_history_quota: "Version history is full.",
   artifact_file_missing: "This file is missing from the server's storage.",
+  app_invalid: "app.json is not valid.",
+  app_files_missing: "This version shows files that are not attached to it. Attach them, then share the new version.",
   pages_limit: "This workspace has reached its page limit. Nothing was created.",
   forbidden: "You do not have access to this artifact.",
   not_found: "This artifact is not available.",
@@ -54,7 +59,10 @@ const pagePath = (slug: string, rest: string, params: Record<string, string>) =>
 export async function artifactRequest<T>(url: string, parse: (body: unknown) => T | null, init: { method?: "GET" | "POST" | "PUT"; body?: unknown; signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<T> {
   let response: Response
   try {
-    response = await apiFetch(url, init.method === "POST" || init.method === "PUT"
+    response = await apiFetch(url, init.body instanceof FormData
+      // The browser names the boundary of the form itself.
+      ? { method: init.method, headers: init.headers, body: init.body, signal: init.signal }
+      : init.method === "POST" || init.method === "PUT"
       ? { method: init.method, headers: { ...init.headers, "content-type": "application/json" }, body: JSON.stringify(init.body), signal: init.signal }
       : { method: "GET", cache: "no-store", ...(init.headers ? { headers: init.headers } : {}), signal: init.signal })
   } catch (error) {
@@ -65,7 +73,8 @@ export async function artifactRequest<T>(url: string, parse: (body: unknown) => 
   if (!response.ok) {
     const code = codeFor(response.status, body)
     // Server messages are short, user-facing strings; anything else falls back to our copy.
-    const message = object(body) && str(body.error) && body.error.trim() && body.error.length <= 300 ? body.error : GENERIC[code]
+    // An App lists every problem at once, one per line.
+    const message = object(body) && str(body.error) && body.error.trim() && body.error.length <= (code === "app_invalid" || code === "app_files_missing" ? 16_384 : 300) ? body.error : GENERIC[code]
     throw new ArtifactRequestError(response.status, code, message)
   }
   const data = parse(body)
@@ -197,11 +206,73 @@ export function artifactFileUrl(workspaceId: string, slug: string, version: numb
 }
 
 /** One file's bytes. The server checks access on every read, so the browser may keep a copy but always asks first. */
-export async function fetchArtifactFile(workspaceId: string, slug: string, version: number, sha256: string, signal?: AbortSignal): Promise<ArrayBuffer> {
-  const response = await apiFetch(artifactFileUrl(workspaceId, slug, version, sha256), { signal })
+export const fetchArtifactFile = (workspaceId: string, slug: string, version: number, sha256: string, signal?: AbortSignal): Promise<ArrayBuffer> =>
+  fetchArtifactBytes(artifactFileUrl(workspaceId, slug, version, sha256), signal)
+
+export async function fetchArtifactBytes(url: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const response = await apiFetch(url, { signal })
   if (!response.ok) { const code = codeFor(response.status, await response.json().catch(() => undefined)); throw new ArtifactRequestError(response.status, code, GENERIC[code]) }
   return response.arrayBuffer()
 }
+
+const photosPath = (collection: string, document: string) => `/data/${encodeURIComponent(collection)}/${encodeURIComponent(document)}/photos/`
+
+/** One copy of a photo the server keeps beside a row. */
+export const entryPhotoUrl = (workspaceId: string, slug: string, version: number, collection: string, document: string, sha256: string): string =>
+  pagePath(slug, photosPath(collection, document) + sha256, { workspace_id: workspaceId, version: String(version) })
+
+/** Lets clients see a row with its photos, or stops it. `version` is the row as the person saw it. */
+export function showEntryPhotos(workspaceId: string, slug: string, collection: string, document: string, body: { version: number; shown: boolean }): Promise<boolean> {
+  return artifactRequest(pagePath(slug, photosPath(collection, document) + "show", { workspace_id: workspaceId }), raw => object(raw) && raw.photos_shown === body.shown ? true : null, { method: "POST", body })
+}
+
+/** Lets clients see all rows of a chart as `digest` names them, or hides all of them. */
+export function showEntrySet(workspaceId: string, slug: string, collection: string, body: { digest: string; shown: boolean }): Promise<boolean> {
+  return artifactRequest(pagePath(slug, `/data/${encodeURIComponent(collection)}/show`, { workspace_id: workspaceId }), raw => object(raw) && raw.shown === body.shown ? true : null, { method: "POST", body })
+}
+
+/** What waits for the owner of the App, as far as this person may read it. */
+export const fetchProposals = (workspaceId: string, slug: string, version: number, signal?: AbortSignal): Promise<Proposals> =>
+  artifactRequest(pagePath(slug, "/proposals", { workspace_id: workspaceId, version: String(version) }), parseProposals, { signal })
+
+/** One copy of a photo that waits. */
+export const proposalPhotoUrl = (workspaceId: string, slug: string, version: number, proposal: string, sha256: string): string =>
+  pagePath(slug, `/proposals/${encodeURIComponent(proposal)}/photos/${sha256}`, { workspace_id: workspaceId, version: String(version) })
+
+/** Carries out what the owner decided about one proposal. */
+export const decideProposal = (workspaceId: string, slug: string, proposal: string, decision: Decision): Promise<true> =>
+  artifactRequest(pagePath(slug, `/proposals/${encodeURIComponent(proposal)}`, { workspace_id: workspaceId }), raw => object(raw) && raw.decided === true ? true as const : null, { method: "POST", body: { decision } })
+
+/** Adds one photo behind those of a row. status 0: there was no answer. The same file sent again adds nothing. */
+export async function addEntryPhoto(workspaceId: string, slug: string, version: number, collection: string, document: string, file: Blob, name: string, signal: AbortSignal): Promise<{ status: number; code: string; after?: number }> {
+  const form = new FormData()
+  // The change comes first, so that the server can refuse before the photo arrives.
+  form.append("change", JSON.stringify({ version, alt: "" }))
+  form.append("file", file, name)
+  try {
+    const response = await apiFetch(pagePath(slug, photosPath(collection, document) + "add", { workspace_id: workspaceId }), { method: "POST", body: form, signal })
+    if (response.ok) return { status: response.status, code: "" }
+    const body: unknown = await response.json().catch(() => undefined)
+    const after = Number(response.headers.get("Retry-After"))
+    return { status: response.status, code: object(body) && str(body.code) ? body.code : "", ...(after > 0 ? { after } : {}) }
+  } catch { return { status: 0, code: "" } }
+}
+
+/** Takes one photo from a row. `version` is the row as the person saw it. */
+export async function removeEntryPhoto(workspaceId: string, slug: string, collection: string, document: string, sha256: string, version: number): Promise<number> {
+  try {
+    return (await apiFetch(pagePath(slug, photosPath(collection, document) + sha256, { workspace_id: workspaceId, row_version: String(version) }), { method: "DELETE" })).status
+  } catch { return 0 }
+}
+
+const drawingUrl = (workspaceId: string, slug: string, version: number, path: string, pdf?: string) =>
+  pagePath(slug, "/drawing", { workspace_id: workspaceId, version: String(version), path, ...(pdf ? { pdf } : {}) })
+
+/** The PDF of a drawing, by its digest: never another one than the reader was told about. */
+export const artifactDrawingUrl = (workspaceId: string, slug: string, version: number, path: string, pdf: string): string => drawingUrl(workspaceId, slug, version, path, pdf)
+
+export const fetchArtifactDrawing = (workspaceId: string, slug: string, version: number, path: string, signal?: AbortSignal): Promise<DrawingPreview> =>
+  artifactRequest(drawingUrl(workspaceId, slug, version, path), parseDrawing, { signal })
 
 export function fetchArtifactProject(workspaceId: string, slug: string, version?: number, signal?: AbortSignal): Promise<ArtifactProjectSnapshot> {
   const params: Record<string, string> = { workspace_id: workspaceId }
@@ -209,17 +280,54 @@ export function fetchArtifactProject(workspaceId: string, slug: string, version?
   return artifactRequest(pagePath(slug, "", params), parseArtifactProject, { signal })
 }
 
-/** The files attached to one version. A list with anything unreadable in it is an error, never a shorter list. */
-export function fetchAttachedFiles(workspaceId: string, slug: string, version: number, signal?: AbortSignal): Promise<VersionFile[]> {
+export interface ShareContents {
+  files: VersionFile[]
+  /** An App made of blocks that shows live data. */
+  live: boolean
+  /** Attached files the App shows as pictures although the server found something else in them. */
+  notPictures: string[]
+}
+
+/**
+ * What readers get with one version. A list with anything unreadable in
+ * it is an error, never a shorter list.
+ */
+export function fetchShareContents(workspaceId: string, slug: string, version: number, signal?: AbortSignal): Promise<ShareContents> {
   return artifactRequest(pagePath(slug, "", { workspace_id: workspaceId, version: String(version) }), raw => {
     if (!object(raw) || !object(raw.manifest) || raw.manifest.version !== version || !Array.isArray(raw.attached_files)) return null
     const files = raw.attached_files.map(parseVersionFile)
-    return files.every((file): file is VersionFile => file !== null) ? files : null
+    if (!files.every((file): file is VersionFile => file !== null)) return null
+    if (!isAppKit({ entrypoint: entry(raw.manifest) ?? "" })) return { files, live: false, notPictures: [] }
+    const manifest = parseManifest(raw.manifest)
+    if (!manifest) return null
+    const { app } = checkApp(manifest.files)
+    const pictures = new Set([...(app?.logo ? [app.logo.file] : []), ...(app?.screens.flatMap(item => picturesOf(item.blocks)) ?? [])])
+    return { files, live: manifest.files.some(file => file.path === "dashboard.json"), notPictures: files.filter(file => pictures.has(file.path) && !isVersionImage(file)).map(file => file.path) }
   }, { signal })
 }
 
 export function restoreArtifactVersion(workspaceId: string, slug: string, body: { base_version: number; version: number }): Promise<{ version: number; actor?: string }> {
   return artifactRequest(pagePath(slug, "/restore", { workspace_id: workspaceId }), raw => object(raw) && int(raw.version) ? { version: raw.version, ...(str(raw.actor) ? { actor: raw.actor } : {}) } : null, { method: "POST", body })
+}
+
+/**
+ * Sends a file from this device as a new version: to `path`, in the place of
+ * the one that is there, or with `show` as a new file that the App shows. The
+ * server then makes the path from the name in `path`.
+ */
+export async function uploadArtifactFile(workspaceId: string, slug: string, change: { base_version: number; path: string; message: string; show?: { title: string; after?: string } }, file: Blob, signal?: AbortSignal): Promise<{ status: number; code: string; version?: number; clients?: boolean; screen?: string; model?: string }> {
+  const { path, ...rest } = change, form = new FormData()
+  // The change comes first, so that the server can refuse before the file arrives.
+  form.append("change", JSON.stringify({ ...rest, add: [{ path }] }))
+  form.append("file", file)
+  try {
+    const response = await apiFetch(pagePath(slug, "/files", { workspace_id: workspaceId }), { method: "POST", body: form, signal })
+    const body: unknown = await response.json().catch(() => undefined)
+    const { status } = response
+    if (!response.ok) return { status, code: object(body) && str(body.code) ? body.code : "" }
+    if (!object(body) || !int(body.version)) return { status, code: "" }
+    return { status, code: "", version: body.version, ...(body.has_clients === true && { clients: true }), ...(str(body.screen) && body.screen && { screen: body.screen }), ...(str(body.model_problem) && body.model_problem && { model: body.model_problem }) }
+  } catch { return { status: 0, code: "" } }
 }
 
 export function shareArtifactVersion(workspaceId: string, slug: string, body: { base_version: number; version: number }): Promise<{ shared_version: number; url?: string }> {

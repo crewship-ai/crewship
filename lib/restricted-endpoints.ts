@@ -33,6 +33,9 @@ export const RESTRICTED_FE_ENDPOINTS = [
   "GET /api/v1/pages/{slug}/artifact",
   "GET /api/v1/pages/{slug}/artifact/files",
   "GET /api/v1/pages/{slug}/artifact/files/{sha256}",
+  "GET /api/v1/pages/{slug}/artifact/drawing",
+  // Which of those a short address opens.
+  "GET /api/v1/artifact-addresses/{name}",
 
  "GET /api/v1/workspaces/{workspaceId}/restricted-routine-library/{routineId}/draft",
  "PUT /api/v1/workspaces/{workspaceId}/restricted-routine-library/{routineId}/draft",

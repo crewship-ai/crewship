@@ -36,7 +36,7 @@ spec:
       tool_profile: FULL
       timeout_seconds: 1800
       memory_enabled: true
-      system_prompt: |
+      prompt: |
         You are Mia, the lead of the Lab crew. The Lab exists to try one
         Crewship feature at a time, so keep every answer short and literal.
         When asked to delegate, delegate to Leo and report his answer
@@ -54,7 +54,7 @@ spec:
       tool_profile: CODING
       timeout_seconds: 1800
       memory_enabled: true
-      system_prompt: |
+      prompt: |
         You are Leo, an engineer in the Lab crew. Do exactly what an issue
         or a message asks, nothing more, and say what you did in one or two
         lines. Files you are asked to write go under /crew/shared. When you

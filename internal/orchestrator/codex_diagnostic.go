@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -12,7 +13,43 @@ const (
 	codexNamespace = "Codex could not create its own sandbox namespace in the crew container. Tool-enabled Codex (CODING, FULL) runs without it, inside the crew container; this run still asked for it, as the MINIMAL profile's read-only mode does. Give the agent the CODING or FULL profile, or check that the server runs the current Crewship version."
 	codexApproval  = "Codex could not obtain approval for a tool call."
 	codexProxy     = "Codex could not connect through the proxy."
+
+	codexPatchDenied   = "Codex was not allowed to make this file change."
+	codexPatchReadOnly = "Codex was not allowed to change files because this run is read-only. The MINIMAL tool profile is read-only; give the agent the CODING or FULL profile if it should edit files."
+	codexPatchOutside  = "Codex was not allowed to change a file outside its working directory."
+
+	// Causes of ordinary tool failures. The agent sees them and can work
+	// around them, so they never fail the run.
+	codexPatchFailed   = "The file change could not be applied."
+	codexMCPToolError  = "The MCP tool reported an error."
+	codexMCPCallFailed = "The MCP tool call failed."
 )
+
+// codexToolErrorMax bounds an MCP error shown in the chat, in bytes.
+const codexToolErrorMax = 4096
+
+// The refusals Codex reports only in its log: it rejects such a patch before
+// it opens a file_change item.
+const codexPatchRejected = "patch rejected: "
+
+var codexPatchReasons = map[string]string{
+	"patch_read_only": "writing is blocked by read-only sandbox",
+	"patch_outside":   "writing outside of the project",
+	"patch_denied":    "not allowed",
+}
+
+func codexPatchDiagnostic(line string) string {
+	reason, ok := strings.CutPrefix(strings.TrimPrefix(line, "error="), codexPatchRejected)
+	if !ok {
+		return ""
+	}
+	for _, kind := range []string{"patch_read_only", "patch_outside"} {
+		if strings.HasPrefix(reason, codexPatchReasons[kind]) {
+			return kind
+		}
+	}
+	return "patch_denied"
+}
 
 // Allow only a diagnostic at the start of a line, optionally preceded by
 // the Codex logger's timestamp, severity and module path.
@@ -20,6 +57,13 @@ var codexLogPrefix = regexp.MustCompile(`^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}t[0-9:.+-
 
 func codexDiagnostic(lower string) string {
 	line := codexLogPrefix.ReplaceAllString(strings.TrimSpace(lower), "")
+	// Only the first line is Codex's own. A tool's server writes the causes
+	// listed below it, and those must not pass for a Codex decision.
+	line, _, _ = strings.Cut(line, "\n")
+	line = strings.TrimSpace(line)
+	if kind := codexPatchDiagnostic(line); kind != "" {
+		return kind
+	}
 	switch {
 	case strings.HasPrefix(line, "bwrap:") && strings.Contains(line, "namespace") && (strings.Contains(line, "not permitted") || strings.Contains(line, "no permissions") || strings.Contains(line, "failed") || strings.Contains(line, "denied") || strings.Contains(line, "can't create")):
 		return "namespace"
@@ -60,6 +104,28 @@ func codexDiagnosis(kind string) string {
 		return codexProxy
 	case "denied":
 		return codexApproval
+	case "patch_denied":
+		return codexPatchDenied
+	case "patch_read_only":
+		return codexPatchReadOnly
+	case "patch_outside":
+		return codexPatchOutside
+	}
+	return ""
+}
+
+// codexToolCause names a cause for the run journal. It returns constant text
+// only: the journal never stores what a tool or server wrote.
+func codexToolCause(kind string) string {
+	switch kind {
+	case "patch_denied", "patch_read_only", "patch_outside":
+		return codexDiagnosis(kind)
+	case "patch_failed":
+		return codexPatchFailed
+	case "mcp_tool_error":
+		return codexMCPToolError
+	case "mcp_call_failed":
+		return codexMCPCallFailed
 	}
 	return ""
 }
@@ -68,6 +134,17 @@ func codexDiagnosticEvent(line []byte, handler EventHandler) {
 	lower := strings.ToLower(string(line))
 	kind := codexDiagnostic(lower)
 	message := codexDiagnosis(kind)
+	if _, patch := codexPatchReasons[kind]; patch {
+		// No item carries this refusal, so record the call here.
+		now := time.Now()
+		id := "codex-patch-" + strconv.FormatInt(now.UnixNano(), 36)
+		handler(codexFileChangeCall(id, nil, now))
+		handler(AgentEvent{Type: "tool_result", Content: message, Metadata: map[string]any{
+			"tool_use_id": id, "codex_tool": true, "is_error": true, "denied": true,
+			"outcome": "denied", "status": "denied", "cause": kind,
+		}, Timestamp: now})
+		return
+	}
 	if message == "" {
 		if !strings.Contains(lower, "human approval") {
 			return
@@ -117,7 +194,9 @@ func (b *codexBlocks) observe(e AgentEvent) {
 		b.needsTerminal = false
 		return
 	}
-	if m["codex_tool"] != true {
+	// Codex reports no outcome for a web search, only that it ended. A missing
+	// end says nothing about whether the turn was blocked.
+	if m["codex_tool"] != true || m["tool_name"] == "web_search" {
 		return
 	}
 	switch e.Type {
@@ -138,6 +217,9 @@ func (b *codexBlocks) observe(e AgentEvent) {
 		attempt, paired := b.active[id]
 		delete(b.active, id)
 		kind, _ := m["outcome"].(string)
+		if cause, _ := m["cause"].(string); codexDiagnosis(cause) != "" {
+			kind = cause
+		}
 		if id != "" && id == b.diagnosticID {
 			b.diagnosticID = ""
 			if codexDiagnosis(kind) == "" {
@@ -162,7 +244,7 @@ func (b *codexBlocks) failure() string {
 	if b.unpaired != "" {
 		return codexDiagnosis(b.unpaired)
 	}
-	for _, candidate := range []string{"namespace", "denied", "proxy"} {
+	for _, candidate := range []string{"namespace", "denied", "patch_read_only", "patch_outside", "patch_denied", "proxy"} {
 		for _, block := range b.blocked {
 			if block.kind == candidate {
 				return codexDiagnosis(candidate)
@@ -184,7 +266,11 @@ func codexStderrMarker(adapter string, line []byte) []byte {
 	if adapter != "CODEX_CLI" || json.Valid(line) {
 		return nil
 	}
-	switch codexDiagnostic(strings.ToLower(string(line))) {
+	kind := codexDiagnostic(strings.ToLower(string(line)))
+	if reason, ok := codexPatchReasons[kind]; ok {
+		return []byte(codexPatchRejected + reason)
+	}
+	switch kind {
 	case "namespace":
 		return []byte("bwrap: creating namespace failed")
 	case "denied":

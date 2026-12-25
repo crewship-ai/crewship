@@ -1,6 +1,9 @@
 package api
 
-import "github.com/crewship-ai/crewship/internal/artifacts"
+import (
+	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/artifacts/appkit"
+)
 
 // artifactProjectAvailabilityResponse is the body serialized by the workspace
 // availability endpoint, including its explicit disabled state.
@@ -49,4 +52,6 @@ type artifactProjectMutationResponse struct {
 	Version int64  `json:"version"`
 	URL     string `json:"url"`
 	Actor   string `json:"actor"`
+	// Warnings are findings about a saved App made of blocks (app.json).
+	Warnings []appkit.Problem `json:"warnings,omitempty"`
 }

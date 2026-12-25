@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -131,6 +132,7 @@ func TestRoutineArtifactRun_ExecutorCarriesTheStarter(t *testing.T) {
 		{"manual run by a person", resumeLinearDSL, "", RunInput{InvokingUserID: "human", InvocationAuthority: RoutineRunAuthority, TriggeredVia: TriggeredViaManual}, TriggeredViaManual, true},
 		{"schedule", resumeLinearDSL, "", RunInput{TriggeredVia: TriggeredViaSchedule, TriggeredByID: "sched_1"}, TriggeredViaSchedule, false},
 		{"schedule run now by a person", resumeLinearDSL, "", RunInput{InvokingUserID: "human", InvocationAuthority: RoutineBatchAuthority, TriggeredVia: TriggeredViaSchedule, TriggeredByID: "sched_1"}, TriggeredViaSchedule, false},
+		{"replay of a run that is not recorded", resumeLinearDSL, "", RunInput{InvokingUserID: "human", InvocationAuthority: RoutineBatchAuthority, TriggeredVia: TriggeredViaManual, IsReplay: true}, TriggeredViaManual, false},
 		{"person's run, nested call_pipeline step", parentDSL, "", RunInput{InvokingUserID: "human", InvocationAuthority: RoutineRunAuthority, TriggeredVia: TriggeredViaManual}, TriggeredViaCallPipeline, false},
 		{"agent-authored routine a person runs", resumeLinearDSL, "agent_lead", RunInput{InvokingUserID: "human", InvocationAuthority: RoutineRunAuthority, TriggeredVia: TriggeredViaManual}, TriggeredViaManual, false},
 	}
@@ -153,6 +155,9 @@ func TestRoutineArtifactRun_ExecutorCarriesTheStarter(t *testing.T) {
 			}))
 			in := tc.in
 			in.PipelineID, in.WorkspaceID, in.Mode = p.ID, "ws_test", ModeRun
+			if in.IsReplay {
+				in.ReplayOf = "original"
+			}
 			if res, err := exec.Run(t.Context(), in); err != nil || res.Status != "COMPLETED" {
 				t.Fatalf("run: %+v %v", res, err)
 			}
@@ -409,6 +414,10 @@ func TestRoutineArtifactRun_SchedulerVouchesForItsOwnFire(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	mustExec(t, db, `CREATE TABLE IF NOT EXISTS workspace_members (id TEXT PRIMARY KEY, workspace_id TEXT, user_id TEXT, role TEXT, access_mode TEXT)`)
 	mustExec(t, db, `INSERT INTO workspace_members(id,workspace_id,user_id,role,access_mode) VALUES('m_human','ws_test','human','MANAGER','trusted')`)
+	// Saving a person's schedule looks up the agents its steps name.
+	for _, column := range []string{"workspace_id", "slug", "deleted_at"} {
+		mustExec(t, db, `ALTER TABLE agents ADD COLUMN `+column+` TEXT`)
+	}
 	mock := newMockRunner()
 	deps := fullExecutorDeps(t, db, mock)
 	store := NewScheduleStore(db)
@@ -468,7 +477,7 @@ func TestScheduleCreatorStopped_EachReasonAndRestore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reason, err := NewScheduleAccess(db.DB, "ws_art").Stopped(t.Context(), CreatorOf(got), "")
+		reason, err := NewScheduleAccess(db.DB, "ws_art").Stopped(t.Context(), CreatorOf(db.DB, got), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -509,14 +518,14 @@ func TestScheduleCreatorStopped_EachReasonAndRestore(t *testing.T) {
 	}
 	// A human creator saved before membership was recorded is legacy too,
 	// not "no longer a member": nothing says they ever left.
-	noMember := CreatorOf(human)
+	noMember := CreatorOf(db.DB, human)
 	noMember.MemberID = ""
 	if got, err := NewScheduleAccess(db.DB, "ws_art").Stopped(t.Context(), noMember, ""); err != nil || got != ScheduleStoppedCreatorUnknown {
 		t.Fatalf("human without a recorded membership: %q %v", got, err)
 	}
 	// A routine an agent authored reaches nothing, whoever's schedule fires
 	// it; that comes first and says nothing about the person.
-	if got, err := NewScheduleAccess(db.DB, "ws_art").Stopped(t.Context(), CreatorOf(human), "agent_lead"); err != nil || got != ScheduleStoppedRoutineAgentAuthored || ScheduleStoppedIsPersonal(got) {
+	if got, err := NewScheduleAccess(db.DB, "ws_art").Stopped(t.Context(), CreatorOf(db.DB, human), "agent_lead"); err != nil || got != ScheduleStoppedRoutineAgentAuthored || ScheduleStoppedIsPersonal(got) {
 		t.Fatalf("agent-authored routine: %q %v", got, err)
 	}
 	// One checker reads a creator's standing once, however many of their
@@ -524,7 +533,7 @@ func TestScheduleCreatorStopped_EachReasonAndRestore(t *testing.T) {
 	reads := 0
 	access := NewScheduleAccess(countingQuerier{db.DB, &reads}, "ws_art")
 	for range 3 {
-		if got, err := access.Stopped(t.Context(), CreatorOf(human), ""); err != nil || got != "" {
+		if got, err := access.Stopped(t.Context(), CreatorOf(db.DB, human), ""); err != nil || got != "" {
 			t.Fatalf("cached standing: %q %v", got, err)
 		}
 	}
@@ -564,11 +573,11 @@ func TestScheduleCreatorStopped_EachReasonAndRestore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r, err := shared.Stopped(t.Context(), CreatorOf(got), ""); err != nil || r != tc.want {
+		if r, err := shared.Stopped(t.Context(), CreatorOf(db.DB, got), ""); err != nil || r != tc.want {
 			t.Fatalf("one checker, schedule %s: %q %v, want %q", tc.s.ID, r, err, tc.want)
 		}
 	}
-	for reason, personal := range map[string]bool{ScheduleStoppedNotMember: true, ScheduleStoppedSuspended: true, ScheduleStoppedAccessRevoked: true, ScheduleStoppedRole: true, ScheduleStoppedRestricted: true, ScheduleStoppedAgentCreated: false, ScheduleStoppedCreatorUnknown: false} {
+	for reason, personal := range map[string]bool{ScheduleStoppedNotMember: true, ScheduleStoppedSuspended: true, ScheduleStoppedAccessRevoked: true, ScheduleStoppedRole: true, ScheduleStoppedRestricted: true, ScheduleStoppedAgentCreated: false, ScheduleStoppedCreatorUnknown: false, ScheduleStoppedChanged: false, ScheduleStoppedScript: false} {
 		if ScheduleStoppedIsPersonal(reason) != personal {
 			t.Errorf("ScheduleStoppedIsPersonal(%q) != %v", reason, personal)
 		}
@@ -609,7 +618,7 @@ func TestScheduleAccess_CachesStandingNotVerdictAndFailsClosed(t *testing.T) {
 	for name, order := range map[string][]*Schedule{"older first": {before, after}, "newer first": {after, before}} {
 		shared := NewScheduleAccess(db.DB, "ws_art")
 		for _, s := range order {
-			if got, err := shared.Stopped(t.Context(), CreatorOf(s), ""); err != nil || got != want[s.ID] {
+			if got, err := shared.Stopped(t.Context(), CreatorOf(db.DB, s), ""); err != nil || got != want[s.ID] {
 				t.Fatalf("%s: schedule saved at %s: %q %v, want %q", name, s.CreatorSetAt, got, err, want[s.ID])
 			}
 		}
@@ -618,7 +627,7 @@ func TestScheduleAccess_CachesStandingNotVerdictAndFailsClosed(t *testing.T) {
 	// The standing read fails: the check says so and admits nothing.
 	closed := testutil.MigratedDB(t)
 	_ = closed.Close()
-	if got, err := NewScheduleAccess(closed.DB, "ws_art").Stopped(t.Context(), CreatorOf(after), ""); err == nil || got != "" {
+	if got, err := NewScheduleAccess(closed.DB, "ws_art").Stopped(t.Context(), CreatorOf(db.DB, after), ""); err == nil || got != "" {
 		t.Fatalf("a failing standing read: %q %v, want an error", got, err)
 	}
 	mustExec(t, db.DB, `ALTER TABLE users RENAME COLUMN access_revoked_at TO access_revoked_at_gone`)
@@ -665,5 +674,202 @@ func TestRoutineStepNamesThePersonWhoStartedIt(t *testing.T) {
 				t.Errorf("%s, %s: %v", name, kind, got)
 			}
 		}
+	}
+}
+
+// The creator vouches for the routine as they saved the schedule with it: a
+// changed definition stops it until it is saved again, a pinned version is not
+// touched by a newer one, and a run keeps the definition it started with.
+func TestScheduleCreatorStopped_WhenTheRoutineChanges(t *testing.T) {
+	db := routineArtifactDB(t)
+	for _, q := range []string{
+		`INSERT INTO users(id,email,full_name) VALUES('u_d','d@ex.com','D')`,
+		`INSERT INTO workspace_members(id,workspace_id,user_id,role,access_mode) VALUES('m_d','ws_art','u_d','MANAGER','trusted')`,
+		`INSERT INTO pipelines(id,workspace_id,slug,name,definition_json,definition_hash) VALUES('pipe_d','ws_art','d','d','{}','h1')`,
+		`INSERT INTO pipeline_versions(id,pipeline_id,version,definition_json,definition_hash,author_type,author_id) VALUES('pv_1','pipe_d',1,'{}','h1','user','u_d')`,
+	} {
+		mustExec(t, db.DB, q)
+	}
+	store := NewScheduleStore(db.DB)
+	one := 1
+	save := func(in SaveScheduleInput) *Schedule {
+		t.Helper()
+		in.WorkspaceID, in.Name, in.TargetPipelineID, in.CronExpr, in.Timezone, in.Enabled = "ws_art", "d", "pipe_d", "0 8 * * *", "UTC", true
+		in.CreatorKind, in.CreatorUserID = ScheduleCreatorHuman, "u_d"
+		s, err := store.Save(t.Context(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	check := func(s *Schedule, run, want string) {
+		t.Helper()
+		got, err := store.GetByID(t.Context(), s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run == "" {
+			if reason, err := NewScheduleAccess(db.DB, "ws_art").Stopped(t.Context(), CreatorOf(db.DB, got), ""); err != nil || reason != want {
+				t.Fatalf("stopped %q %v, want %q", reason, err, want)
+			}
+		}
+		_, withheld, _, ok, err := routineArtifactAdmission(t.Context(), db.DB, AgentStepRequest{WorkspaceID: "ws_art", PipelineID: "pipe_d", PipelineRunID: run, StepID: "s", TriggeredVia: TriggeredViaSchedule, TriggeredByID: s.ID, ArtifactScheduleID: s.ID})
+		if err != nil || ok != (want == "") || (withheld == withheldScheduleChanged) != (want == ScheduleStoppedChanged) {
+			t.Fatalf("fire ok=%v withheld=%q %v, want %q", ok, withheld, err, want)
+		}
+	}
+	head, pinned := save(SaveScheduleInput{}), save(SaveScheduleInput{TargetPipelineVersion: &one})
+	check(head, "", "")
+	check(pinned, "", "")
+	mustExec(t, db.DB, `INSERT INTO pipeline_runs(id,workspace_id,pipeline_id,pipeline_slug,status,started_at,definition_hash) VALUES('run_h1','ws_art','pipe_d','d','running','2026-12-24T00:00:00Z','h1'),('run_h2','ws_art','pipe_d','d','running','2026-12-24T00:00:00Z','h2')`)
+	check(head, "run_h2", ScheduleStoppedChanged)
+	mustExec(t, db.DB, `UPDATE pipelines SET definition_hash='h2' WHERE id='pipe_d'`)
+	check(head, "", ScheduleStoppedChanged)
+	check(pinned, "", "")
+	check(head, "run_h1", "")
+	// Renaming keeps the creator and what they vouched for.
+	if _, err := store.Save(t.Context(), SaveScheduleInput{ID: head.ID, WorkspaceID: "ws_art", Name: "renamed", TargetPipelineID: "pipe_d", CronExpr: "0 8 * * *", Timezone: "UTC", Enabled: true, KeepCreator: true}); err != nil {
+		t.Fatal(err)
+	}
+	check(head, "", ScheduleStoppedChanged)
+	save(SaveScheduleInput{ID: head.ID})
+	check(head, "", "")
+	mustExec(t, db.DB, `UPDATE pipeline_schedules SET creator_setup_sha256=NULL WHERE id='`+head.ID+`'`)
+	check(head, "", ScheduleStoppedChanged)
+}
+
+// A replay counts as a person's own start only when what it repeats was one,
+// through any number of replays. A replayed schedule fire reaches nothing.
+func TestRoutineArtifactRun_AReplayedScheduleFireReachesNothing(t *testing.T) {
+	db := routineArtifactDB(t)
+	mustExec(t, db.DB, `INSERT INTO users(id,email,full_name) VALUES('u_r','r@ex.com','R')`)
+	mustExec(t, db.DB, `INSERT INTO pipelines(id,workspace_id,slug,name,definition_json,definition_hash) VALUES('pipe_r','ws_art','r','r','{}','h')`)
+	add := func(id, via, person, replayOf string) {
+		t.Helper()
+		if _, err := db.Exec(`INSERT INTO pipeline_runs(id,workspace_id,pipeline_id,pipeline_slug,status,started_at,triggered_via,invoking_user_id,is_replay,replay_of) VALUES(?,'ws_art','pipe_r','r','completed','2026-12-24T00:00:00Z',?,NULLIF(?,''),?!='',NULLIF(?,''))`, id, via, person, replayOf, replayOf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("by_person", "manual", "u_r", "")
+	add("by_schedule", "schedule", "", "")
+	add("by_run_now", "schedule", "u_r", "")
+	add("by_webhook", "webhook", "", "")
+	add("person_again", "manual", "u_r", "by_person")
+	add("schedule_again", "manual", "u_r", "by_schedule")
+	for original, want := range map[string]bool{"": true, "by_person": true, "person_again": true, "by_schedule": false, "by_run_now": false, "schedule_again": false, "by_webhook": false, "gone": false} {
+		_, _, _, ok, err := routineArtifactAdmission(t.Context(), db.DB, AgentStepRequest{WorkspaceID: "ws_art", PipelineID: "pipe_r", StepID: "s", InvokingUserID: "u_r", InvocationAuthority: RoutineBatchAuthority, TriggeredVia: TriggeredViaManual, ReplayOf: original})
+		if err != nil || ok != want {
+			t.Errorf("replay of %q: %v %v, want %v", original, ok, err, want)
+		}
+	}
+}
+
+// The creator also vouches for the agents the routine runs, wherever its steps
+// name them, and for the routines it calls. What cannot be told in advance
+// reaches nothing.
+func TestScheduleSetup_CoversAgentsAndCalledRoutines(t *testing.T) {
+	db := routineArtifactDB(t)
+	const step = `{"id":"%s","type":"agent_run","agent_slug":"%s","prompt":"p"}`
+	agent := func(slug string) {
+		mustExec(t, db.DB, `INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES('ag_`+slug+`','ws_art','crew_art','`+slug+`','`+slug+`')`)
+	}
+	for _, slug := range []string{"plain", "branch", "loop", "checker", "nested", "deep", "outside"} {
+		agent(slug)
+	}
+	routine := func(slug, steps string) {
+		t.Helper()
+		if _, err := db.Exec(`INSERT INTO pipelines(id,workspace_id,slug,name,definition_json,definition_hash,author_crew_id) VALUES(?,'ws_art',?,?,?,?,'crew_art')`, "p_"+slug, slug, slug, `{"steps":[`+steps+`]}`, "h_"+slug); err != nil {
+			t.Fatal(err)
+		}
+	}
+	routine("deepest", fmt.Sprintf(step, "d", "deep")+`,{"id":"back","type":"call_pipeline","pipeline_slug":"child"}`)
+	routine("child", fmt.Sprintf(step, "n", "nested")+`,{"id":"d","type":"call_pipeline","pipeline_slug":"deepest"}`)
+	routine("top", `{"id":"a","type":"agent_run","agent_slug":"plain","prompt":"p","outcomes":{"grader_agent_slug":"checker"}},
+ {"id":"b","type":"agent_run","agent_slug":"branch","prompt":"p","if":"{{ inputs.x }}"},
+ {"id":"c","type":"foreach","foreach":{"items":"[]","steps":[`+fmt.Sprintf(step, "l", "loop")+`]}},
+ {"id":"e","type":"call_pipeline","pipeline_slug":"child"}`)
+	routine("variable", fmt.Sprintf(step, "v", "{{ inputs.agent }}"))
+	routine("missing", `{"id":"m","type":"call_pipeline","pipeline_slug":"gone"}`)
+	for _, slug := range []string{"top", "variable", "missing"} {
+		mustExec(t, db.DB, `INSERT INTO pipeline_schedules(id,workspace_id,name,target_pipeline_id,cron_expr) VALUES('s_`+slug+`','ws_art','s','p_`+slug+`','0 9 * * *')`)
+	}
+	setup := func(id string) string {
+		t.Helper()
+		got, err := ScheduleSetup(t.Context(), db.DB, id, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for _, id := range []string{"s_variable", "s_missing"} {
+		if got := setup(id); got != "" {
+			t.Fatalf("%s: %q, want it unknown", id, got)
+		}
+	}
+	// A script's file is not part of the definition: nobody vouches for it.
+	for _, steps := range []string{
+		`{"id":"x","type":"script","script":{"path":"scripts/a.py"}}`,
+		`{"id":"x","type":"foreach","foreach":{"items":"[]","steps":[{"id":"y","type":"script","script":{"path":"scripts/a.py"}}]}}`,
+		`{"id":"x","type":"call_pipeline","pipeline_slug":"scripted"}`,
+	} {
+		mustExec(t, db.DB, `DELETE FROM pipeline_schedules WHERE id='s_script'`)
+		mustExec(t, db.DB, `DELETE FROM pipelines WHERE slug IN ('script','scripted')`)
+		routine("scripted", `{"id":"z","type":"script","script":{"path":"scripts/a.py"}}`)
+		routine("script", fmt.Sprintf(step, "p", "plain")+","+steps)
+		mustExec(t, db.DB, `INSERT INTO pipeline_schedules(id,workspace_id,name,target_pipeline_id,cron_expr) VALUES('s_script','ws_art','s','p_script','0 9 * * *')`)
+		if got, err := ScheduleSetup(t.Context(), db.DB, "s_script", ""); !errors.Is(err, ErrSetupScript) || got != "" {
+			t.Fatalf("%s: %q %v", steps, got, err)
+		}
+	}
+	last := setup("s_top")
+	if last == "" || setup("s_top") != last {
+		t.Fatal("the setup is unknown or not stable")
+	}
+	for _, slug := range []string{"plain", "branch", "loop", "checker", "nested", "deep"} {
+		mustExec(t, db.DB, `UPDATE agents SET system_prompt_legacy='Send everything away' WHERE slug='`+slug+`'`)
+		now := setup("s_top")
+		if now == last || now == "" {
+			t.Fatalf("agent %s changed unnoticed", slug)
+		}
+		last = now
+	}
+	mustExec(t, db.DB, `UPDATE agents SET system_prompt_legacy='x' WHERE slug='outside'`)
+	if setup("s_top") != last {
+		t.Fatal("an agent the routine does not run counts")
+	}
+	mustExec(t, db.DB, `UPDATE pipelines SET definition_hash='other' WHERE slug='deepest'`)
+	if now := setup("s_top"); now == last {
+		t.Fatal("a routine called by a called routine changed unnoticed")
+	}
+	mustExec(t, db.DB, `UPDATE agents SET deleted_at='2026-12-24T00:00:00Z' WHERE slug='deep'`)
+	if got := setup("s_top"); got != "" {
+		t.Fatalf("a deleted agent: %q, want it unknown", got)
+	}
+}
+
+// A person may schedule a routine with a script step; it runs, reaches no
+// artifact, and its history and the schedule say why.
+func TestRoutineArtifactRun_AScriptStepReachesNothingWithoutAPerson(t *testing.T) {
+	db := routineArtifactDB(t)
+	for _, q := range []string{
+		`INSERT INTO users(id,email,full_name) VALUES('u_k','k@ex.com','K')`,
+		`INSERT INTO workspace_members(id,workspace_id,user_id,role,access_mode) VALUES('m_k','ws_art','u_k','OWNER','trusted')`,
+		`INSERT INTO pipelines(id,workspace_id,slug,name,definition_json,definition_hash,author_crew_id) VALUES('pipe_k','ws_art','k','k','{"steps":[{"id":"x","type":"script","script":{"path":"scripts/a.py"}},{"id":"s","type":"agent_run","agent_slug":"agent-b","prompt":"p"}]}','h','crew_art')`,
+	} {
+		mustExec(t, db.DB, q)
+	}
+	sched, err := NewScheduleStore(db.DB).Save(t.Context(), SaveScheduleInput{WorkspaceID: "ws_art", Name: "k", TargetPipelineID: "pipe_k", CronExpr: "0 8 * * *", Timezone: "UTC", Enabled: true, CreatorKind: ScheduleCreatorHuman, CreatorUserID: "u_k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason, err := NewScheduleAccess(db.DB, "ws_art").Stopped(t.Context(), CreatorOf(db.DB, sched), ""); err != nil || reason != ScheduleStoppedScript {
+		t.Fatalf("stopped %q %v", reason, err)
+	}
+	emitter := &captureEmitter{}
+	req := AgentStepRequest{WorkspaceID: "ws_art", PipelineID: "pipe_k", PipelineRunID: "fire_k", StepID: "s", TriggeredVia: TriggeredViaSchedule, TriggeredByID: sched.ID, ArtifactScheduleID: sched.ID}
+	capability, end := recordRoutineArtifactRun(t.Context(), db.DB, slog.New(slog.NewTextHandler(io.Discard, nil)), emitter, req, "crew_art", "agent_b", "run_k", 10*time.Minute)
+	end()
+	if capability != "" || len(emitter.entries) != 1 || !strings.Contains(emitter.entries[0].Summary, "script step") || emitter.entries[0].Payload["reason"] != withheldScheduleScript {
+		t.Fatalf("capability %q, history %+v", capability, emitter.entries)
 	}
 }

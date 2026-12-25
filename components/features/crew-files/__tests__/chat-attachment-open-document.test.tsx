@@ -9,6 +9,8 @@ vi.mock("@/components/features/chat/files/authenticated-download", () => ({ Auth
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({
   ArtifactNativeEditor: (p: { onStatus?: (status: NativeCraftHostStatus) => void }) => { m.status = p.onStatus; return <div data-testid="native-editor" /> },
 }))
+// These are about the editor; the view a file opens in first has its own tests.
+vi.mock("../readable-document", () => ({ hasReadableView: () => false, ReadableDocument: () => null }))
 
 import { ChatAttachmentOpen } from "../chat-attachment-open"
 import { currentOpenDocument, resetOpenDocumentsForTest, withOpenDocument } from "@/components/features/chat/artifact-context/open-document"

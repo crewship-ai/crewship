@@ -154,6 +154,7 @@ type CrewResponse struct {
 	DevcontainerConfig    *string  `json:"devcontainer_config"`
 	MiseConfig            *string  `json:"mise_config"`
 	ServicesJSON          *string  `json:"services_json"`
+	MCPConfigJSON         *string  `json:"mcp_config_json"`
 }
 
 // ListCrews returns every crew in the workspace, caching the result
@@ -267,13 +268,16 @@ type AgentResponse struct {
 	TimeoutSeconds int     `json:"timeout_seconds"`
 	MemoryEnabled  bool    `json:"memory_enabled"`
 	RoleTitle      *string `json:"role_title"`
+	Description    *string `json:"description"`
+	LeadMode       *string `json:"lead_mode"`
 	// SuggestedPrompts is agents.suggested_prompts — newline-separated,
 	// already normalised by the server on write. NULL (nil here) and ""
 	// both mean "not configured"; deref collapses the two.
 	SuggestedPrompts *string `json:"suggested_prompts"`
 	// AskForms is the canonical JSON questionnaire document stored on the
 	// agent. nil and empty both mean not configured.
-	AskForms *string `json:"ask_forms"`
+	AskForms      *string `json:"ask_forms"`
+	MCPConfigJSON *string `json:"mcp_config_json"`
 }
 
 // FindLeadAgentByCrew returns the LEAD-role agent of a crew, or
@@ -610,6 +614,9 @@ type CredentialResponse struct {
 	Provider string `json:"provider"`
 	Status   string `json:"status"`
 	Scope    string `json:"scope"`
+
+	Description  *string `json:"description"`
+	AccountLabel *string `json:"account_label"`
 	// Attribution (v98) — see internal/api/credentials.go. The
 	// manifest dispatch uses ProvisionedForService for cross-crew
 	// collision detection: same name + same tag = re-apply, same
@@ -712,6 +719,9 @@ type MCPServerResponse struct {
 	Transport   string  `json:"transport"`
 	Endpoint    *string `json:"endpoint"`
 	Command     *string `json:"command"`
+	ArgsJSON    *string `json:"args_json"`
+	EnvJSON     *string `json:"env_json"`
+	Icon        *string `json:"icon"`
 	Enabled     bool    `json:"enabled"`
 }
 
@@ -794,6 +804,20 @@ func (c *Client) CreateCrewIntegration(ctx context.Context, crewID string, body 
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("mcp server already exists on crew: %s", strings.TrimSpace(string(body)))
 	}
+	if err := cli.CheckError(resp); err != nil {
+		return err
+	}
+	c.invalidateMCPs(crewID)
+	return nil
+}
+
+// UpdateCrewIntegration patches one MCP server of a crew.
+func (c *Client) UpdateCrewIntegration(ctx context.Context, crewID, integrationID string, body map[string]any) error {
+	resp, err := c.api.Patch(ctx, "/api/v1/crews/"+crewID+"/integrations/"+integrationID, body)
+	if err != nil {
+		return fmt.Errorf("update crew integration: %w", err)
+	}
+	defer resp.Body.Close()
 	if err := cli.CheckError(resp); err != nil {
 		return err
 	}
@@ -925,4 +949,18 @@ func (c *Client) CrewContainerStatus(ctx context.Context, crewID string) (runnin
 		// rest mean this process cannot see a container runtime at all.
 		return false, false
 	}
+}
+
+// workspaceRole returns the caller's role in the workspace, or "" when it
+// cannot be read.
+func (c *Client) workspaceRole(ctx context.Context) string {
+	body, err := c.fetchBody(ctx, "/api/v1/workspaces/"+c.api.GetWorkspaceID())
+	if err != nil {
+		return ""
+	}
+	var ws struct {
+		Role string `json:"currentUserRole"`
+	}
+	_ = json.Unmarshal(body, &ws)
+	return ws.Role
 }

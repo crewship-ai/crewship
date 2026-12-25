@@ -41,14 +41,16 @@ interface FrameContextValue {
   /** Opens the drawer on a tab, or closes it with null. */
   openDrawer: (tab: string | null) => void
   drawerTab: string | null
+  /** Opens the Share dialog of the header; missing when this person may not share. */
+  share?: () => void
 }
 
 export const FrameContext = React.createContext<FrameContextValue | null>(null)
 
 /** The open artifact's frame, for a body that needs its layout or drawer. Null outside a frame. */
-export function useArtifactFrame(): Pick<FrameContextValue, "layout" | "headerRoom" | "openDrawer" | "drawerTab"> | null {
+export function useArtifactFrame(): Pick<FrameContextValue, "layout" | "headerRoom" | "openDrawer" | "drawerTab" | "share"> | null {
   const frame = React.useContext(FrameContext)
-  return frame ? { layout: frame.layout, headerRoom: frame.headerRoom, openDrawer: frame.openDrawer, drawerTab: frame.drawerTab } : null
+  return frame ? { layout: frame.layout, headerRoom: frame.headerRoom, openDrawer: frame.openDrawer, drawerTab: frame.drawerTab, share: frame.share } : null
 }
 
 /** A body's control in the frame's one header row. A narrow row has no room for it (`headerRoom`): offer the same through `useFrameMenu`. */
@@ -167,5 +169,11 @@ export function ArtifactDrawerSection({ tab, label, icon, order, children }: { t
 /** An agent mode the kind sends through its own existing form (Craft task, comment queue). Mounted only while the backend admits it. */
 export function ArtifactAgentMode({ mode, children }: { mode: Exclude<AgentMode, "ask">; children: React.ReactNode }) {
   const target = useSection({ id: `agent:${mode}`, label: mode, hidden: true })
+  return target ? createPortal(children, target) : null
+}
+
+/** One sentence under the agent modes, for what this artifact's agents can't do from here. It adds no mode of its own. */
+export function ArtifactAgentNote({ children }: { children: React.ReactNode }) {
+  const target = useSection({ id: "agent:note", label: "note", hidden: true })
   return target ? createPortal(children, target) : null
 }

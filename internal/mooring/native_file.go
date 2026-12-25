@@ -10,7 +10,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifacts"
 )
 
-// A file application (NativeFormatFile: PDF, CAD, FigCraft) keeps its own native file as each
+// A file application (NativeFormatFile: PDF, CAD, FigCraft, Presentation) keeps its own native file as each
 // version, byte for byte: the file a person uploaded is version 1 and every save stores the
 // editor's file. Like a workbook Sheet, the document is the file, so any qualified package of the
 // application opens it and the stored engine pins only record who wrote it. The host never
@@ -25,6 +25,7 @@ const (
 var (
 	ErrNativeFileKind     = errors.New("the file is not a document this application opens")
 	ErrNativeFileTooLarge = errors.New("the file is larger than 32 MiB")
+	ErrNativeFileUnpacks  = errors.New("the file unpacks past the server's limit")
 	fileApplicationID     = regexp.MustCompile(`^[a-z][a-z0-9]{1,23}craft$`)
 	fileExtension         = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
 	fileMediaType         = regexp.MustCompile(`^[a-z]+/[a-z0-9.+-]{1,96}$`)
@@ -36,13 +37,16 @@ type NativeFileKind struct {
 	// Magic is the prefix every file of the kind starts with; empty for text formats, which
 	// must then be valid text without NUL bytes.
 	Magic string
+	// MainType is the content type of the main part of an Office package (.pptx), which its magic
+	// cannot tell from any other ZIP; empty for every other kind.
+	MainType string
 }
 
 // Name is the stored entry point of a version of this kind.
 func (k NativeFileKind) Name() string { return "document." + k.Extension }
 
 func (k NativeFileKind) valid() bool {
-	return fileExtension.MatchString(k.Extension) && fileMediaType.MatchString(k.MediaType) && len(k.Magic) <= 16
+	return fileExtension.MatchString(k.Extension) && fileMediaType.MatchString(k.MediaType) && len(k.Magic) <= 16 && (k.MainType == "" || k.Magic != "")
 }
 
 // matches reports whether raw has the shape of this kind.
@@ -88,10 +92,21 @@ func detectNativeFile(kinds []NativeFileKind, raw []byte) (NativeFileKind, error
 		return NativeFileKind{}, ErrNativeFileKind
 	}
 	// Kinds with a magic prefix are matched first; a text kind takes what is left.
+	var refused error
 	for _, k := range kinds {
-		if k.Magic != "" && k.matches(raw) {
-			return k, nil
+		if k.Magic == "" || !k.matches(raw) {
+			continue
 		}
+		if k.MainType != "" {
+			if err := checkNativePackage(raw, k.MainType); err != nil {
+				refused = err
+				continue
+			}
+		}
+		return k, nil
+	}
+	if refused != nil {
+		return NativeFileKind{}, refused
 	}
 	for _, k := range kinds {
 		if k.Magic == "" && k.matches(raw) {

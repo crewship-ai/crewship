@@ -399,6 +399,9 @@ const (
 	// errCodeBodyTooLarge marks a 413 for a request body over the reader's
 	// limit, so a client can tell "shrink it" from "fix the JSON".
 	errCodeBodyTooLarge = "body_too_large"
+	// errCodeVersionHistoryOff tells a workspace without the
+	// CraftVersionHistoryFlag from every other 404 of a document's versions.
+	errCodeVersionHistoryOff = "version_history_off"
 )
 
 // replyJSONBodyError answers a failed request-body read or decode: 413 with

@@ -76,6 +76,8 @@ type fakeAgentProcess struct {
 	// silent one and confirmation has to come from the probe.
 	emitEvent  bool
 	resultMeta map[string]any
+	// toolSpans counts runs that asked for their tool calls to be journaled.
+	toolSpans int
 }
 
 func newFakeAgentProcess() *fakeAgentProcess {
@@ -93,6 +95,9 @@ func (f *fakeAgentProcess) RunAgent(ctx context.Context, req orchestrator.AgentR
 	}
 	f.mu.Lock()
 	f.started = append(f.started, req.RunID)
+	if req.RecordToolSpans {
+		f.toolSpans++
+	}
 	gone := make(chan struct{})
 	f.live[req.RunID] = gone
 	hold, emit, fail, resultMeta := f.hold, f.emitEvent, f.failWith, f.resultMeta

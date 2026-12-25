@@ -13,6 +13,7 @@ const RECENT_MAX = 4
 export const KIND_EDITOR: Partial<Record<ArtifactKind, { app: string; extensions: string }>> = {
   word: { app: "WordCraft", extensions: ".docx" },
   sheet: { app: "GridCraft", extensions: ".xlsx .csv" },
+  presentation: { app: "DeckCraft", extensions: ".pptx" },
 }
 
 /** A remembered kind as it is offered now; one no longer offered is dropped. */

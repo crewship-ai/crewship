@@ -138,6 +138,10 @@ planned widget profile, which is not available yet.
     *Support SLA*, *Cash flow* or *Release health*. A **Name** is optional.
     The dialog notes *Who can open: Only you until you share it*. Click
     **Continue in chat**.
+
+    *Garden project* needs no agent: give it a name, pick English or Czech and
+    click **Create app**. A page for one customer opens at once, with sample
+    texts, pictures, a 3D model, documents, tasks and a diary to replace.
   </Step>
   <Step title="Review the draft and send it">
     **Chat** opens. Pick an agent in the list on the left. The request is
@@ -321,7 +325,8 @@ values behind. The chip says so: a failed run during which data changed (by
 it or another writer) is reported as partly applied.
 
 **A success is bound to the data it wrote.** Every batch returns the
-collection's `generation` (the sum of its document versions; it only grows).
+collection's `generation` (the sum of its document versions; it only
+grows during a run, because no document can be deleted then).
 Include the returned `run_id` (the start response's `id`) in every batch file
 for the refresh. Finish with the generation of the last linked batch. The
 server refuses a linked batch or success with `409 artifact_data_run_generation`

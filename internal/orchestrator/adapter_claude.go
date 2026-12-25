@@ -175,7 +175,8 @@ func newClaudeStreamState() *claudeStreamState {
 		pending:      make(map[string]*strings.Builder),
 		frames:       make(map[string][sha256.Size]byte),
 		tools:        make(map[string][sha256.Size]byte),
-		startedTools: make(map[string]struct{}),
+		startedTools: make(map[string]*claudeStartedTool),
+		subagents:    make(map[string]struct{}),
 	}
 }
 
@@ -183,7 +184,18 @@ type claudeStreamState struct {
 	pending      map[string]*strings.Builder
 	frames       map[string][sha256.Size]byte
 	tools        map[string][sha256.Size]byte
-	startedTools map[string]struct{}
+	startedTools map[string]*claudeStartedTool
+	// subagents are the parent tool IDs seen on the stream; textCut: the main
+	// reply broke off and its text so far gets no complete frame.
+	subagents map[string]struct{}
+	textCut   bool
+}
+
+// claudeStartedTool is a tool call whose start was streamed. latest: it belongs
+// to the newest main reply. cut: that reply broke off and the CLI asked the
+// model again (cutOff).
+type claudeStartedTool struct {
+	latest, cut bool
 }
 
 func (s *claudeStreamState) parse(line []byte, handler EventHandler) {
@@ -194,14 +206,35 @@ func (s *claudeStreamState) parse(line []byte, handler EventHandler) {
 // clean terminal envelope is insufficient when its full call or result was
 // never seen. The observer checks after EOF so late tool results count.
 func (s *claudeStreamState) hasUnfinishedTool() bool {
-	for id := range s.startedTools {
+	for id, tool := range s.startedTools {
 		_, sawCall := s.tools["tool_call"+"\x00"+id]
 		_, sawResult := s.tools["tool_result"+"\x00"+id]
+		if tool.cut && !sawCall && !sawResult {
+			continue
+		}
 		if !sawCall || !sawResult {
 			return true
 		}
 	}
 	return false
+}
+
+// cutOff records the CLI's own retry of a reply that broke off mid-stream. It
+// runs a tool only from the complete assistant frame, so a call with neither
+// that frame nor a result was never made, and the retry describes the work
+// again under a new ID. The retry frame does not say whose reply it repeats:
+// while a subagent has not reported back it may be either one's, and nothing
+// is excused.
+func (s *claudeStreamState) cutOff() {
+	for id := range s.subagents {
+		if _, done := s.tools["tool_result"+"\x00"+id]; !done {
+			return
+		}
+	}
+	for _, tool := range s.startedTools {
+		tool.cut = tool.cut || tool.latest
+	}
+	s.textCut = s.pending[""] != nil
 }
 
 // The same tool ID may be replayed. Changes to its input or outcome cannot
@@ -424,6 +457,12 @@ func parseClaudeStreamLine(line []byte, handler EventHandler, state *claudeStrea
 	// tool). tagSubagent stamps it onto an event's metadata so the UI can scope
 	// the activity under its parent.
 	parentID := msg.ParentToolUseID
+	if state != nil && parentID != "" {
+		state.subagents[parentID] = struct{}{}
+	}
+	if state != nil && msg.Type == "system" && msg.Subtype.String() == "api_retry" {
+		state.cutOff()
+	}
 	tagSubagent := func(meta map[string]interface{}) map[string]interface{} {
 		if parentID == "" {
 			return meta
@@ -441,6 +480,15 @@ func parseClaudeStreamLine(line []byte, handler EventHandler, state *claudeStrea
 		if msg.Event == nil {
 			break
 		}
+		if state != nil && parentID == "" && msg.Event.Type == "message_start" {
+			for _, tool := range state.startedTools {
+				tool.latest = false
+			}
+			if state.textCut {
+				delete(state.pending, "")
+				state.textCut = false
+			}
+		}
 		delta := msg.Event.Delta
 		if start := msg.Event.ContentBlock; state != nil && msg.Event.Type == "content_block_start" && start != nil {
 			switch {
@@ -452,7 +500,7 @@ func parseClaudeStreamLine(line []byte, handler EventHandler, state *claudeStrea
 				if start.ID == "" {
 					handler(AgentEvent{Type: "audit_incomplete", Timestamp: time.Now()})
 				} else {
-					state.startedTools[start.ID] = struct{}{}
+					state.startedTools[start.ID] = &claudeStartedTool{latest: parentID == ""}
 				}
 			}
 		}

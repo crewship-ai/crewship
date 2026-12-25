@@ -232,6 +232,7 @@ func TestFolderAgentAccess_WhoMaySetItAndToWhat(t *testing.T) {
 
 func TestFolderAgentAccess_FlagOffRefusesAnythingButNone(t *testing.T) {
 	f := newFoldersFixture(t)
+	agentModesDefaultOff(t, f.h.db)
 	f.createFolder(t, "engine-ops", "Engine ops", "crew/engine")
 	_, v := folderAgentAccessOf(t, f, "engine-ops")
 	rr := f.call(t, "PUT", "/api/v1/page-folders/engine-ops/agent-access", "erin", "ADMIN", fmt.Sprintf(`{"level":"read","acl_version":%d}`, v))

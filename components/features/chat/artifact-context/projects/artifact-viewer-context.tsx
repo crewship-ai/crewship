@@ -1,6 +1,7 @@
 "use client"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useArtifactProjectsAvailable } from "./use-artifact-project-data"
+import { navigationAllowed } from "@/hooks/use-navigation-guard"
 import type { ArtifactComment } from "./types"
 
 export type ArtifactViewerTab = "preview" | "comments" | "versions"
@@ -41,6 +42,8 @@ export function ArtifactViewerProvider({ workspaceId, enabled = true, children, 
 }) {
   const [own, setOwn] = useState<ArtifactViewerTarget | null>(null)
   const target = controlled === undefined ? own : controlled
+  const shown = useRef(target)
+  shown.current = target
   const change = useRef(onTargetChange)
   change.current = onTargetChange
   const setTarget = useCallback((next: ArtifactViewerTarget | null) => {
@@ -57,20 +60,26 @@ export function ArtifactViewerProvider({ workspaceId, enabled = true, children, 
   const open = useCallback((next: ArtifactViewerTarget) => {
     // Keep the first opener while the viewer is already open: switching tabs or
     // versions from inside the viewer must not make focus return into it.
-    if (!isOpen.current) {
-      const active = document.activeElement
-      opener.current = active instanceof HTMLElement && active !== document.body ? active : null
+    const active = document.activeElement
+    const apply = () => {
+      if (!isOpen.current) opener.current = active instanceof HTMLElement && active !== document.body ? active : null
+      isOpen.current = true
+      setTarget(next)
     }
-    isOpen.current = true
-    setTarget(next)
+    // Another project, or another version of this one, takes the place of the open one.
+    const now = shown.current
+    if (!now || now.slug === next.slug && now.version === next.version || navigationAllowed(apply)) apply()
   }, [setTarget])
 
   const close = useCallback(() => {
-    isOpen.current = false
-    setTarget(null)
-    const el = opener.current
-    opener.current = null
-    if (el?.isConnected) el.focus()
+    const apply = () => {
+      isOpen.current = false
+      setTarget(null)
+      const el = opener.current
+      opener.current = null
+      if (el?.isConnected) el.focus()
+    }
+    if (navigationAllowed(apply)) apply()
   }, [setTarget])
 
   const value = useMemo(() => enabled ? { workspaceId, target, open, close, sendToAgent } : null, [enabled, workspaceId, target, open, close, sendToAgent])

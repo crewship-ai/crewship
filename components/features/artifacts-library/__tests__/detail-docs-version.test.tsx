@@ -1,5 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { toPageView, type PageView, type WirePage } from "@/hooks/use-pages"
 
 // A version link (`/artifacts/<id>?version=N`, #5168) reaches the Docs view
@@ -52,6 +52,10 @@ vi.mock("@/components/features/artifacts-design/design-editor", () => ({
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ArtifactsLibrary } from "../artifacts-library"
+import { fetchLater } from "../later"
+
+// Here already, as after a moment on the library; later.test.tsx covers the wait.
+beforeAll(async () => { await fetchLater() })
 
 const page = (extra: Record<string, unknown>): PageView => toPageView({ id: "page-brief", slug: "brief", name: "Brief", owner: "user/u1", reach: ["owner"], ...extra } as WirePage)
 const open = (version?: number) => render(<QueryClientProvider client={new QueryClient()}><ArtifactsLibrary workspaceId="ws1" item="page-brief" version={version} onSelect={vi.fn()} /></QueryClientProvider>)

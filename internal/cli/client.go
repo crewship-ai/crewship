@@ -571,7 +571,8 @@ func CheckError(resp *http.Response) error {
 	}
 
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	// Room for a complete list of problems, such as a refused app.json.
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 
 	apiErr := &APIError{Status: resp.StatusCode}
 

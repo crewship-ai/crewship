@@ -41,7 +41,7 @@ jobs:
     # do not depend on the architecture, so an ordinary PR gets amd64 only.
     # Running an agent does: the merge queue and main also run arm64, on a
     # native runner because Codex and the crew build are too slow under QEMU.
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       PLATFORM: ${{ inputs.platform || 'linux/amd64' }}
     steps:
@@ -160,10 +160,23 @@ jobs:
         if: env.PLATFORM == 'linux/amd64'
         run: bash scripts/ci/smoke-managed-image.sh
 
+      # The browser half of the check below. The interface is the same on every
+      # architecture, so one is enough.
+      - uses: ./.github/actions/setup-node-pnpm
+        if: env.PLATFORM == 'linux/amd64'
+        with:
+          node-version: '22'
+          generate-prisma: 'false'
+      - uses: ./.github/actions/setup-playwright-browser
+        if: env.PLATFORM == 'linux/amd64'
+        timeout-minutes: 14
+        with:
+          browser: chromium
+
       # Both architectures. After the managed check: production Compose uses
       # fixed container and network names, so the two cannot overlap.
       - name: Run a Codex agent in the image as customers start it
-        timeout-minutes: 12
+        timeout-minutes: 20
         run: bash scripts/ci/smoke-customer-image.sh crewship:pr-build
 
       - name: Save BuildKit export marker

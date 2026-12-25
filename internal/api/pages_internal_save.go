@@ -315,6 +315,9 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 		if err := h.reserveScopedArtifactRunCreate(r.Context(), tx, run, req.WorkspaceID, pageID); errors.Is(err, errArtifactRunCap) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "This run reached its artifact limit. Ask the human to send a new message, or ask an admin to raise chat_run_create_limit.", "code": "artifact_run_limit"})
 			return
+		} else if errors.Is(err, errArtifactProjectAccess) {
+			replyError(w, http.StatusForbidden, "The person's request for this run was withdrawn; it creates nothing.")
+			return
 		} else if err != nil {
 			replyInternalError(w, h.logger, "record agent page create for its run", err)
 			return

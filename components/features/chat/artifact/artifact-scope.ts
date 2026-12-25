@@ -18,3 +18,11 @@ export function isClientArtifactPath(relativePath: string): boolean {
   }
   return folders.every((part) => part && !part.startsWith(".") && !internalFolders.has(part))
 }
+
+/** Any file a run published for the person, whatever its type: never prompts, tool settings or hidden folders. */
+export function isRunOutputPath(relativePath: string, runId: string): boolean {
+  const name = relativePath.split("/").at(-1) ?? ""
+  return relativePath.startsWith(`runs/${runId}/`) && !relativePath.includes("\\") && !relativePath.split("/").includes("..")
+    && Boolean(name) && !name.startsWith(".") && !internalNames.has(name)
+    && isClientArtifactPath(`${relativePath.slice(0, -name.length)}output.pdf`)
+}

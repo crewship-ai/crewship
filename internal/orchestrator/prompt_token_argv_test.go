@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/untrusted"
 )
 
 // The agent's bearer token must never reach a command line.
@@ -34,8 +36,8 @@ func promptRecipes() map[string]string {
 	}
 	return map[string]string{
 		"crewshipSystemPreamble": crewshipSystemPreamble,
-		"BuildLeadContext":       BuildLeadContext(members, nil),
-		"BuildPeerContext":       BuildPeerContext(members, "ada"),
+		"BuildLeadContext":       BuildLeadContext(members, nil, untrusted.New()),
+		"BuildPeerContext":       BuildPeerContext(members, "ada", untrusted.New()),
 	}
 }
 

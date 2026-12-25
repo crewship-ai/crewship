@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -23,6 +24,11 @@ import (
 //     install scripts need.
 var regenerableOutputDirs = []string{".runtime", "feature-cache"}
 
+// cardPictureCopy is a small copy of an attached picture that the server keeps
+// beside the original for library cards (api.cardPictureSuffix) and makes again
+// when it is missing.
+var cardPictureCopy = regexp.MustCompile(`^attachments/[^/]+/[0-9a-f]{2}/[0-9a-f]{64}\.card[0-9]+$`)
+
 // carryRegenerableCaches lets a test build a bundle the way older releases
 // did, with the caches inside it.
 var carryRegenerableCaches = false
@@ -32,6 +38,9 @@ var carryRegenerableCaches = false
 func regenerableStorePath(store, rel string) bool {
 	if store != StoreOutput {
 		return false
+	}
+	if cardPictureCopy.MatchString(rel) {
+		return true
 	}
 	first, _, _ := strings.Cut(rel, "/")
 	for _, d := range regenerableOutputDirs {

@@ -1,0 +1,29 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "winter",
+      "ifVersion": 0,
+      "value": {
+        "task": "Write the page about winter service",
+        "note": "Draft is ready to read"
+      }
+    },
+    {
+      "id": "photos",
+      "ifVersion": 0,
+      "value": {
+        "task": "New photos of cargo bikes",
+        "note": "Half a day in the shop"
+      }
+    },
+    {
+      "id": "budget",
+      "ifVersion": 0,
+      "value": {
+        "task": "Set the budget for January",
+        "note": "After your decision below"
+      }
+    }
+  ]
+}

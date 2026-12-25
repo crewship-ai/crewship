@@ -27,6 +27,14 @@ type scopedRunKind struct {
 	// FamilyChecked: the kind's handler has already checked that its own
 	// family is enabled for the workspace.
 	FamilyChecked bool
+	// AttachedWrites: attaching the document is itself the human's consent to
+	// edit it (a native Craft document in chat). Any other attachment is read
+	// only.
+	AttachedWrites bool
+	// DelegatedEdits: under the human's exact-run consent the run also writes a
+	// document its human does not own, when the owner gave the agent Edit. The
+	// kind checks the human's own Edit right itself (a Design).
+	DelegatedEdits bool
 }
 
 func withScopedRunKind(ctx context.Context, k scopedRunKind) context.Context {
@@ -38,11 +46,21 @@ func scopedRunFamilyChecked(ctx context.Context) bool {
 	return k.FamilyChecked
 }
 
+func scopedRunAttachedWrites(ctx context.Context) bool {
+	k, _ := ctx.Value(scopedRunKindKey{}).(scopedRunKind)
+	return k.AttachedWrites
+}
+
+func scopedRunDelegatedEdits(ctx context.Context) bool {
+	k, _ := ctx.Value(scopedRunKindKey{}).(scopedRunKind)
+	return k.DelegatedEdits
+}
+
 // designScopedRunAuthority is designAuthority for a flag-on chat run. The
 // scope check refuses an unreached Design like a missing one; a write also
 // needs the human's own edit right as an ordinary member (the scope check
-// already requires that the human owns it and that the reach is attached,
-// created or consented).
+// already requires that the reach is created or consented, and that the human
+// owns it or, when consented, that its owner gave the agent Edit).
 func (h *PageHandler) designScopedRunAuthority(ctx context.Context, tx *sql.Tx, stamp *designAuthorityStamp, a *artifactRunAuthority, k artifacts.VersionKey, userID string, write bool) (string, error) {
 	if a.WorkspaceID != k.WorkspaceID || a.HumanUserID != userID {
 		return "", errDesignAccess
@@ -51,7 +69,7 @@ func (h *PageHandler) designScopedRunAuthority(ctx context.Context, tx *sql.Tx, 
 	if err != nil {
 		return "", errArtifactRefNotFound
 	}
-	actor, err := h.authorizeScopedArtifactRun(withScopedRunKind(ctx, scopedRunKind{FamilyChecked: true}), tx, a, k.WorkspaceID, rec, write, false)
+	actor, err := h.authorizeScopedArtifactRun(withScopedRunKind(ctx, scopedRunKind{FamilyChecked: true, DelegatedEdits: true}), tx, a, k.WorkspaceID, rec, write, false)
 	if err != nil {
 		if errors.Is(err, errArtifactProjectAccess) {
 			return "", errDesignAccess

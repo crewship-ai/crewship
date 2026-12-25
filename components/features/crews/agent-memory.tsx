@@ -83,7 +83,7 @@ export function AgentMemoryCards({
       <CrCard title="Memory" concept="memory">
         <CrLine
           title="Remember between runs"
-          sub="Daily notes, merged into AGENT.md every night"
+          sub="Daily notes, merged into AGENT.md every night. Scheduled, routine and webhook runs that may reach artifacts run without memory."
           right={<Switch aria-label="Remember between runs" checked={remember} disabled={!canEdit || savingRemember} onCheckedChange={(v) => void flipRemember(v)} />}
         />
         {AGENT_SELF_LEARNING && (

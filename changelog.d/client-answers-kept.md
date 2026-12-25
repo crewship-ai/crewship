@@ -1,0 +1,1 @@
+- **A client keeps an unsent answer when its question changes.** When a new approved version of an App no longer has a question or an option, the client page shows what was written there so it can be copied, as it already did when the whole form was gone.

@@ -321,7 +321,7 @@ The main win is a real multiline `prompt` via YAML's literal block scalar (`|`) 
 | `integrations_required` | array of string | Declared third-party integrations (Composio connector slugs like `"github"`, `"slack"`). **Declared AND enforced at run time** — see [Required integrations](#required-integrations) below. Slugs are lowercased/trimmed. |
 | `credentials_required` | array of CredReq | Declared credential needs (`type` + `scope`). **Declared AND enforced at run time** — a live run is refused with `422` + `missing_credentials` when the author crew's vault holds no ACTIVE credential of a declared type. See [Required credentials](#required-credentials) below. |
 | `resources` | object | Agent-declared capability manifest — `datastores[]` and `tools[]` the routine touches that **can't** be inferred from the step graph. **Declared AND enforced at run time** against the crew's container resources — see [Required resources](#required-resources) below. See [Capability manifest](#capability-manifest) below for the shape. |
-| `max_cost_usd` | number | Runtime cost cap; run aborts if exceeded between steps. |
+| `max_cost_usd` | number | Runtime cost cap; run aborts if exceeded between steps. Steps that run on a subscription login cost $0 here; bound them with time limits. |
 | `concurrency_key` | string | Template that gates how many runs can be in flight at once for the same workspace + rendered key. Typical pattern `"{{ inputs.account_id }}"` to serialise per-tenant runs. Empty (default) = no gate. See [Concurrency + idempotency](/guides/routines-cookbook#recipe-5-—-idempotent-routine-with-concurrency-key) recipe and the fail-fast note in [Troubleshooting](#run-returns-500-pipeline-concurrency_key-rendered-to-empty-value). |
 | `max_concurrent` | integer | Cap on simultaneous runs sharing the resolved `concurrency_key`. Defaults to `1` when `concurrency_key` is set (strict per-key serialisation); ignored otherwise. With the default queue policy, new work at full capacity waits instead of failing: a webhook start waits up to 24 h, and a cron schedule keeps at most one waiting occurrence (later ones are recorded as `SKIPPED`). The wait reason is visible in the routine detail and in `crewship routine pending list`. |
 | `concurrency_policy` | string | `queue` (default) or `skip`. With `skip`, a scheduled fire or a webhook delivery that finds the slot taken is dropped on purpose: the schedule records `SKIPPED` (no failure, alert or circuit-breaker tick) and the webhook answers `200 {"status":"SKIPPED"}`. Needs a `concurrency_key`. In the New routine dialog it is **Skip the new start**. |
@@ -1891,11 +1891,20 @@ agent or internal path, or nothing for a schedule saved before this was
 recorded. Enabling, disabling or renaming a schedule, or changing its failure
 limit, `catchup_policy` or `spread_seconds`, keeps its creator. `crewship routine schedules list` shows it in the CREATOR column
 (`creator_kind` / `creator_user_id` in JSON). With `artifact_agent_access_modes`
-on, only a schedule a person saved lets its routine's agent steps reach their
+turned on by the workspace itself (the instance default does not count), only a schedule a person saved lets its routine's agent steps reach their
 agents' standing artifacts, and only while that person, checked at every
 step, still holds the same membership (leaving and rejoining does not count),
 is a MANAGER or above, is not a restricted member, is not suspended and has
-not had their access revoked since; "run now" follows the same rule. Change an
+not had their access revoked since. They also need their own access to each
+artifact, **Edit** for a change; "run now" follows the same rule. The routine
+must also be as it was when they saved the schedule: after a change of its
+definition, of an agent in its steps, or of a routine it calls, the schedule runs
+without artifacts (`changed_since_saved`) until a
+person saves it again. A scheduled routine with a script step, its own or in a
+routine it calls, never reaches artifacts (`routine_runs_script`). Starting it
+yourself does, and then you vouch for the script's file as it is at that moment
+too. A replay of a
+scheduled run reaches no artifacts. Change an
 older or agent-saved schedule yourself
 (`crewship routine schedules update <id> --cron "0 9 * * *"`) to give it that
 access; `--enabled` alone does not. An agent's later change takes it away
@@ -2210,6 +2219,9 @@ protections apply automatically, with no DSL changes required:
   URL/body/headers, `code`, `transform`, `if`) are **not** fenced — wrapping
   those would corrupt a URL or a JSON body rather than protect anything;
   they're covered by the egress hardening below instead.
+- The output of a `script` step is fenced the same way in a later `agent_run`
+  prompt (`<untrusted source="script" ...>`), in every run and not only a
+  webhook's: the script's file can change without the routine.
 - Every `http` step in a webhook-triggered run is held to the crew network
   policy's `restricted` floor regardless of the crew's actual `network_mode`
   — see [Egress enforcement](#http) above.

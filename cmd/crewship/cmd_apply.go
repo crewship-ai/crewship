@@ -155,6 +155,11 @@ func runApply(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if plan.Refusal != nil && !dryRun {
+		printWarnings(plan)
+		return fmt.Errorf("nothing was applied: %w", plan.Refusal)
+	}
+
 	if dryRun {
 		printSummary(plan, nil, nil)
 		// A dry run is exactly where "what will NOT happen" belongs: it is
@@ -163,6 +168,11 @@ func runApply(cmd *cobra.Command, args []string) error {
 		// omitted the one channel it was not going to create.
 		printSkipped(plan)
 		printWarnings(plan)
+		// Still a success: a CI job that only looks for drift may run under
+		// a role that could not apply the plan.
+		if plan.Refusal != nil {
+			fmt.Fprintf(os.Stdout, "\n%sApply would be refused:%s %v\n", cli.Yellow, cli.Reset, plan.Refusal)
+		}
 		return nil
 	}
 
@@ -304,6 +314,10 @@ func printSummary(plan *manifest.Plan, result *manifest.Result, applyErr error) 
 		return
 	}
 	c, u, n, d := plan.Summary()
+	notCompared := ""
+	if count := plan.NotCompared(); count > 0 {
+		notCompared = fmt.Sprintf(" %d not fully compared: your role cannot read all of their values.", count)
+	}
 	fmt.Fprintln(os.Stdout)
 	if result == nil {
 		if applyErr != nil {
@@ -313,7 +327,7 @@ func printSummary(plan *manifest.Plan, result *manifest.Result, applyErr error) 
 			fmt.Fprintf(os.Stdout, "%sFAILED: nothing was applied.%s\n", cli.Red, cli.Reset)
 			return
 		}
-		fmt.Fprintf(os.Stdout, "Plan: %d to create, %d to update, %d unchanged, %d to delete.\n", c, u, n, d)
+		fmt.Fprintf(os.Stdout, "Plan: %d to create, %d to update, %d unchanged, %d to delete.%s\n", c, u, n, d, notCompared)
 		return
 	}
 	if applyErr != nil {
@@ -322,8 +336,8 @@ func printSummary(plan *manifest.Plan, result *manifest.Result, applyErr error) 
 			cli.Red, result.Created, result.Updated, result.Unchanged, result.Deleted, cli.Reset)
 		return
 	}
-	fmt.Fprintf(os.Stdout, "Applied: %d created, %d updated, %d unchanged, %d deleted.\n",
-		result.Created, result.Updated, result.Unchanged, result.Deleted)
+	fmt.Fprintf(os.Stdout, "Applied: %d created, %d updated, %d unchanged, %d deleted.%s\n",
+		result.Created, result.Updated, result.Unchanged, result.Deleted, notCompared)
 }
 
 // printNotApplied names the item the run died on and every item behind

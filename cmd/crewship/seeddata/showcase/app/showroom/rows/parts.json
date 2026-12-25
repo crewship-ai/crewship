@@ -1,0 +1,58 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "part": "Ring gear",
+        "pieces": 1,
+        "material": "Steel, painted",
+        "teeth": 36
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "part": "Planet gear",
+        "pieces": 3,
+        "material": "Bronze",
+        "teeth": 12
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "part": "Sun gear",
+        "pieces": 1,
+        "material": "Hardened steel",
+        "teeth": 12
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "part": "Carrier with pins",
+        "pieces": 1,
+        "material": "Steel"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "part": "Bolt M8",
+        "pieces": 8,
+        "material": "Steel 8.8"
+      }
+    }
+  ]
+}

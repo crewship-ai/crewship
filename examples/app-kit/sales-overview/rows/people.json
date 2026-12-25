@@ -1,0 +1,53 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "p01",
+      "ifVersion": 0,
+      "value": {
+        "name": "Salesperson A",
+        "region": "North",
+        "note": "Three new contracts in December.",
+        "status": "Above plan",
+        "state": "ok",
+        "revenue": 1120
+      }
+    },
+    {
+      "id": "p02",
+      "ifVersion": 0,
+      "value": {
+        "name": "Salesperson B",
+        "region": "South",
+        "note": "Waiting for two decisions.",
+        "status": "On plan",
+        "state": "ok",
+        "revenue": 760
+      }
+    },
+    {
+      "id": "p03",
+      "ifVersion": 0,
+      "value": {
+        "name": "Salesperson C",
+        "region": "East",
+        "note": "One large deal moved to January.",
+        "status": "Below plan",
+        "state": "warning",
+        "revenue": 540
+      }
+    },
+    {
+      "id": "p04",
+      "ifVersion": 0,
+      "value": {
+        "name": "Salesperson D",
+        "region": "West",
+        "note": "Two clients left.",
+        "status": "Well below plan",
+        "state": "critical",
+        "revenue": 402
+      }
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "now",
+      "ifVersion": 0,
+      "value": {
+        "checked": 46,
+        "ok": 42,
+        "open": 4,
+        "change": -2
+      }
+    }
+  ]
+}

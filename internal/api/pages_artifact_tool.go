@@ -173,6 +173,10 @@ func (h *PageHandler) ArtifactProjectTool(w http.ResponseWriter, r *http.Request
 		replyError(w, 404, "artifact projects are disabled")
 		return
 	}
+	if raw, operation := artifactContentOperation(r); operation != "" {
+		h.artifactContentTool(w, r, operation, raw)
+		return
+	}
 	// Reject missing, revoked or expired consent before looking up any requested
 	// Page. This is a uniform run-level denial, independent of slug existence.
 	run, _ := r.Context().Value(artifactRunKey{}).(*artifactRunAuthority)
@@ -290,6 +294,8 @@ func (h *PageHandler) ArtifactProjectTool(w http.ResponseWriter, r *http.Request
 		raw, _ := json.Marshal(payload)
 		forward.Body, forward.ContentLength = io.NopCloser(bytes.NewReader(raw)), int64(len(raw))
 		h.CreateArtifactProject(w, forward)
+	case "artifact_client_answers":
+		h.clientAnswersTool(w, forward)
 	case "artifact_publish":
 		h.PublishArtifactProject(w, forward)
 	case "artifact_files_add", "artifact_files_remove":

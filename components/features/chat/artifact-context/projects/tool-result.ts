@@ -18,8 +18,8 @@ export interface ArtifactToolActivity {
   error?: string
 }
 
-// Bare name, or MCP-prefixed `mcp__<server>__artifact_x` as the runtime reports tools from an MCP server.
-const TOOL = /^(?:mcp__[A-Za-z0-9_.-]*[A-Za-z0-9.-]__)?artifact_(create|publish|restore)$/
+// Bare name, or behind an MCP server: `mcp__<server>__artifact_x` from Claude, `<server>.artifact_x` from Codex.
+const TOOL = /^(?:mcp__[A-Za-z0-9_.-]*[A-Za-z0-9.-]__|[A-Za-z0-9_-]+\.)?artifact_(create|publish|restore)$/
 const MAX_ERROR = 200
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value)
@@ -40,7 +40,7 @@ function json(value: string): unknown {
 }
 
 /** Unwraps `[{type:"text",text}]` and `{content:[…], isError}` down to the text the tool returned. */
-function unwrap(raw: string): { text: string; isError: boolean } {
+export function unwrapToolText(raw: string): { text: string; isError: boolean } {
   let current = raw
   let isError = false
   for (let depth = 0; depth < 3; depth++) {
@@ -73,7 +73,7 @@ export function artifactToolActivity(call: { toolName: string; input?: unknown }
   }
   if (!result) return activity
 
-  const { text: body, isError } = unwrap(typeof result.content === "string" ? result.content : "")
+  const { text: body, isError } = unwrapToolText(typeof result.content === "string" ? result.content : "")
   const parsed = json(body)
   const failed = (message: string) => ({ ...activity, state: "failed" as const, error: short(message) || "The tool call failed." })
   if (result.isError || isError) return failed(object(parsed) && text(parsed.error) ? parsed.error : body)

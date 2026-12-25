@@ -117,6 +117,11 @@ func artifactCLIRequestWithResultTransport(cmd *cobra.Command, method, path stri
 			}
 		case method == "GET" && suffix == "":
 			operation = "artifact_versions"
+		case method == "GET" && suffix == "answers":
+			operation = "artifact_client_answers"
+			if client := parsed.Query().Get("client"); client != "" {
+				arguments["client"] = client
+			}
 		case method == "GET" && suffix == "files":
 			operation = "artifact_files_list"
 		case method == "POST" && suffix == "files":

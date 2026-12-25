@@ -1,0 +1,1 @@
+- **Presentation cards show the first slide.** In the library and on the card in a chat, where the presentation application is installed. A hidden slide is skipped. The picture is made the same way as those of Word documents and PDFs: once for a version, in the background, and only for people who may see that version.

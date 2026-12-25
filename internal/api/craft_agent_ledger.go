@@ -179,6 +179,26 @@ func craftAgentLedgerSavedTx(ctx context.Context, tx *sql.Tx, rec craftagent.Aud
 	return nil
 }
 
+// craftAgentLedgerCopiedTx finishes the claimed row on the transaction that
+// stores the copy, as craftAgentLedgerSavedTx does for a version. The row has
+// no version: the original keeps its own.
+func craftAgentLedgerCopiedTx(ctx context.Context, tx *sql.Tx, b craftagent.Binding, out craftagent.Outcome) error {
+	raw, err := craftAgentOutcomeJSON(out)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE craft_agent_requests SET state='done', tool=?, outcome=?
+		WHERE workspace_id=? AND page_id=? AND run_id=? AND request_id=? AND state='pending'`,
+		craftAgentToolName(out.Tool), raw, b.WorkspaceID, b.Document.PageID, b.RunID, out.RequestID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.New("craft agent request is not claimed")
+	}
+	return nil
+}
+
 func craftAgentToolName(tool string) string {
 	if tool == "" || len(tool) > 64 {
 		return "unknown"

@@ -1,0 +1,47 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "sales",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "name": "Sales & Shipping",
+        "job": "Follows up inquiries and late deliveries",
+        "runs": 61,
+        "closed": 14,
+        "week": "61 runs, 14 issues closed",
+        "status": "Working",
+        "state": "ok"
+      }
+    },
+    {
+      "id": "finance",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "name": "Finance & Marketing",
+        "job": "Matches invoices and writes the Friday report",
+        "runs": 48,
+        "closed": 11,
+        "week": "48 runs, 11 issues closed",
+        "status": "Waiting for approval",
+        "state": "warning"
+      }
+    },
+    {
+      "id": "operations",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "name": "Operations",
+        "job": "Watches the containers and backups",
+        "runs": 39,
+        "closed": 6,
+        "week": "39 runs, 6 issues closed",
+        "status": "Working",
+        "state": "ok"
+      }
+    }
+  ]
+}

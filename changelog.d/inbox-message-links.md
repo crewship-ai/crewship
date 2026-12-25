@@ -1,0 +1,1 @@
+- **Messages in the Inbox lead where they say.** A message about a client's answers, a finished document, a provider login or an audit check now has its button on the Inbox page, and the bell shows the button for messages under Recent too, including **Open chat**.

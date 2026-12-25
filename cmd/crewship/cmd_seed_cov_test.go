@@ -442,6 +442,7 @@ func covSeedStub(t *testing.T) *clitest.StubServer {
 		"workspace_id": covSeedWSID,
 		"cli_token":    "tok-seeded-123",
 	}))
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]string{"user_id": covSeedUserID, "user_email": "demo@crewship.ai"}))
 	s.OnGet("/api/v1/memory/export", clitest.JSONResponse(200, map[string]any{"documents": []seedMemoryDocument{}}))
 	s.OnPost("/api/v1/memory/initialize", func(r *http.Request, b []byte) (int, []byte, string) {
 		var request struct {
@@ -456,7 +457,7 @@ func covSeedStub(t *testing.T) *clitest.StubServer {
 	s.OnPost("/api/v1/workspaces/"+covSeedWSID+"/pipelines/save", clitest.JSONResponse(201, map[string]string{"id": "pipeline-demo"}))
 	for _, p := range seeddata.Pages {
 		s.OnGet("/api/v1/pages/"+p.Slug+"/project/publications", clitest.JSONResponse(200, map[string]int{"publication_version": 1}))
-		s.OnGet("/api/v1/pages/"+p.Slug, clitest.JSONResponse(200, map[string]any{"slug": p.Slug, "pages_version": 1, "folder": map[string]string{"slug": "existing-demo"}}))
+		stubSeedPanels(s, p)
 	}
 	s.OnGet("/api/v1/pages/demo-live/webhooks", clitest.JSONResponse(200, map[string]any{"webhooks": []any{}}))
 	s.OnPost("/api/v1/pages/demo-live/webhooks", clitest.JSONResponse(201, map[string]string{"token": "pgw_" + strings.Repeat("a", 64)}))
@@ -573,6 +574,21 @@ func TestRunSeedCov_CustomPasswordStaysOutOfOutput(t *testing.T) {
 	}
 	if strings.Contains(out, password) || !strings.Contains(out, "Login: demo@crewship.ai") {
 		t.Error("expected a login hint containing only the demo account")
+	}
+}
+
+// The hint names whoever seeded, not the demo account of another workspace.
+func TestRunSeedCov_LoginHintNamesTheAccount(t *testing.T) {
+	s := covSeedStub(t)
+	covSetupRunSeed(t, s)
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]string{"user_id": covSeedUserID, "user_email": "someone@example.com"}))
+	covSetFlag(t, seedCmd, "skip-issues", "true")
+	out, err := covCaptureStdout(t, func() error { return seedCmd.RunE(seedCmd, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Login: demo@crewship.ai") || !strings.Contains(out, "Login: someone@example.com") {
+		t.Errorf("login hint:\n%s", out)
 	}
 }
 

@@ -1,6 +1,7 @@
 package craftagent
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -40,6 +41,12 @@ const (
 	ReasonConfirmDeclined = "confirmation_declined" // the person said no
 	ReasonConfirmInvalid  = "confirmation_invalid"  // unknown, expired, used, or for another call
 	ReasonStorage         = "storage_full"
+	// Creating a document.
+	ReasonAppUnavailable = "app_unavailable" // the application is not installed, not on or not open to agents (detail.why)
+	ReasonCreateDenied   = "create_denied"   // this run may not create for its person (detail.why)
+	ReasonCreateLimit    = "create_limit"    // the run's or the workspace's limit is reached
+	ReasonSource         = "source_file"     // the named file cannot start a document (detail.code)
+	ReasonNameDocument   = "name_document"   // several documents: the call must name one with doc
 )
 
 // Retry says what the agent may do after a refusal.
@@ -61,6 +68,24 @@ type Refusal struct {
 	Retry   Retry  `json:"retry"`
 	// Detail is safe, content-free detail: the losses, the moved head …
 	Detail any `json:"detail,omitempty"`
+	// InputSchema is the refused tool's schema, with invalid_params, so that
+	// the agent corrects the call without looking the tool up.
+	InputSchema json.RawMessage `json:"input_schema,omitempty"`
+}
+
+// MaxRefusalSchemaBytes bounds the schema an invalid_params refusal carries.
+const MaxRefusalSchemaBytes = 8 << 10
+
+// withSchema adds t's schema to an invalid_params refusal. Another refusal, and
+// one of a tool whose schema is too long to repeat, stays as it is.
+func (r *Refusal) withSchema(t Tool) *Refusal {
+	if r == nil || r.Reason != ReasonInvalid || len(t.InputSchema) == 0 || len(t.InputSchema) > MaxRefusalSchemaBytes {
+		return r
+	}
+	out := *r
+	out.InputSchema = t.InputSchema
+	out.Hint = "Correct the parameters to match input_schema, given here. A change needs a new request_id."
+	return &out
 }
 
 func (r *Refusal) Error() string { return "craft agent tool refused: " + r.Reason }
@@ -75,7 +100,7 @@ type reasonInfo struct {
 var reasonText = map[string]reasonInfo{
 	ReasonFeatureOff:      {403, "Agent tools for this Craft application are turned off.", "Tell the person; an administrator can turn them on.", RetryNever},
 	ReasonNotBound:        {404, "No such document is available to this run.", "List the documents with craft_documents. Never work on a copy of the file with another tool.", RetryNever},
-	ReasonConsent:         {403, "The person has not allowed agent edits to this document.", "Ask the person to attach it with Allow agent edits turned on, then send the message again.", RetryAskPerson},
+	ReasonConsent:         {403, "The person has not allowed agent edits to this document.", "Ask the person to attach it with Allow agent edits turned on, or to give you Edit in Share, then send the message again.", RetryAskPerson},
 	ReasonConsentStale:    {409, "The person changed the document after allowing your edits.", "Ask the person to allow your edits again.", RetryAskPerson},
 	ReasonAgentPolicy:     {403, "This workspace does not let this agent change documents.", "Tell the person.", RetryNever},
 	ReasonQuestionVersion: {409, "The person asked about a version of this document that is no longer the current one; nothing was read.", "Tell the person it changed and ask them to open it and ask again. Do not answer from another version.", RetryAskPerson},
@@ -84,7 +109,7 @@ var reasonText = map[string]reasonInfo{
 	ReasonInvalid:         {400, "The parameters are not valid for this tool.", "Check the tool's input_schema with craft_tools.", RetryFix},
 	ReasonTooLarge:        {413, "The request is too large.", "Split it into smaller calls.", RetryFix},
 	ReasonVersionMoved:    {409, "The document changed since the version you read.", "Read it again, then send the change with the new base_version and a new request_id.", RetryAfterRead},
-	ReasonHolderHuman:     {409, "The person is editing this document right now.", "Do not retry now; tell the person. Their editor was asked to hand over (detail.asked) and does when they save; then read again and call with the new base_version and a NEW request_id.", RetryAskPerson},
+	ReasonHolderHuman:     {409, "The person is editing this document right now.", "Read the document again and send the change once more, with the current base_version and a NEW request_id; their editor is then asked to hand over again. If that is refused too, stop: tell the person they have changes that are not saved in the editor, and that you go on once they save them or press Stop editing.", RetryAskPerson},
 	ReasonLeaseLost:       {409, "Your hold on the document ended; nothing was changed.", "Read it again, then send the change.", RetryAfterRead},
 	ReasonCalculating:     {409, "Crewship is still calculating this document, so its totals are not known yet. Nothing was read or changed.", "Tell the person, then send the same call again in a minute. Do not calculate the totals yourself.", RetrySameRequest},
 	ReasonNotCalculated:   {409, "Crewship could not calculate every formula in this document, so its totals could be wrong and an agent cannot change it. Nothing was changed.", "Tell the person, naming detail.cell when there is one. They can open the document to edit it themselves or to calculate it again.", RetryAskPerson},
@@ -96,10 +121,15 @@ var reasonText = map[string]reasonInfo{
 	ReasonUncertain:       {503, "The outcome is uncertain.", "Send the exact same call again with the same request_id; never a new one.", RetrySameRequest},
 	ReasonCompare:         {409, "The person changed the document after the agent's version; undo needs their choice.", "Tell the person to compare the versions.", RetryAskPerson},
 	ReasonNotUndoable:     {409, "This change cannot be undone automatically.", "Tell the person.", RetryNever},
-	ReasonConfirmPending:  {409, "The person has not confirmed this change yet.", "Wait for the person's answer in the chat, then call again with the same confirmation_id.", RetryAskPerson},
+	ReasonConfirmPending:  {409, "The person has not confirmed this change yet.", "Do not wait or repeat it: Crewship makes the change itself once the person confirms. craft_documents shows the answer.", RetryAskPerson},
 	ReasonConfirmDeclined: {403, "The person declined this change.", "Do not repeat it; ask the person what they want instead.", RetryNever},
-	ReasonConfirmInvalid:  {409, "This confirmation does not cover this call.", "Call again without confirmation_id to ask the person anew; a confirmation is single use and covers exactly one tool, params and base_version.", RetryFix},
+	ReasonConfirmInvalid:  {409, "This confirmation does not cover this call.", "Look in craft_documents first: Crewship makes a confirmed change itself. Otherwise call again without confirmation_id to ask anew; a confirmation is single use and covers exactly one tool, params and base_version.", RetryFix},
 	ReasonProposal:        {403, "Only a proposal is allowed for this document.", "Describe the change for the person instead.", RetryAskPerson},
+	ReasonAppUnavailable:  {409, "This application isn't available to agents here, so nothing was created.", "Tell the person which application it is and why (detail). An administrator can install it or turn it on.", RetryNever},
+	ReasonCreateDenied:    {403, "This run can't create a document for the person.", "Tell the person why (detail.why): a document needs their own message in their private chat with you, their right to create, and a current sign-in; a question about a page changes nothing.", RetryNever},
+	ReasonCreateLimit:     {429, "The limit of new documents is reached; nothing was created.", "Stop creating documents and tell the person what you made so far. For the run's limit a new message starts a new run.", RetryNever},
+	ReasonSource:          {422, "This file can't start the document; nothing was created.", "Read detail.message. Use a file from your own output folder or /crew/shared/ that the application opens, or create an empty document.", RetryFix},
+	ReasonNameDocument:    {409, "There are several documents in this chat.", "Pass doc with the page_id of the one you mean (detail.documents, or craft_documents).", RetryFix},
 	ReasonStorage:         {507, "The server has no room to save; nothing was changed.", "Tell the person.", RetryNever},
 }
 

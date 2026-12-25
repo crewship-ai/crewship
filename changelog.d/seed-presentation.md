@@ -1,0 +1,1 @@
+- **`crewship seed` can add a sample presentation.** "Meet Crewship: presentation" is created only on a server that has DeckCraft; elsewhere the seed skips it and says so.

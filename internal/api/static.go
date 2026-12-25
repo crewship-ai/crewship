@@ -80,6 +80,27 @@ func placeholderHandler(body []byte) http.Handler {
 	})
 }
 
+// clientPageAssets holds the hashed files of the page of a client link, built
+// by vite.client-page.config.ts into the same export.
+const clientPageAssets = "c/assets/"
+
+// IsClientPagePath reports a path of the page that a client without an account
+// opens: /c/<id> and its files.
+func IsClientPagePath(p string) bool { return p == "/c" || strings.HasPrefix(p, "/c/") }
+
+// clientPageFile is the file for a path under c/. Every address gets the same
+// document, so it says nothing about which links exist.
+func clientPageFile(path string) string {
+	if strings.HasPrefix(path, clientPageAssets) {
+		return path
+	}
+	// The parts of PDF.js are in the binary once, for members and clients.
+	if parts, ok := strings.CutPrefix(path, "c/pdfjs/"); ok {
+		return "pdfjs/" + parts
+	}
+	return "c/index.html"
+}
+
 // StaticFileHandler returns an HTTP handler that serves the Next.js static export from the given filesystem.
 // It handles .html extension resolution, directory indexes, and SPA client-side routing fallback.
 func StaticFileHandler(webFS fs.FS) http.Handler {
@@ -121,10 +142,10 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 		w.Header().Set("Content-Type", ct)
 
 		switch {
-		case strings.HasPrefix(name, "_next/static/"):
+		case strings.HasPrefix(name, "_next/static/"), strings.HasPrefix(name, clientPageAssets):
 			// Hashed bundle assets — safe to cache for a year.
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		case strings.HasSuffix(name, ".html"):
+		case strings.HasSuffix(name, ".html"), strings.HasSuffix(name, "/_.txt"):
 			// HTML and dynamic-route placeholders — always revalidate so
 			// users pick up new chunk references the moment we redeploy.
 			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
@@ -144,6 +165,19 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 		path := strings.TrimPrefix(r.URL.Path, "/")
 		if path == "" {
 			path = "index.html"
+		}
+
+		// The page of a client link has files of its own and never falls
+		// through to the export of the signed-in app: a client without an
+		// account could load neither its scripts nor anything it asks for.
+		if IsClientPagePath(r.URL.Path) {
+			name := clientPageFile(path)
+			if info, err := fs.Stat(webFS, name); err != nil || !info.Mode().IsRegular() {
+				http.NotFound(w, r)
+				return
+			}
+			serveFile(w, r, name)
+			return
 		}
 
 		// Serve _next/ static assets directly via FileServer (no redirect
@@ -214,6 +248,19 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 		// onto chat/_.html, hydrating the wrong page shell. If the
 		// leaf-1 lookup fails, fall through to the SPA index.
 		parts := strings.Split(strings.Trim(path, "/"), "/")
+		// The same page asked for by the router of a page already open: it
+		// fetches <address>.txt, the page's data. Answered with HTML, it gives
+		// up and loads the whole document again, which also ends every
+		// download the open page had under way.
+		if len(parts) >= 2 && isRouterDataRequest(r) && strings.HasSuffix(path, ".txt") {
+			candidate := strings.Join(parts[:len(parts)-1], "/") + "/_.txt"
+			if _, err := fs.Stat(webFS, candidate); err == nil {
+				w.Header().Add("Vary", "RSC")
+				serveFile(w, r, candidate)
+				return
+			}
+		}
+
 		if len(parts) >= 2 {
 			parent := strings.Join(parts[:len(parts)-1], "/")
 			for _, candidate := range []string{parent + "/_.html", parent + "/_/index.html"} {
@@ -239,4 +286,11 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 		slog.Debug("SPA fallback", "path", r.URL.Path)
 		serveFile(w, r, "index.html")
 	})
+}
+
+// isRouterDataRequest reports whether Next.js's router in an open page asks for
+// a page's data rather than a browser for a document, whose address may end in
+// .txt as well.
+func isRouterDataRequest(r *http.Request) bool {
+	return r.Header.Get("RSC") == "1" || r.URL.Query().Has("_rsc")
 }

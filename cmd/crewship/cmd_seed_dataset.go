@@ -247,9 +247,6 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 				}
 			}
 		}
-		if stats.DocsDisabled > 0 {
-			fmt.Fprintf(cmd.OutOrStdout(), "PREREQ showcase/%s documents service not configured on this installation\n", seeddata.MirrorQakfDoc.Slug)
-		}
 		return datasetShowcaseOutcome(stats, err)
 	}}})
 	// The human-chat and memory scenarios also run on installations where
@@ -405,7 +402,7 @@ func datasetShowcaseOutcome(stats showcaseStats, err error) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	unavailable := stats.Unavailable - stats.ClosedWord - stats.ClosedGrid - stats.UnavailableFiles - stats.DocsDisabled
+	unavailable := stats.Unavailable - stats.ClosedWord - stats.ClosedGrid - stats.UnavailableFiles
 	if stats.Incomplete != 0 || unavailable != 0 {
 		return false, fmt.Errorf("required showcase objects: %d incomplete, %d unavailable", stats.Incomplete, unavailable)
 	}

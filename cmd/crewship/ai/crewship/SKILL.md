@@ -102,7 +102,7 @@ other kind is off by default. Check before you plan the work:
 
 | Kind | Must be enabled | CLI | Tools in a live agent run |
 |---|---|---|---|
-| Project | workspace flag `artifact_projects` (on by default) | `page artifact` | `artifact_create`, `artifact_versions`, `artifact_publish`, `artifact_files_add`, `artifact_files_remove`, `artifact_files_list`, `artifact_restore`, `artifact_comments`, `artifact_reply` |
+| Project | workspace flag `artifact_projects` (on by default) | `page artifact` | `artifact_create`, `artifact_versions`, `artifact_client_answers`, `artifact_publish`, `artifact_files_add`, `artifact_files_remove`, `artifact_files_list`, `artifact_restore`, `artifact_comments`, `artifact_reply` |
 | Dashboard | `artifact_projects` and `artifact_dashboard_data` (both on by default) | `page artifact data` | `artifact_data_collections`, `artifact_data_read`, `artifact_data_batch` |
 | Slides | `artifact_projects`; creating a new deck also needs `artifact_slides` | `page artifact slides`, `export-pdf` | `artifact_slides_read`, `artifact_export_pdf` |
 | Design | workspace flag `artifacts_design` | `page design` | `design_get`, `design_apply`, `design_snapshot`, `design_versions`, `design_restore` |
@@ -218,7 +218,10 @@ work as for Projects, except that Design `restore` takes no `--base-version`. Wh
 
 Native documents are edited under a lease. People use `crewship craft
 availability|preview|connect <page>`; `preview` reads without opening a
-session. An agent task works only with the `craft_*` tools: `craft_read`
+session. An agent task works only with the `craft_*` tools. When it offers
+`craft_call`, use that: `craft_tools` lists the document's own tools, a change
+needs the `base_version` you read and a new `request_id`, `saved` names the new
+version and `proposed` means a person decides. Otherwise: `craft_read`
 (never takes a lease), `craft_acquire` (keep the returned `generation`),
 `craft_apply` with `generation`, `base_version`, a new `request_id` and 1-64
 `commands`, `craft_renew` while working, and `craft_release` after you have

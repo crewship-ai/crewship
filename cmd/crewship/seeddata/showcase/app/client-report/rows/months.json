@@ -1,0 +1,55 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "month": "Jul",
+        "spent": 4200,
+        "inquiries": 96
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "month": "Aug",
+        "spent": 4100,
+        "inquiries": 101
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "month": "Sep",
+        "spent": 4600,
+        "inquiries": 118
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "month": "Oct",
+        "spent": 4800,
+        "inquiries": 131
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "month": "Nov",
+        "spent": 5000,
+        "inquiries": 149
+      }
+    }
+  ]
+}

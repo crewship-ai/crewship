@@ -1,0 +1,1 @@
+- **Agents and people take turns more smoothly in PDF, CAD, FigCraft and presentations.** "Keep editing" needs one click, an agent can make several edits in one run, and you can edit again after an agent works for longer than 20 seconds.

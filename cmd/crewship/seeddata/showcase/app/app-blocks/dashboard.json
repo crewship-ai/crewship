@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "collections": [
+    "now",
+    "days",
+    "formats",
+    "cards",
+    "todo",
+    "todo-done",
+    "messages"
+  ]
+}

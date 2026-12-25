@@ -27,13 +27,26 @@ func newPageArtifactCommand() *cobra.Command {
 	})
 	cmd.AddCommand(newArtifactDataCommand())
 	cmd.AddCommand(newArtifactFilesCommand())
+	cmd.AddCommand(newArtifactCheckCommand())
+	cmd.AddCommand(newArtifactAddressCommand())
+	cmd.AddCommand(newArtifactContentAccessCommand())
+	cmd.AddCommand(newArtifactFormCommand())
+	cmd.AddCommand(newArtifactClientsCommand())
+	cmd.AddCommand(newArtifactTaskCommand())
 	cmd.AddCommand(newArtifactSlidesCommands()...)
 	cmd.AddCommand(newArtifactLibraryCommands()...)
 	cmd.AddCommand(newPageArchiveCommands()...)
 	for _, action := range []string{"create", "publish"} {
 		action := action
 		child := &cobra.Command{Use: action + " <slug>", Args: cobra.ExactArgs(1), Short: "Save a complete atomic file manifest", RunE: func(cmd *cobra.Command, args []string) error {
-			body, err := readArtifactCLIManifest(cmd)
+			template := ""
+			if action == "create" {
+				template, _ = cmd.Flags().GetString("template")
+			}
+			body, err := artifactCLITemplate(cmd, template)
+			if err == nil && body == nil {
+				body, err = readArtifactCLIManifest(cmd)
+			}
 			if err != nil {
 				return err
 			}
@@ -65,6 +78,9 @@ func newPageArtifactCommand() *cobra.Command {
 		if action == "create" {
 			child.Flags().String("name", "", "Artifact title")
 			child.Flags().Bool("test-item", false, "Explicitly mark this new human-created artifact as a test item")
+			child.Flags().String("template", "", "Start from a template instead of --file: garden")
+			child.Flags().String("language", "", "Language of the template: en or cs (default en)")
+			child.Flags().String("time-zone", "", "Your time zone for the dates in the template, such as Europe/Prague (default UTC)")
 		} else {
 			child.Flags().Int64("base-version", -1, "Exact latest version read before editing")
 		}
@@ -73,9 +89,9 @@ func newPageArtifactCommand() *cobra.Command {
 	for _, action := range []string{"get", "versions", "comments"} {
 		action := action
 		child := &cobra.Command{Use: action + " <slug>", Args: cobra.ExactArgs(1), Short: "Read artifact content, retained versions or anchored comments", RunE: func(cmd *cobra.Command, args []string) error {
-			endpoint := "/api/v1/pages/" + pagePathEscape(args[0]) + "/artifact"
+			readPath := "/api/v1/pages/" + pagePathEscape(args[0]) + "/artifact"
 			if action == "comments" {
-				endpoint += "/comments"
+				readPath += "/comments"
 			}
 			if action != "versions" {
 				version, _ := cmd.Flags().GetInt64("version")
@@ -83,10 +99,10 @@ func newPageArtifactCommand() *cobra.Command {
 					return cli.WithExitCode(errors.New("version must be nonnegative"), cli.ExitValidation)
 				}
 				if version > 0 {
-					endpoint += "?version=" + strconv.FormatInt(version, 10)
+					readPath += "?version=" + strconv.FormatInt(version, 10)
 				}
 			}
-			return artifactCLIRequest(cmd, "GET", endpoint, nil)
+			return artifactCLIRequest(cmd, "GET", readPath, nil)
 		}}
 		if action != "versions" {
 			child.Flags().Int64("version", 0, "Exact retained version; 0 reads latest")
@@ -101,7 +117,11 @@ func newPageArtifactCommand() *cobra.Command {
 			if base < 1 || version < 1 {
 				return cli.WithExitCode(errors.New("--base-version and --version are required positive versions"), cli.ExitValidation)
 			}
-			return artifactCLIRequest(cmd, "POST", "/api/v1/pages/"+pagePathEscape(args[0])+"/artifact/"+action, map[string]any{"base_version": base, "version": version})
+			versionPath := "/api/v1/pages/" + pagePathEscape(args[0]) + "/artifact/restore"
+			if action == "share" {
+				versionPath = "/api/v1/pages/" + pagePathEscape(args[0]) + "/artifact/share"
+			}
+			return artifactCLIRequest(cmd, "POST", versionPath, map[string]any{"base_version": base, "version": version})
 		}}
 		child.Flags().Int64("base-version", 0, "Exact latest version read before the operation")
 		child.Flags().Int64("version", 0, "Retained version to restore or share")
@@ -138,6 +158,27 @@ func newPageArtifactCommand() *cobra.Command {
 
 // readArtifactCLIManifest loads --file. Every refusal is a usage error (exit 2):
 // nothing has reached the server yet.
+// artifactCLITemplate is the part of a creation request that names a template;
+// nil when the command does not.
+func artifactCLITemplate(cmd *cobra.Command, template string) (map[string]any, error) {
+	if template == "" {
+		if cmd.Flags().Changed("language") || cmd.Flags().Changed("time-zone") {
+			return nil, cli.WithExitCode(errors.New("--language and --time-zone need --template"), cli.ExitValidation)
+		}
+		return nil, nil
+	}
+	if cmd.Flags().Changed("file") {
+		return nil, cli.WithExitCode(errors.New("use either --template or --file"), cli.ExitValidation)
+	}
+	body := map[string]any{"template": template}
+	for flag, field := range map[string]string{"language": "language", "time-zone": "time_zone"} {
+		if value, _ := cmd.Flags().GetString(flag); value != "" {
+			body[field] = value
+		}
+	}
+	return body, nil
+}
+
 func readArtifactCLIManifest(cmd *cobra.Command) (map[string]any, error) {
 	body, err := loadArtifactCLIManifest(cmd)
 	if err != nil {

@@ -151,6 +151,16 @@ describe("a chat attachment clicked in Files", () => {
     expect(documentPosts()).toEqual([])
   })
 
+  it("previews a .pptx and says Presentation isn't available while the server has no DeckCraft", async () => {
+    status = { ...status, applications: { deckcraft: "open" }, craft_files: { deckcraft: false } }
+    attachments = [{ id: "at9", filename: "Review.pptx" }]
+    renderPanel()
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Review\.pptx/ }))
+    const preview = await screen.findByTestId("chat-attachment-preview")
+    expect(await within(preview).findByText("Presentation isn’t available on this server — showing a preview")).toBeInTheDocument()
+    expect(documentPosts()).toEqual([])
+  })
+
   it("opens a PDF in PdfCraft as the chat's own document once PdfCraft is turned on", async () => {
     attachments = [{ id: "at3", filename: "Report.pdf" }]
     status = { ...status, craft_files: { cadcraft: true, pdfcraft: true } }

@@ -1,78 +1,68 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { useQuery } from "@tanstack/react-query"
-import { fetchArtifactProject } from "@/components/features/chat/artifact-context/projects/client"
-import type { ArtifactProjectSnapshot } from "@/components/features/chat/artifact-context/projects/types"
+import { lazy, Suspense, useMemo } from "react"
+import type { AppPagePreview } from "@/hooks/use-content-preview"
 import { ArtifactPreviewFrame } from "@/components/features/chat/artifact-context/viewer/artifact-preview-frame"
-import { screenLabels } from "@/components/features/chat/artifact-context/viewer/element-select"
-import { KindThumb } from "./kind-thumb"
-import { useSessionSafe } from "@/hooks/use-auth"
-import { cn } from "@/lib/utils"
+import { isAppKit } from "@/lib/pages/app-kit/check"
+import { projectPath } from "@/lib/pages/version-files"
+
+const AppScreenPreview = lazy(() => import("./app-screen-preview"))
 
 const nothing = () => {}
 
 /** Less text than this, and the page is drawn by its own code: without it the card would be blank. */
 const READABLE = 24
 
-function textLength(html: string): number {
-  const { body } = new DOMParser().parseFromString(html, "text/html")
-  body.querySelectorAll("script,style,template,noscript,[hidden]").forEach(node => node.remove())
-  return (body.textContent ?? "").replace(/\s+/g, "").length
+/**
+ * A smaller copy is drawn inside an SVG of the original's size, so whatever the
+ * page's own CSS does with one or both sides comes out as with the original.
+ */
+function pictureURL({ media_type, content, width, height }: AppPagePreview["images"][number]): string {
+  const data = `data:${media_type};base64,${content}`
+  if (!width || !height) return data
+  const open = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><image width="${width}" height="${height}" preserveAspectRatio="none" href="`
+  return `data:image/svg+xml,${encodeURIComponent(open)}${data}${encodeURIComponent('"/></svg>')}`
 }
 
-/** Their pages are filled from data or by the viewer: alone they are empty, so they are never shown as the content. */
-const FILLED_LATER = new Set(["dashboard.json", "deck.json"])
-
-/** The page a project opens on, when it has something to show without running code; null otherwise. */
-export function firstPage(project: Pick<ArtifactProjectSnapshot, "manifest">): { path: string; screens: string[]; html: string } | null {
-  const { files, entrypoint } = project.manifest
-  if (files.some(file => FILLED_LATER.has(file.path))) return null
-  const screens = [...screenLabels(project.manifest).keys()]
-  const path = screens.includes(entrypoint) ? entrypoint : screens[0]
-  const html = files.find(file => file.path === path)?.content
-  return path && html && textLength(html) >= READABLE ? { path, screens, html } : null
+/**
+ * The page with its own pictures written into it, or null when it has nothing
+ * to show without running code. A page that cannot be read this way is null
+ * too: a card never fails because of what is inside it.
+ */
+export function readablePage({ entrypoint, files, images }: AppPagePreview): string | null {
+  const html = files.find(file => file.path === entrypoint)?.content
+  if (!html) return null
+  try {
+    const doc = new DOMParser().parseFromString(html, "text/html")
+    // From the prototype: a form or an image may carry the name of a method.
+    const all = (selector: string) => [...Document.prototype.querySelectorAll.call(doc, selector)]
+    const pictures = new Map(images.map(image => [image.path, image]))
+    let changed = false
+    for (const img of all("img[src]")) {
+      const target = projectPath(entrypoint, img.getAttribute("src") ?? "")
+      const picture = target ? pictures.get(target) : undefined
+      if (!picture) continue
+      img.setAttribute("src", pictureURL(picture))
+      changed = true
+    }
+    const page = changed ? `<!DOCTYPE html>\n${doc.documentElement.outerHTML}` : html
+    for (const node of all("script,style,template,noscript,[hidden]")) node.remove()
+    return (doc.documentElement.querySelector("body")?.textContent ?? "").replace(/\s+/g, "").length >= READABLE ? page : null
+  } catch { return null }
 }
 
 /**
  * An App's own first page inside a card, scaled down. It is the static view:
- * the same sandbox, which removes the author's code, and it takes no click or
- * focus. It is read with the reader's own access, only while the card is on
- * the screen. A page that is empty without its code or data keeps the drawing;
- * a deck gets the Slides one, which the catalog could not tell from an App.
+ * the viewer's sandbox, which removes the author's code, and it takes no click
+ * or focus.
  */
-export function AppPreview({ workspaceId, pageRef, revision, fallback, className }: {
-  workspaceId: string; pageRef: string; /** Changes when the content does. */ revision?: string; fallback: ReactNode; className?: string
-}) {
-  const frame = useRef<HTMLDivElement>(null)
-  const [seen, setSeen] = useState(false)
-  useEffect(() => {
-    if (!frame.current || typeof IntersectionObserver === "undefined") return
-    const observer = new IntersectionObserver(entries => { const last = entries.at(-1); if (last) setSeen(last.isIntersecting) }, { rootMargin: "120px" })
-    observer.observe(frame.current)
-    return () => observer.disconnect()
-  }, [])
-  return <div ref={frame} aria-hidden="true" data-app-preview="" className={cn("relative aspect-[16/10] overflow-hidden", className)}>
-    {fallback}
-    {seen && <FirstPage workspaceId={workspaceId} pageRef={pageRef} revision={revision} />}
-  </div>
-}
-
-function FirstPage({ workspaceId, pageRef, revision }: { workspaceId: string; pageRef: string; revision?: string }) {
-  const userId = useSessionSafe()?.data?.user?.id ?? ""
-  const { data } = useQuery({
-    queryKey: ["artifact-card-preview", workspaceId, userId, pageRef, revision],
-    enabled: Boolean(workspaceId && userId),
-    queryFn: ({ signal }) => fetchArtifactProject(workspaceId, pageRef, undefined, signal),
-    // A new version changes `revision`; a card that left the screen drops its content.
-    retry: false, staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false,
-  })
-  const page = useMemo(() => data ? firstPage(data) : null, [data])
-  if (data?.manifest.files.some(file => file.path === "deck.json")) return <KindThumb kind="slides" className="absolute inset-0 aspect-auto" />
-  if (!data || !page) return null
+export function AppPage({ page, fallback }: { page: AppPagePreview; fallback: React.ReactNode }) {
+  const html = useMemo(() => readablePage(page), [page])
+  const screens = useMemo(() => [page.entrypoint], [page.entrypoint])
+  if (isAppKit(page)) return <Suspense fallback={fallback}><AppScreenPreview page={page} fallback={fallback} /></Suspense>
+  if (!html) return fallback
   // Laid out at four times the card's width and scaled back, so the page keeps its desktop look.
-  return <div inert className="pointer-events-none absolute left-0 top-0 h-[400%] w-[400%] origin-top-left scale-25">
-    <ArtifactPreviewFrame title="" html={page.html} files={data.manifest.files} path={page.path} screens={page.screens} selectMode={false} onSelect={nothing} onNavigate={nothing}
-      versionFiles={{ workspaceId, slug: pageRef, version: data.manifest.version, files: data.attached_files, onRefused: nothing }} />
-  </div>
+  return <>{fallback}<div inert data-app-preview="" className="pointer-events-none absolute left-0 top-0 h-[400%] w-[400%] origin-top-left scale-25">
+    <ArtifactPreviewFrame title="" html={html} files={page.files} path={page.entrypoint} screens={screens} selectMode={false} onSelect={nothing} onNavigate={nothing} />
+  </div></>
 }

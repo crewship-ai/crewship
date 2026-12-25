@@ -39,6 +39,17 @@ describe("Allow agent edits for an open Craft document", () => {
     rerender(false)
     expect(result.current.allowed).toBe(false)
   })
+  it("follows the server's choice for a document the agent created, and sends no consent of its own", () => {
+    const doc = { page_id: "word", version: 1, view: "editing" as const }
+    const { result, rerender } = renderHook((stored: boolean) => useCraftDocumentConsent({ scope: "chat", doc, stored }), { initialProps: true })
+    expect(result.current.allowed).toBe(true)
+    expect(result.current.metadata()).toBeUndefined()
+    act(() => result.current.sent())
+    expect(result.current.allowed).toBe(true)
+    rerender(false)
+    act(() => result.current.setAllowed(true))
+    expect(result.current.allowed).toBe(false)
+  })
   it("offers nothing without a page and version, or for the page the Sheet chip has", () => {
     expect(renderHook(() => useCraftDocumentConsent({ scope: "s", doc: { attachment_id: "a1", view: "viewing" } })).result.current.pageId).toBeNull()
     expect(renderHook(() => useCraftDocumentConsent({ scope: "s", doc: { page_id: "p", version: 1, view: "viewing" }, exclude: "p" })).result.current.pageId).toBeNull()

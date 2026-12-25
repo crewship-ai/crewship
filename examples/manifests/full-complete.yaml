@@ -39,7 +39,6 @@ spec:
     - { env: DISCORD_BOT_TOKEN,    provider: NONE,      type: GENERIC_SECRET, label: Discord bot }
     - { env: GH_TOKEN,             provider: GITHUB,    type: CLI_TOKEN,      label: GitHub PAT }
     - { env: SMTP_PASSWORD,        provider: NONE,      type: GENERIC_SECRET, label: SMTP password }
-    - { env: VENDOR_WEBHOOK_TOKEN, provider: NONE,      type: GENERIC_SECRET, label: Vendor webhook token }
 
   skills:
     - slug: house-style
@@ -294,8 +293,6 @@ spec:
   # No schedule — triggered by inbound webhook only.
   webhook:
     enabled: true
-    require_token: true
-    token_env_ref: VENDOR_WEBHOOK_TOKEN
 
 ---
 # ─── 10. Recipe (install reference) ──────────────────────────────────

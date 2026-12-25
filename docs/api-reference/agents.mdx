@@ -29,6 +29,7 @@ An **agent** is an AI coding agent with a configurable role, CLI adapter, skills
 | PATCH | [/api/v1/agents/{agentId}](#update-agent) | Partially update an agent |
 | DELETE | [/api/v1/agents/{agentId}](#delete-agent) | Soft-delete an agent |
 | POST | [/api/v1/agents/{agentId}/webhook-secret/rotate](#rotate-webhook-secret) | Rotate and return an agent webhook secret once |
+| POST | [/api/v1/agents/{agentId}/webhook-secret/confirm](#rotate-webhook-secret) | Vouch for the current secret without a new one |
 | DELETE | [/api/v1/agents/{agentId}/webhook-secret/previous](#rotate-webhook-secret) | End a rotation overlap now |
 | POST | [/api/v1/agents/hire](#hire-agent) | Spawn a new ephemeral agent under a crew |
 | POST | [/api/v1/agents/{agentId}/rehire](#rehire-agent) | Resurrect or extend an ephemeral agent |
@@ -66,6 +67,8 @@ An **agent** is an AI coding agent with a configurable role, CLI adapter, skills
 | POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share](#share-a-chat-files-document-as-an-artifact) | Share a chat file's document as an artifact |
 | GET | [/api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}](#craft-agent-confirmation) | Read an agent's request to change a document's original content |
 | POST | [/api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}](#craft-agent-confirmation) | Confirm or cancel it |
+| GET | [/api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}](#content-request) | Read an agent's request to add content to one of your Apps |
+| POST | [/api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}](#content-request) | Allow it for one App, or decline |
 | GET | [/api/v1/agents/{agentId}/card](#agent-card) | The agent card: runtime, version, tools, memory summary, skills |
 | GET | [/api/v1/agents/{agentId}/runs](#agent-runs) | List execution history |
 | GET | [/api/v1/agents/{agentId}/credential-bindings](#credential-bindings) | List MCP credential bindings |
@@ -614,6 +617,12 @@ replaces the remembered secret. `DELETE
 /api/v1/agents/{agentId}/webhook-secret/previous` ends an overlap now
 (idempotent, same edit gate, `204`). Each delivery verified
 with the previous secret is audited as `agent.webhook_previous_secret.used`.
+
+`POST /api/v1/agents/{agentId}/webhook-secret/confirm` (same edit gate, a signed-in
+person only, `204`, `404` without a secret) makes the caller the person who vouches
+for the current secret and the agent's current setup, without a new secret. `GET
+/api/v1/agents/{agentId}` reports `webhook_artifact_access` (`active` or `stopped`)
+and `webhook_stopped_reason` where the workspace turned agent access modes on.
 
 **Response:** `200 OK`
 
@@ -2164,7 +2173,8 @@ POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document
 
 Makes, or returns, the chat's own document for a file attached in the chat:
 an Excel workbook (`.xlsx`, `.xlsm`) opens in Sheet, a Word file (`.docx`,
-`.doc`) in Word, a `.dxf` drawing in CAD and a `.figcraft` file in FigCraft.
+`.doc`) in Word, a `.dxf` drawing in CAD, a `.figcraft` file in FigCraft and a
+`.pptx` file in Presentation.
 Word keeps its own document model: the server converts a Word file with the
 Word engine of the installed package (the same engine that validates every
 Word save) before anything is made. The server creates a Page owned by the
@@ -2231,10 +2241,14 @@ An agent's Craft tool call that changes a document's original content
 (deleting PDF pages, replacing or redacting text; the tool's catalog entry
 says `confirm: true`) does not run at once. It answers
 `{"status":"needs_confirmation","confirmation":{id, summary, tool, page_id, base_version, expires_at}}`
-and the chat shows the summary with Confirm / Cancel. The agent repeats the
-exact call with `confirmation_id` once the person confirmed; a confirmation
-covers that tool, parameters, base version, document, run and person only,
-is used once, and expires after ten minutes.
+and the chat shows the summary with Confirm / Cancel. On Confirm Crewship
+makes that exact call itself, once, also when the agent's run has ended, and
+the response waits for the result. Everything else is checked at that moment
+as for the agent's own call: the person's and the agent's rights, **Allow agent
+edits**, the document's lock and its version. A confirmation covers that tool,
+parameters, base version, document, run and person only, and expires after ten
+minutes. The parameters are deleted once the change is made, cancelled or
+expired.
 
 **Auth:** The person whose message started the run, while they can open the
 chat. Anyone else gets `404`.
@@ -2244,10 +2258,47 @@ chat. Anyone else gets `404`.
 
 **Response:** `200 OK` with `id`, `page_id`, `app`, `tool`, `base_version`,
 `summary`, `state` (`pending`, `confirmed`, `declined`, `used`, `expired`)
-and `expires_at`. Repeating the same answer changes nothing.
+and `expires_at`. After Confirm, `used` with `version` is the saved version;
+`used` with `reason` and `message` says why nothing was changed; `confirmed`
+with `reason` and `message` is not finished yet, and confirming again
+continues it. Repeating an answer never makes the change twice.
 
 **Statuses:** `400` invalid decision; `404` not found; `409`
 `confirmation_expired` or `confirmation_answered` (the other answer was given).
+
+### Content Request
+
+```
+GET  /api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}?workspace_id={workspaceId}
+POST /api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}?workspace_id={workspaceId}
+```
+
+The card an agent's `artifact_content_request` puts in a private chat. It asks
+the person to let the agent [add content](/guides/artifacts/sharing-and-access#let-an-agent-add-content)
+to one of their Apps. The server writes the texts and the list of Apps; the
+agent supplies neither.
+
+**Auth:** The person it asks, in their own private chat with that agent.
+Anyone else gets `404`. `POST` needs a signed-in session.
+
+**Request:** `GET` has no body. `POST` takes
+`{"decision":"allow","page_id":"…","collections":["…"]}` with one of `pages`
+and the `collection` of each of its lists, in the same order, or
+`{"decision":"decline"}`.
+
+**Response:** `200 OK` with `id`, `state` (`pending`, `allowed`, `declined`),
+`agent_name`, `title`, `text`, `blocked` (why it cannot be allowed, or empty),
+`pages[]` (`id`, `name`, `collections[]` with `collection` and `label`), `page`
+(the chosen one, or null), `active` (the agent may add to it now) and
+`continues`. After `allow` the server starts the agent's next turn, once per
+request, also when it restarts in between. `continues` is false when that turn
+cannot start by itself.
+Repeating the same answer changes nothing.
+
+**Statuses:** `400` invalid decision; `403` `content_needs_session` or
+`content_policy`; `404` not found; `409` `content_request_answered` (another
+answer was given) or `content_request_choice` (the App is no longer in the
+list, or shows other lists than the answer names).
 
 ### Agent Card
 

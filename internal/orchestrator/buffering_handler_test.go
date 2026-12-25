@@ -980,3 +980,25 @@ func TestEmptyDecodedListsAreNotAReport(t *testing.T) {
 		})
 	}
 }
+
+// The saved reply keeps the sentence before a tool step apart from the one
+// after it, as the chat shows them; deltas and a subagent's steps do not split.
+func TestNewBufferingHandler_SeparatesTextAroundSteps(t *testing.T) {
+	handler, acc := NewBufferingHandler(BufferingHandlerOpts{AccumulateText: true})
+	sub := map[string]any{"subagent": true}
+	for _, e := range []AgentEvent{
+		{Type: "text", Content: "Both documents "},
+		{Type: "tool_call", Content: "Read", Metadata: sub},
+		{Type: "text", Content: "exist now."},
+		{Type: "tool_call", Content: "craft_tools"},
+		{Type: "tool_result", Content: "{}"},
+		{Type: "text", Content: "Oba dokumenty"},
+		{Type: "status", Content: "working"},
+		{Type: "text", Content: " jsou hotové."},
+	} {
+		handler(e)
+	}
+	if got, want := acc.Text(), "Both documents exist now.\n\nOba dokumenty jsou hotové."; got != want {
+		t.Fatalf("Text() = %q, want %q", got, want)
+	}
+}

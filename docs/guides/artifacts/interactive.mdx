@@ -40,6 +40,31 @@ the preview explains which declarations or workspace settings to check.
 Projects without the marker keep their static preview.
 </Note>
 
+## An App with your own script
+
+A Project you wrote yourself, with your own HTML and JavaScript, opens in
+Crewship, but its scripts run only when everything in the table above is on and
+the Project contains `interactive.json`. Until then it opens as a static view: people see the page, its buttons do
+nothing and nothing they type is saved. There are two ways to make it work:
+
+- **Rebuild it as an App made of blocks.** Describe the screens, forms and tables
+  in `app.json` instead of code. Such an App saves data without the separate
+  application domain and without `artifact_interactive`, in any current browser,
+  on a phone too, and you can send it to clients. It cannot run your own code; what
+  the blocks cannot do has to be left out. Ask an agent to rebuild the App, start
+  from a [sample](https://github.com/crewship-ai/crewship/tree/main/examples/app-kit)
+  and check the result with
+  [`crewship page artifact check`](/cli/artifacts#crewship-page-artifact-check-<folder>).
+- **Keep the script and turn interactive artifacts on.** An operator sets
+  `CREWSHIP_PAGE_RUNTIME_ORIGIN`, a workspace owner or admin turns on
+  `artifact_interactive`, and the author adds the two files below and changes the
+  App to read and save through
+  [`window.crewship`](#the-runtime-window-crewship). It then runs in desktop
+  Chrome and Edge only, not on a phone.
+
+Rebuilding does not carry data over by itself. Data the App kept somewhere else,
+such as in the browser, has to be entered into the new collections.
+
 ## How an interactive artifact is put together
 
 An interactive artifact is a Project with two extra JSON files:
@@ -47,7 +72,7 @@ An interactive artifact is a Project with two extra JSON files:
 | File | Content | Purpose |
 |---|---|---|
 | `interactive.json` | `{"schema_version":1}` | Requests an interactive preview. Extra fields make the marker invalid. The preview explains how to fix it. |
-| `dashboard.json` | `{"schema_version":1,"collections":["votes"]}` | Declares the collections the scripts may use, exactly as for any [App with live data](/guides/artifacts/dashboard#how-a-dashboard-is-put-together). |
+| `dashboard.json` | `{"schema_version":1,"collections":["votes"]}` | Only for an App that keeps shared data: declares the collections the scripts may use, exactly as for any [App with live data](/guides/artifacts/dashboard#how-a-dashboard-is-put-together). |
 
 The HTML screens hold the markup, inline `<style>` and inline `<script>`
 elements. Scripts run in document order; `type="module"` is supported. CSS
@@ -228,7 +253,7 @@ trust, as you would a Page application.
 | Message | Meaning and what to do |
 |---|---|
 | *This version has an invalid interactive.json.* | Ask the author to save `interactive.json` as `application/json` with only `{"schema_version":1}`. |
-| *This version needs a valid dashboard.json.* | Ask the author to declare the app’s data collections in `dashboard.json` and save a new version. |
+| *This version has an invalid dashboard.json.* | Ask the author to correct the app’s data collections in `dashboard.json` and save a new version. |
 | *The server did not enable interactive preview for this version.* | The response does not say why. Ask an administrator to check `artifact_interactive` and `artifact_dashboard_data` for this workspace. |
 | *The server provided no separate application domain for this app.* | The runtime URL is empty. Ask an operator to check `CREWSHIP_PAGE_RUNTIME_ORIGIN` for this site. |
 | *The app runtime URL is invalid or does not use a separate application domain.* | The viewer cannot use the supplied URL. Ask an operator to check `CREWSHIP_PAGE_RUNTIME_ORIGIN`. |

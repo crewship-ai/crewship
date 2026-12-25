@@ -303,6 +303,8 @@ var writeGateCalls = map[string]bool{
 }
 
 var credentialValueReaders = map[string]string{
+	"mcp_codex_env.go#mcpEnvRefDelivered":                             "exempt: only asks whether the value is empty, for a warning",
+	"mcp_launch_diagnostics.go#undeliveredMCPBindings":                "exempt: only asks whether the value is empty, for a warning",
 	"auth_delivery.go#loginCredentialFor":                             "exempt: selects the run's login; renderRunLoginFile gates it before rendering",
 	"auth_delivery.go#loginPlanLabel":                                 "exempt: reads the plan claim for billing labels, never written",
 	"auth_delivery.go#renderRunLoginFile":                             "gated: the CLI login file (login_file)",

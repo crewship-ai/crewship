@@ -818,10 +818,11 @@ type RenderContext struct {
 	// corrupt it rather than protect anything; those vectors are closed
 	// by the egress hardening in egress_gate.go instead.
 	UntrustedInputs map[string]struct{}
-	// UntrustedSteps names steps whose output is an externally delivered
-	// signal payload; {{ steps.<id>.output }} (and its path form) is fenced
-	// like an untrusted input. Nil means no fencing.
-	UntrustedSteps map[string]struct{}
+	// UntrustedSteps maps steps whose output nobody vouched for (a delivered
+	// signal payload, a script's output) to their fence label;
+	// {{ steps.<id>.output }} (and its path form) is fenced like an untrusted
+	// input. Nil means no fencing.
+	UntrustedSteps map[string]string
 	// Secrets maps a credential TYPE (e.g. "stripe") to its decrypted
 	// value for the {{ secrets.<type> }} render namespace (#1418). It is
 	// populated per-step by the executor (resolveStepSecrets) from the
@@ -998,13 +999,14 @@ func fenceIfUntrusted(ctx RenderContext, inputName, value string) string {
 }
 
 // fenceStepIfUntrusted wraps a step output in the untrusted fence when the
-// step is listed in ctx.UntrustedSteps. The source label is fixed: signal
-// payloads come from the outside, and the label never comes from the payload.
+// step is listed in ctx.UntrustedSteps, under the label recorded there for its
+// kind (signal or script). The label never comes from the payload.
 func fenceStepIfUntrusted(ctx RenderContext, stepID, value string) string {
-	if _, ok := ctx.UntrustedSteps[stepID]; !ok {
+	source, ok := ctx.UntrustedSteps[stepID]
+	if !ok {
 		return value
 	}
-	return untrusted.Wrap("signal", value)
+	return untrusted.Wrap(source, value)
 }
 
 // stringify converts an arbitrary input value to a string for template

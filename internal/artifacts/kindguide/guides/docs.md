@@ -4,6 +4,7 @@ title: Docs
 version: 1.2.0
 modes: [ask, comment, propose, edit]
 capabilities:
+  describes: "the blocks and edits the document tools (doc_*) accept"
   supported: [blocks.paragraph, blocks.heading, blocks.bulletList, blocks.orderedList, blocks.codeBlock, draft.replaceText, propose.schema4, propose.schema5, propose.schema6]
   unsupported: [marks.underline, marks.textColor, tables, math, embeds, tabs, propose.schema1, propose.schema2, propose.schema3]
 ---

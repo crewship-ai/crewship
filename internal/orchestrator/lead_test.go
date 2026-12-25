@@ -3,6 +3,8 @@ package orchestrator
 import (
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/untrusted"
 )
 
 func TestBuildLeadContext(t *testing.T) {
@@ -111,7 +113,7 @@ func TestBuildLeadContext(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := BuildLeadContext(tt.members, nil)
+			result := BuildLeadContext(tt.members, nil, untrusted.New())
 
 			if tt.wantEmpty {
 				if result != "" {

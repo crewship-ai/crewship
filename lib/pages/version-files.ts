@@ -19,6 +19,9 @@ const IMAGES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 /** Raster images only: never SVG, whatever the server's list says. */
 export function isVersionImage(file: VersionFile): boolean { return file.inline && IMAGES.has(file.media_type) }
 
+/** A 3D model the server checked when it was attached. */
+export function isVersionModel(file: VersionFile): boolean { return file.media_type === "model/gltf-binary" }
+
 /** A relative reference from the screen at `from`, as a project path; null when it is not one or leaves the project. */
 export function projectPath(from: string, ref: string): string | null {
   const value = ref.trim()

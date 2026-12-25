@@ -71,6 +71,7 @@ spec:
 | `metadata.name` | string | **yes** | Display name. |
 | `metadata.slug` | string | **yes** | Kebab-case (`^[a-z0-9][a-z0-9_-]{0,49}$`), workspace-unique. |
 | `metadata.description` / `spec.description` | string | no | Mirrored to `crews.description`. When both are set, `metadata.description` wins (the older convention); either lands in the same column. |
+| `metadata.icon` / `metadata.color` | string | no | Only in the bundled format (a crew with `agents`, `credentials`, `mcp_servers` or `skills` in its `spec`). Same rule as the description: `metadata` wins over `spec`, and the plan warns when the two differ. |
 | `spec.icon` | string | no | lucide-react slug (e.g. `terminal`, `shield-check`). |
 | `spec.color` | string | no | Hex `#RRGGBB` **or** a palette token (`blue`, `green`). A string that starts with `#` but isn't valid hex is rejected. |
 | `spec.runtime_image` | string | **yes** | Base image the devcontainer build extends. No sane default exists, so the manifest requires it explicitly. |

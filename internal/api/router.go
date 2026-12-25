@@ -75,6 +75,9 @@ type Router struct {
 	// craftInstalling while Admin installs an application (#5315).
 	craftComponentsMu sync.Mutex
 	craftInstalling   map[string]bool
+	// craftInstallFailed names the applications whose last finished
+	// installation failed; see craftEditorState.
+	craftInstallFailed map[string]bool
 	// craftInstallCtx ends background installations at Shutdown.
 	craftInstallCtx    context.Context
 	craftInstallCancel context.CancelFunc

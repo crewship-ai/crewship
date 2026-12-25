@@ -425,6 +425,12 @@ schema it doesn't understand. Treat step 2 below as mandatory, not as a
 fallback the guard will enforce for you.
 </Warning>
 
+**An upgrade cannot be undone without the database copy from before it.** Every
+upgrade that migrates makes that copy by itself
+(`<database>.pre-migrate-v<from>-to-v<to>-<timestamp>.bak`). Keep it until you
+are sure you will stay on the new version. What people and agents wrote after
+the upgrade is not in it.
+
 Do it in this order — **restore the snapshot with your CURRENT binary first,
 then reinstall the older one**. `crewship db restore-snapshot` arrived on
 2026-07-09, a day after the version-skew guard, so a binary older than that

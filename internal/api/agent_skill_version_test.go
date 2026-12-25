@@ -53,7 +53,7 @@ func TestInstalledArtifactSkillUsesBundledReleaseAndInstructions(t *testing.T) {
 		t.Fatalf("resolve: %v %+v", err, out)
 	}
 	parsed, err := skills.ParseSKILLMD(out[0].Content)
-	if err != nil || parsed.Meta.Version != "1.1.0" {
+	if err != nil || parsed.Meta.Version != "1.2.0" {
 		t.Fatalf("lost stored package version: %+v %v", parsed, err)
 	}
 	for _, section := range []string{"## Project", "## Dashboard", "## Slides"} {

@@ -42,7 +42,7 @@ func TestCraftAgentMCPToolsAreCompact(t *testing.T) {
 // saved; listing documents or tools is an engine error (QA FigCraft: the
 // first craft_tools loads the engine and outran the 10 s IPC budget).
 func TestCraftAgentTransportRefusalIsUncertainOnlyForChanges(t *testing.T) {
-	for op, want := range map[string]string{"documents": "engine_error", "tools": "engine_error", "call": "outcome_uncertain", "undo": "outcome_uncertain"} {
+	for op, want := range map[string]string{"documents": "engine_error", "tools": "engine_error", "create": "outcome_uncertain", "call": "outcome_uncertain", "undo": "outcome_uncertain"} {
 		got := craftAgentTransportRefusal(op)["refusal"].(map[string]string)["reason"]
 		if got != want {
 			t.Errorf("%s: %s, want %s", op, got, want)
@@ -86,4 +86,15 @@ func TestCraftAgentDiscoveryFields(t *testing.T) {
 		return
 	}
 	t.Fatal("craft_tools not registered")
+}
+
+func TestCraftAgentMCPCreate(t *testing.T) {
+	packet, ok := craftAgentPacket("create", json.RawMessage(`{"app":"word","name":"Plan","source":"/crew/shared/a.docx","request_id":"r"}`))
+	var got map[string]string
+	if !ok || json.Unmarshal(packet, &got) != nil || got["op"] != "create" || got["app"] != "word" || got["source"] != "/crew/shared/a.docx" {
+		t.Fatalf("%s %v", packet, ok)
+	}
+	if _, ok := craftAgentPacket("create", json.RawMessage(`{"app":"word","name":"Plan","request_id":"r","owner":"someone"}`)); ok {
+		t.Fatal("the model named an owner")
+	}
 }

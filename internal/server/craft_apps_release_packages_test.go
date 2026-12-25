@@ -88,7 +88,9 @@ func testCraftPackagesOfflineUpdate(t *testing.T, releasePins string) {
 				t.Fatal(err)
 			}
 			for _, app := range craftapps.Applications {
-				if _, pinned := pins[app]; !pinned && app == craftapps.PDF && releasePins != "" {
+				if _, pinned := pins[app]; !pinned && app == craftapps.Deck {
+					continue // No DeckCraft package is built yet.
+				} else if !pinned && app == craftapps.PDF && releasePins != "" {
 					continue
 				}
 				build, ok := craft.offline[app]
@@ -165,6 +167,9 @@ func testCraftPackagesInstallAndRun(t *testing.T, releasePins string) {
 	}
 	for _, app := range craftapps.Applications {
 		if _, ok := pinned[app]; !ok {
+			if app == craftapps.Deck {
+				continue // No DeckCraft package is built yet.
+			}
 			if app == craftapps.PDF && releasePins != "" {
 				continue // The active release predates PdfCraft.
 			}

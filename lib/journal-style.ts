@@ -352,6 +352,8 @@ export const TYPE_TO_GROUP: Record<string, EntryGroup> = {
   "artifact.mooring_mandate_admitted": "page",
   "artifact.mooring_mandate_revoked": "page",
   "artifact.project_shared": "page",
+  "artifact.client_access_changed": "page",
+  "artifact.content_access_changed": "page",
   "artifact.library_published": "page",
   "artifact.library_pinned": "page",
   "artifact.run_capability_withheld": "page",

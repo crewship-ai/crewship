@@ -1,0 +1,1 @@
+- **Version history for PDF, CAD, FigCraft and presentations.** The History panel lists every saved version. You can download any of them, or bring one back as a new version.

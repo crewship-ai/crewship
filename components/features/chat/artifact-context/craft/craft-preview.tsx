@@ -1,6 +1,6 @@
 "use client"
 import type { ReactNode } from "react"
-import { useRouter } from "next/navigation"
+import { useGuardedRouter as useRouter } from "@/hooks/use-navigation-guard"
 import { CraftLockBar, craftEditorHref } from "./craft-lock-bar"
 
 export { craftEditorHref }

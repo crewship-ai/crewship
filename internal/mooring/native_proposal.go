@@ -73,6 +73,13 @@ func nativeProposalID() (string, error) {
 // lease is deliberately not touched, so a human holder keeps editing. The same
 // request ID returns the original proposal and never records a second one.
 func (s *NativeStore) Propose(ctx context.Context, k EditLeaseScope, base int64, requestID, summary string, raw []byte) (NativeProposal, error) {
+	return s.ProposeInstead(ctx, k, base, requestID, summary, raw, "")
+}
+
+// ProposeInstead is Propose that also removes replaces, the same author's
+// open proposal the new one contains, in the same transaction. When a person
+// decided about it meanwhile, nothing is recorded (ErrVersionConflict).
+func (s *NativeStore) ProposeInstead(ctx context.Context, k EditLeaseScope, base int64, requestID, summary string, raw []byte, replaces string) (NativeProposal, error) {
 	if err := s.ready(); err != nil {
 		return NativeProposal{}, err
 	}
@@ -147,6 +154,17 @@ func (s *NativeStore) Propose(ctx context.Context, k EditLeaseScope, base int64,
 		// stays open. Rows are kept for review and history.
 		if _, err = tx.ExecContext(ctx, `UPDATE craft_native_proposals SET state='stale',decided_by=?,decided_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE page_id=? AND workspace_id=? AND state='open' AND base_version<? AND (SELECT b.manifest_json FROM artifact_versions b WHERE b.workspace_id=craft_native_proposals.workspace_id AND b.page_id=craft_native_proposals.page_id AND b.version=craft_native_proposals.base_version) IS NOT (SELECT h.manifest_json FROM artifact_versions h WHERE h.workspace_id=? AND h.page_id=? AND h.version=?)`, nativeProposalSuperseded, k.ArtifactID, k.WorkspaceID, latest, k.WorkspaceID, k.ArtifactID, latest); err != nil {
 			return "", err
+		}
+		if replaces != "" {
+			// Removed, not kept: the new proposal holds all of it, and one
+			// task of many small changes would fill the proposal allowance.
+			res, err := tx.ExecContext(ctx, `DELETE FROM craft_native_proposals WHERE id=? AND page_id=? AND workspace_id=? AND author_actor_id=? AND state='open'`, replaces, k.ArtifactID, k.WorkspaceID, actor)
+			if err != nil {
+				return "", err
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				return "", artifacts.ErrVersionConflict
+			}
 		}
 		var open int
 		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM craft_native_proposals WHERE page_id=? AND state='open'`, k.ArtifactID).Scan(&open); err != nil {

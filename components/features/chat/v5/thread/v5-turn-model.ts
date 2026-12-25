@@ -4,7 +4,7 @@ import { reasoningSeconds, safeThinking } from "@/lib/chat-event-contract"
 import { thoughtForLabel } from "@/components/ai-elements/reasoning"
 import { getModelLabel } from "@/lib/cli-adapters"
 import { formatCost } from "@/lib/utils/format"
-import { visibleAgentText } from "@/lib/chat-text"
+import { joinReplyText } from "@/lib/chat-text"
 import { groupTurnParts, type ToolNode } from "../../turn-grouping"
 import { singleToolErrorJSON, toolNameOf, toolOutcomeOf } from "../cards/tool-part"
 
@@ -225,7 +225,7 @@ export function createdFilePath(turn: Pick<ChatTurn, "parts">): string | null {
   return path && !path.includes("..") && !path.startsWith("/") ? path : null
 }
 
-/** The reply text a person reads, for Copy. Each text part is its own block (a tool call sits between them), so blocks are kept apart by a blank line. */
+/** The reply text a person reads, for Copy. */
 export function replyText(turn: Pick<ChatTurn, "parts">): string {
-  return turn.parts.filter((p) => p.type === "text").map((p) => visibleAgentText(p.content).trim()).filter(Boolean).join("\n\n")
+  return joinReplyText(turn.parts)
 }

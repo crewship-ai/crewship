@@ -49,7 +49,7 @@ import (
 
 // RestoreReplayScope lives only inside one restore transaction. SQLite rowids
 // identify successful inserts even for composite keys and remapped IDs. The
-// five data repairs below must leave existing rows in the same workspace alone.
+// data repairs below must leave existing rows in the same workspace alone.
 type RestoreReplayScope struct {
 	WorkspaceIDs []string
 	Inserted     map[string][]int64
@@ -75,6 +75,8 @@ func NewRestoreReplayScope(workspaceIDs []string, versions []int) RestoreReplayS
 			}
 		case 20261222003000:
 			scope.Inserted["pipeline_run_artifacts"] = nil
+		case 20261224145858:
+			scope.Inserted["agents"] = nil
 		}
 	}
 	return scope
@@ -120,6 +122,8 @@ var restoreReplays = map[int]RestoreReplayFunc{
 	20261211100200: replayDeletedCredentialBindings,
 	20261217183356: replaySkillWorkspaceOwner,
 	20261222003000: replayRoutineOutputCrew,
+	20261224080000: replayChatRunCreateCap,
+	20261224145858: replayCraftSkillForExistingAgents,
 }
 
 // RestoreReplayFor returns the scoped restore replay registered for the given
@@ -159,6 +163,19 @@ func runScopedReplay(ctx context.Context, tx *sql.Tx, version int, workspaceIDs 
 		}
 	}
 	return nil
+}
+
+// replayChatRunCreateCap restates 20261224080000: a bundle from before it
+// carries a chosen create limit only in the older column. A number the
+// destination already holds in the new one is left alone.
+func replayChatRunCreateCap(ctx context.Context, tx *sql.Tx, scope RestoreReplayScope) error {
+	return runScopedReplay(ctx, tx, 20261224080000, scope.WorkspaceIDs,
+		`UPDATE workspace_artifact_creation_policy SET chat_run_create_cap=chat_run_create_limit
+ WHERE chat_run_create_cap IS NULL AND (chat_run_create_limit<>3 OR EXISTS(SELECT 1 FROM audit_logs l
+  WHERE l.workspace_id=workspace_artifact_creation_policy.workspace_id AND l.action='workspace.artifact_creation_policy.update'
+  AND CASE WHEN json_valid(l.metadata) THEN json_extract(l.metadata,'$.previous.limits.chat_run_create_limit')<>3
+   AND json_extract(l.metadata,'$.current.limits.chat_run_create_limit')=3 ELSE 0 END))
+ AND workspace_id IN (SELECT value FROM json_each(?1))`)
 }
 
 // replayRetirePageGrantsOfGoneOwnerCrews restates the one-time sweep of
@@ -543,4 +560,34 @@ func replaySkillWorkspaceOwner(ctx context.Context, tx *sql.Tx, scope RestoreRep
 		           FROM agent_skills h JOIN agents a ON a.id = h.agent_id
 		          WHERE h.skill_id = skills.id AND a.deleted_at IS NULL) IN (SELECT value FROM json_each(?1))`,
 	)
+}
+
+// replayCraftSkillForExistingAgents restates
+// 20261224145858_craft_skill_for_existing_agents for the agents a restore
+// inserted: a bundle from before it carries agents without Crewship Craft. An
+// agent the target already had is left alone. The target's catalogue already
+// has the bundled skill (its installer runs at every start). A bundle taken
+// without the journal cannot show a removal recorded only there.
+func replayCraftSkillForExistingAgents(ctx context.Context, tx *sql.Tx, scope RestoreReplayScope) error {
+	return scope.runInserted(ctx, tx, "agents", `INSERT OR IGNORE INTO agent_skills (id, agent_id, skill_id, enabled, created_at)
+SELECT 'as_' || lower(hex(randomblob(12))), a.id, craft.id, 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+  FROM agents a
+  JOIN skills craft ON craft.vendor = 'crewship' AND craft.slug = 'crewship-craft'
+                   AND craft.source = 'BUNDLED' AND craft.workspace_id IS NULL
+ WHERE a.deleted_at IS NULL
+   AND a.workspace_id IN (SELECT value FROM json_each(?1))
+   AND a.rowid IN (SELECT value FROM json_each(?2))
+   AND NOT EXISTS (
+       SELECT 1 FROM journal_entries j
+        WHERE j.agent_id = a.id AND j.entry_type = 'skill.unassigned'
+          AND CASE WHEN json_valid(j.payload) THEN
+                json_extract(j.payload, '$.skill_id') = craft.id
+                OR json_extract(j.payload, '$.skill_id') NOT IN (SELECT id FROM skills)
+              ELSE 0 END)
+   AND NOT EXISTS (
+       SELECT 1 FROM agent_skills h JOIN skills s ON s.id = h.skill_id
+        WHERE h.agent_id = a.id AND s.source = 'BUNDLED' AND s.vendor = 'crewship'
+          AND (h.id LIKE 'as\_%' ESCAPE '\'
+               OR (s.slug IN ('crewship-artifacts', 'crewship-excel')
+                   AND abs(julianday(h.created_at) - julianday(a.created_at)) * 86400 <= 60)))`)
 }

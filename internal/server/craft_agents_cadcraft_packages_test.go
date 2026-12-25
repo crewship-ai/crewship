@@ -70,6 +70,10 @@ func TestCandidateCraftPackagesCadCraftAgentTools(t *testing.T) {
 	}
 	t.Run("door", func(t *testing.T) { cadcrafttest.ReferenceScenario(t, engine, apartment) })
 	t.Run("text and layers", func(t *testing.T) { cadcrafttest.TextAndLayerEdits(t, engine, apartment) })
+	t.Run("blank drawing", func(t *testing.T) {
+		_, blank, _ := craftapps.Blank(craftapps.CAD)
+		cadcrafttest.BlankDrawing(t, engine, blank)
+	})
 	t.Run("verify before move", func(t *testing.T) { cadcrafttest.VerifyBeforeMove(t, engine, apartment) })
 	sample, err := os.ReadFile("../craftagent/cadcraft/testdata/apartment.dxf")
 	if err != nil {

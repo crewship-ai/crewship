@@ -1,0 +1,35 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "name": "mail.example.com",
+        "ends": "2027-04-26",
+        "renews": "By hand, reminder sent"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "name": "shop.example.com",
+        "ends": "2027-06-11",
+        "renews": "Automatic"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "name": "files.example.com",
+        "ends": "2027-06-22",
+        "renews": "Automatic"
+      }
+    }
+  ]
+}

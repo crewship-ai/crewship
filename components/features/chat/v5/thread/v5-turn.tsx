@@ -2,7 +2,7 @@
 
 import { V5_REMARK_PLUGINS } from "./v5-line-breaks"
 import { withWorkspace } from "@/lib/admin-api"
-import React, { memo, useMemo, useState } from "react"
+import React, { memo, useEffect, useMemo, useState } from "react"
 import { ErrorBoundary } from "react-error-boundary"
 import { AlertCircle, Brain, ClipboardList, FileText, RefreshCw } from "lucide-react"
 import { MessageResponse } from "@/components/ai-elements/message"
@@ -11,6 +11,7 @@ import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
 import { splitAttachmentBlock } from "@/lib/attachment-message"
 import { MODEL_CREDENTIAL_MISSING, memoryReviewOf, parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
 import { visibleAgentText } from "@/lib/chat-text"
+import type { ChatAttachment } from "@/lib/crew-files/origins"
 import { isEnvironmentMissing, notRunMessage } from "@/lib/chat-not-run"
 import { cn } from "@/lib/utils"
 import { CrewProvisioningCard } from "../../crew-provisioning-card"
@@ -27,10 +28,13 @@ import { turnContentKey } from "../../turn-renderer"
 import { isNetworkContinuationTurn, NetworkContinuationNotice } from "../../network-continuation-notice"
 import { V5Activity } from "./v5-activity"
 import { V5Attachments, type V5Attachment } from "./v5-attachments"
+import { V5RunFiles } from "./v5-run-files"
 import { V5TurnActions } from "./v5-turn-actions"
 import type { V5VersionSwitchProps } from "./v5-version-switch"
 import { V5Working, type WorkingClock } from "./v5-working"
 import { V5EditBox, V5EditButton } from "./v5-user-edit"
+import { useCraftAgentVersions, useOpenChangedDocument, useRunningCraftCall } from "../../artifact-context/craft/use-craft-agent-versions"
+import { noteLiveRun } from "./live-runs"
 import { activityRows, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
 import { V5StoppedLabel, V5InterruptedBlock } from "../states/v5-run-states"
 import type { RunStateView } from "@/hooks/use-run-state"
@@ -38,7 +42,7 @@ import { latestPlanPartId, renderV5Card, V5TurnCards, type V5CardContext } from 
 import { foldedProposalAttempts } from "../cards/proposal-model"
 import { toolNameOf } from "../cards/tool-part"
 import { isArtifactToolName } from "../../artifact-context/projects/tool-result"
-import { isGridCraftWriteToolName, isSheetApplyToolName } from "../../artifact-context/sheet/sheet-tool-result"
+import { isGridCraftWriteToolName, isRepairedSheetAttempt, isSheetApplyToolName } from "../../artifact-context/sheet/sheet-tool-result"
 
 /** The thread's prose: 15 px Inter on ~21 px lines (predani.md), on the page ground. */
 export const V5_PROSE = "text-[length:var(--thread-text)] leading-[var(--thread-leading)] text-foreground"
@@ -90,6 +94,8 @@ export interface V5TurnProps {
   onOpenAttachment?: (path: string) => void
   /** Opens a file the agent produced (ChatPanel's openFilePreview: Artifacts in the panel, or a note when restricted). */
   onFileClick?: (path: string) => void
+  /** Shows the chat's copy of a file the agent made beside the conversation. */
+  onOpenDocument?: (att: ChatAttachment) => void
   /** Files the browser still holds for a just-sent message, by attachment path. */
   attachmentDetails?: (path: string) => Pick<V5Attachment, "size" | "previewUrl"> | undefined
   /** Group-chat author, or null for the local person. */
@@ -227,6 +233,14 @@ function AssistantTurn(props: V5TurnProps) {
     .filter((part) => part.type !== "text" || part.content !== "")
   const grouped = liftArtifactToolNodes(groupTurnParts(parts), { projects: artifactCards, sheets: sheetCards || artifactCards })
 
+  // A change the agent saved reaches the open editor, and opens the document when none is open.
+  const craftTools = grouped.flatMap(node => node.kind === "activity" ? node.tools : node.kind === "part" ? [{ call: node.part }] : [])
+  useCraftAgentVersions(craftTools)
+  useOpenChangedDocument(craftTools, streaming)
+  useRunningCraftCall(craftTools, streaming, agentName)
+  const { runId } = turn
+  useEffect(() => { if (streaming && runId) noteLiveRun(runId) }, [streaming, runId])
+
   // v5 cards (K1, K4–K6): a part a card takes over leaves the activity row; an
   // activity group renders its cards in its place.
   const cardCtx = useMemo(() => (props.cards ? { ...props.cards, turnStreaming: streaming } : undefined), [props.cards, streaming])
@@ -251,9 +265,11 @@ function AssistantTurn(props: V5TurnProps) {
   })
   const rows = activityRows({ parts: taken.size ? parts.filter((part) => !taken.has(part)) : parts, isStreaming: streaming }).filter((row) => !(streaming && row.state === "running"))
 
-  const body = nodes.map((node) => {
+  const sheetSteps = nodes.map((node) => node.kind === "artifact" ? sheetActivityOfTool(node.tool) : null)
+  const body = nodes.map((node, index) => {
     if (node.kind === "artifact") {
-      const shown = sheetActivityOfTool(node.tool)
+      const shown = sheetSteps[index]
+      if (isRepairedSheetAttempt(sheetSteps, index)) return null
       const key = audit.length > 0 ? sheetRequestKey(node.tool.call) : undefined
       const durable = key ? auditByRequest.get(key) : undefined
       if (durable && (shown?.state === "running" || shown?.reason === "engine_failed")) {
@@ -297,6 +313,14 @@ function AssistantTurn(props: V5TurnProps) {
   const failedOnly = !streaming && !finished && parts.some((p) => p.type === "error")
   const working = streaming && isLast
   const createdFile = !streaming && props.onFileClick ? createdFilePath({ parts }) : null
+  const createdFileButton = createdFile && (
+    <button type="button" onClick={() => props.onFileClick?.(createdFile)}
+      className="inline-flex max-w-md items-center gap-2 self-start rounded-lg border px-3 py-2 text-label text-foreground transition-colors hover:bg-accent coarse:min-h-[44px]">
+      <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span className="min-w-0 truncate">File created: <span className="font-mono">{createdFile}</span></span>
+      <span className="ml-auto shrink-0 text-muted-foreground">Preview</span>
+    </button>
+  )
 
   return (
     <div data-turn-id={turn.id} data-role="assistant" className="flex min-w-0 flex-col gap-2">
@@ -304,14 +328,9 @@ function AssistantTurn(props: V5TurnProps) {
       {body}
       {audit.filter((item) => !shownAudits.has(item.auditId)).map((item) => <SheetChatCard key={`audit-${item.auditId}`} activity={item} turnStreaming={false} />)}
       {agentId && workspaceId && turn.runId && !streaming && <InlineRunImages agentId={agentId} workspaceId={workspaceId} chatId={chatId} runId={turn.runId} quiet />}
-      {createdFile && (
-        <button type="button" onClick={() => props.onFileClick?.(createdFile)}
-          className="inline-flex max-w-md items-center gap-2 self-start rounded-lg border px-3 py-2 text-label text-foreground transition-colors hover:bg-accent coarse:min-h-[44px]">
-          <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="min-w-0 truncate">File created: <span className="font-mono">{createdFile}</span></span>
-          <span className="ml-auto shrink-0 text-muted-foreground">Preview</span>
-        </button>
-      )}
+      {agentId && workspaceId && turn.runId && !streaming && props.executionProfile === "trusted"
+        ? <V5RunFiles agentId={agentId} workspaceId={workspaceId} chatId={chatId} runId={turn.runId} onOpenDocument={props.onOpenDocument} onPreview={props.onFileClick} fallback={createdFileButton} />
+        : createdFileButton}
       {cardCtx && props.exchangeEnd && <V5TurnCards runId={turn.runId} triggerMessageId={props.triggerMessageId} ctx={cardCtx} />}
       {working && <V5Working label={props.workingLabel ?? liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts, metadata: turn.metadata })} stopping={stopping || !!turn.cancelRequested} clock={props.workingSince} />}
       {stopped && <V5StoppedLabel />}

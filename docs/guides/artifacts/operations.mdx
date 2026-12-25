@@ -41,7 +41,8 @@ UI when it is built.
 The Artifacts library, projects, Dashboards and Slides need no build variable.
 
 `artifact_projects` and `artifact_dashboard_data` are on by default.
-`artifact_slides` guards only the creation of new decks. Every other workspace
+`artifact_slides` guards only new decks: creating one, or publishing one as a new
+version of an App that has none. Every other workspace
 flag in the table is seeded with its instance default off. Enable or disable one for the current
 workspace, or check what a workspace resolves to:
 
@@ -199,7 +200,8 @@ Artifact history is **keep-all**. Nothing ages versions out:
   free its history is to delete the artifact, which removes its versions, data
   and comments with it. Save any content you need first; deletion is permanent.
   The owner can delete it with `crewship page delete <slug> --yes`.
-  `page archive` only hides it and does not free history.
+  `page archive` only hides it and does not free history. To delete several
+  archived artifacts at once, use `crewship page delete <page>... --archived`.
 
 The instance retention windows (`crewship admin instance retention`, Admin ›
 Data retention) do not cover Artifacts. Their `page_project_history`

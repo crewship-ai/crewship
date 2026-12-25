@@ -1,0 +1,1 @@
+- **`crewship seed` finishes the first document on a server that has just started.** It waits while the server prepares the editor, so the document is created and shared in one run.

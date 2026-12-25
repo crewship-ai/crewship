@@ -188,7 +188,7 @@ func craftVersionHistoryEnabled(w http.ResponseWriter, r *http.Request, d *craft
 		return false
 	}
 	if !enabled {
-		replyError(w, 404, "native version history is not enabled")
+		replyErrorCode(w, 404, "native version history is not enabled", errCodeVersionHistoryOff, "")
 		return false
 	}
 	return true

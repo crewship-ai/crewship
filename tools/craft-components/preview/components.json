@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "rust_version": "1.99.1",
+  "targets": ["wasm32-wasip1", "wasm32-unknown-unknown"],
+  "fonts": {
+    "repository": "https://github.com/storytold/craft-fonts.git",
+    "commit": "37827adc41fd165f9a9234ac40f94dbad353aa69"
+  },
+  "components": [
+    {
+      "application": "deckcraft",
+      "repository": "https://github.com/storytold/deckcraft.git",
+      "commit": "99f845c691382f9d6e38d224cd19b617ac49096d",
+      "patch": "patches/deckcraft-wasi.patch",
+      "document_format": "file",
+      "cli_package": "deckcraft-cli",
+      "web_package": "deckcraft-web",
+      "license": {"name": "DeckCraft", "spdx": "MIT OR Apache-2.0"},
+      "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
+      "patch_sha256": "009ba295e67e752b034015379f46957fedbdd2412baa9110d41558431c64f2e4"
+    }
+  ]
+}

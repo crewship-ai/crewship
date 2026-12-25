@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest"
 const available = vi.hoisted(() => ({ value: true }))
 vi.mock("../use-artifact-project-data", () => ({ useArtifactProjectsAvailable: (ws: string | null) => Boolean(ws) && available.value }))
 
+import { registerNavigationGuard } from "@/hooks/use-navigation-guard"
 import { ArtifactViewerProvider, useArtifactToolCardsEnabled, useArtifactViewer, type ArtifactViewerTarget } from "../artifact-viewer-context"
 
 afterEach(() => { cleanup(); available.value = true })
@@ -24,6 +25,23 @@ it("open replaces the target and close clears it", () => {
   expect(result.current.target).toEqual({ slug: "b", tab: "comments" })
   act(() => result.current.close())
   expect(result.current.target).toBeNull()
+})
+
+it("asks what the open project may lose before it is closed or replaced", () => {
+  const { result } = renderHook(() => useArtifactViewer()!, { wrapper })
+  act(() => result.current.open({ slug: "a" }))
+  let retry = () => {}
+  const guard = vi.fn((leave: () => void) => { retry = leave; return false }), stop = registerNavigationGuard(guard)
+  // Another tab of the same project loses nothing.
+  act(() => result.current.open({ slug: "a", tab: "comments" }))
+  expect(guard).not.toHaveBeenCalled()
+  act(() => result.current.open({ slug: "b" }))
+  expect(result.current.target?.slug).toBe("a")
+  act(() => result.current.close())
+  expect(result.current.target?.slug).toBe("a")
+  act(() => retry())
+  expect(result.current.target).toBeNull()
+  stop()
 })
 
 it("cards are enabled only when the server reports projects available", () => {

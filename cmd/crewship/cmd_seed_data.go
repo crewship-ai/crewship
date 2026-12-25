@@ -59,7 +59,11 @@ func seedCrews(ctx context.Context, client *cli.Client, userID string) (map[stri
 		}
 		ids[c.Slug] = id
 		created[c.Slug] = wasCreated
-		fmt.Fprintf(os.Stderr, "  + Crew: %s (%s)\n", c.Name, id[:8])
+		if wasCreated {
+			fmt.Fprintf(os.Stderr, "  + Crew: %s (%s)\n", c.Name, id[:8])
+		} else {
+			fmt.Fprintf(os.Stderr, "  = Crew exists: %s (%s)\n", c.Name, id[:8])
+		}
 
 		// Add current user as crew member. Treat 409 Conflict as idempotent
 		// (already a member); surface every other failure so the summary line
@@ -143,14 +147,14 @@ func seedCrewConnections(ctx context.Context, client *cli.Client, crewIDs map[st
 				fmt.Fprintf(os.Stderr, "  ! Connect %s↔%s: %v\n", fromSlug, toSlug, err)
 				continue
 			}
-			// 409 = already exists (idempotent re-seed); anything else
-			// outside the 2xx success band is unexpected and gets
+			// 201 = new; 200 = the pair was connected already (409 on an
+			// older server); anything else is unexpected and gets
 			// surfaced so a real misconfiguration doesn't go silent.
 			switch {
-			case resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK:
+			case resp.StatusCode == http.StatusCreated:
 				created++
 				fmt.Fprintf(os.Stderr, "  + Connection: %s ↔ %s\n", fromSlug, toSlug)
-			case resp.StatusCode == http.StatusConflict:
+			case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict:
 				skipped++
 			default:
 				fmt.Fprintf(os.Stderr, "  ! Connect %s↔%s: HTTP %d\n", fromSlug, toSlug, resp.StatusCode)

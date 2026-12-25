@@ -1,0 +1,1 @@
+- **Files shared with the crew open in every Craft application.** A PDF, DXF, FigCraft or PowerPoint file under **Shared with the crew** now opens as the crew's document, as Excel and Word files already did.

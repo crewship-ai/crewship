@@ -135,13 +135,15 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 		req.CrewID = cfg.ID
 	}
 	req.RunID = a.RunID
-	// #5339: record this run without a human before its agent starts.
-	capability, endArtifactRun := recordUnattendedArtifactRun(runCtx, h.db, h.logger, artifactrun.Run{
+	req.RecordToolSpans = true
+	// #5339: record this run without a human before its agent starts, when a
+	// person vouches for the schedule as it was when this fire was accepted.
+	capability, endArtifactRun := recordAgentScheduleArtifactRun(runCtx, h.db, h.logger, artifactrun.Run{
 		WorkspaceID: a.Item.WorkspaceID, CrewID: info.CrewID, AgentID: in.AgentID, RunID: a.RunID,
-		Trigger: artifactrun.TriggerScheduled, Source: "schedule",
-	}, artifactrun.TTLFor(scheduledAgentRunTimeout))
+		Trigger: artifactrun.TriggerScheduled, Source: artifactrun.SourceAgentSchedule,
+	}, a.Item.CreatedAt, artifactrun.TTLFor(scheduledAgentRunTimeout))
 	defer endArtifactRun()
-	req.ArtifactRunCapability = capability
+	req = req.WithArtifactRun(capability)
 	location := orchestrator.RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID}
 	if err := launch.Launch(location); err != nil {
 		stageCtx, stageCancel := context.WithTimeout(context.WithoutCancel(runCtx), 30*time.Second)

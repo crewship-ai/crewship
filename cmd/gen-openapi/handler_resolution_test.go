@@ -293,6 +293,16 @@ var requiredQueryParametersInSpec = []string{
 	// Pinned by TestDashboardDataReadsRequireSelectedCodeVersion.
 	"GET /api/v1/pages/{slug}/artifact/data ?version",
 	"GET /api/v1/pages/{slug}/artifact/data/{collection} ?version",
+	// Pinned by TestArtifactEntryPhotosFromCrewToShow.
+	"GET /api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/{sha256} ?version",
+	// Pinned by TestArtifactEntryPhotoFromADevice.
+	"DELETE /api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/{sha256} ?row_version",
+	"GET /api/v1/pages/{slug}/artifact/drawing ?path",
+	// Pinned by TestArtifactDataRowIsDeletedForGood.
+	"DELETE /api/v1/pages/{slug}/artifact/data/{collection}/{document} ?version",
+	"DELETE /api/v1/pages/{slug}/artifact/data/{collection}/{document} ?if_version",
+	// Pinned by TestArtifactContentAccessIsTheOwners.
+	"DELETE /api/v1/pages/{slug}/artifact/content-access ?agent_id",
 	// Pinned by TestDashboardProducerRunAuthority (dataCodeVersion guard).
 	"GET /api/v1/pages/{slug}/artifact/data-runs ?version",
 	// Both Slides reads delegate their exact pin guard to serveArtifactSlides.

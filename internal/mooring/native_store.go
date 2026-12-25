@@ -39,6 +39,10 @@ type NativeStoreConfig struct {
 	CompatEditorBundles []string
 	Leases              *EditLeaseStore
 	Authorize           NativeAuthorize
+	// FirstVersionActor names the author of the version InitializeRecorded
+	// stores when it is not the principal who holds the lease: a document an
+	// agent creates is published with its person's rights. "" is the principal.
+	FirstVersionActor string
 	// Validate must invoke the exact pinned application engine, outside the SQL
 	// writer. It must reject lossy import/repair warnings, not silently normalize.
 	Validate                 func(context.Context, []byte) error
@@ -291,7 +295,8 @@ func (s *NativeStore) InitializeRecorded(ctx context.Context, k EditLeaseScope, 
 	initialized := false
 	a := func(ctx context.Context, tx *sql.Tx) (string, error) {
 		if initialized {
-			return s.authority(k, &l, "write")(ctx, tx)
+			actor, err := s.authority(k, &l, "write")(ctx, tx)
+			return s.firstVersionActor(actor), err
 		}
 		actor, err := preflight(ctx, tx)
 		if err != nil {
@@ -309,7 +314,7 @@ func (s *NativeStore) InitializeRecorded(ctx context.Context, k EditLeaseScope, 
 			return "", err
 		}
 		initialized = true
-		return actor, nil
+		return s.firstVersionActor(actor), nil
 	}
 	request := s.manifest(0, b)
 	request.Record = record.of(b)
@@ -318,6 +323,13 @@ func (s *NativeStore) InitializeRecorded(ctx context.Context, k EditLeaseScope, 
 		return EditLease{}, artifacts.VersionReceipt{}, err
 	}
 	return l, r, nil
+}
+
+func (s *NativeStore) firstVersionActor(actor string) string {
+	if actor != "" && s.config.FirstVersionActor != "" {
+		return s.config.FirstVersionActor
+	}
+	return actor
 }
 
 // recordImportLoss keeps what a Word document's import left out (its first

@@ -153,6 +153,9 @@ func (m *craftNativeAgentManager) authorize(ctx context.Context, tx *sql.Tx, sco
 				return mooring.EditLeasePrincipal{}, craftNativeChatRefusal{reason: CraftSheetReasonAgentPolicy}
 			}
 		}
+		if err := m.chatRunMayChange(ctx, tx, c.entry); err != nil {
+			return mooring.EditLeasePrincipal{}, err
+		}
 		if err := m.human.checkChatSheetWrite(ctx, tx, scope, c.entry.grant.Application); err != nil {
 			return mooring.EditLeasePrincipal{}, err
 		}
@@ -207,7 +210,7 @@ func (m *craftNativeAgentManager) checkDirectMandate(ctx context.Context, tx *sq
 func (m *craftNativeAgentManager) authorizeLease(ctx context.Context, tx *sql.Tx, a mooring.EditLeaseAccess) error {
 	p, err := m.authorize(ctx, tx, a.Scope, a.Intent)
 	var refusal craftNativeChatRefusal
-	if ctx.Value(gridCraftMCPReceiverWriteKey{}) != nil && errors.As(err, &refusal) {
+	if errors.As(err, &refusal) && (ctx.Value(gridCraftMCPReceiverWriteKey{}) != nil || refusal.reason == CraftSheetReasonEditsOff || refusal.reason == CraftSheetReasonQuestion) {
 		return err
 	}
 	if err != nil || p != a.Principal {

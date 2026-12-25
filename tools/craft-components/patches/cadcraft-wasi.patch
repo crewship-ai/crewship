@@ -1,39 +1,1287 @@
+diff --git a/apps/cadcraft-cli/src/mcp.rs b/apps/cadcraft-cli/src/mcp.rs
+index fd8217a0..f193df40 100644
+--- a/apps/cadcraft-cli/src/mcp.rs
++++ b/apps/cadcraft-cli/src/mcp.rs
+@@ -8,6 +8,11 @@ use super::error::{CliError, Result};
+ /// given; `--connect` against an app's `--control` port.
+ pub(crate) fn mcp(a: &McpArgs) -> Result {
+     let backend: Box<dyn cadcraft_mcp::Backend> = match a.target() {
++        #[cfg(target_os = "wasi")]
++        McpTarget::Connect { .. } => return Err(CliError::AutomationRoots("a WASI session cannot attach to a desktop window".into())),
++        #[cfg(target_os = "wasi")]
++        McpTarget::Live { read_roots, write_roots, .. } => headless(&read_roots, &write_roots)?,
++        #[cfg(not(target_os = "wasi"))]
+         McpTarget::Connect { addr, lazy, launch } => {
+             let remote = if lazy {
+                 cadcraft_mcp::Remote::lazy(&addr, launch)
+@@ -20,6 +25,7 @@ pub(crate) fn mcp(a: &McpArgs) -> Result {
+             );
+             Box::new(remote)
+         }
++        #[cfg(not(target_os = "wasi"))]
+         McpTarget::Live { read_roots, write_roots, when_closed } => {
+             match config_dir(a.settings.config_dir.as_deref()).filter(|_| cadcraft_mcp::live::mcp_flag()) {
+                 Some(dir) => {
 diff --git a/crates/engine/src/atomic_write.rs b/crates/engine/src/atomic_write.rs
-index de0fa21..3fefce4 100644
+index de0fa212..3fefce40 100644
 --- a/crates/engine/src/atomic_write.rs
 +++ b/crates/engine/src/atomic_write.rs
 @@ -10,7 +10,7 @@
  //! it. The handle is retained for the whole write, and only its own fresh file is renamed into
  //! place.
- 
+
 -#![cfg(not(target_arch = "wasm32"))]
 +#![cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
- 
+
  use std::fs::{File, OpenOptions, Permissions};
  use std::io::{self, Write};
+diff --git a/crates/engine/src/cmd/modify/stretch.rs b/crates/engine/src/cmd/modify/stretch.rs
+index 4f64686b..e892e624 100644
+--- a/crates/engine/src/cmd/modify/stretch.rs
++++ b/crates/engine/src/cmd/modify/stretch.rs
+@@ -53,6 +53,28 @@ fn keep_height(bulge: f64, old_chord: f64, new_chord: f64) -> f64 {
+     }
+ }
+
++/// Move the polyline vertices inside the area by `d`; an arc segment keeps its height
++/// (bulge × chord / 2) as its ends move, as in AutoCAD.
++fn stretch_vertices(vs: &mut [cadcraft_geom::PolyVertex], closed: bool, inside: &dyn Fn(Vec2) -> bool, d: Vec2) {
++    let old: Vec<Vec2> = vs.iter().map(|v| v.p).collect();
++    for v in vs.iter_mut() {
++        if inside(v.p) {
++            v.p += d;
++        }
++    }
++    let n = vs.len();
++    let segs = if closed { n } else { n.saturating_sub(1) };
++    for i in 0..segs {
++        let j = (i + 1) % n;
++        let (Some(a0), Some(b0), Some(b1)) = (old.get(i), old.get(j), vs.get(j).map(|v| v.p)) else { continue };
++        if let Some(v) = vs.get_mut(i)
++            && v.bulge != 0.0
++        {
++            v.bulge = keep_height(v.bulge, a0.dist(*b0), v.p.dist(b1));
++        }
++    }
++}
++
+ /// Move the vertices of `e` that lie inside any of the areas `wins` by `d` (STRETCH).
+ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
+     let inside = |p: Vec2| wins.iter().any(|a| a.contains(p));
+@@ -67,26 +89,11 @@ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
+             mv(&mut l.a);
+             mv(&mut l.b);
+         }
+-        EntityKind::LwPolyline(pl) => {
+-            let old: Vec<Vec2> = pl.vertices.iter().map(|v| v.p).collect();
+-            for v in &mut pl.vertices {
+-                if inside(v.p) {
+-                    v.p += d;
+-                }
+-            }
+-            // An arc segment keeps its height (bulge × chord / 2) as its ends move, as in AutoCAD.
+-            let n = pl.vertices.len();
+-            let segs = if pl.closed { n } else { n.saturating_sub(1) };
+-            for i in 0..segs {
+-                let j = (i + 1) % n;
+-                let (Some(a0), Some(b0), Some(b1)) = (old.get(i), old.get(j), pl.vertices.get(j).map(|v| v.p)) else { continue };
+-                if let Some(v) = pl.vertices.get_mut(i)
+-                    && v.bulge != 0.0
+-                {
+-                    v.bulge = keep_height(v.bulge, a0.dist(*b0), v.p.dist(b1));
+-                }
+-            }
+-        }
++        EntityKind::LwPolyline(pl) => stretch_vertices(&mut pl.vertices, pl.closed, &inside, d),
++        // The boundary vertices inside the area move, as in AutoCAD; a hatch's pattern origin
++        // stays. A loop traced from boundary objects is traced again from them afterwards
++        // (associative hatches, `hatch::refill_associative`).
++        EntityKind::Hatch(h) => h.loops.iter_mut().for_each(|l| stretch_vertices(&mut l.vertices, true, &inside, d)),
+         EntityKind::MLine(m) => m.vertices.iter_mut().for_each(|v| mv(&mut v.p)),
+         EntityKind::Arc(a) => {
+             // AutoCAD moves the ends inside the area and keeps the arc's height (bulge × chord / 2);
 diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
-index 70b906d..b6b1dd9 100644
+index d7de2e03..39aa648d 100644
 --- a/crates/engine/src/lib.rs
 +++ b/crates/engine/src/lib.rs
-@@ -10,7 +10,7 @@
+@@ -12,7 +12,7 @@ pub mod agent_settings;
  pub mod array_live;
- 
+
  pub mod assoc;
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub mod atomic_write;
  pub mod audit;
  pub mod autosave;
+@@ -110,6 +110,9 @@ pub enum Origin {
+ pub struct Session {
+     pub docs: Vec<DocState>,
+     pub active: usize,
++    /// The drawing (its `uid`) the page embedding the app keeps ([`Session::keep_for_page`]): the
++    /// only one whose Save goes back to the page. Saves of any other are the user's own files.
++    pub page_doc: Option<u64>,
+     /// Monotonic count of changes to the open drawings and the active one. A screenshot queued
+     /// across a switch is rejected even when a later switch returns to the same drawing.
+     pub doc_epoch: u64,
+@@ -245,6 +248,7 @@ impl Session {
+         Session {
+             docs: Vec::new(),
+             active: 0,
++            page_doc: None,
+             doc_epoch: 0,
+             settings: Settings::default(),
+             running: None,
+diff --git a/crates/engine/tests/it/stretch.rs b/crates/engine/tests/it/stretch.rs
+index 7b1018f6..10a55775 100644
+--- a/crates/engine/tests/it/stretch.rs
++++ b/crates/engine/tests/it/stretch.rs
+@@ -67,3 +67,42 @@ fn stretch_displacement_option() {
+     assert!(s.running.is_none(), "{}", s.prompt_text());
+     assert_eq!(lines(&s), vec![((0.0, 0.0), (12.0, 0.0))]);
+ }
++
++/// The hatch's loops as lists of (x, y), for the hatch with handle `h`.
++fn hatch_loops(s: &Session, h: u64) -> Vec<Vec<(f64, f64)>> {
++    let d = s.doc().unwrap();
++    let e = d.model.iter().find(|e| e.handle.0 == h).expect("hatch");
++    let EntityKind::Hatch(hh) = &e.kind else { panic!("not a hatch") };
++    hh.loops.iter().map(|l| l.vertices.iter().map(|v| (v.p.x, v.p.y)).collect()).collect()
++}
++
++/// STRETCH of a door opening in examples/apartment.dxf: the wall hatches on both sides of the
++/// opening (113, 114; loops without boundary objects) follow the wall lines, their vertices
++/// inside the window moving with them, as in AutoCAD. They stayed where they were before.
++#[test]
++fn stretch_moves_hatch_boundary_vertices_inside_the_window() {
++    let d = cadcraft_io::read(include_bytes!("../../../../examples/apartment.dxf"), "apartment.dxf").unwrap();
++    let mut s = Session::new();
++    s.open_drawing(d, "apartment", None);
++    let r = s.execute("stretch", &serde_json::json!({ "window": [[8950, 4100], [9850, 5150]], "delta": [200, 0] })).unwrap();
++    assert!(r["stretched"].as_u64().unwrap() >= 4, "{r}");
++    assert_eq!(hatch_loops(&s, 0x113), vec![vec![(9200.0, 5000.0), (9200.0, 5100.0), (7100.0, 5100.0), (7100.0, 5000.0)]]);
++    assert_eq!(hatch_loops(&s, 0x114), vec![vec![(11800.0, 5000.0), (11800.0, 5100.0), (10000.0, 5100.0), (10000.0, 5000.0)]]);
++    // A hatch with no vertex in the window stays.
++    assert_eq!(hatch_loops(&s, 0x111), vec![vec![(7100.0, 200.0), (7100.0, 1500.0), (7000.0, 1500.0), (6999.999999999998, 200.0)]]);
++}
++
++/// A hatch traced from a closed polyline (associative) follows the polyline when both are
++/// stretched, and keeps being associative.
++#[test]
++fn stretch_keeps_an_associative_hatch_on_its_boundary() {
++    let mut s = Session::new();
++    s.execute("pline", &serde_json::json!({ "points": [[0, 0], [10, 0], [10, 10], [0, 10]], "closed": true })).unwrap();
++    s.execute("hatch", &serde_json::json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap();
++    s.execute("stretch", &serde_json::json!({ "window": [[8, -1], [12, 11]], "delta": [5, 0] })).unwrap();
++    let d = s.doc().unwrap();
++    let h = d.model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.clone()) } else { None }).unwrap();
++    assert!(h.associative);
++    let xs: Vec<f64> = h.loops[0].vertices.iter().map(|v| v.p.x).collect();
++    assert!(xs.iter().any(|x| (x - 15.0).abs() < 1e-9) && !xs.iter().any(|x| (x - 10.0).abs() < 1e-9), "{xs:?}");
++}
 diff --git a/crates/io/src/roundtrip.rs b/crates/io/src/roundtrip.rs
-index e801e66..c928b27 100644
+index 854f8aed..3d278086 100644
 --- a/crates/io/src/roundtrip.rs
 +++ b/crates/io/src/roundtrip.rs
 @@ -19,7 +19,7 @@ use serde::Serialize;
  use serde_json::Value;
- 
+
  mod census;
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub mod corpus;
- 
+
  pub use census::{Census, census, census_of, compare_census};
+diff --git a/crates/mcp/src/backend.rs b/crates/mcp/src/backend.rs
+index d6fdc2fa..80129aed 100644
+--- a/crates/mcp/src/backend.rs
++++ b/crates/mcp/src/backend.rs
+@@ -1,8 +1,11 @@
+ //! Where MCP tool calls end up: a control-channel method call.
+
++#[cfg(not(target_os = "wasi"))]
+ use std::io::{BufRead, BufReader, Read, Write};
++#[cfg(not(target_os = "wasi"))]
+ use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
+ use std::sync::Arc;
++#[cfg(not(target_os = "wasi"))]
+ use std::time::Duration;
+
+ use cadcraft_engine::Session;
+@@ -20,10 +23,12 @@ pub trait Backend {
+     fn describe(&self) -> String;
+     /// The `agent_folders` tool's answer: the folders this session may open from and save to, and
+     /// whether files outside them are refused ([`crate::live::folders_reply`]).
++    #[cfg(not(target_os = "wasi"))]
+     fn agent_folders(&mut self) -> Result<Value, String>;
+ }
+
+ /// A running CADCraft app reached through its loopback control port.
++#[cfg(not(target_os = "wasi"))]
+ pub struct Remote {
+     addr: String,
+     conn: Option<(BufReader<TcpStream>, TcpStream)>,
+@@ -45,29 +50,36 @@ pub struct Remote {
+ }
+
+ /// The port component of a `HOST:PORT` address, for locating the token file.
++#[cfg(not(target_os = "wasi"))]
+ fn port_of(addr: &str) -> Option<u16> {
+     addr.rsplit(':').next().and_then(|p| p.parse::<u16>().ok())
+ }
+
+ /// How long a reply may take; the app answers a request within its own 60 s deadline.
++#[cfg(not(target_os = "wasi"))]
+ const REPLY_WAIT: Duration = Duration::from_secs(90);
+
+ /// How long each sign-in reply of the agent server may take.
++#[cfg(not(target_os = "wasi"))]
+ const SIGN_IN_WAIT: Duration = Duration::from_secs(10);
+
+ /// Longest sign-in reply read (two nonces and a proof).
++#[cfg(not(target_os = "wasi"))]
+ const SIGN_IN_REPLY: usize = 64 * 1024;
+
+ /// How long a launched app has to open its control port.
++#[cfg(not(target_os = "wasi"))]
+ const LAUNCH_WAIT: Duration = Duration::from_secs(30);
+
+ /// Longest reply line in bytes the client will buffer. It matches the control server's request
+ /// cap (256 MiB, room for whole drawings and images as base64), so a peer squatting on the port
+ /// can't make the client allocate without bound (#1925).
++#[cfg(not(target_os = "wasi"))]
+ const MAX_REPLY_LINE: usize = 256 * 1024 * 1024;
+
+ /// Read one `\n`-terminated reply of at most `max` bytes (newline excluded). `Ok(0)` is end of
+ /// stream; a longer line is an `InvalidData` error and the rest of it stays unread.
++#[cfg(not(target_os = "wasi"))]
+ fn read_reply_line(reader: &mut impl BufRead, reply: &mut String, max: usize) -> std::io::Result<usize> {
+     let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+     let n = reader.take(limit).read_line(reply)?;
+@@ -80,6 +92,7 @@ fn read_reply_line(reader: &mut impl BufRead, reply: &mut String, max: usize) ->
+     Ok(n)
+ }
+
++#[cfg(not(target_os = "wasi"))]
+ impl Remote {
+     /// Connect to a running control server; its session token is read lazily when the first request is sent.
+     pub fn connect(addr: &str) -> std::io::Result<Self> {
+@@ -262,6 +275,7 @@ fn render_window(p: &Value) -> Option<cadcraft_engine::geom::Bounds2> {
+ }
+
+ /// The error for an app that doesn't answer: what to do about it.
++#[cfg(not(target_os = "wasi"))]
+ fn not_open(addr: &str, e: std::io::Error) -> std::io::Error {
+     std::io::Error::new(
+         e.kind(),
+@@ -272,6 +286,7 @@ fn not_open(addr: &str, e: std::io::Error) -> std::io::Error {
+ }
+
+ /// Open the app with the control port of `addr` (macOS: `open -a CADCraft`).
++#[cfg(not(target_os = "wasi"))]
+ fn launch_app(addr: &str) -> std::io::Result<()> {
+     let port = addr.rsplit(':').next().filter(|p| p.parse::<u16>().is_ok()).ok_or_else(|| std::io::Error::other(format!("no port in {addr}")))?;
+     if cfg!(target_os = "macos") {
+@@ -283,6 +298,7 @@ fn launch_app(addr: &str) -> std::io::Result<()> {
+ }
+
+ /// Methods that only read state, so resending them after a lost reply cannot change the drawing twice.
++#[cfg(not(target_os = "wasi"))]
+ fn is_read_only(method: &str) -> bool {
+     matches!(
+         method,
+@@ -298,6 +314,7 @@ fn is_read_only(method: &str) -> bool {
+     )
+ }
+
++#[cfg(not(target_os = "wasi"))]
+ impl Remote {
+     /// Connect if needed, put the token for the peer actually connected to on `req`, and send it.
+     /// The server reads the token only at the end of a line and keeps lines short until one has
+@@ -365,11 +382,13 @@ impl Remote {
+ }
+
+ /// The error for a mutation that may have reached the app but whose reply was lost.
++#[cfg(not(target_os = "wasi"))]
+ fn maybe_applied(addr: &str, method: &str, e: &std::io::Error) -> String {
+     format!("CADCraft at {addr}: {e}; the reply was lost, so `{method}` may or may not have been applied. Inspect the drawing first")
+ }
+
+ /// An `unauthorized` reply (the app also closes the connection).
++#[cfg(not(target_os = "wasi"))]
+ fn unauthorized(v: &Value) -> bool {
+     v.get("error").and_then(Value::as_str).is_some_and(|e| e.starts_with("unauthorized"))
+ }
+@@ -377,10 +396,12 @@ fn unauthorized(v: &Value) -> bool {
+ /// A reply to a request that passed the token check, on a connection the app keeps open: a result,
+ /// or `busy` or a timeout (both say in `state` whether the request ran). The app's other refusals
+ /// (`unauthorized` aside) carry no `state` and close the connection.
++#[cfg(not(target_os = "wasi"))]
+ fn past_the_token_check(v: &Value) -> bool {
+     v.get("ok").and_then(Value::as_bool) == Some(true) || (v.get("state").is_some() && !unauthorized(v))
+ }
+
++#[cfg(not(target_os = "wasi"))]
+ impl Backend for Remote {
+     /// Send a control request with the token when available. A refused token is read again and the
+     /// request resent once, only when the app says it did not run it.
+@@ -424,6 +445,7 @@ impl Backend for Remote {
+         }
+     }
+     /// The window's agent server holds requests to Options › AI Agents' folders; `--control` to none.
++    #[cfg(not(target_os = "wasi"))]
+     fn agent_folders(&mut self) -> Result<Value, String> {
+         if self.handshake.is_some() {
+             return Err("the window holds agents to the folders of Options › AI Agents; `cadcraft-cli mcp` answers `agent_folders` for it".into());
+@@ -621,6 +643,7 @@ impl Backend for Headless {
+         "headless CADCraft session".into()
+     }
+     /// The automation roots it runs in, if any.
++    #[cfg(not(target_os = "wasi"))]
+     fn agent_folders(&mut self) -> Result<Value, String> {
+         let mut folders = craft_control::agents::AgentFolders::default();
+         folders.read = self.roots.as_ref().and_then(|r| r.read_roots().first().cloned());
+diff --git a/crates/mcp/src/lib.rs b/crates/mcp/src/lib.rs
+index 6f96cd97..2fca683d 100644
+--- a/crates/mcp/src/lib.rs
++++ b/crates/mcp/src/lib.rs
+@@ -11,11 +11,17 @@
+ pub mod args;
+ mod backend;
+ pub mod control_token;
++#[cfg(not(target_os = "wasi"))]
+ pub mod live;
++#[cfg(target_os = "wasi")]
++pub mod live { pub use craft_control::agents::WhenAppClosed; }
+ mod server;
+ mod tools;
+
+-pub use backend::{Backend, Headless, Remote};
++pub use backend::{Backend, Headless};
++#[cfg(not(target_os = "wasi"))]
++pub use backend::Remote;
++#[cfg(not(target_os = "wasi"))]
+ pub use live::{Live, LiveConfig};
+ pub use server::{PROTOCOL_VERSION, Server};
+
+diff --git a/crates/mcp/src/tools.rs b/crates/mcp/src/tools.rs
+index b370d5c7..209f1a7d 100644
+--- a/crates/mcp/src/tools.rs
++++ b/crates/mcp/src/tools.rs
+@@ -38,6 +38,7 @@ pub fn tool_definitions(has_ui: bool) -> Value {
+         json!({"name": "open", "description": "Open a DXF or DWG file.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}),
+         json!({"name": "save", "description": "Save the drawing (DXF or DWG by extension). A .svg, .png or .pdf path exports instead: the drawing keeps its name and unsaved changes.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}}),
+         json!({"name": "cancel", "description": "Press Escape: cancel the running command (or clear the selection).", "inputSchema": {"type": "object", "properties": {}}}),
++        #[cfg(not(target_os = "wasi"))]
+         craft_control::agents::folders_tool(),
+     ];
+     if has_ui {
+@@ -138,6 +139,7 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, args: &Value) -> Result<Value,
+         "open" => b.call("app.open", a),
+         "save" => b.call("app.save", a),
+         "cancel" => b.call("cmdline.key", json!({"key": "escape"})),
++        #[cfg(not(target_os = "wasi"))]
+         craft_control::agents::FOLDERS_TOOL => b.agent_folders(),
+         "screenshot" => b.call("ui.screenshot", a),
+         "ui_inspect" => b.call("ui.inspect", json!({})),
+diff --git a/apps/cadcraft-web/src/host.rs b/apps/cadcraft-web/src/host.rs
+index 4cdda381..84b5f548 100644
+--- a/apps/cadcraft-web/src/host.rs
++++ b/apps/cadcraft-web/src/host.rs
+@@ -12,9 +12,11 @@
+ //! - `cadcraft:open` (from the host): `{ name, bytes }`. It opens like a file picked with
+ //!   File › Open or dropped on the window; an oversized drawing is refused before it is copied.
+ //! - `cadcraft:save` (to the host): `{ name, saveAs, bytes }` for every file CADCraft would
+-//!   otherwise download (SAVE, SAVEAS, exports): it replaces the engine's delivery hook. The host
+-//!   stores the file and reports failures itself. CADCraft doesn't tell the host which saves
+-//!   make a file the document, so `saveAs` is always `false`.
++//!   otherwise download (SAVE, SAVEAS, exports): it replaces the engine's delivery hooks. The host
++//!   stores the file and reports failures itself. `saveAs` is `false` only for SAVE of the drawing
++//!   the host sent last. Everything else is a copy for the user (`true`): SAVEAS, exports, plots,
++//!   and SAVE of any other drawing. Open, New and dropped drawings are off
++//!   ([`cadcraft_ui_egui::Services::page_keeps_file`]); a script can still make one.
+ //! - `cadcraft:dirty` whenever unsaved changes appear or go away, `cadcraft:failed` when the app
+ //!   couldn't start and when a file the host sent with `cadcraft:open`, or one picked or dropped
+ //!   in the app, couldn't be opened. A LISP file is loaded rather than opened, and a load error
+@@ -36,7 +38,7 @@ const APP: &str = "cadcraft";
+ const DEFAULT_NAME: &str = "Drawing.dxf";
+
+ thread_local! {
+-    /// The bridge [`deliver`] posts through (the engine's hook is a plain `fn`).
++    /// The bridge [`keep`] and [`deliver`] post through (the engine's hooks are plain `fn`s).
+     static BRIDGE: RefCell<Option<Bridge>> = const { RefCell::new(None) };
+ }
+
+@@ -53,7 +55,7 @@ impl Bridge {
+         Some(Self { host: Rc::new(Host::connect(APP, canvas)?) })
+     }
+
+-    /// Make this the bridge [`deliver`] uses.
++    /// Make this the bridge [`keep`] and [`deliver`] use.
+     pub fn install(&self) {
+         BRIDGE.with(|b| *b.borrow_mut() = Some(self.clone()));
+     }
+@@ -82,16 +84,26 @@ impl Bridge {
+         self.host.post_dirty(app.session.docs.iter().any(|d| d.is_dirty()));
+     }
+
+-    fn post_save(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+-        self.host.post_save(name, bytes, None, false)
++    fn post_save(&self, name: &str, bytes: &[u8], save_as: bool) -> Result<(), String> {
++        self.host.post_save(name, bytes, None, save_as)
+     }
+ }
+
++/// The engine's hook for the drawing the host keeps ([`cadcraft_engine::cmd::file::set_keep`]).
++/// `Ok` once it was sent; the engine then counts the drawing as saved.
++pub fn keep(name: &str, _mime: &str, bytes: &[u8]) -> Result<(), String> {
++    post(name, bytes, false)
++}
++
+ /// The engine's delivery hook in host mode ([`cadcraft_engine::cmd::file::set_deliver`]): hand
+-/// the file to the host page. `Ok` once it was sent; the engine then counts a drawing as saved.
++/// the host page a copy for the user.
+ pub fn deliver(name: &str, _mime: &str, bytes: &[u8]) -> Result<(), String> {
++    post(name, bytes, true)
++}
++
++fn post(name: &str, bytes: &[u8], save_as: bool) -> Result<(), String> {
+     let bridge = BRIDGE.with(|b| b.borrow().clone()).ok_or("the page that embeds CADCraft is gone")?;
+-    bridge.post_save(name, bytes)
++    bridge.post_save(name, bytes, save_as)
+ }
+
+ /// The `cadcraft:open` payload, `{ name, bytes }` where `bytes` holds a drawing: it opens like a
+diff --git a/apps/cadcraft-web/src/main.rs b/apps/cadcraft-web/src/main.rs
+index eb44505c..7bd3c1be 100644
+--- a/apps/cadcraft-web/src/main.rs
++++ b/apps/cadcraft-web/src/main.rs
+@@ -126,9 +126,15 @@ mod web {
+     /// No file picker on the web: Save / Save As from the menu (and the close prompt) download the
+     /// drawing under its current name; `saveas {"path": "name.dxf"}` picks another name. There is
+     /// no file system either, so a dropped file is opened from its contents and APPLOAD says to
+-    /// drop a `.lsp` file rather than asking for a name it cannot read.
+-    fn services() -> Services {
+-        Services { pick_save: Some(Box::new(|name: &str| Some(name.to_string()))), no_file_system: true, ..Services::default() }
++    /// drop a `.lsp` file rather than asking for a name it cannot read. `hosted`: a page sends the
++    /// one drawing there is, so Open and New are off.
++    fn services(hosted: bool) -> Services {
++        Services {
++            pick_save: Some(Box::new(|name: &str| Some(name.to_string()))),
++            no_file_system: true,
++            page_keeps_file: hosted,
++            ..Services::default()
++        }
+     }
+
+     pub fn start() {
+@@ -176,6 +182,7 @@ mod web {
+         match &bridge {
+             Some(bridge) => {
+                 bridge.install();
++                cadcraft_engine::cmd::file::set_keep(crate::host::keep);
+                 cadcraft_engine::cmd::file::set_deliver(crate::host::deliver);
+             }
+             None => cadcraft_engine::cmd::file::set_deliver(crate::download::download),
+@@ -198,7 +205,7 @@ mod web {
+                         // Embedded, the host sends the drawing: start on the Start tab, not Drawing1.
+                         let session = if app_bridge.is_some() { Session::empty() } else { Session::new() };
+                         let control = crate::api::install(cc.egui_ctx.clone());
+-                        let mut app = CadApp::new(session, services()).with_control(control);
++                        let mut app = CadApp::new(session, services(app_bridge.is_some())).with_control(control);
+                         // The provider capability is independent of the parent and same-document host modes.
+                         // Avoid two hosts competing for the same Save command.
+                         if app_bridge.is_none() {
+@@ -233,11 +240,13 @@ mod web {
+                         // No paths on the web: OPEN asks the browser's file picker, which reads the
+                         // chosen file in the background (`upload.rs`), so the picker returns none.
+                         let inbox = crate::upload::Inbox::new(&cc.egui_ctx);
+-                        let picker = inbox.clone();
+-                        app.services.pick_open = Some(Box::new(move || {
+-                            picker.pick();
+-                            None
+-                        }));
++                        if app_bridge.is_none() {
++                            let picker = inbox.clone();
++                            app.services.pick_open = Some(Box::new(move || {
++                                picker.pick();
++                                None
++                            }));
++                        }
+                         let host = app_bridge.inspect(|bridge| {
+                             bridge.listen(inbox.clone());
+                             bridge.post_ready();
+diff --git a/apps/cadcraft-web/src/upload.rs b/apps/cadcraft-web/src/upload.rs
+index 33f45d0a..ccf841de 100644
+--- a/apps/cadcraft-web/src/upload.rs
++++ b/apps/cadcraft-web/src/upload.rs
+@@ -26,8 +26,15 @@ const MAX_PICKED: u32 = 64;
+ /// memory (each file is copied once more into the app).
+ const MAX_READING_BYTES: u64 = 512 << 20;
+
+-/// A file read in the browser (name, contents), or why it couldn't be read.
+-type Upload = Result<(String, Vec<u8>), String>;
++/// A file read in the browser, or why it couldn't be read.
++type Upload = Result<File, String>;
++
++struct File {
++    name: String,
++    bytes: Vec<u8>,
++    /// The page embedding CADCraft sent it and keeps it; otherwise it was picked or dropped.
++    from_page: bool,
++}
+
+ /// Files read in the background, waiting for the app's next frame.
+ #[derive(Clone)]
+@@ -118,7 +125,7 @@ impl Inbox {
+         let inbox = self.clone();
+         wasm_bindgen_futures::spawn_local(async move {
+             let r = match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+-                Ok(buf) => Ok((name, js_sys::Uint8Array::new(&buf).to_vec())),
++                Ok(buf) => Ok(File { name, bytes: js_sys::Uint8Array::new(&buf).to_vec(), from_page: false }),
+                 Err(e) => Err(format!("Open: could not read {name}: {}", js_error(e))),
+             };
+             inbox.reading.set(inbox.reading.get().saturating_sub(len));
+@@ -126,12 +133,12 @@ impl Inbox {
+         });
+     }
+
+-    /// A file read elsewhere (sent by the page embedding CADCraft): opened on the next frame like
+-    /// a picked file, or refused when too large to open.
++    /// A file sent by the page embedding CADCraft, which keeps it ([`CadApp::open_from_page`]):
++    /// opened on the next frame like a picked file, or refused when too large to open.
+     pub fn receive(&self, name: String, bytes: Vec<u8>) {
+         match CadApp::open_size_error(&name, bytes.len() as u64) {
+             Some(e) => self.push(Err(e)),
+-            None => self.push(Ok((name, bytes))),
++            None => self.push(Ok(File { name, bytes, from_page: true })),
+         }
+     }
+
+@@ -151,9 +158,9 @@ impl Inbox {
+     /// registered first, so drawings opened with them draw with them. `each` runs after every
+     /// file, so a failure can be reported before the next file opens and clears it.
+     pub fn drain(&self, app: &mut CadApp, mut each: impl FnMut(&mut CadApp)) {
+-        let (fonts, files): (Vec<Upload>, Vec<Upload>) = self.files.take().into_iter().partition(|u| u.as_ref().is_ok_and(|(n, _)| is_shx(n)));
++        let (fonts, files): (Vec<Upload>, Vec<Upload>) = self.files.take().into_iter().partition(|u| u.as_ref().is_ok_and(|f| is_shx(&f.name)));
+         let mut registered = false;
+-        for (name, bytes) in fonts.into_iter().flatten() {
++        for File { name, bytes, .. } in fonts.into_iter().flatten() {
+             match cadcraft_fonts::shx::register(&name, &bytes) {
+                 Ok(()) => registered = true,
+                 Err(e) => app.open_failed(format!("{name}: {e}")),
+@@ -165,7 +172,8 @@ impl Inbox {
+         }
+         for upload in files {
+             match upload {
+-                Ok((name, bytes)) => app.open_bytes(&name, &bytes),
++                Ok(File { name, bytes, from_page: true }) => app.open_from_page(&name, &bytes),
++                Ok(File { name, bytes, .. }) => app.open_bytes(&name, &bytes),
+                 Err(e) => app.open_failed(e),
+             }
+             each(app);
+diff --git a/apps/cadcraft/src/main.rs b/apps/cadcraft/src/main.rs
+index 3b087dca..9c38591f 100644
+--- a/apps/cadcraft/src/main.rs
++++ b/apps/cadcraft/src/main.rs
+@@ -221,6 +221,7 @@ fn services() -> Services {
+         // APPLOAD: AutoLISP routines only, starting where the last one was loaded from.
+         pick_lisp: Some(Box::new(|dir: &str| file_dialog(&Pick::Lisp(dir.into())).pick_file().map(|p| p.to_string_lossy().to_string()))),
+         no_file_system: false,
++        page_keeps_file: false,
+         pick_pgp: Some(Box::new(|dir: Option<&str>| {
+             file_dialog(&Pick::Pgp(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string())
+         })),
+diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
+index 04d7032b..a035ffbb 100644
+--- a/crates/engine/src/cmd/file.rs
++++ b/crates/engine/src/cmd/file.rs
+@@ -287,6 +287,14 @@ pub fn deliver() -> Option<DeliverHook> {
+     DELIVER.get().copied()
+ }
+
++static KEEP: OnceLock<DeliverHook> = OnceLock::new();
++
++/// Install the way back to a page that keeps one of the open drawings ([`Session::page_doc`]):
++/// Save of that drawing goes here, and every other file through [`deliver`].
++pub fn set_keep(h: DeliverHook) {
++    let _ = KEEP.set(h);
++}
++
+ /// How a drawing file is written: its version (`None`: the drawing's own, `$ACADVER`), binary
+ /// instead of ASCII DXF, and Windows fonts for Linux ones ([`cadcraft_doc::Drawing::portable_fonts`]).
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+@@ -830,7 +838,22 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
+         }
+     }
+     let (bytes, notes) = write_bytes(s, cmd, path, opts)?;
+-    let n = commit_save(s, path, &bytes, store)?;
++    let target = save_target(s, cmd, path);
++    let n = match target {
++        Target::Page => commit_save(s, path, &bytes, store_in_page)?,
++        Target::File => commit_save(s, path, &bytes, store)?,
++        // The page's drawing keeps its name, version and unsaved changes: the page hasn't got them.
++        Target::Copy => {
++            store(path, &bytes)?;
++            bytes.len()
++        }
++    };
++    if target == Target::Copy || (target == Target::File && cfg!(target_arch = "wasm32")) {
++        s.echo(format!("Downloaded a copy: {}", file_name(path)));
++    }
++    if target == Target::Copy {
++        return Ok((n, notes));
++    }
+     if is_drawing_file(path) {
+         let st = s.state_mut()?;
+         st.binary_dxf = opts.binary;
+@@ -844,6 +867,30 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
+     Ok((n, notes))
+ }
+
++/// Where a save of the active drawing goes.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Target {
++    /// Back to the page that keeps this drawing ([`Session::page_doc`]).
++    Page,
++    /// A file of the user's, which becomes the drawing's own.
++    File,
++    /// A file beside the page's drawing, which stays the page's.
++    Copy,
++}
++
++/// Only Save under its own name puts the page's drawing back; SAVEAS and another name make a copy.
++fn save_target(s: &Session, cmd: &str, path: &str) -> Target {
++    let Some(st) = s.try_state().filter(|st| s.page_doc == Some(st.uid)) else { return Target::File };
++    if cmd == "save" && st.path.as_deref() == Some(path) { Target::Page } else { Target::Copy }
++}
++
++/// Hand the page its own drawing ([`set_keep`]).
++fn store_in_page(path: &str, bytes: &[u8]) -> Result<()> {
++    let name = file_name(path);
++    let keep = KEEP.get().ok_or_else(|| bad("save", "the page that keeps this drawing can't be reached"))?;
++    keep(&name, "application/octet-stream", bytes).map_err(|e| bad("save", format!("{name}: {e}")))
++}
++
+ /// Put saved bytes where the user gets them: natively the file at `path`; on the web, which has
+ /// no file system, a browser download named after `path` via [`deliver`].
+ ///
+@@ -1401,7 +1448,7 @@ pub fn drops_unknown(path: impl AsRef<std::path::Path>) -> bool {
+ }
+
+ /// Whether `path` is saved as a drawing (DXF, DWG) rather than exported as an image.
+-fn is_drawing_file(path: impl AsRef<std::path::Path>) -> bool {
++pub(crate) fn is_drawing_file(path: impl AsRef<std::path::Path>) -> bool {
+     Format::from_path(path).is_some_and(Format::is_drawing)
+ }
+
+diff --git a/crates/engine/src/session/files.rs b/crates/engine/src/session/files.rs
+index d5a21ce8..f4b12e49 100644
+--- a/crates/engine/src/session/files.rs
++++ b/crates/engine/src/session/files.rs
+@@ -57,6 +57,16 @@ impl Session {
+         self.active
+     }
+
++    /// The active drawing was just opened from the page embedding the app, which keeps it as
++    /// `name`: Save puts it back there, and no longer the one the page sent before. A file that
++    /// can't be written back under its name (a PDF read as a drawing) is not kept.
++    pub fn keep_for_page(&mut self, name: &str) {
++        let kept = cmd::file::is_drawing_file(name);
++        let Some(st) = self.docs.get_mut(self.active) else { return };
++        st.path = kept.then(|| name.to_string());
++        self.page_doc = kept.then_some(st.uid);
++    }
++
+     /// Record that which drawing is open or active changed (screenshot binding).
+     pub fn bump_doc_epoch(&mut self) {
+         self.doc_epoch = self.doc_epoch.wrapping_add(1);
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index 0a41b549..874ab1c0 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -85,7 +85,10 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
+             let mut x = r.left() + if app.integrated_titlebar && mac { 120.0 } else { 12.0 };
+             let size = 26.0;
+             let mut clicked = None;
+-            let widths: Vec<_> = TOOLBAR.iter().map(|group| group.len() as f32 * (size + 6.0) - 6.0).collect();
++            let one_drawing = app.services.page_keeps_file;
++            let offered = |cmd: &str| !(one_drawing && crate::menus::hidden_in_page(cmd));
++            let widths: Vec<_> =
++                TOOLBAR.iter().map(|group| group.iter().filter(|(_, cmd, ..)| offered(cmd)).count() as f32 * (size + 6.0) - 6.0).collect();
+             let available = (row.right() - 12.0 - x).max(0.0);
+             let items: Vec<_> = widths.iter().enumerate().map(|(i, w)| FitItem::new(*w, i as u16, FitKeep::Free)).collect();
+             let fit = craft_behavior::fit::fit_items(&items, available, 24.0, 24.0, MORE_WIDTH);
+@@ -95,7 +98,7 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
+                     egui::ScrollArea::horizontal().id_salt("toolbar_small").show(ui, |ui| {
+                         ui.horizontal(|ui| {
+                             for group in TOOLBAR {
+-                                for (icon, cmd, tip, _) in *group {
++                                for (icon, cmd, tip, _) in group.iter().filter(|(_, cmd, ..)| offered(cmd)) {
+                                     if icons::button(ui, *icon, size, tip, false).clicked() {
+                                         clicked = Some(*cmd);
+                                     }
+@@ -112,7 +115,7 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
+             }
+             for index in &fit.shown {
+                 let Some(group) = TOOLBAR.get(*index) else { continue };
+-                for (icon, cmd, label, shortcut) in group.iter() {
++                for (icon, cmd, label, shortcut) in group.iter().filter(|(_, cmd, ..)| offered(cmd)) {
+                     let br = Rect::from_min_size(pos2(x, row.center().y - size / 2.0), vec2(size, size));
+                     let resp = ui.interact(br, ui.scope_id().with(("tb", *cmd)), Sense::click());
+                     if resp.hovered() {
+@@ -147,7 +150,7 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
+                         if position > 0 {
+                             ui.separator();
+                         }
+-                        for (_, command, label, _) in *group {
++                        for (_, command, label, _) in group.iter().filter(|(_, cmd, ..)| offered(cmd)) {
+                             let response = ui.button(crate::i18n::t(label));
+                             crate::control::record_widget(ui, &response, label, "button", None);
+                             if response.clicked() {
+@@ -175,15 +178,17 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
+         let ib = Rect::from_min_size(pos2(x, r.top() + 4.0), vec2(18.0, 18.0));
+         icons::paint(ui.painter(), ib.shrink(1.0), Icon::Switcher, false);
+         x += 24.0;
+-        let plus = Rect::from_min_size(pos2(x, r.top() + 4.0), vec2(18.0, 18.0));
+-        let presp = ui.interact(plus, ui.scope_id().with("tab+"), Sense::click());
+-        icons::paint(ui.painter(), plus.shrink(2.0), Icon::Plus, false);
+-        icons::describe_control(ui, &presp, "New Drawing", None, false);
+-        if presp.on_hover_text(crate::tl!("New Drawing")).clicked() {
+-            app.start("new");
+-            app.ui.start_tab = false;
++        if !app.services.page_keeps_file {
++            let plus = Rect::from_min_size(pos2(x, r.top() + 4.0), vec2(18.0, 18.0));
++            let presp = ui.interact(plus, ui.scope_id().with("tab+"), Sense::click());
++            icons::paint(ui.painter(), plus.shrink(2.0), Icon::Plus, false);
++            icons::describe_control(ui, &presp, "New Drawing", None, false);
++            if presp.on_hover_text(crate::tl!("New Drawing")).clicked() {
++                app.start("new");
++                app.ui.start_tab = false;
++            }
++            x += 24.0;
+         }
+-        x += 24.0;
+         // `label` is the drawing's name; `dirty` adds the unsaved-changes mark, kept visible when a
+         // long name is cut short.
+         let mut tab =
+@@ -230,10 +235,13 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
+                 x += w;
+                 (resp.clicked(), close, resp)
+             };
+-        let (c, _, _) =
+-            tab(ui, crate::tl!("Start"), false, app.ui.start_tab || app.session.docs.is_empty(), false, 110.0, ui.scope_id().with("tab_start"));
+-        if c {
+-            app.ui.start_tab = true;
++        // The Start page offers nothing beside the drawing a page keeps.
++        if !app.services.page_keeps_file || app.session.docs.is_empty() {
++            let (c, _, _) =
++                tab(ui, crate::tl!("Start"), false, app.ui.start_tab || app.session.docs.is_empty(), false, 110.0, ui.scope_id().with("tab_start"));
++            if c {
++                app.ui.start_tab = true;
++            }
+         }
+         let mut switch_to = None;
+         let mut close = None;
+@@ -556,7 +564,8 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
+     ui.interact(version_rect, ui.scope_id().with("start_version"), Sense::hover()).on_hover_text(version);
+     let mut y = left.top() + 140.0;
+     let mut action = None;
+-    for (label, cmd) in [("Open...", "open"), ("New", "new"), ("New (metric)", "new.metric"), ("Open sample drawing", "sample")] {
++    let offers = [("Open...", "open"), ("New", "new"), ("New (metric)", "new.metric"), ("Open sample drawing", "sample")];
++    for (label, cmd) in offers.into_iter().filter(|_| !app.services.page_keeps_file) {
+         let br = Rect::from_min_size(pos2(left.left() + 34.0, y), vec2(220.0, 34.0));
+         let resp = ui.interact(br, ui.scope_id().with(("start", cmd)), Sense::click());
+         p.rect_stroke(br, 2.0, Stroke::new(1.0, if resp.hovered() { t.text } else { t.text_dim }), egui::StrokeKind::Inside);
+@@ -609,13 +618,15 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
+             egui::FontId::proportional(18.0),
+             t.text,
+         );
+-        p.text(
+-            pos2(main.center().x, main.center().y + 26.0),
+-            egui::Align2::CENTER_CENTER,
+-            crate::tl!("To get started, create or open a drawing."),
+-            crate::theme::body(),
+-            t.text_dim,
+-        );
++        if !app.services.page_keeps_file {
++            p.text(
++                pos2(main.center().x, main.center().y + 26.0),
++                egui::Align2::CENTER_CENTER,
++                crate::tl!("To get started, create or open a drawing."),
++                crate::theme::body(),
++                t.text_dim,
++            );
++        }
+     }
+     match action {
+         Some("open") => app.start("ui.open"),
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index d3e5b249..318071bf 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -262,6 +262,9 @@ pub struct Services {
+     /// The host has no file system to read a path from (the browser): a dropped file's contents
+     /// are what it loads, and APPLOAD says so instead of asking for a name it cannot read.
+     pub no_file_system: bool,
++    /// The page embedding the app keeps one drawing and sends it ([`CadApp::open_from_page`]):
++    /// Open, New and dropped drawings are off and say so.
++    pub page_keeps_file: bool,
+     /// Pick a `.pgp` alias file, starting in the folder given (the last import's).
+     pub pick_pgp: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
+     /// Show a folder in the system's file manager, creating it first if needed. `None` where
+@@ -948,6 +951,10 @@ impl CadApp {
+             }
+             return;
+         }
++        if self.services.page_keeps_file {
++            self.refuse_open();
++            return;
++        }
+         if self.select_open_drawing(path) {
+             return;
+         }
+@@ -1071,11 +1078,43 @@ impl CadApp {
+         if is_lisp_file(name) {
+             return self.load_lisp(name, &String::from_utf8_lossy(bytes));
+         }
++        if self.services.page_keeps_file {
++            self.refuse_open();
++            return;
++        }
++        self.open_data(name, bytes);
++    }
++
++    fn open_data(&mut self, name: &str, bytes: &[u8]) {
+         let data = cadcraft_engine::cmd::file::base64_encode(bytes);
+         let r = self.run("open", json!({ "data": data, "name": name }));
+         self.opened(r);
+     }
+
++    /// [`Self::open_bytes`] for the drawing the page embedding the app sent and keeps: from now on
++    /// Save puts this one back in the page ([`cadcraft_engine::Session::keep_for_page`]). When it
++    /// doesn't open, the page's drawing stays the one it was.
++    pub fn open_from_page(&mut self, name: &str, bytes: &[u8]) {
++        // Too large, or a LISP file, which is loaded and not opened.
++        if is_lisp_file(name) || Self::open_size_error(name, bytes.len() as u64).is_some() {
++            return self.open_bytes(name, bytes);
++        }
++        let before = self.session.state().ok().map(|st| st.uid);
++        self.open_data(name, bytes);
++        if self.session.state().is_ok_and(|st| Some(st.uid) != before) {
++            self.session.keep_for_page(name);
++        }
++    }
++
++    /// Say that the page's drawing is the only one here ([`Services::page_keeps_file`]). Returns
++    /// what was said.
++    pub(crate) fn refuse_open(&mut self) -> String {
++        let why = crate::tl!("Add this file to Crewship to open it. Your document was not changed.").to_owned();
++        self.session.echo(why.clone());
++        self.set_status(why.clone());
++        why
++    }
++
+     /// Report a file that could not be opened before OPEN ran (unreadable, too large) as a failed
+     /// OPEN is reported: on the command line and in the status bar.
+     pub fn open_failed(&mut self, e: impl Into<String>) {
+diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
+index 3f9fc601..804928ac 100644
+--- a/crates/ui-egui/src/menus.rs
++++ b/crates/ui-egui/src/menus.rs
+@@ -434,7 +434,23 @@ fn run_settings_and_close_command(app: &mut CadApp, id: &str, params: &Value) ->
+     None
+ }
+
++/// Whether `id` opens or starts a drawing: off where the page embedding the app keeps the only one.
++pub(crate) fn opens_drawing(id: &str) -> bool {
++    let id = id.trim_start_matches(['\'', '_', '.', '-']).to_ascii_lowercase();
++    matches!(id.as_str(), "new" | "qnew" | "open" | "recover" | "ui.open" | "ui.newtemplate" | "ui.sample" | PROVIDER_RECENT_OPEN)
++}
++
++/// Whether menus and toolbars leave `id` out where the page embedding the app keeps the only drawing:
++/// it opens or starts another one, or shares, which the page does itself.
++pub(crate) fn hidden_in_page(id: &str) -> bool {
++    opens_drawing(id) || id == "share"
++}
++
+ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
++    // The page's own drawing comes in as `data`.
++    if app.services.page_keeps_file && opens_drawing(id) && params.get("data").is_none() {
++        return Some(Err(app.refuse_open()));
++    }
+     if let Some(result) = route_ui_subsystems(app, id, params) {
+         return Some(result);
+     }
+@@ -515,7 +531,11 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
+                 if app.hold_changed_save(&p, crate::save_changed::Save::SaveAs(params.clone())) {
+                     return Ok(Value::Null);
+                 }
+-                app.session.execute("saveas", &params).map_err(|e| e.to_string())
++                let r = app.session.execute("saveas", &params).map_err(|e| e.to_string());
++                if r.is_ok() && app.services.no_file_system {
++                    app.set_status(crate::tf!("Downloaded a copy: {file}", file = p));
++                }
++                r
+             })
+             .unwrap_or(Ok(Value::Null))
+         }
+@@ -733,7 +753,11 @@ pub enum Entry {
+ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
+     let mut out: Vec<(String, Vec<Entry>)> = MENUS.iter().map(|m| (m.to_string(), Vec::new())).collect();
+     let user = &app.ui.shortcuts;
++    let one_drawing = app.services.page_keeps_file;
+     let mut add = |path: &[&str], label: &str, id: &str, shortcut: Option<&str>, enabled: bool| {
++        if one_drawing && (hidden_in_page(id) || (id == "ui.start" && !app.session.docs.is_empty())) {
++            return;
++        }
+         let Some((top, rest)) = path.split_first() else { return };
+         let Some((_, entries)) = out.iter_mut().find(|(m, _)| m == top) else { return };
+         let mut cur = entries;
+@@ -772,7 +796,7 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
+             add(menu, label, id, *sc, enabled);
+         }
+     }
+-    if let Some((_, file)) = out.iter_mut().find(|(m, _)| m == "File") {
++    if !one_drawing && let Some((_, file)) = out.iter_mut().find(|(m, _)| m == "File") {
+         let at = file.iter().position(|e| matches!(e, Entry::Item { id, .. } if id == "open")).map_or(0, |i| i + 1);
+         file.insert(at, Entry::Sub { label: OPEN_RECENT.into(), children: recent_entries(app) });
+     }
+diff --git a/crates/ui-egui/src/shortcut_menus.rs b/crates/ui-egui/src/shortcut_menus.rs
+index 35536d86..0113b8d8 100644
+--- a/crates/ui-egui/src/shortcut_menus.rs
++++ b/crates/ui-egui/src/shortcut_menus.rs
+@@ -11,7 +11,7 @@ use cadcraft_engine::{Input, find_command};
+ use serde_json::{Value, json};
+
+ use crate::CadApp;
+-use crate::menus::{Entry, activate};
++use crate::menus::{Entry, activate, opens_drawing};
+
+ /// How many recent commands the command line menu lists.
+ const RECENT: usize = 8;
+@@ -78,7 +78,8 @@ pub fn drawing_tab_entries(app: &CadApp, index: usize) -> Vec<Vec<Entry>> {
+     let path = app.session.docs.get(index).and_then(|d| d.path.clone());
+     let others = app.session.docs.len() > 1;
+     let mut groups = Vec::new();
+-    push(&mut groups, ["new", "ui.open"].iter().filter_map(|id| item(app, id, None)).collect());
++    let offered = ["new", "ui.open"].iter().filter(|id| !(app.services.page_keeps_file && opens_drawing(id)));
++    push(&mut groups, offered.filter_map(|id| item(app, id, None)).collect());
+     let save: Vec<Entry> = [("qsave", "Save"), ("ui.saveas", "Save As...")]
+         .iter()
+         .filter_map(|(id, label)| item(app, id, Some(label)).map(|_| action(label, format!("drawing:{id}:{index}"), true)))
+diff --git a/crates/ui-egui/tests/open_bytes.rs b/crates/ui-egui/tests/open_bytes.rs
+index 50c30676..b1216424 100644
+--- a/crates/ui-egui/tests/open_bytes.rs
++++ b/crates/ui-egui/tests/open_bytes.rs
+@@ -1,10 +1,13 @@
+ //! Opening a drawing from its contents, where the file has no path (the web's File > Open… picker
+ //! and files dropped on the page, #55).
+
++use std::cell::RefCell;
++
+ use cadcraft_engine::Session;
+-use cadcraft_engine::cmd::file::{IoHooks, set_io};
++use cadcraft_engine::cmd::file::{IoHooks, set_io, set_keep};
+ use cadcraft_engine::doc::Drawing;
+-use cadcraft_ui_egui::{CadApp, Services};
++use cadcraft_ui_egui::{CadApp, Services, menus};
++use serde_json::json;
+
+ #[test]
+ fn open_bytes_opens_the_named_drawing_and_reports_failures() {
+@@ -113,3 +116,241 @@ fn a_background_open_that_fails_is_recorded_once() {
+     assert!(app.take_open_error().is_some(), "the failed read is recorded");
+     assert_eq!(app.take_open_error(), None, "and read once");
+ }
++
++const DXF: &[u8] = b"0\nSECTION\n2\nHEADER\n";
++
++thread_local! {
++    /// The names of the drawings put back in the page, by the test running on this thread.
++    static KEPT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
++}
++
++fn keep(name: &str, _: &str, _: &[u8]) -> Result<(), String> {
++    KEPT.with(|k| k.borrow_mut().push(name.to_string()));
++    Ok(())
++}
++
++fn kept() -> Vec<String> {
++    KEPT.with(|k| k.borrow().clone())
++}
++
++/// An app in a page that keeps a drawing. What the web build downloads as a copy is written to
++/// the folder here.
++struct InPage {
++    app: CadApp,
++    dir: std::path::PathBuf,
++}
++
++impl InPage {
++    fn new(tag: &str) -> Self {
++        set_io(IoHooks {
++            read: |b, _| if b.starts_with(b"0\nSECTION\n") { Ok(Drawing::new_imperial()) } else { Err("not a drawing".into()) },
++            write: |_, _| Ok(Vec::new()),
++            plot: None,
++        });
++        set_keep(keep);
++        let dir = std::env::temp_dir().join(format!("cadcraft-page-{tag}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        let to = dir.clone();
++        let pick_save = move |name: &str| Some(to.join(name).to_string_lossy().into_owned());
++        let services = Services { pick_save: Some(Box::new(pick_save)), no_file_system: true, ..Services::default() };
++        InPage { app: CadApp::new(Session::empty(), services), dir }
++    }
++
++    /// The page sends `name`. Its path is in the folder, so a save that wrongly makes a copy lands there.
++    fn page_opens(&mut self, name: &str, bytes: &[u8]) {
++        let path = self.dir.join(name).to_string_lossy().into_owned();
++        self.app.open_from_page(&path, bytes);
++    }
++
++    fn draw(&mut self) {
++        self.app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
++        assert!(self.dirty());
++    }
++
++    fn save(&mut self) {
++        menus::activate(&mut self.app, "qsave");
++    }
++
++    fn switch(&mut self, index: usize) {
++        self.app.run("document.switch", json!({ "index": index })).unwrap();
++    }
++
++    fn dirty(&self) -> bool {
++        self.app.session.state().is_ok_and(|st| st.is_dirty())
++    }
++
++    fn copies(&self) -> Vec<String> {
++        let mut names: Vec<String> = std::fs::read_dir(&self.dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
++        names.sort();
++        names
++    }
++}
++
++impl Drop for InPage {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.dir);
++    }
++}
++
++#[test]
++fn save_puts_the_pages_drawing_back_every_time() {
++    let mut p = InPage::new("own");
++    p.page_opens("plan.dxf", DXF);
++    for saves in 1..=2 {
++        p.draw();
++        p.save();
++        assert_eq!(kept(), vec!["plan.dxf"; saves]);
++        assert!(!p.dirty());
++    }
++    assert!(p.copies().is_empty(), "{:?}", p.copies());
++}
++
++#[test]
++fn save_of_an_opened_or_new_drawing_is_a_copy() {
++    let mut p = InPage::new("other");
++    p.page_opens("plan.dxf", DXF);
++    p.draw();
++
++    p.app.open_bytes("other.dxf", DXF);
++    p.draw();
++    p.save();
++    assert_eq!(p.copies(), ["other.dxf"]);
++    assert!(!p.dirty(), "the user has the file");
++    assert!(p.app.status.as_ref().is_some_and(|(s, _)| s.starts_with("Downloaded a copy: ")), "{:?}", p.app.status);
++
++    p.app.run("new", json!({})).unwrap();
++    p.save();
++    assert_eq!(p.copies().len(), 2);
++    assert!(kept().is_empty(), "neither went to the page: {:?}", kept());
++
++    p.switch(0);
++    assert!(p.dirty(), "the page's drawing still has its unsaved change");
++    p.save();
++    assert_eq!(kept(), ["plan.dxf"]);
++    assert_eq!(p.copies().len(), 2);
++}
++
++#[test]
++fn a_copy_of_the_pages_drawing_leaves_it_unsaved_and_the_pages() {
++    let mut p = InPage::new("copy");
++    p.page_opens("plan.dxf", DXF);
++    p.draw();
++    // Save As suggests the drawing's own name: still a copy.
++    menus::activate(&mut p.app, "ui.saveas");
++    assert_eq!(p.copies(), ["plan.dxf"]);
++    let named = p.dir.join("named.dxf").to_string_lossy().into_owned();
++    p.app.run("qsave", json!({ "path": named })).unwrap();
++    assert_eq!(p.copies(), ["named.dxf", "plan.dxf"]);
++    assert!(kept().is_empty() && p.dirty());
++
++    p.save();
++    assert_eq!(kept(), ["plan.dxf"]);
++    assert!(!p.dirty());
++}
++
++#[test]
++fn the_drawing_the_page_sent_last_is_the_one_it_keeps() {
++    let mut p = InPage::new("again");
++    p.page_opens("plan.dxf", DXF);
++    p.app.open_bytes("other.dxf", DXF);
++    p.page_opens("renamed.dxf", DXF);
++    p.draw();
++    p.save();
++    assert_eq!(kept(), ["renamed.dxf"]);
++
++    p.switch(0);
++    p.draw();
++    p.save();
++    assert_eq!(kept(), ["renamed.dxf"], "the one before is no longer the page's");
++    assert_eq!(p.copies(), ["plan.dxf"]);
++}
++
++#[test]
++fn a_drawing_that_does_not_open_changes_nothing_about_what_the_page_keeps() {
++    let mut p = InPage::new("failed");
++    p.page_opens("junk.dxf", b"junk");
++    assert!(p.app.take_open_error().is_some());
++    p.app.open_bytes("other.dxf", DXF);
++    p.save();
++    assert!(kept().is_empty());
++    assert_eq!(p.copies(), ["other.dxf"]);
++
++    p.page_opens("plan.dxf", DXF);
++    p.app.open_bytes("third.dxf", DXF);
++    p.page_opens("junk.dxf", b"junk");
++    p.save();
++    assert!(kept().is_empty(), "the drawing on screen did not become the page's");
++    p.switch(1);
++    p.save();
++    assert_eq!(kept(), ["plan.dxf"]);
++}
++
++/// The ids of the items under `entries`, and the names of the submenus.
++fn ids(entries: &[menus::Entry], out: &mut Vec<String>) {
++    for e in entries {
++        match e {
++            menus::Entry::Item { id, .. } => out.push(id.clone()),
++            menus::Entry::Sub { label, children } => {
++                out.push(label.clone());
++                ids(children, out);
++            }
++        }
++    }
++}
++#[test]
++fn a_page_that_keeps_the_only_drawing_turns_open_and_new_off() {
++    const REFUSED: &str = "Add this file to Crewship to open it. Your document was not changed.";
++    let mut p = InPage::new("only");
++    p.app.services.page_keeps_file = true;
++    p.page_opens("plan.dxf", DXF);
++    p.draw();
++    let refused = |app: &mut CadApp, what: &str| {
++        assert_eq!(app.session.docs.len(), 1, "{what}");
++        assert_eq!(app.status.take().map(|(s, _)| s).as_deref(), Some(REFUSED), "{what}");
++        assert_eq!(app.take_open_error(), None, "{what}: not a failure of the page's drawing");
++    };
++    // The shortcuts, the menus and the command line start commands by these names.
++    for id in ["ui.open", "open", "new", "qnew", "ui.newtemplate", "ui.sample", "recover"] {
++        menus::activate(&mut p.app, id);
++        refused(&mut p.app, id);
++    }
++    p.app.cmdline("_NEW");
++    refused(&mut p.app, "_NEW typed");
++    p.app.open_bytes("dropped.dxf", DXF);
++    refused(&mut p.app, "a dropped drawing");
++
++    let mut shown = Vec::new();
++    for (_, entries) in menus::tree(&p.app) {
++        ids(&entries, &mut shown);
++    }
++    assert!(!shown.iter().any(|id| ["open", "new", "share", "ui.newtemplate", "ui.sample", menus::OPEN_RECENT].contains(&id.as_str())), "{shown:?}");
++    assert!(shown.iter().any(|id| id == "qsave") && shown.iter().any(|id| id == "export"));
++
++    assert!(p.dirty());
++    p.save();
++    assert_eq!(kept(), ["plan.dxf"]);
++    // The page itself can still send another version.
++    p.page_opens("plan.dxf", DXF);
++    assert_eq!(p.app.session.docs.len(), 2);
++    p.draw();
++    p.save();
++    assert_eq!(kept(), ["plan.dxf", "plan.dxf"]);
++}
++
++#[test]
++fn the_start_tab_is_gone_once_the_pages_drawing_is_open() {
++    let start = |app: &CadApp| {
++        let mut shown = Vec::new();
++        menus::tree(app).iter().for_each(|(_, entries)| ids(entries, &mut shown));
++        shown.iter().any(|id| id == "ui.start")
++    };
++    let mut p = InPage::new("start");
++    p.page_opens("plan.dxf", DXF);
++    assert!(start(&p.app), "outside a page that keeps the only drawing it stays");
++    let mut p = InPage::new("start-page");
++    p.app.services.page_keeps_file = true;
++    assert!(start(&p.app), "nothing is open yet");
++    p.page_opens("plan.dxf", DXF);
++    assert!(!start(&p.app));
++}
+diff --git a/packaging/web/README.md b/packaging/web/README.md
+index 4ff045e4..a23ee969 100644
+--- a/packaging/web/README.md
++++ b/packaging/web/README.md
+@@ -96,11 +96,12 @@ page over `postMessage`, with plain window messages that carry a `type`:
+ |---|---|---|
+ | `cadcraft:ready` | app → page | `version`, `appVersion`: the app is listening; send a drawing now |
+ | `cadcraft:open` | page → app | `name`, `bytes` (an `ArrayBuffer` or `Uint8Array`): open like File › Open |
+-| `cadcraft:save` | app → page | `name`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download (SAVE, SAVEAS, exports). The page stores it and reports failures itself. |
++| `cadcraft:save` | app → page | `name`, `bytes` (a transferred `ArrayBuffer`), `saveAs`: every file the app would otherwise download (SAVE, SAVEAS, exports). `saveAs` is `false` only for SAVE of the drawing the page sent last; anything else is a copy for the user. The page stores it and reports failures itself. |
+ | `cadcraft:dirty` | app → page | `dirty`: unsaved changes appeared or went away |
+ | `cadcraft:failed` | app → page | `error`: the app couldn't start, or a file couldn't be opened that the page sent with `cadcraft:open` or that was picked or dropped in the app: a drawing (DXF, DWG or SVG), a PDF, an SHX font, or a file of any other type. One message per failure, except that the files past the picker's 64-file limit share one. Not posted, with the error on the command line only: a LISP file (`.lsp`) that fails to load, because it is loaded rather than opened (one too large or that couldn't be read is still posted), and `OPEN` in JSON form (`open {...}`). Typing `OPEN` shows the picker and ignores a file name typed after it |
+
+-In host mode the app starts on the Start tab instead of an empty Drawing1, so the page should
++In host mode the only drawing is the one the page sends: Open, New and dropped drawings are off
++and say so. The app starts on the Start tab instead of an empty Drawing1, so the page should
+ guard leaving it while changes are unsaved (that is what `cadcraft:dirty` reports).
+
+ ### Same-document host mode (no iframe)
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index 8fdfac27..8f201304 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -41,7 +41,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
+         "aliasedit" => crate::aliasdlg::dialog(app, ctx, &mut open),
+         "find" => crate::finddlg::dialog(app, ctx, &mut open),
+         crate::keys::DIALOG => crate::keys::dialog(app, ctx, &mut open),
+-        "about" => about(ctx, &mut open),
++        "about" => about(ctx, &mut open, !app.services.page_keeps_file),
+         "preview" => crate::exchange::dialog(app, ctx, &mut open),
+         "pdfimport" => crate::exchange::pdf_dialog(app, ctx, &mut open),
+         "commands" => commands(app, ctx, &mut open),
+@@ -347,8 +347,8 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+     }
+ }
+
+-/// About window with About, Contributors and Models tabs, version, licence and project links.
+-fn about(ctx: &egui::Context, open: &mut bool) {
++/// About window with About, Contributors and Models tabs, version, licence and project links; `community`: with the one to Discord.
++fn about(ctx: &egui::Context, open: &mut bool, community: bool) {
+     let t = Tokens::get();
+     let tab_id = egui::Id::unique("about_tab");
+     egui::Window::new(crate::tl!("About CADCraft"))
+@@ -378,7 +378,9 @@ fn about(ctx: &egui::Context, open: &mut bool) {
+                     ui.add_space(6.0);
+                     ui.label(RichText::new(crate::tl!("One of the Crafting Apps by the ArtCraft team and community.")).color(t.text_dim));
+                     ui.hyperlink_to("getartcraft.com/apps/cadcraft", "https://getartcraft.com/apps/cadcraft");
+-                    ui.hyperlink_to(crate::tl!("Join us on Discord"), "https://discord.gg/artcraft");
++                    if community {
++                        ui.hyperlink_to(crate::tl!("Join us on Discord"), "https://discord.gg/artcraft");
++                    }
+                     ui.add_space(6.0);
+                     ui.label(RichText::new(crate::tl!("MIT OR Apache-2.0. Not affiliated with Autodesk, Inc.")).small().color(t.text_faint));
+                 }

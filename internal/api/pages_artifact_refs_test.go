@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
@@ -10,6 +11,13 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/journal"
 )
+
+// agentModesDefaultOff puts the instance default back to off, as where an
+// administrator turned it off, for tests of a workspace without the modes.
+func agentModesDefaultOff(t *testing.T, db *sql.DB) {
+	t.Helper()
+	mustExec(t, db, `UPDATE feature_flags SET enabled=0, updated_at='2026-12-24T12:00:00Z' WHERE key='artifact_agent_access_modes'`)
+}
 
 // artifactRefsFixture is the original-run fixture (a MEMBER in their own
 // private chat with an agent, an OWNER admin beside them) plus pages to
@@ -24,6 +32,7 @@ func artifactRefsFixture(t *testing.T, flagOn bool, setup ...func(*artifactPrinc
 	mustExec(t, db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json,private_audience) VALUES('ref-admins-private',?,'ref-admins-private','Admin private',?,'{}',1)`, ws, f.rig.adminID)
 	mustExec(t, db, `INSERT INTO workspaces(id,name,slug) VALUES('ref-elsewhere','Elsewhere','ref-elsewhere')`)
 	mustExec(t, db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES('ref-foreign','ref-elsewhere','ref-foreign','Foreign',?,'{}')`, f.a.HumanUserID)
+	agentModesDefaultOff(t, db)
 	if flagOn {
 		mustExec(t, db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('ref-flag-on','ff_artifact_agent_access_modes',?,1)`, ws)
 	}

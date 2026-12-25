@@ -15,6 +15,8 @@ export interface KindReport {
   canEdit: boolean
   /** The server lets this person write the project, so its source editor is offered. */
   canWrite?: boolean
+  /** An App made of blocks: the kind clients can open with a link. */
+  blocks?: boolean
   /** The version on screen. */
   version?: number
   /** The versions of this project, for the one Share; only for a person who may choose what readers see. */

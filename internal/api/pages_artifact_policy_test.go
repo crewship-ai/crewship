@@ -252,7 +252,7 @@ func TestArtifactPolicyAuthenticatedRoutesRejectPathShadow(t *testing.T) {
 	}
 }
 
-// #5317 PR2: limits default to 3/50/20, change only where given, stay in the
+// #5317 PR2: limits default to 200/50/20, change only where given, stay in the
 // schema's ranges, and every change bumps the policy version.
 func TestArtifactCreationPolicyLimits(t *testing.T) {
 	h, _, _, ws, user := newPagesFixture(t)
@@ -266,11 +266,12 @@ func TestArtifactCreationPolicyLimits(t *testing.T) {
 		}
 		return p
 	}
-	if p := read(); p.Limits != (artifactRunLimits{3, 50, 20}) {
+	if p := read(); p.Limits != (artifactRunLimits{25, 50, 20}) {
 		t.Fatalf("defaults %+v", p.Limits)
 	}
 	for _, body := range []string{
 		`{"enabled":true,"crew_ids":[],"base_version":0,"limits":{"chat_run_create_limit":0}}`,
+		`{"enabled":true,"crew_ids":[],"base_version":0,"limits":{"chat_run_create_limit":201}}`,
 		`{"enabled":true,"crew_ids":[],"base_version":0,"limits":{"run_read_limit":501}}`,
 		`{"enabled":true,"crew_ids":[],"base_version":0,"limits":{"crew_hourly_page_limit":1001}}`,
 		`{"enabled":true,"crew_ids":[],"base_version":0,"limits":{"unknown_limit":1}}`,

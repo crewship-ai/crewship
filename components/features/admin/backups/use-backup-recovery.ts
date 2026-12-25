@@ -112,6 +112,8 @@ interface LegacyRestoreReport {
   /** The crews' files were not copied into containers (a restore under a new name). */
   docker_phase_skipped?: boolean
   warnings?: string[]
+  /** Short addresses of artifacts that stayed with their own workspace. */
+  addresses_kept_out?: string[] | null
   /** Complete container environments: restored, rebuilt or skipped. */
   environments?: EnvironmentOutcome[] | null
   [k: string]: unknown
@@ -133,7 +135,9 @@ export function legacyReport(r: LegacyRestoreReport): RestoreReport {
     ...notRestored.map((e) => `environment ${e.crew} ${e.result === "rebuilt" ? "rebuilt instead of restored" : "skipped"}${e.reason ? `: ${e.reason}` : ""}`),
   ]
   const unsafe = [...new Set(envs.flatMap((e) => e.unsafe ?? []))]
+  const addresses = r.addresses_kept_out ?? []
   const notes = [
+    ...(addresses.length ? [`Short addresses not restored: ${addresses.join(", ")}`] : []),
     ...(r.dropped_columns ?? []).map((c) => `column dropped: ${c.table}.${c.column} (${c.rows} row${c.rows === 1 ? "" : "s"})`),
     ...(r.docker_phase_skipped ? ["Crew files are not in the containers yet: start each crew, then bring back its files"] : []),
     ...(envs.length ? ["Processes start fresh; what was only in memory is not restored"] : []),

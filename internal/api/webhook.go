@@ -425,6 +425,9 @@ func (h *WebhookHandler) lookupPreviousSecret(ctx context.Context, crewID, agent
 // auditPreviousSecretUse records an overlap verification in audit_logs so an
 // operator can tell when every sender has moved to the new secret.
 func (h *WebhookHandler) auditPreviousSecretUse(ctx context.Context, crewID, agentID, scheme string) {
+	if slot, ok := ctx.Value(webhookDispatchSlotKey{}).(*webhookDispatchSlot); ok && slot != nil {
+		slot.previousKey = true
+	}
 	if h.db == nil {
 		return
 	}
@@ -486,7 +489,12 @@ type webhookDispatchSlotKey struct{}
 
 // webhookDispatchSlot holds the post-response dispatch. ServeHTTP runs it only
 // once the receipt has been written — that ordering is the whole of W2.
-type webhookDispatchSlot struct{ run func() }
+type webhookDispatchSlot struct {
+	run func()
+	// previousKey: this request was verified with the replaced secret of an
+	// open rotation overlap.
+	previousKey bool
+}
 
 // webhookPingEvent is the one event this surface answers without an agent. §5
 // requires a valid ping to be a 200 `ignored` with a safe reason, and a ping
@@ -711,11 +719,11 @@ func (h *WebhookHandler) acceptDelivery(ctx context.Context, crewID, agentID str
 	// The payload is stored rather than read back from the delivery row: the
 	// retention sweep may drop a raw body, and a work item that cannot be run
 	// without a row that retention is allowed to delete is not durable.
-	inputJSON, _ := json.Marshal(webhookRunInput{
-		AgentID: agentID,
-		CrewID:  info.CrewID,
-		Payload: payload,
-	})
+	input := webhookRunInput{AgentID: agentID, CrewID: info.CrewID, Payload: payload}
+	if slot, ok := ctx.Value(webhookDispatchSlotKey{}).(*webhookDispatchSlot); ok && slot != nil {
+		input.PreviousKey = slot.previousKey
+	}
+	inputJSON, _ := json.Marshal(input)
 	req := work.AcceptRequest{
 		WorkspaceID: info.WorkspaceID,
 		Source:      work.SourceWebhook,
@@ -1035,6 +1043,7 @@ func (h *WebhookHandler) runWebhookAgent(
 		// runs this handler explicitly allows would overwrite each other.
 		req.RuntimeUse = runtimeUse
 		req.RunID = runID
+		req.RecordToolSpans = true
 		// Externally-triggered runs are forced to restricted egress regardless
 		// of the crew's own mode: the payload comes from outside, so it must
 		// not be able to drive a `free` crew's agent to arbitrary hosts. The
@@ -1042,14 +1051,14 @@ func (h *WebhookHandler) runWebhookAgent(
 		// DefaultAllowedDomains, so LLM/CLI providers keep working).
 		req.NetworkMode = "restricted"
 		// #5339: record this run without a human before its agent starts, so
-		// (flag on) it may reach its agent's standing artifacts; ended when the
-		// run returns.
-		capability, endArtifactRun := recordUnattendedArtifactRun(runCtx, h.db, h.logger, artifactrun.Run{
+		// (flag on, and a person vouching for the key it came with) it may reach
+		// its agent's standing artifacts; ended when the run returns.
+		capability, endArtifactRun := recordWebhookArtifactRun(runCtx, h.db, h.logger, artifactrun.Run{
 			WorkspaceID: info.WorkspaceID, CrewID: info.CrewID, AgentID: agentID, RunID: runID,
 			Trigger: artifactrun.TriggerWebhook, Source: "agent_webhook",
 		}, artifactrun.TTLFor(webhookAgentRunTimeout))
 		defer endArtifactRun()
-		req.ArtifactRunCapability = capability
+		req = req.WithArtifactRun(capability)
 
 		logBuf := logcollector.NewOutputBuffer(h.logWriter, info.CrewID, info.AgentSlug)
 		defer logBuf.Close()

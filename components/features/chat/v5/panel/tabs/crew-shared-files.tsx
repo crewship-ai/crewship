@@ -11,8 +11,8 @@ import { formatFileSize } from "./format"
 /**
  * Files people shared with the crew from their chats (owner decision
  * 2026-12-08). Named by attachment id only: nothing here says which chat a
- * file came from. An Excel file opens as the crew's Sheet and a Word file as
- * its Word document: the person who shared it opens it first, after which every crew member opens the same
+ * file came from. A file a Craft application reads opens as the
+ * crew's document in it: the person who shared it opens it first, after which every crew member opens the same
  * document (workspace viewers read it).
  */
 export interface CrewSharedFile {
@@ -36,9 +36,13 @@ const OPEN_REFUSAL: Record<string, string> = {
   conversion_failed: "Word couldn't read this file. You can download it.",
 }
 
-export const opensAsDocument = (name: string) => /\.(xlsx|xlsm|docx|doc)$/i.test(name)
-/** The Craft application a shared file opens in. */
-const documentAppLabel = (name: string) => /\.(docx|doc)$/i.test(name) ? "Word" : "Sheet"
+/** The Craft application a shared file opens in (internal/craftapps/chat_file.go). */
+const DOCUMENT_APPS: Record<string, string> = { xlsx: "Sheet", xlsm: "Sheet", docx: "Word", doc: "Word", pdf: "PDF", dxf: "CAD", figcraft: "FigCraft", pptx: "Presentation" }
+const documentAppLabel = (name: string) => {
+  const extension = name.slice(name.lastIndexOf(".") + 1).toLowerCase()
+  return Object.hasOwn(DOCUMENT_APPS, extension) ? DOCUMENT_APPS[extension] : undefined
+}
+export const opensAsDocument = (name: string) => name.includes(".") && documentAppLabel(name) !== undefined
 
 /** Opens (making it first when needed) the crew's document for a shared file. */
 export async function openCrewSharedDocument(workspaceId: string, crewId: string, fileId: string): Promise<{ pageId: string } | { error: string }> {

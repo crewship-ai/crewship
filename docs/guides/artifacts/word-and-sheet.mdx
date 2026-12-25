@@ -114,8 +114,8 @@ A new version opens by itself for everyone who only reads: nobody reloads the
 page.
 
 People who can read the document but not edit it don't get the editor. They
-see the last shared version, labelled **Shared preview · version N**, or *The
-shared preview is not published yet*.
+see the last shared version, labelled **Shared preview · version N**, or *Nothing
+is shared here yet* until the owner shares one.
 
 ## Start editing
 
@@ -149,7 +149,8 @@ many more there are. You can read and download it, or choose **Edit anyway**.
 
 - Crewship first saves a new version prepared for editing. Cells it is not sure
   about show the best answer it has, which can be an error such as `#REF!`. The
-  version before it stays in the history.
+  one before it stays saved as a version, see
+  [Version history and restore](#version-history-and-restore).
 - The warning stays with every version saved after that. **Edit anyway** counts
   only for you and the editor you have open, and sharing asks once more.
 - Agents can read the Sheet, but they cannot change it or confirm this for you.
@@ -198,9 +199,10 @@ Nothing tells you about `1,500` saved as 1500, or about `5.6.2026` typed into a
 cell with a number or currency format, which is saved as the number 46148. After
 a large paste, some cells may not be named, so check the values yourself.
 
-To make other changes, use Excel and upload the file as a new Sheet. Crewship
-says this when you first edit, until you choose **Got it**, or in **Before you
-edit this workbook**. You can read it again with the status of the Sheet, or in
+To make other changes, use Excel and upload the file as a new Sheet. When you
+first edit, a line beside the Sheet says how to type decimals and dates, and
+**Learn more** adds what can be saved, until you choose **Got it**. **Before you
+edit this workbook** says it too. You can read it again with the status of the Sheet, or in
 the Sheet's menu beside a chat.
 
 ### When a Sheet has array formulas
@@ -372,6 +374,13 @@ once with `crewship feature-flag create --key craft_version_history`; a
 workspace owner or admin then turns it on for that workspace with
 `crewship feature-flag enable craft_version_history`. The native instance
 switch above is still required.
+
+While it is off, every save is still kept as a version on the server, but nobody
+can list, open or restore one in the app. **History** then says that version
+history is turned off in this workspace and whom to ask. When you restore
+your unsaved changes over a newer version, or keep yours over an agent's change
+of a Sheet's layout, the question says the same about the version you leave
+behind. Turning the history on shows the versions saved before as well.
 </Note>
 
 ### See the versions
@@ -380,14 +389,14 @@ switch above is still required.
 2. Click the version in the header, or open the **History** tab of the right
    panel. A workspace owner or admin who reads the document without the editor
    finds the history above the shared preview or the read-only detail. People
-   with only Read or Comment access don't get the history: they see the shared
-   version alone.
+   with only Read or Comment access don't get the history or its tab: they see
+   the shared version alone.
 3. Each row says who saved the version, for example *Saved by Jana* or *Pavel
    restored version 2*, with the time and **vN**. An agent shows as *name*
    **(agent)**. The current one is marked **Latest**.
 
-Anyone who can read the document sees the list. People with comment-only
-access, and people outside the workspace, don't. The list shows the latest
+People who can edit the document, and workspace owners and admins, see the list.
+People with only Read or Comment access don't. The list shows the latest
 200 versions; older ones stay stored, and the panel says so.
 
 ### Preview and compare a version

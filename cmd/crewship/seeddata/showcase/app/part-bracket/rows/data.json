@@ -1,0 +1,50 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "what": "Material",
+        "value": "Steel S355"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "what": "Plate",
+        "value": "120 × 85 × 12 mm, corners R8"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "what": "Bearing seat",
+        "value": "Ø32 H7, boss Ø48 × 14 mm"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "what": "Holes",
+        "value": "4 × Ø9, spacing 95 × 60 mm"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "what": "Surface",
+        "value": "Zinc plated, 8 µm"
+      }
+    }
+  ]
+}

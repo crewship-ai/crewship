@@ -1,0 +1,33 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "river",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "name": "House by the river",
+        "place": "Riverside",
+        "note": "The roof is finished and work inside begins.",
+        "photo": "photos/river.png",
+        "alt": "Drawing of a house by a river",
+        "phase": "On schedule",
+        "health": "ok"
+      }
+    },
+    {
+      "id": "yard",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "name": "Studio in the yard",
+        "place": "Old Town",
+        "note": "Waiting for the windows.",
+        "photo": "photos/yard.png",
+        "alt": "Drawing of a low studio with large windows",
+        "phase": "Two weeks late",
+        "health": "warning"
+      }
+    }
+  ]
+}

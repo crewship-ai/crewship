@@ -1,0 +1,33 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "name": "A card with a picture",
+        "day": "2027-04-12",
+        "text": "Good for news, products and people.",
+        "picture": "pictures/ask.jpg",
+        "alt": "A chat with an agent",
+        "status": "In order",
+        "state": "ok"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "name": "A card with a state",
+        "day": "2027-04-13",
+        "text": "The words say what is going on, the colour how urgent it is.",
+        "picture": "pictures/share.jpg",
+        "alt": "A library of artifacts",
+        "status": "Take a look",
+        "state": "warning"
+      }
+    }
+  ]
+}

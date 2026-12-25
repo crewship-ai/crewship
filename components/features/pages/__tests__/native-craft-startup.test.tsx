@@ -5,12 +5,13 @@ import type {NativeDocumentClient} from '@/lib/mooring/native-document-client'
 import type {NativeEditorPort,NativeEditorPortOptions,NativeStructuredPort} from '@/lib/mooring/native-editor-port'
 import {NativeCraftEditorHost} from '../native-craft-editor-host'
 
-const mock=vi.hoisted(()=>({client:vi.fn(),port:vi.fn(),journal:vi.fn(),frames:true}))
+const mock=vi.hoisted(()=>({client:vi.fn(),port:vi.fn(),journal:vi.fn(),frames:true,arrival:undefined as ((arriving:boolean)=>void)|undefined}))
 vi.mock('@/lib/mooring/native-document-client',()=>({createNativeDocumentClient:mock.client}))
 vi.mock('@/lib/mooring/native-editor-port',()=>({createNativeEditorPort:mock.port}))
 vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:mock.journal}))
-vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>mock.frames,createEditorFrame:(doc:Document,src:string,onLoad:()=>void)=>{
+vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>mock.frames,createEditorFrame:(doc:Document,src:string,onLoad:()=>void,onCodeArrival?:(arriving:boolean)=>void)=>{
+ mock.arrival=onCodeArrival
  const frame=doc.createElement('iframe');frame.srcdoc='';frame.src=src;frame.setAttribute('sandbox','allow-scripts');frame.setAttribute('credentialless','');queueMicrotask(onLoad);return frame
 }}))
 const {createNativeEditorPort}=await vi.importActual<typeof import('@/lib/mooring/native-editor-port')>('@/lib/mooring/native-editor-port')
@@ -112,6 +113,20 @@ describe('native startup budgets with the real capability adapter',()=>{
   expect(client.leaseAction).not.toHaveBeenCalled();expect(client.save).not.toHaveBeenCalled()
   expect(closed).not.toHaveBeenCalled()
  })
+ it('waits for the editor to download on a slow line, then gives it 20s to answer',async()=>{
+  engineReady=false;await mount('wordcraft');act(()=>mock.arrival?.(true));await tick(90000)
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  act(()=>mock.arrival?.(false));await tick(19000)
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  await tick(1000)
+  expect(screen.getByRole('alert')).toHaveTextContent('The editor did not connect safely')
+  // A late word about the download brings nothing back.
+  act(()=>mock.arrival?.(true));expect(document.querySelector('iframe')).toBeNull()
+ },20000)
+ it('does not wait for a download without end',async()=>{
+  engineReady=false;await mount('gridcraft');act(()=>mock.arrival?.(true));await tick(180000)
+  expect(screen.getByRole('alert')).toHaveTextContent('The editor did not connect safely')
+ },20000)
  it('still stops a frame that never becomes ready after 20s',async()=>{
   engineReady=false;await mount('wordcraft');await tick(20000)
   expect(screen.getByRole('alert')).toHaveTextContent('The editor did not connect safely')

@@ -37,6 +37,10 @@ type craftAgentLeaseWanted struct {
 	// Until is when the agent stops waiting (RFC 3339); after it the editor
 	// takes its prompt down.
 	Until string `json:"until"`
+	// sent: the holder's stream took the request. answer is what its editor
+	// said (craftLeaseAnswer*), empty while it said nothing. For the log only.
+	sent   bool
+	answer string
 }
 
 const craftAgentLeaseWantedEvent = "agent_waiting_for_lease"
@@ -47,29 +51,39 @@ func (m *craftNativeHTTP) acquireForAgent(ctx context.Context, e *craftNativeAge
 	p := craftNativeAgentPrincipal(e)
 	scope := e.grant.Scope
 	lease, err := m.leases.Acquire(ctx, scope, p)
-	if err == nil || !errors.Is(err, mooring.ErrEditLeaseBusy) {
+	if err == nil {
+		m.leaseAges.held(lease)
+		return lease, nil
+	}
+	if !errors.Is(err, mooring.ErrEditLeaseBusy) {
 		return lease, craftAgentLeaseErr(err)
 	}
-	var holder mooring.EditLease
-	if tx, terr := m.pages.db.BeginTx(ctx, nil); terr == nil {
-		_ = tx.QueryRowContext(ctx, `SELECT actor_id, session_id, generation FROM mooring_edit_leases WHERE page_id=? AND workspace_id=?`, scope.ArtifactID, scope.WorkspaceID).
-			Scan(&holder.Holder.ActorID, &holder.Holder.SessionID, &holder.Generation)
-		_ = tx.Rollback()
-	}
+	holder := m.craftLeaseHolder(ctx, scope)
 	if !strings.HasPrefix(holder.Holder.ActorID, "user:") {
 		// Another agent or an unknown holder: nothing to ask.
+		m.logLeaseRefusal(ctx, holder, nil, 0)
 		return mooring.EditLease{}, craftagent.Refuse(craftagent.ReasonHolderHuman, nil)
 	}
 	if err = m.leases.RequestHandoff(ctx, scope, p); err != nil {
+		m.logLeaseRefusal(ctx, holder, nil, 0)
 		return mooring.EditLease{}, craftagent.Refuse(craftagent.ReasonHolderHuman, nil)
 	}
-	until := time.Now().Add(craftAgentLeaseWait)
+	started := time.Now()
+	until := started.Add(craftAgentLeaseWait)
 	name := "Agent"
 	_ = m.pages.db.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(name,''),'Agent') FROM agents WHERE id=? AND workspace_id=?`, e.grant.AgentID, scope.WorkspaceID).Scan(&name)
 	m.agentWaiting.put(scope, craftAgentLeaseWanted{Type: "craft.agent_waiting_for_lease", PageID: scope.ArtifactID, AgentID: e.grant.AgentID, AgentName: name,
 		RunID: e.attempt.runID, Generation: strconv.FormatInt(holder.Generation, 10), Until: until.UTC().Format(time.RFC3339)})
 	defer m.agentWaiting.drop(scope, e.attempt.runID)
 	m.agentVersions.signal(scope)
+	refused := func(detail map[string]any) error {
+		asked, _ := m.agentWaiting.get(scope)
+		if asked.RunID != e.attempt.runID {
+			asked = craftAgentLeaseWanted{} // another waiting agent took its place
+		}
+		m.logLeaseRefusal(context.WithoutCancel(ctx), holder, &asked, time.Since(started))
+		return craftagent.Refuse(craftagent.ReasonHolderHuman, detail)
+	}
 	poll := time.NewTicker(craftAgentLeasePoll)
 	defer poll.Stop()
 	deadline := time.NewTimer(time.Until(until))
@@ -77,13 +91,14 @@ func (m *craftNativeHTTP) acquireForAgent(ctx context.Context, e *craftNativeAge
 	for {
 		select {
 		case <-ctx.Done():
-			return mooring.EditLease{}, craftagent.Refuse(craftagent.ReasonHolderHuman, map[string]any{"asked": true})
+			return mooring.EditLease{}, refused(map[string]any{"asked": true})
 		case <-deadline.C:
-			return mooring.EditLease{}, craftagent.Refuse(craftagent.ReasonHolderHuman, map[string]any{"asked": true, "waited_seconds": int(craftAgentLeaseWait / time.Second)})
+			return mooring.EditLease{}, refused(map[string]any{"asked": true, "waited_seconds": int(craftAgentLeaseWait / time.Second)})
 		case <-poll.C:
 		}
 		lease, err = m.leases.Acquire(ctx, scope, p)
 		if err == nil {
+			m.leaseAges.held(lease)
 			return lease, nil
 		}
 		if !errors.Is(err, mooring.ErrEditLeaseBusy) {
@@ -128,6 +143,16 @@ func (w *craftAgentWaiting) get(k mooring.EditLeaseScope) (craftAgentLeaseWanted
 	defer w.mu.Unlock()
 	v, ok := w.m[k]
 	return v, ok
+}
+
+// note records on the request for generation what became of it.
+func (w *craftAgentWaiting) note(k mooring.EditLeaseScope, generation string, set func(*craftAgentLeaseWanted)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if v, ok := w.m[k]; ok && v.Generation == generation {
+		set(&v)
+		w.m[k] = v
+	}
 }
 
 // live reports whether the agent still waits (before Until).

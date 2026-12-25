@@ -1,0 +1,17 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "year",
+      "ifVersion": 0,
+      "value": {
+        "revenue": 3047,
+        "revenue_change": 412,
+        "deals": 148,
+        "deals_change": 21,
+        "deals_plan": 160,
+        "margin": 0.314
+      }
+    }
+  ]
+}

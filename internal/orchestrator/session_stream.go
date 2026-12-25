@@ -108,6 +108,17 @@ func (o *Orchestrator) RunAgent(ctx context.Context, req AgentRunRequest, handle
 			}
 		}()
 	}
+	if req.RecordToolSpans {
+		spans := o.ChatSpanRecorder(ctx, req)
+		defer spans.Finish()
+		inner := handler
+		handler = func(event AgentEvent) {
+			spans.Observe(event)
+			if inner != nil {
+				inner(event)
+			}
+		}
+	}
 	pub := o.sessionPub()
 	// No publisher wired, no chat to publish on, or a caller that already owns
 	// the channel: run exactly as before. Note the empty-chat-id guard — the

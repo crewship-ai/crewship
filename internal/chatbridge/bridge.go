@@ -168,6 +168,7 @@ type ChatInfo struct {
 	MCPServers         []orchestrator.MCPServerConfig
 	CrewMCPConfigJSON  string
 	AgentMCPConfigJSON string
+	MCPConfigNotices   []string
 	PreferredLanguage  string
 	InstalledSkills    []orchestrator.SkillBundle
 
@@ -789,7 +790,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		refsErr = ErrArtifactRefUnavailable
 	}
 	if refsErr != nil {
-		streamFn(ws.ChatEvent{Type: "error", Content: "An attached artifact is not available"})
+		text := "An attached artifact is not available"
+		if errors.Is(refsErr, ErrArtifactAgentsOff) {
+			text = ArtifactAgentsOffText
+		}
+		streamFn(ws.ChatEvent{Type: "error", Content: text})
 		return ErrArtifactRefUnavailable
 	}
 	triggerMessageID := generateMsgID()
@@ -2237,7 +2242,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// concurrent routine/webhook run of the same agent no longer share them.
 	if hasArtifactRefs {
 		admitted := len(artifactRefs) == 1 && b.orch.GridCraftMCPReadEnabled(ctx, req.AgentID, req.CrewID, req.CLIAdapter)
-		req.UserMessage, req.GridCraftMCPRead = AttachedCraftRun(req.UserMessage, artifactRefs, b.craftAttachedApps(ctx, info, artifactRefs), admitted)
+		apps, toolless := b.craftAttachedApps(ctx, info, artifactRefs)
+		req.UserMessage, req.GridCraftMCPRead = AttachedCraftRun(req.UserMessage, artifactRefs, apps, toolless, admitted)
 	} else if artifactProject != nil {
 		req.UserMessage = artifactProjectRunPrompt(content, artifactProject)
 	} else if memoryReview != nil {

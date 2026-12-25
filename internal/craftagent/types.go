@@ -110,7 +110,8 @@ type Tool struct {
 	// for an offered tool.
 	Withheld string `json:"withheld,omitempty"`
 	// Confirm: the person confirms every call of this write in the chat
-	// first; the call answers needs_confirmation until then.
+	// first; the call answers needs_confirmation until then. A document only
+	// the agent has worked on needs none (Confirmations.OwnDocument).
 	Confirm bool `json:"confirm,omitempty"`
 }
 
@@ -174,6 +175,9 @@ type Document struct {
 	// Head is the latest saved version when the binding was made.
 	Head      int64  `json:"head"`
 	EnginePin string `json:"engine_pin,omitempty"`
+	// Untouched: the agent made it in this chat and nobody has saved it since.
+	// Service sets it for a write.
+	Untouched bool `json:"-"`
 }
 
 // Source says how the run reached the document.
@@ -189,6 +193,16 @@ const (
 	// SourceChatFile: a file of the run's chat it may read (#5917,
 	// chatqueue.RunFileAudience). Read only.
 	SourceChatFile Source = "chat_file"
+	// SourceCreated: the agent created it in this chat and the person still owns
+	// it. It may change it in every later message of the chat until the person
+	// turns its edits off.
+	SourceCreated Source = "created"
+	// SourceShared: the owner gave this agent access in Share. Edit lets it
+	// change the document, Read and Propose only read it, until it is removed.
+	SourceShared Source = "shared"
+	// SourceTask: the person handed the document to the agent for one task
+	// (a native Craft task).
+	SourceTask Source = "task"
 )
 
 // Binding ties a call to a run and to what its person allowed. The host
@@ -210,6 +224,8 @@ type Binding struct {
 	// as consent_stale unless the agent itself made the later versions.
 	Write          bool  `json:"write"`
 	ConsentVersion int64 `json:"consent_version,omitempty"`
+	// Propose: a change is never saved here, only proposed to the person.
+	Propose bool `json:"propose,omitempty"`
 	// Warnings go with every answer about this document.
 	Warnings []string `json:"-"`
 }
@@ -227,6 +243,18 @@ type Call struct {
 	// ConfirmationID repeats a needs_confirmation call after the person
 	// confirmed it. It is not part of the call's identity (callSHA).
 	ConfirmationID string `json:"confirmation_id,omitempty"`
+	// CopyAs names a new document that takes the result of a write instead of
+	// this one, with what it lost listed (Copier). This document stays as is.
+	CopyAs string `json:"copy_as,omitempty"`
+}
+
+// Copy is the new document a write with Call.CopyAs made.
+type Copy struct {
+	PageID  string `json:"page_id"`
+	Slug    string `json:"slug"`
+	Name    string `json:"name"`
+	Version int64  `json:"version"`
+	URL     string `json:"url"`
 }
 
 // Change is one entry of a change list: what a write did, in the
@@ -262,6 +290,8 @@ type Candidate struct {
 	Commands json.RawMessage `json:"commands,omitempty"`
 	// Unchanged: the tool matched nothing; no version is written.
 	Unchanged bool `json:"unchanged,omitempty"`
+	// Stored becomes Outcome.Stored once Verify passed and the save committed.
+	Stored json.RawMessage `json:"-"`
 }
 
 // Status of a call outcome.
@@ -276,6 +306,9 @@ const (
 	// StatusNeedsConfirmation: nothing ran; the person is asked in the chat
 	// (Outcome.Confirmation). Call again with its id once they confirmed.
 	StatusNeedsConfirmation Status = "needs_confirmation"
+	// StatusCopied: the result is a new document (Outcome.Copy); the one the
+	// call named has no new version.
+	StatusCopied Status = "copied"
 )
 
 // Outcome is the answer to one call, as the agent receives it.
@@ -291,7 +324,11 @@ type Outcome struct {
 	BaseVersion int64    `json:"base_version,omitempty"`
 	RequestID   string   `json:"request_id,omitempty"`
 	Changes     []Change `json:"changes,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
+	// Stored says briefly what a saved write left in the document, in the
+	// application's own terms, so that the agent need not read it again. It
+	// holds only what the host compared with the saved bytes, and no content.
+	Stored   json.RawMessage `json:"stored,omitempty"`
+	Warnings []string        `json:"warnings,omitempty"`
 	// AuditID names the audit record of a write.
 	AuditID string `json:"audit_id,omitempty"`
 	// Replayed: the same request_id was answered before; nothing new ran.
@@ -303,6 +340,11 @@ type Outcome struct {
 	Refusal *Refusal      `json:"refusal,omitempty"`
 	// Confirmation is the question put to the person (needs_confirmation).
 	Confirmation *Confirmation `json:"confirmation,omitempty"`
+	// Copy is the new document (copied), Losses what it lacks of this one.
+	Copy   *Copy  `json:"copy,omitempty"`
+	Losses []Loss `json:"losses,omitempty"`
+	// ProposalID names the proposal of a proposed write.
+	ProposalID string `json:"proposal_id,omitempty"`
 }
 
 // Confirmation is one pending question to the person: run this exact call
@@ -365,6 +407,10 @@ type AuditRecord struct {
 	Status      Status    `json:"status"`
 	Reason      string    `json:"reason,omitempty"`
 	Changes     []Change  `json:"changes,omitempty"`
+	// CopyPageID is the new document of a copied write.
+	CopyPageID string `json:"copy_page_id,omitempty"`
+	// ProposalID is the proposal of a proposed write.
+	ProposalID string `json:"proposal_id,omitempty"`
 	// ParamsSHA256 identifies the exact parameters without storing them.
 	ParamsSHA256 string    `json:"params_sha256,omitempty"`
 	Undo         *UndoInfo `json:"undo,omitempty"`

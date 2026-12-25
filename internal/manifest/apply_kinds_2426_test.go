@@ -179,7 +179,7 @@ apiVersion: crewship/v1
 kind: RecurringIssue
 metadata: { name: Weekly, slug: weekly }
 spec:
-  schedule: "0 9 * * 1"
+  cron: "0 9 * * 1"
   template: { title: Weekly review, crew_slug: ops, assignee_agent_slug: mia }
 `, true},
 		{"triage rule assign_to", `

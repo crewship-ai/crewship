@@ -65,6 +65,7 @@ func newChatRunSheetRigBefore(t *testing.T, flagOn bool, before func(*artifactPr
 	seed("sheet-second", f.a.HumanUserID, "gridcraft")
 	seed("sheet-admins", f.rig.adminID, "gridcraft")
 	seed("word-own", f.a.HumanUserID, "wordcraft")
+	agentModesDefaultOff(t, db)
 	if flagOn {
 		mustExec(t, db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('chatrun-flag-on','ff_artifact_agent_access_modes',?,1)`, ws)
 	}

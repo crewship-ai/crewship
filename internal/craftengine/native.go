@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -85,8 +86,13 @@ func (n *Native) Run(ctx context.Context, dir string, args []string, stdout, std
 	cmd.Dir = dir
 	cmd.Env = []string{"LANG=C.UTF-8", "HOME=" + dir, "TMPDIR=" + dir}
 	cmd.WaitDelay = 100 * time.Millisecond
-	cmd.Stdout, cmd.Stderr = stdout, stderr
+	// Only Write: io.Copy would otherwise fill a caller's limited buffer through its ReadFrom, past the limit.
+	cmd.Stdout, cmd.Stderr = struct{ io.Writer }{stdout}, struct{ io.Writer }{stderr}
 	if err = cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &exit) && exit.Exited() {
+			return ErrRefused
+		}
 		return ErrFailed
 	}
 	return nil

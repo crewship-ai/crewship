@@ -76,13 +76,7 @@ func TestRunSeedCov2_NukeWithExtras(t *testing.T) {
 	// stubs nobody answered — which it could not notice, because it asserts on
 	// the summary line and a failed push is reported and stepped over.
 	for _, page := range seeddata.Pages {
-		for _, panel := range page.Panels {
-			if panel.Demo == nil {
-				continue
-			}
-			s.OnPut("/api/v1/pages/"+page.Slug+"/panels/"+panel.ID+"/data",
-				clitest.JSONResponse(200, map[string]any{"accepted": true}))
-		}
+		stubSeedPanels(s, page)
 	}
 	// …and then one run per routine-produced panel's producer. Stubbed from
 	// the catalogue rather than by name: an unstubbed path here would 404,

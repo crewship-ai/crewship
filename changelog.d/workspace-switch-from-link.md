@@ -1,0 +1,1 @@
+- **Switching the workspace works on a page opened from a link that names one.** The page used to go straight back to the workspace in its address.

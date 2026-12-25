@@ -188,11 +188,15 @@ the chat when they send (the Files document view or the Sheet side panel):
 optional and `format` is only a hint. The server checks it: a private chat the
 sender started with this agent, a stored file of *this* chat that the agent's
 `attachment read` serves, a page that is this chat's ready Craft document of
-that file, and a version that exists. A claim that fails any check is dropped
+that file, and a version that exists. A Craft document that is no file of the
+chat is accepted by `page_id` alone when it is the sender's own personal
+document; a file of another chat and a document shared with or owned by someone
+else are not. A claim that fails any check is dropped
 and logged; the send itself is never refused for it. The verified document
 (id, name, format, version, latest saved version, view) is saved on the
 message and the agent's turn gets one line naming it and the command that
-reads it, so a document opened later during the run does not change it. It is
+reads it. The line also says that a request about another file or a new one has
+nothing to do with it. It is fixed at the send, so a document opened later during the run does not change it. It is
 read-only context: it never lets the agent change the document, which still
 needs **Allow agent edits** for that document. A send whose only metadata is
 `open_document` can still be queued (`queue_if_busy`); a queued message keeps

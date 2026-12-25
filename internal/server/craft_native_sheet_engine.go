@@ -26,16 +26,27 @@ type sheetSessions struct {
 	adapters map[*craftsession.Manager]*goapi.CraftNativeSheetAgentAdapter
 	// dirs hold the engine modules of installed packages; removed on Close.
 	dirs []string
+	// closed: the server stops. A request still being answered starts no other
+	// worker, which nothing would end, and writes no other module.
+	closed bool
 }
 
 func (s *sheetSessions) manager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
 	return s.managerMode(profile, false)
 }
 
+// hostedGridCraftEngine: the engine modules that answer an agent's Sheet tools.
+func hostedGridCraftEngine(sha256 string) bool {
+	switch sha256 {
+	case hostedGridCraftEngineSHA256, hostedGridCraftClearEngineSHA256, hostedGridCraftPreserveLayoutEngineSHA256,
+		hostedGridCraft020EngineSHA256, hostedGridCraft020FormulaCacheEngineSHA256, hostedGridCraft020OneDocumentEngineSHA256:
+		return true
+	}
+	return false
+}
+
 func (s *sheetSessions) hostedGridCraftManager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
-	engine := profile.CLISHA256
-	if profile.Application != "gridcraft" || !profile.Workbook ||
-		(!profile.GridCraftStructural && engine != hostedGridCraftEngineSHA256 && engine != hostedGridCraftClearEngineSHA256 && engine != hostedGridCraftPreserveLayoutEngineSHA256 && engine != hostedGridCraft020EngineSHA256 && engine != hostedGridCraft020FormulaCacheEngineSHA256) {
+	if profile.Application != "gridcraft" || !profile.Workbook || (!profile.GridCraftStructural && !hostedGridCraftEngine(profile.CLISHA256)) {
 		return nil
 	}
 	return s.managerMode(profile, true)
@@ -71,6 +82,9 @@ func (s *sheetSessions) recalculationManager(profile goapi.CraftNativeDocumentPr
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
 	key := "recalculate:" + profile.CLISHA256
 	if m := s.managers[key]; m != nil {
 		return m
@@ -100,6 +114,9 @@ func (s *sheetSessions) managerKind(profile goapi.CraftNativeDocumentProfile, ho
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
 	// One manager per engine digest. An operator profile names its module by
 	// path; an installed package carries it as verified bytes, written once to
 	// a private file for the workers (as the import does).
@@ -193,7 +210,7 @@ func (s *sheetSessions) Close() {
 	for _, dir := range s.dirs {
 		_ = os.RemoveAll(dir)
 	}
-	s.managers, s.adapters, s.dirs = nil, nil, nil
+	s.managers, s.adapters, s.dirs, s.closed = nil, nil, nil, true
 }
 
 // sheetEngine adapts a craftsession.Manager to the narrow interface the Sheet

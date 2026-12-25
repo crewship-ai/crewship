@@ -201,6 +201,12 @@ func softDeleteWorkspaceTx(ctx context.Context, tx *sql.Tx, workspaceID, now str
 		WHERE revoked_at IS NULL AND page_id IN (SELECT id FROM pages WHERE workspace_id = ?)`, now, workspaceID); err != nil {
 		return nil, fmt.Errorf("revoke workspace public page links: %w", err)
 	}
+	if _, err := endClientLinks(ctx, tx, now, `workspace_id = ?`, workspaceID); err != nil {
+		return nil, fmt.Errorf("revoke workspace client links: %w", err)
+	}
+	if _, err := endPublicLinks(ctx, tx, `workspace_id = ?`, workspaceID); err != nil {
+		return nil, fmt.Errorf("turn off workspace public links: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx,
 		"UPDATE agents SET deleted_at = ? WHERE workspace_id = ? AND deleted_at IS NULL", now, workspaceID); err != nil {
 		return nil, fmt.Errorf("cascade soft-delete agents: %w", err)
@@ -256,6 +262,10 @@ func softDeleteWorkspaceTx(ctx context.Context, tx *sql.Tx, workspaceID, now str
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM skills WHERE workspace_id = ? AND source != 'BUNDLED'`, workspaceID); err != nil {
 		return nil, fmt.Errorf("cascade delete workspace skills: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM artifact_addresses WHERE workspace_id = ?", workspaceID); err != nil {
+		return nil, fmt.Errorf("cascade delete artifact addresses: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		"UPDATE workspaces SET deleted_at = ? WHERE id = ?", now, workspaceID); err != nil {

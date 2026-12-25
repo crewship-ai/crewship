@@ -1,0 +1,18 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "december",
+      "ifVersion": 0,
+      "value": {
+        "visits": 48210,
+        "visits_change": 6120,
+        "orders": 1274,
+        "orders_change": 188,
+        "rate": 0.412,
+        "outages": 1,
+        "outages_change": -3
+      }
+    }
+  ]
+}

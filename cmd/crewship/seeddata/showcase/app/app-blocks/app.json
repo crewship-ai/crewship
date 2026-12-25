@@ -1,0 +1,487 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "Everything an App can do",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "theme": {
+    "style": "crewship",
+    "accent": "#7A55E0"
+  },
+  "screens": [
+    {
+      "id": "read",
+      "title": "Read",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "Everything an App can do",
+          "subtitle": "An agent builds a page from these blocks. Tell it what the page is for, it chooses and fills them.",
+          "image": {
+            "file": "pictures/ship.jpg",
+            "alt": "A sailing ship heads for a green island with a lighthouse"
+          }
+        },
+        {
+          "id": "words",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "text",
+                  "type": "section",
+                  "title": "Text",
+                  "blocks": [
+                    {
+                      "id": "text-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Headings, paragraphs and lists. This card is a section, and three sections stand next to each other in columns."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "list",
+                  "type": "section",
+                  "title": "Lists",
+                  "blocks": [
+                    {
+                      "id": "list-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "list": [
+                            "Sections group what belongs together",
+                            "Columns put it side by side",
+                            "Tabs hide what you need less often"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "theme",
+                  "type": "section",
+                  "title": "One look",
+                  "blocks": [
+                    {
+                      "id": "theme-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "A page has a style, one colour, rounded or sharp corners, and a light and a dark version."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "tabs",
+          "type": "tabs",
+          "tabs": [
+            {
+              "id": "one",
+              "title": "First tab",
+              "blocks": [
+                {
+                  "id": "tab-1",
+                  "type": "text",
+                  "content": [
+                    {
+                      "paragraph": "Tabs keep a long page short."
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "two",
+              "title": "Second tab",
+              "blocks": [
+                {
+                  "id": "tab-2",
+                  "type": "text",
+                  "content": [
+                    {
+                      "paragraph": "Each tab can hold any other block: a chart, a photo or a form."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "numbers",
+      "title": "Numbers",
+      "blocks": [
+        {
+          "id": "numbers-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Numbers that stay current"
+        },
+        {
+          "id": "numbers-text",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "Numbers are rows of data, kept apart from the design. New rows change the page without a new version."
+            }
+          ]
+        },
+        {
+          "id": "metrics",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "value",
+                  "type": "metric",
+                  "label": "Value with a change",
+                  "source": {
+                    "collection": "now",
+                    "document": "week"
+                  },
+                  "fields": {
+                    "value": "runs",
+                    "delta": "change"
+                  },
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "target",
+                  "type": "metric",
+                  "label": "Value with a target",
+                  "source": {
+                    "collection": "now",
+                    "document": "week"
+                  },
+                  "fields": {
+                    "value": "closed",
+                    "target": "planned"
+                  },
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "share",
+                  "type": "metric",
+                  "label": "Share",
+                  "source": {
+                    "collection": "now",
+                    "document": "week"
+                  },
+                  "fields": {
+                    "value": "share"
+                  },
+                  "format": "percent"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "charts",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "bars",
+                  "type": "chart",
+                  "kind": "bar",
+                  "title": "Bars",
+                  "source": {
+                    "collection": "days",
+                    "sort": "order"
+                  },
+                  "label": "day",
+                  "series": [
+                    {
+                      "field": "done",
+                      "name": "Done"
+                    },
+                    {
+                      "field": "stopped",
+                      "name": "Stopped"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "lines",
+                  "type": "chart",
+                  "kind": "line",
+                  "title": "Lines",
+                  "source": {
+                    "collection": "days",
+                    "sort": "order"
+                  },
+                  "label": "day",
+                  "series": [
+                    {
+                      "field": "done",
+                      "name": "Done"
+                    },
+                    {
+                      "field": "stopped",
+                      "name": "Stopped"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "table",
+          "type": "table",
+          "title": "Table",
+          "source": {
+            "collection": "formats",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "what",
+              "label": "What"
+            },
+            {
+              "field": "count",
+              "label": "Number",
+              "format": "number",
+              "align": "right"
+            },
+            {
+              "field": "part",
+              "label": "Percent",
+              "format": "percent",
+              "align": "right"
+            },
+            {
+              "field": "day",
+              "label": "Date",
+              "format": "date"
+            },
+            {
+              "field": "at",
+              "label": "Time where you are",
+              "format": "datetime"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "see",
+      "title": "Pictures and files",
+      "blocks": [
+        {
+          "id": "see-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Pictures, 3D, drawings and files"
+        },
+        {
+          "id": "strip",
+          "type": "gallery",
+          "title": "Gallery",
+          "layout": "strip",
+          "images": [
+            {
+              "file": "pictures/ask.jpg",
+              "alt": "A chat with an agent",
+              "caption": "Tap a picture to see it large"
+            },
+            {
+              "file": "pictures/repeat.jpg",
+              "alt": "A week with a planned report",
+              "caption": "A gallery can be a strip"
+            },
+            {
+              "file": "pictures/share.jpg",
+              "alt": "A library of artifacts",
+              "caption": "or a grid"
+            }
+          ]
+        },
+        {
+          "id": "cards",
+          "type": "cards",
+          "title": "Cards",
+          "source": {
+            "collection": "cards",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "name",
+            "date": "day",
+            "text": "text",
+            "image": "picture",
+            "image_alt": "alt",
+            "status": "status",
+            "state": "state"
+          }
+        },
+        {
+          "id": "model",
+          "type": "model",
+          "title": "3D model",
+          "file": "models/house.glb",
+          "image": {
+            "file": "pictures/house.jpg",
+            "alt": "The 3D model: 3D model"
+          },
+          "description": "A GLB file. Turn it, zoom in, open it over the whole screen."
+        },
+        {
+          "id": "drawing",
+          "type": "drawing",
+          "title": "Drawing",
+          "file": "docs/motor-bracket.dxf",
+          "description": "A DXF file with layers and dimensions"
+        },
+        {
+          "id": "file",
+          "type": "file",
+          "title": "File to open",
+          "file": "docs/quote.pdf",
+          "description": "A PDF opens right here"
+        }
+      ]
+    },
+    {
+      "id": "together",
+      "title": "Work together",
+      "blocks": [
+        {
+          "id": "together-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Things people do on the page"
+        },
+        {
+          "id": "tasks",
+          "type": "tasks",
+          "title": "Tasks to tick off",
+          "source": {
+            "collection": "todo",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "task",
+            "note": "note",
+            "due": "due"
+          },
+          "done": "todo-done"
+        },
+        {
+          "id": "entries",
+          "type": "cards",
+          "title": "Messages",
+          "source": {
+            "collection": "messages",
+            "sort": "-sent_at"
+          },
+          "fields": {
+            "title": "what",
+            "date": "sent_at",
+            "text": "note"
+          }
+        },
+        {
+          "id": "message",
+          "type": "form",
+          "title": "A form that adds a row",
+          "submit": "Add a message",
+          "collection": "messages",
+          "author": true,
+          "fields": [
+            {
+              "name": "what",
+              "label": "In a few words",
+              "kind": "text",
+              "required": true
+            },
+            {
+              "name": "note",
+              "label": "Details",
+              "kind": "long_text"
+            }
+          ]
+        },
+        {
+          "id": "answers",
+          "type": "form",
+          "title": "Questions, one set of answers for each person",
+          "submit": "Send answers",
+          "answers": true,
+          "fields": [
+            {
+              "name": "first",
+              "label": "What would you build first?",
+              "kind": "choice",
+              "options": [
+                "A page for a client",
+                "A report",
+                "A list to watch"
+              ]
+            },
+            {
+              "name": "team",
+              "label": "Would your team use it?",
+              "kind": "yes_no"
+            },
+            {
+              "name": "why",
+              "label": "What for?",
+              "kind": "long_text"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

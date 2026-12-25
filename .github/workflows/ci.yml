@@ -1672,7 +1672,7 @@ jobs:
           [ "$missing" -eq 0 ]
           echo "✓ out/chat.html and out/chat/_.html are in the export"
 
-      # The gzipped JavaScript the login, home and chat pages load first, each
+      # The gzipped JavaScript the login, home, chat and Artifacts pages load first, each
       # against its budget in scripts/ci/page-js-budget.py: an import that
       # pulls a whole feature onto every page fails here, not in the field.
       - name: First-load JavaScript budget
@@ -2152,7 +2152,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3]
     # Same invariant as `go`: cap MUST exceed overhead + `go test -timeout`
     # so Go's goroutine dump wins over GitHub's opaque cancel. Measured at
     # 11m52s for the full suite (job 90889450094) back when internal/api and
@@ -2169,10 +2169,15 @@ jobs:
     #
     # 20m → 30m and cap 30 → 40 with #5214: internal/api shuffled took
     # 1182.0 s in main run 42525002068, 18 s under the bound, and the plain
-    # lane's copy hit it (1200.6 s). Unlike go-test this lane must NOT split
-    # the package by test name — order dependence needs the whole binary in
-    # one shuffled run — so it gets a bound instead: 30m is 1.5x the worst
-    # measured package, and 3m07s + 30m keeps ~7m of daylight under 40m.
+    # lane's copy hit it (1200.6 s). 30m was 1.5x the worst measured package,
+    # and 3m07s + 30m keeps ~7m of daylight under 40m.
+    #
+    # internal/api then reached 1781.1 s (run 51459129786) and 30m itself (job
+    # 159373481362) with nothing stuck, so it is split here too: each of the
+    # four shards runs a shuffled quarter beside its whole packages. The deal
+    # is drawn from the run id, not fixed, because order dependence needs the
+    # two tests in one binary: a pair meets in one run out of four instead of
+    # never. The bounds stay.
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2191,13 +2196,15 @@ jobs:
         # Reproducing needs the WHOLE package — the dependency is on other
         # tests in it, so narrowing with -run will make it pass. That is the
         # tell that you are looking at shared state, not a broken assertion.
+        # For internal/api repeat the shard's own slice: run the command below
+        # with the SHUFFLE_PARTITION_SEED and -shuffle seed from the log.
         # No skip list: every package is shuffled, in exactly one partition.
         # go-package-shard.py refuses a truncated listing (< 90 packages;
         # `go test` with zero packages exits 0) and proves the partitions
         # cover `go list ./...` exactly once.
         env:
           SHARD_INDEX: ${{ matrix.shard }}
-        run: python3 scripts/ci/go-package-shard.py shuffle "$SHARD_INDEX" 3 -count=1 -shuffle=on -timeout 30m
+        run: python3 scripts/ci/go-package-shard.py shuffle "$SHARD_INDEX" 4 -count=1 -shuffle=on -timeout 30m
 
   # ── Go: race detector ──
   #
@@ -3061,7 +3068,7 @@ jobs:
 
   # ── Word and Sheet packages: build, install, browser gate (#5315, #5362) ──
   # A package may be pinned (tools/craft-components/catalog.txt) only when its
-  # editor works with the real host. Both jobs run on every code change, since
+  # editor works with the real host. All these jobs run on every code change, since
   # the host, server, install and route code the gate drives is spread over
   # the tree (#5362 was a one-line host change). The packages themselves are
   # cached by the hash of the recipe inputs and rebuilt exactly as the release
@@ -3069,43 +3076,81 @@ jobs:
   # or when plan.py's `craft` output says a recipe or CI control input changed
   # or there is no diff to compare. The catalog check and the server install
   # test run on every build, cached or not.
-  craft-packages-build:
+  # One job per application of the release recipe, so the slowest one sets the time and not their sum.
+  craft-package:
     needs: [merge-conflict-markers, changes]
     if: needs.changes.outputs.code == 'true'
-    name: Craft packages build
+    name: Craft package (${{ matrix.app }})
     runs-on: ubuntu-latest
-    # Build all applications in the recipe together so the editor and CLI pins travel together.
-    timeout-minutes: 165
+    timeout-minutes: 100
+    strategy:
+      # Every application prints its own pin, also when another one fails.
+      fail-fast: false
+      matrix:
+        app: [cadcraft, figcraft, gridcraft, pdfcraft, wordcraft]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Keyed on the recipe inputs and the toolchain pin only. A hit is still
-      # checked against catalog.txt and the pins below before anything uses it.
-      - name: Restore the packages built from this recipe
+      # Before the build and in every job, so neither a wrong pin nor another application's failure skips it.
+      - name: Test the build script and committed catalog
+        run: python3 -m unittest scripts/test_build_craft_components.py
+      # Keyed on the recipe inputs and the toolchain pin only, so a hit may have been built for another
+      # commit with the same inputs. craft-packages-build accepts it by the recipe and the pins in catalog.txt.
+      - name: Restore the package built from this recipe
         id: packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: build/craft-components/dist
-          key: craft-packages-v1-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
+          path: build/craft-parts/${{ matrix.app }}/crewship-craft-${{ matrix.app }}.craftpkg
+          key: craft-package-v1-${{ matrix.app }}-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
       - name: Install pinned Rust and both WASM targets
         if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
         timeout-minutes: 5
         run: timeout --kill-after=15s 4m rustup toolchain install 1.99.1 --profile minimal --target wasm32-wasip1 --target wasm32-unknown-unknown
-      - name: Build packages
+      # Fails on a pin other than the one in catalog.txt, after printing the built one.
+      - name: Build the package
         if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
-        timeout-minutes: 150
-        run: python3 scripts/build-craft-components.py --rust-bin "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
-      # A new application has no pin before its first reproducible build.
-      # Run the same required checks even on a pin mismatch, after printing the built pins.
-      - name: Test the build script and committed catalog
-        if: ${{ !cancelled() }}
-        run: python3 -m unittest scripts/test_build_craft_components.py
+        timeout-minutes: 90
+        env:
+          APP: ${{ matrix.app }}
+        run: python3 scripts/build-craft-components.py --application "$APP" --rust-bin "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
+      # The name ties the hand-over to this run's commit. It does not say where the package was built.
+      - name: Hand the package over
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: craft-package-${{ matrix.app }}-${{ github.sha }}
+          path: build/craft-parts/${{ matrix.app }}/crewship-craft-${{ matrix.app }}.craftpkg
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          # A repeated job replaces its own part.
+          overwrite: true
+
+  # Joins the packages into the exact release set, checks it and runs it through the server.
+  craft-packages-build:
+    needs: [merge-conflict-markers, changes, craft-package]
+    if: needs.changes.outputs.code == 'true'
+    name: Craft packages build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A pattern keeps one directory per artifact, so two packages never overwrite each other.
+      - name: Collect the packages of this commit
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: craft-package-*
+          path: build/craft-parts
+      - name: Assemble the release set
+        run: python3 scripts/build-craft-components.py --assemble build/craft-parts --source-sha "$GITHUB_SHA"
       - name: Check the packages against the catalog as the release does
         run: |
           set -euo pipefail
           # On a mismatch, print the pins this build produced so the catalog can be corrected from them.
           cmp build/craft-components/dist/catalog.txt tools/craft-components/catalog.txt || { echo "::error::catalog.txt does not match the built packages"; tr ',' '\n' < build/craft-components/dist/catalog.txt; exit 1; }
+          python3 scripts/build-craft-components.py --verify-packages build/craft-components/dist
           rm -rf build/craft-packages
           mkdir -p build/craft-packages
           cp build/craft-components/dist/*.craftpkg build/craft-packages/
@@ -3130,6 +3175,8 @@ jobs:
             build/craft-components/dist/catalog.txt
             build/craft-components/dist/qualification.json
             build/craft-components/dist/*.craftpkg
+          # A repeated run of this job replaces the packages of the first one.
+          overwrite: true
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -3201,8 +3248,8 @@ jobs:
           python3 scripts/ci/verify-retained-word.py "$CRAFT_GATE_RETAINED_WORD_DIR"
           go test -tags craftpackages -count=1 -timeout 10m -run '^TestReleaseCraftPackagesWordAgentProfiles$' -v ./internal/api/
       # Word and Sheet in one headed Chromium under xvfb, software WebGL.
-      - name: Browser gate (open, edit, save, reopen through the real host)
-        timeout-minutes: 15
+      - name: Browser gate (open, edit, save, reopen through the real host; then every demo sample)
+        timeout-minutes: 25
         env:
           CI: "1"
         run: bash scripts/ci/craft-package-gate.sh ./crewship build/craft-components/dist craft-gate-results
@@ -3215,7 +3262,7 @@ jobs:
   result:
     name: CI Result
     if: always()
-    needs: [release-rehearsal, image, changes, mooring, mooring-actual, docs-inventory, go-parity, frontend-parity, merge-conflict-markers, shell, frontend, frontend-test-types, frontend-test-shards, frontend-test, binary, go, go-test, go-race, go-race-backup, go-race-cli-shards, go-race-cli, cli-subprocess-race, go-race-api-template, go-race-api-shards, go-race-api, go-platforms, go-lint, go-shuffle, managed-environments, harness-pr, cli-command-smoke, onboarding-default-boots, pages-apps, playwright-pr, onboarding-journey, craft-packages-build, craft-packages]
+    needs: [release-rehearsal, image, changes, mooring, mooring-actual, docs-inventory, go-parity, frontend-parity, merge-conflict-markers, shell, frontend, frontend-test-types, frontend-test-shards, frontend-test, binary, go, go-test, go-race, go-race-backup, go-race-cli-shards, go-race-cli, cli-subprocess-race, go-race-api-template, go-race-api-shards, go-race-api, go-platforms, go-lint, go-shuffle, managed-environments, harness-pr, cli-command-smoke, onboarding-default-boots, pages-apps, playwright-pr, onboarding-journey, craft-package, craft-packages-build, craft-packages]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

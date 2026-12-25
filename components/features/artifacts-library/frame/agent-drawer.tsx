@@ -61,8 +61,8 @@ export function AgentDrawer({ open, support, canEdit, kindNoun, registered, mode
   /** The kind in a sentence, lower case (kinds.ts `noun`): "document", "sheet". */
   kindNoun: string
   registered: { propose: boolean; edit: boolean }
-  /** Where a registered mode's form renders. */
-  modeTarget: (mode: "propose" | "edit") => (node: HTMLDivElement | null) => void
+  /** Where a registered mode's form, or the kind's note under the modes, renders. */
+  modeTarget: (mode: "propose" | "edit" | "note") => (node: HTMLDivElement | null) => void
 }) {
   const modes = agentModes(support, registered)
   const permitted = (mode: AgentMode) => mode === "ask" || canEdit
@@ -135,6 +135,7 @@ export function AgentDrawer({ open, support, canEdit, kindNoun, registered, mode
     {/* A kind's own form for this mode (its existing backend path). */}
     <div ref={modeTarget("propose")} hidden={mode !== "propose" || !registered.propose} data-agent-form="propose" />
     <div ref={modeTarget("edit")} hidden={mode !== "edit" || !registered.edit} data-agent-form="edit" />
+    <div ref={modeTarget("note")} className="empty:hidden" data-agent-note />
     {support.permission && (mode !== "ask" || askReady) && <p className="flex items-start gap-2 rounded-lg bg-muted/60 px-2.5 py-2 text-xs text-muted-foreground">
       <ShieldCheck aria-hidden className="mt-px size-3.5 shrink-0" /><span>{support.permission}</span>
     </p>}

@@ -521,6 +521,17 @@ func (h *ConnectorHandler) Install(w http.ResponseWriter, r *http.Request) {
 		`SELECT COUNT(*) FROM workspace_mcp_servers WHERE workspace_id = ? AND name = ? AND deleted_at IS NULL`,
 		workspaceID, rowName).Scan(&existing); err == nil && existing > 0 {
 		rowName = m.ID + "-" + integrationID[:8]
+	} else if !canRole(role, "manage") {
+		// Nor may it run in place of a JSON server of its name.
+		used, err := mcpJSONNameUsed(r.Context(), tx, workspaceID, "", rowName)
+		if err != nil {
+			h.logger.Error("check integration name", "error", err, "id", id)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+			return
+		}
+		if used {
+			rowName = m.ID + "-" + integrationID[:8]
+		}
 	}
 
 	if _, err := tx.ExecContext(r.Context(), `

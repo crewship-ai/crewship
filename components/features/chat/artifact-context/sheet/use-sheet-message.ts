@@ -16,7 +16,7 @@ type Choice = { key: string; value: boolean; version?: string; stale: boolean; /
  * along; any other change turns it off and asks again. The server decides again
  * on every message; this only says what was chosen.
  */
-export function useSheetMessage({ scope, pageId, blocked, version, ownSave, defaultAllowed = false }: {
+export function useSheetMessage({ scope, pageId, blocked, version, ownSave, defaultAllowed = false, stored = null }: {
   /** Identity of the person, workspace and conversation. */
   scope: string
   pageId: string | null
@@ -29,6 +29,8 @@ export function useSheetMessage({ scope, pageId, blocked, version, ownSave, defa
   /** The server's default: in the person's own private chat, for a Sheet uploaded there, the choice
    * starts on and stays on for every message, following each version, until the person turns it off. Never a permission. */
   defaultAllowed?: boolean
+  /** The choice the server keeps, for a Sheet the agent created in this chat; it decides instead of this tab's. */
+  stored?: boolean | null
 }) {
   const key = JSON.stringify([scope, pageId])
   const [choice, setChoice] = useState<Choice>({ key, value: SHEET_EDIT_DEFAULT, stale: false })
@@ -42,7 +44,8 @@ export function useSheetMessage({ scope, pageId, blocked, version, ownSave, defa
   // With the server's default the person's own choice for this Sheet in this chat is kept in this tab, so a reload keeps it.
   const kept = defaultAllowed && pageId ? keptChoice(key) : null
   const stale = Boolean(current?.stale) || (current?.touched !== true && kept === "stale")
-  const standing = defaultAllowed && pageId !== null && Boolean(version) && !stale && (current?.touched ? current.value : kept !== "off")
+  const on = stored ?? (current?.touched ? current.value : kept !== "off")
+  const standing = defaultAllowed && pageId !== null && Boolean(version) && !stale && on
   const allowed = standing || (!defaultAllowed && Boolean(current?.value) && pageId !== null && Boolean(current?.version) && current?.version === version)
   const setAllowed = useCallback((value: boolean) => {
     if (defaultAllowed) { keepChoice(key, value ? "on" : "off"); setChoice({ key, value, version, stale: false, touched: true }); return }
@@ -57,9 +60,9 @@ export function useSheetMessage({ scope, pageId, blocked, version, ownSave, defa
   const metadata = useCallback((): { artifact_refs: { page_id: string; version: string }[] } | undefined =>
     allowed && !blocked && pageId && version ? { artifact_refs: [{ page_id: pageId, version }] } : undefined, [allowed, blocked, pageId, version])
   // The standing choice is on and only the version is missing (the editor is opening): Send waits for it.
-  const awaitsVersion = defaultAllowed && pageId !== null && !version && !stale && (current?.touched ? current.value : kept !== "off")
+  const awaitsVersion = defaultAllowed && pageId !== null && !version && !stale && on
   // What the person chose, whether or not it can apply now (offline the editor names no version): the switch shows this, disabled.
-  const chosen = pageId !== null && !stale && (defaultAllowed ? (current?.touched ? current.value : kept !== "off") : Boolean(current?.value))
+  const chosen = pageId !== null && !stale && (defaultAllowed ? on : Boolean(current?.value))
   return { allowed, setAllowed, requireConsent, sent, metadata, stale, awaitsVersion, chosen }
 }
 

@@ -1,0 +1,1 @@
+- **A slow GridCraft engine no longer holds up an agent's first answer.** An agent with an attached Sheet gets the list of GridCraft tools at once, without opening the workbook. The server reads the list in the background when it starts or when GridCraft is installed. Reading a large workbook can now take up to three minutes instead of being cut off after one.

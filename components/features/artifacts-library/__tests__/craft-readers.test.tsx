@@ -6,7 +6,17 @@ import type { LibraryItem } from "../library-items"
 vi.mock("@/lib/feature-flags", async importOriginal => ({ ...(await importOriginal<typeof import("@/lib/feature-flags")>()), artifactsSharingMock: () => true }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "me" } }, status: "authenticated" }) }))
 vi.mock("@/hooks/use-issue-people", () => ({ useIssuePeople: () => ({ people: [{ id: "me", name: "Me" }, { id: "u2", name: "Ada Lovelace" }], error: false }) }))
+// Share offers the workspace's agents beside its people.
+const agents = vi.hoisted(() => ({ fail: false }))
+vi.mock("@/lib/api-fetch", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/lib/api-fetch")>()),
+  apiFetch: async (url: string) => {
+    if (!url.startsWith("/api/v1/agents?")) throw new Error(`unexpected request to ${url}`)
+    return agents.fail ? new Response(null, { status: 503 }) : Response.json([{ id: "a1", slug: "jana", name: "Jana" }])
+  },
+}))
 
+import { clearStaleCache } from "@/lib/stale-cache"
 import { AccessTab } from "../sharing/access-tab"
 import { bulkReaders, publishedNote, unopenedNote } from "../sharing/craft-readers"
 import { ShareDialog } from "../sharing/share-dialog"
@@ -25,7 +35,7 @@ const share = (it: LibraryItem, latest?: number) => wrap(<ShareDialog workspaceI
 const options = (name: string) => within(screen.getByRole("combobox", { name })).getAllByRole("option").map(o => o.textContent)
 const entry = (over: Partial<AccessEntry>): AccessEntry => ({ subjectType: "user", subjectId: "u2", label: "Ada Lovelace", level: "read", via: "grant", ...over })
 
-beforeEach(() => { resetSharingMock(); localStorage.clear() })
+beforeEach(() => { agents.fail = false; clearStaleCache(); resetSharingMock(); localStorage.clear() })
 afterEach(cleanup)
 
 describe.each(FILES)("a %s file", (label, app) => {
@@ -64,6 +74,24 @@ describe.each(FILES)("a %s file", (label, app) => {
   it.each(LEVELS)("in a bulk share at %s", async level => {
     const result = await mockSharingApi("ws1").bulk({ action: "share", items: [file(app)], subjectType: "user", subjectId: "u2", subjectLabel: "Ada", level, dryRun: true })
     expect(result.items[0]).toMatchObject(level === "write" ? { ok: true } : { ok: false, reason: `${label} files open only with Edit` })
+  })
+})
+
+describe("the agents in Share", () => {
+  const choices = () => within(screen.getByRole("combobox", { name: "Share with" })).getAllByRole("option").map(o => o.textContent)
+  it("are offered once their list is read", async () => {
+    share(item())
+    await waitFor(() => expect(choices()).toContain("Jana"))
+  })
+
+  it("are left out when their list can't be read, and sharing with a person still works", async () => {
+    agents.fail = true
+    share(item())
+    await waitFor(() => expect(choices()).toContain("Ada Lovelace"))
+    expect(choices()).not.toContain("Jana")
+    fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
+    fireEvent.click(screen.getByRole("button", { name: "Share" }))
+    await waitFor(async () => expect(await mockSharingApi("ws1").access(item())).toContainEqual(expect.objectContaining({ subjectType: "user", subjectId: "u2" })), { timeout: 5000 })
   })
 })
 

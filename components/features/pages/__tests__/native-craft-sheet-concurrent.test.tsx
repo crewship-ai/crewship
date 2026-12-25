@@ -29,6 +29,7 @@ function makeClient(format:'xlsx'|'xlsm'){
  return {
   open:vi.fn().mockResolvedValue({sessionId:'diagnostic-session',applicationId:'gridcraft'}),
   read:vi.fn().mockResolvedValue({version:'3',bytes:workbook,applicationId:'gridcraft',...(serverBuild?{engineBuild:serverBuild}:{}),format,fileName:`Plan.${format}`,size:String(workbook.length),contentHash:'sha256:'+'0'.repeat(64),enginePin:'a'.repeat(64),editorBundle:'b'.repeat(64),editorURL:`https://editor.example/b/${'b'.repeat(64)}/index.html`,quota:{usedBytes:'1',limitBytes:'9999',warning:false,retention:'keep-all'}}),
+  versions:vi.fn<NativeDocumentClient['versions']>().mockRejectedValue(Error('native_versions_unavailable')),
   lease:vi.fn().mockResolvedValue(vacant),leaseAction:vi.fn<NativeDocumentClient['leaseAction']>(async()=>vacant),
   events:vi.fn(()=>new Promise<void>(()=>{})),reauthorize:vi.fn().mockResolvedValue(true),proposals:vi.fn().mockResolvedValue([]),close:vi.fn(),save:vi.fn(),
   exportXlsx:vi.fn(async(_signal:AbortSignal,version?:string)=>({blob:new Blob(['PK']),filename:`Plan.${format}`,version:version??'3'})),
@@ -113,18 +114,34 @@ describe('concurrent editing in the open Sheet',()=>{
  it('offers Keep mine over a layout change and saves the person\'s work on top of it as it is',async()=>{
   await editing();await change()
   serveLog('layout')
+  client.versions.mockResolvedValue({currentVersion:'4',truncated:false,versions:[{version:'4',createdAt:'2026-01-04T00:00:00Z',author:{actorId:'agent',kind:'agent',displayName:'Morgan'},current:true}]})
   await act(async()=>{publishAgentVersion({pageId:'diagnostic-page',version:'4'})})
   await settle(1000)
   const note=screen.getByTestId('agent-rebase-note')
   expect(note).toHaveTextContent("Morgan saved version 4, which changes the sheet's layout, so it was not added to your unsaved changes. Your changes are kept.")
   // Before the choice, the card says what Keep mine costs.
-  expect(note).toHaveTextContent("If you keep yours, Morgan's change in version 4 will not be in the Sheet; it stays in the history.")
+  expect(note).toHaveTextContent("If you keep yours, Morgan's change in version 4 will not be in the Sheet. It stays in version 4 in the version history.")
   expect(sent.some(m=>m.type==='gridcraft:execute'),'a layout change is never replayed').toBe(false)
   fireEvent.click(within(note).getByRole('button',{name:'Keep mine'}))
   await settle(1000)
-  expect(screen.getByTestId('agent-rebase-note')).toHaveTextContent("Your changes are saved on top. Morgan's change from version 4 is not in the Sheet; it stays in version 4 in the history.")
+  expect(screen.getByTestId('agent-rebase-note')).toHaveTextContent("Your changes are saved on top. Morgan's change from version 4 is not in the Sheet. It stays in version 4 in the version history.")
   expect(client.save).toHaveBeenCalled()
   expect(client.save.mock.calls.at(-1)![0]).toMatchObject({baseVersion:'4',rebase:'keep-local'})
+ })
+
+ it('promises no history in the layout note while it is turned off, and offers no link to a version nobody can open',async()=>{
+  await mount('xlsx',document.body.appendChild(document.createElement('div')));await change()
+  serveLog('layout')
+  client.versions.mockResolvedValue('off')
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='acquire')client.lease.mockResolvedValue(owned);return owned})
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}))
+  await settle();await change()
+  await act(async()=>{publishAgentVersion({pageId:'diagnostic-page',version:'4'})})
+  await settle(1000)
+  const note=screen.getByTestId('agent-rebase-note')
+  expect(note).toHaveTextContent('It stays saved on the server in version 4. Version history is turned off in this workspace')
+  expect(note).not.toHaveTextContent('in the version history')
+  expect(within(note).queryByRole('link')).toBeNull()
  })
 
  const REFUSED=[{code:'package_edit',count:1,part:'worksheet',element:'cols',check:'non_cell_change'}]

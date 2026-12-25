@@ -189,6 +189,7 @@ func TestArtifactProfileSQLManifestBounds(t *testing.T) {
 		{"unknown marker", `{"files":{"unrelated.json":{}}}`, ""},
 		{"interactive marker", `{"files":{"interactive.json":{}}}`, "interactive"},
 		{"design system precedence", `{"files":{"interactive.json":{},"design-system.json":{}}}`, "design_system"},
+		{"app of blocks beside markers", `{"entry_point":"app.json","files":{"app.json":{},"interactive.json":{},"design-system.json":{}}}`, ""},
 		{"oversize ASCII", `{"files":{"interactive.json":{}},"padding":"` + strings.Repeat("x", 128<<10) + `"}`, ""},
 		{"oversize UTF8", `{"files":{"interactive.json":{}},"padding":"` + strings.Repeat("ě", 70<<10) + `"}`, ""},
 	} {

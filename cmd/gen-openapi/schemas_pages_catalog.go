@@ -30,6 +30,11 @@ func pageCatalogQueryParameters() []map[string]any {
 			empty["schema"].(map[string]any)["enum"] = []string{"exclude", "only", "include"}
 			return empty
 		}(),
+		func() map[string]any {
+			agent := text("created_by_agent", "only keeps artifacts recorded as created by an agent in a chat. Omitted or include keeps all. There is no value for the rest, because their origin is not recorded.")
+			agent["schema"].(map[string]any)["enum"] = []string{"only", "include"}
+			return agent
+		}(),
 		sort,
 	}
 }

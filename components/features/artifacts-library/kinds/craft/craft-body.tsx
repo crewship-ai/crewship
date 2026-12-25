@@ -13,6 +13,8 @@ import { Button } from "@/components/ui/button"
 import { ArtifactHeader, useArtifactFrame, useFrameMenu, type FrameAction } from "../../frame"
 import { ArtifactNativeEditor, type NativeAvailability } from "../../native-editor"
 import type { LibraryItem } from "../../library-items"
+import { isCraftFileApp } from "@/lib/mooring/craft-apps"
+import { hasReadableView, ReadableDocument } from "@/components/features/crew-files/readable-document"
 
 /**
  * Word and Sheet (the Craft family) inside the ArtifactFrame, Harbor 2 v87:
@@ -131,6 +133,22 @@ function WordReader({ workspaceId, item, version, onNoText }: { workspaceId: str
   </div>
 }
 
+/**
+ * A PDF, a drawing, a design or a presentation on a phone: its last saved version, as wide as the screen. The
+ * editor's own panels leave it a small part of a narrow one, so it opens on Edit. The header of a phone has no
+ * room for tools, so Edit is above the document.
+ */
+function FileReader({ workspaceId, item, pageId, applicationId, revision, onEdit }: { workspaceId: string; item: LibraryItem; pageId: string; applicationId: string; revision?: string; onEdit: () => void }) {
+  const [version, setVersion] = React.useState<string>()
+  return <div data-craft-file-reader className="flex min-h-0 flex-1 flex-col">
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5">
+      <span className="text-xs text-muted-foreground">{version ? `Saved version ${version}` : ""}</span>
+      <Button type="button" size="sm" variant="outline" onClick={onEdit} className="coarse:min-h-[44px]"><Pencil aria-hidden />Edit</Button>
+    </div>
+    <ReadableDocument key={pageId} workspaceId={workspaceId} pageId={pageId} applicationId={applicationId} name={item.name} revision={revision} onVersion={setVersion} onUnavailable={onEdit} />
+  </div>
+}
+
 export interface CraftBodyProps {
   workspaceId: string
   item: LibraryItem
@@ -156,10 +174,20 @@ export function CraftBody({ workspaceId, item, craft, onStatus, onAvailability, 
   const onNoText = React.useCallback(() => setTextless(pageId), [pageId])
   // A phone reads a Word reflowed; the editor surface appears once this person holds the lock, or at once, read-only, when there is no text.
   const reading = textless !== pageId && kind === "word" && frame?.layout === "phone" && craft?.ready === true && !craft.editing
+  // A phone reads a file first. Settled once this person's editor may open: turning the phone or narrowing the window
+  // later never closes an editor, nor opens one over what is being read.
+  const phone = frame?.layout === "phone"
+  const [settled, setSettled] = React.useState<{ pageId: string | null; reading: boolean }>()
+  const readsFile = item.craftApp !== undefined && hasReadableView(item.craftApp) && (settled?.pageId === pageId ? settled.reading : phone)
+  const available = (state: NativeAvailability) => {
+    if (state === "enabled") setSettled(now => now?.pageId === pageId ? now : { pageId, reading: phone })
+    onAvailability(state)
+  }
+  const reader = readsFile ? <FileReader key={pageId} workspaceId={workspaceId} item={item} pageId={item.pageId!} applicationId={item.craftApp!} revision={revision} onEdit={() => setSettled({ pageId, reading: false })} /> : undefined
   return <div data-craft-body={kind} data-craft-reading={reading ? "" : undefined} className="flex min-h-0 flex-1 flex-col">
     {reading && <WordReader workspaceId={workspaceId} item={item} version={craft?.version} onNoText={onNoText} />}
-    <ArtifactNativeEditor workspaceId={workspaceId} pageId={item.pageId!} onStatus={onStatus} onAvailability={onAvailability}
-      placeLease={placeLease} revision={revision} application={item.craftApp} editorHidden={reading} fallback={fallback} historyPresence={<HistoryPresence onChange={setHistory} />} />
+    <ArtifactNativeEditor workspaceId={workspaceId} pageId={item.pageId!} onStatus={onStatus} onAvailability={available} readFirst={reader}
+      placeLease={placeLease} revision={revision} application={item.craftApp} fileName={isCraftFileApp(item.craftApp) ? item.name : undefined} editorHidden={reading} fallback={fallback} historyPresence={<HistoryPresence onChange={setHistory} />} />
     <CraftVersion version={craft?.ready ? craft.version : undefined} history={history} />
   </div>
 }

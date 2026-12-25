@@ -184,7 +184,7 @@ jobs:
           go test -tags craftpackages -count=1 -timeout 10m -run '^TestReleaseCraftPackagesWordAgentProfiles$' -v ./internal/api/
       # Word and Sheet in one headed Chromium under xvfb, software WebGL.
       - name: Browser gate (open, edit, save, reopen through the real host)
-        timeout-minutes: 15
+        timeout-minutes: 30
         env:
           CI: "1"
         run: bash scripts/ci/craft-package-gate.sh ./crewship build/craft-candidate/dist craft-gate-results

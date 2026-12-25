@@ -71,6 +71,8 @@ type gridCraftStructuralRun struct {
 	// saves version with the bytes' hash, so the version is announced to open editors and
 	// undoable across a restart, and a committed version is never left "pending".
 	saved func(ctx context.Context, tx *sql.Tx, version int64, hash string) error
+	// lock names the lock that forbids the change (craftWorkbookLockWhy).
+	lock string
 }
 
 type gridCraftStructuralFootprint struct {
@@ -314,7 +316,7 @@ func (g *gridCraftAgentAdapter) commitStructural(ctx context.Context, b craftage
 	ctx = context.WithValue(ctx, gridCraftStructuralKey{}, run)
 	reply, reason := g.m.gridCraftMCPWrite(ctx, g.e, g.qualified, g.structural, engineCall, call.BaseVersion, g.m.gridCraftAgentInvocation(ctx, g.e, g.store.EnginePin(), call.RequestID))
 	if reason != "" {
-		return refused(gridCraftAgentRefusal(reason), "")
+		return refused(gridCraftStructuralWhy(gridCraftAgentRefusal(reason), t.Name, call.Params, run.lock), "")
 	}
 	isError, text := gridCraftAgentReplyText(reply)
 	if isError {
@@ -323,7 +325,7 @@ func (g *gridCraftAgentAdapter) commitStructural(ctx context.Context, b craftage
 			AuditID string `json:"audit_id"`
 		}
 		_ = json.Unmarshal([]byte(text), &r)
-		return refused(gridCraftAgentRefusal(r.Reason), r.AuditID)
+		return refused(gridCraftStructuralWhy(gridCraftAgentRefusal(r.Reason), t.Name, call.Params, run.lock), r.AuditID)
 	}
 	var result craftNativeChatApplyResult
 	if json.Unmarshal([]byte(text), &result) != nil {

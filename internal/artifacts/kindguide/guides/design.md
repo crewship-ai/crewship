@@ -4,6 +4,7 @@ title: Design
 version: 1.1.0
 modes: [ask, comment, edit]
 capabilities:
+  describes: "the canvas nodes and the operations of design_apply"
   supported: [node.frame, node.rect, node.text, node.image, op.upsert, op.delete, op.reorder, versions, restore, prototype.links, text.style, shape.style]
   unsupported: [pages, notes, components, propose]
 ---

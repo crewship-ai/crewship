@@ -1,6 +1,10 @@
 package orchestrator
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/crewship-ai/crewship/internal/untrusted"
+)
 
 // benchmarkBuildPeerContextSink keeps BuildPeerContext's result observable to
 // the runtime so the compiler can't dead-code-eliminate the allocation the
@@ -20,6 +24,6 @@ func BenchmarkBuildPeerContext(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		benchmarkBuildPeerContextSink = BuildPeerContext(members, "self")
+		benchmarkBuildPeerContextSink = BuildPeerContext(members, "self", untrusted.New())
 	}
 }

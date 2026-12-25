@@ -4,6 +4,7 @@ title: Slides
 version: 1.0.0
 modes: [ask, comment, propose]
 capabilities:
+  describes: "what a deck may hold and how it is exported"
   supported: [deck.order, element.text, element.shape, element.table, notes, profile.rich, export.pdf]
   unsupported: [scripts, network, custom.fonts]
 ---

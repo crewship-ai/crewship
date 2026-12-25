@@ -52,6 +52,7 @@ func (m *craftNativeAgentManager) Close() {
 		return
 	}
 	m.cancel()
+	m.gridCraftLists.close()
 	m.mu.Lock()
 	entries := make([]*craftNativeAgentEntry, 0, len(m.entries))
 	for _, e := range m.entries {
@@ -202,10 +203,18 @@ func (rt *craftNativeAgentRuntime) Run(ctx context.Context, a dispatch.Assignmen
 	if err = rt.h.resolver.CreateRun(runCtx, a.RunID, g.AgentID, g.Original.ChatID, g.Scope.WorkspaceID, "CHAT", map[string]interface{}{"native_craft_task": true}); err != nil {
 		return err
 	}
+	documentTools := m.taskUsesCraftAgent(runCtx, g)
 	prompt := craftNativeAgentPrompt(g)
+	if documentTools {
+		prompt = craftAgentTaskPrompt(g)
+	}
 	req := info.ToAgentRunRequest(chatbridge.AgentRunOverrides{ChatID: g.Original.ChatID, ContainerID: use.ContainerID(), UserMessage: prompt, LLMModel: info.LLMModel, TimeoutSecs: info.TimeoutSecs, MemoryMB: info.MemoryMB, CPUs: info.CPUs, MaxTurns: orchestrator.RoutineMaxTurns}).WithStrictContentPrivacy()
 	req.RunID, req.RuntimeUse = a.RunID, use
-	req, err = req.WithNativeCraftTools()
+	if documentTools {
+		req, err = req.WithCraftAgentTools()
+	} else {
+		req, err = req.WithNativeCraftTools()
+	}
 	if err != nil {
 		return err
 	}
@@ -237,7 +246,12 @@ func (rt *craftNativeAgentRuntime) Run(ctx context.Context, a dispatch.Assignmen
 			}
 		})
 	}
-	runErr := rt.h.orch.RunAgent(runCtx, req, nil)
+	// The answer goes to the person who started the task and nowhere else.
+	var reply craftAgentReply
+	runErr := rt.h.orch.RunAgent(runCtx, req, reply.observe)
+	m.mu.Lock()
+	e.ended, e.reply = true, reply.String()
+	m.mu.Unlock()
 	confirmationMu.Lock()
 	ok := confirmed && confirmation == nil
 	confirmationMu.Unlock()
@@ -397,6 +411,18 @@ func (m *craftNativeAgentManager) finishStoppedRun(ctx context.Context, e *craft
 }
 
 var _ dispatch.Runtime = (*craftNativeAgentRuntime)(nil)
+
+// craftAgentTaskPrompt is craftNativeAgentPrompt for a document with the
+// craftagent tools, the ones a chat has.
+func craftAgentTaskPrompt(g craftNativeAgentGrant) string {
+	how := "A saved change answers saved with the new version; use that version as base_version of the next change. When a person is editing, the change becomes a proposal instead (status proposed)."
+	if g.Mode != craftNativeAgentModeApply {
+		how = "This document is shared, so every change becomes a proposal (status proposed) and the document stays as it is until a person accepts it."
+	}
+	return "Do this one task in the person's document with the craft_* tools only. Read it first with craft_call (craft_tools lists the tools). Make each change with craft_call, the version you read as base_version and a new request_id. " + how +
+		" After proposed keep the same base_version: your next reads and changes continue from your own proposal, and the newest proposal holds all of them. On a refusal follow its hint; after outcome_uncertain repeat the exact call. Never say something is saved without the status saved. " +
+		"End with a short answer to the person in their language: what you changed or proposed, or why you could not, for example that the text to replace is not there.\n\n" + g.Instruction
+}
 
 // craftNativeAgentPrompt tells the agent which mode the human gave this task
 // (Q16). The server enforces the mode on every write; the prompt only keeps

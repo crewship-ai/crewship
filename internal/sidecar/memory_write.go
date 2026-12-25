@@ -494,6 +494,11 @@ func (s *Server) handleMemoryWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if refusal := s.localMemoryWriteRefusal(r); refusal != nil {
+		writeJSONResponse(w, refusal.status, map[string]string{"error": refusal.message, "code": refusal.code})
+		return
+	}
+
 	if s.memoryStorageRoot == "" {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "trusted memory storage root unavailable"})
 		return
@@ -928,7 +933,65 @@ var errIllegalPath = errors.New("illegal file path")
 const (
 	memoryHostMutationPath  = "/api/v1/internal/memory/mutation"
 	memoryHostCanonicalPath = "/api/v1/internal/memory/canonical"
+	// memoryHostPermissionPath is asked before a write this process performs
+	// itself; see localMemoryWriteRefusal.
+	memoryHostPermissionPath = "/api/v1/internal/memory/write-permission"
 )
+
+// localMemoryRefusal says why a write must not be performed in this process.
+type localMemoryRefusal struct {
+	status        int
+	code, message string
+}
+
+// localMemoryWriteRefusal asks the host whether the calling run may write
+// memory, before a write that does not go through the host's ledger (a file the
+// host does not serve, or a request the ledger cannot take). The host decides
+// this for every write it performs; without the question a local write would
+// skip that decision. No answer is a refusal: nothing is written until the host
+// can be asked. nil means the write may proceed.
+//
+// A token that is present but no longer valid (its run ended after the request
+// was let in) is refused without asking. A request with no token, a valid token
+// that names no run, and a sidecar with no host channel have nobody to ask about
+// and keep the behaviour they had.
+func (s *Server) localMemoryWriteRefusal(r *http.Request) *localMemoryRefusal {
+	if _, _, _, present, ok := s.actingRunIdentity(r); present && !ok {
+		return &localMemoryRefusal{http.StatusForbidden, "memory_write_not_allowed",
+			"Nothing was saved: this run has ended or its token is no longer valid. " +
+				"Do not retry or save it another way."}
+	}
+	runID, ready := s.mcpHostBridgeReady(r)
+	if !ready {
+		return nil
+	}
+	resp, err := s.memoryHostRequest(r, http.MethodGet, memoryHostPermissionPath, nil)
+	if err == nil && resp.status == http.StatusOK {
+		var answer struct {
+			RunID    string `json:"run_id"`
+			MayWrite bool   `json:"may_write"`
+			Reason   string `json:"reason"`
+		}
+		if err = json.Unmarshal(resp.body, &answer); err == nil && answer.RunID == runID {
+			if answer.MayWrite {
+				return nil
+			}
+			return &localMemoryRefusal{http.StatusForbidden, "memory_write_not_allowed",
+				"Nothing was saved: this run may not write memory (" + answer.Reason + "). " +
+					"Do not retry or save it another way. Tell the person it was not saved."}
+		}
+	}
+	if s.logger != nil {
+		status := 0
+		if resp != nil {
+			status = resp.status
+		}
+		s.logger.WarnContext(r.Context(), "memory write refused: the host did not confirm it", "run_id", runID, "status", status, "error", err)
+	}
+	return &localMemoryRefusal{http.StatusServiceUnavailable, "memory_permission_unavailable",
+		"Nothing was saved: Crewship could not confirm that this run may write memory. " +
+			"Try once more in a moment. If it fails again, tell the person it was not saved."}
+}
 
 // hostMutationFencing resolves I4's (run_id, generation) pair.
 //

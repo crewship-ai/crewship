@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/spf13/cobra"
 )
 
@@ -59,9 +60,10 @@ func craftDocumentDigest(raw string) bool {
 func craftDocumentMutation(action string) bool {
 	return action == "share" || action == "save" || action == "import" || action == "restore" || action == "reconcile"
 }
+func craftKnownApplication(id string) bool { _, ok := craftapps.Lookup(id); return ok }
 func craftValidateDocumentAction(a craftAction, session string) error {
 	s := a.Snapshot
-	if s == nil || s.SessionID != session || !craftPositiveVersion(s.Generation) || !craftPositiveVersion(s.BaseVersion) || !craftDocumentDigest(s.EnginePin) || (s.ApplicationID != "wordcraft" && s.ApplicationID != "gridcraft") || len(s.Bytes) > craftNativeBytesLimit {
+	if s == nil || s.SessionID != session || !craftPositiveVersion(s.Generation) || !craftPositiveVersion(s.BaseVersion) || !craftDocumentDigest(s.EnginePin) || !craftKnownApplication(s.ApplicationID) || len(s.Bytes) > craftNativeBytesLimit {
 		return fmt.Errorf("invalid native snapshot binding")
 	}
 	for _, id := range []string{s.WorkspaceID, s.PageID, s.SessionID} {

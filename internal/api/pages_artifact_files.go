@@ -18,11 +18,12 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/artifacts/glb"
 	"github.com/crewship-ai/crewship/internal/files/authz"
 )
 
 // Files attached to artifact versions: photos, PDFs and other binaries copied
-// from a crew. Adding needs two independent rights, write on the artifact and
+// from a crew, or uploaded by a person (pages_artifact_files_upload.go). Copying needs two independent rights, write on the artifact and
 // read on the source file. Reading a version never touches the crew.
 
 const maxArtifactFilesChange = 256
@@ -59,6 +60,15 @@ type artifactFilesReceipt struct {
 	Removed   int   `json:"removed"`
 	Unchanged bool  `json:"unchanged"`
 	Replayed  bool  `json:"replayed"`
+	// Path and Screen say where a file added with show went.
+	Path   string `json:"path,omitempty"`
+	Screen string `json:"screen,omitempty"`
+	// ModelProblem: the file is a 3D model that cannot be drawn, so the App
+	// offers it as a file to download; one of the glb.Problem constants.
+	ModelProblem string `json:"model_problem,omitempty"`
+	// HasClients: somebody outside the workspace can open the App, and sees the
+	// change only after the owner approves it. Only in the answer to an upload.
+	HasClients bool `json:"has_clients,omitempty"`
 }
 
 type artifactFileSource struct {
@@ -435,6 +445,9 @@ func (h *PageHandler) stageArtifactFile(ctx context.Context, stage *artifactFile
 	if err != nil {
 		return err
 	}
+	if err = checkStagedModel(stage, add.Source.Path); err != nil {
+		return err
+	}
 	if want := add.Source.SHA256; want != "" && stage.files[len(stage.files)-1].SHA256 != want {
 		return &artifactSourceError{http.StatusConflict, "source_changed", add.Source.Path, "The source file changed since it was checked. Nothing was saved; read it again."}
 	}
@@ -485,6 +498,10 @@ func (h *PageHandler) ChangeArtifactFiles(w http.ResponseWriter, r *http.Request
 	// about source files.
 	if err := h.artifactProjectCheck(r, k, true); err != nil {
 		artifactProjectError(w, err)
+		return
+	}
+	if artifactFilesUpload(r) {
+		h.uploadArtifactFiles(w, r, k)
 		return
 	}
 	var p artifactFilesChange
@@ -655,6 +672,20 @@ func (h *PageHandler) GetArtifactFile(w http.ResponseWriter, r *http.Request) {
 		artifactProjectError(w, err)
 		return
 	}
+	h.serveArtifactFile(w, r, k, file, cacheChecked)
+}
+
+// How a browser may keep a file: that of a member asks again before every use.
+// A client can sit at a borrowed computer and lose access at any time, so
+// nothing of theirs stays there.
+const (
+	cacheChecked = "private, no-cache"
+	cacheNothing = "private, no-store"
+)
+
+// serveArtifactFile sends an attached file the caller may read. Every way to
+// an attached file answers through it, so all have the same types and headers.
+func (h *PageHandler) serveArtifactFile(w http.ResponseWriter, r *http.Request, k artifacts.VersionKey, file artifacts.AttachedFile, cache string) {
 	blob, err := openArtifactFileBlob(h.storagePath, k.WorkspaceID, file)
 	if err != nil {
 		if h.logger != nil {
@@ -672,6 +703,9 @@ func (h *PageHandler) GetArtifactFile(w http.ResponseWriter, r *http.Request) {
 	contentType, disposition := "application/octet-stream", "attachment"
 	if artifactFileInlineTypes[file.MediaType] {
 		contentType, disposition = file.MediaType, "inline"
+	} else if file.MediaType == glb.MediaType {
+		// Only an App draws it, from bytes it reads; a browser downloads it.
+		contentType = glb.MediaType
 	}
 	header := w.Header()
 	header.Set("Content-Type", contentType)
@@ -679,7 +713,7 @@ func (h *PageHandler) GetArtifactFile(w http.ResponseWriter, r *http.Request) {
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	header.Set("Cross-Origin-Resource-Policy", "same-origin")
-	header.Set("Cache-Control", "private, no-cache")
+	header.Set("Cache-Control", cache)
 	header.Set("ETag", `"`+file.SHA256+`"`)
 	http.ServeContent(w, r, "", time.Time{}, blob)
 }

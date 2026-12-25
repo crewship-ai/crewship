@@ -70,6 +70,8 @@ type createWorkspaceIntegrationRequest struct {
 	// otherwise, which is what the old row-counting resolution meant to
 	// express and never stored.
 	DefaultAccess *string `json:"default_access"`
+	// Enabled defaults to true.
+	Enabled *bool `json:"enabled"`
 }
 
 type updateIntegrationRequest struct {
@@ -198,16 +200,20 @@ func (h *IntegrationHandler) CreateWorkspaceIntegration(w http.ResponseWriter, r
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	id := generateCUID()
+	enabled := req.Enabled == nil || *req.Enabled
 
 	_, err := h.db.ExecContext(r.Context(), `
 		INSERT INTO workspace_mcp_servers (id, workspace_id, name, display_name, transport,
 			endpoint, command, args_json, env_json, config_json, icon, enabled, default_access, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, workspaceID, req.Name, req.DisplayName, req.Transport,
-		req.Endpoint, req.Command, req.ArgsJSON, req.EnvJSON, req.ConfigJSON, req.Icon, access, now, now)
-	if err != nil {
-		h.logger.Error("create workspace integration", "error", err)
+		req.Endpoint, req.Command, req.ArgsJSON, req.EnvJSON, req.ConfigJSON, req.Icon, enabled, access, now, now)
+	if isUniqueViolationOn(err, "workspace_mcp_servers.workspace_id", "workspace_mcp_servers.name") {
 		replyError(w, http.StatusConflict, "Integration with this name already exists")
+		return
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "create workspace integration", err)
 		return
 	}
 
@@ -219,7 +225,7 @@ func (h *IntegrationHandler) CreateWorkspaceIntegration(w http.ResponseWriter, r
 		ID: id, WorkspaceID: workspaceID, Name: req.Name, DisplayName: req.DisplayName,
 		Transport: req.Transport, Endpoint: req.Endpoint, Command: req.Command,
 		ArgsJSON: req.ArgsJSON, EnvJSON: req.EnvJSON, ConfigJSON: req.ConfigJSON,
-		Icon: req.Icon, Enabled: true, DefaultAccess: access, CreatedAt: now, UpdatedAt: now,
+		Icon: req.Icon, Enabled: enabled, DefaultAccess: access, CreatedAt: now, UpdatedAt: now,
 	})
 }
 

@@ -2,14 +2,12 @@
 
 import { useCallback } from "react"
 
+import { pageSlug } from "@/lib/pages/page-slug"
 import { useWordDocumentCreation } from "@/components/features/pages/use-word-document-creation"
 import { isWorkbookName, workbookBaseName } from "./workbook-file"
 import { uploadWorkbook, workbookUploadLimitBytes, WORKBOOK_REFUSAL } from "./workbook-upload"
 
-const freeSlug = (name: string) => {
-  const base = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48).replace(/-$/, "") || "sheet"
-  return `${base}-${crypto.randomUUID().slice(0, 8)}`
-}
+const freeSlug = (name: string) => `${pageSlug(name, "sheet", 48)}-${crypto.randomUUID().slice(0, 8)}`
 
 /**
  * One creation intent per chat draft or selected crew file. Only a confirmed

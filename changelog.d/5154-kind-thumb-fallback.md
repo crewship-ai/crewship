@@ -1,1 +1,1 @@
-- **An artifact card without a preview now says so (#5154).** The library has no safe preview image of an artifact's version yet, so its cards and the details under a list row draw a picture of the kind (bars, a slide, a page). That drawing now carries a visible "<Kind> · no preview" label, so it is not mistaken for the content. The library still never fetches the content or runs an artifact's own code to draw a card.
+- **An artifact card without a preview shows a drawing of its kind (#5154).** The library draws a card without running the artifact's own code.

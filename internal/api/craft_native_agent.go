@@ -131,6 +131,8 @@ type craftNativeAgentEntry struct {
 	attempt           collaborationAgentAttemptBinding
 	bearerHash        [sha256.Size]byte
 	closed            bool
+	ended             bool   // the agent's run returned
+	reply             string // its closing answer, for the task's person only
 	claimedRun        string
 	claimedAttempt    int
 	claimedGeneration int64
@@ -144,6 +146,7 @@ type craftNativeAgentManager struct {
 	seal       *byte
 	entries    map[string]*craftNativeAgentEntry
 	runs       map[string]*craftNativeAgentEntry
+	created    map[string]*craftNativeAgentEntry // craftCreatedKey: documents the run's agent created in its chat
 	config     CraftNativeHTTPConfig
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -153,11 +156,13 @@ type craftNativeAgentManager struct {
 	// prewarmChats remembers when each conversation last started a Sheet prewarm.
 	prewarmMu    sync.Mutex
 	prewarmChats map[string]time.Time
+	// gridCraftLists remembers the hosted engine's tool list.
+	gridCraftLists gridCraftCatalogs
 }
 
 func newCraftNativeAgentManager(h *craftNativeHTTP, d *craftNativeDocumentsHTTP, cfg CraftNativeHTTPConfig) *craftNativeAgentManager {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &craftNativeAgentManager{human: h, documents: d, enabled: cfg.AgentsEnabled, seal: new(byte), entries: make(map[string]*craftNativeAgentEntry), runs: make(map[string]*craftNativeAgentEntry), config: cfg, ctx: ctx, cancel: cancel}
+	m := &craftNativeAgentManager{human: h, documents: d, enabled: cfg.AgentsEnabled, seal: new(byte), entries: make(map[string]*craftNativeAgentEntry), runs: make(map[string]*craftNativeAgentEntry), created: make(map[string]*craftNativeAgentEntry), config: cfg, ctx: ctx, cancel: cancel}
 	if h != nil {
 		h.agents = m
 	}
@@ -193,8 +198,12 @@ func (m *craftNativeAgentManager) checkOriginalGrant(ctx context.Context, tx *sq
 	if err != nil || current == nil || *current != g.Original {
 		return errCraftNativeAgentDenied
 	}
+	// The workspace's own authority revision is deliberately not compared: it
+	// moves with every page anybody creates. The rights are derived again here,
+	// and g.Epochs below keeps a right that was taken away and given back from
+	// reviving this grant, as for a person's session.
 	proof, err := m.human.pageAuthority(ctx, tx, g.Source, g.Scope, true)
-	if err != nil || proof.application != g.Application || (g.Application == "wordcraft" && proof.pin != g.Proof.pin) || proof.workspaceEpoch != g.Proof.workspaceEpoch || proof.memberID != g.Proof.memberID || proof.memberRevision != g.Proof.memberRevision {
+	if err != nil || proof.application != g.Application || (g.Application == "wordcraft" && proof.pin != g.Proof.pin) || proof.memberID != g.Proof.memberID || proof.memberRevision != g.Proof.memberRevision {
 		return errCraftNativeAgentDenied
 	}
 	// R71 §0.14/1 (#5235), rechecked on every agent write: ownership moving
@@ -213,7 +222,7 @@ func (m *craftNativeAgentManager) checkOriginalGrant(ctx context.Context, tx *sq
 	}
 	// Rechecked on every agent write: excluding the crew or disabling the
 	// policy stops a task already running (#4681).
-	policyAllows := m.human.pages.artifactAgentPolicyAllows
+	policyAllows := m.human.pages.artifactScopedPolicyAllows
 	if g.ChatSheet {
 		policyAllows = m.human.pages.artifactChatSheetPolicyAllows
 	}

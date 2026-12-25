@@ -84,8 +84,8 @@ trusts no package would turn Word and Sheet off for every instance that
 upgrades. There is no switch to skip the packages; the fix is to repair the
 recipe or to release from a tag whose recipe still builds.
 
-Every pull request that changes code runs the required `craft-packages-build`
-and `craft-packages` jobs of CI. They install and run both packages through the
+Every pull request that changes code runs the required `craft-package`,
+`craft-packages-build` and `craft-packages` jobs of CI. They build, install and run both packages through the
 server, and then open each editor through the real host in a browser: open,
 edit, save, reopen (`scripts/ci/craft-package-gate.sh`, "Browser gate" below).
 A package whose editor does not connect cannot be pinned.
@@ -100,7 +100,8 @@ and the CI jobs.
 A Word or Sheet package may be pinned in `tools/craft-components/catalog.txt` only
 when its editor works with the real host (#5362: packages that installed and passed
 every server check never connected in a browser). The required CI job
-`craft-packages-build` builds both packages and checks them against the catalog;
+`craft-packages-build` joins the packages, which `craft-package` builds one per job,
+and checks them against the catalog;
 `craft-packages` then runs `scripts/ci/craft-package-gate.sh` against the CI server
 binary: a throwaway server (own data directory, `HOME` and port) trusts exactly the
 built pins, the packages are
@@ -116,10 +117,15 @@ for byte. Any host refusal ("did not connect safely", "cannot be opened
 safely") fails at once. The spec types only once the editor has taken the keyboard
 (its canvas or its hidden text input has focus) and saves only once the host shows
 the edit: the editor handles keys on its next frame, so on a slow runner keys sent
-earlier were lost. Both jobs run with every code change: the host, server,
+earlier were lost. The jobs run with every code change: the host, server,
 install and route code the gate drives is spread over the tree;
 `scripts/ci/test_gates.py` proves that for every host file of the packaged editors
-(`test_gate_runs_when_the_host_changes`). The packages are
+(`test_gate_runs_when_the_host_changes`). Each application is built in a job of its
+own (`--application`); **Craft packages build** joins them (`--assemble`) and refuses a
+missing or repeated package, a part handed over for another commit and any pin other
+than the committed one. The recipe and the pins prove what a package holds; its part's
+name does not, since a cached package may come from an earlier commit with the same
+inputs. The packages are
 cached by the hash of the recipe inputs (this directory, the build scripts,
 `mooring/build-tools.json`, `scripts/check-craft-packages.sh` and the Rust pin)
 and rebuilt exactly as the release builds them on a cache miss, or when `plan.py`'s
@@ -167,6 +173,12 @@ When `catalog.txt` changes, the nightly fails until a release (or a build with
 the release recipe) provides the matching pair and `nightly-source.json` names
 it. Update the file in the same change as the catalog.
 
+When the Word pin changes, add the replaced pin to `previousWordPackagePins` in
+`internal/server/craft_apps.go` in the same change.
+`TestEveryReleasedWordPackageKeepsItsDocuments` fails until you do. A Word
+document opens only with the package that wrote it, and while one such package
+is missing no new Word document can be created.
+
 ### Installations without internet access
 
 The two `crewship-craft-*.craftpkg` files are assets of every nightly release,
@@ -191,8 +203,8 @@ cannot publish a release or change the active pins. Promotion requires
 the usual release recipe, reproducibility checks, server and browser gates,
 and a verified signed release for the nightly source.
 
-The active release includes Word, Sheet, CAD and FigCraft. The candidate adds
-PdfCraft and tests the newer workbook operations. Its qualification job
+The active release includes Word, Sheet, CAD, FigCraft and PDF. The candidate
+recipe is the same until the next application update. Its qualification job
 reassembles the five archives, compares both catalogs and package checksums,
 runs the server and agent tests, and opens the editors through the browser gate.
 The release jobs continue to compare their own packages to the committed pins.
@@ -209,6 +221,7 @@ as [the candidate workflow](../../.github/workflows/craft-candidate.yml).
 | PdfCraft | `PDFCRAFT_WASM` |
 | WordCraft | `WORDCRAFT_AGENT_TEST_WASM` |
 | GridCraft | `GRIDCRAFT_ENGINE_WASM` |
+| DeckCraft ([preview](preview/README.md)) | `DECKCRAFT_ENGINE_WASM` |
 
 ```sh
 go test -count=1 -tags real_craft_engines ./internal/craftagent/wordcraft -run '^TestEveryWriteToolKeepsTheRestOfARichDocument$'

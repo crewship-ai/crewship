@@ -21,3 +21,17 @@ func (h *PageHandler) artifactProjectCreationTestOrigin(ctx context.Context, run
 	}
 	return marked, err
 }
+
+// artifactProjectScopedTestOrigin is artifactProjectCreationTestOrigin for a
+// run that needs no typed creation: without one it creates unmarked, but a
+// revoked one refuses.
+func (h *PageHandler) artifactProjectScopedTestOrigin(ctx context.Context, run *artifactRunAuthority) (bool, error) {
+	var revoked int
+	if err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT count(*) FROM artifact_project_message_intents WHERE (run_id=? OR message_id=?) AND revoked_at IS NOT NULL`, run.RunID, run.MessageID).Scan(&revoked); err != nil {
+		return false, err
+	}
+	if revoked != 0 {
+		return false, errArtifactProjectAccess
+	}
+	return h.artifactProjectCreationTestOrigin(ctx, run)
+}

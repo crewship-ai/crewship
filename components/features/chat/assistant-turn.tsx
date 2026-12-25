@@ -36,7 +36,11 @@ import { groupTurnParts } from "./turn-grouping"
 import { useArtifactToolCardsEnabled } from "./artifact-context/projects/artifact-viewer-context"
 import { useSheetRunAudit } from "./artifact-context/sheet/sheet-run-audit"
 import { SheetChatCard } from "./artifact-context/sheet/sheet-chat-card"
+import { isRepairedSheetAttempt } from "./artifact-context/sheet/sheet-tool-result"
+import { CraftCreatedCard, craftCreatedOfTool } from "./artifact-context/craft/craft-created-card"
+import { CraftConfirmationOutcomes } from "./artifact-context/craft/craft-confirmation-outcome"
 import { CraftConfirmationCard, craftConfirmationOfTool } from "./artifact-context/craft/craft-confirmation-card"
+import { ContentRequestCard, contentRequestOfTool } from "./artifact-context/content/content-request-card"
 import { useCraftAgentVersions } from "./artifact-context/craft/use-craft-agent-versions"
 import { useSheetCardsWorkspace } from "./artifact-context/sheet/sheet-panel-context"
 import { ArtifactToolCard, liftArtifactToolNodes, sheetActivityOfTool, sheetRequestKey } from "./artifact-context/projects/artifact-tool-card"
@@ -51,7 +55,7 @@ import {
 import { TurnActivity } from "./turn-activity"
 import { thinkingHeadline } from "@/lib/chat-thinking"
 import { cn } from "@/lib/utils"
-import { visibleAgentText } from "@/lib/chat-text"
+import { joinReplyText, visibleAgentText } from "@/lib/chat-text"
 import { chatTurnStatusNote } from "@/lib/chat-turn-status"
 import { formatCost } from "@/lib/utils/format"
 import { formatDurationMillis } from "@/lib/time"
@@ -539,10 +543,7 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
   const partOrder = new Map(visibleParts.map((part, index) => [part.id, index] as const))
   const orderOf = (part: TurnPart) => partOrder.get(part.id)
   // Collect all text content for copy action
-  const fullText = visibleParts
-    .filter((p) => p.type === "text")
-    .map((p) => p.content)
-    .join("")
+  const fullText = joinReplyText(turn.parts)
 
   // Check if any text part has delegation content
   const hasDelegation = visibleParts.some(
@@ -565,11 +566,16 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
   const turnTools = grouped.flatMap((node) => node.kind === "activity" ? node.tools : [])
   // A craft_call that saved a version reaches the open editor of that document.
   useCraftAgentVersions(turnTools)
-  // A Craft change the person must confirm first (craft_call needs_confirmation) is a card below the activity line.
+  // A Craft change the person must confirm first (craft_call needs_confirmation), or an agent asking to add
+  // content to one of their pages, is a card below the activity line.
   const confirmationCards = workspaceId && agentId && chatId
     ? turnTools.flatMap((t) => {
+        const request = contentRequestOfTool(t.call, t.result)
+        if (request) return [<ContentRequestCard key={`content-${request}`} requestId={request} workspaceId={workspaceId} agentId={agentId} chatId={chatId} />]
+        const created = craftCreatedOfTool(t.call, t.result)
+        if (created) return [<CraftCreatedCard key={`created-${created}`} pageId={created} workspaceId={workspaceId} chatId={chatId} live={turn.isStreaming} />]
         const confirmation = craftConfirmationOfTool(t.call, t.result)
-        return confirmation ? [<CraftConfirmationCard key={`confirm-${confirmation.id}`} confirmation={confirmation} workspaceId={workspaceId} agentId={agentId} chatId={chatId} />] : []
+        return confirmation ? [<CraftConfirmationCard key={`confirm-${confirmation.id}`} confirmation={confirmation} workspaceId={workspaceId} agentId={agentId} chatId={chatId} group={`turn:${turn.id}`} />] : []
       })
     : []
   const nodes = liftArtifactToolNodes(grouped, { projects: artifactCards, sheets: sheetCards || artifactCards })
@@ -577,6 +583,7 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
   const audit = useSheetRunAudit(sheetCards && !turn.isStreaming ? workspaceId : undefined, chatId, turn.runId)
   const auditByRequest = new Map(audit.map(item => [item.requestKey, item]))
   const displayedAudits = new Set<string>()
+  const sheetSteps = nodes.map((node) => node.kind === "artifact" ? sheetActivityOfTool(node.tool) : null)
 
   return (
     <Message from="assistant">
@@ -587,7 +594,8 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
         // artifact card is a result the person needs and stays in place.
         const activity = index === activityAt ? [<TurnActivity key="turn-activity" tools={turnTools} turn={turn} order={orderOf} onCopy={onCopy} />, ...confirmationCards] : null
         if (node.kind === "artifact") {
-          const shown = sheetActivityOfTool(node.tool)
+          const shown = sheetSteps[index]
+          if (isRepairedSheetAttempt(sheetSteps, index)) return activity
           const key = audit.length > 0 ? sheetRequestKey(node.tool.call) : undefined
           const durable = key ? auditByRequest.get(key) : undefined
           if (durable && (shown?.state === "running" || shown?.reason === "engine_failed")) {
@@ -667,6 +675,7 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
         }
       })}
 
+      {!turn.isStreaming && <CraftConfirmationOutcomes group={`turn:${turn.id}`} />}
       <TurnEndNote turn={turn} />
 
       {audit.filter(item => !displayedAudits.has(item.auditId)).map(item =>

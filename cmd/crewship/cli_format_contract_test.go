@@ -207,6 +207,9 @@ var formatContractExempt = map[string]string{
 	"crewship memory show":          "streams a memory blob's raw content to stdout; its own help documents stdout as the raw bytes with status on stderr",
 	"crewship memory versions show": "streams a memory blob's raw content to stdout; its own help documents stdout as the raw bytes with status on stderr",
 
+	// Prints the host's JSON answer as it is, whatever the format flag says.
+	"crewship agent craft create": "always prints the server's JSON answer, the one the craft_create tool gives (agentCraftSend)",
+
 	// A generated document that is already machine-readable.
 	"crewship routine schema": "writes the embedded routine JSON Schema; the document IS the output and it is already valid JSON, so `-f json` has nothing to convert",
 
