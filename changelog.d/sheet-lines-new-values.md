@@ -1,0 +1,1 @@
+- **Deleting rows and changing a value in one call can no longer leave a wrong result unnoticed.** A formula may choose the cell it reads by a value, as in `IF(E1=1,INDEX(A2:A6,3),40)`. The result is now checked with the values the call writes too. What can't be checked is refused, with the advice to send the values first.

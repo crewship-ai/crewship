@@ -190,6 +190,9 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 	}
 	var changed, unsure []string
 	if was != nil {
+		if err := plan.renewed(ctx, engine, was, final); err != nil {
+			return Result{}, err
+		}
 		if changed, unsure, err = plan.results(ctx, was, final); err != nil {
 			return Result{}, err
 		}

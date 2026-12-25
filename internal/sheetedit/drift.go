@@ -173,16 +173,7 @@ func (p Plan) placed(ctx context.Context, engine Engine, was []byte) ([]byte, er
 	count := 0
 	for name, list := range sorted(expected.Cells) {
 		count += len(list)
-		slices.SortFunc(list, func(a, b sheetproof.Cell) int { return cmp.Or(a.Col-b.Col, a.Row-b.Row) })
-		for i := 0; i < len(list); {
-			from, values := list[i], [][]any{}
-			for ; i < len(list) && list[i].Col == from.Col && list[i].Row == from.Row+len(values) && len(values) < maxPlacedRows; i++ {
-				formula, _ := list[i].Value.(sheetproof.Formula)
-				values = append(values, []any{"=" + string(formula)})
-			}
-			at := sheetproof.Area{Col1: from.Col, Row1: from.Row, Col2: from.Col, Row2: from.Row + len(values) - 1}
-			commands = append(commands, Command{ID: "range.setValues", Params: map[string]any{"range": sheetproof.Quoted(name, at.String()), "parse": false, "values": values}})
-		}
+		commands = append(commands, filled(name, list)...)
 	}
 	if len(commands) == 0 {
 		return nil, nil
@@ -199,6 +190,67 @@ func (p Plan) placed(ctx context.Context, engine Engine, was []byte) ([]byte, er
 		return nil, err
 	}
 	return calculated(ctx, engine, made)
+}
+
+// filled writes the cells of one sheet, in runs down each column.
+func filled(sheet string, list []sheetproof.Cell) (commands []Command) {
+	slices.SortFunc(list, func(a, b sheetproof.Cell) int { return cmp.Or(a.Col-b.Col, a.Row-b.Row) })
+	for i := 0; i < len(list); {
+		from, values := list[i], [][]any{}
+		for ; i < len(list) && list[i].Col == from.Col && list[i].Row == from.Row+len(values) && len(values) < maxPlacedRows; i++ {
+			value := list[i].Value
+			if formula, is := value.(sheetproof.Formula); is {
+				value = "=" + string(formula)
+			}
+			values = append(values, []any{value})
+		}
+		at := sheetproof.Area{Col1: from.Col, Row1: from.Row, Col2: from.Col, Row2: from.Row + len(values) - 1}
+		commands = append(commands, Command{ID: "range.setValues", Params: map[string]any{"range": sheetproof.Quoted(sheet, at.String()), "parse": false, "values": values}})
+	}
+	return commands
+}
+
+const renewedAdvice = "Send what is written in a call of its own first, and the rows and columns after it"
+
+// renewed looks at the lines once more, with what the request writes in place of
+// what was there: a formula may choose the cells it reads by a value, and drift saw
+// only the values before. final is the workbook to be saved, calculated.
+func (p Plan) renewed(ctx context.Context, engine Engine, was, final []byte) error {
+	if len(p.alone) == 0 {
+		return nil
+	}
+	param := p.alone[len(p.alone)-1].param
+	cells, why, err := sheetproof.Renewed(ctx, was, final, p.moved, p.Change)
+	if err != nil || len(cells) == 0 {
+		return err
+	}
+	if why != "" {
+		return problem(param, "%s, so it can't be checked what these rows and columns do to the formulas that read it. %s", why, renewedAdvice)
+	}
+	var commands []Command
+	for name, list := range sorted(cells) {
+		commands = append(commands, filled(name, list)...)
+	}
+	if len(commands) > maxPlacedCommands {
+		return problem(param, "too many cells that formulas read are written together with these rows and columns to check it. %s", renewedAdvice)
+	}
+	made, err := engine.Run(ctx, was, commands)
+	var step *StepError
+	if errors.As(err, &step) {
+		return problem(param, "it can't be checked what these rows and columns do with the values this call writes: %s. %s", step.Why, renewedAdvice)
+	}
+	if err != nil {
+		return err
+	}
+	if made, err = calculated(ctx, engine, made); err != nil {
+		return err
+	}
+	err = p.compare(ctx, engine, made)
+	var no *Problem
+	if errors.As(err, &no) {
+		return problem(no.Param, "with the values this call writes, %s %s.", no.Why, renewedAdvice)
+	}
+	return err
 }
 
 // results are the results that differ between the workbook as it was and the one
