@@ -34,6 +34,9 @@ func (c *comparer) sameFormat(x, y int) string { return c.wrongFormat(x, y, ref{
 
 func (c *comparer) sheet(x, y *sheet, want Sheet) {
 	where := "sheet " + strconv.Quote(y.name)
+	if (want.Sort != nil || want.Filter != nil) && !c.arranged(where, x, y, want) {
+		return
+	}
 	if x.attrs != y.attrs {
 		c.add(where, "its attributes differ")
 	}
@@ -608,7 +611,7 @@ func (c *comparer) newSheet(s *sheet) string {
 	}
 	for k, list := range s.rest {
 		switch k {
-		case "sheetViews", "sheetPr", "mergeCells", "drawing", "conditionalFormatting", "dataValidations":
+		case "sheetViews", "sheetPr", "mergeCells", "drawing", "autoFilter", "conditionalFormatting", "dataValidations":
 		default:
 			return "a new sheet with " + k
 		}

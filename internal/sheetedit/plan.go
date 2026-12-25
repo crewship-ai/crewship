@@ -177,6 +177,9 @@ func (r Request) Plan(book sheetproof.Outline, moved map[string][]sheetproof.Mov
 	if err := p.newCharts(); err != nil {
 		return Plan{}, err
 	}
+	if err := p.arrange(); err != nil {
+		return Plan{}, err
+	}
 	for _, t := range p.all {
 		if t.entry != nil && t.entry.deleted {
 			p.do(t.entry.param+".delete", "home.deleteSheet", map[string]any{"sheet": t.before})

@@ -35,6 +35,9 @@ type Sheet struct {
 	// when ChangesCharts is set.
 	Charts        []Chart
 	ChangesCharts bool
+	// Sort and Filter come last, see arrange.go.
+	Sort   *Sort
+	Filter *Filter
 	// Rules are conditional formats, Validations limits on what can be typed.
 	Rules       []Rule
 	Validations []Validation

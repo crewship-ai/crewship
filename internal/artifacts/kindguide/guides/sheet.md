@@ -137,6 +137,15 @@ from another.
 A row right under a table looks like the row above it, number format too. A
 column right beside a table takes the look but not the number format: give
 that in `formats`.
+`filter` shows rows by whole values: `{"range":"A1:D20","show":[{"column":"B",
+"values":["Brno",null]}]}`; null is an empty cell, `{"delete":true}` takes it
+off. Tell the person that the other rows are hidden, not deleted. It takes no
+dates, amounts or conditions such as over 100.
+`sort` goes in a call of its own: `{"range":"A1:D20","header":true,
+"by":[{"column":"C","order":"desc"}]}`. It is refused when a formula, chart or
+name reads the rows, also a total under the list, and when accents, ch or
+hyphens decide the order: programs put such names in different places. Tell
+the person so, and offer another column or to write the rows in order.
 `insert_rows`, `insert_columns`, `delete_rows` and `delete_columns` name rows
 and columns as the sheet has them now; addresses in the rest of the call are
 those after them. Rows put in right under the last item and right above its
