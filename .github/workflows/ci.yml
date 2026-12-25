@@ -180,12 +180,18 @@ jobs:
   # reaches main, and CI Result rejects a reduced plan on any other event.
   # To opt a PR in, add `full-ci` and push (re-runs reuse the old payload).
   changes:
+    permissions:
+      contents: read
+      actions: read
+      statuses: read
     name: CI change plan
     runs-on: ubuntu-latest
     timeout-minutes: 6
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
     outputs:
+      reuse_ui: ${{ steps.queue.outputs.reuse_ui }}
+      reuse_go: ${{ steps.queue.outputs.reuse_go }}
       migration_lint: ${{ steps.migration_lint.outcome }}
       code: ${{ steps.plan.outputs.code }}
       go: ${{ steps.plan.outputs.go }}
@@ -202,6 +208,12 @@ jobs:
           persist-credentials: false
       - id: plan
         run: python3 scripts/ci/plan.py
+      - name: Check merge queue coverage for this main commit
+        id: queue
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/plan.py --plan-reuse
 
       # Fail before fan-out on a changed registry, sibling Go helper or lint
       # tool. Compare the checked-out merge result with the exact event base.
@@ -928,7 +940,7 @@ jobs:
   # or live providers; the runner verifies named test execution, not only exit 0.
   managed-environments:
     needs: [merge-conflict-markers, changes]
-    if: needs.changes.outputs.go == 'true'
+    if: needs.changes.outputs.go == 'true' && needs.changes.outputs.reuse_go == ''
     name: Managed environment Docker conformance
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1114,7 +1126,7 @@ jobs:
   # the restricted member shell (#2861 part 1).
   playwright-pr:
     needs: [merge-conflict-markers, changes, binary]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.reuse_ui == ''
     name: Playwright PR subset
     runs-on: ubuntu-latest
     # Keep the original 40 minutes for browser checks plus 20 for restore.
@@ -1523,7 +1535,7 @@ jobs:
   mooring-actual:
     name: Mooring ALL actual native SQL and HTTP/WS cases
     needs: [merge-conflict-markers, changes]
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true' && needs.changes.outputs.reuse_ui == ''
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -1762,7 +1774,7 @@ jobs:
 
   frontend-test-types:
     needs: [merge-conflict-markers, changes]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.reuse_ui == ''
     name: Frontend test types and artifact security
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1796,7 +1808,7 @@ jobs:
 
   frontend-test-shards:
     needs: [merge-conflict-markers, changes]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.reuse_ui == ''
     name: Frontend Test (partition ${{ matrix.shard }})
     runs-on: ubuntu-latest
     strategy:
@@ -1844,7 +1856,7 @@ jobs:
 
   frontend-test:
     needs: [changes, frontend-test-types, frontend-test-shards]
-    if: always() && needs.changes.outputs.code == 'true'
+    if: always() && needs.changes.outputs.code == 'true' && needs.changes.outputs.reuse_ui == ''
     name: Frontend Test
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -2393,7 +2405,7 @@ jobs:
   cli-subprocess-race:
     name: CLI subprocess race boundaries
     needs: [merge-conflict-markers, changes]
-    if: needs.changes.outputs.go == 'true' && needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.go == 'true' && needs.changes.outputs.full == 'true' && needs.changes.outputs.reuse_go == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -2504,7 +2516,7 @@ jobs:
 
   go-race:
     needs: [merge-conflict-markers, changes]
-    if: needs.changes.outputs.go == 'true' && needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.go == 'true' && needs.changes.outputs.full == 'true' && needs.changes.outputs.reuse_go == ''
     name: Go Race (shard ${{ matrix.shard }})
     strategy:
       fail-fast: false
@@ -3425,6 +3437,10 @@ jobs:
   # `.github/workflows/e2e-devcontainer.yml`, triggered nightly + on demand
   # via `gh workflow run e2e-devcontainer.yml`.
   result:
+    permissions:
+      contents: read
+      actions: read
+      statuses: read
     name: CI Result
     if: always()
     needs: [release-rehearsal, image, changes, mooring, mooring-actual, docs-inventory, go-parity, frontend-parity, merge-conflict-markers, shell, frontend, frontend-test-types, frontend-test-shards, frontend-test, binary, go, go-test, go-race, go-race-backup, go-race-cli-shards, go-race-cli, cli-subprocess-race, go-race-api-template, go-race-api-shards, go-race-api, go-platforms, go-lint, go-shuffle, managed-environments, harness-pr, cli-command-smoke, onboarding-default-boots, pages-apps, playwright-pr, onboarding-journey, craft-package, craft-packages-build, craft-packages, craft-concurrency, craft-demo]
@@ -3455,6 +3471,7 @@ jobs:
       - name: Require every planned check
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/verdict.py
 
   release-rehearsal:
