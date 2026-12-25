@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -64,8 +66,8 @@ func TestPublicAccountResetRequiresBothLines(t *testing.T) {
 	}
 }
 
-func TestPublicAccountResetRefusesRedirectAndRedactsErrors(t *testing.T) {
-	for _, status := range []int{307, 400, 500} {
+func TestPublicAccountResetRedactsErrors(t *testing.T) {
+	for _, status := range []int{400, 500} {
 		stub := covSetupCli5(t)
 		stub.OnPost("/api/v1/auth/reset", clitest.JSONResponse(status, map[string]string{"error": "private-token"}))
 		out, err := runPublicCommand(t, authResetCmd, "private-token\nprivate-password\n")
@@ -73,5 +75,23 @@ func TestPublicAccountResetRefusesRedirectAndRedactsErrors(t *testing.T) {
 			t.Fatal("expected a safe error")
 		}
 		checkAnonymousCall(t, stub)
+	}
+}
+
+func TestPublicAccountResetRefusesRedirect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/auth/reset" {
+			t.Error("followed a redirect with reset credentials")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		http.Redirect(w, r, "/unexpected", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	covSetupCli10(t, server.URL)
+	flagServer = server.URL
+	out, err := runPublicCommand(t, authResetCmd, "private-token\nprivate-password\n")
+	if err == nil || !strings.Contains(err.Error(), "direct server URL") || out != "" {
+		t.Fatal("expected a direct URL requirement")
 	}
 }
