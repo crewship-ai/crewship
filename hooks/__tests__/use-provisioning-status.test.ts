@@ -400,6 +400,18 @@ describe("useProvisioningStatus", () => {
     ])
   })
 
+  it("uses the actual step reported by the terminal failure", async () => {
+    mockFetch.mockImplementation(singleCrewBuilding())
+    const { result } = renderHook(() => useProvisioningStatus("ws-setup"))
+    await act(async () => { await flushAsync() })
+    act(() => {
+      realtimeCallbacks["provision.event"]?.({
+        payload: { crew_id: "c1", step: "provision.failed", status: "failed", detail: "post_create" },
+      })
+    })
+    expect(result.current.detail[0].failedStep).toBe("post_create")
+  })
+
   it("records failedStep from a per-feature install failure", async () => {
     mockFetch.mockImplementation(singleCrewBuilding())
     const { result } = renderHook(() => useProvisioningStatus("ws-fstep"))
@@ -411,6 +423,11 @@ describe("useProvisioningStatus", () => {
       })
     })
     expect(result.current.detail[0].status).toBe("failed")
+    act(() => {
+      realtimeCallbacks["provision.event"]?.({
+        payload: { crew_id: "c1", step: "provision.failed", status: "failed", detail: "feature_install" },
+      })
+    })
     expect(result.current.detail[0].failedStep).toBe("ansible")
     expect(result.current.detail[0].error).toBe("install.sh exit 1")
   })
