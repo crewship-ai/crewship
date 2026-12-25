@@ -9,6 +9,8 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -462,6 +464,55 @@ func TestBackupDownloadRunE_ForceOverwrites(t *testing.T) {
 	got, _ := os.ReadFile(dest)
 	if string(got) != "new" {
 		t.Errorf("dest = %q, want overwritten %q", got, "new")
+	}
+}
+
+func TestBackupDownloadRunE_InterruptedForcePreservesOriginal(t *testing.T) {
+	stub := clitest.NewStubServer()
+	defer stub.Close()
+	covSetupCli6(t, stub)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, "incomplete")
+	}))
+	defer srv.Close()
+	cliCfg.Server = srv.URL
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "bundle")
+	if err := os.WriteFile(dest, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	covSetFlagCli6(t, backupDownloadCmd, "out", dest)
+	covSetFlagCli6(t, backupDownloadCmd, "force", "true")
+	if err := backupDownloadCmd.RunE(backupDownloadCmd, []string{"bundle"}); err == nil || !strings.Contains(err.Error(), "unexpected EOF") {
+		t.Fatalf("interrupted transfer: %v", err)
+	}
+	if got, err := os.ReadFile(dest); err != nil || string(got) != "original" {
+		t.Fatalf("original damaged: %q, %v", got, err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatalf("temporary output left behind: %v %v", files, err)
+	}
+}
+
+func TestBackupDownloadRunE_JSONReceipt(t *testing.T) {
+	stub := clitest.NewStubServer()
+	defer stub.Close()
+	covSetupCli6(t, stub)
+	stub.OnGet("/api/v1/admin/backups/download", clitest.TextResponse(200, "bundle"))
+	dest := filepath.Join(t.TempDir(), "backup.bin")
+	covSetFlagCli6(t, backupDownloadCmd, "out", dest)
+	flagFormat = "json"
+	out, err := covCaptureStdoutCli6(t, func() error { return backupDownloadCmd.RunE(backupDownloadCmd, []string{"bundle"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt struct {
+		Path  string
+		Bytes int64
+	}
+	if err := json.Unmarshal([]byte(out), &receipt); err != nil || receipt.Path != dest || receipt.Bytes != 6 {
+		t.Fatalf("receipt %q: %v", out, err)
 	}
 }
 

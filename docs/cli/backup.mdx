@@ -129,8 +129,10 @@ crewship backup download /var/crewship/backups/bundle.tar.zst --out ~/restores/b
 | `--out` | `string` | basename of source | Output file path. |
 | `--force` | `bool` | `false` | Overwrite the output file if it already exists. Without this flag the command refuses to clobber, since a bundle is the only authoritative copy of a workspace at that point in time. |
 
-The endpoint sends `no-store`/`no-cache` headers and a half-written
-file is removed on copy failure — partial bundles never land on disk.
+The endpoint sends `no-store`/`no-cache` headers. The CLI writes to a temporary
+file in the destination directory. Even with `--force`, an interrupted
+transfer leaves an existing backup in place. Reserve space for both files.
+With `--format json`, a successful download reports `path` and `bytes`.
 
 An **instance bundle** (from `crewship admin instance backups run --scope
 instance`, or a Complete recovery plan) belongs to no workspace, so the
