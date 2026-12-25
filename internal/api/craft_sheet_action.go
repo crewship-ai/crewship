@@ -78,10 +78,17 @@ func (a sheetActionRequest) plan() (sheetedit.Request, error) {
 	return sheetedit.Parse(raw, CraftAgentFormulaRefusal)
 }
 
+type sheetSortHint struct {
+	Range    string   `json:"range"`
+	Headings []string `json:"headings,omitempty"`
+	Header   bool     `json:"header"`
+}
+
 type sheetActionOffer struct {
-	Version string                       `json:"version"`
-	Sheets  []string                     `json:"sheets"`
-	Actions map[string]sheetActionOption `json:"actions"`
+	SortHints map[string]sheetSortHint     `json:"sortHints,omitempty"`
+	Version   string                       `json:"version"`
+	Sheets    []string                     `json:"sheets"`
+	Actions   map[string]sheetActionOption `json:"actions"`
 }
 
 type sheetActionOption struct {
@@ -254,12 +261,16 @@ func (d *craftNativeDocumentsHTTP) sheetAction(w http.ResponseWriter, r *http.Re
 	}
 	if !post {
 		sheets := []string{}
+		hints := make(map[string]sheetSortHint)
 		if reason == "" {
 			book, err := sheetproof.Read(ctx, f.Content)
 			if err == nil && book.Fixed == "" {
 				for _, sheet := range book.Sheets {
 					if !sheet.Hidden && !sheet.Locks.On {
 						sheets = append(sheets, sheet.Name)
+						if area, labels, header := sheet.SortHint(); area.Row1 > 0 {
+							hints[sheet.Name] = sheetSortHint{Range: area.String(), Headings: labels, Header: header}
+						}
 					}
 				}
 			}
@@ -271,7 +282,7 @@ func (d *craftNativeDocumentsHTTP) sheetAction(w http.ResponseWriter, r *http.Re
 		for _, name := range sheetLineActions {
 			actions[name] = sheetActionOption{Available: reason == "", Reason: reason}
 		}
-		writeJSON(w, 200, sheetActionOffer{Version: strconv.FormatInt(state.LatestVersion, 10), Actions: actions, Sheets: sheets})
+		writeJSON(w, 200, sheetActionOffer{SortHints: hints, Version: strconv.FormatInt(state.LatestVersion, 10), Actions: actions, Sheets: sheets})
 		return
 	}
 	if reason != "" {

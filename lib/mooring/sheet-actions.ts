@@ -11,7 +11,12 @@ export type SortKey = { column: string; order: "asc" | "desc" }
 export type SortAction = { action: "sort"; sheet: string; range: string; header: boolean; language: "cs" | "sk" | "en"; by: SortKey[] }
 export type SheetAction = SortAction | { action: Exclude<LineAction, "sort">; sheet: string; range: string; count?: number } | { action: "undo"; undoOf: string }
 export type SheetActionReceipt = { version: string; baseVersion: string; contentHash: string; operationId: string }
-export type SheetActions = { version: string; sheets: string[]; actions: Record<LineAction, { available: boolean; reason: string }> }
+export function browserSortLanguage(locale: string): SortAction["language"] | "" {
+  const language = locale.toLowerCase().split("-")[0]
+  return language === "cs" || language === "sk" || language === "en" ? language : ""
+}
+
+export type SheetActions = { sortHints?: Record<string, { range: string; headings?: string[]; header: boolean }>; version: string; sheets: string[]; actions: Record<LineAction, { available: boolean; reason: string }> }
 
 export function offeredActions(data: SheetActions): boolean {
   return Array.isArray(data?.sheets) && data.sheets.length > 0 && data.sheets.every(name=>typeof name==="string") &&

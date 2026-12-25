@@ -1,7 +1,8 @@
 import * as React from "react"
 import { CreateSurface, CreateSurfaceBody, CreateSurfaceHeader } from "@/components/layout/create-surface"
 import { Button } from "@/components/ui/button"
-import { lineActions, type LineAction, type SheetActions, type SheetAction, type SheetActionReceipt, type SortKey, type SortAction } from "@/lib/mooring/sheet-actions"
+import { columnName } from "@/lib/workbooks/snapshot"
+import { browserSortLanguage, lineActions, type LineAction, type SheetActions, type SheetAction, type SheetActionReceipt, type SortKey, type SortAction } from "@/lib/mooring/sheet-actions"
 
 export function SheetLineActions({offer, disabled, undo, apply}:{
   offer: SheetActions
@@ -23,6 +24,19 @@ export function SheetLineActions({offer, disabled, undo, apply}:{
   const target=range.trim().toUpperCase()
   const area=/^([A-Z]{1,3})([1-9]\d{0,6}):([A-Z]{1,3})([1-9]\d{0,6})$/.exec(target)
   const columnIndex=(s:string)=>Array.from(s).reduce((n,c)=>26*n+c.charCodeAt(0)-64,0)
+  const first=area?columnIndex(area[1]):0
+  const last=area?columnIndex(area[3]):0
+  const columns=sorting&&first>0&&last<=16384?Array.from({length:last-first+1},(_,i)=>columnName(first+i-1)):[]
+  const hint=offer.sortHints?.[sheet]
+  const labels=header==="yes"&&hint?.range===target?hint.headings:undefined
+  function reset(nextSheet:string,nextAction:LineAction){
+    const suggestion=nextAction==="sort"?offer.sortHints?.[nextSheet]:undefined
+    setRange(suggestion?.range??"")
+    setHeader(suggestion?.header?"yes":"")
+    setLanguage(browserSortLanguage(navigator.language))
+    setKeys([{column:"",order:"asc"}])
+    setConfirmed(false)
+  }
   const valid=sorting?Boolean(area&&header&&language&&Number(area[4])<=1048576&&
     Number(area[4])-Number(area[2])>=(header==="yes"?2:1)&&columnIndex(area[3])<=16384&&
     new Set(keys.map(k=>k.column)).size===keys.length&&keys.every(k=>/^[A-Z]{1,3}$/.test(k.column)&&
@@ -34,7 +48,7 @@ export function SheetLineActions({offer, disabled, undo, apply}:{
   const run=(command:SheetAction)=>{setOpen(false);void apply(command,offer.version)}
   return <>
     <Button size="sm" variant="outline" className="coarse:min-h-12" disabled={disabled}
-      onClick={()=>{setRange("");setConfirmed(false);setOpen(true)}}>Rows &amp; columns</Button>
+      onClick={()=>{reset(sheet,action);setOpen(true)}}>Rows &amp; columns</Button>
     <CreateSurface open={open} onOpenChange={setOpen} size="sm" ariaLabel="Rows and columns">
       <CreateSurfaceHeader title="Rows and columns" onClose={()=>setOpen(false)}/>
       <CreateSurfaceBody>
@@ -48,14 +62,18 @@ export function SheetLineActions({offer, disabled, undo, apply}:{
           if(!insert&&!confirmed){setConfirmed(true);return}
           run({action,sheet,range:target,...(insert?{count:Number(count)}:{})})
         }}>
-          <label>Sheet<select className={field} value={sheet} onChange={e=>{setSheet(e.target.value);setConfirmed(false)}}>
+          <label>Sheet<select className={field} value={sheet} onChange={e=>{setSheet(e.target.value);if(sorting)reset(e.target.value,action);setConfirmed(false)}}>
             {offer.sheets.map(name=><option key={name}>{name}</option>)}
           </select></label>
-          <label>Action<select className={field} value={action} onChange={e=>{setAction(e.target.value as LineAction);setRange("");setConfirmed(false)}}>
+          <label>Action<select className={field} value={action} onChange={e=>{const next=e.target.value as LineAction;setAction(next);reset(sheet,next)}}>
             {(Object.keys(lineActions) as LineAction[]).map(key=><option key={key} value={key} disabled={!offer.actions[key]?.available}>{lineActions[key]}</option>)}
           </select></label>
           {sorting?<React.Fragment>
-            <label>List range<input className={field} placeholder="A1:D20" value={range} onChange={e=>setRange(e.target.value)}/></label>
+            <label>List range<input className={field} placeholder="A1:D20" value={range} onChange={e=>{
+              setRange(e.target.value)
+              setHeader(hint?.header&&hint.range===e.target.value.trim().toUpperCase()?"yes":"")
+              setKeys([{column:"",order:"asc"}])
+            }}/></label>
             <p>Include every column that should move together. Leave out totals.</p>
             <label>First row<select className={field} value={header} onChange={e=>setHeader(e.target.value)}>
               <option value="">Choose…</option><option value="yes">Keep as headings</option><option value="no">Sort with the data</option>
@@ -64,18 +82,21 @@ export function SheetLineActions({offer, disabled, undo, apply}:{
               <option value="">Choose…</option><option value="cs">Czech</option><option value="sk">Slovak</option><option value="en">English</option>
             </select></label>
             {keys.map((key,i)=><div key={i} className="grid grid-cols-2 gap-2">
-              <label>{i===0?"Sort by column":"Then by column"}<input className={field} placeholder="B" maxLength={3} value={key.column}
-                onChange={e=>setKeys(keys.map((k,j)=>i===j?{...k,column:e.target.value.toUpperCase()}:k))}/></label>
+              <label>{i===0?"Sort by column":"Then by column"}<select className={field} value={key.column} disabled={!columns.length}
+                onChange={e=>setKeys(keys.map((k,j)=>i===j?{...k,column:e.target.value}:k))}>
+                <option value="">Choose…</option>
+                {columns.map((col,index)=><option key={col} value={col}>{labels?.[index]?`${col} – ${labels[index]}`:col}</option>)}
+              </select></label>
               <label>Order<select className={field} value={key.order}
                 onChange={e=>setKeys(keys.map((k,j)=>i===j?{...k,order:e.target.value as SortKey["order"]}:k))}>
                 <option value="asc">Ascending</option><option value="desc">Descending</option>
               </select></label>
             </div>)}
             <div className="flex flex-wrap gap-2">
-              {keys.length<5&&<Button type="button" variant="outline" onClick={()=>setKeys([...keys,{column:"",order:"asc"}])}>Add column</Button>}
+              {keys.length<Math.min(5,columns.length)&&<Button type="button" variant="outline" onClick={()=>setKeys([...keys,{column:"",order:"asc"}])}>Add column</Button>}
               {keys.length>1&&<Button type="button" variant="outline" onClick={()=>setKeys(keys.slice(0,-1))}>Remove last column</Button>}
             </div>
-            {valid&&<p role="status">Sort {target} on “{sheet}” by {keys.map(k=>k.column+(k.order==="asc"?" ↑":" ↓")).join(", ")}. {header==="yes"?"Keep the first row.":"Include the first row."}</p>}
+            {valid&&area&&<p role="status">Sort {area[1]}{Number(area[2])+(header==="yes"?1:0)}:{area[3]}{area[4]} on “{sheet}” by {keys.map(k=>k.column+(k.order==="asc"?" ↑":" ↓")).join(", ")}. {header==="yes"?"Keep the first row.":"Include the first row."}</p>}
           </React.Fragment>:<label>{insert?"Before ":"Delete "}{name}{insert?"":"s"}<input className={field} value={range} inputMode={rows&&insert?"numeric":"text"}
             placeholder={rows?insert?"5":"5 or 5:7":insert?"C":"C or C:E"} onChange={e=>{setRange(e.target.value);setConfirmed(false)}}/></label>}
           {insert&&<label>How many<input className={field} type="number" min={1} value={count} onChange={e=>setCount(e.target.value)}/></label>}

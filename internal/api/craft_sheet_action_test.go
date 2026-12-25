@@ -199,7 +199,7 @@ func TestSheetPersonSort(t *testing.T) {
 			t.Fatalf("invalid sort accepted: %+v", bad)
 		}
 	}
-	if w := s.lineAction(token, gen, "", nil); !bytes.Contains(w.Body.Bytes(), []byte(`"sort":{"available":true`)) {
+	if w := s.lineAction(token, gen, "", nil); !bytes.Contains(w.Body.Bytes(), []byte(`"sort":{"available":true`)) || !bytes.Contains(w.Body.Bytes(), []byte(`"sortHints":{"Sheet1":{"range":"A1:A2","header":false}`)) {
 		t.Fatal(w.Body.String())
 	}
 	if w := s.lineAction(token, gen, "", &a); w.Code != 201 {

@@ -23905,6 +23905,32 @@
             },
             "type": "array"
           },
+          "sortHints": {
+            "additionalProperties": {
+              "additionalProperties": false,
+              "properties": {
+                "header": {
+                  "description": "True only when the first row looks like headings.",
+                  "type": "boolean"
+                },
+                "headings": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "range": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "range",
+                "header"
+              ],
+              "type": "object"
+            },
+            "type": "object"
+          },
           "version": {
             "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
             "maxLength": 19,

@@ -269,7 +269,8 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	}, "sessionId", "enginePin", "baseVersion", "attemptId", "action")
 	schemas["NativeSheetActionReceipt"] = obj(map[string]any{"version": version(false), "baseVersion": version(false), "contentHash": str(), "operationId": str()}, "version", "baseVersion", "contentHash", "operationId")
 	option := obj(map[string]any{"available": map[string]any{"type": "boolean"}, "reason": str()}, "available", "reason")
-	schemas["NativeSheetActions"] = obj(map[string]any{"version": version(false), "sheets": map[string]any{"type": "array", "items": str()}, "actions": obj(map[string]any{"insert_rows": option, "delete_rows": option, "insert_columns": option, "delete_columns": option, "sort": option}, "insert_rows", "delete_rows", "insert_columns", "delete_columns", "sort")}, "version", "sheets", "actions")
+	hint := obj(map[string]any{"range": str(), "headings": map[string]any{"type": "array", "items": str()}, "header": map[string]any{"type": "boolean", "description": "True only when the first row looks like headings."}}, "range", "header")
+	schemas["NativeSheetActions"] = obj(map[string]any{"sortHints": map[string]any{"type": "object", "additionalProperties": hint}, "version": version(false), "sheets": map[string]any{"type": "array", "items": str()}, "actions": obj(map[string]any{"insert_rows": option, "delete_rows": option, "insert_columns": option, "delete_columns": option, "sort": option}, "insert_rows", "delete_rows", "insert_columns", "delete_columns", "sort")}, "version", "sheets", "actions")
 	add("POST", "/action", "NativeSheetActionRequest", "NativeSheetActionReceipt")
 	add("GET", "/action", "", "NativeSheetActions")
 	for _, method := range []string{"GET", "POST"} {

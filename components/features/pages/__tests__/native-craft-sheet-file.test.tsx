@@ -1,3 +1,4 @@
+import {browserSortLanguage} from '@/lib/mooring/sheet-actions'
 import type {NativeDraft} from '@/lib/mooring/native-draft'
 import {NativeSaveError,type NativeSaveRequest} from '@/lib/mooring/single-editor-save'
 import type {NativeDocumentClient} from '@/lib/mooring/native-document-client'
@@ -1107,7 +1108,10 @@ describe('workbook file helpers',()=>{
 
 describe('saving a workbook file',()=>{
  const owned={...vacant,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'1',can_write:true,acquired_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:00:00Z'}
- it.each(['lease','chat','lost response','newer head','bad hash','protected','refused save','open failed','undo','unsaved cell','delete','sort','large output','later cell'])('personal line action with %s',async scenario=>{
+ it('suggests only supported browser languages for sorting',()=>{
+  expect(['cs-CZ','sk-SK','en-GB','de-DE',''].map(browserSortLanguage)).toEqual(['cs','sk','en','',''])
+ })
+ it.each(['lease','chat','lost response' ,'newer head','bad hash','protected','refused save','open failed','undo','unsaved cell','delete','sort','large output','later cell'])('personal line action with %s',async scenario=>{
   entries.touched=[];opened.calculated=true;realtimeCapabilities=true
   let version='3'
   const bytes=scenario==='large output'?new Uint8Array(8*1024*1024+1):new Uint8Array([0x50,0x4b,3,4,8])
@@ -1115,7 +1119,7 @@ describe('saving a workbook file',()=>{
   const writes:unknown[]=[]
   lineHandler=async(_gen,_signal,request)=>{
    if(!request&&version==='4'&&scenario==='large output')return Response.json({version,sheets:[],actions:{}})
-   if(!request)return Response.json({version,sheets:['Data'],actions:{sort:{available:scenario==='sort'},insert_rows:{available:scenario!=='protected'},delete_columns:{available:scenario==='delete'}}})
+   if(!request)return Response.json({version,sheets:['Data','Other'],sortHints:{Data:{range:'A1:D20',header:true,headings:['Name','Tržby','City','Group']}},actions:{sort:{available:scenario==='sort'},insert_rows:{available:scenario!=='protected'},delete_columns:{available:scenario==='delete'}}})
    if(typeof request!=='string'){
     writes.push(request)
     if(request.action==='undo'){
@@ -1151,7 +1155,19 @@ describe('saving a workbook file',()=>{
   if(scenario==='sort'){
    const change=(name:string,value:string)=>fireEvent.change(screen.getByLabelText(name),{target:{value}})
    change('Action','sort')
+   expect(screen.getByLabelText('List range')).toHaveValue('A1:D20')
+   expect(screen.getByLabelText('First row')).toHaveValue('yes')
+   expect(screen.getByLabelText('Language of the data')).toHaveValue('en')
+   expect(screen.getByRole('option',{name:'B – Tržby'})).toBeInTheDocument()
+   expect(writes).toHaveLength(0)
+   change('Sheet','Other')
+   expect(screen.getByLabelText('List range')).toHaveValue('')
+   expect(screen.getByLabelText('First row')).toHaveValue('')
+   change('Sheet','Data')
+   change('List range','a2:d20')
+   expect(screen.getByLabelText('First row')).toHaveValue('')
    change('List range','a1:d20')
+   change('First row','')
    change('Sort by column','B')
    const submit=screen.getByText('Save and sort')
    expect(submit).toBeDisabled()
@@ -1163,8 +1179,8 @@ describe('saving a workbook file',()=>{
    expect(submit).toBeDisabled()
    change('Then by column','E')
    expect(submit).toBeDisabled()
-   change('Then by column','c')
-   expect(screen.getByText(/Sort A1:D20/)).toBeVisible()
+   change('Then by column','C')
+   expect(screen.getByText(/Sort A2:D20/)).toBeVisible()
    fireEvent.click(submit);await settle(2000)
    expect(writes).toHaveLength(1)
    expect(writes[0]).toMatchObject({baseVersion:'3',action:'sort',sheet:'Data',range:'A1:D20',header:true,language:'cs',by:[{column:'B',order:'desc'},{column:'C',order:'asc'}]})
