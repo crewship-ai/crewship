@@ -114,6 +114,12 @@ func (p *pkg) tar(t *testing.T) []byte {
 
 func TestInstallVerifiesAndServesAPackage(t *testing.T) {
 	p := newPkg(t)
+	editorName := p.manifest.Component.Editor.Digest + "/web.wasm"
+	path := "wordcraft/editor/" + editorName + ".zst"
+	raw := []byte("browser wasm")
+	p.files[path] = compress(t, raw)
+	editorFiles := &p.manifest.Component.Editor.Files
+	*editorFiles = append(*editorFiles, File{Path: path, SHA256: digest(raw), Size: int64(len(raw))})
 	store := Store{Root: t.TempDir()}
 	pin := p.pin(t)
 	if _, err := store.Open(pin); !errors.Is(err, ErrNotInstalled) {
@@ -136,6 +142,19 @@ func TestInstallVerifiesAndServesAPackage(t *testing.T) {
 		t.Fatalf("notice outside licenses: %v", err)
 	}
 	editor := inst.EditorPackages()
+	source := editor.(interface{ OpenEditorZstd(string) (fs.File, error) })
+	stream, err := source.OpenEditorZstd(editorName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compressed, err := io.ReadAll(stream)
+	stream.Close()
+	if err != nil || !bytes.Equal(compressed, p.files[path]) {
+		t.Fatalf("installed editor encoding differs: %v", err)
+	}
+	if _, err := source.OpenEditorZstd("wordcraft/engine.wasm"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("exposed the server engine")
+	}
 	if b, err := fs.ReadFile(editor, strings.Repeat("e", 64)+"/index.html"); err != nil || string(b) != indexBytes {
 		t.Fatalf("editor %q %v", b, err)
 	}

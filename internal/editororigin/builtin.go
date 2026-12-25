@@ -19,8 +19,9 @@ func (h *Handler) loadCompiledPackages() error {
 	return h.loadPackages(compiledPackages, "packages")
 }
 
-// loadPackages copies verified bytes into the handler; it retains no filesystem
-// or lazy reader. The caller supplies only immutable release-owned packages.
+// loadPackages snapshots verified files. A package may also supply an
+// optional compressed representation on the first zstd request.
+// The caller supplies only immutable release-owned packages.
 func (h *Handler) loadPackages(source fs.FS, root string) error {
 	entries, err := fs.ReadDir(source, root)
 	if err != nil {
@@ -45,6 +46,21 @@ func (h *Handler) loadPackages(source fs.FS, root string) error {
 		})
 		if err != nil {
 			return err
+		}
+		if source, ok := source.(interface{ OpenEditorZstd(string) (fs.File, error) }); ok {
+			for name, f := range files {
+				if f.contentType == wasmType && f.encoded != nil {
+					filename := path.Join(root, digest, name)
+					f.encoded.zstd.packaged = func(body []byte) []byte {
+						stream, err := source.OpenEditorZstd(filename)
+						if err != nil {
+							return nil
+						}
+						defer stream.Close()
+						return verifiedZstd(stream, body)
+					}
+				}
+			}
 		}
 		loaded := h.newBundle(files)
 		h.mu.Lock()

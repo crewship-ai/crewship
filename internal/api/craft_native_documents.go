@@ -65,6 +65,13 @@ func newCraftNativeDocumentsHTTP(h *craftNativeHTTP, applications map[string]cra
 	}
 	d := &craftNativeDocumentsHTTP{human: h, applications: profiles, profiles: map[string]CraftNativeDocumentProfile{}, retainedWord: map[craftNativeDocumentPin]qualifiedNativeDocumentProfile{}}
 	if h != nil {
+		h.editorCode = func(app string, pin craftNativeDocumentPin) string {
+			profile, ok := d.resolveDocument(app, pin)
+			if !ok {
+				return ""
+			}
+			return profile.application.EditorCode
+		}
 		h.released = func(scope mooring.EditLeaseScope, app string) { d.previews.editingEnded(scope, app) }
 	}
 	return d

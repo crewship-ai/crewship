@@ -216,7 +216,11 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
     }, { once: true, capture: true }))
     await open.click()
     try {
-      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", lostVersion!, { timeout: 30_000 })
+      // The panel exposes a version only after the host verifies the reopened
+      // document. Check the first ready version instead of polling for a match.
+      await expect(panel).toHaveAttribute("data-version", /.+/, { timeout: 30_000 })
+      expect(await panel.getAttribute("data-version")).toBe(lostVersion)
+      expect(await panel.getByTestId("sheet-panel-state").getAttribute("data-version")).toBe(lostVersion)
     } finally {
       // Consecutive milliseconds from click to snapshot response end, ready,
       // opened and the version badge. Missing intervals are -1. No URLs or data.

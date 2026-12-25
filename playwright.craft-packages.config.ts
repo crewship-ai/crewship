@@ -11,8 +11,15 @@ if (shard && shard !== "editors" && shard !== "concurrency") {
 // Keep stateful files intact. Every new file goes to editors by default.
 const concurrency = /[\\/]e2e[\\/]craft-packages[\\/]sheet-concurrency\.spec\.ts$/
 
+const part = process.env.CRAFT_EDITOR_PART
+if (part && (shard !== "editors" || !["main", "foreign"].includes(part))) {
+  throw new Error("Unknown editor partition")
+}
+const foreign = /[\\/]e2e[\\/]craft-packages[\\/]foreign-file-[^/\\]+\.spec\.ts$/
+
 export default defineConfig({
   ...(shard === "concurrency" ? { testMatch: concurrency } : shard === "editors" ? { testIgnore: concurrency } : {}),
+  ...(part === "foreign" ? { testMatch: foreign } : part === "main" ? { testIgnore: [concurrency, foreign] } : {}),
   testDir: "./e2e/craft-packages",
   fullyParallel: false,
   forbidOnly: !!process.env.CI,

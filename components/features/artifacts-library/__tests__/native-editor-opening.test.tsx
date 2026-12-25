@@ -142,3 +142,50 @@ it("keeps the opening message off the top of a drawn preview", () => {
   expect(screen.getByRole("status")).toHaveClass("bottom-3")
   expect(screen.getByRole("status")).toHaveTextContent("Opening…")
 })
+
+const codePath = (digest: string) => `/_editor/b/${digest.repeat(64)}/editor.wasm`
+const credentiallessMissing = !("credentialless" in HTMLIFrameElement.prototype)
+function watchCode() {
+  if (credentiallessMissing) Object.defineProperty(HTMLIFrameElement.prototype, "credentialless", { configurable: true, value: false })
+  const fetchCode = vi.fn(async () => new Response("code"))
+  vi.stubGlobal("fetch", fetchCode)
+  return fetchCode
+}
+afterEach(() => {
+  vi.unstubAllGlobals()
+  if (credentiallessMissing) delete (HTMLIFrameElement.prototype as { credentialless?: boolean }).credentialless
+})
+
+it.each(["gridcraft", "wordcraft"])("prepares %s once after permission while the early open is pending", async application => {
+  const fetchCode = watchCode()
+  const path = codePath(application === "gridcraft" ? "a" : "b")
+  const allowed = { enabled: true, can_edit: true, application, editor_code: path }
+  show()
+  expect(m.start).toHaveBeenCalledOnce()
+  expect(fetchCode).not.toHaveBeenCalled()
+  await answer(allowed)
+  expect(fetchCode).toHaveBeenCalledWith(path, expect.objectContaining({ credentials: "omit" }))
+  cleanup()
+  show()
+  await answer(allowed)
+  expect(fetchCode).toHaveBeenCalledOnce()
+  expect(m.start).toHaveBeenCalledTimes(2)
+  cleanup()
+  show()
+  await answer({ ...allowed, editor_code: codePath(application === "gridcraft" ? "c" : "d") })
+  expect(fetchCode).toHaveBeenCalledTimes(2)
+})
+
+it("ignores denied, waiting, malformed and stale editor hints", async () => {
+  const fetchCode = watchCode()
+  const allowed = { enabled: true, can_edit: true, application: "gridcraft", editor_code: codePath("e") }
+  for (const change of [{ enabled: false }, { can_edit: false }, { editor_state: "preparing" }, { editor_code: "/editor.wasm" }]) {
+    show()
+    await answer({ ...allowed, ...change })
+    cleanup()
+  }
+  show()
+  cleanup()
+  await answer(allowed)
+  expect(fetchCode).not.toHaveBeenCalled()
+})
