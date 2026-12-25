@@ -134,6 +134,8 @@ func TestFiltersThatAreRefused(t *testing.T) {
 		"hidden by hand":    {strings.Replace(column("a", "b", "c"), `<row r="3">`, `<row r="3" hidden="1">`, 1), "", pick("a"), "hidden by hand"},
 		"counts what shows": {column("a", "b", Formula("SUBTOTAL(9,B2:B3)")), "", pick("a"), "counts only rows that show"},
 		"as it is saved":    {column("a", "b", Formula("_xlfn.AGGREGATE(9,5,B2:B3)")), "", pick("a"), "counts only rows that show"},
+		"another prefix":    {column("a", "b", Formula("_xlfn._xlws.AGGREGATE(9,5,B2:B3)")), "", pick("a"), "counts only rows that show"},
+		"its own prefix":    {column("a", "b", Formula("1+_xlws.AGGREGATE(9,5,B2:B3)")), "", pick("a"), "counts only rows that show"},
 		"merged rows":       {column("a", "b", "c"), `<mergeCells count="1"><mergeCell ref="A2:A3"/></mergeCells>`, pick("a"), "merged area"},
 		"no filter to stop": {column("a", "b", "c"), "", Filter{Off: true}, "has no filter"},
 		"one row":           {column("a", "b", "c"), "", Filter{Area: Area{1, 1, 1, 1}}, "at least one row below"},
