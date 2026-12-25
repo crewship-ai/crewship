@@ -286,3 +286,21 @@ func TestMemberInviteReconcilesWithoutReissuing(t *testing.T) {
 		})
 	}
 }
+
+func TestMemberInviteIncompleteCreatedResponse(t *testing.T) {
+	guardCLIState(t)
+	for _, extra := range []string{"", `,"created_user":false`, `,"setup_url":""`, `,"created_user":null,"setup_url":""`, `,"created_user":false,"setup_url":null`} {
+		t.Run(extra, func(t *testing.T) {
+			stub := clitest.NewStubServer()
+			defer stub.Close()
+			setStubCLI(t, stub.URL())
+			path := "/api/v1/workspaces/" + covWS + "/members"
+			stub.OnPost(path+"/provision", clitest.JSONResponse(201, json.RawMessage(`{"email":"alice@example.test","role":"MEMBER"`+extra+"}")))
+			stub.OnGet(path, clitest.JSONResponse(200, json.RawMessage(`[{"email":"alice@example.test","role":"MEMBER"}]`)))
+			err := workspaceMemberInviteCmd.RunE(newFlagCmd(map[string]string{"role": "MEMBER"}, nil), []string{"alice@example.test"})
+			if err == nil || !strings.Contains(err.Error(), "membership and requested role confirmed") || len(stub.CallsFor("GET", path)) != 1 || len(stub.Calls()) != 2 {
+				t.Fatalf("missing reconciliation: %v", err)
+			}
+		})
+	}
+}

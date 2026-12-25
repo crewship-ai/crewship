@@ -639,3 +639,113 @@ func TestChatRetryUsesOriginalSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestChatRetrySerializesThroughCleanup(t *testing.T) {
+	m := versionsSetup(t)
+	setFlag(t, chatAnswerAgainCmd, "agent", "atlas")
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	var first sync.Once
+	var mu sync.Mutex
+	var keys []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			mu.Lock()
+			keys = append(keys, r.Header.Get("Idempotency-Key"))
+			n := len(keys)
+			mu.Unlock()
+			if n == 1 {
+				first.Do(func() { close(entered) })
+				<-release
+			}
+			if n == 2 {
+				http.Error(w, "lost", 502)
+				return
+			}
+		}
+		m.handler().ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	defer unblock()
+	client := cli.NewClient(srv.URL, "token", "cabcdefghijklmnopqrs")
+	run := func() error { return runVersionedChat(chatAnswerAgainCmd, client, "c_abc123", "") }
+	done := make(chan error, 1)
+	go func() { done <- run() }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no POST")
+	}
+	blocked := run()
+	unblock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if blocked == nil || !strings.Contains(blocked.Error(), "lock") {
+		t.Fatalf("concurrent retry reached the server: %v", blocked)
+	}
+	if err := run(); err == nil {
+		t.Fatal("missing uncertainty")
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(keys) != 3 || keys[0] == keys[1] || keys[1] != keys[2] {
+		t.Fatal("lost the next pending attempt")
+	}
+}
+
+func TestChatRetryUnsafeState(t *testing.T) {
+	for _, mode := range []string{"permissions", "broken", "cleanup"} {
+		t.Run(mode, func(t *testing.T) {
+			m := versionsSetup(t)
+			setFlag(t, chatAnswerAgainCmd, "agent", "atlas")
+			var path string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" && mode == "cleanup" {
+					if err := os.Remove(path); err != nil {
+						t.Error(err)
+					}
+					if err := os.Mkdir(path, 0700); err != nil {
+						t.Error(err)
+					}
+					if err := os.WriteFile(filepath.Join(path, "keep"), nil, 0600); err != nil {
+						t.Error(err)
+					}
+				}
+				m.handler().ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			client := cli.NewClient(srv.URL, "token", "cabcdefghijklmnopqrs")
+			var err error
+			path, err = commandAttemptPath(client, "chat", "c_abc123", "answer-again", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "permissions":
+				if runtime.GOOS == "windows" {
+					t.Skip("POSIX mode bits")
+				}
+				if err := os.Chmod(filepath.Dir(path), 0755); err != nil {
+					t.Fatal(err)
+				}
+			case "broken":
+				if err := os.WriteFile(path, []byte("{secret"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = runVersionedChat(chatAnswerAgainCmd, client, "c_abc123", "")
+			if err == nil || strings.Contains(err.Error(), "secret") || mode == "broken" && !strings.Contains(err.Error(), path) {
+				t.Fatalf("missing state error: %v", err)
+			}
+			if mode != "cleanup" && m.call("POST", "/answer-again") != nil {
+				t.Fatal("sent despite unsafe state")
+			}
+		})
+	}
+}

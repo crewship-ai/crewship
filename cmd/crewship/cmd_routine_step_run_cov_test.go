@@ -278,3 +278,55 @@ func TestRoutineStepRunUnknownNeedsConfirmation(t *testing.T) {
 		t.Fatal("confirmation reused after success")
 	}
 }
+
+func TestRoutineStepRunSeparateCredentials(t *testing.T) {
+	t.Setenv("CREWSHIP_CONFIG", filepath.Join(t.TempDir(), "cli-config.yaml"))
+	a := cli.NewClient("https://example.test", "token-A", "cabcdefghijklmnopqrs")
+	b := cli.NewClient(a.BaseURL, "token-B", a.WorkspaceID)
+	calls := 0
+	run := func(c *cli.Client, confirm string) error {
+		_, err := runLiveStep(c, "routine", "publish", confirm, func() (*cli.StepRunResult, error) {
+			calls++
+			if c == a {
+				return nil, &cli.APIError{Status: 502}
+			}
+			return &cli.StepRunResult{StepID: "publish", StepType: "http"}, nil
+		})
+		return err
+	}
+	err := run(a, "")
+	if err == nil {
+		t.Fatal("missing A marker")
+	}
+	_, id, ok := strings.Cut(err.Error(), "--confirm-repeat ")
+	if !ok || id == "" {
+		t.Fatal(err)
+	}
+	if err := run(b, id); err == nil || strings.Contains(err.Error(), id) || calls != 1 {
+		t.Fatal("B could use A confirmation")
+	}
+	if err := run(b, ""); err != nil || calls != 2 {
+		t.Fatal("B was not isolated", err)
+	}
+	if err := run(a, ""); err == nil || !strings.Contains(err.Error(), id) || calls != 2 {
+		t.Fatal("A marker lost")
+	}
+}
+
+func TestRoutineStepRunHostMismatchBeforePost(t *testing.T) {
+	t.Setenv("CREWSHIP_CONFIG", filepath.Join(t.TempDir(), "cli-config.yaml"))
+	c := cli.NewClient("https://example.test", "token", "cabcdefghijklmnopqrs")
+	c.TokenHost = "wrong.test"
+	_, err := runLiveStep(c, "routine", "publish", "", func() (*cli.StepRunResult, error) {
+		return c.WithSinglePost().StepRunRoutine(t.Context(), "routine", "publish", nil, nil, "")
+	})
+	if err == nil || strings.Contains(err.Error(), "unknown") {
+		t.Fatal("local refusal treated as live", err)
+	}
+	_, err = runLiveStep(c, "routine", "publish", "", func() (*cli.StepRunResult, error) {
+		return &cli.StepRunResult{StepID: "publish", StepType: "http"}, nil
+	})
+	if err != nil {
+		t.Fatal("false warning left behind", err)
+	}
+}
