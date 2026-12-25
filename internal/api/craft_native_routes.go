@@ -249,6 +249,10 @@ func (r *Router) registerCraftNativeRoutes() {
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/calculation", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.calculation)))))
 	// openapi: responses 200,400,401,403,404,409,503
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/calculation", roleSelf, d.decideCalculation)
+	// openapi: query attemptId:string; responses 200,400,401,403,404,409,422,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/action", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.sheetAction)))))
+	// openapi: responses 200,201,400,401,403,404,409,413,422,503,507
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/action", roleSelf, d.sheetAction)
 	// openapi: responses 200,401,403,409,413,422,500,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/migrate-workbook", roleSelf, d.migrateWorkbook)
 	// openapi: responses 200,401,403,503
