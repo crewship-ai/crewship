@@ -764,3 +764,42 @@ func TestRealEngineLinesWithTheValuesWritten(t *testing.T) {
 		})
 	}
 }
+
+// A filter changes what SUBTOTAL gives, and that may choose the cell another
+// formula reads. Such a filter is refused, with rows in the same call or alone.
+func TestRealEngineLinesWithAFilter(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	const show, rows = `"filter":{"range":"A1:A6","show":[{"column":"A","values":["k10","k20"]}]}`, `"delete_rows":["4"]`
+	for name, tc := range map[string]struct{ formulas, request, refused string }{
+		"a cell chosen by it":   {`"=SUBTOTAL(103,A2:A6)","=IF(D1<5,INDEX(A2:A6,4),40)"`, `{"sheet":"Sheet1",` + rows + `,` + show + `}`, "'Sheet1'!D1 counts only rows that show"},
+		"in one formula":        {`0,"=IF(SUBTOTAL(103,A2:A6)<5,INDEX(A2:A6,4),40)"`, `{"sheet":"Sheet1",` + rows + `,` + show + `}`, "'Sheet1'!E1 counts only rows that show"},
+		"rows of another sheet": {`"=SUBTOTAL(103,A2:A6)",0`, `{"sheet":"Sheet1",` + show + `},{"sheet":"Other","insert_rows":[{"before":1}]}`, "'Sheet1'!D1 counts only rows that show"},
+		"the filter alone":      {`"=SUBTOTAL(103,A2:A6)",0`, `{"sheet":"Sheet1",` + show + `}`, "'Sheet1'!D1 counts only rows that show"},
+		"written now":           {`0,0`, `{"sheet":"Sheet1",` + rows + `,` + show + `,"cells":[{"at":"D1","values":[["=SUBTOTAL(103,A2:A5)"]]}]}`, "counts only rows that show"},
+		"no such formula":       {`"=COUNTA(A2:A6)","=D1*2"`, `{"sheet":"Sheet1",` + rows + `,` + show + `}`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Code"],["k10"],["k20"],["k30"],["k40"],["k50"]]},{"at":"D1","values":[[`+tc.formulas+`]]}]},{"name":"Other","cells":[{"at":"A1","values":[["=Sheet1!D1"]]}]}]}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = editWorkbook(t, e, made.File, `{"sheets":[`+tc.request+`]}`)
+			if t.Log(err); tc.refused == "" && err != nil || tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
+				t.Errorf("%v, want %q", err, tc.refused)
+			}
+		})
+	}
+	// Taking off a filter that hides rows is one too, when a person wrote the formula since.
+	made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Code"],["k10"],["k20"],["k30"]]}],"filter":{"range":"A1:A4","show":[{"column":"A","values":["k10"]}]}}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := e.Run(t.Context(), made.File, []sheetedit.Command{{ID: "range.setValues", Params: map[string]any{"range": "'Sheet1'!D1", "parse": false, "values": [][]any{{"=AGGREGATE(3,5,A2:A4)"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = editWorkbook(t, e, file, `{"sheets":[{"sheet":"Sheet1","delete_rows":["3"],"filter":{"delete":true}}]}`); err == nil || !strings.Contains(err.Error(), "counts only rows that show") {
+		t.Errorf("taken off: %v", err)
+	}
+}
