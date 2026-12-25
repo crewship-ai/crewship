@@ -48,7 +48,10 @@ export function CraftCreatedCard({ pageId, workspaceId, chatId, live }: { pageId
   const sheet = page?.artifactKind === "sheet" || page?.nativeCraftApplication === "gridcraft"
   // A Sheet made in the live turn opens beside the chat, once; a turn read back from history opens nothing.
   // Every other document opens the same way where the chat has a document panel.
-  const readable = Boolean(page) && !notFound
+  const readable = Boolean(page) && !notFound && !access.deniedStatus
+  useEffect(() => {
+    if (access.deniedStatus) void refetch()
+  }, [access.deniedStatus, refetch])
   useEffect(() => {
     if (!live || !readable || !panel) return
     if (sheet) panel.noteChanged(pageId)
@@ -66,7 +69,7 @@ export function CraftCreatedCard({ pageId, workspaceId, chatId, live }: { pageId
       <Button type="button" size="xs" variant="secondary" onClick={() => void refetch()}>Try again</Button>
     </div>
   }
-  if (!page || notFound) {
+  if (!page || notFound || access.deniedStatus) {
     return <div className={CRAFT_CHAT_CARD} data-testid="craft-created-card-restricted">
       <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-[28%] border bg-muted text-muted-foreground"><Lock className="size-4" /></span>
       <p className="min-w-0 flex-1 truncate text-sm text-muted-foreground">Not available</p>

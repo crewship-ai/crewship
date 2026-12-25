@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { TurnPart } from "@/hooks/use-chat"
@@ -35,7 +35,7 @@ describe("the card of a document the agent created", () => {
   let editsOn = true
   const noteChanged = vi.fn()
   const open = vi.fn(), noteDocument = vi.fn(), openDocument = vi.fn()
-  const show = (live: boolean) => render(<QueryClientProvider client={new QueryClient()}>
+  const show = (live: boolean, client = new QueryClient()) => render(<QueryClientProvider client={client}>
     <SheetPanelProvider value={{ open, noteChanged, noteDocument, openDocument, activePageId: null } as SheetPanelValue} workspaceId="ws"><CraftCreatedCard pageId="page-1" workspaceId="ws" chatId="chat-1" live={live} /></SheetPanelProvider>
   </QueryClientProvider>)
   beforeEach(() => {
@@ -91,6 +91,29 @@ describe("the card of a document the agent created", () => {
     show(true)
     expect(screen.getByText("Not available")).toBeVisible()
     expect(screen.queryByRole("button")).toBeNull()
+  })
+
+  it.each([401, 403, 404])("hides the document and rechecks the page after agent access returns %i", async status => {
+    const client = new QueryClient()
+    const refetch = vi.fn()
+    page.value.refetch = refetch
+    show(false, client)
+    await screen.findByRole("switch")
+    apiFetch.mockResolvedValueOnce(new Response(null, { status }))
+    await act(async () => { await client.refetchQueries() })
+    expect(await screen.findByText("Not available")).toBeVisible()
+    expect(screen.queryByText("Costs")).toBeNull()
+    expect(screen.queryByRole("button")).toBeNull()
+    expect(refetch).toHaveBeenCalledOnce()
+    expect(apiFetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false)
+  })
+
+  it("retries a temporary service error without writing", async () => {
+    apiFetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    show(false)
+    fireEvent.click(await screen.findByRole("button", { name: "Check now" }))
+    expect(await screen.findByRole("switch")).toBeChecked()
+    expect(apiFetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false)
   })
 
   it("shows unknown edit access until a fresh check succeeds", async () => {
