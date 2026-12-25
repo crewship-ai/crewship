@@ -1,1 +1,1 @@
-- **The first chat message now waits for a free build slot.** When a workspace reaches its build limit, the chat shows that setup is queued and sends the saved message automatically once the environment is ready.
+- **The first chat message now waits for a free build slot.** When a workspace reaches its build limit, the chat shows that setup is queued and sends the saved message automatically once the environment is ready. Up to 32 teams per workspace can wait. If the queue is full or the wait expires, chat tells you to try again.

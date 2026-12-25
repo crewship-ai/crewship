@@ -1374,3 +1374,22 @@ ERROR approval request failed private-error
 		t.Fatalf("got %d spans", count)
 	}
 }
+
+func TestFirstMessageBuildQueueFull(t *testing.T) {
+	info := baseInfo()
+	info.DevcontainerConfig = `{"image":"x","features":{"ghcr.io/devcontainers/features/go:1":{}}}`
+	info.CachedImage = ""
+	b, _ := testBridge(t, &capResolver{info: info})
+	enq := &stubEnqueuer{returnError: ErrBuildQueueFull}
+	b.SetProvisioningEnqueuer(enq)
+	var event ws.ChatEvent
+	err := b.HandleChatMessage(t.Context(), "u", "full-chat", "first", func(e ws.ChatEvent) {
+		if e.Type == ws.CrewProvisioningEventType {
+			event = e
+		}
+	})
+	meta, _ := event.Metadata.(map[string]any)
+	if !errors.Is(err, ErrBuildQueueFull) || enq.attachCalled || meta["status"] != "failed" || !strings.Contains(event.Content, "queue is full") || strings.Contains(event.Content, "automatically") {
+		t.Fatalf("expected a refusal without a queued send: %v %+v", err, event)
+	}
+}

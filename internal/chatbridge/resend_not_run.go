@@ -29,6 +29,9 @@ var errResendNoteMissing = fmt.Errorf("%w: not-run note not written yet", ErrRes
 // the chat's previous turn still holds its session (ErrChatSessionBusy).
 const notRunSessionBusyCode = "chat_session_busy"
 
+// ErrBuildQueueFull means no build job was created for this crew.
+var ErrBuildQueueFull = errors.New("The workspace build queue is full. Try again later.")
+
 // ErrEnvironmentMissing marks an enqueue refused because the crew's selected
 // environment image is not on this host. Only an explicit rebuild helps.
 var ErrEnvironmentMissing = errors.New("the crew's environment is missing")

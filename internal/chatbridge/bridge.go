@@ -1462,6 +1462,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			var kept map[string]any
 			missing := errors.Is(enqErr, ErrEnvironmentMissing)
 			note := notRunProvisionReason
+			if errors.Is(enqErr, ErrBuildQueueFull) {
+				note = "Your message was saved but did not run. The workspace build queue is full. Send your message again later."
+			}
 			var noteMeta map[string]any
 			if missing {
 				// The note names the image that was gone, so a chat opened

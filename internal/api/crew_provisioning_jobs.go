@@ -49,6 +49,7 @@ type ProvisionJob struct {
 	adapters          []string             // adapter snapshot used by this build; guarded by mu
 	implicitConfig    bool                 // origin of the effective config for this build attempt
 	waitingForSlot    bool                 // guarded by h.mu until admission
+	slotWaitErr       error                // retained for a message attached after timeout
 	forceRebuild      bool                 // immutable after admission
 	requestGeneration uint64               // requests coalesced since the last reload; guarded by mu
 	builtDefinition   *provisionDefinition // successful final attempt; guarded by mu
@@ -94,6 +95,12 @@ const (
 	maxConcurrentProvisionsPerWorkspace = 32
 	maxProvisionStartsPerMinute         = 120
 )
+
+// Allow one additional batch at the default concurrency. Keep a fixed
+// ceiling on timers and retained messages even if an operator raises it.
+const maxWaitingBuildsPerWorkspace = maxConcurrentProvisionsPerWorkspace
+
+var errBuildWaitExpired = errors.New("No build slot became available in time. Try again.")
 
 // provisionRateLimiter tracks in-flight provisions per workspace and caps the
 // number of starts per sliding 1-minute window. In-memory only; single-instance
@@ -582,6 +589,15 @@ func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspac
 		h.mu.Unlock()
 		return EnqueueResult{}, admissionErr
 	}
+	if admissionErr != nil {
+		// Both coalescing checks have already run. Joining an existing job
+		// is still possible when this workspace cannot accept another crew.
+		if h.waitingByWorkspace[workspaceID] >= maxWaitingBuildsPerWorkspace {
+			h.mu.Unlock()
+			return EnqueueResult{}, chatbridge.ErrBuildQueueFull
+		}
+		h.waitingByWorkspace[workspaceID]++
+	}
 	// Cache bypass belongs to this job. Keep the previous artifact and its
 	// contract until saveProvisionResult publishes a successful replacement.
 	// A failed rebuild must not erase the last usable environment.
@@ -600,7 +616,15 @@ func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspac
 	go func() {
 		defer finish()
 		if admissionErr != nil {
-			if err := h.waitForBuildSlot(workspaceID); err != nil {
+			err := h.waitForBuildSlot(workspaceID)
+			h.mu.Lock()
+			h.waitingByWorkspace[workspaceID]--
+			if h.waitingByWorkspace[workspaceID] == 0 {
+				delete(h.waitingByWorkspace, workspaceID)
+			}
+			job.slotWaitErr = err
+			h.mu.Unlock()
+			if err != nil {
 				h.markJobFailed(job, workspaceID, err)
 				return
 			}
@@ -622,17 +646,17 @@ func (h *ProvisioningHandler) waitForBuildSlot(workspaceID string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	ctx, cancel := context.WithTimeoutCause(ctx, 30*time.Minute, errBuildWaitExpired)
 	defer cancel()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for environment build capacity: %w", ctx.Err())
+			return context.Cause(ctx)
 		case <-ticker.C:
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return context.Cause(ctx)
 			}
 			if err := h.rateLimiter.tryAcquire(workspaceID); !errors.Is(err, ErrRateLimited) {
 				return err
@@ -722,7 +746,10 @@ func (h *ProvisioningHandler) AttachPendingMessage(crewID string, msg chatbridge
 		h.spawnResumeMessage(msg, nil)
 		return true
 	case "failed":
-		buildErr := fmt.Errorf("build failed: %s", job.Error)
+		buildErr := job.slotWaitErr
+		if buildErr == nil {
+			buildErr = fmt.Errorf("build failed: %s", job.Error)
+		}
 		h.mu.Unlock()
 		h.spawnResumeMessage(msg, buildErr)
 		return true
@@ -981,24 +1008,22 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 	}
 	if buildErr != nil {
 		h.clearDeferredResume(pendingMessageKey(msg))
-		h.recordNotRun(msg, fmt.Sprintf("Your message was saved but could not run: the environment build failed (%s). %s", safeBuildDetail(buildErr), buildFailureAdvice(buildErr)))
-		if rejectPendingAsk(fmt.Sprintf("Your message could not run: the environment build failed (%s). %s", safeBuildDetail(buildErr), buildFailureAdvice(buildErr))) {
+		reason := "provisioning_failed"
+		var detail string
+		if errors.Is(buildErr, errBuildWaitExpired) {
+			reason = "build_wait_expired"
+			detail = "no build slot became available in time. Send your message again."
+		} else {
+			detail = fmt.Sprintf("the environment build failed (%s). %s", safeBuildDetail(buildErr), buildFailureAdvice(buildErr))
+		}
+		h.recordNotRun(msg, "Your message was saved but could not run: "+detail)
+		message := "Your message could not run: " + detail
+		if rejectPendingAsk(message) {
 			return
 		}
 		run := h.wsHub.BeginSessionRun(msg.ChatID)
 		defer run.End()
-		// The build itself failed: say so plainly and point at the fix,
-		// rather than leaving the user's original message answered with
-		// silence (the bug this whole mechanism exists to close) or, worse,
-		// a false "done" with nothing having run.
-		run.Emit(ws.ChatEvent{
-			Type: "error",
-			Content: fmt.Sprintf(
-				"Your message could not run: the environment build failed (%s). %s",
-				safeBuildDetail(buildErr), buildFailureAdvice(buildErr),
-			),
-			Metadata: map[string]any{"reason": "provisioning_failed"},
-		})
+		run.Emit(ws.ChatEvent{Type: "error", Content: message, Metadata: map[string]any{"reason": reason}})
 		run.Emit(ws.ChatEvent{Type: "done", Content: ""})
 		return
 	}

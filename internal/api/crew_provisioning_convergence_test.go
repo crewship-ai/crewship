@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -285,5 +286,98 @@ func TestProvisioningRepairDuringFailure(t *testing.T) {
 				t.Fatalf("attempts=%d status=%s error=%s", attempts, job.Status, job.Error)
 			}
 		})
+	}
+}
+
+func TestProvisioningQueueFullStillAcceptsExistingCrew(t *testing.T) {
+	h, ws, crew, _ := resumeTestRig(t, skipCfg)
+	h.rateLimiter.running[ws] = ratelimitcfg.Int(ratelimitcfg.KeyProvMaxConcurrentWS)
+	for i := range maxWaitingBuildsPerWorkspace {
+		id := fmt.Sprintf("waiting-%d", i)
+		seedCrewRow(t, h.db, id, ws, id, id)
+		if res, err := h.EnqueueForCrew(t.Context(), id, ws); err != nil || res.Status != "pending" {
+			t.Fatalf("queue %d: %+v %v", i, res, err)
+		}
+	}
+	if _, err := h.EnqueueForCrew(t.Context(), crew, ws); !errors.Is(err, chatbridge.ErrBuildQueueFull) {
+		t.Errorf("overflow: %v", err)
+	}
+	if res, err := h.EnqueueForCrew(t.Context(), "waiting-0", ws); err != nil || !res.AlreadyRunning {
+		t.Errorf("duplicate rejected while queue full: %+v %v", res, err)
+	}
+	h.Stop()
+	if !waitForBackgroundWork(5 * time.Second) {
+		t.Fatal("waiters did not drain")
+	}
+	if h.jobs[crew] != nil || len(h.waitingByWorkspace) != 0 || len(h.rateLimiter.recentStarts[ws]) != 0 {
+		t.Fatal("overflow published a job, leaked a waiter or consumed a start")
+	}
+}
+
+func TestProvisioningQueueDeletedCrewReleasesPlace(t *testing.T) {
+	h, ws, crew, _ := resumeTestRig(t, skipCfg)
+	fake := newFakeChatResumer()
+	h.chatResumer = fake
+	limit := ratelimitcfg.Int(ratelimitcfg.KeyProvMaxConcurrentWS)
+	h.rateLimiter.running[ws] = limit
+	if _, err := h.EnqueueForCrew(t.Context(), crew, ws); err != nil {
+		t.Fatal(err)
+	}
+	if !h.AttachPendingMessage(crew, chatbridge.PendingChatMessage{UserID: "user-1", ChatID: "deleted-chat", Content: "first"}) {
+		t.Fatal("no pending job")
+	}
+	if _, err := h.db.Exec("UPDATE crews SET deleted_at=CURRENT_TIMESTAMP WHERE id=?", crew); err != nil {
+		t.Fatal(err)
+	}
+	h.rateLimiter.release(ws)
+	if !waitForBackgroundWork(5 * time.Second) {
+		t.Fatal("deleted crew did not drain")
+	}
+	if job := h.jobs[crew]; job.Status != "failed" || job.builtDefinition != nil || fake.callCount() != 0 {
+		t.Fatalf("deleted crew must not build or resume: %+v", job)
+	}
+	if len(h.waitingByWorkspace) != 0 || h.rateLimiter.running[ws] != limit-1 {
+		t.Fatal("waiting place or build slot leaked")
+	}
+}
+
+func TestProvisioningQueueTimeoutOffersRetry(t *testing.T) {
+	h, ws, crew, hub := resumeTestRig(t, skipCfg)
+	rec := &recordingResumer{fakeChatResumer: newFakeChatResumer()}
+	h.chatResumer = rec
+	h.rateLimiter.running[ws] = ratelimitcfg.Int(ratelimitcfg.KeyProvMaxConcurrentWS)
+	ctx, expire := context.WithCancelCause(h.bgCtx)
+	defer expire(nil)
+	h.bgCtx = ctx
+	if _, err := h.EnqueueForCrew(t.Context(), crew, ws); err != nil {
+		t.Fatal(err)
+	}
+	obs := hub.AddObserver("session:waiting-chat", "user-1", 12)
+	defer hub.RemoveObserver("session:waiting-chat", obs)
+	msg := chatbridge.PendingChatMessage{UserID: "user-1", ChatID: "waiting-chat", Content: "first"}
+	msg.Opts.UserMessagePersisted = true
+	msg.Opts.OriginalTriggerMessageID = "first"
+	if !h.AttachPendingMessage(crew, msg) {
+		t.Fatal("missing job")
+	}
+	expire(errBuildWaitExpired)
+	if !waitForBackgroundWork(5 * time.Second) {
+		t.Fatal("wait did not expire")
+	}
+	if len(h.waitingByWorkspace) != 0 || len(h.rateLimiter.recentStarts[ws]) != 0 || h.jobs[crew].Status != "failed" {
+		t.Fatal("expired job consumed capacity")
+	}
+	ev := nextChatEvent(t, obs)
+	if ev.Type != "error" || !strings.Contains(ev.Content, "Send your message again") || strings.Contains(ev.Content, "configuration") {
+		t.Fatalf("wrong timeout event: %+v", ev)
+	}
+	// A send may attach just after the timeout drained the queue.
+	msg.Opts.OriginalTriggerMessageID = "late"
+	if !h.AttachPendingMessage(crew, msg) || !waitForBackgroundWork(5*time.Second) {
+		t.Fatal("late attach not handled")
+	}
+	reasons := rec.reasonList()
+	if len(reasons) != 2 || reasons[0] != reasons[1] || !strings.Contains(reasons[0], "no build slot") || strings.Contains(reasons[0], "build failed") || rec.callCount() != 0 {
+		t.Fatalf("unexpected saved reasons: %v", reasons)
 	}
 }

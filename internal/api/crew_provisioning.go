@@ -44,8 +44,9 @@ type ProvisioningHandler struct {
 	provisioner     *devcontainer.Provisioner
 
 	// In-memory provisioning job state, keyed by crewID. MVP only.
-	mu   sync.RWMutex
-	jobs map[string]*ProvisionJob
+	mu                 sync.RWMutex
+	jobs               map[string]*ProvisionJob
+	waitingByWorkspace map[string]int // guarded by mu, counts jobs waiting for a slot
 
 	// provisionPollInterval is how often EnsureProvisioned polls job state
 	// while blocking a dispatch on a build. 0 means the 2s default; tests set
@@ -191,19 +192,20 @@ func NewProvisioningHandler(
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	h := &ProvisioningHandler{
-		db:             db,
-		logger:         logger,
-		catalogFetcher: catalogFetcher,
-		runtimeFetcher: runtimeFetcher,
-		docker:         docker,
-		provisioner:    provisioner,
-		jobs:           make(map[string]*ProvisionJob),
-		rateLimiter:    newProvisionRateLimiter(),
-		wsHub:          wsHub,
-		bgCtx:          bgCtx,
-		gcWake:         make(chan struct{}, 1),
-		bgCancel:       bgCancel,
-		journal:        noopEmitter{},
+		db:                 db,
+		logger:             logger,
+		catalogFetcher:     catalogFetcher,
+		runtimeFetcher:     runtimeFetcher,
+		docker:             docker,
+		provisioner:        provisioner,
+		jobs:               make(map[string]*ProvisionJob),
+		waitingByWorkspace: make(map[string]int),
+		rateLimiter:        newProvisionRateLimiter(),
+		wsHub:              wsHub,
+		bgCtx:              bgCtx,
+		gcWake:             make(chan struct{}, 1),
+		bgCancel:           bgCancel,
+		journal:            noopEmitter{},
 	}
 	if docker != nil {
 		h.gcClient = docker // *client.Client implements orphanGCClient
