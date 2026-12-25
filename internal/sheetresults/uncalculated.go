@@ -73,6 +73,12 @@ func Reached(ctx context.Context, file []byte, changed []Cell) (func(sheet, ref 
 	return reached(ctx, file, steady, func(string, string) bool { return false }, changed)
 }
 
+// Readers is Reached without the formulas that give another result on every
+// calculation, unless they read one of the cells as well.
+func Readers(ctx context.Context, file []byte, cells []Cell) (func(sheet, ref string) bool, error) {
+	return reached(ctx, file, func(string, bool) bool { return true }, func(string, string) bool { return false }, cells)
+}
+
 func reached(ctx context.Context, file []byte, computed func(formula string, namesComputed bool) bool, without func(sheet, ref string) bool, changed []Cell) (func(sheet, ref string) bool, error) {
 	book, err := openBook(file)
 	if err != nil {

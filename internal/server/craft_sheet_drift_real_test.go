@@ -84,13 +84,13 @@ func TestRealEngineResultsAfterLines(t *testing.T) {
 			continue
 		}
 		ran := time.Since(started)
-		all, unchecked, err := sheetproof.Drift(t.Context(), calculated(base), calculated(made), map[string][]sheetproof.Moved{"Sheet1": {{Lines: c.lines}}})
-		t.Logf("%s: found %v, %d unchecked, the engine took %v and with both calculations %v", c.name, all, unchecked, ran.Round(time.Millisecond), time.Since(started).Round(time.Millisecond))
+		all, err := sheetproof.Drift(t.Context(), calculated(base), calculated(made), nil, map[string][]sheetproof.Moved{"Sheet1": {{Lines: c.lines}}})
+		t.Logf("%s: found %v, the engine took %v and with both calculations %v", c.name, all, ran.Round(time.Millisecond), time.Since(started).Round(time.Millisecond))
 		if err != nil || c.found == "" && len(all) > 0 || c.found != "" && (len(all) == 0 || all[0].At.String() != c.found) {
 			t.Errorf("%s: %v %v, want %q", c.name, all, err, c.found)
 		}
 		// Do the results the engine saves beside the change say the same?
-		if beside, _, err := sheetproof.Drift(t.Context(), base, made, map[string][]sheetproof.Moved{"Sheet1": {{Lines: c.lines}}}); err != nil || len(beside) != len(all) {
+		if beside, err := sheetproof.Drift(t.Context(), base, made, nil, map[string][]sheetproof.Moved{"Sheet1": {{Lines: c.lines}}}); err != nil || len(beside) != len(all) {
 			t.Logf("%s: without calculating again: %v %v", c.name, beside, err)
 		}
 	}
@@ -117,7 +117,7 @@ func TestRealEngineLinesThatChangeResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if all := strings.Join(got.Saved.Changed, "; "); !strings.Contains(all, "'Sheet1'!F5 from 4 to 5") || !strings.HasPrefix(got.Saved.Unchecked, "2 formulas") {
+	if all := strings.Join(got.Saved.Changed, "; "); !strings.Contains(all, "'Sheet1'!F5 from 4 to 5") || !strings.Contains(all, "'Sheet1'!F6 from \"4\" to \"5\"") || got.Saved.Unchecked != "" && !strings.Contains(got.Saved.Unchecked, "'Sheet1'!F2 from ") {
 		t.Errorf("%q, %q", all, got.Saved.Unchecked)
 	}
 	gone, err := editWorkbook(t, e, base, `{"sheets":[{"sheet":"Sheet1","delete_rows":["3"]}]}`)
@@ -240,6 +240,81 @@ func TestRealEngineNoticesAfterTheWholeCall(t *testing.T) {
 }
 
 // A deletion elsewhere does not excuse what a line put in does.
+// Formulas that tell of places are compared with what they must give, and random
+// ones are told of. A result that nothing explains is refused.
+func TestRealEnginePlacesAndRandomNumbers(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","name":"Data","cells":[
+		{"at":"A1","values":[["No","Item","Amount"],["=ROW()-1","a",10],["=ROW()-1","b",20],["=ROW()-1","c",null],["=ROW()-1","d",40]]},
+		{"at":"E1","values":[["=ROWS(A2:A5)"],["=COUNTBLANK(C2:C5)"],["=COLUMN(C1)"],["=INDEX(B1:B5,ROW(A3))"],["=A5*2"]]}]},
+		{"name":"Other","cells":[{"at":"A1","values":[["=1+1"],["=SUM(Data!C2:C5)"],["=Data!A5&\"!\""],[7]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	random, err := e.Run(t.Context(), made.File, []sheetedit.Command{{ID: "range.setValues", Params: map[string]any{"range": "'Other'!C1:C8", "parse": false,
+		"values": [][]any{{"=RAND()"}, {"=IF(FALSE,C1,42)"}, {"=C1*2"}, {"=RAND()"}, {"=RAND()"}, {"=RAND()"}, {"=RAND()"}, {"=RAND()"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		request string
+		want    []string
+	}{
+		"a row in the list": {`{"sheets":[{"sheet":"Data","insert_rows":[{"before":4}]}]}`,
+			[]string{"'Data'!E1 from 4 to 5", "'Data'!E2 from 1 to 2", "'Data'!A5 from 3 to 4", "'Data'!A6 from 4 to 5", "'Data'!E6 from 8 to 10", "'Other'!A3 from \"4!\" to \"5!\""}},
+		"a column before it":        {`{"sheets":[{"sheet":"Data","insert_columns":[{"before":"B"}]}]}`, []string{"'Data'!F3 from 3 to 4"}},
+		"an empty row far below":    {`{"sheets":[{"sheet":"Data","delete_rows":["30"]}]}`, nil},
+		"a row nothing else reads":  {`{"sheets":[{"sheet":"Other","delete_rows":["4"]}]}`, nil},
+		"a row that a total counts": {`{"sheets":[{"sheet":"Data","delete_rows":["2"]}]}`, []string{"'Data'!E1 from 4 to 3", "'Data'!A4 from 4 to 3", "'Other'!A2 from 70 to 60"}},
+	} {
+		got, err := editWorkbook(t, e, random, c.request)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		for _, want := range c.want {
+			if !slices.Contains(got.Saved.Changed, want) {
+				t.Errorf("%s: no %s in %q", name, want, got.Saved.Changed)
+			}
+		}
+		if c.want == nil && len(got.Saved.Changed) > 0 {
+			t.Errorf("%s: %q", name, got.Saved.Changed)
+		}
+		if !strings.Contains(got.Saved.Unchecked, "'Other'!C1 from ") || strings.Contains(got.Saved.Unchecked, "!C2 ") || !strings.HasSuffix(got.Saved.Unchecked, " more") || !strings.Contains(got.Saved.Tell, "not_checked") {
+			t.Errorf("%s: %q, %s", name, got.Saved.Unchecked, got.Saved.Tell)
+		}
+		t.Logf("%s: %q; %s", name, got.Saved.Changed, got.Saved.Unchecked)
+	}
+	// The engine gives another result somewhere it must not, when the lines alone
+	// are put in.
+	for name, c := range map[string]struct{ request, to, cell string }{
+		"beside a deletion":        {`{"sheets":[{"sheet":"Data","delete_rows":["2"]}]}`, "=1+2", "'Other'!A1 from 2 to 3"},
+		"beside an empty row gone": {`{"sheets":[{"sheet":"Data","delete_rows":["30"]}]}`, "=1+2", "'Other'!A1 from 2 to 3"},
+		"a branch not taken":       {`{"sheets":[{"sheet":"Data","insert_rows":[{"before":4}]}]}`, "=3+0*ROW()", "'Other'!A1 from 2 to 3"},
+	} {
+		runs := 0
+		wrong := func(file []byte) []byte {
+			if runs++; runs > 1 {
+				return file
+			}
+			out, err := e.Run(t.Context(), file, []sheetedit.Command{{ID: "range.setValues", Params: map[string]any{"range": "'Other'!A1", "parse": false, "values": [][]any{{c.to}}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		r, err := sheetedit.Parse([]byte(c.request), goapi.CraftAgentFormulaRefusal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var problem *sheetedit.Problem
+		if _, err := r.Apply(t.Context(), resultsEngine{e, wrong, nil}, made.File); !errors.As(err, &problem) || !strings.Contains(problem.Why, c.cell) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestRealEngineDeletionsExcuseNoInsertion(t *testing.T) {
 	e := realSheetEditor(t)
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)

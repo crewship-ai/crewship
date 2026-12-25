@@ -119,7 +119,8 @@ which still leave the new cells out. It names no `SUM(B2,C2)` that stands
 further away, so look at that yourself. Rows and columns that would change a
 result by themselves are refused with the old and the new result.
 `changed_results` lists every result that is another one after the whole call:
-tell the person. A new row right under the heading does not take the look of
+tell the person. `not_checked` names results with the time or random numbers that
+are other ones now. A new row right under the heading does not take the look of
 the list; give it in `formats`. One formula shared by several cells, as Excel
 saves a formula filled down, anywhere in the workbook refuses rows and columns
 in all of it. Delete only what the

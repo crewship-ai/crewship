@@ -66,7 +66,8 @@ type Saved struct {
 	Check []string `json:"check_formulas,omitempty"`
 	// Changed are the results that differ between the workbook before a request
 	// with rows or columns and the one saved.
-	Changed   []string          `json:"changed_results,omitempty"`
+	Changed []string `json:"changed_results,omitempty"`
+	// Unchecked names those of them that depend on the time or random numbers.
 	Unchecked string            `json:"not_checked,omitempty"`
 	Tell      string            `json:"tell,omitempty"`
 	Results   map[string]string `json:"results,omitempty"`
@@ -164,13 +165,13 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 	if err != nil {
 		return Result{}, err
 	}
-	var changed []string
-	if was.file != nil {
-		if changed, err = plan.results(ctx, was.file, final); err != nil {
+	var changed, unsure []string
+	if was != nil {
+		if changed, unsure, err = plan.results(ctx, was, final); err != nil {
 			return Result{}, err
 		}
 	}
-	return Result{File: final, Plan: plan, Saved: saved(plan, after, changed, was.unchecked)}, nil
+	return Result{File: final, Plan: plan, Saved: saved(plan, after, changed, unsure)}, nil
 }
 
 // avoidable is the problem of the request, when that is all that differs.
@@ -194,6 +195,7 @@ const (
 	maxSaidResults = 20
 	maxSaidText    = 60
 	maxSaidTaken   = 6
+	maxSaidUnsure  = 5
 )
 
 func short(s string) string {
@@ -213,7 +215,7 @@ func result(s sheetproof.SheetOutline, col, row int) string {
 	return shown
 }
 
-func saved(plan Plan, book sheetproof.Outline, changed []string, unchecked int) Saved {
+func saved(plan Plan, book sheetproof.Outline, changed, unsure []string) Saved {
 	out := Saved{Checked: "Compared with the saved file: what was asked for is in it and nothing else changed, so do not read it again. Results come from the Sheet engine; whether a formula is the right one is not checked.", Written: plan.Areas}
 	if n := len(plan.Taken); n > maxSaidTaken {
 		out.Format = strings.Join(plan.Taken[:maxSaidTaken], "; ") + fmt.Sprintf("; %d more", n-maxSaidTaken)
@@ -234,8 +236,13 @@ func saved(plan Plan, book sheetproof.Outline, changed []string, unchecked int) 
 	if out.Changed = changed; len(changed) > 0 {
 		out.Tell = strings.TrimSpace(out.Tell + " changed_results compares the workbook before this call with the saved one, all of the call together: tell the person which results changed.")
 	}
-	if unchecked > 0 {
-		out.Unchecked = fmt.Sprintf("%d formulas depend on the current time or random numbers; whether the rows and columns changed their results was not checked", unchecked)
+	if n := len(unsure); n > 0 {
+		more := ""
+		if n > maxSaidUnsure {
+			unsure, more = unsure[:maxSaidUnsure], fmt.Sprintf(" and %d more", n-maxSaidUnsure)
+		}
+		out.Unchecked = "These results depend on the current time or random numbers and are other ones now; whether this call changed them can't be told: " + strings.Join(unsure, ", ") + more
+		out.Tell = strings.TrimSpace(out.Tell + " Tell the person what not_checked says.")
 	}
 	if out.Check = plan.Check; len(out.Check) > 0 {
 		out.Tell = strings.TrimSpace(out.Tell + " Read the formulas in check_formulas and write them again where they now mean other cells; tell the person.")

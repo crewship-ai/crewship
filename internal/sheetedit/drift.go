@@ -1,6 +1,7 @@
 package sheetedit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,32 +11,28 @@ import (
 	"github.com/crewship-ai/crewship/internal/sheetresults"
 )
 
-// before is the workbook as it was, with the results of the engine.
-type before struct {
-	file []byte // nil when nothing was compared
-	// unchecked counts the formulas that depend on the time or random numbers.
-	unchecked int
-}
-
 // drift puts the rows and columns in and takes them away, writes nothing else,
 // and compares every result with the one before. Empty lines change no result;
 // where one changes, a formula reads other cells than it did, for whatever
 // reason. This stands behind the refusals that know the reason.
 //
-// Deleting a value changes results rightly, so then only new errors are refused.
-// Lines put in by the same request are compared without the deletions first.
-func (r Request) drift(ctx context.Context, engine Engine, base []byte, plan Plan) (before, error) {
+// Deleting a value changes the results that may read it rightly, so of those only
+// new errors are refused. Lines put in by the same request are compared without
+// the deletions first.
+//
+// was is the workbook as it was with the results of the engine, nil when nothing
+// was compared.
+func (r Request) drift(ctx context.Context, engine Engine, base []byte, plan Plan) (was []byte, err error) {
 	if len(plan.alone) == 0 {
-		return before{}, nil
+		return nil, nil
 	}
 	if report, err := sheetresults.Scan(base); err != nil || report.Formulas == 0 {
-		return before{}, err
+		return nil, err
 	}
-	was, err := calculated(ctx, engine, base)
+	was, err = calculated(ctx, engine, base)
 	if err != nil {
-		return before{}, err
+		return nil, err
 	}
-	out := before{file: was}
 	puts, deletes := false, false
 	for _, list := range plan.moved {
 		for _, m := range list {
@@ -46,18 +43,17 @@ func (r Request) drift(ctx context.Context, engine Engine, base []byte, plan Pla
 		only := r.puts()
 		book, moved, err := only.shifted(ctx, base)
 		if err != nil {
-			return before{}, err
+			return nil, err
 		}
 		first, err := only.Plan(book, moved)
 		if err != nil {
-			return before{}, err
+			return nil, err
 		}
-		if _, err := first.compare(ctx, engine, was, false); err != nil {
-			return before{}, err
+		if err := first.compare(ctx, engine, was); err != nil {
+			return nil, err
 		}
 	}
-	out.unchecked, err = plan.compare(ctx, engine, was, deletes)
-	return out, err
+	return was, plan.compare(ctx, engine, was)
 }
 
 // puts is the request with nothing but the lines it puts in.
@@ -77,31 +73,40 @@ func (r Request) puts() Request {
 	return out
 }
 
-// compare refuses the plan's lines for a result they change, or with deletes only
-// for an error they make. was is calculated.
-func (p Plan) compare(ctx context.Context, engine Engine, was []byte, deletes bool) (unchecked int, err error) {
+// compare refuses the plan's lines for a result they must not change. was is
+// calculated.
+func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
 	param := p.alone[len(p.alone)-1].param
 	made, err := engine.Run(ctx, was, p.alone)
 	if err != nil {
 		var step *StepError
 		if errors.As(err, &step) && step.Step >= 1 && step.Step <= len(p.alone) {
-			return 0, problem(p.alone[step.Step-1].param, "the engine refused it: %s", step.Why)
+			return problem(p.alone[step.Step-1].param, "the engine refused it: %s", step.Why)
 		}
-		return 0, err
+		return err
 	}
 	// Opened again and calculated from its cells: the engine may have left a
 	// result as it was.
 	now, err := calculated(ctx, engine, made)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	all, unchecked, err := sheetproof.Drift(ctx, was, now, p.moved)
+	wrong, err := sheetproof.Drift(ctx, was, now, nil, p.moved)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	wrong := slices.DeleteFunc(all, func(d sheetproof.Drifted) bool { return !d.Broken && (deletes || d.Placed) })
+	// A result that tells of places, such as a number from ROW, may be right.
+	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return !d.Broken }) {
+		if right, err := p.placed(ctx, engine, was); err != nil {
+			return err
+		} else if right != nil {
+			if wrong, err = sheetproof.Drift(ctx, was, now, right, p.moved); err != nil {
+				return err
+			}
+		}
+	}
 	if len(wrong) == 0 {
-		return unchecked, nil
+		return nil
 	}
 	more := ""
 	if n := len(wrong) - 3; n > 0 {
@@ -115,12 +120,59 @@ func (p Plan) compare(ctx context.Context, engine Engine, was []byte, deletes bo
 		}
 		said += d.String()
 	}
-	return 0, problem(param, "these rows and columns alone would change results: %s%s; the formulas there would read other cells, or it can't be shown that they don't. Change those formulas first, or put the lines in or delete them elsewhere", said, more)
+	return problem(param, "these rows and columns alone would change results: %s%s; the formulas there would read other cells, or it can't be shown that they don't, as with CELL or INDIRECT. Change those formulas first, or put the lines in or delete them elsewhere", said, more)
+}
+
+// maxPlaced is how many formulas placed writes; with more, none is excused.
+const (
+	maxPlaced         = 20_000
+	maxPlacedRows     = 1_000 // in one command
+	maxPlacedCommands = 200
+)
+
+// placed is the workbook was with the formulas of sheetproof.Places in it,
+// calculated: what they and their readers must give after the lines. It is nil
+// when there are none, or the engine does not take them.
+func (p Plan) placed(ctx context.Context, engine Engine, was []byte) ([]byte, error) {
+	cells, err := sheetproof.Places(ctx, was, p.moved)
+	if err != nil {
+		return nil, err
+	}
+	var commands []Command
+	count := 0
+	for name, list := range sorted(cells) {
+		if count += len(list); count > maxPlaced {
+			return nil, nil
+		}
+		slices.SortFunc(list, func(a, b sheetproof.Cell) int { return cmp.Or(a.Col-b.Col, a.Row-b.Row) })
+		for i := 0; i < len(list); {
+			from, values := list[i], [][]any{}
+			for ; i < len(list) && list[i].Col == from.Col && list[i].Row == from.Row+len(values) && len(values) < maxPlacedRows; i++ {
+				formula, _ := list[i].Value.(sheetproof.Formula)
+				values = append(values, []any{"=" + string(formula)})
+			}
+			at := sheetproof.Area{Col1: from.Col, Row1: from.Row, Col2: from.Col, Row2: from.Row + len(values) - 1}
+			commands = append(commands, Command{ID: "range.setValues", Params: map[string]any{"range": sheetproof.Quoted(name, at.String()), "parse": false, "values": values}})
+		}
+	}
+	if len(commands) == 0 || len(commands) > maxPlacedCommands {
+		return nil, nil
+	}
+	made, err := engine.Run(ctx, was, commands)
+	var step *StepError
+	if errors.As(err, &step) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return calculated(ctx, engine, made)
 }
 
 // results are the results that differ between the workbook as it was and the one
-// saved, by the places and the sheet names of the saved one.
-func (p Plan) results(ctx context.Context, was, final []byte) ([]string, error) {
+// saved, by the places and the sheet names of the saved one. unsure are those that
+// depend on the time or a random number, which may be all there is to it.
+func (p Plan) results(ctx context.Context, was, final []byte) (changed, unsure []string, err error) {
 	names, written := map[string]string{}, map[sheetproof.Place]bool{}
 	for _, s := range p.Change.Sheets {
 		if s.From != "" {
@@ -131,11 +183,14 @@ func (p Plan) results(ctx context.Context, was, final []byte) ([]string, error) 
 		}
 	}
 	all, err := sheetproof.Results(ctx, was, final, p.moved, names, func(at sheetproof.Place) bool { return written[at] })
-	var out []string
 	for _, d := range all {
-		out = append(out, d.String())
+		if d.Timed {
+			unsure = append(unsure, d.String())
+		} else {
+			changed = append(changed, d.String())
+		}
 	}
-	return out, err
+	return changed, unsure, err
 }
 
 // calculated is the file with every result calculated by the engine; one that

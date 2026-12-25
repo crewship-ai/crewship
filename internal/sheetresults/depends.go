@@ -19,25 +19,22 @@ func Depending(ctx context.Context, file []byte, named func(name string) bool) (
 	if err != nil {
 		return nil, err
 	}
-	all, sheets := map[string]bool{}, make(map[string]int, len(book.sheets))
-	for _, name := range book.names {
-		all[strings.ToLower(name.name)] = true
-	}
+	sheets := make(map[string]int, len(book.sheets))
 	for i, sheet := range book.sheets {
 		sheets[strings.ToLower(sheet.name)] = i
 	}
-	// picked also says no to a name of the workbook that is called like a
+	var nodes []formulaNode
+	var names []map[string]string
+	// picked also says no to a name the sheet can use that is called like a
 	// function, which is then not the function.
-	picked := func(calls []string) bool {
+	picked := func(sheet int, calls []string) bool {
 		for _, name := range calls {
-			if named(name) && !all[strings.ToLower(name)] {
+			if _, known := names[sheet][strings.ToLower(name)]; named(name) && !known {
 				return true
 			}
 		}
 		return false
 	}
-	var nodes []formulaNode
-	var names []map[string]string
 	var pending []cellKey
 	found := map[cellKey]bool{}
 	add := func(sheet int, a area) {
@@ -102,7 +99,7 @@ func Depending(ctx context.Context, file []byte, named func(name string) bool) (
 		if binds(r.called) {
 			continue
 		}
-		if picked(called) || read && picked(r.called) {
+		if picked(n.sheet, called) || read && picked(n.sheet, r.called) {
 			add(n.sheet, n.result)
 			continue
 		}
