@@ -101,6 +101,15 @@ func scheduledStartID(workspaceID, pipelineID, userID, key string) string {
 	return "pnd_s" + hex.EncodeToString(sum[:16])
 }
 
+// Include the requested durations in the durable dispatch key. Recomputing a
+// relative deadline on a retry would move it forward on every attempt.
+func delayedDispatchKey(id string, body runRequestBody) string {
+	if id == "" || body.DelaySeconds <= 0 {
+		return ""
+	}
+	return pipeline.ScheduledFireIdempotencyKey("pending", id, strconv.Itoa(body.DelaySeconds)+"/"+strconv.Itoa(body.TTLSeconds))
+}
+
 // Check both a normal retry and a concurrent winner of the unique insert.
 // Compare only fields that a one-time start actually persists.
 func (h *PipelineHandler) replayScheduledStart(w http.ResponseWriter, r *http.Request, ws, id string, body runRequestBody) bool {
@@ -119,7 +128,7 @@ func (h *PipelineHandler) replayScheduledStart(w http.ResponseWriter, r *http.Re
 		return true
 	}
 	at, _ := time.Parse(time.RFC3339, body.FireAt)
-	if !at.Equal(pr.FireAt) || body.Priority != pr.Priority || marshalMetadata(body.Inputs) != pr.InputsJSON ||
+	if delayedDispatchKey(id, body) != pr.IdempotencyKey || body.FireAt != "" && !at.Equal(pr.FireAt) || body.Priority != pr.Priority || marshalMetadata(body.Inputs) != pr.InputsJSON ||
 		tags != scheduledTags(body.Tags) || metadata != marshalMetadata(body.Metadata) || tier != body.TierOverride ||
 		body.PinnedVersion != nil && (pr.PinnedVersion == nil || *body.PinnedVersion != *pr.PinnedVersion) {
 		replyError(w, http.StatusConflict, "This request ID belongs to a different scheduled start.")
@@ -312,21 +321,22 @@ func (h *PipelineHandler) enqueueDeferredRun(w http.ResponseWriter, r *http.Requ
 		reasonCode = "routine_capacity"
 	}
 	stored, err := store.EnqueueChecked(r.Context(), pipeline.PendingRun{
-		ReasonCode:    reasonCode,
-		PinnedVersion: body.PinnedVersion,
-		ID:            id,
-		WorkspaceID:   workspaceID,
-		PipelineID:    p.ID,
-		PipelineSlug:  p.Slug,
-		InputsJSON:    inputsJSON,
-		TagsJSON:      tagsJSON,
-		MetadataJSON:  marshalMetadata(body.Metadata),
-		TierOverride:  body.TierOverride,
-		Priority:      body.Priority,
-		DebounceKey:   body.DebounceKey,
-		FireAt:        fireAt,
-		ExpiresAt:     expiresAt,
-		DebounceMaxAt: debounceMaxAt,
+		IdempotencyKey: delayedDispatchKey(opts.id, body),
+		ReasonCode:     reasonCode,
+		PinnedVersion:  body.PinnedVersion,
+		ID:             id,
+		WorkspaceID:    workspaceID,
+		PipelineID:     p.ID,
+		PipelineSlug:   p.Slug,
+		InputsJSON:     inputsJSON,
+		TagsJSON:       tagsJSON,
+		MetadataJSON:   marshalMetadata(body.Metadata),
+		TierOverride:   body.TierOverride,
+		Priority:       body.Priority,
+		DebounceKey:    body.DebounceKey,
+		FireAt:         fireAt,
+		ExpiresAt:      expiresAt,
+		DebounceMaxAt:  debounceMaxAt,
 		// Carry the triggering user so a notify step's `to: trigger` in the
 		// deferred run reaches the person who scheduled it, not a workspace
 		// notice (issue #842 Phase 1). Empty for service/token triggers.

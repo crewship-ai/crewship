@@ -160,7 +160,7 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 	// A receipt is still subject to current authority and routine status.
 	// An accepted start keeps its original pin even if HEAD has changed.
 	var opts deferredOptions
-	if key := r.Header.Get("Idempotency-Key"); h.db != nil && body.FireAt != "" && key != "" {
+	if key := r.Header.Get("Idempotency-Key"); h.db != nil && (body.FireAt != "" || body.DelaySeconds > 0 && body.DebounceKey == "") && key != "" {
 		if !validDeferral(w, body) {
 			return
 		}

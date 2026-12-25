@@ -867,7 +867,7 @@ func TestPipelineRunRunE_ServerSideErrors(t *testing.T) {
 		setupStubCLICov(t, stub)
 		stub.OnPost(runPath, clitest.ErrorResponse(500, "tier exploded"))
 		err := pipelineRunCmd.RunE(pipelineRunCmd, []string{"email-fetch"})
-		if err == nil || !strings.Contains(err.Error(), "tier exploded") {
+		if err == nil || strings.Contains(err.Error(), "tier exploded") || !strings.Contains(err.Error(), "HTTP 500") {
 			t.Fatalf("want 500 surfaced, got %v", err)
 		}
 	})
@@ -878,7 +878,7 @@ func TestPipelineRunRunE_ServerSideErrors(t *testing.T) {
 		setupStubCLICov(t, stub)
 		stub.OnPost(runPath, clitest.TextResponse(200, "not json"))
 		err := pipelineRunCmd.RunE(pipelineRunCmd, []string{"email-fetch"})
-		if err == nil || !strings.Contains(err.Error(), "decode run response") {
+		if err == nil || !strings.Contains(err.Error(), "invalid receipt") {
 			t.Fatalf("want decode error, got %v", err)
 		}
 	})
@@ -1024,5 +1024,32 @@ func TestPipelineList_FormatJSON(t *testing.T) {
 	}
 	if rows[0]["id"] != "pln_full_id_here" {
 		t.Errorf("full id must be present in JSON output; got %v", rows[0]["id"])
+	}
+}
+
+func TestRoutineRunUnconfirmedKey(t *testing.T) {
+	for _, flag := range []string{"", "delay", "fire-at"} {
+		t.Run("start-"+flag, func(t *testing.T) {
+			stub := clitest.NewStubServer()
+			defer stub.Close()
+			setupStubCLICov(t, stub)
+			path := pipelinesPathCov() + "/demo/run"
+			stub.OnPost(path, clitest.TextResponse(200, "{}"))
+			if flag == "delay" {
+				setFlagCov(t, pipelineRunCmd, flag, "90")
+			}
+			if flag == "fire-at" {
+				setFlagCov(t, pipelineRunCmd, flag, "2030-01-01T00:00:00Z")
+			}
+			err := pipelineRunCmd.RunE(pipelineRunCmd, []string{"demo"})
+			calls := stub.CallsFor("POST", path)
+			if len(calls) != 1 {
+				t.Fatalf("posts=%d", len(calls))
+			}
+			key := calls[0].Headers.Get("Idempotency-Key")
+			if !strings.HasPrefix(key, "cli-") || err == nil || !strings.Contains(err.Error(), "--idempotency-key "+key) {
+				t.Fatalf("key=%q err=%v", key, err)
+			}
+		})
 	}
 }

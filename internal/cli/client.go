@@ -43,6 +43,7 @@ type Client struct {
 	// Set via WithHeader — per-call metadata like Idempotency-Key that
 	// the JSON body deliberately doesn't carry.
 	extraHeaders http.Header
+	noPostReplay bool
 	// wsResolve is the workspace-resolution memo, shared by pointer with
 	// every clone WithTimeout/WithHeader/WithContext hands out. See
 	// wsResolveState for why it is a pointer and not an inline struct.
@@ -163,6 +164,15 @@ func (c *Client) WithTimeout(d time.Duration) *Client {
 	hc := *c.HTTPClient
 	hc.Timeout = d
 	clone.HTTPClient = &hc
+	return &clone
+}
+
+// WithoutPostReplay keeps a submitted POST body from being replayed by the
+// transport on a stale connection or by a 307/308 redirect. A caller can
+// decide whether to retry with the same request ID.
+func (c *Client) WithoutPostReplay() *Client {
+	clone := *c
+	clone.noPostReplay = true
 	return &clone
 }
 
@@ -288,6 +298,9 @@ func (c *Client) Do(method, path string, body interface{}) (*http.Response, erro
 		req.Header.Set("Content-Type", "application/json")
 	}
 
+	if c.noPostReplay && method == http.MethodPost {
+		req.GetBody = nil
+	}
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
 		return nil, &ConnectionError{Err: err}

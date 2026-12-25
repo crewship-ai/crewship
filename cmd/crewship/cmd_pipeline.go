@@ -659,7 +659,7 @@ belong to --author-crew.`,
 
 const longRoutineHint = "For long runs use --async --wait --idempotency-key <unique-key>. The wait timeout stops polling and leaves the run active."
 
-func routineStartUnconfirmed(err error, async, keyed bool) error {
+func routineStartUnconfirmed(err error, async bool, key string) error {
 	message := "The routine may still be running."
 	if !async {
 		message = "Disconnecting before a human wait can cancel a synchronous run. Completed steps may still have taken effect."
@@ -668,8 +668,8 @@ func routineStartUnconfirmed(err error, async, keyed bool) error {
 		}
 	}
 	message += " Please check the run history before starting again."
-	if keyed {
-		message += " For the same request, keep the same idempotency key and inputs within the deduplication window."
+	if key != "" {
+		message += " Within the deduplication window, retry with the same idempotency key and inputs using --idempotency-key " + shellArg(key) + "."
 	}
 	return fmt.Errorf("%w\n%s %s", err, message, longRoutineHint)
 }
@@ -838,8 +838,11 @@ var pipelineRunCmd = &cobra.Command{
 		// (same contract as webhook dispatch); the TTL bounds the dedupe
 		// window server-side. A duplicate key within the window returns
 		// the ORIGINAL run with status DEDUPED instead of executing again.
-		runClient := client.WithTimeout(evalRunTimeout)
+		runClient := client.WithTimeout(evalRunTimeout).WithoutPostReplay()
 		key, _ := cmd.Flags().GetString("idempotency-key")
+		if runBody["debounce_key"] == nil {
+			key = newCLIIdempotencyKey(key)
+		}
 		if key != "" {
 			runClient = runClient.WithHeader("Idempotency-Key", key)
 			if ttl, _ := cmd.Flags().GetInt("idempotency-ttl"); ttl > 0 {
@@ -858,14 +861,17 @@ var pipelineRunCmd = &cobra.Command{
 		if immediate && !async && resolvedFormatter(cmd).RoutesToHuman() && term.IsTerminal(int(os.Stderr.Fd())) {
 			fmt.Fprintln(os.Stderr, "This synchronous request can cancel the run if it disconnects before approval or exceeds ten minutes.", longRoutineHint)
 		}
-		unconfirmed := func(err error) error {
-			if !immediate {
-				return err
-			}
-			return routineStartUnconfirmed(err, async, key != "")
-		}
 		resp, err := runClient.Do("POST", fmt.Sprintf("/api/v1/workspaces/%s/pipelines/%s/run", ws, args[0]), runBody)
-		if err != nil {
+		unconfirmed := func(cause error) error {
+			if !immediate {
+				return unconfirmedStart("Routine start", "--idempotency-key", key, resp, cause)
+			}
+			return routineStartUnconfirmed(startReceiptError("Routine start", resp, cause), async, key)
+		}
+		if err != nil || uncertainStartResponse(resp) {
+			if resp != nil {
+				resp.Body.Close()
+			}
 			return unconfirmed(err)
 		}
 		defer resp.Body.Close()
@@ -920,8 +926,17 @@ var pipelineRunCmd = &cobra.Command{
 			Queued bool   `json:"queued,omitempty" yaml:"queued,omitempty"`
 			Reason string `json:"reason,omitempty" yaml:"reason,omitempty"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-			return unconfirmed(fmt.Errorf("decode run response: %w", err))
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil || result.Status == "" {
+			return unconfirmed(err)
+		}
+		// Restricted jobs already have a run ID while scheduled. A deferred
+		// routine instead has a pending ID until the dispatcher starts it.
+		if result.Status == "SCHEDULED" && !result.Restricted {
+			if result.PendingID == "" || !result.Queued && result.FireAt == "" {
+				return unconfirmed(nil)
+			}
+		} else if result.RunID == "" {
+			return unconfirmed(nil)
 		}
 		waitForRun, _ := cmd.Flags().GetBool("wait")
 		waitTimeout, _ := cmd.Flags().GetDuration("wait-timeout")

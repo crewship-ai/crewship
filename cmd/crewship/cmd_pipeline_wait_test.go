@@ -116,11 +116,11 @@ func TestRoutineRunExplainsCancellation(t *testing.T) {
 }
 
 func TestRoutineRunTimeoutAdvice(t *testing.T) {
-	err := routineStartUnconfirmed(context.DeadlineExceeded, false, true)
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "same idempotency key") || !strings.Contains(err.Error(), "Completed steps") || !strings.Contains(err.Error(), "--async --wait --idempotency-key") {
+	err := routineStartUnconfirmed(context.DeadlineExceeded, false, "original")
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "same idempotency key") || !strings.Contains(err.Error(), "--idempotency-key original") || !strings.Contains(err.Error(), "Completed steps") || !strings.Contains(err.Error(), "--async --wait --idempotency-key") {
 		t.Fatal(err)
 	}
-	if strings.Contains(routineStartUnconfirmed(context.Canceled, true, false).Error(), "synchronous run") {
+	if strings.Contains(routineStartUnconfirmed(context.Canceled, true, "").Error(), "synchronous run") {
 		t.Fatal("background run labelled synchronous")
 	}
 }
