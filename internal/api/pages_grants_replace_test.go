@@ -92,3 +92,12 @@ func TestPageGrantExpectedLevels(t *testing.T) {
 		t.Fatal("unexpected grants or events")
 	}
 }
+
+func TestPageGrantExpectedLevelsAdditive(t *testing.T) {
+	f := newPageGrantAuditFixture(t)
+	f.seed(t, "read", "produce")
+	rr := pagesGrantCall(t, f.h, "PUT", "/api/v1/pages/fleet-201/grants", f.ws, f.actor, "OWNER", "fleet-201", `{"subject_type":"crew","subject":"engine","level":"write","expected_levels":["read"]}`)
+	if rr.Code != 200 || f.count(t, "page_grants", "level IN ('produce','write','read')") != 3 {
+		t.Fatalf("expected additive grant: %d %s", rr.Code, rr.Body)
+	}
+}

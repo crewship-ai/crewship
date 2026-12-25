@@ -106,7 +106,7 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
       // Remember what the server took, so a retry after a failed entry save neither resends it nor fences on the old version.
       agentsSaved.current = { level: input.agents, aclVersion: await saveAgents(api, input.agents, was) }
     }
-    await api.saveFolderSettings(folder.slug, { defaultAudience: input.defaultAudience, entries: input.entries })
+    await api.saveFolderSettings(folder.slug, { defaultAudience: input.defaultAudience, entries: input.entries }, initial.entries)
   }, folder.slug)
 
   const add = () => {

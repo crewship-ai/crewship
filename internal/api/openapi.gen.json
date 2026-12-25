@@ -152655,6 +152655,10 @@
                       },
                       "type": "array"
                     },
+                    "conditional_writes": {
+                      "description": "The server checks sharing preconditions in the write transaction.",
+                      "type": "boolean"
+                    },
                     "entry": {
                       "properties": {
                         "can_read": {
@@ -152852,6 +152856,16 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Apply this entry change only at this folder ACL version.",
+            "in": "query",
+            "name": "acl_version",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
             }
           }
         ],
@@ -153211,6 +153225,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Apply this entry change only at this folder ACL version.",
+            "in": "query",
+            "name": "acl_version",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -153299,6 +153323,24 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "500": {
             "content": {
@@ -187978,6 +188020,10 @@
                       "description": "Rows affected by an issue or a revoke. 0 on a revoke naming a subject that held no grant — a revoke that changed nothing still succeeded.",
                       "type": "integer"
                     },
+                    "conditional_writes": {
+                      "description": "The server checks sharing preconditions in the write transaction.",
+                      "type": "boolean"
+                    },
                     "creator_agent": {
                       "description": "Only for the owner of a Craft document that an agent made in their private chat. While `edits_on`, that agent may change the document in that chat without any grant, so removing its grant does not stop it; `PUT /api/v1/pages/{slug}/craft/agent-access` with `chat_id` and `allowed: false` does.",
                       "properties": {
@@ -188183,6 +188229,21 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "expected_levels": {
+                    "description": "Add only if these direct levels still match. An empty set requires no direct non-producer access. Exclusive with replace_levels.",
+                    "items": {
+                      "enum": [
+                        "read",
+                        "comment",
+                        "propose",
+                        "write"
+                      ],
+                      "type": "string"
+                    },
+                    "maxItems": 3,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
                   "level": {
                     "enum": [
                       "read",

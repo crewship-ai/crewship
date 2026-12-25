@@ -73,7 +73,7 @@ it("Cancel leaves the saved settings alone", async () => {
 
 it("on the server, offers only what #4444 serves: Read or Edit, no default audience, saved entry by entry", async () => {
   flags.mock = false
-  const acl = { folder: "design", acl_version: 2, acl: [{ subject_type: "user", subject_id: "u2", label: "ann@example.test", can_read: true, can_write: false }] }
+  const acl = { folder: "design", conditional_writes: true, acl_version: 2, acl: [{ subject_type: "user", subject_id: "u2", label: "ann@example.test", can_read: true, can_write: false }] }
   flags.fetch.mockImplementation(async () => new Response(JSON.stringify(acl), { status: 200 }))
   const onOpenChange = vi.fn()
   renderDialog(onOpenChange)
@@ -160,7 +160,7 @@ it("on the server, a retry after a failed entry save does not resend the agents 
       version++
       return new Response("{}", { status: 200 })
     }
-    return new Response(JSON.stringify({ folder: "design", recipient_levels: { u2: ["read","write"], u3: ["read","write"] }, acl_version: version, acl: [], agent_access: "none", agent_access_available: true }), { status: 200 })
+    return new Response(JSON.stringify({ folder: "design", conditional_writes: true, recipient_levels: { u2: ["read","write"], u3: ["read","write"] }, acl_version: version, acl: [], agent_access: "none", agent_access_available: true }), { status: 200 })
   })
   const onOpenChange = vi.fn()
   renderDialog(onOpenChange)
@@ -203,7 +203,7 @@ function serverWithPartialEntrySave(opts: { otherChangesAgentsTo?: "read" | "non
       version++
       return new Response("{}", { status: 200 })
     }
-    return new Response(JSON.stringify({ folder: "design", recipient_levels: { u2: ["read","write"], u3: ["read","write"] }, acl_version: version, acl: [], agent_access: agentLevel, agent_access_available: true }), { status: 200 })
+    return new Response(JSON.stringify({ folder: "design", conditional_writes: true, recipient_levels: { u2: ["read","write"], u3: ["read","write"] }, acl_version: version, acl: [], agent_access: agentLevel, agent_access_available: true }), { status: 200 })
   })
   return { agentPuts: () => flags.fetch.mock.calls.map(call => call as unknown as [string, RequestInit | undefined])
     .filter(([url, init]) => init?.method === "PUT" && url.includes("/agent-access")).map(([, init]) => JSON.parse(String(init!.body))) }
@@ -251,7 +251,7 @@ function agentPutServer(agentPut: (body: { level: string; acl_version: number },
     const path = new URL(url, "http://h").pathname
     if (init?.method === "PUT" && path.endsWith("/agent-access")) return agentPut(JSON.parse(String(init.body)), ++n)
     if (init?.method === "PUT") return new Response("{}", { status: 200 })
-    return new Response(JSON.stringify({ folder: "design", acl: [], ...get() }), { status: 200 })
+    return new Response(JSON.stringify({ folder: "design", conditional_writes: true, acl: [], ...get() }), { status: 200 })
   })
   const calls = () => flags.fetch.mock.calls.map(call => call as unknown as [string, RequestInit | undefined])
   return {

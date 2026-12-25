@@ -113,6 +113,7 @@ function recipientLevels(body: unknown): RecipientLevels {
 }
 
 export interface FolderSettings {
+  conditionalVersion?: number
   recipientLevels?: RecipientLevels
   slug: string
   /** Null where the server has no default audience for new artifacts. */
@@ -125,7 +126,7 @@ export interface FolderSettings {
 
 export type BulkAction = "archive" | "unarchive" | "move" | "share" | "delete"
 /** What a confirmation needs from its preview; opaque to the screens. */
-export interface BulkReview { token?: string; pagesVersion?: number; aclVersion?: number; from?: string; pageId?: string; contentState?: string }
+export interface BulkReview { grant?: { subject: string; level: ShareLevel; expected: AccessLevel[] }; token?: string; pagesVersion?: number; aclVersion?: number; from?: string; pageId?: string; contentState?: string }
 export interface BulkRequest {
   action: BulkAction
   items: LibraryItem[]
@@ -176,7 +177,7 @@ export interface SharingApi {
   /** Turns off "Allow agent edits" of the document in the chat whose agent made it. */
   stopCreatorEdits(item: LibraryItem, chatId: string): Promise<void>
   folderSettings(slug: string, signal?: AbortSignal): Promise<FolderSettings>
-  saveFolderSettings(slug: string, settings: Pick<FolderSettings, "defaultAudience" | "entries">): Promise<void>
+  saveFolderSettings(slug: string, settings: Pick<FolderSettings, "defaultAudience" | "entries">, original?: AccessEntry[]): Promise<void>
   /** Compare-and-set against the version the settings were read at (a stale one is refused); returns the new acl_version. */
   saveFolderAgents(slug: string, level: FolderAgentLevel, aclVersion: number): Promise<number>
   bulk(request: BulkRequest): Promise<BulkResult>
@@ -361,7 +362,7 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
     }
     const [, grants] = await Promise.all([readSubjects(), call(`${page(item.slug)}/grants?${ws}&recipient_options=1`, { signal })])
     const { rows, labels, effective } = accessRows(subjects, item.folder)
-    return { entries: [...rows, ...directGrants(grantRows(grants), labels).map(entry => ({ ...entry, ...effective.get(entryKey(entry)) }))], recipients: recipientLevels(grants) }
+    return { conditionalWrites: isRecord(grants) && grants.conditional_writes === true, entries: [...rows, ...directGrants(grantRows(grants), labels).map(entry => ({ ...entry, ...effective.get(entryKey(entry)) }))], recipients: recipientLevels(grants) }
   }
 
   async function access(item: LibraryItem, signal?: AbortSignal) {
@@ -382,7 +383,8 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
     // agent_propose_kinds: the UI kinds on which `propose` gives a real proposal; absent from a server without one.
     const suggestKinds = Array.isArray(body.agent_propose_kinds) ? body.agent_propose_kinds.filter((k): k is string => typeof k === "string") : []
     const agents = body.agent_access_available === true && level && typeof body.acl_version === "number" ? { level, aclVersion: body.acl_version, suggestKinds } : null
-    return { slug, defaultAudience: null, entries, agents, recipientLevels: recipientLevels(body) }
+    const conditionalVersion = body.conditional_writes === true && typeof body.acl_version === "number" && Number.isSafeInteger(body.acl_version) && body.acl_version >= 0 ? body.acl_version : undefined
+    return { slug, conditionalVersion, defaultAudience: null, entries, agents, recipientLevels: recipientLevels(body) }
   }
 
   const put = (slug: string, type: AccessSubjectType, id: string, level: AccessLevel, held?: AccessLevel[]) =>
@@ -434,25 +436,36 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
       const body = await call(`${folder(slug)}/agent-access?${ws}`, JSON_INIT("PUT", { level, acl_version: aclVersion })) as { acl_version?: unknown } | null
       return typeof body?.acl_version === "number" ? body.acl_version : aclVersion + 1
     },
-    async saveFolderSettings(slug, settings) {
+    async saveFolderSettings(slug, settings, original) {
       if (settings.defaultAudience !== null) throw new SharingError("This server has no default audience for new artifacts in a folder.", 400)
       if (settings.entries.some(e => e.level === "comment")) throw new SharingError("A folder shares Read or Edit; Comment is set on each artifact.", 400)
-      const current = (await readFolder(slug)).entries
+      if (!original) throw new SharingError("Reopen folder settings before saving.", 409)
       const wanted = new Map(settings.entries.map(e => [entryKey(e), e]))
-      const was = new Map(current.map(e => [entryKey(e), e]))
+      const was = new Map(original.map(e => [entryKey(e), e]))
+      const changed = [...new Set([...was.keys(), ...wanted.keys()])].filter(key => was.get(key)?.level !== wanted.get(key)?.level)
+      if (!changed.length) return
+      const fresh = await readFolder(slug)
+      if (fresh.conditionalVersion === undefined) throw new SharingError("Update the server before editing folder access.", 409)
+      const current = new Map(fresh.entries.map(e => [entryKey(e), e]))
+      const conflict = () => new SharingError("Folder access changed. Reopen settings and review the current entries.", 409)
+      // A retry can see a partially saved form. Only send edits still outstanding.
+      const pending = changed.filter(key => current.get(key)?.level !== wanted.get(key)?.level)
+      if (pending.some(key => current.get(key)?.level !== was.get(key)?.level)) throw conflict()
       let saved = 0
       try {
-        for (const entry of current) {
-          if (wanted.has(entryKey(entry))) continue
-          await call(`${folder(slug)}/acl/${entry.subjectType}/${entry.subjectType === "workspace" ? "workspace" : encodeURIComponent(entry.subjectId)}?${ws}`, { method: "DELETE" })
+        for (const key of pending) {
+          const entry = wanted.get(key)
+          const query = `${ws}&acl_version=${fresh.conditionalVersion + saved}`
+          if (entry) {
+            await call(`${folder(slug)}/acl?${query}`, JSON_INIT("PUT", { subject_type: entry.subjectType, ...(entry.subjectType === "workspace" ? {} : { subject_id: entry.subjectId }), can_write: entry.level === "write" }))
+          } else {
+            const removed = was.get(key)!
+            await call(`${folder(slug)}/acl/${removed.subjectType}/${removed.subjectType === "workspace" ? "workspace" : encodeURIComponent(removed.subjectId)}?${query}`, { method: "DELETE" })
+          }
           saved++
         }
-        for (const entry of settings.entries) {
-          if (was.get(entryKey(entry))?.level === entry.level) continue
-          await call(`${folder(slug)}/acl?${ws}`, JSON_INIT("PUT", { subject_type: entry.subjectType, ...(entry.subjectType === "workspace" ? {} : { subject_id: entry.subjectId }), can_write: entry.level === "write" }))
-          saved++
-        }
-      } catch (error) {
+      } catch (cause) {
+        const error = cause instanceof SharingError && cause.status === 409 ? conflict() : cause
         if (!saved) throw error
         throw new SharingError(`${saved} ${saved === 1 ? "change was" : "changes were"} saved before this failed: ${reasonOf(error).replace(/\.?$/, ".")} Reopen the settings to see what the folder has now.`, error instanceof SharingError ? error.status : 500)
       }
@@ -574,14 +587,19 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
             try {
               if (request.dryRun) {
                 // The real access list is the dry run: a 403 is "you cannot share it", a stronger path is "already has it".
-                const held = (await access(item)).filter(e => entryKey(e) === entryKey(entry) && !e.inactive)
-                if (held.some(e => levelRank(e.level) >= levelRank(level))) return refuse(item.slug, "Already has this access")
-                return { slug: item.slug, ok: true, gains: [entry], loses: [], ...(note ? { note } : {}) }
+                const snapshot = await accessDetails(item)
+                const held = snapshot.entries.filter(e => entryKey(e) === entryKey(entry))
+                if (held.some(e => !e.inactive && levelRank(e.effective ?? e.level) >= levelRank(level))) return refuse(item.slug, "Already has this access")
+                if (!snapshot.conditionalWrites) return refuse(item.slug, "Update the server before sharing in bulk.")
+                const expected = held.find(e => e.via === "grant")?.directLevels ?? []
+                const review = { grant: { subject: entryKey(entry), level, expected } }
+                return { slug: item.slug, ok: true, gains: [entry], loses: [], review, ...(note ? { note } : {}) }
               }
-              if (!reviewed.has(item.slug)) return needsPreview(item.slug)
-              await put(item.slug, type, id, level)
+              const grant = reviewed.get(item.slug)?.grant
+              if (!grant || grant.subject !== entryKey(entry) || grant.level !== level) return needsPreview(item.slug)
+              await call(`${page(item.slug)}/grants?${ws}`, JSON_INIT("PUT", { subject_type: type, ...(type === "workspace" ? {} : { subject: id }), level, expected_levels: grant.expected }))
               return { slug: item.slug, ok: true, gains: [entry], loses: [] }
-            } catch (error) { return refuse(item.slug, reasonOf(error)) }
+            } catch (error) { return refuse(item.slug, error instanceof SharingError && error.status === 409 ? "Access changed. Preview this item again." : reasonOf(error)) }
           })
           return { dryRun: request.dryRun, items }
         }

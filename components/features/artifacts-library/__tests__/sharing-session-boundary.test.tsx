@@ -40,7 +40,7 @@ function harness(run: (api: SharingApi) => Promise<unknown>, first: unknown = he
 const operations: [string, (api: SharingApi) => Promise<unknown>, unknown][] = [
   ["share", api => api.share(item, { subjectType: "user", subjectId: "reader", label: "Reader", level: "read" }), held],
   ["revoke", api => api.revoke(item, "user", "reader"), held],
-  ["folder save", api => api.saveFolderSettings("lab", { defaultAudience: null, entries: [{ subjectType: "user", subjectId: "reader", label: "Reader", level: "read", via: "folder" }] }), { acl: [], acl_version: 1 }],
+  ["folder save", api => api.saveFolderSettings("lab", { defaultAudience: null, entries: [{ subjectType: "user", subjectId: "reader", label: "Reader", level: "read", via: "folder" }] }, []), { acl: [], acl_version: 1 }],
   ["bulk move preview", api => api.bulk({ action: "move", items: [item, { ...item, slug: "second" } as LibraryItem], folder: { slug: "lab", name: "Lab" }, dryRun: true }), { slug: "lab", acl_version: 1 }],
 ]
 

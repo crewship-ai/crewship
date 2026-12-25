@@ -605,6 +605,13 @@ prior rows in `previous_grants` and the new row in `grant`. Clients verify
 the result with GET because older servers may silently ignore the field.
 Use the access endpoint for effective permissions from all paths.
 
+The grants and folder ACL reads advertise `conditional_writes`. Bulk sharing
+uses `expected_levels` for additive grants, including an empty array when
+the preview found no direct non-producer grant. A changed set returns 409.
+Folder entry PUT and DELETE accept an `acl_version` query parameter checked
+inside the transaction. Each successful entry change advances it by one.
+Clients that depend on these checks must skip writes on older servers.
+
 Three rules decided 2026-08-12:
 
 1. **Only a human issues a grant.** An agent with `write` may rebuild the page freely but can

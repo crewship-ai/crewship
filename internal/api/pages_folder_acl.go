@@ -453,16 +453,12 @@ func (h *PageHandler) GetFolderACL(w http.ResponseWriter, r *http.Request) {
 // ── 2. Set — PUT /api/v1/page-folders/{slug}/acl ───────────────────────────
 
 // Compare with the version read inside the mutation transaction.
-func checkFolderACLVersion(w http.ResponseWriter, r *http.Request, version int64) bool {
+func matchesFolderACLVersion(r *http.Request, version int64) bool {
 	values, ok := r.URL.Query()["acl_version"]
 	if !ok {
 		return true
 	}
-	if len(values) != 1 || values[0] != strconv.FormatInt(version, 10) {
-		replyError(w, http.StatusConflict, "Folder access changed. Reopen settings and review the current entries.")
-		return false
-	}
-	return true
+	return len(values) == 1 && values[0] == strconv.FormatInt(version, 10)
 }
 
 // PutFolderACL sets one entry: can view, or can view and edit. PUT because
@@ -527,7 +523,8 @@ func (h *PageHandler) PutFolderACL(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "authorize folder permission mutation", err)
 		return
 	}
-	if !checkFolderACLVersion(w, r, f.ACLVersion) {
+	if !matchesFolderACLVersion(r, f.ACLVersion) {
+		replyError(w, http.StatusConflict, "Folder access changed. Reopen settings and review the current entries.")
 		return
 	}
 	// A folder entry never reaches a Guest: they are given Read on a single
@@ -656,7 +653,8 @@ func (h *PageHandler) DeleteFolderACL(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "authorize folder permission mutation", err)
 		return
 	}
-	if !checkFolderACLVersion(w, r, f.ACLVersion) {
+	if !matchesFolderACLVersion(r, f.ACLVersion) {
+		replyError(w, http.StatusConflict, "Folder access changed. Reopen settings and review the current entries.")
 		return
 	}
 	var live *pageFolderACLRecord
