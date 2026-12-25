@@ -492,7 +492,14 @@ func (h *PipelineHandler) CreateSchedule(w http.ResponseWriter, r *http.Request)
 		MaxConsecutiveFailures: maxFailures,
 	}
 	in.CreatorKind, in.CreatorUserID = scheduleCreatorFromRequest(r)
+	if key := r.Header.Get("Idempotency-Key"); key != "" {
+		in.CreateKey = pipeline.ScheduledFireIdempotencyKey("create", callerID, key)
+	}
 	saved, err := h.schedules.SaveValidated(r.Context(), in)
+	if errors.Is(err, pipeline.ErrScheduleCreateConflict) {
+		replyError(w, http.StatusConflict, "This request ID belongs to a different or deleted schedule.")
+		return
+	}
 	if err != nil {
 		// Cron parse / timezone errors come back as plain errors —
 		// surface them as 400 not 500 so the UI can show "fix the
@@ -1250,9 +1257,14 @@ func (h *PipelineHandler) RunSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	exec := h.newExecutor()
+	var runKey string
+	if key := r.Header.Get("Idempotency-Key"); key != "" {
+		runKey = pipeline.ScheduledFireIdempotencyKey("schedule-now", sched.ID, user.ID+"\x00"+key)
+	}
 	res, receipt, err := h.runSynchronously(r, exec, pipeline.RunInput{
-		PipelineID:   p.ID,
-		ChatOriginID: sched.ChatOriginID,
+		IdempotencyKey: runKey,
+		PipelineID:     p.ID,
+		ChatOriginID:   sched.ChatOriginID,
 		// Manual force-fire retains the authenticated operator. Its create-tier
 		// floor matches batch execution, not an autonomous scheduler trigger.
 		InvokingUserID:      user.ID,

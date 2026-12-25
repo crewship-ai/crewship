@@ -450,20 +450,25 @@ var routineSchedulesCreateCmd = &cobra.Command{
 		}
 		client := newAPIClient()
 		ws := client.GetWorkspaceID()
-		resp, err := client.Post(
+		given, _ := cmd.Flags().GetString("idempotency-key")
+		key := newCLIIdempotencyKey(given)
+		resp, err := client.WithoutPostReplay().WithHeader("Idempotency-Key", key).Post(
 			fmt.Sprintf("/api/v1/workspaces/%s/pipeline-schedules", ws),
 			body,
 		)
-		if err != nil {
-			return err
+		if err != nil || uncertainStartResponse(resp) {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			return unconfirmedStart("Schedule create", "--idempotency-key", key, resp, err)
 		}
 		defer resp.Body.Close()
 		if err := cli.CheckError(resp); err != nil {
 			return err
 		}
 		var out scheduleRow
-		if derr := json.NewDecoder(resp.Body).Decode(&out); derr != nil {
-			return fmt.Errorf("decode created schedule: %w", derr)
+		if derr := json.NewDecoder(resp.Body).Decode(&out); derr != nil || out.ID == "" {
+			return unconfirmedStart("Schedule create", "--idempotency-key", key, resp, derr)
 		}
 		// #1219: `create` is the only place a schedule id comes into
 		// existence, so a script that can't parse this reply has no way
@@ -721,6 +726,8 @@ var routineSchedulesUpdateCmd = &cobra.Command{
 // each command emits only its own verb rather than a union of false values.
 type scheduleActionResult struct {
 	ID      string `json:"id" yaml:"id"`
+	RunID   string `json:"run_id,omitempty" yaml:"run_id,omitempty"`
+	Status  string `json:"status,omitempty" yaml:"status,omitempty"`
 	Fired   bool   `json:"fired,omitempty" yaml:"fired,omitempty"`
 	Updated bool   `json:"updated,omitempty" yaml:"updated,omitempty"`
 	Deleted bool   `json:"deleted,omitempty" yaml:"deleted,omitempty"`
@@ -762,12 +769,17 @@ var routineSchedulesNowCmd = &cobra.Command{
 		}
 		client := newAPIClient()
 		ws := client.GetWorkspaceID()
-		resp, err := client.Post(
+		given, _ := cmd.Flags().GetString("idempotency-key")
+		key := newCLIIdempotencyKey(given)
+		resp, err := client.WithoutPostReplay().WithHeader("Idempotency-Key", key).Post(
 			fmt.Sprintf("/api/v1/workspaces/%s/pipeline-schedules/%s/run", ws, args[0]),
 			map[string]interface{}{},
 		)
-		if err != nil {
-			return err
+		if err != nil || uncertainStartResponse(resp) {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			return unconfirmedStart("Schedule now", "--idempotency-key", key, resp, err)
 		}
 		defer resp.Body.Close()
 		if err := cli.CheckError(resp); err != nil {
@@ -783,13 +795,22 @@ var routineSchedulesNowCmd = &cobra.Command{
 			}
 			return err
 		}
-		// #1219: force-fire is the one schedule operation a test
-		// harness drives in a loop, so its acknowledgement has to be
-		// machine-readable — otherwise the only way to know it worked
-		// is to scrape prose.
+		var receipt struct {
+			RunID  string `json:"run_id" yaml:"run_id"`
+			Status string `json:"status" yaml:"status"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&receipt); err != nil || receipt.RunID == "" || receipt.Status == "" {
+			return unconfirmedStart("Schedule now", "--idempotency-key", key, resp, err)
+		}
+		replay := receipt.Status == "DEDUPED"
 		return resolvedFormatter(cmd).AutoHuman(
-			scheduleActionResult{ID: args[0], Fired: true},
-			func() { fmt.Printf("Schedule %s fired (out-of-cycle).\n", args[0]) },
+			scheduleActionResult{ID: args[0], Fired: !replay, RunID: receipt.RunID, Status: receipt.Status},
+			func() {
+				if !replay {
+					fmt.Printf("Schedule %s fired (out-of-cycle). ", args[0])
+				}
+				fmt.Printf("Run %s: %s\n", receipt.RunID, receipt.Status)
+			},
 		)
 	},
 }
@@ -949,6 +970,8 @@ func shortID(id string) string {
 }
 
 func init() {
+	routineSchedulesNowCmd.Flags().String("idempotency-key", "", "Reuse the original key when retrying the same request")
+	routineSchedulesCreateCmd.Flags().String("idempotency-key", "", "Reuse the original key when retrying the same request")
 	routineSchedulesListCmd.Flags().String("slug", "", "filter to schedules targeting this routine slug")
 	routineSchedulesListCmd.Flags().Bool("json", false, "Deprecated alias for --format json")
 

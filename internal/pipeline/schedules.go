@@ -232,6 +232,8 @@ var validCatchupPolicies = map[string]bool{
 
 // SaveScheduleInput is the payload for ScheduleStore.Save.
 type SaveScheduleInput struct {
+	// CreateKey is scoped to the caller by the API. ID remains update-only.
+	CreateKey             string `json:"-"`
 	ChatOriginID          string `json:"-"` // Server-owned inherited chat authority; never authored metadata.
 	ID                    string // "" = create; non-empty = update
 	WorkspaceID           string
@@ -343,7 +345,27 @@ func createSchedule(ctx context.Context, x sqlExecQuerier, in SaveScheduleInput)
 	}
 
 	prepared.in.ChatOriginID = in.ChatOriginID
-	return insertScheduleRow(ctx, x, generateScheduleID(), prepared)
+	if in.CreateKey == "" {
+		return insertScheduleRow(ctx, x, generateScheduleID(), prepared)
+	}
+	// The primary key arbitrates concurrent creates, including across handlers.
+	sum := sha256.Sum256([]byte(in.WorkspaceID + "\x00" + in.CreateKey))
+	id := "psched_c" + hex.EncodeToString(sum[:16])
+	saved, err := insertScheduleRow(ctx, x, id, prepared)
+	if !isUniqueViolation(err) {
+		return saved, err
+	}
+	existing, err := getScheduleByID(ctx, x, id)
+	if errors.Is(err, ErrNotFound) {
+		return nil, ErrScheduleCreateConflict
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !prepared.matches(existing) {
+		return nil, ErrScheduleCreateConflict
+	}
+	return existing, nil
 }
 
 // preparedSchedule is the validated, derived form of a SaveScheduleInput —
