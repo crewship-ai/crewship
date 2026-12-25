@@ -119,6 +119,16 @@ class ProfileForwarding(unittest.TestCase):
         self.assertEqual(output.read_text().splitlines(), [
             'binary_digest=' + runner.binary_digest(binary), 'binary_name=api-race-binary-42-2'])
 
+    def test_outer_deadline_kills_the_whole_pipeline(self):
+        with patch.object(runner.subprocess, 'Popen') as launch, patch.object(os, 'killpg') as kill:
+            process = launch.return_value.__enter__.return_value
+            process.communicate.side_effect = runner.subprocess.TimeoutExpired('pipeline', 4660)
+            with self.assertRaisesRegex(ValueError, 'outer timeout'):
+                runner.execute_binary('api.test', os.environ, 4600, 'TestC')
+            self.assertTrue(launch.call_args.kwargs['start_new_session'])
+            process.communicate.assert_called_once_with(timeout=4660)
+            kill.assert_called_once_with(process.pid, runner.signal.SIGKILL)
+
     def test_shared_binary_uses_package_directory_and_reports_exact_coverage(self):
         binary = self.shared_binary()
         self.assertEqual(runner.run(2, 6, 4600, 'bundle', binary), 0)

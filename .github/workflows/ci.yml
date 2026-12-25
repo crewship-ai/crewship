@@ -2630,7 +2630,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 1
-          retention-days: 1
+          # After expiry, rerun the producer and all six shards together.
+          retention-days: 7
       - name: Upload template and actual execution evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2753,6 +2754,7 @@ jobs:
         # caps are unchanged. The same alarm fails PRs, merge groups and main
         # pushes.
         env:
+          API_BINARY_DIGEST: ${{ needs.go-race-api-template.outputs.binary_digest }}
           RACE_COMBINED_ALARM_SECONDS: "8575"
         run: python3 scripts/ci/api-race-shard.py report .ci-api-shards 6 5359 .ci-api-template
 

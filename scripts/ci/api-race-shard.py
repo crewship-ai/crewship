@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -308,6 +309,22 @@ def build_and_bootstrap(directory, timeout, binary):
     return 0
 
 
+def bounded_test(command, env, timeout, *, capture=False):
+    # A descendant retaining stdout can leave the pipeline stuck even after
+    # the test timeout fires. Bound the entire process group, including readers.
+    with subprocess.Popen(command, cwd=ROOT / PACKAGE_DIR, env=env, start_new_session=True,
+                          stdout=subprocess.PIPE if capture else None, text=True) as process:
+        try:
+            stdout, _ = process.communicate(timeout=timeout + 60)
+        except subprocess.TimeoutExpired as error:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise ValueError('API race test exceeded outer timeout') from error
+        return subprocess.CompletedProcess(command, process.returncode, stdout)
+
+
 def binary_inventory(binary, env):
     if binary_digest(binary) != env.get('API_BINARY_DIGEST'):
         raise ValueError('API binary digest mismatch')
@@ -316,20 +333,22 @@ def binary_inventory(binary, env):
     env['PWD'] = str(cwd)
     env['GOROOT'] = subprocess.check_output(['go', 'env', 'GOROOT'], cwd=ROOT, text=True).strip()
     env['PATH'] = str(Path(env['GOROOT']) / 'bin') + os.pathsep + env['PATH']
-    inventory = subprocess.check_output([str(binary), '-test.paniconexit0', '-test.timeout=10m',
-                                         '-test.list=.'], cwd=cwd, env=env, text=True)
+    listing = bounded_test([str(binary), '-test.paniconexit0', '-test.timeout=10m',
+                            '-test.list=.'], env, 600, capture=True)
+    listing.check_returncode()
+    inventory = listing.stdout
     print(inventory, end='', flush=True)
     return inventory
 
 
 def execute_binary(binary, env, timeout, pattern):
     # Preserve both exit statuses and stream events through the usual reporter.
-    return subprocess.run(['bash', '-o', 'pipefail', '-c',
-                           'go tool test2json -t -p "$1" "${@:3}" | python3 "$2"',
-                           'race-api', PACKAGE, str(ROOT / 'scripts/ci/go-events.py'), str(binary),
-                           '-test.v=test2json', '-test.paniconexit0', '-test.count=1',
-                           f'-test.timeout={timeout}s', f'-test.run={pattern}'],
-                          cwd=ROOT / PACKAGE_DIR, env=env)
+    command = ['bash', '-o', 'pipefail', '-c',
+               'go tool test2json -t -p "$1" "${@:3}" | python3 "$2"',
+               'race-api', PACKAGE, str(ROOT / 'scripts/ci/go-events.py'), str(binary),
+               '-test.v=test2json', '-test.paniconexit0', '-test.count=1',
+               f'-test.timeout={timeout}s', f'-test.run={pattern}']
+    return bounded_test(command, env, timeout)
 
 
 def run(index, count, timeout, bootstrap_directory=None, binary=None, *, profile_directory=None, allocations=False):
@@ -412,6 +431,9 @@ def validate_manifests(manifests, count, expected_sha=None, bootstrap_digest=Non
                        expected_package=PACKAGE, run_id=None):
     if len(manifests) != count or sorted(m.get('index', -1) for m in manifests) != list(range(count)):
         raise ValueError('missing or duplicate API shard evidence')
+    producer_digest = os.environ.get('API_BINARY_DIGEST', '')
+    if bootstrap_digest is not None and not re.fullmatch('[0-9a-f]{64}', producer_digest):
+        raise ValueError('missing or invalid producer binary digest')
     reference = manifests[0]
     combined = []
     seconds = 0
@@ -428,8 +450,8 @@ def validate_manifests(manifests, count, expected_sha=None, bootstrap_digest=Non
             raise ValueError('race shard evidence does not match this revision')
         if run_id and manifest.get('run_id') != run_id:
             raise ValueError('race shard evidence does not match this workflow run')
-        if manifest.get('binary_digest') != reference.get('binary_digest'):
-            raise ValueError('API shards executed different binaries')
+        if bootstrap_digest is not None and manifest.get('binary_digest') != producer_digest:
+            raise ValueError('API shard binary digest does not match producer')
         if (manifest.get('count') != count or
                 manifest.get('inventory_count') != reference.get('inventory_count') or
                 manifest.get('inventory_sha256') != reference.get('inventory_sha256')):

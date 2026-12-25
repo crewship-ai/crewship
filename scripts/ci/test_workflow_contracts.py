@@ -496,7 +496,7 @@ class WorkflowContracts(unittest.TestCase):
         bootstrap = self.job(ci, 'go-race-api-template')
         self.assertIn("if: needs.changes.outputs.go == 'true' && needs.changes.outputs.full == 'true'", bootstrap)
         self.assertIn('api-race-shard.py bootstrap .ci-api-template 4600 .ci-api-binary/api.test', bootstrap)
-        self.assertIn('retention-days: 1\n', bootstrap)
+        self.assertEqual(bootstrap.count('retention-days: 7\n'), 2)
         self.assertIn('api-race-template-${{ github.sha }}', bootstrap)
         self.assertNotIn('continue-on-error:', bootstrap)
         # Four distinct numbers: the partition timeout basis, the measured
@@ -514,6 +514,9 @@ class WorkflowContracts(unittest.TestCase):
         report_step = re.search(r'^      - name: Verify complete API coverage and combined budget\n(.*?)(?=^      - |\Z)', api, re.M | re.S).group(1)
         self.assertEqual(len(re.findall(r'^\s*RACE_COMBINED_ALARM_SECONDS:', ci, re.M)), 1)
         env_block = re.search(r'^        env:\n((?:          .*\n)+)        run: python3 scripts/ci/api-race-shard\.py report ', report_step, re.M).group(1)
+        digest_line = '          API_BINARY_DIGEST: ${{ needs.go-race-api-template.outputs.binary_digest }}\n'
+        self.assertTrue(env_block.startswith(digest_line))
+        env_block = env_block.removeprefix(digest_line)
         alarm = int(re.fullmatch(r'          RACE_COMBINED_ALARM_SECONDS: "(\d+)"\n', env_block).group(1))
         self.assertRegex(report_step, r'(?m)^        run: python3 scripts/ci/api-race-shard\.py report \.ci-api-shards 6 5359 \.ci-api-template$')
         self.assertNotIn('shell:', report_step)
