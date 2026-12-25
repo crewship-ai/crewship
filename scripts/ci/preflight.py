@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Check a committed revision in a disposable local clone. GitHub remains authoritative."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir
+import os
+from pathlib import Path
+import re
+import runpy
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+import plan
+
+ROOT = Path(__file__).resolve().parents[2]
+OPENAPI = 'internal/api/openapi.gen.json'
+
+
+def output(*args, **kwargs):
+    return subprocess.check_output(args, text=True, **kwargs).strip()
+
+
+def revision(ref):
+    return output('git', 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}')
+
+
+def shell_commands(workflow):
+    """Only direct local scripts in Shell. Never evaluate arbitrary workflow blocks."""
+    import yaml
+    steps = yaml.safe_load(workflow)['jobs']['shell']['steps']
+    commands = []
+    for step in steps:
+        for line in step.get('run', '').splitlines():
+            if not re.match(r'^\s*(bash|python3)\s+scripts/', line):
+                continue
+            args = shlex.split(line, comments=True)
+            if args[1] == 'scripts/ci/prime-go-modules.py':
+                continue  # CI tool installation, not a check.
+            if len(args) != 2 or not re.fullmatch(r'scripts/[\w/-]+\.(sh|py)', args[1]) or '..' in args[1]:
+                raise ValueError('review changed Shell invocation: ' + line)
+            commands.append(args)
+    if not commands:
+        raise ValueError('no local scripts in Shell')
+    return commands
+
+
+def inventory():
+    guard = runpy.run_path('scripts/ci/inventory-guard.py')
+    errors = guard['candidate_manifest_errors'](
+        Path(guard['MANIFEST']).read_bytes(), {p: Path(p).read_bytes() for p in guard['PROTECTED']})
+    if errors:
+        raise ValueError('; '.join(errors))
+
+
+def packages(paths, graph, module):
+    """One reverse edge only, including imports from internal and external tests."""
+    changed = {str(Path(p).parent) for p in paths if p.endswith('.go')}
+    imports = {module if p == '.' else module + '/' + p for p in changed}
+    direct = {p for p, deps in graph.items() if imports.intersection(deps)}
+    return changed.intersection(graph), direct - changed
+
+
+def go_graph(target):
+    # List explicit tracked directories, excluding nested modules and fixtures.
+    files = output('git', 'ls-files', '-z', '--', '*.go', '*/go.mod').split('\0')
+    nested = [str(Path(p).parent) + '/' for p in files if p.endswith('/go.mod')]
+    dirs = sorted({'./' + str(Path(p).parent) for p in files if p.endswith('.go')
+                   and not p.startswith(tuple(nested))
+                   and not any(s in ('vendor', 'testdata') or s.startswith(('.', '_'))
+                               for s in Path(p).parts)})
+    template = ('{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}'
+                '{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}{{end}}')
+    rows = output('go', 'list', '-e', '-f', template, *dirs, env=target)
+    module = output('go', 'list', '-m', '-f', '{{.Path}}')
+    graph = {}
+    for line in rows.splitlines():
+        if line.strip():
+            name, *deps = line.split()
+            graph[name.removeprefix(module + '/')] = set(deps)
+    if not graph:
+        raise ValueError('empty Go inventory')
+    return module, graph
+
+
+class Checks:
+    def __init__(self):
+        self.rows = []
+
+    def record(self, name, status, elapsed=0, detail=''):
+        self.rows.append((name, status, elapsed))
+        if detail:
+            print(f'[{status}] {name}: {detail}', flush=True)
+
+    def check(self, name, task):
+        start = time.monotonic()
+        try:
+            task()
+        except (FileNotFoundError, ModuleNotFoundError) as e:
+            self.record(name, 'CI', time.monotonic() - start, str(e))
+        except Exception as e:
+            self.record(name, 'FAIL', time.monotonic() - start, str(e))
+        else:
+            self.record(name, 'PASS', time.monotonic() - start)
+
+    def command(self, name, args, env=None, silent=False):
+        def run():
+            print('+', shlex.join(args), flush=True)
+            with tempfile.TemporaryFile() as log:
+                result = subprocess.run(args, env=env, stdout=log, stderr=subprocess.STDOUT)
+                if result.returncode or (silent and log.tell()):
+                    log.seek(0)
+                    lines = log.read().decode(errors='replace').splitlines()
+                    failed = [s for s in lines if s.startswith(('--- FAIL', 'FAIL:', 'ERROR:'))]
+                    raise ValueError('\n'.join(failed + lines[-20:]) or f'exit {result.returncode}')
+        self.check(name, run)
+
+    def summary(self):
+        print(f"\n{'Check':52} Result   Seconds")
+        for name, status, seconds in self.rows:
+            print(f'{name:52} {status:6} {seconds:8.1f}')
+        print('CI = unavailable locally. Required GitHub checks still apply.')
+        return 1 if any(s == 'FAIL' for _, s, _ in self.rows) else 2 if any(s == 'CI' for _, s, _ in self.rows) else 0
+
+
+def go_checks(checks, paths):
+    if set(paths) & {'go.mod', 'go.sum'}:
+        checks.record('Module-wide dependency changes', 'CI')
+    if not any(p.endswith('.go') for p in paths):
+        return
+    host = output('go', 'env', 'GOOS')
+    targets = {}
+    for system in dict.fromkeys((host, 'linux', 'windows')):
+        env = dict(os.environ, GOOS=system)
+        if system != host:
+            env.update(GOARCH='amd64', CGO_ENABLED='0')
+        module, graph = go_graph(env)
+        changed, direct = packages(paths, graph, module)
+        targets[system] = changed
+        if system == host:
+            selected = sorted(changed | direct)
+            print('Changed:', *sorted(changed), '\nDirect importers:', *sorted(direct), flush=True)
+            if selected:
+                checks.command('Go packages', ['go', 'test', '-p', '1', '-count=1', '-timeout', '40m',
+                                               *('./' + p for p in selected)])
+        if changed:
+            checks.command('vet ' + system, ['go', 'vet', *('./' + p for p in sorted(changed))], env)
+    for pkg in sorted(set.union(*targets.values()) - targets[host]):
+        checks.record('Go tests ' + pkg, 'CI', detail='not buildable on ' + host)
+
+
+def vitest(checks, paths):
+    files = [p for p in paths if p.endswith(('.ts', '.tsx', '.js', '.jsx')) and not p.startswith('e2e/')]
+    if not files:
+        return
+    if not (ROOT / 'node_modules/.bin/vitest').is_file():
+        checks.record('Vitest', 'CI', detail='install the pinned pnpm dependencies first')
+        return
+    # Give Vite a private cache and config-loader directory. Only installed
+    # dependency entries are linked, never the caller's node_modules directory.
+    Path('node_modules').mkdir()
+    for entry in (ROOT / 'node_modules').iterdir():
+        if entry.name == '.bin' or not entry.name.startswith('.'):
+            (Path('node_modules') / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+    tests = [p for p in files if re.search(r'\.(test|spec)\.[jt]sx?$', p) and Path(p).is_file()]
+    if tests:
+        checks.command('Vitest changed tests', ['pnpm', 'exec', 'vitest', 'run', '--no-cache', *tests])
+    sources = [p for p in files if p not in tests and Path(p).is_file()]
+    if sources:
+        checks.command('Vitest related', ['pnpm', 'exec', 'vitest', 'related', '--run', '--no-cache', *sources])
+    if len(files) != len(tests) + len(sources):
+        checks.record('Vitest deleted inputs', 'CI')
+
+
+def preflight(checks, paths, base):
+    routing = plan.classify(paths)
+    scripts = []
+    checks.check('Shell inventory', lambda: scripts.extend(shell_commands(Path('.github/workflows/ci.yml').read_text())))
+    fmt = ['./' + p for p in paths if p.endswith('.go') and Path(p).is_file()]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        pool.submit(checks.check, 'Required inventory', inventory)
+        pool.submit(checks.command, 'actionlint', ['actionlint', '-shellcheck=', '-pyflakes='])
+        if fmt:
+            pool.submit(checks.command, 'gofmt', ['gofmt', '-l', *fmt], silent=True)
+    for args in scripts:
+        checks.command(args[1], args)
+    checks.command('CI Python tests', [sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts/ci', '-p', 'test_*.py'])
+    checks.command('Repository invariants', ['go', 'run', './scripts/agents-invariants'])
+    checks.command('Host paths tests', ['go', 'test', './scripts/host-paths', '-count=1'])
+    checks.command('Host paths', ['go', 'run', './scripts/host-paths', '-base', base])
+    if routing['go']:
+        checks.check('Go selection', lambda: go_checks(checks, paths))
+    checks.command('OpenAPI', ['go', 'run', './cmd/gen-openapi'])
+    checks.command('OpenAPI diff', ['git', 'diff', '--exit-code', 'HEAD', '--', OPENAPI])
+    checks.command('Documentation', ['go', 'run', './scripts/docs-inventory', '-strict'])
+    if routing['code']:
+        checks.check('Vitest selection', lambda: vitest(checks, paths))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('base', nargs='?', default='origin/main')
+    parser.add_argument('--head', default='HEAD')
+    args = parser.parse_args()
+    checks = Checks()
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    with chdir(ROOT):
+        if output('git', 'status', '--porcelain'):
+            parser.error('commit changes first; preflight checks committed files only')
+        base, head = revision(args.base), revision(args.head)
+        paths = plan.changed_paths(base, head)
+        print(f'{base}...{head}: {len(paths)} changed files', flush=True)
+        with tempfile.TemporaryDirectory(prefix='crewship-preflight-') as tmp:
+            subprocess.run(['git', 'clone', '-q', '--shared', '--no-checkout', str(ROOT), tmp], check=True)
+            with chdir(tmp):
+                subprocess.run(['git', 'checkout', '-q', '--detach', head], check=True)
+                preflight(checks, paths, base)
+    return checks.summary()
+
+
+if __name__ == '__main__':
+    sys.exit(main())
