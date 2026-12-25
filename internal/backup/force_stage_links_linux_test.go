@@ -130,3 +130,28 @@ func TestForceStageListsAllObstaclesBeforeCopying(t *testing.T) {
 		t.Fatalf("scratch left: %v", names)
 	}
 }
+
+// Compiled Craft engines are made again by the server: a recovery copy leaves them out, whatever
+// is in there, and everything else named alike is copied.
+func TestForceStageLeavesCompiledEnginesOut(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "data")
+	for _, dir := range []string{"craft-compile-cache/entry", "output/craft-compile-cache"} {
+		if err := os.MkdirAll(filepath.Join(target, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeForceFixture(t, filepath.Join(target, "craft-compile-cache", "entry", "module"), "code")
+	if err := unix.Mkfifo(filepath.Join(target, "craft-compile-cache", "pipe"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeForceFixture(t, filepath.Join(target, "output", "craft-compile-cache", "mine"), "a person's file")
+	s, err := beginForceStage(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	if _, err := os.Lstat(filepath.Join(s.dir, "craft-compile-cache")); !os.IsNotExist(err) {
+		t.Fatalf("compiled engines were copied: %v", err)
+	}
+	assertForceFixture(t, filepath.Join(s.dir, "output", "craft-compile-cache", "mine"), "a person's file")
+}
