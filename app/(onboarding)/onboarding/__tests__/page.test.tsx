@@ -139,7 +139,7 @@ it("records multiple applied proposals only once and submits the latest id", asy
 it.each([200, 409])("completes restored crews without creating another (HTTP %i)", async (status) => {
   mocks.api.mockImplementation(async (path: string) => reply({}, path.endsWith("/complete") ? status : 200))
   localStorage.setItem("crewship.firstAgentSlug", "old"); await open(3); click("Restore existing crews"); click("Launch")
-  await screen.findByRole("heading", { name: "Your crew is ready" })
+  await screen.findByRole("heading", { name: "Setup is complete" })
   expect(posted("/api/v1/onboarding/complete")).toEqual({ skipped: false })
   expect(mocks.api.mock.calls.some(([path]) => path.endsWith("/setup"))).toBe(false)
   expect(localStorage.getItem("crewship.firstAgentSlug")).toBeNull()
@@ -453,4 +453,20 @@ it("a saved token reads Token saved with Replace and is never shown", async () =
   click("Replace")
   expect(screen.getByLabelText("Claude Code CLI token")).toBeEnabled()
   expect(screen.getByLabelText("Claude Code CLI token")).toHaveAttribute("placeholder", "Saved token — leave blank to reuse")
+})
+
+it("opens Chat from restored setup without promising an agent is ready", async () => {
+  await open(3); click("Restore existing crews"); click("Launch")
+  await screen.findByText(/Open Chat and choose an agent/)
+  expect(screen.queryByText(/ready to talk/)).toBeNull()
+  click("Open Chat")
+  expect(mocks.router.push).toHaveBeenCalledWith("/chat?new=1")
+})
+
+it("shows an inconclusive token check only after the credential was saved", async () => {
+  mocks.validate.mockResolvedValue({ ok: true, unconfirmed: true })
+  await open(2); token("sk-ant-oat-test-fixture"); click("Continue")
+  await screen.findByRole("button", { name: "Launch" })
+  expect(screen.getByText(/Your token was saved, but Anthropic couldn’t confirm it yet/)).toBeVisible()
+  expect(mocks.create).toHaveBeenCalledOnce()
 })

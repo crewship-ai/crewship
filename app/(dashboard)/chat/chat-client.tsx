@@ -41,6 +41,7 @@ import { emitChatEvent } from "@/lib/telemetry"
 import type { BreadcrumbItem } from "@/lib/store"
 import { chatSubbarDescription } from "@/components/features/chat/chat-breadcrumbs"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
+import { useAbilities } from "@/hooks/use-abilities"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { toast } from "@/lib/toast"
@@ -215,6 +216,7 @@ function ChatClientBody() {
   })
 
   const { workspaceId } = useWorkspace()
+  const { abilities } = useAbilities()
   const compactRequested = useChatCompactLayout()
   const [isMobile, setCompactLayout] = useState(compactRequested)
   const latestCompactRequest = useRef(compactRequested)
@@ -1059,6 +1061,7 @@ function ChatClientBody() {
   // Wait for the roster: the page preselects the agent the URL names from it.
   const newChatPage = v5NewChat && workspaceId && agents ? (
     <V5NewChatHost
+      canCreateAgent={abilities.can("create", "Agent")}
       key={v5NewChat.agent ?? ""}
       workspaceId={workspaceId}
       agents={roster}

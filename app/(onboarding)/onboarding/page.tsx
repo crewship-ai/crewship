@@ -181,7 +181,7 @@ export default function OnboardingPage() {
   // with more than one crew there is no single chat that represents the work.
   // Holding here and showing the receipt is the difference between "something
   // happened" and "here is what you now have".
-  const [launchSummary, setLaunchSummary] = useState<{ agentSlug: string | null } | null>(null)
+  const [launchSummary, setLaunchSummary] = useState<{ agentSlug: string | null; resumed?: boolean } | null>(null)
   // Browser, not CLI. The old default was "cli", reasoning that Claude Code
   // users almost always have a local CLI already — true of people who
   // already run Crewship, not of the person this screen exists for, who is
@@ -207,6 +207,7 @@ export default function OnboardingPage() {
     // plaintext is intentionally unrecoverable and an empty input means
     // "reuse it", not "delete it".
     apiKey: string | null
+    unconfirmed?: boolean
   } | null>(null)
   const [persistingCredential, setPersistingCredential] = useState(false)
   const [pairRemainingSec, setPairRemainingSec] = useState<number | null>(null)
@@ -512,7 +513,7 @@ export default function OnboardingPage() {
       }
     }
     if (v.startsWith("sk-ant-oat")) {
-      return { tone: "ok", text: "Looks like a Claude Code CLI token. It is verified with Anthropic when you continue." }
+      return { tone: "ok", text: "Looks like a Claude Code CLI token. We’ll ask Anthropic to check it when you continue." }
     }
     return null
   })()
@@ -652,7 +653,7 @@ export default function OnboardingPage() {
         setError(outcome.error ?? "Could not save your token. Try again.")
         return false
       }
-      setPersistedCredential({ id: outcome.credentialId, provider, apiKey })
+      setPersistedCredential({ id: outcome.credentialId, provider, apiKey, unconfirmed: validation.unconfirmed })
       return true
     } finally {
       setPersistingCredential(false)
@@ -772,7 +773,7 @@ export default function OnboardingPage() {
         } catch {
           // localStorage unavailable — the dashboard simply skips the banner.
         }
-        setLaunchSummary({ agentSlug: null })
+        setLaunchSummary({ agentSlug: null, resumed: true })
         return
       }
       const adapterCfg = CLI_ADAPTERS[adapter]
@@ -1336,6 +1337,11 @@ export default function OnboardingPage() {
           </SetupCardBody>
         )}
 
+        {crewStep && persistedCredential?.unconfirmed && persistedCredential.provider === selectedProvider && (
+          <Note tone="warn">
+            Your token was saved, but Anthropic couldn’t confirm it yet. Try a message to check the connection.
+          </Note>
+        )}
         {chatStep && (
           <SetupCardBody
             scroll={false}
@@ -1480,10 +1486,12 @@ export default function OnboardingPage() {
                 {/* Zero is a real case: the template path creates its crew
                     inside POST /onboarding/setup and reports no roster back,
                     so "Your 0 crews are ready" over an empty list is wrong. */}
-                {createdCrews.length <= 1 ? "Your crew is ready" : `Your ${createdCrews.length} crews are ready`}
+                {launchSummary.resumed ? "Setup is complete" : createdCrews.length <= 1 ? "Your crew is ready" : `Your ${createdCrews.length} crews are ready`}
               </h2>
               <p className="text-body text-muted-foreground">
-                {createdCrews.length === 0
+                {launchSummary.resumed
+                  ? "Open Chat and choose an agent. The first reply may take longer while we prepare the workspace."
+                  : createdCrews.length === 0
                   ? "Setup is complete — your crew is deployed and ready to talk to."
                   : "Here is what Crewship just built for you."}
               </p>
@@ -1542,10 +1550,10 @@ export default function OnboardingPage() {
             <Button
               size="sm"
               onClick={() =>
-                router.push(launchSummary.agentSlug ? `/chat/${encodeURIComponent(launchSummary.agentSlug)}` : "/")
+                router.push(launchSummary.resumed ? "/chat?new=1" : launchSummary.agentSlug ? `/chat/${encodeURIComponent(launchSummary.agentSlug)}` : "/")
               }
             >
-              {launchSummary.agentSlug ? "Start chatting" : "Go to dashboard"}
+              {launchSummary.resumed ? "Open Chat" : launchSummary.agentSlug ? "Start chatting" : "Go to dashboard"}
               <ArrowRight className="size-3.5" aria-hidden />
             </Button>
           </SetupCardFooter>
