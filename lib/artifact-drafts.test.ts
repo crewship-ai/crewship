@@ -489,3 +489,49 @@ it("merges an admitted capture into what the row holds", async () => {
  await expect(capture()).resolves.toBe("other tab+mine")
  await expect(drafts.loadArtifactDraft(key)).resolves.toBe("other tab+mine")
 })
+
+it("keeps reading a slow draft quietly, explains after half a minute and still hands it over", async () => {
+  vi.useFakeTimers()
+  try {
+    const store = durableStore(); const drafts = await load(); drafts.setArtifactDraftStore(store)
+    const key = drafts.artifactDraftKey("artifact-comment", "alice", "w", "demo")!
+    await drafts.writeArtifactDraft(key, "Stored")
+    store.get.mockRejectedValue(new Error("too slow"))
+    const read = vi.fn(), failed = vi.fn()
+    drafts.openArtifactDraft(key, { read, failed })
+    await vi.advanceTimersByTimeAsync(29_900)
+    expect(store.get.mock.calls.length).toBeGreaterThan(3)
+    expect(failed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(failed.mock.calls).toEqual([[false]])
+    store.get.mockImplementation(async row => store.disk.get(JSON.stringify(row)))
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(read.mock.calls).toEqual([["Stored"]])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(failed).toHaveBeenCalledTimes(1)
+    expect(store.puts).toEqual(["Stored"])
+  } finally { vi.useRealTimers() }
+})
+
+it("reports removed read access at once and stops for good when closed", async () => {
+  vi.useFakeTimers()
+  try {
+    const store = durableStore(); const drafts = await load(); drafts.setArtifactDraftStore(store)
+    const { LocalDraftReadRevoked } = await import("./local-draft-seal")
+    const key = drafts.artifactDraftKey("artifact-comment", "alice", "w", "demo")!
+    const read = vi.fn(), failed = vi.fn()
+    store.capture.mockRejectedValueOnce(new LocalDraftReadRevoked("removed"))
+    drafts.openArtifactDraft(key, { read, failed })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(failed.mock.calls).toEqual([[true]])
+    expect(store.capture).toHaveBeenCalledTimes(1)
+    store.get.mockRejectedValue(new Error("too slow"))
+    const stop = drafts.openArtifactDraft(key, { read, failed })
+    await vi.advanceTimersByTimeAsync(3_000); stop()
+    const asked = store.get.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(store.get.mock.calls.length).toBe(asked)
+    expect(failed).toHaveBeenCalledTimes(1)
+    expect(read).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})

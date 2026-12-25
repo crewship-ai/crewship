@@ -10,7 +10,7 @@ import { StatusPill } from "@/components/ui/status-pill"
 import { Textarea } from "@/components/ui/textarea"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useArtifactAgentDispatch } from "@/hooks/use-artifact-agent-dispatch"
-import { artifactDraftKey, artifactDraftRevision, clearArtifactDraft, loadArtifactDraft, writeArtifactDraft } from "@/lib/artifact-drafts"
+import { artifactDraftKey, artifactDraftRevision, clearArtifactDraft, openArtifactDraft, writeArtifactDraft } from "@/lib/artifact-drafts"
 import { artifactSlidesMode, artifactSlideThumbnail, type ArtifactSlidesProjection } from "@/lib/pages/artifact-slides"
 import type { Slide } from "@/lib/slides/model"
 import { cn } from "@/lib/utils"
@@ -421,11 +421,15 @@ function SlidesComments({ data, workspaceId, slug, canWrite, canComment, viewing
   const [draftState, setDraftState] = React.useState<{ key: string | null; text: string }>({ key: null, text: "" })
   const draft = draftState.key === draftKey ? draftState.text : ""
   const [notice, setNotice] = React.useState("")
+  const [unread, setUnread] = React.useState(false)
   React.useEffect(() => {
+    setUnread(false)
     if (!draftKey) return
-    let live = true
-    void loadArtifactDraft(draftKey).then(text => { if (live) setDraftState(previous => previous.key === draftKey ? previous : { key: draftKey, text }) }, () => { if (live) setDraftState({ key: draftKey, text: "" }) })
-    return () => { live = false }
+    // The field stays locked until the stored draft is read, so typing never replaces one that could not be.
+    return openArtifactDraft(draftKey, {
+      read: text => { setUnread(false); setDraftState(previous => previous.key === draftKey ? previous : { key: draftKey, text }) },
+      failed: () => setUnread(true),
+    })
   }, [draftKey])
   const setDraft = (text: string) => {
     if (!draftKey || draftState.key !== draftKey) return
@@ -459,6 +463,7 @@ function SlidesComments({ data, workspaceId, slug, canWrite, canComment, viewing
     <div className="flex justify-end">
       <Button type="button" size="sm" disabled={!anchor || !draft.trim() || comment.isPending || viewingOld} onClick={() => submit(send)}>{send ? "Send to agent" : "Save comment"}</Button>
     </div>
+    {unread && <p role="alert" className="text-xs text-muted-foreground">Comments can&apos;t be written here yet: the drafts stored in this browser did not open. Nothing was deleted, and Crewship keeps trying.</p>}
     {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
   </div>
   const comments = [...data.comments].reverse()

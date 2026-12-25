@@ -494,6 +494,32 @@ export async function loadArtifactDraft(key: string, combine?: (parts: string[])
   }
 }
 
+/** A field locked this long says why. */
+export const DRAFT_READ_PATIENCE_MS = 30_000
+const DRAFT_READ_WAITS_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000]
+/**
+ * Reads the draft of a field that stays locked until then, so nothing typed can
+ * replace a stored draft that is only slow to read. Storage gives up after two
+ * seconds, which a busy computer exceeds although nothing is wrong: the read is
+ * repeated quietly, `failed` is called once the patience runs out, and `read`
+ * may still follow. Removed read access is final and reported at once.
+ * Returns the function that stops it.
+ */
+export function openArtifactDraft(key: string, on: { read: (text: string) => void; failed: (revoked: boolean) => void }): () => void {
+  let live = true, again: ReturnType<typeof setTimeout> | undefined
+  const patience = setTimeout(() => on.failed(false), DRAFT_READ_PATIENCE_MS)
+  const stop = () => { live = false; clearTimeout(again); clearTimeout(patience) }
+  const attempt = (count: number) => {
+    loadArtifactDraft(key).then(text => { if (live) { stop(); on.read(text) } }, error => {
+      if (!live) return
+      if (error instanceof LocalDraftReadRevoked) { stop(); on.failed(true); return }
+      again = setTimeout(attempt, DRAFT_READ_WAITS_MS[Math.min(count, DRAFT_READ_WAITS_MS.length - 1)], count + 1)
+    })
+  }
+  attempt(0)
+  return stop
+}
+
 /** Like loadArtifactDraft, but reports a failed read as "". Only for callers
  * that never write back what they read. */
 export function readArtifactDraft(key: string): Promise<string> {
