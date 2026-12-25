@@ -341,7 +341,7 @@ describe('a Sheet stored as its workbook file',()=>{
   }
   const announce=(version:string)=>act(()=>client.events.mock.calls[0][1]('sheet_agent_presence_snapshot',{operations:[],committed_version:version}))
   const TOOLS={sheet:'insert_sheet',chart:'insert_chart',cells:'write_range'}
-  const craft=(version:string,kind:Kind)=>act(()=>publishAgentVersion({pageId:'diagnostic-page',version,craft:{type:'craft.agent_version',app:'gridcraft',pageId:'diagnostic-page',version,baseVersion:String(Number(version)-1),contentHash:hashOf(version),mode:kind==='cells'?'replay':'adopt_bytes',tool:TOOLS[kind],changes:[],agentId:'agent-1',runId:'run-1'}}))
+  const craft=(version:string,kind:Kind,changes:{kind:string;target?:string;count?:number}[]=[])=>act(()=>publishAgentVersion({pageId:'diagnostic-page',version,craft:{type:'craft.agent_version',app:'gridcraft',pageId:'diagnostic-page',version,baseVersion:String(Number(version)-1),contentHash:hashOf(version),mode:kind==='cells'?'replay':'adopt_bytes',tool:TOOLS[kind],changes,agentId:'agent-1',runId:'run-1'}}))
   const quiet=()=>{
    expect(screen.queryByRole('button',{name:'Load the latest version'})).toBeNull()
    expect(screen.queryByText('Not saved')).toBeNull()
@@ -378,6 +378,50 @@ describe('a Sheet stored as its workbook file',()=>{
    await settle(4000)
    expect(client.read.mock.calls.length,'version 6 is what is open').toBe(reads)
    expect(client.save.mock.calls.length).toBe(saves)
+  })
+  it('names the cells an agent wrote once the open editor has them, and stays silent about a version it does not show',async()=>{
+   await mount('xlsx',undefined,'chat-1','1')
+   const wrote=[{kind:'cells',target:"'Data'!B2:B9",count:8}],note=()=>screen.queryByTestId('agent-change-note')
+   craft('3','cells',wrote);expect(note()).toBeNull()
+   serve(['cells']);craft('4','cells',wrote);expect(note()).toBeNull()
+   announce('4');await settle(4000)
+   expect(note()).toHaveTextContent('The agent wrote cells in Data!B2:B9.')
+   quiet();expect(opens()).toBe(1)
+   await settle(12000)
+   expect(note()).toBeNull()
+  })
+  describe('what is said about a change belongs to the version on the screen',()=>{
+   const at=(target:string)=>[{kind:'cells',target,count:1}],note=()=>screen.queryByTestId('agent-change-note')
+   it('a late result about an earlier version says nothing and leaves the current one',async()=>{
+    await mount('xlsx',undefined,'chat-1','1')
+    serve(['cells','cells']);announce('5');await settle(4000)
+    craft('4','cells',at("'Old name'!B2"));await settle(100)
+    expect(note()).toBeNull()
+    craft('5','cells',at("'Data'!C3"));await settle(100)
+    expect(note()).toHaveTextContent('The agent wrote cells in Data!C3.')
+   })
+   it('a late result does not take a valid one away',async()=>{
+    await mount('xlsx',undefined,'chat-1','1')
+    serve(['cells','cells']);craft('5','cells',at("'Data'!C3"));announce('5');await settle(4000)
+    expect(note()).toHaveTextContent('Data!C3')
+    craft('4','cells',at("'Old name'!B2"));await settle(100)
+    expect(note()).toHaveTextContent('Data!C3')
+   })
+   it.each(['a version nobody described','a save of the person'] as const)('leaves with its version: %s',async kind=>{
+    await mount('xlsx',undefined,'chat-1','1')
+    serve(['cells']);craft('4','cells',at("'Data'!B2"));announce('4')
+    for(let i=0;i<40&&!note();i++)await settle(100)
+    expect(note()).toHaveTextContent('Data!B2')
+    if(kind==='a version nobody described'){serve(['cells','cells']);announce('5')}
+    else{
+     client.save.mockImplementation(async(request:NativeSaveRequest)=>{const {bytes: _bytes,attemptId: _attempt,...scope}=request;return {...scope,version:'5',candidateHash:request.contentHash,durability:'node',phase:'committed',issuedBy:'crewship'}})
+     revision='9';act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+    }
+    // Well before the note would go away by itself.
+    for(let i=0;i<110&&note();i++)await settle(100)
+    expect(note()).toBeNull()
+    expect(client.save.mock.calls.at(-1)?.[0]).toMatchObject({baseVersion:'4'})
+   })
   })
   it('opens the newest version when nothing said what changed and the server refuses the merge',async()=>{
    await mount('xlsx',undefined,'chat-1','1')

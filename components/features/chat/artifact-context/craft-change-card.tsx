@@ -7,7 +7,7 @@ import { agentVersionHref } from "@/lib/mooring/version-href"
 
 export const CRAFT_CHAT_CARD = "flex w-full min-w-0 max-w-[520px] flex-wrap items-center gap-2.5 rounded-xl border bg-card py-2 pl-2 pr-2.5"
 
-type Undo = { at: "idle" } | { at: "working" } | { at: "done"; version: string; details: string[]; kept: number } | { at: "refused"; text: string }
+type Undo = { at: "idle" } | { at: "working" } | { at: "done"; version: string; details: string[]; kept: number; nothing: boolean } | { at: "refused"; text: string }
 
 const UNDO_REFUSED: Record<string, string> = {
   storage_headroom: STORAGE_HEADROOM_MESSAGE,
@@ -35,7 +35,7 @@ interface CraftChangeCardProps {
   readUndo(operationId: string, signal: AbortSignal): Promise<Response>
   /** The application's Undo path, which settles the open editor when needed. */
   sendUndo(operationId: string): Promise<Response | "no_editor" | "not_editing">
-  /** Only the application adapter interprets locations of edits kept by Undo. */
+  /** Only the application adapter interprets locations of the cells kept by Undo. */
   skippedDetails?(value: unknown): string[]
   onUndone(version: string): void
 }
@@ -47,7 +47,9 @@ function undoOutcome(fields: Record<string, unknown>, skippedDetails?: CraftChan
   if (!version) return undefined
   const details = skippedDetails?.(fields.skipped) ?? []
   const kept = typeof fields.skipped === "number" && Number.isSafeInteger(fields.skipped) && fields.skipped >= 0 ? fields.skipped : details.length
-  return { at: "done", version, details, kept }
+  // The server also leaves a cell when it cannot tell whether it changed later, so the card says only
+  // what happened to the cells. An answer without restored says nothing about it.
+  return { at: "done", version, details, kept, nothing: fields.restored === 0 }
 }
 
 async function undoFields(response: Response): Promise<Record<string, unknown>> {
@@ -110,8 +112,8 @@ export function CraftChangeCard({ title, testId, icon, open, version, baseVersio
       <a className="underline underline-offset-2" href={baseVersion ? agentVersionHref(historyHref, baseVersion) : historyHref}>Version history</a>.
     </p>}
     <div role="status" className="basis-full text-xs text-muted-foreground empty:hidden">
-      {undo.at === "done" ? (undo.kept === 0 ? "Undone"
-        : <>Undone · {undo.kept.toLocaleString()} {undo.kept === 1 ? "later edit" : "later edits"} kept.
+      {undo.at === "done" ? (undo.kept === 0 && !undo.nothing ? "Undone"
+        : <>{undo.nothing ? "Nothing was undone. The cells were left unchanged." : <>Undone · {undo.kept === 1 ? "1 cell was left unchanged." : `${undo.kept.toLocaleString()} cells were left unchanged.`}</>}
           {undo.details.length > 0 && <details><summary>Details</summary>{undo.details.slice(0, 20).join(", ")}{undo.details.length > 20 ? ", …" : ""}</details>}{" "}
           <a className="underline underline-offset-2" href={historyHref}>Version history</a></>)
         : undo.at === "refused" ? undo.text : ""}

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 )
@@ -127,5 +128,15 @@ func TestQueryCreateCov_UnknownFromSlugIsRefused(t *testing.T) {
 	var count int
 	if err := h.db.QueryRow(`SELECT COUNT(*) FROM peer_conversations WHERE chat_id = ?`, chatID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("unexpected peer conversations = %d, err=%v", count, err)
+	}
+}
+
+func TestPeerAnswerKeepsWholeCharacters(t *testing.T) {
+	long := peerAnswer("a" + strings.Repeat("ž", 6000))
+	if !utf8.ValidString(long) || !strings.HasSuffix(long, "ž...(truncated)") {
+		t.Errorf("ends with %q", long[len(long)-20:])
+	}
+	if got := peerAnswer("Ano."); got != "Ano." {
+		t.Errorf("%q", got)
 	}
 }
