@@ -129,8 +129,11 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 	// else goes wrong there, the comparison names better.
 	rounded, unsorted := plan.sortedRight(ctx, engine, base, asking)
 	var why *Problem
-	if errors.As(unsorted, &why) || ctx.Err() != nil {
-		return Result{}, unsorted
+	if errors.As(unsorted, &why) {
+		return Result{}, why
+	}
+	if ctx.Err() != nil {
+		return Result{}, context.Cause(ctx)
 	}
 	plan.Change.Rounded = rounded
 	if err := sheetproof.Compare(ctx, base, asking, plan.Change); err != nil {

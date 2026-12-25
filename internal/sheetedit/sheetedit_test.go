@@ -184,6 +184,37 @@ func TestApplyTrustsNoEngine(t *testing.T) {
 	}
 }
 
+// A change that is cancelled while the engine works is an error, never an empty
+// success, also when nothing is sorted and when the sort has no result to check.
+func TestApplyCancelled(t *testing.T) {
+	base := blankWorkbook(t)
+	for _, sheet := range []string{
+		`{"sheet":"Sheet1","cells":[{"at":"A1","values":[[1]]}]}`,
+		`{"sheet":"Sheet1","freeze":"A2"}`,
+	} {
+		r, err := Parse(json.RawMessage(`{"sheets":[`+sheet+`]}`), anyFormula)
+		if err != nil {
+			t.Fatal(err)
+		}
+		why := errors.New("the person stopped it")
+		ctx, cancel := context.WithCancelCause(t.Context())
+		out, err := r.Apply(ctx, fakeEngine{run: func([]Command) ([]byte, error) { cancel(why); return base, nil }}, base)
+		if !errors.Is(err, why) || out.File != nil {
+			t.Errorf("%s: %v, %d bytes", sheet, err, len(out.File))
+		}
+	}
+	book := withSheetData(t, base, `<row r="1"><c r="A1"><v>7</v></c><c r="B1"><v>8</v></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>5</v></c></row><row r="3"><c r="A3"><v>2</v></c><c r="B3"><v>4</v></c></row>`)
+	sorts, err := Parse(json.RawMessage(`{"sheets":[{"sheet":"Sheet1","sort":{"range":"A1:B3","header":false,"by":[{"column":"B"}]}}]}`), anyFormula)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	out, err := sorts.Apply(ctx, fakeEngine{run: func([]Command) ([]byte, error) { cancel(); return book, nil }}, book)
+	if !errors.Is(err, context.Canceled) || out.File != nil {
+		t.Errorf("a sort: %v, %d bytes", err, len(out.File))
+	}
+}
+
 // Emptying the hidden cells of a merged area leaves its first cell, which shows.
 func TestEmptyingInsideAMergedAreaKeepsItsFirstCell(t *testing.T) {
 	plan, err := planOf(t, outline(), `{"sheets":[{"sheet":"Data","cells":[{"at":"B9","values":[[null,5]]}]}]}`)
