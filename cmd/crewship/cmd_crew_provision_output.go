@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/spf13/cobra"
 
@@ -12,7 +13,16 @@ import (
 // Trigger exactly once. A watched build prints only its final snapshot in
 // machine formats, so a script never mistakes acceptance for completion.
 func startCrewBuild(cmd *cobra.Command, client *cli.Client, crewID, slug, action string) error {
-	resp, err := client.Post("/api/v1/crews/"+crewID+"/"+action, nil)
+	var resp *http.Response
+	var err error
+	switch action {
+	case "provision":
+		resp, err = client.Post("/api/v1/crews/"+crewID+"/provision", nil)
+	case "rebuild":
+		resp, err = client.Post("/api/v1/crews/"+crewID+"/rebuild", nil)
+	default:
+		return errors.New("unknown crew build action")
+	}
 	if err != nil {
 		return err
 	}
