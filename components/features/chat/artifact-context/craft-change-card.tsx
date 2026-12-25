@@ -35,7 +35,7 @@ interface CraftChangeCardProps {
   readUndo(operationId: string, signal: AbortSignal): Promise<Response>
   /** The application's Undo path, which settles the open editor when needed. */
   sendUndo(operationId: string): Promise<Response | "no_editor" | "not_editing">
-  /** Only the application adapter interprets locations of edits kept by Undo. */
+  /** Only the application adapter interprets locations of the cells kept by Undo. */
   skippedDetails?(value: unknown): string[]
   onUndone(version: string): void
 }
@@ -111,7 +111,7 @@ export function CraftChangeCard({ title, testId, icon, open, version, baseVersio
     </p>}
     <div role="status" className="basis-full text-xs text-muted-foreground empty:hidden">
       {undo.at === "done" ? (undo.kept === 0 ? "Undone"
-        : <>Undone · {undo.kept.toLocaleString()} {undo.kept === 1 ? "later edit" : "later edits"} kept.
+        : <>Undone · {undo.kept === 1 ? "1 cell was changed later and was kept." : `${undo.kept.toLocaleString()} cells were changed later and were kept.`}
           {undo.details.length > 0 && <details><summary>Details</summary>{undo.details.slice(0, 20).join(", ")}{undo.details.length > 20 ? ", …" : ""}</details>}{" "}
           <a className="underline underline-offset-2" href={historyHref}>Version history</a></>)
         : undo.at === "refused" ? undo.text : ""}

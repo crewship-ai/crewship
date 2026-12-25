@@ -44,7 +44,7 @@ describe("SheetChatCard Undo", () => {
     undoReceipt.mockResolvedValueOnce(new Response(JSON.stringify({ version: "7", restored: 0, skipped: 1 })))
     render(wrap(panel(), <SheetChatCard activity={changed} turnStreaming={false} />))
 
-    expect(await screen.findByText(/Undone · 1 later edit kept/)).toBeInTheDocument()
+    expect(await screen.findByText(/Undone · 1 cell was changed later and was kept/)).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull()
     expect(undoReceipt).toHaveBeenCalledWith(
       "/api/v1/pages/%40pg_1/craft/document/undo?workspace_id=ws1&operation_id=op-9",
@@ -134,7 +134,7 @@ describe("SheetChatCard Undo", () => {
     const skipped = [{ sheet: "Bob's", cell: "A1" }, { sheet: "L", cell: "A1:B2" }, null, { sheet: 1, cell: "A2" }, ...Array.from({ length: 21 }, (_, i) => ({ sheet: "L", cell: `B${i + 1}` }))]
     answer({ version: 8, skipped }); await undo()
     const status = screen.getByRole("status")
-    expect(status).toHaveTextContent("Undone · 22 later edits kept.")
+    expect(status).toHaveTextContent("Undone · 22 cells were changed later and were kept.")
     expect(status).toHaveTextContent("'L'!B19, …")
     expect(status).not.toHaveTextContent("A1:B2")
     expect(within(status).getByRole("link", { name: "Version history" })).toHaveAttribute("href", expect.stringContaining("pg_1"))
@@ -142,7 +142,7 @@ describe("SheetChatCard Undo", () => {
   it("says one left cell in the singular", async () => {
     render(wrap(panel(), <SheetChatCard activity={changed} turnStreaming={false} />))
     answer({ version: 8, skipped: [{ sheet: "L", cell: "C3" }] }); await undo()
-    expect(screen.getByRole("status")).toHaveTextContent("1 later edit kept.")
+    expect(screen.getByRole("status")).toHaveTextContent("1 cell was changed later and was kept.")
   })
   it("links Open to the page where nothing opens beside the chat", () => {
     render(wrap(null, <SheetChatCard activity={changed} turnStreaming={false} />))

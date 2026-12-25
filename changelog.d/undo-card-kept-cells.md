@@ -1,0 +1,1 @@
+- **Undoing an agent change of a Sheet says how many cells it left as they are.** The card said "later edits kept", but the number counts cells: those that were changed after the agent. It now reads "3 cells were changed later and were kept".
