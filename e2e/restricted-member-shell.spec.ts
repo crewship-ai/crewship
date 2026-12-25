@@ -832,6 +832,8 @@ test("restricted member's Artifacts hides ungranted items and preserves the side
   }
   for (const gate of gates) expect(gate).toBe(gates[0])
 
+  expect([...seen].sort()).toEqual(EXPECTED_CATALOG.requests)
+
   // The sidebar's Artifacts row is /artifacts, never /pages.
   await page.goto("/routines")
   const rows = page.getByRole("link", { name: "Artifacts", exact: true })
@@ -842,6 +844,5 @@ test("restricted member's Artifacts hides ungranted items and preserves the side
     const asked = requests.filter(key => key.includes(name))
     expect([...new Set(asked)]).toEqual([`GET /api/v1/artifact-addresses/${name}`])
   }
-  expect([...seen].sort()).toEqual(EXPECTED_CATALOG.requests)
   expect(forbidden).toEqual([])
 })
