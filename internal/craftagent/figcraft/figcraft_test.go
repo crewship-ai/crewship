@@ -298,3 +298,25 @@ func TestBatchDiscoveryAtomicOptions(t *testing.T) {
 		t.Fatal("missing retry guidance")
 	}
 }
+
+// The start of a new document has to show command.batch and node.create, whatever is
+// added to its schema.
+func TestBatchFitsTheStart(t *testing.T) {
+	var cmds []engineCommand
+	if err := json.Unmarshal(read(t, "testdata/commands.json"), &cmds); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, c := range cmds {
+		if c.ID != "command.batch" && c.ID != "node.create" {
+			continue
+		}
+		seen++
+		if !craftagent.StartFits(App, craftagent.EngineTool{Name: c.ID, Description: describe(c.ID, c.Label, c.Params), InputSchema: inputSchema(c)}) {
+			t.Errorf("the schema leaves %s out", c.ID)
+		}
+	}
+	if seen != 2 {
+		t.Errorf("%d of the tools are in the engine's list", seen)
+	}
+}

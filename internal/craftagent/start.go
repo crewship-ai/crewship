@@ -3,11 +3,14 @@ package craftagent
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 )
 
 // MaxStartBytes bounds what craft_create adds to its answer, so that starting
-// a document never costs more context than looking the same things up.
-const MaxStartBytes = 8 << 10
+// a document never costs more context than looking the same things up. The tool
+// that fills a document has to fit (StartFits). The answer passes the sidecar,
+// 2 MiB, and the clients: Claude takes 25,000 tokens of a tool, Codex 10,000.
+const MaxStartBytes = 12 << 10
 
 // startTools says what an agent needs to fill a new document of one
 // application. Names the policy or the installed engine lacks are skipped.
@@ -64,6 +67,18 @@ func (c Catalog) next(b Binding, read string, out *Outcome) {
 	}
 }
 
+// StartFits says whether the start of a new document has room for the schema of
+// this tool beside the names of all tools the policy knows. An agent that is not
+// shown the tool that fills a document writes it in many small steps instead.
+func StartFits(app string, tool EngineTool) bool {
+	out := &Start{Schemas: map[string]StartSchema{tool.Name: {Description: tool.Description, InputSchema: tool.InputSchema}}}
+	for _, t := range MustPolicy(app).Tools {
+		out.Tools = append(out.Tools, t.Name)
+	}
+	raw, err := json.Marshal(out)
+	return err == nil && len(raw) <= MaxStartBytes
+}
+
 // Start answers for a document that was just made. It changes nothing; an
 // error or a nil Start means that the agent looks these things up itself.
 func (s *Service) Start(ctx context.Context, a Adapter, b Binding) (*Start, error) {
@@ -99,6 +114,9 @@ func (s *Service) Start(ctx context.Context, a Adapter, b Binding) (*Start, erro
 		return true
 	}
 	if want.batch == "" || !add(want.batch) {
+		if t, offered := c.Find(want.batch); offered {
+			slog.WarnContext(ctx, "The schema of the tool that fills a new document does not fit its start", "app", c.App, "tool", t.Name, "schema_bytes", len(t.InputSchema)+len(t.Description), "limit", MaxStartBytes)
+		}
 		for _, name := range want.single {
 			add(name)
 		}

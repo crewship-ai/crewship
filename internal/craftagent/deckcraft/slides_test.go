@@ -320,3 +320,11 @@ func TestTheSlidesSchemaIsShort(t *testing.T) {
 		t.Errorf("%d bytes", len(raw))
 	}
 }
+
+// The start of a new document has to show slides.insert, whatever is
+// added to its schema.
+func TestInsertSlidesFitsTheStart(t *testing.T) {
+	if s := schema(insertSlides); !craftagent.StartFits(App, craftagent.EngineTool{Name: insertSlides, Description: guide[insertSlides], InputSchema: s}) {
+		t.Errorf("%d bytes of schema leave slides.insert out", len(s)+len(guide[insertSlides]))
+	}
+}
