@@ -291,17 +291,19 @@ func TestRealEnginePlacesAndRandomNumbers(t *testing.T) {
 	}
 	// The engine gives another result somewhere it must not, when the lines alone
 	// are put in.
-	for name, c := range map[string]struct{ request, to, cell string }{
-		"beside a deletion":        {`{"sheets":[{"sheet":"Data","delete_rows":["2"]}]}`, "=1+2", "'Other'!A1 from 2 to 3"},
-		"beside an empty row gone": {`{"sheets":[{"sheet":"Data","delete_rows":["30"]}]}`, "=1+2", "'Other'!A1 from 2 to 3"},
-		"a branch not taken":       {`{"sheets":[{"sheet":"Data","insert_rows":[{"before":4}]}]}`, "=3+0*ROW()", "'Other'!A1 from 2 to 3"},
+	for name, c := range map[string]struct{ request, at, to, cell string }{
+		"beside a deletion":        {`{"sheets":[{"sheet":"Data","delete_rows":["2"]}]}`, "'Other'!A1", "=1+2", "'Other'!A1 from 2 to 3"},
+		"beside an empty row gone": {`{"sheets":[{"sheet":"Data","delete_rows":["30"]}]}`, "'Other'!A1", "=1+2", "'Other'!A1 from 2 to 3"},
+		"a branch not taken":       {`{"sheets":[{"sheet":"Data","insert_rows":[{"before":4}]}]}`, "'Other'!A1", "=3+0*ROW()", "'Other'!A1 from 2 to 3"},
+		"a number that stays":      {`{"sheets":[{"sheet":"Data","insert_rows":[{"before":4}]}]}`, "'Data'!A6", "=4+0*ROW()", "'Data'!A6 stays 4 instead of 5"},
+		"its reader that stays":    {`{"sheets":[{"sheet":"Data","insert_rows":[{"before":4}]}]}`, "'Data'!E6", "=8+0*A6", "'Data'!E6 stays 8 instead of 10"},
 	} {
 		runs := 0
 		wrong := func(file []byte) []byte {
 			if runs++; runs > 1 {
 				return file
 			}
-			out, err := e.Run(t.Context(), file, []sheetedit.Command{{ID: "range.setValues", Params: map[string]any{"range": "'Other'!A1", "parse": false, "values": [][]any{{c.to}}}}})
+			out, err := e.Run(t.Context(), file, []sheetedit.Command{{ID: "range.setValues", Params: map[string]any{"range": c.at, "parse": false, "values": [][]any{{c.to}}}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,6 +316,49 @@ func TestRealEnginePlacesAndRandomNumbers(t *testing.T) {
 		var problem *sheetedit.Problem
 		if _, err := r.Apply(t.Context(), resultsEngine{e, wrong, nil}, made.File); !errors.As(err, &problem) || !strings.Contains(problem.Why, c.cell) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A result may change with a deletion where the formula names what went, in a table
+// too. One that does not say what it reads is refused with advice.
+func TestRealEngineDeletionsAndWhatReadsThem(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	set := func(at string, rows ...[]any) sheetedit.Command {
+		return sheetedit.Command{ID: "range.setValues", Params: map[string]any{"range": at, "parse": false, "values": rows}}
+	}
+	base, err := e.Run(t.Context(), blank, []sheetedit.Command{
+		set("Sheet1!A1:B5", []any{"k", "n"}, []any{"x", 1}, []any{"y", 2}, []any{"x", 4}, []any{"y", 8}),
+		{ID: "insert.table", Params: map[string]any{"range": "Sheet1!A1:B5"}},
+		set("Sheet1!D1", []any{"=SUM(Table1[n])"}),
+		{ID: "home.insertSheet", Params: map[string]any{"name": "Other"}},
+		set("Other!A1:B4", []any{"=Sheet1!D1*2", 5}, []any{"=SUM(Table1[n])", 6}, []any{nil, 7}, []any{nil, 8}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const request = `{"sheets":[{"sheet":"Sheet1","delete_rows":["3"]}]}`
+	got, err := editWorkbook(t, e, base, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"'Sheet1'!D1 from 15 to 13", "'Other'!A1 from 30 to 26", "'Other'!A2 from 15 to 13"}; !slices.Equal(got.Saved.Changed, want) {
+		t.Errorf("%q", got.Saved.Changed)
+	}
+	for formula, refused := range map[string]string{
+		"=OFFSET(Sheet1!B1,2,0)":        "'Other'!C1 from 2 to 4",
+		"=OFFSET(B1,1,0)":               "",
+		"=SUM(OFFSET(Sheet1!B1,1,0,4))": "'Other'!C1 from 15 to 13",
+	} {
+		file, err := e.Run(t.Context(), base, []sheetedit.Command{set("Other!C1", []any{formula}), set("Other!D1", []any{"=C1+1"})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = editWorkbook(t, e, file, request)
+		t.Log(formula, err)
+		if (err != nil) != (refused != "") || err != nil && !strings.Contains(err.Error(), refused) {
+			t.Errorf("%s: %v", formula, err)
 		}
 	}
 }

@@ -3,6 +3,7 @@ package sheetproof
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,38 +16,71 @@ var placeWords = []string{"ROW", "ROWS", "COLUMN", "COLUMNS", "COUNTBLANK"}
 // only move cells: in each formula that stays and calls ROW, ROWS, COLUMN, COLUMNS
 // or COUNTBLANK, the call gives way to the number it has after the lines. Written
 // into the workbook before and calculated, they and all that reads them give what
-// is right after the lines, and nothing else differs. A formula where a call can't be worked out is left out,
-// so its result has to stay as it was, and so is one that may read a deleted cell.
-func Places(ctx context.Context, before []byte, moved map[string][]Moved) (map[string][]Cell, error) {
+// is right after the lines, and nothing else differs.
+//
+// unsure are the formulas, by their place after the lines, that tell of places in a
+// way that can't be worked out. Neither a new result nor the old one is known to be
+// right there. A formula shown to read a deleted cell is in neither list.
+func Places(ctx context.Context, before []byte, moved map[string][]Moved) (cells map[string][]Cell, unsure []Place, err error) {
 	b, err := readBook(ctx, before)
 	if err != nil {
-		return nil, err
-	}
-	if slices.ContainsFunc(b.names, func(d definedName) bool { return slices.Contains(placeWords, strings.ToUpper(d.name)) }) {
-		return nil, nil
+		return nil, nil, err
 	}
 	freed, err := b.freed(ctx, before, moved)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := map[string][]Cell{}
+	names := b.placeNames()
+	cells = map[string][]Cell{}
 	err = b.survivors(moved, func(s *sheet, was, to ref, c *cell) error {
-		if c.formula == nil || c.formula.get("t") != "" || freed(s.name, was.String()) {
+		if c.formula == nil {
 			return nil
 		}
-		if text, ok := placedFormula(c.formula.text, s.name, to, moved); ok {
-			out[s.name] = append(out[s.name], Cell{Col: was.col, Row: was.row, Value: Formula(text)})
+		text, tells, ok := placedFormula(c.formula.text, s.name, to, moved, names)
+		switch {
+		case !tells || freed(s.name, was.String()):
+		case !ok || c.formula.get("t") != "" && c.formula.get("t") != "normal":
+			unsure = append(unsure, Place{s.name, to.col, to.row})
+		default:
+			cells[s.name] = append(cells[s.name], Cell{Col: was.col, Row: was.row, Value: Formula(text)})
 		}
 		return nil
 	})
-	return out, err
+	return cells, unsure, err
 }
 
-// placedFormula is the formula with its calls of placeWords replaced. ok is false
-// when it has none, or one that can't be worked out.
-func placedFormula(formula, own string, at ref, moved map[string][]Moved) (string, bool) {
+// placeNames are the defined names, in upper case, that tell of places: one that
+// calls such a function or uses another one of them, and one called like it.
+func (b *book) placeNames() map[string]bool {
+	out := map[string]bool{}
+	for more := true; more; {
+		more = false
+		for _, d := range b.names {
+			name := strings.ToUpper(d.name)
+			if out[name] {
+				continue
+			}
+			if _, tells, _ := placedFormula(d.text, "", ref{}, nil, out); tells || slices.Contains(placeWords, name) {
+				out[name], more = true, true
+			}
+		}
+	}
+	return out
+}
+
+// A call of CELL tells of a place when it asks for one, or does not say in plain
+// text what it asks for.
+var cellTells = regexp.MustCompile(`(?i)^\(\s*"(?:col|row|address)"`)
+var cellAsks = regexp.MustCompile(`^\(\s*"[^"]*"\s*[,)]`)
+
+// placedFormula is the formula with its calls of placeWords replaced. tells is
+// false when nothing in it tells of a place. ok is false when something does that
+// can't be worked out: a call that is not plain, one beside LET or LAMBDA, where a
+// word may be a name of its own, or one of these names.
+func placedFormula(formula, own string, at ref, moved map[string][]Moved, names map[string]bool) (text string, tells, ok bool) {
 	var b strings.Builder
-	found := false
+	ok = true
+	binds := false
 	for i := 0; i < len(formula); {
 		rest := formula[i:]
 		n := 0
@@ -58,38 +92,48 @@ func placedFormula(formula, own string, at ref, moved map[string][]Moved) (strin
 		default:
 			n = wordLen(rest)
 			word := strings.ToUpper(rest[:n])
+			if n == 0 {
+				n = 1
+				break
+			}
+			if names[word] {
+				tells, ok = true, false
+			}
 			after := strings.TrimLeft(rest[n:], blanks)
-			if n == 0 || !strings.HasPrefix(after, "(") {
-				n = max(n, 1)
+			if !strings.HasPrefix(after, "(") {
 				break
 			}
 			switch strings.TrimPrefix(word, "_XLFN.") {
 			case "LET", "LAMBDA":
-				return "", false // a word may be a name of its own
+				binds = true
+			case "CELL":
+				if cellTells.MatchString(after) || !cellAsks.MatchString(after) {
+					tells, ok = true, false
+				}
 			}
 			if !slices.Contains(placeWords, word) {
 				break
 			}
+			tells = true
 			end := strings.IndexByte(after, ')')
 			if end < 0 || i > 0 && formula[i-1] == '!' {
-				return "", false
+				return "", true, false
 			}
-			number, ok := placedCall(word, strings.Trim(after[1:end], blanks), own, at, moved)
-			if !ok {
-				return "", false
+			number, plain := placedCall(word, strings.Trim(after[1:end], blanks), own, at, moved)
+			if !plain {
+				return "", true, false
 			}
-			found = true
 			b.WriteString(number)
 			i += n + len(rest[n:]) - len(after) + end + 1
 			continue
 		}
 		if n == 0 {
-			return "", false
+			return "", tells, false // it can't be read to its end
 		}
 		b.WriteString(rest[:n])
 		i += n
 	}
-	return b.String(), found
+	return b.String(), tells, ok && !(tells && binds)
 }
 
 // placedCall is what one call gives after the lines.
@@ -125,7 +169,7 @@ func placedCall(word, argument, own string, at ref, moved map[string][]Moved) (s
 			continue
 		}
 		for _, m := range list {
-			if m.Last > 0 && y.ending(m.Last) || m.Lines.span(&y) != nil {
+			if m.Lines.span(&y) != nil {
 				return "", false
 			}
 		}
@@ -139,8 +183,14 @@ func placedCall(word, argument, own string, at ref, moved map[string][]Moved) (s
 	case "COUNTBLANK": // lines that come are empty, and so are the ones that go
 		return fmt.Sprintf("(COUNTBLANK(%s)+(%d))", argument, rows*columns-before), true
 	case "ROW":
-		return strconv.Itoa(y.Row1), !y.two
+		if y.two { // as many numbers, from another row on
+			return fmt.Sprintf("ROW(A%d:A%d)", y.Row1, y.Row2), rows*columns == before
+		}
+		return strconv.Itoa(y.Row1), true
 	default:
-		return strconv.Itoa(y.Col1), !y.two
+		if y.two {
+			return fmt.Sprintf("COLUMN(%s1:%s1)", ColumnName(y.Col1), ColumnName(y.Col2)), rows*columns == before
+		}
+		return strconv.Itoa(y.Col1), true
 	}
 }

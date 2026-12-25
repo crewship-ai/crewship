@@ -73,12 +73,6 @@ func Reached(ctx context.Context, file []byte, changed []Cell) (func(sheet, ref 
 	return reached(ctx, file, steady, func(string, string) bool { return false }, changed)
 }
 
-// Readers is Reached without the formulas that give another result on every
-// calculation, unless they read one of the cells as well.
-func Readers(ctx context.Context, file []byte, cells []Cell) (func(sheet, ref string) bool, error) {
-	return reached(ctx, file, func(string, bool) bool { return true }, func(string, string) bool { return false }, cells)
-}
-
 func reached(ctx context.Context, file []byte, computed func(formula string, namesComputed bool) bool, without func(sheet, ref string) bool, changed []Cell) (func(sheet, ref string) bool, error) {
 	book, err := openBook(file)
 	if err != nil {
@@ -252,6 +246,9 @@ type references struct {
 	// exact leaves out nothing that is unsure: a name of one sheet asked for from
 	// another, the cells two ranges share.
 	exact bool
+	// columns are where the columns of tables are, by "table[column]" in lower case.
+	// nil: a formula that names one is not followed.
+	columns map[string]sheetArea
 	// called are the functions called, in names too.
 	called []string
 }
@@ -314,6 +311,13 @@ func (r *references) read(text string, depth int) bool {
 				}
 				i++
 				continue
+			}
+			if column, _, closed := strings.Cut(text[i:], "]"); next == '[' && closed && !qualified {
+				if a, known := r.columns[strings.ToLower(word+column+"]")]; known {
+					r.areas, after = append(r.areas, a), true
+					i += len(column) + 1
+					continue
+				}
 			}
 			last := word
 			if next == ':' {

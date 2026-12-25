@@ -91,19 +91,15 @@ func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
 	if err != nil {
 		return err
 	}
-	wrong, err := sheetproof.Drift(ctx, was, now, nil, p.moved)
+	// A result that tells of places, such as a number from ROW, has to change with
+	// them. What it must be is worked out whether it changed or not.
+	right, err := p.placed(ctx, engine, was)
 	if err != nil {
 		return err
 	}
-	// A result that tells of places, such as a number from ROW, may be right.
-	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return !d.Broken }) {
-		if right, err := p.placed(ctx, engine, was); err != nil {
-			return err
-		} else if right != nil {
-			if wrong, err = sheetproof.Drift(ctx, was, now, right, p.moved); err != nil {
-				return err
-			}
-		}
+	wrong, err := sheetproof.Drift(ctx, was, now, right, p.moved)
+	if err != nil {
+		return err
 	}
 	if len(wrong) == 0 {
 		return nil
@@ -120,30 +116,38 @@ func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
 		}
 		said += d.String()
 	}
-	return problem(param, "these rows and columns alone would change results: %s%s; the formulas there would read other cells, or it can't be shown that they don't, as with CELL or INDIRECT. Change those formulas first, or put the lines in or delete them elsewhere", said, more)
+	return problem(param, "these rows and columns alone would change results: %s%s; the formulas there would read other cells, or it can't be shown that they don't, as with OFFSET, CELL or INDIRECT. Change those formulas first so that they name their cells, as in SUM(B2:B9), or put the lines in or delete them elsewhere", said, more)
 }
 
-// maxPlaced is how many formulas placed writes; with more, none is excused.
+// How many formulas placed writes. With more the lines are refused.
 const (
 	maxPlaced         = 20_000
 	maxPlacedRows     = 1_000 // in one command
-	maxPlacedCommands = 200
+	maxPlacedCommands = 1_000
 )
+
+const placeAdvice = "ROW(), ROW(A5), ROWS(A2:A9), COLUMN, COLUMNS and COUNTBLANK can be checked. Change those formulas first, put the lines in or delete them elsewhere, or tell the person"
 
 // placed is the workbook was with the formulas of sheetproof.Places in it,
 // calculated: what they and their readers must give after the lines. It is nil
-// when there are none, or the engine does not take them.
+// when no formula tells of its place.
 func (p Plan) placed(ctx context.Context, engine Engine, was []byte) ([]byte, error) {
-	cells, err := sheetproof.Places(ctx, was, p.moved)
+	param := p.alone[len(p.alone)-1].param
+	cells, unsure, err := sheetproof.Places(ctx, was, p.moved)
 	if err != nil {
 		return nil, err
+	}
+	if len(unsure) > 0 {
+		more := ""
+		if n := len(unsure) - 1; n > 0 {
+			more = fmt.Sprintf(" and %d more", n)
+		}
+		return nil, problem(param, "the formula in %s%s tells of a place in the sheet in a way that can't be checked after these rows and columns; %s", unsure[0], more, placeAdvice)
 	}
 	var commands []Command
 	count := 0
 	for name, list := range sorted(cells) {
-		if count += len(list); count > maxPlaced {
-			return nil, nil
-		}
+		count += len(list)
 		slices.SortFunc(list, func(a, b sheetproof.Cell) int { return cmp.Or(a.Col-b.Col, a.Row-b.Row) })
 		for i := 0; i < len(list); {
 			from, values := list[i], [][]any{}
@@ -155,13 +159,16 @@ func (p Plan) placed(ctx context.Context, engine Engine, was []byte) ([]byte, er
 			commands = append(commands, Command{ID: "range.setValues", Params: map[string]any{"range": sheetproof.Quoted(name, at.String()), "parse": false, "values": values}})
 		}
 	}
-	if len(commands) == 0 || len(commands) > maxPlacedCommands {
+	if len(commands) == 0 {
 		return nil, nil
+	}
+	if count > maxPlaced || len(commands) > maxPlacedCommands {
+		return nil, problem(param, "%d formulas tell of their place in the sheet, as with ROW, and that is too many to check after these rows and columns; tell the person", count)
 	}
 	made, err := engine.Run(ctx, was, commands)
 	var step *StepError
 	if errors.As(err, &step) {
-		return nil, nil
+		return nil, problem(param, "the engine can't work out what the formulas that tell of their place, as with ROW, must give after these rows and columns; tell the person")
 	}
 	if err != nil {
 		return nil, err

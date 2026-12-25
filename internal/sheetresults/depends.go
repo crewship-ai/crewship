@@ -15,6 +15,25 @@ import (
 // that is not one of them may still depend on the function; one that is, does by
 // its text.
 func Depending(ctx context.Context, file []byte, named func(name string) bool) (func(sheet, ref string) bool, error) {
+	return depending(ctx, file, named, nil, nil)
+}
+
+// Column is one column of a table, without its heading and its total.
+type Column struct {
+	Table, Name              string
+	Sheet                    string
+	Left, Top, Right, Bottom int
+}
+
+// Naming finds the cells shown to read one of these cells: their formula names
+// it, itself, in a defined name or as a column of a table, or it names a cell
+// that does, over any number of steps. Like Depending, and unlike Reached, it
+// says no where a formula can't be followed or the work is too much.
+func Naming(ctx context.Context, file []byte, cells []Cell, columns []Column) (func(sheet, ref string) bool, error) {
+	return depending(ctx, file, func(string) bool { return false }, cells, columns)
+}
+
+func depending(ctx context.Context, file []byte, named func(name string) bool, seeds []Cell, columns []Column) (func(sheet, ref string) bool, error) {
 	book, err := openBook(file)
 	if err != nil {
 		return nil, err
@@ -86,6 +105,17 @@ func Depending(ctx context.Context, file []byte, named func(name string) bool) (
 			return nil, err
 		}
 	}
+	for _, c := range seeds {
+		if i, known := sheets[strings.ToLower(c.Sheet)]; known {
+			add(i, area{c.Column, c.Row, c.Column, c.Row})
+		}
+	}
+	tables := map[string]sheetArea{}
+	for _, c := range columns {
+		if i, known := sheets[strings.ToLower(c.Sheet)]; known {
+			tables[strings.ToLower(c.Table+"["+c.Name+"]")] = sheetArea{i, area{c.Left, c.Top, c.Right, c.Bottom}}
+		}
+	}
 	cells := map[cellKey][]int{} // who names a cell
 	wide := make([][]sheetArea, len(book.sheets))
 	readers := map[sheetArea][]int{}
@@ -94,7 +124,7 @@ func Depending(ctx context.Context, file []byte, named func(name string) bool) (
 		if binds(called) {
 			continue
 		}
-		r := references{sheets: sheets, names: names[n.sheet], sheet: n.sheet, right: n.right, down: n.down, exact: true}
+		r := references{sheets: sheets, names: names[n.sheet], sheet: n.sheet, right: n.right, down: n.down, exact: true, columns: tables}
 		read := r.read(n.text, 0)
 		if binds(r.called) {
 			continue

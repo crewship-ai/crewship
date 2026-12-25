@@ -14,6 +14,8 @@ import (
 type Drifted struct {
 	At       Place // after the change
 	Was, Now string
+	// Right is what it must give, when that is known and is not Was.
+	Right string
 	// Broken: it gives an error now and did not before, or nothing at all, or it
 	// is no formula and holds something else.
 	Broken bool
@@ -22,7 +24,15 @@ type Drifted struct {
 	Timed bool
 }
 
-func (d Drifted) String() string { return fmt.Sprintf("%s from %s to %s", d.At, d.Was, d.Now) }
+func (d Drifted) String() string {
+	switch {
+	case d.Right == "":
+		return fmt.Sprintf("%s from %s to %s", d.At, d.Was, d.Now)
+	case d.Was == d.Now:
+		return fmt.Sprintf("%s stays %s instead of %s", d.At, d.Was, d.Right)
+	}
+	return fmt.Sprintf("%s from %s to %s instead of %s", d.At, d.Was, d.Now, d.Right)
+}
 
 var timed = []string{"NOW", "TODAY", "RAND", "RANDBETWEEN", "RANDARRAY"}
 
@@ -44,8 +54,9 @@ func after(r ref, list []Moved) (ref, bool) {
 	return r, true
 }
 
-// freed finds the cells that may read one the lines take away, over any number
-// of steps. An empty cell is read by no result.
+// freed finds the cells shown to read one the lines take away, over any number of
+// steps. An empty cell is read by no result, and a formula that does not say what
+// it reads is not one of them.
 func (b *book) freed(ctx context.Context, file []byte, moved map[string][]Moved) (func(sheet, ref string) bool, error) {
 	var gone []sheetresults.Cell
 	for _, s := range b.sheets {
@@ -61,7 +72,43 @@ func (b *book) freed(ctx context.Context, file []byte, moved map[string][]Moved)
 	if len(gone) == 0 {
 		return func(string, string) bool { return false }, nil
 	}
-	return sheetresults.Readers(ctx, file, gone)
+	return sheetresults.Naming(ctx, file, gone, b.tableColumns())
+}
+
+// tableColumns are the columns of the tables that a formula can name plainly, as
+// in Table1[Price].
+func (b *book) tableColumns() []sheetresults.Column {
+	var out []sheetresults.Column
+	for _, s := range b.sheets {
+		if s.part == nil {
+			continue
+		}
+		for _, rel := range s.part.rels {
+			if strings.TrimPrefix(rel.kind, relDoc) != "table" || b.parts[rel.target] == nil || b.parts[rel.target].doc == nil {
+				continue
+			}
+			doc := b.parts[rel.target].doc
+			a, ok := ParseArea(doc.get("ref"))
+			if !ok {
+				continue
+			}
+			if doc.get("headerRowCount") != "0" {
+				a.Row1++
+			}
+			a.Row2 -= atoi(doc.get("totalsRowCount"))
+			var list []*node
+			doc.find(nsMain, "tableColumn", &list)
+			if a.Row1 > a.Row2 || len(list) != a.Col2-a.Col1+1 {
+				continue
+			}
+			for i, c := range list {
+				if name := c.get("name"); !strings.ContainsAny(name, "[]#'@,:\n") {
+					out = append(out, sheetresults.Column{Table: doc.get("displayName"), Name: name, Sheet: s.name, Left: a.Col1 + i, Right: a.Col1 + i, Top: a.Row1, Bottom: a.Row2})
+				}
+			}
+		}
+	}
+	return out
 }
 
 // survivors gives each cell that lines leave in the workbook, with what it held
@@ -92,12 +139,11 @@ func (b *book) survivors(moved map[string][]Moved, each func(s *sheet, was, now 
 // Drift finds the results that lines alone must not have changed. Both workbooks
 // are calculated by the same engine: before, and after nothing but lines came and
 // went. An error or a missing result that was not there is one whatever the
-// formula. Any other result must be the same to the last digit, unless
-//   - the formula may read a deleted cell that held something,
-//   - it is what expected gives in the cell, the workbook before with the formulas
-//     of Places, calculated; expected may be nil,
-//   - the formula is shown to depend on the time or a random number. Results tells
-//     of those.
+// formula. Any other result must be, to the last digit, what expected gives in the
+// cell: the workbook before with the formulas of Places, calculated, or nil for the
+// workbook before itself. So a result that had to change and did not is found too.
+// Left out are formulas shown to read a deleted cell that held something, and ones
+// shown to depend on the time or a random number. Results tells of those.
 func Drift(ctx context.Context, before, after, expected []byte, moved map[string][]Moved) (all []Drifted, err error) {
 	a, err := readBook(ctx, before)
 	if err != nil {
@@ -134,18 +180,24 @@ func Drift(ctx context.Context, before, after, expected []byte, moved map[string
 			return fmt.Errorf("sheet %q is gone", s.name)
 		}
 		y, at := now[s.name].cells[to], was.String()
-		if sameResult(x, y) {
+		want := x
+		if right[s.name] != nil {
+			want = right[s.name].cells[was]
+		}
+		stays, fits := sameResult(x, y), sameResult(want, y)
+		if stays && fits {
 			return nil
 		}
 		d := Drifted{At: Place{s.name, to.col, to.row}}
 		d.Was, d.Now = apart(x, y, (*cell).result)
 		switch {
-		case y.kind() == "e" || y.kind() == "", x.formula == nil && !s.arrayPart(was):
+		case !stays && (y.kind() == "e" || y.kind() == "" || x.formula == nil && !s.arrayPart(was)):
 			d.Broken = true
-		case time(s.name, at), freed(s.name, at):
+		case fits, time(s.name, at), freed(s.name, at):
 			return nil
-		case right[s.name] != nil && sameResult(right[s.name].cells[was], y):
-			return nil
+		}
+		if !d.Broken && !sameResult(want, x) {
+			_, d.Right = apart(y, want, (*cell).result)
 		}
 		all = append(all, d)
 		return nil
