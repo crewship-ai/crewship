@@ -380,3 +380,40 @@ func TestScheduleNowConcurrentTargets(t *testing.T) {
 		t.Fatalf("expired key: %+v", fresh)
 	}
 }
+
+func TestScheduleNowExpiryPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		now, expiry string
+		expired     bool
+	}{
+		{".1Z", ".12Z", false},
+		{".12Z", ".1Z", true},
+		{".1Z", ".1Z", true},
+		{"Z", ".000000001Z", false},
+	} {
+		t.Run(tc.now+"-"+tc.expiry, func(t *testing.T) {
+			db := openIdempotencyTestDB(t)
+			defer db.Close()
+			const second = "2026-01-01T00:00:00"
+			now, err := time.Parse(time.RFC3339Nano, second+tc.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO pipeline_run_idempotency
+ (workspace_id, idempotency_key, run_id, pipeline_id, expires_at) VALUES ('ws','key','old','a',?)`, second+tc.expiry); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`DELETE FROM pipeline_run_idempotency WHERE expires_at <= ?`, sweepCutoff(now)); err != nil {
+				t.Fatal(err)
+			}
+			id, fresh, err := NewIdempotencyStore(db).reserveScheduleNow(t.Context(), "ws", "key", "new", "b", now, "2026-01-02T00:00:00Z")
+			if tc.expired {
+				if err != nil || !fresh || id != "new" {
+					t.Fatalf("expired reservation: %q %v %v", id, fresh, err)
+				}
+			} else if !errors.Is(err, ErrScheduleTargetChanged) || fresh || id != "" {
+				t.Fatalf("live reservation: %q %v %v", id, fresh, err)
+			}
+		})
+	}
+}
