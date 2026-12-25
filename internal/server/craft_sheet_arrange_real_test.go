@@ -91,12 +91,22 @@ func TestRealEngineSortsAListWithATotal(t *testing.T) {
 	if _, err := editWorkbook(t, e, filtered.File, `{"sheets":[{"sheet":"Rozpočet","filter":{"delete":true}}]}`); err != nil {
 		t.Error("the filter taken off again:", err)
 	}
+	// Shares added up in another order differ in the last digit of their total.
+	shares, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Položka","Částka","Podíl"],["Bydlení",18500,"=B2/B$9"],["Jídlo",9870,"=B3/B$9"],["Doprava",2940,"=B4/B$9"],["Pojištění",2500,"=B5/B$9"],["Léky",1130,"=B6/B$9"],["Zábava",4150,"=B7/B$9"],["Spoření",6000,"=B8/B$9"],["Celkem","=SUM(B2:B8)","=SUM(C2:C8)"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shares, err = editWorkbook(t, e, shares.File, `{"sheets":[{"sheet":"Sheet1","sort":{"range":"A1:C8","header":true,"by":[{"column":"B","order":"desc"}]}}]}`); err != nil {
+		t.Error("a total of shares:", err)
+	} else if got := columnShown(t, shares.File, 0, 1); got != "Položka Bydlení Jídlo Spoření Zábava Doprava Pojištění Léky Celkem" {
+		t.Errorf("sorted: %s", got)
+	}
 	// Two rows are the largest: the lookup would name another one after the sort.
 	tie, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Rozpočet","cells":[{"at":"B2","values":[[50]]}]}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := editWorkbook(t, e, tie.File, `{"sheets":[{"sheet":"Rozpočet","sort":{"range":"A1:C5","header":true,"by":[{"column":"A"}]}}]}`); err == nil || !strings.Contains(err.Error(), "'Souhrn'!B1") {
+	if _, err := editWorkbook(t, e, tie.File, `{"sheets":[{"sheet":"Rozpočet","sort":{"range":"A1:C5","header":true,"by":[{"column":"A"}]}}]}`); err == nil || !strings.Contains(err.Error(), "sorting would change results elsewhere: 'Souhrn'!B1") {
 		t.Errorf("a lookup that finds another row: %v", err)
 	}
 	// A total of some of the rows would add up others.

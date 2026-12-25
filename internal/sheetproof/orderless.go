@@ -207,6 +207,10 @@ func SortDrift(ctx context.Context, before, after []byte, sorts map[string]Sort)
 	return out, nil
 }
 
+func (c Change) sorts() bool {
+	return slices.ContainsFunc(c.Sheets, func(s Sheet) bool { return s.Sort != nil })
+}
+
 // nearResult: numbers added up in another order may differ in the last digits.
 func nearResult(x, y *cell) bool {
 	if x.kind() != "n" || y.kind() != "n" {

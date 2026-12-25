@@ -126,6 +126,11 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 		return Result{}, err
 	}
 	if err := sheetproof.Compare(ctx, base, asking, plan.Change); err != nil {
+		// Where a sort is the reason, say which result it would change.
+		var why *Problem
+		if errors.As(plan.sortedRight(ctx, engine, base, asking), &why) {
+			return Result{}, why
+		}
 		return Result{}, avoidable(err)
 	}
 	refusal, texts, err := TextInsteadOfValue(ctx, asking, written(plan.Change))
