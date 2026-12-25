@@ -1,4 +1,5 @@
 import { createLocalDraftCipher, forgetLocalDraftPage, isSealedLocalDraft, LocalDraftReadRevoked, type LocalDraftCipher, type LocalDraftScope } from "./local-draft-seal"
+import { noAnswer } from "./draft-storage-wait"
 import { captureDocumentDrafts, removeCapturedDocumentDrafts, type CapturedDocumentDraft } from "./document-queue"
 
 /**
@@ -33,14 +34,14 @@ export interface ArtifactDraftStore {
   /** Deletes every draft not owned by `keep` (all drafts when null). */
   purge(keep: string | null): Promise<void>
   /** Privacy migration: retain only sealed rows belonging to other identities. */
-  purgeUnsealed?(keep: string | null): Promise<void>
+  purgeUnsealed?(keep: string | null, answerMs?: number): Promise<void>
   read?(row: Row): Promise<{ text: string; revision?: string } | undefined>
   /** Compare the original row and check the local source inside the write transaction. */
   migrate?(row: Row, expected: { text: string; revision?: string } | undefined, text: string, revision: string, current: () => boolean): Promise<boolean>
   /** Atomic compare-and-set: stores only when no row exists, in one
    * transaction. Resolves false when a row exists. */
   putIfAbsent?(row: Row, text: string, revision: string): Promise<boolean>
-  capture(human: string, workspace?: string, page?: string): Promise<CapturedArtifactDraft[]>
+  capture(human: string, workspace?: string, page?: string, answerMs?: number): Promise<CapturedArtifactDraft[]>
   removeCaptured(rows: CapturedArtifactDraft[]): Promise<void>
 }
 
@@ -64,12 +65,13 @@ const DB = "crewship-artifact-drafts"
 const STORE = "drafts"
 let opening: Promise<IDBDatabase> | undefined
 
-function openDatabase(): Promise<IDBDatabase> {
+function openDatabase(answerMs = OPEN_TIMEOUT_MS): Promise<IDBDatabase> {
   if (opening) return opening
   const attempt = new Promise<IDBDatabase>((resolve, reject) => {
     let settled = false
-    const fail = () => { if (settled) return; settled = true; clearTimeout(timer); reject(new Error("Artifact draft storage is unavailable.")) }
-    const timer = setTimeout(fail, OPEN_TIMEOUT_MS)
+    const end = (error: Error) => { if (settled) return; settled = true; clearTimeout(timer); reject(error) }
+    const fail = () => end(new Error("Artifact draft storage is unavailable."))
+    const timer = setTimeout(() => end(noAnswer(new Error("Artifact draft storage is unavailable."))), answerMs)
     try {
       const request = indexedDB.open(DB, 1)
       request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: "key" })
@@ -89,18 +91,22 @@ function openDatabase(): Promise<IDBDatabase> {
   return attempt
 }
 
-async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
-  const db = await openDatabase()
+async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T> | void, answerMs?: number): Promise<T | undefined> {
+  const asked = performance.now()
+  const db = await openDatabase(answerMs)
+  // A caller's own deadline covers opening and using the store together.
+  const left = answerMs === undefined ? OPEN_TIMEOUT_MS : Math.max(0, answerMs - (performance.now() - asked))
   return new Promise<T | undefined>((resolve, reject) => {
     let settled = false
     let request: IDBRequest<T> | void
-    const finish = (ok: boolean) => {
+    const finish = (ok: boolean, late = false) => {
       if (settled) return
       settled = true; clearTimeout(timer)
-      if (ok) resolve(request ? request.result : undefined)
-      else reject(new Error("Artifact draft storage is unavailable."))
+      if (ok) { resolve(request ? request.result : undefined); return }
+      const error = new Error("Artifact draft storage is unavailable.")
+      reject(late ? noAnswer(error) : error)
     }
-    const timer = setTimeout(() => { try { tx.abort() } catch { /* Already finished. */ } finish(false) }, OPEN_TIMEOUT_MS)
+    const timer = setTimeout(() => { try { tx.abort() } catch { /* Already finished. */ } finish(false, true) }, left)
     // Strict: the transaction completes only after the browser flushed it to
     // disk, so a resolved write survives a killed browser process.
     const tx = db.transaction(STORE, mode, { durability: "strict" })
@@ -142,7 +148,7 @@ const indexedDbStore: ArtifactDraftStore = {
     const found = await transact<{ text?: unknown; revision?: unknown } | undefined>("readonly", store => store.get(row))
     return typeof found?.text === "string" ? { text: found.text, revision: typeof found.revision === "string" ? found.revision : undefined } : undefined
   },
-  async capture(human, workspace, page) {
+  async capture(human, workspace, page, answerMs) {
     const rows: CapturedArtifactDraft[] = []
     await transact("readwrite", store => {
       const cursor = store.openCursor()
@@ -156,7 +162,7 @@ const indexedDbStore: ArtifactDraftStore = {
         }
         row.continue()
       }
-    })
+    }, answerMs)
     return rows
   },
   async removeCaptured(rows) {
@@ -164,7 +170,7 @@ const indexedDbStore: ArtifactDraftStore = {
       for (const row of rows) { const get = store.get(row.row); get.onsuccess = () => { if (row.revision !== null ? get.result?.revision === row.revision : get.result && !get.result.revision && get.result.text === row.text) store.delete(row.row) } }
     })
   },
-  async purgeUnsealed(keep) {
+  async purgeUnsealed(keep, answerMs) {
     await transact("readwrite", store => {
       const cursor = store.openCursor()
       cursor.onsuccess = () => {
@@ -173,7 +179,7 @@ const indexedDbStore: ArtifactDraftStore = {
         if ((!keep || value.key?.[0] !== keep) && (typeof value.text !== "string" || !sealedAtRest(value.text))) row.delete()
         row.continue()
       }
-    })
+    }, answerMs)
   },
   async purge(keep) {
     await transact("readwrite", store => {
@@ -494,13 +500,13 @@ class DraftConflict extends Error {
  * localStorage copy exists: the draft may still be on disk, so a caller must
  * not treat the failure as "no draft" and write an empty or fresh value over it.
  */
-export async function loadArtifactDraft(key: string, combine?: (parts: string[]) => string, options: DraftReadOptions = {}): Promise<string> {
+export async function loadArtifactDraft(key: string, combine?: (parts: string[]) => string, answerMs?: number, options: DraftReadOptions = {}): Promise<string> {
   const { live = () => true } = options
   const row = parse(key)
   if (!row || retired(row)) return ""
   await lanes.get(key)?.tail
   const seen = writes.get(key) ?? 0
-  const captured = await captureLocalDraftPage(scopeFor(row))
+  const captured = await captureLocalDraftPage(scopeFor(row), answerMs)
   try {
     const cipher = await freshCipher(key, row)
     if (retired(row)) throw retiredError()
@@ -574,10 +580,10 @@ export async function loadArtifactDraft(key: string, combine?: (parts: string[])
 }
 
 /** Recovery is for this opening only. Sending or editing must leave both stores alone. */
-export async function loadCommentDraft(key: string, live: () => boolean) {
+export async function loadCommentDraft(key: string, live: () => boolean, answerMs?: number) {
   let copies: CommentCopies | undefined
   let unsaved = false
-  const text = await loadArtifactDraft(key, undefined, {
+  const text = await loadArtifactDraft(key, undefined, answerMs, {
     live,
     unavailable: () => { unsaved = true },
     conflict: values => { copies = values },
@@ -598,10 +604,16 @@ const DRAFT_READ_WAITS_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000]
  */
 export function openArtifactDraft(key: string, on: { read: (text: string) => void; recover?: (text: string) => void; conflict?: (copies: CommentCopies) => void; failed: (revoked: boolean) => void }): () => void {
   let live = true, again: ReturnType<typeof setTimeout> | undefined
+  const deadline = performance.now() + DRAFT_READ_PATIENCE_MS
   const patience = setTimeout(() => { stop(); on.failed(false) }, DRAFT_READ_PATIENCE_MS)
   const stop = () => { live = false; clearTimeout(again); clearTimeout(patience) }
   const attempt = (count: number) => {
-    loadCommentDraft(key, () => live).then(({ text, copies, unsaved }) => {
+    // Both revision snapshots must finish before the authority check. Retrying
+    // a fresh database open with the same short deadline can never catch up.
+    const remaining = deadline - performance.now()
+    if (remaining <= 0) return
+    const answerMs = Math.min(OPEN_TIMEOUT_MS * 2 ** count, remaining)
+    loadCommentDraft(key, () => live, answerMs).then(({ text, copies, unsaved }) => {
       if (!live) return
       stop()
       if (copies) {
@@ -623,7 +635,7 @@ export function openArtifactDraft(key: string, on: { read: (text: string) => voi
 /** Like loadArtifactDraft, but reports a failed read as "". Only for callers
  * that never write back what they read. */
 export function readArtifactDraft(key: string): Promise<string> {
-  return loadArtifactDraft(key, undefined, { readOnly: true }).catch(() => "")
+  return loadArtifactDraft(key, undefined, undefined, { readOnly: true }).catch(() => "")
 }
 
 // localStorage drafts swept with the artifact drafts. Each name continues with
@@ -734,8 +746,9 @@ export function purgeOtherArtifactDrafts(userId: string | null): Promise<void> {
   return identityPurge
 }
 
-/** Retire writes for other identities, preserving their durable encrypted rows. */
-export function suspendOtherArtifactDrafts(userId: string | null): Promise<void> {
+/** Retire writes for other identities, preserving their durable encrypted rows.
+ * `answerMs`: how long the storage may take to answer. */
+export function suspendOtherArtifactDrafts(userId: string | null, answerMs?: number): Promise<void> {
   const previous = owner
   owner = userId
   identityPurge = identityPurge.catch(() => {}).then(async () => {
@@ -751,7 +764,7 @@ export function suspendOtherArtifactDrafts(userId: string | null): Promise<void>
     if (owner !== userId) return
     // No new identity enters an editor while the previous one's reachable
     // legacy plaintext remains. A failed cleanup keeps the auth curtain up.
-    await durable()?.purgeUnsealed?.(userId)
+    await durable()?.purgeUnsealed?.(userId, answerMs)
     for (const row of captureLegacyLocalDrafts()) {
       const prefix = LOCAL_PREFIXES.find(start => row.key.startsWith(start))!
       if (userId === null || row.key.slice(prefix.length).split(":")[0] !== userId) removeCapturedLegacyLocalDrafts([row])
@@ -769,8 +782,8 @@ export function finishArtifactDraftIdentity(userId: string | null) {
   }
 }
 /** Capture only persistent revisions that can later be removed with an atomic comparison. */
-export async function captureArtifactDrafts(human: string, workspace?: string, page?: string): Promise<CapturedArtifactDraft[]> {
-  return await durable()?.capture(human, workspace, page) ?? []
+export async function captureArtifactDrafts(human: string, workspace?: string, page?: string, answerMs?: number): Promise<CapturedArtifactDraft[]> {
+  return await durable()?.capture(human, workspace, page, answerMs) ?? []
 }
 export async function removeCapturedArtifactDrafts(rows: CapturedArtifactDraft[]): Promise<void> {
   await durable()?.removeCaptured(rows)
@@ -805,8 +818,11 @@ export async function clearArtifactDraft(key: string, text: string, revision: nu
 }
 export interface LocalDraftPageCapture { artifacts: CapturedArtifactDraft[]; documents: CapturedDocumentDraft[]; local: {key:string; text:string}[] }
 /** Snapshot before the authority check, so a late refusal cannot erase a new revision. */
-export async function captureLocalDraftPage(scope: LocalDraftScope): Promise<LocalDraftPageCapture> {
-  const [artifacts, documents] = await Promise.all([captureArtifactDrafts(scope.human, scope.workspace, scope.page), captureDocumentDrafts(scope.human, scope.workspace, scope.page)])
+export async function captureLocalDraftPage(scope: LocalDraftScope, answerMs?: number): Promise<LocalDraftPageCapture> {
+  const [artifacts, documents] = await Promise.all([
+    captureArtifactDrafts(scope.human, scope.workspace, scope.page, answerMs),
+    captureDocumentDrafts(scope.human, scope.workspace, scope.page, answerMs),
+  ])
   const local: {key:string; text:string}[] = []
   // Blocked localStorage must not fail a load that IndexedDB can serve.
   try {
