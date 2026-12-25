@@ -167,6 +167,23 @@ containers and exits non-zero after the tests; read the Playwright summary, then
 remove the instance from outside the job with
 `scripts/throwaway-server.sh stop <name>` (same `CREWSHIP_THROWAWAY_STATE`).
 
+For four people, run `scripts/collab-throwaway.sh --binary ./crewship --four-people docs`.
+Select `native` for Word and Sheet on a Linux build with installed Craft packages,
+or `all` for both. The script starts the same private Docs service in every mode.
+The test refuses an unavailable native profile. A Docs pass covers Docs only.
+
+Set `COLLAB_OWNER_EMAIL` and `COLLAB_OWNER_PASSWORD` for the demo owner, and
+`COLLAB_EDITOR1_EMAIL` through `COLLAB_EDITOR3_EMAIL` with their corresponding
+`_PASSWORD` variables for the baseline, issue-create and routine-run MEMBER
+profiles from the [demo roster](../docs/development/demo-rbac.md). The last two
+have one extra capability outside pages. All three must be unable to read the
+test page before sharing. The owner password goes to the seed on standard input.
+Set `TEST_LEDGER_DIR` to a private directory outside the output tree and
+`COLLAB_SCRATCHPAD` to a directory for screenshots and timings. The wrapper
+obtains the origin from the throwaway manifest and the workspace from the CLI.
+For interrupted runs see [the recovery helper](fixtures/test-page-ledger.ts).
+A record without an ID from a successful creation requires manual review.
+
 Docs CO03 marks itself an expected failure only when the known caret defect
 (#5162) actually interleaves the typed text: every typed character is still
 there and the server holds the same text. A dropped edit fails hard; a clean
