@@ -170,6 +170,9 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 			return Result{}, errors.Join(ErrResults, err)
 		}
 	}
+	if err := plan.sortedRight(ctx, engine, base, final); err != nil {
+		return Result{}, err
+	}
 	after, err := sheetproof.Read(ctx, final)
 	if err != nil {
 		return Result{}, err

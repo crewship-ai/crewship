@@ -224,10 +224,10 @@ func numbered(n *node) *node {
 	return &copied
 }
 
-// resizes: rows and columns of this sheet may get another size, so an object
-// over them ends in another cell.
+// resizes: rows and columns of this sheet may get another size, or a filter hides
+// and shows rows, so an object over them ends in another cell.
 func (c *comparer) resizes(want Sheet) bool {
-	return len(want.Cells)+len(want.Formats)+len(want.Widths) > 0
+	return want.Filter != nil || len(want.Cells)+len(want.Formats)+len(want.Widths) > 0
 }
 
 // sameObject compares two objects but for the cell they end in.
@@ -313,7 +313,7 @@ func keepsSize(s *sheet, old, now *node) bool {
 }
 
 // columnEMU and rowEMU are the size of one column and one row. ok is false for
-// a sheet with defaults of its own and for a hidden one.
+// a sheet with defaults of its own and for a hidden column. A hidden row has none.
 func (s *sheet) columnEMU(col int) (int, bool) {
 	for _, n := range s.rest["sheetFormatPr"] {
 		if n.get("defaultColWidth") != "" || n.get("baseColWidth") != "" {
@@ -336,6 +336,9 @@ func (s *sheet) rowEMU(r int) (int, bool) {
 		}
 	}
 	if x := s.rows[r]; x != nil {
+		if strings.Contains(x.attrs, ` :hidden="1"`) {
+			return 0, true
+		}
 		if strings.Contains(x.attrs, "hidden") {
 			return 0, false
 		}

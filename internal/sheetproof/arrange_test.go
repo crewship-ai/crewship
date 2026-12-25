@@ -209,8 +209,10 @@ func TestSortsThatAreRefused(t *testing.T) {
 		"numbers as text":      {gridRows(nil, list("10", "9", "1")...), "", nil, "as text"},
 		"numbers and texts":    {gridRows(nil, list(10, "b", "a")...), "", nil, "mixes numbers"},
 		"true":                 {gridRows(nil, list(true, "b", "a")...), "", nil, "TRUE, FALSE"},
-		"a total":              {with(nil, Formula("SUM(B2:B4)")), "", nil, "reads the range"},
-		"a whole column":       {with(nil, nil, nil, Formula("SUM(B:B)")), "", nil, "reads the range"},
+		"a total":              {with(nil, Formula("SUM(B2:B4)")), "", nil, ""},
+		"a total of some":      {with(nil, Formula("SUM(B2:B3)")), "", nil, "reads the range"},
+		"one of its cells":     {with(nil, Formula("B3*2")), "", nil, "reads the range"},
+		"a whole column":       {with(nil, nil, nil, Formula("SUM(B:B)")), "", nil, ""},
 		"a found address":      {with(nil, nil, nil, Formula("OFFSET(D1,1,1)")), "", nil, "finds its cells by itself"},
 		"a row above":          {gridRows(nil, []any{"H", "N"}, []any{"b", 1}, []any{"a", Formula("B2+1")}, []any{"c", 1}), "", nil, "reads other rows"},
 		"a cell that slips":    {gridRows(nil, []any{"H", "N"}, []any{"b", 1}, []any{"a", Formula("A3*F3")}, []any{"c", 1}), "", nil, "would not move with it"},
@@ -254,6 +256,25 @@ func TestSortsThatAreRefused(t *testing.T) {
 		err = o.Sheets[0].Sortable(Sort{Area: Area{1, 1, 2, 4}, Header: true, Keys: []SortKey{{Col: 1}}})
 		if why == "" && err != nil || why != "" && (err == nil || !strings.Contains(err.Error(), why)) {
 			t.Errorf("a name for %s: %v, want %q", text, err, why)
+		}
+	}
+}
+
+func TestAnyOrder(t *testing.T) {
+	b := &book{names: []definedName{{name: "Rate", text: "S!$F$1"}, {name: "List", text: "S!$F$1:$F$9"}}}
+	s := &sheet{name: "S"}
+	a := Area{1, 2, 3, 9}
+	for text, yes := range map[string]bool{
+		"SUM(B2:B9)": true, "SUM(B1:B9)": true, "SUM(S!B:B)*Rate": true, "ROUND(SUM(B2:B9)/COUNT(B2:B9),2)": true, `COUNTIF(B2:B9,">0")`: true,
+		`SUMIF(A2:A9,"x (y)",C2:C9)`: true, "SUMPRODUCT(B2:B9,C2:C9)": true, "SUMPRODUCT((A2:A9=1)*C2:C9)": true, "INDEX(A2:A9,MATCH(MAX(C2:C9),C2:C9,0))": true,
+		`VLOOKUP("a",A2:C9,3,FALSE)`: true, "_xlfn.XLOOKUP(E1,A2:A9,B2:B9)": true, `IF(SUM(B2:B9)>1,"a","b")`: true, "SUM(B2:B9)+E1": true, "RANK(E1,B2:B9)": true,
+		"SUM(B2:B8)": false, "SUM(B3:B9)": false, "B2": false, "SUM(B2,B3)": false, "SUM(B2:B9)/B2": false, "INDEX(A2:A9,3)": false, "INDEX(A2:A9,E1)": false,
+		`VLOOKUP("a",A2:C9,3)`: false, `VLOOKUP("a",A2:C9,3,TRUE)`: false, "MATCH(1,B2:B9)": false, "MATCH(1,B2:B9,1)": false, "XLOOKUP(E1,A2:A9,B2:B9,0,-1)": false,
+		`SUMIF(A2:A9,"x",C3:C10)`: false, `SUMIF(A2:A9,"x",E2:E9)`: false, `SUMIF(A2:A9,"x",Other!C2:C9)`: false, "SUMPRODUCT(B2:B9,List)": false, "SUM(B2:B9*T[n])": false, "SUM(B2:B9*{1;2})": false,
+		`TEXTJOIN(",",TRUE,A2:A9)`: false, "B2:B9": false, "ROUND(B2:B9,0)": false, "SUM(E1)+B2:B9": false, "LOOKUP(2,B2:B9)": false, "NEW(B2:B9)": false, "SUM(OFFSET(B2:B9,1,0))": false, "SUM(B2:C5,B6:C9)": false,
+	} {
+		if err := b.anyOrderOf(text, "S", s, a); (err == nil) != yes {
+			t.Errorf("%s: %v", text, err)
 		}
 	}
 }

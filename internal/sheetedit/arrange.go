@@ -1,10 +1,13 @@
 package sheetedit
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 
 	"github.com/crewship-ai/crewship/internal/sheetproof"
+	"github.com/crewship-ai/crewship/internal/sheetresults"
 )
 
 // arrangeEntry is the sort and the filter of one sheet's entry, done after
@@ -277,4 +280,39 @@ func (p *planner) filter(t *target, o *sheetproof.SheetOutline, f sheetproof.Fil
 	}
 	t.changes.Filter = &f
 	return nil
+}
+
+// sortedRight refuses a sort that gives a formula elsewhere another result.
+func (p Plan) sortedRight(ctx context.Context, engine Engine, base, final []byte) error {
+	sorts, param := map[string]sheetproof.Sort{}, ""
+	for _, s := range p.Change.Sheets {
+		if s.Sort != nil {
+			sorts[s.Name], param = *s.Sort, cmp.Or(param, s.Sort.Ref)
+		}
+	}
+	if len(sorts) == 0 {
+		return nil
+	}
+	if report, err := sheetresults.Scan(base); err != nil || report.Formulas == 0 {
+		return err
+	}
+	was, err := calculated(ctx, engine, base)
+	if err != nil {
+		return err
+	}
+	wrong, err := sheetproof.SortDrift(ctx, was, final, sorts)
+	if err != nil || len(wrong) == 0 {
+		return err
+	}
+	said := ""
+	for i, d := range wrong[:min(3, len(wrong))] {
+		if i > 0 {
+			said += ", "
+		}
+		said += d.String()
+	}
+	if n := len(wrong) - 3; n > 0 {
+		said += fmt.Sprintf(" and %d more", n)
+	}
+	return problem(param, "sorting would change results elsewhere: %s; such a formula takes the first of several equal rows or counts places. Tell the person, and offer another column to sort by", said)
 }

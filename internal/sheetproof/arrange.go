@@ -316,8 +316,8 @@ func (s span) tidy() Area {
 	return Area{min(s.Col1, s.Col2), min(s.Row1, s.Row2), max(s.Col1, s.Col2), max(s.Row1, s.Row2)}
 }
 
-// readers refuses whatever reads the rows from elsewhere, and formulas in them
-// that read anything but their own row.
+// readers refuses whatever reads the rows from elsewhere and could depend on their
+// order, and formulas in them that read anything but their own row.
 func (b *book) readers(s *sheet, a Area) error {
 	// reads: the text names cells of the range. loose: it names a row that
 	// would move with the formula.
@@ -356,8 +356,12 @@ func (b *book) readers(s *sheet, a Area) error {
 				}
 				continue
 			}
-			if hit, _, err := reads(text, x.name); err != nil || hit {
-				return fmt.Errorf("the formula in %s reads the range (=%s), so sorting could change what it means", at, text)
+			hit, _, err := reads(text, x.name)
+			if err == nil && hit {
+				err = b.anyOrderOf(text, x.name, s, a)
+			}
+			if err != nil {
+				return fmt.Errorf("the formula in %s reads the range (=%s), so sorting could change what it means; a total, a count or an exact lookup over all of its rows would not stand in the way", at, text)
 			}
 		}
 		if err := b.rules(s, x, a, reads); err != nil {
@@ -374,9 +378,17 @@ func (b *book) readers(s *sheet, a Area) error {
 			}
 			var list []*node
 			chart.doc.find(nsChart, "f", &list)
+			shows := false
 			for _, f := range list {
-				if hit, _, err := reads(f.text, ""); err != nil || hit {
-					return fmt.Errorf("a chart on sheet %s shows cells of the range", strconv.Quote(x.name))
+				hit, _, err := reads(f.text, "")
+				if err != nil {
+					return fmt.Errorf("a chart on sheet %s can't be read", strconv.Quote(x.name))
+				}
+				shows = shows || hit
+			}
+			if shows {
+				if err := anyOrderChart(list, s, a); err != nil {
+					return fmt.Errorf("a chart on sheet %s %w", strconv.Quote(x.name), err)
 				}
 			}
 		}
