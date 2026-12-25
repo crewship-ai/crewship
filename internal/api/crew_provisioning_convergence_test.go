@@ -237,8 +237,8 @@ func TestProvisioningLatestIndependentCrewsStopWhileRateLimited(t *testing.T) {
 			t.Errorf("%s: %s %s", id, job.Status, job.Error)
 		}
 	}
-	if h.rateLimiter.running[ws] != 0 {
-		t.Fatal("acquired a slot during shutdown")
+	if h.rateLimiter.running[ws] != 0 || len(h.rateLimiter.reserved) != 0 {
+		t.Fatal("slot or reservation leaked during shutdown")
 	}
 }
 
@@ -380,4 +380,50 @@ func TestProvisioningQueueTimeoutOffersRetry(t *testing.T) {
 	if len(reasons) != 2 || reasons[0] != reasons[1] || !strings.Contains(reasons[0], "no build slot") || strings.Contains(reasons[0], "build failed") || rec.callCount() != 0 {
 		t.Fatalf("unexpected saved reasons: %v", reasons)
 	}
+}
+
+func TestProvisioningLatestFullQueue(t *testing.T) {
+	const initial = `{"image":"ubuntu:22.04"}`
+	const latest = `{"image":"ubuntu:24.04"}`
+	h, ws, id := covProvRig(t, &covCommitClient{}, initial)
+	limits := ratelimitcfg.New(h.db)
+	const concurrency = 2 * maxConcurrentProvisionsPerWorkspace
+	if err := limits.Set(t.Context(), ratelimitcfg.KeyProvMaxConcurrentWS, concurrency, ""); err != nil {
+		t.Fatal(err)
+	}
+	ratelimitcfg.SetGlobal(limits)
+	defer ratelimitcfg.SetGlobal(nil)
+	h.waitingByWorkspace[ws] = maxWaitingBuildsPerWorkspace
+	h.rateLimiter.running[ws] = concurrency
+	// The definition changed after publication but before the final recheck.
+	prev := &ProvisionJob{CrewID: id, Status: "completed", builtDefinition: &provisionDefinition{Config: initial}}
+	h.jobs[id] = prev
+	if _, err := h.db.Exec("UPDATE crews SET devcontainer_config=? WHERE id=?", latest, id); err != nil {
+		t.Fatal(err)
+	}
+	h.prepareLatestCrew(id, ws, initial, "", "", prev)
+	h.mu.RLock()
+	queued := h.jobs[id] != prev && h.jobs[id].Status == "pending" && h.waitingByWorkspace[ws] == maxWaitingBuildsPerWorkspace
+	h.mu.RUnlock()
+	if !queued {
+		t.Fatal("full first-build queue lost the follow-up or charged it to a new crew")
+	}
+	h.rateLimiter.release(ws)
+	if err := h.rateLimiter.tryAcquire(ws); !errors.Is(err, ErrRateLimited) {
+		t.Error("another crew stole the follow-up slot")
+	}
+	if !waitForBackgroundWork(5 * time.Second) {
+		t.Fatal("follow-up did not drain")
+	}
+	j := h.jobs[id]
+	if j.Status != "completed" || j.builtDefinition == nil || j.builtDefinition.Config != latest {
+		t.Fatalf("latest definition not built: %s %s %+v", j.Status, j.Error, j.builtDefinition)
+	}
+	if h.rateLimiter.running[ws] != concurrency-1 || len(h.rateLimiter.recentStarts[ws]) != 1 {
+		t.Fatal("wrong concurrency or start count")
+	}
+	if err := h.rateLimiter.tryAcquire(ws); err != nil {
+		t.Fatalf("slot leaked: %v", err)
+	}
+	h.rateLimiter.release(ws)
 }
