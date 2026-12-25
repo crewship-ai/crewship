@@ -2,8 +2,8 @@ package api
 
 import (
 	"encoding/json"
-	"maps"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -75,7 +75,7 @@ func TestCrewServiceStatesRoute(t *testing.T) {
 				t.Fatalf("%s: unexpected service field %q", crew, field)
 			}
 		}
-		if !maps.Equal(got.Services[0], want) {
+		if !reflect.DeepEqual(got.Services[0], want) {
 			t.Fatalf("%s: service state differs from the declared or observed state", crew)
 		}
 	}
