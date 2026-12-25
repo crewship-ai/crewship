@@ -911,17 +911,27 @@ it("opens a stored comment that is slow to read without a word, for its own auth
   const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
   const signIn = async (person: string) => { state.userId = person; await suspendOtherArtifactDrafts(person) }
   const box = () => screen.getByRole("textbox", { name: "Comment" })
-  const words = /Comments can't be written here yet/
+  const words = /You can't write a comment here yet/
   try {
     await signIn("author")
     const view = render(<ArtifactViewerPanel />)
     await wait(3_000)
-    expect(screen.queryByText(/could not be opened|written here yet/)).toBeNull()
+    expect(screen.queryByText(/could not be opened|write a comment here yet/)).toBeNull()
     selectHero()
     expect(box()).toBeDisabled()
     await wait(28_000)
     expect(screen.getByText(words)).toBeInTheDocument()
     expect(box()).toBeDisabled()
+    // Back to an earlier project before the next one was read: locked again, and its own text comes.
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    slow = false; await wait(0)
+    expect(box()).toHaveValue("Stored comment")
+    slow = true
+    for (const page of ["p2", "p1"]) { state.snapshot.data = snap({ page_id: page }); view.rerender(<ArtifactViewerPanel />); await wait(0) }
+    expect(box()).toBeDisabled()
+    expect(box()).toHaveValue("")
+    await wait(31_000)
+    expect(screen.getByText(words)).toBeInTheDocument()
     // Someone else signs in while the read is still being repeated.
     await signIn("next-person")
     view.rerender(<ArtifactViewerPanel />)
@@ -944,11 +954,13 @@ it("opens a stored comment that is slow to read without a word, for its own auth
 
 it("a person who cannot comment is not told about comment drafts", async () => {
   vi.useFakeTimers()
-  setArtifactDraftStore({ capture: async () => [], removeCaptured: async () => {}, get: async () => { throw new Error("too slow") }, put: async () => {}, delete: async () => {}, purge: async () => {} })
+  const get = vi.fn(async () => { throw new Error("too slow") })
+  setArtifactDraftStore({ capture: async () => [], removeCaptured: async () => {}, get, put: async () => {}, delete: async () => {}, purge: async () => {} })
   state.snapshot.data = snap({ can_write: false, can_comment: false, can_send_to_agent: false })
   try {
     render(<ArtifactViewerPanel />)
     await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
-    expect(screen.queryByText(/written here yet/)).toBeNull()
+    expect(screen.queryByText(/write a comment here yet/)).toBeNull()
+    expect(get).not.toHaveBeenCalled()
   } finally { setArtifactDraftStore(undefined); vi.useRealTimers() }
 })

@@ -501,13 +501,13 @@ const DRAFT_READ_WAITS_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000]
  * Reads the draft of a field that stays locked until then, so nothing typed can
  * replace a stored draft that is only slow to read. Storage gives up after two
  * seconds, which a busy computer exceeds although nothing is wrong: the read is
- * repeated quietly, `failed` is called once the patience runs out, and `read`
- * may still follow. Removed read access is final and reported at once.
+ * repeated quietly until the patience runs out, then `failed` is called and
+ * nothing more is read. Removed read access is reported at once.
  * Returns the function that stops it.
  */
 export function openArtifactDraft(key: string, on: { read: (text: string) => void; failed: (revoked: boolean) => void }): () => void {
   let live = true, again: ReturnType<typeof setTimeout> | undefined
-  const patience = setTimeout(() => on.failed(false), DRAFT_READ_PATIENCE_MS)
+  const patience = setTimeout(() => { stop(); on.failed(false) }, DRAFT_READ_PATIENCE_MS)
   const stop = () => { live = false; clearTimeout(again); clearTimeout(patience) }
   const attempt = (count: number) => {
     loadArtifactDraft(key).then(text => { if (live) { stop(); on.read(text) } }, error => {

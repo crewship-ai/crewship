@@ -490,7 +490,7 @@ it("merges an admitted capture into what the row holds", async () => {
  await expect(drafts.loadArtifactDraft(key)).resolves.toBe("other tab+mine")
 })
 
-it("keeps reading a slow draft quietly, explains after half a minute and still hands it over", async () => {
+it("keeps reading a slow draft quietly for half a minute, then reports it once and stops", async () => {
   vi.useFakeTimers()
   try {
     const store = durableStore(); const drafts = await load(); drafts.setArtifactDraftStore(store)
@@ -504,11 +504,15 @@ it("keeps reading a slow draft quietly, explains after half a minute and still h
     expect(failed).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(200)
     expect(failed.mock.calls).toEqual([[false]])
+    const asked = store.get.mock.calls.length
     store.get.mockImplementation(async row => store.disk.get(JSON.stringify(row)))
-    await vi.advanceTimersByTimeAsync(20_000)
-    expect(read.mock.calls).toEqual([["Stored"]])
     await vi.advanceTimersByTimeAsync(60_000)
+    expect(store.get.mock.calls.length).toBe(asked)
+    expect(read).not.toHaveBeenCalled()
     expect(failed).toHaveBeenCalledTimes(1)
+    drafts.openArtifactDraft(key, { read, failed })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(read.mock.calls).toEqual([["Stored"]])
     expect(store.puts).toEqual(["Stored"])
   } finally { vi.useRealTimers() }
 })

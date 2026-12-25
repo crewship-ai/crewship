@@ -6,6 +6,7 @@ vi.mock("@/lib/local-draft-seal", () => ({
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { setArtifactDraftStore } from "@/lib/artifact-drafts"
+import { LocalDraftReadRevoked } from "@/lib/local-draft-seal"
 import * as Y from "yjs"
 import { DesignEditor } from "../design-editor"
 import { designNodes, upsertDesignNode } from "../design-document"
@@ -522,24 +523,65 @@ describe("Design conflict notice",()=>{
  })
 })
 
-it("opens a stored comment that is slow to read instead of locking the field for good", async () => {
- vi.useFakeTimers(); state.user = true
+describe("a stored comment that is slow to read", () => {
+ const disk = new Map<string, string>()
+ const mine = (page: string) => JSON.stringify(["same-user", "design-comment", "workspace", page])
  let slow = true
- setArtifactDraftStore({
-  capture: async () => [], removeCaptured: async () => {}, put: async () => {}, delete: async () => {}, purge: async () => {},
-  get: async row => { if (slow) throw new Error("too slow"); return row[1] === "design-comment" ? "Stored comment" : undefined },
- })
  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
- try {
-  render(<DesignEditor workspaceId="workspace" slug="shop" />)
+ const box = () => screen.getByLabelText("Comment for agent")
+ const editor = <DesignEditor workspaceId="workspace" slug="shop" />
+ beforeEach(() => {
+  vi.useFakeTimers(); state.user = true; slow = true; disk.clear(); disk.set(mine("old-private-page"), "Stored comment")
+  setArtifactDraftStore({
+   capture: async () => [], removeCaptured: async () => {}, purge: async () => {},
+   put: async (row, text) => { disk.set(JSON.stringify(row), text) }, delete: async row => { disk.delete(JSON.stringify(row)) },
+   get: async row => { if (slow) throw new Error("too slow"); return disk.get(JSON.stringify(row)) },
+  })
+ })
+ afterEach(() => { cleanup(); setArtifactDraftStore(undefined); vi.useRealTimers() })
+
+ it("waits quietly, then offers another try and writing without storage", async () => {
+  render(editor)
   await wait(3_000)
-  expect(screen.getByLabelText("Comment for agent")).toBeDisabled()
-  expect(screen.queryByText(/could not be opened|written here yet/)).toBeNull()
+  expect(box()).toBeDisabled()
+  expect(screen.queryByText(/could not be opened|write a comment here yet/)).toBeNull()
   await wait(28_000)
-  expect(screen.getByText(/Comments can't be written here yet/)).toBeInTheDocument()
+  expect(screen.getByText(/You can't write a comment here yet/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Write without saving here" }))
+  fireEvent.change(box(), { target: { value: "Written anyway" } })
   slow = false
-  await wait(20_000)
-  expect(screen.getByLabelText("Comment for agent")).toHaveValue("Stored comment")
-  expect(screen.queryByText(/written here yet/)).toBeNull()
- } finally { setArtifactDraftStore(undefined); vi.useRealTimers() }
+  await wait(60_000)
+  expect(box()).toHaveValue("Written anyway")
+  expect([...disk]).toEqual([[mine("old-private-page"), "Stored comment"]])
+ })
+
+ it("a late read never replaces what was typed after coming back from another Design", async () => {
+  slow = false
+  const view = render(editor)
+  await wait(0)
+  expect(box()).toHaveValue("Stored comment")
+  slow = true
+  for (const page of ["another-page", "old-private-page"]) { state.pageId = page; view.rerender(<DesignEditor workspaceId="workspace" slug="shop" />); await wait(0) }
+  expect(box()).toBeDisabled()
+  expect(box()).toHaveValue("")
+  slow = false
+  await wait(2_000)
+  expect(box()).toHaveValue("Stored comment")
+  fireEvent.change(box(), { target: { value: "Typed after" } })
+  await wait(60_000)
+  expect(box()).toHaveValue("Typed after")
+ })
+
+ it("tells removed read access apart: no field, no old text and no further try", async () => {
+  let asked = 0
+  setArtifactDraftStore({ capture: async () => { asked++; throw new LocalDraftReadRevoked("removed") }, removeCaptured: async () => {}, get: async () => undefined, put: async () => {}, delete: async () => {}, purge: async () => {} })
+  render(editor)
+  await wait(0)
+  expect(screen.getByText(/^Page read access was removed\./)).toBeInTheDocument()
+  expect(screen.queryByLabelText("Comment for agent")).toBeNull()
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
+  const once = asked
+  await wait(60_000)
+  expect(asked).toBe(once)
+ })
 })

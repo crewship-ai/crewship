@@ -12,6 +12,7 @@ import { ArtifactFrame, NO_FRAME_CAPABILITIES, useArtifactFrame, type FrameLayou
 import { ProjectVersionHistory, slideLabel, SlidesBody } from "../slides-detail"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { setArtifactDraftStore } from "@/lib/artifact-drafts"
+import { LocalDraftReadRevoked } from "@/lib/local-draft-seal"
 import * as projectClient from "@/components/features/chat/artifact-context/projects/client"
 
 const state = vi.hoisted(() => ({
@@ -484,15 +485,71 @@ describe("a stored comment that is slow to read", () => {
     expect(box()).toBeEnabled()
   })
 
-  it("says why after half a minute, and stops saying it once the comment is read", async () => {
+  it("says why after half a minute and reads again only when asked", async () => {
     await open()
     await wait(31_000)
     expect(box()).toBeDisabled()
-    expect(screen.getByRole("alert")).toHaveTextContent("Comments can't be written here yet")
+    expect(screen.getByRole("alert")).toHaveTextContent("You can't write a comment here yet")
     slow = false
-    await wait(20_000)
+    await wait(60_000)
+    expect(box()).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    await wait(0)
     expect(screen.queryByRole("alert")).toBeNull()
     expect(box()).toHaveValue("Stored comment")
+  })
+
+  it("can be left alone: a comment written without saving never touches it", async () => {
+    await open()
+    await wait(31_000)
+    fireEvent.click(screen.getByRole("button", { name: "Write without saving here" }))
+    expect(box()).toBeEnabled()
+    fireEvent.change(box(), { target: { value: "Written anyway" } })
+    expect(box()).toHaveValue("Written anyway")
+    expect(screen.getByText(/this text is gone when you close or leave this page/)).toBeInTheDocument()
+    slow = false
+    await wait(60_000)
+    expect(box()).toHaveValue("Written anyway")
+    expect([...disk]).toEqual([[mine, "Stored comment"]])
+  })
+
+  it("tells removed read access apart: no field, no old text and no further try", async () => {
+    let asked = 0
+    setArtifactDraftStore({ capture: async () => { asked++; throw new LocalDraftReadRevoked("removed") }, removeCaptured: async () => {}, get: async () => undefined, put: async () => {}, delete: async () => {}, purge: async () => {} })
+    await open(); await wait(0)
+    expect(screen.getByRole("alert")).toHaveTextContent("Page read access was removed.")
+    expect(screen.queryByRole("textbox", { name: "Comment on the slide" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
+    const once = asked
+    await wait(60_000)
+    expect(asked).toBe(once)
+  })
+
+  it("coming back to a deck before the other one was read locks the field again", async () => {
+    slow = false
+    const view = await mount(); fireEvent.click(screen.getByRole("button", { name: "Comments" })); await wait(0)
+    expect(box()).toHaveValue("Stored comment")
+    const show = async (page: string) => {
+      state.snapshot = snapshot({ page_id: page })
+      view.rerender(<ArtifactFrame name="Q4 board update" kind={{ kind: "slides" }} caps={{ ...NO_FRAME_CAPABILITIES, agent: { ask: { chatHref: () => "/chat" } } }} onHome={vi.fn()} layout="desktop"><SlidesBody workspaceId="workspace" slug="q4" onFrame={report} /></ArtifactFrame>)
+      await wait(0)
+    }
+    slow = true
+    await show("other"); await show("page")
+    expect(box()).toBeDisabled()
+    expect(box()).toHaveValue("")
+    slow = false
+    await wait(2_000)
+    expect(box()).toHaveValue("Stored comment")
+  })
+
+  it("is not read for a person who cannot comment", async () => {
+    const get = vi.fn(async () => undefined)
+    setArtifactDraftStore({ capture: async () => [], removeCaptured: async () => {}, get, put: async () => {}, delete: async () => {}, purge: async () => {} })
+    state.snapshot = snapshot({ can_write: false, can_comment: false })
+    await mount(); await wait(60_000)
+    expect(get).not.toHaveBeenCalled()
   })
 
   it("is never shown to another person on the same computer", async () => {
