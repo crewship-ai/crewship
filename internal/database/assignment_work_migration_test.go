@@ -2,19 +2,40 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"testing"
 )
 
-func TestAssignmentWorkMigrationAdoptsOnlyUnexecutedDomains(t *testing.T) {
-	db := migrationBoundaryDB(t)
-	ctx := context.Background()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := MigrateBefore(ctx, db, logger, "assignment_work_admission"); err != nil {
+// Preserve the original single-connection SQLite fixture for the upgrade.
+func assignmentUpgradeDB(t *testing.T) *sql.DB {
+	t.Helper()
+	var version int
+	for _, m := range migrations {
+		if m.name == "assignment_work_admission" {
+			version = m.version
+			break
+		}
+	}
+	if version == 0 {
+		t.Fatal("missing assignment_work_admission migration")
+	}
+	db, err := sql.Open("sqlite", beforeMigrationPath(t, version))
+	if err != nil {
 		t.Fatal(err)
 	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func TestAssignmentWorkMigrationAdoptsOnlyUnexecutedDomains(t *testing.T) {
+	db := assignmentUpgradeDB(t)
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
 	for _, q := range []string{
 		`INSERT INTO workspaces(id,name,slug) VALUES('ws','test','test')`,
 		`INSERT INTO crews(id,workspace_id,name,slug) VALUES('crew','ws','test','test')`,
@@ -77,12 +98,10 @@ func TestAssignmentWorkMigrationAdoptsOnlyUnexecutedDomains(t *testing.T) {
 }
 
 func TestAssignmentWorkMigrationRefusesAmbiguousExecution(t *testing.T) {
-	db := migrationBoundaryDB(t)
+	db := assignmentUpgradeDB(t)
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := MigrateBefore(ctx, db, logger, "assignment_work_admission"); err != nil {
-		t.Fatal(err)
-	}
+
 	for _, q := range []string{
 		`INSERT INTO workspaces(id,name,slug) VALUES('ws','test','test')`,
 		`INSERT INTO crews(id,workspace_id,name,slug) VALUES('crew','ws','test','test')`,
