@@ -1,4 +1,4 @@
-import { Box3, Line, LoadingManager, Mesh, NeutralToneMapping, PerspectiveCamera, PMREMGenerator, Points, Scene, Sphere, Texture, TextureLoader, Vector3, WebGLRenderer, type Object3D, type WebGLRenderTarget } from "three"
+import { Box3, DirectionalLight, HemisphereLight, Line, LoadingManager, Mesh, MeshStandardMaterial, NeutralToneMapping, PerspectiveCamera, PMREMGenerator, Points, Scene, Sphere, Texture, TextureLoader, Vector3, WebGLRenderer, type Object3D, type WebGLRenderTarget } from "three"
 import { OrbitControls } from "three/addons/controls/OrbitControls.js"
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js"
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js"
@@ -21,6 +21,32 @@ function release(root: Object3D) {
       for (const value of Object.values(material)) if (value instanceof Texture) value.dispose()
       material.dispose()
     }
+  })
+}
+
+/**
+ * The processor draws, not a graphics card, so every shader is slow. Only by the
+ * name the browser gives: where it hides the name, the model looks as ever.
+ */
+export const drawnBySoftware = (name: unknown): boolean => typeof name === "string" && /swiftshader|llvmpipe|softpipe|software rasterizer|microsoft basic render/i.test(name)
+
+function graphicsName(renderer: WebGLRenderer): unknown {
+  const gl = renderer.getContext(), names = gl.getExtension("WEBGL_debug_renderer_info")
+  return gl.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER)
+}
+
+/**
+ * Light without reflections, for a computer without a graphics card. Working the
+ * reflections out holds the whole page there for a second or more per model.
+ */
+function plainLight(scene: Scene, model: Object3D) {
+  const key = new DirectionalLight(0xffffff, 2.2), fill = new DirectionalLight(0xffffff, 0.7)
+  key.position.set(0.5, 1, 0.8)
+  fill.position.set(-1, 0.3, -0.4)
+  scene.add(new HemisphereLight(0xffffff, 0xa8a5a0, 2.9), key, fill)
+  // A metal shows only what it reflects, so without reflections it would be black.
+  model.traverse(item => {
+    if (item instanceof Mesh) for (const material of [item.material].flat()) if (material instanceof MeshStandardMaterial) material.metalness = 0
   })
 }
 
@@ -56,11 +82,15 @@ export async function drawModel(host: HTMLElement, bytes: ArrayBuffer, { inPage,
     canvas.addEventListener("webglcontextlost", lost)
     undo.push(() => canvas.removeEventListener("webglcontextlost", lost))
 
-    const scene = new Scene(), room = new RoomEnvironment(), light = new PMREMGenerator(renderer)
-    const lit: WebGLRenderTarget = light.fromScene(room, 0.04)
-    room.dispose(); light.dispose()
-    undo.push(() => lit.dispose())
-    scene.environment = lit.texture
+    const scene = new Scene()
+    if (drawnBySoftware(graphicsName(renderer))) plainLight(scene, model)
+    else {
+      const room = new RoomEnvironment(), light = new PMREMGenerator(renderer)
+      const lit: WebGLRenderTarget = light.fromScene(room, 0.04)
+      room.dispose(); light.dispose()
+      undo.push(() => lit.dispose())
+      scene.environment = lit.texture
+    }
     // Around the origin, so a model placed by map coordinates does not shake.
     model.position.sub(center)
     scene.add(model)
