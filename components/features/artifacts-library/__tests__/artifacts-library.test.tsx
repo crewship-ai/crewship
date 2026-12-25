@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { useEffect } from "react"
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { toPageView, type PageView, type WirePage } from "@/hooks/use-pages"
 
@@ -1060,4 +1061,27 @@ it("marks what an agent created, an App or a Craft file, and filters it in the p
   fireEvent.click(within(screen.getByRole("group", { name: "Origin" })).getByText("Created by an agent"))
   expect(screen.queryByRole("button", { name: "Open Calculator" })).toBeNull()
   expect(screen.getByRole("button", { name: "Open Pricing site" })).toBeTruthy()
+})
+
+it("keeps the open artifact on the screen while its older address becomes the ID", () => {
+  let mounted = 0
+  parts.detail = function Detail() { useEffect(() => { mounted++ }, []); return <p>THE ARTIFACT</p> }
+  try {
+    const view = render(withQuery(<ArtifactsLibrary workspaceId="ws1" item="site" onSelect={state.select} onCanonical={() => {}} />))
+    const shown = screen.getByText("THE ARTIFACT")
+    view.rerender(withQuery(<ArtifactsLibrary workspaceId="ws1" item="page-site" onSelect={state.select} onCanonical={() => {}} />))
+    expect(screen.getByText("THE ARTIFACT")).toBe(shown)
+    expect(mounted).toBe(1)
+  } finally { parts.detail = null }
+})
+
+it("does not draw an artifact from /artifacts?item=<slug> that the move to its ID would throw away", () => {
+  parts.detail = () => <p>THE ARTIFACT</p>
+  try {
+    const canonical = vi.fn()
+    render(withQuery(<ArtifactsLibrary workspaceId="ws1" item="site" bySlug onSelect={state.select} onCanonical={canonical} />))
+    expect(canonical).toHaveBeenCalledWith("page-site")
+    expect(screen.queryByText("THE ARTIFACT")).toBeNull()
+    expect(screen.getByLabelText("Loading artifact")).toBeInTheDocument()
+  } finally { parts.detail = null }
 })

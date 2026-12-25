@@ -24,7 +24,8 @@ import { accessTo } from "@/components/features/app-kit/context"
 import { artifactSlidesMode } from "@/lib/pages/artifact-slides"
 import { ArtifactSlidesPreview } from "@/components/features/chat/artifact-context/viewer/artifact-slides-preview"
 import { createLocalDraftCipher, LocalDraftReadRevoked } from "@/lib/local-draft-seal"
-import { artifactDraftKey, loadArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision, purgeLocalDraftPage, captureLocalDraftPage, findSlugArtifactDraft, adoptSlugArtifactDraft, discardSlugArtifactDraft, type SlugArtifactDraft } from "@/lib/artifact-drafts"
+import { CommentCopyPicker } from "@/components/features/chat/artifact-context/viewer/comment-draft-notice"
+import { type CommentCopies, loadCommentDraft, artifactDraftKey, loadArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision, purgeLocalDraftPage, captureLocalDraftPage, findSlugArtifactDraft, adoptSlugArtifactDraft, discardSlugArtifactDraft, type SlugArtifactDraft } from "@/lib/artifact-drafts"
 
 const AppKitView = dynamic(() => import("@/components/features/app-kit/app-kit-view"), { ssr: false })
 
@@ -68,11 +69,12 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
  const [sharing, setSharing] = useState(false)
  const [selection, setSelection] = useState<{scope:string; selecting:boolean; anchor?:ArtifactAnchor}>()
  const draftKey = artifactDraftKey("artifact-comment", human, workspaceId, !query.isError && !readDenied ? data?.page_id : undefined)
- const [draftState, setDraftState] = useState<{key:string;text:string} | null>(null)
+ const [draftState, setDraftState] = useState<{key:string;text:string;unsaved?:boolean;copies?:CommentCopies} | null>(null)
  const draft = draftKey && draftState?.key === draftKey ? draftState.text : ""
  const setDraft = (text: string) => {
-  if (!draftKey || draftState?.key !== draftKey) return
-  setDraftState({key:draftKey,text})
+  if (!draftKey || draftState?.key !== draftKey || draftState.copies) return
+  setDraftState({...draftState,text})
+  if (draftState.unsaved) return
   void writeArtifactDraft(draftKey,text).then(()=>setStorageError(false),()=>setStorageError(true))
  }
  const [storageError, setStorageError] = useState(false)
@@ -163,7 +165,7 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
   let live = true
   // Text typed while the stored draft loads wins over the stored copy. A failed
   // read leaves the state empty, so nothing writes over the copy on disk.
-  loadArtifactDraft(draftKey).then(text => { if (live) setDraftState(previous => previous?.key === draftKey ? previous : {key:draftKey,text}) }, error => { if (live) { setStorageError(true); if(error instanceof LocalDraftReadRevoked)setReadDeniedScope(pageScope) } })
+  loadCommentDraft(draftKey, () => live).then(result => { if (live) setDraftState(previous => previous?.key === draftKey ? previous : {key:draftKey,...result}) }, error => { if (live) { setStorageError(true); if(error instanceof LocalDraftReadRevoked)setReadDeniedScope(pageScope) } })
   return () => { live = false }
  }, [draftKey,pageScope])
  const accessStatus=(query.error as {status?:number}|null)?.status
@@ -261,11 +263,11 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
  }
  const send = () => {
   if (!anchor || anchor.version !== manifest?.version || !draft.trim() || !canComment) return
-  const submitted = {...current.current,revision:draftKey?artifactDraftRevision(draftKey):0}
+  const submitted = {...current.current,unsaved:draftState?.unsaved,revision:draftKey?artifactDraftRevision(draftKey):0}
   comment.mutate({ ...anchor, text: draft, send_to_agent: data.can_write === true && data.can_send_to_agent === true }, { onSuccess: async posted => {
    if (current.current.submissionScope !== submitted.submissionScope) return
    if(submitted.draftKey&&artifactDraftRevision(submitted.draftKey)===submitted.revision){
-    void clearArtifactDraft(submitted.draftKey,submitted.draft,submitted.revision).catch(()=>setStorageError(true))
+    if (!submitted.unsaved) void clearArtifactDraft(submitted.draftKey,submitted.draft,submitted.revision).catch(()=>setStorageError(true))
     setDraftState(previous => previous?.key === submitted.draftKey && previous.text === submitted.draft ? {...previous,text:""} : previous)
    }
    if (current.current.draftKey === submitted.draftKey && current.current.draft === submitted.draft) setSelection(previous => previous?.scope === selectionScope && previous.anchor === anchor ? {...previous,anchor:undefined} : previous)
@@ -296,7 +298,7 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
   if(!found)return null
   const isSource=found.kind==="artifact-source"
   if(isSource?!changes||data.can_write!==true:!canComment)return null
-  const canAdopt=isSource?!!slugSourceDraft&&!!sourceKey&&data.can_write===true&&manifest?.version===data.latest_version&&sourceReadDone&&!sourceRead.failed&&!activeSource&&storedSource?.key!==sourceKey:canComment&&!!draftKey&&draftState?.key===draftKey&&!draft
+  const canAdopt=isSource?!!slugSourceDraft&&!!sourceKey&&data.can_write===true&&manifest?.version===data.latest_version&&sourceReadDone&&!sourceRead.failed&&!activeSource&&storedSource?.key!==sourceKey:canComment&&!!draftKey&&draftState?.key===draftKey&&!draftState.unsaved&&!draft
   return <div key={found.key} className="space-y-1">
    <p>This browser kept an unsaved {isSource?"source draft":"comment"} from an older version of Crewship under the address “{slug}”. It may belong to another Page that used this address before, so it is not applied here automatically. Check it before you use it.</p>
    <textarea readOnly aria-label={isSource?"Older source draft":"Older comment"} className="min-h-24 w-full rounded border bg-background p-2 font-mono text-sm" value={isSource&&slugSourceDraft?JSON.stringify(slugSourceDraft.body,null,2):found.text} />
@@ -348,7 +350,11 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
      <ChevronDown aria-hidden className={cn("size-4 text-muted-foreground transition-transform", showComments && "rotate-180")} />
     </button>
     <div id="artifact-comments-body" className={cn("max-md:px-4 max-md:pb-4", !showComments && "max-md:hidden")}>
-    {canComment && <div {...unseen(returning)} className="mb-4 space-y-2">{anchor ? <blockquote className="rounded border p-2 text-sm">Version {anchor.version} · {anchor.path}<p>{anchor.quote || anchor.selector}</p></blockquote> : <p className="text-sm text-muted-foreground">Select an element in the preview to give the agent an exact location.</p>}<textarea disabled={!draftKey||draftState?.key!==draftKey||adopting==="artifact-comment"} aria-label={data.can_write && data.can_send_to_agent ? "Comment for agent" : "Comment"} value={draft} onChange={event => setDraft(event.target.value)} className="min-h-24 w-full rounded border bg-background p-2 text-sm" placeholder="What should change?" /><p className="text-xs text-muted-foreground">{storageError ? "Browser storage unavailable. Copy your draft before leaving." : "Your unsent comment is saved in this browser."}</p><Button disabled={!anchor || !draft.trim() || comment.isPending} onClick={send}>{data.can_write && data.can_send_to_agent ? "Send to agent" : "Post comment"}</Button></div>}
+    {canComment && draftKey && draftState?.key === draftKey && draftState.copies ?
+     <CommentCopyPicker copies={draftState.copies} className="mb-4" choose={which => setDraftState(previous =>
+      previous?.key === draftKey && previous.copies ? {key:draftKey, text:previous.copies[which], unsaved:true} : previous
+     )} /> :
+     canComment && <div {...unseen(returning)} className="mb-4 space-y-2">{anchor ? <blockquote className="rounded border p-2 text-sm">Version {anchor.version} · {anchor.path}<p>{anchor.quote || anchor.selector}</p></blockquote> : <p className="text-sm text-muted-foreground">Select an element in the preview to give the agent an exact location.</p>}<textarea disabled={!draftKey||draftState?.key!==draftKey||adopting==="artifact-comment"} aria-label={data.can_write && data.can_send_to_agent ? "Comment for agent" : "Comment"} value={draft} onChange={event => setDraft(event.target.value)} className="min-h-24 w-full rounded border bg-background p-2 text-sm" placeholder="What should change?" /><p className="text-xs text-muted-foreground">{draftState?.unsaved ? "Changes are not saved. Your original drafts stay in this browser." : storageError ? "Browser storage unavailable. Copy your draft before leaving." : "Your unsent comment is saved in this browser."}</p><Button disabled={!anchor || !draft.trim() || comment.isPending} onClick={send}>{data.can_write && data.can_send_to_agent ? "Send to agent" : "Post comment"}</Button></div>}
     {data.comments.map(item => <article key={item.id} className="mb-3 rounded border p-3 text-sm"><p className="mb-1 text-xs text-muted-foreground">Version {item.version} · {item.path}</p><blockquote className="mb-2 border-l-2 pl-2">{item.quote}</blockquote><p>{item.text}</p>{item.task_id && <p className="mt-2 text-xs">{item.replies?.length ? "Answered" : delivery[item.id] ?? "Queued for agent"}</p>}{data.can_write && data.can_send_to_agent === true && data.origin && item.task_id && !item.replies?.length && <Button size="sm" variant="ghost" disabled={!agent.ready} onClick={async () => { const accepted = await agent.dispatch(item); setDelivery(previous => ({...previous,[item.id]:accepted ? "Sent to agent" : "Comment saved. Agent delivery could not be confirmed."})) }}>Retry agent delivery</Button>}{item.replies?.map((reply, index) => <p key={index} className="mt-2 border-t pt-2">Version {reply.version}: {reply.text}</p>)}</article>)}
     {data.shared_version > 0 && <Link className="inline-flex items-center text-sm underline coarse:min-h-[44px]" onClick={event => { if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && version !== data.shared_version) selectVersion(data.shared_version) }} href={hosted ? hosted.versionHref(data.shared_version) : `/pages/${encodeURIComponent(slug)}?artifact=1&version=${data.shared_version}&workspace_id=${encodeURIComponent(workspaceId)}`}>Open shared version {data.shared_version}</Link>}
     </div>

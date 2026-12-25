@@ -6,7 +6,9 @@ import { ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronLeft, ChevronRight,
 import * as Y from "yjs"
 import { useArtifactAgentDispatch } from "@/hooks/use-artifact-agent-dispatch"
 import { useSessionSafe } from "@/hooks/use-auth"
-import { artifactDraftKey, loadArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision } from "@/lib/artifact-drafts"
+import { artifactDraftKey } from "@/lib/artifact-drafts"
+import { useCommentDraft } from "@/hooks/use-comment-draft"
+import { CommentDraftNotice } from "@/components/features/chat/artifact-context/viewer/comment-draft-notice"
 import { artifactsDesignHideLock, artifactsDesignPrototype, artifactsDesignShapeStyle, artifactsDesignTextStyle } from "@/lib/feature-flags"
 import { Button } from "@/components/ui/button"
 import { CreateSurface, CreateSurfaceBody, CreateSurfaceField, CreateSurfaceFooter, CreateSurfaceHeader } from "@/components/layout/create-surface"
@@ -86,9 +88,9 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const session = useSessionSafe()
  const commentPageId = design.query.data?.page_id
  const commentKey = artifactDraftKey("design-comment", session?.data?.user?.id, workspaceId, !design.query.isError ? commentPageId : null)
- const [draftState, setDraftState] = useState<{ key: string | null; text: string }>({ key: null, text: "" })
- const draft = draftState.key === commentKey ? draftState.text : ""
- const currentDraft = useRef({ key: commentKey, text: draft }); currentDraft.current = { key: commentKey, text: draft }
+ const mayWriteComment = design.query.data?.can_comment !== false && Boolean(design.query.data?.can_comment || design.query.data?.can_edit)
+ const stored = useCommentDraft(commentKey, mayWriteComment)
+ const draft = stored.text
  const [delivery, setDelivery] = useState<Record<string, string>>({})
  const [commentError, setCommentError] = useState("")
  const [downloadError, setDownloadError] = useState("")
@@ -103,16 +105,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const continueScope=JSON.stringify([human,workspaceId,commentPageId])
  useEffect(()=>{continueEpoch.current++;setContinueOpen(false);setContinuing(false);setContinued(null);setContinueError("");return()=>{continueEpoch.current++}},[continueScope])
  const agent = useArtifactAgentDispatch(workspaceId, design.query.data?.page_id, design.query.data?.origin, Boolean(design.query.data?.can_edit && !design.query.isError), "design")
- useEffect(() => {
-  let active = true
-  if (commentKey) void loadArtifactDraft(commentKey).then(text => { if (active) setDraftState({ key: commentKey, text }) }, () => { if (active) setCommentError("Private draft could not be opened. Your stored copy is retained; reconnect and reopen.") })
-  return () => { active = false }
- }, [commentKey])
- const changeDraft = (value: string) => {
-  if (!commentKey || draftState.key !== commentKey) return
-  setDraftState({ key: commentKey, text: value })
-  void writeArtifactDraft(commentKey, value).catch(() => setCommentError("Draft storage failed. Keep this tab open."))
- }
+ const changeDraft = (value: string) => void stored.change(value).catch(() => setCommentError("Draft storage failed. Keep this tab open."))
  // One or more selected layers (#5217): Shift or Ctrl/⌘ click and a marquee add to it.
  const [selectedIds, setSelectedIds] = useState<string[]>([])
  const setSelectedId = (id: string | null) => setSelectedIds(id ? [id] : [])
@@ -628,16 +621,13 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
   finally{if(continueEpoch.current===epoch)setContinuing(false)}
  }
  const sendComment = async () => {
-  if (!selected || !draft.trim() || !commentKey || draftState.key !== commentKey) return
-  const submitted = { key: commentKey, text: draft, revision: artifactDraftRevision(commentKey) }
+  const submitted = stored.submitted()
+  if (!selected || !draft.trim() || !submitted) return
   setCommentError("")
   try {
    const checkpoint = design.editable ? await design.save.mutateAsync("Checkpoint before feedback") : undefined
    const posted = await design.comment.mutateAsync({ version: checkpoint?.version ?? viewedVersion, path: "design.json", selector: selected.id, quote: String(selected.text ?? selected.name ?? "").length <= 2000 ? String(selected.text ?? selected.name ?? "") : "", text: draft.trim(), send_to_agent: Boolean(data?.origin && data?.can_edit) })
-   if (currentDraft.current.key === submitted.key && currentDraft.current.text === submitted.text && artifactDraftRevision(submitted.key) === submitted.revision) {
-    void clearArtifactDraft(submitted.key, submitted.text, submitted.revision).catch(() => setCommentError("Comment saved; local draft cleanup failed."))
-    setDraftState({ key: submitted.key, text: "" })
-   }
+   void stored.settle(submitted).stored.catch(() => setCommentError("Comment saved; local draft cleanup failed."))
    if (data?.origin && data?.can_edit) {
     setDelivery(previous => ({ ...previous, [posted.id]: "Sending to agent…" }))
     const accepted = await agent.dispatch(posted)
@@ -770,13 +760,14 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    })()}
   </div> : <p className="text-sm text-muted-foreground">Select a screen or layer to see its properties.{canChange && " Add your first screen using the toolbar."}</p>}
  </>
- const composer = (label: string) => <div className="mb-4 space-y-2">
+ const composer = (label: string) => stored.status === "revoked" ? <CommentDraftNotice draft={stored} className="mb-4" /> : <div className="mb-4 space-y-2">
   <p className="text-xs text-muted-foreground">{selected ? `On ${selected.name || selected.type}` : "Select a layer on the canvas to leave precise feedback."}</p>
-  <textarea disabled={!commentKey || draftState.key !== commentKey} aria-label={label} className="min-h-20 w-full rounded border bg-background p-2 text-sm" placeholder="What should change?" value={draft} onChange={event => changeDraft(event.target.value)} />
+  <textarea disabled={!stored.ready} aria-label={label} className="min-h-20 w-full rounded border bg-background p-2 text-sm" placeholder="What should change?" value={draft} onChange={event => changeDraft(event.target.value)} />
   <Button size="sm" disabled={!selected || !draft.trim() || design.comment.isPending || design.save.isPending} onClick={() => { void sendComment() }}>{sendsToAgent ? "Send to agent" : "Save comment"}</Button>
+  <CommentDraftNotice draft={stored} />
   {commentError && <p role="alert" className="text-xs text-destructive">{commentError}</p>}
  </div>
- const mayComment = data.can_comment !== false && Boolean(data.can_comment || data.can_edit)
+ const mayComment = mayWriteComment
  const commentsPanel = <>
   {!framed && <h2 className="mb-3 text-sm font-semibold">Comments</h2>}
   {design.comments.isError && <p role="alert" className="mb-3 text-xs text-destructive">{design.comments.error.message}</p>}

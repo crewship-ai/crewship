@@ -1,0 +1,1 @@
+- **An unsent slide comment could be replaced by new typing.** When the browser failed to read the stored comment of a presentation, the comment field opened empty and the next keystroke was saved over it. The field now stays locked until the stored comment is read.
