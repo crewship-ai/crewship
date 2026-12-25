@@ -34,7 +34,15 @@ const imageReferenceNamePrefix = "crewship-image-ref-"
 // running agent's rebuild holds while it commits and cleans up a multi-GiB
 // scratch container. A few seconds is too short then on both Docker and
 // Podman. The caller's own deadline still applies when it is shorter.
+// dockerutil.CreateContainer also inspects the image within this limit.
 const imageReferenceStepTimeout = 30 * time.Second
+
+// imageReferencePreserveTimeout bounds one whole Preserve, however many images
+// and queries it has, because it holds the gate other crews wait for. It fits
+// one creation that used up its limit and a query that got no answer in any
+// attempt (62 seconds). It starts once the gate is taken, so a caller that
+// waited still has all of it.
+const imageReferencePreserveTimeout = 95 * time.Second
 
 type ImageReferenceClient interface {
 	ImageInspect(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error)
@@ -105,9 +113,14 @@ func (p *ImageReferences) Preserve(ctx context.Context, refs []resourcelifecycle
 		return nil, err
 	}
 	defer p.unlock()
+	budget, cancel := context.WithTimeout(ctx, imageReferencePreserveTimeout)
+	defer cancel()
 	for _, ref := range refs {
-		id, err := p.preserve(ctx, ref)
+		id, err := p.preserve(budget, ref)
 		if err != nil {
+			if budget.Err() != nil && ctx.Err() == nil {
+				err = fmt.Errorf("the container engine was too slow to secure the environment within %s: %w", imageReferencePreserveTimeout, err)
+			}
 			if id != "" {
 				return nil, &referenceValidationError{id, err}
 			}
