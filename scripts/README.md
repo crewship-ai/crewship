@@ -9,7 +9,7 @@ it is safe against a shared development instance.
 
 | Task | Entrypoint | What it does |
 | --- | --- | --- |
-| Check a commit before pushing | `python3 scripts/ci/preflight.py [base] [--head revision]` | Defaults to `origin/main...HEAD`. Use a clean checkout, Python 3.11+ with PyYAML, actionlint, Go, Bash and installed pnpm dependencies. Runs local checks in a disposable clone, including whole changed Go packages and direct importers. Exit 0 means local checks passed, 1 indicates failure, 2 means incomplete coverage or invalid input. GitHub checks remain required. |
+| Check a commit before pushing | `python3 scripts/ci/preflight.py [base] [--head revision]` | Defaults to `origin/main...HEAD`. Use a clean checkout, Python 3.11+ with PyYAML, actionlint, Go, Bash and installed pnpm dependencies. Runs local checks in a disposable clone, including timestamp, migration and Docker API checks for Go changes, changed Go packages and their direct importers. Exit 0 means local checks passed, 1 indicates failure, 2 means incomplete coverage or invalid input. GitHub checks remain required. |
 | Start development | `./dev.sh start` | Starts the instance's Go/Next.js services; use `status` to inspect first |
 | Build a release-style binary | `make build` | Builds and embeds the UI, then builds Go |
 | Stage a released agent client | `scripts/stage-agent-cli.sh TARGET BINARY` | GoReleaser post-build hook only: copies the already built Linux CLI beside its artifact as `crewship-agent-cli`; ignores Darwin/Windows targets. Does not install or provision a running container. |

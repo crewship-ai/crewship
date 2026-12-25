@@ -126,6 +126,14 @@ class Checks:
         return 1 if any(s == 'FAIL' for _, s, _ in self.rows) else 2 if any(s == 'CI' for _, s, _ in self.rows) else 0
 
 
+def go_lint(checks, base):
+    # The disposable clone may have a different origin/main. Use the resolved
+    # comparison commit even when the caller supplied a local branch.
+    for name in ('lint-tsformat', 'lint-migrations'):
+        checks.command(name, ['go', 'run', './scripts/' + name, base])
+    checks.command('docker-api-surface', ['go', 'run', './scripts/docker-api-surface'])
+
+
 def go_checks(checks, paths):
     if set(paths) & {'go.mod', 'go.sum'}:
         checks.record('Module-wide dependency changes', 'CI')
@@ -192,6 +200,7 @@ def preflight(checks, paths, base):
     checks.command('Host paths tests', ['go', 'test', './scripts/host-paths', '-count=1'])
     checks.command('Host paths', ['go', 'run', './scripts/host-paths', '-base', base])
     if routing['go']:
+        go_lint(checks, base)
         checks.check('Go selection', lambda: go_checks(checks, paths))
     checks.command('OpenAPI', ['go', 'run', './cmd/gen-openapi'])
     checks.command('OpenAPI diff', ['git', 'diff', '--exit-code', 'HEAD', '--', OPENAPI])

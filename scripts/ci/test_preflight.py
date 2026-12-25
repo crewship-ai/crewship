@@ -2,6 +2,7 @@ import contextlib
 import io
 from pathlib import Path
 import unittest
+from unittest.mock import Mock, call
 
 import preflight
 
@@ -30,6 +31,16 @@ class Preflight(unittest.TestCase):
                          [['bash', 'scripts/new-check.sh'], ['python3', 'scripts/example_test.py']])
         with self.assertRaises(ValueError):
             preflight.shell_commands(workflow.replace('new-check.sh', 'new-check.sh && true'))
+
+    def test_go_lint_uses_selected_base_for_diff_checks_only(self):
+        checks = Mock(spec=preflight.Checks)
+        base = 'a' * 40
+        preflight.go_lint(checks, base)
+        self.assertEqual(checks.command.call_args_list, [
+            call('lint-tsformat', ['go', 'run', './scripts/lint-tsformat', base]),
+            call('lint-migrations', ['go', 'run', './scripts/lint-migrations', base]),
+            call('docker-api-surface', ['go', 'run', './scripts/docker-api-surface']),
+        ])
 
     def test_real_shell_and_protected_inventory(self):
         commands = preflight.shell_commands(Path('.github/workflows/ci.yml').read_text())
