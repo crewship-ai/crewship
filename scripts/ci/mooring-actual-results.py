@@ -14,6 +14,8 @@ from pathlib import Path
 
 QUIET = "TestMooringHTTPActualLateRenewalReopensQuietRecipients"
 STAGES = frozenset("""
+    gate-watch.reopen transition.binding transition.close-obsolete transition.retire transition.reconnect
+    transition.open-id transition.join-id transition.join-encode transition.prepare-open transition.send-open
     control.delivery control.output control.owner-acquire control.owner-renew control.ticket control.unknown
     host.close management.decode management.frame management.joined-capture management.joined-complete
     management.joined-queue management.mutation-queue management.next-control management.output-envelope
@@ -27,12 +29,12 @@ def quiet_diagnostic(output, fields):
     """Keep only closed categories and bounded numbers. Never echo Go output."""
     if not isinstance(output, str) or len(output) > 1024:
         return
-    match = re.fullmatch(r"mooring_collab_http_saved_actual_linux_test\.go:([0-9]{1,6}): (.+)", output.strip())
+    match = re.fullmatch(r"(?:mooring_[a-z0-9_]+|runtime_[a-z0-9_]+|rpc_prepare_rust_linux|migrateddb_evidence)_test\.go:([0-9]{1,6}): (.+)", output.strip())
     if not match:
         return
     fields["line"] = match[1]
     text = match[2]
-    phase = re.fullmatch(r"phase (bootstrap|joined|SDK-originals-generated|original-groups-sent|receive-failed|socket-receipts-captured) elapsed=[0-9.hmsµ]+", text)
+    phase = re.fullmatch(r"phase (bootstrap|joined|SDK-originals-generated|original-groups-sent|peer-disconnected|receive-failed|socket-receipts-captured) elapsed=[0-9.hmsµ]+", text)
     if phase:
         fields["phase"] = phase[1]
     if text.startswith("first host failure stage=") or text.startswith("runtime error="):
@@ -51,18 +53,20 @@ def verify(lines, package, expected):
     runs = {name: 0 for name in expected}
     passes = {name: 0 for name in expected}
     package_passes = 0
-    diagnostic = {}
+    diagnostics = {name: {} for name in expected}
     for line in lines:
         event = json.loads(line)
         if not isinstance(event, dict) or event.get("Package") != package:
             raise ValueError("unexpected Go event package")
         action = event.get("Action")
         name = event.get("Test")
-        if action == "output" and name == QUIET and QUIET in runs:
+        top = name.split("/", 1)[0] if name else None
+        diagnostic = diagnostics.get(top)
+        if action == "output" and diagnostic is not None:
             quiet_diagnostic(event.get("Output"), diagnostic)
-        if action == "fail" and name == QUIET and diagnostic:
+        if action == "fail" and diagnostic:
             detail = " ".join(f"{key}={value}" for key, value in diagnostic.items())
-            raise ValueError(f"non-execution or failure: {QUIET}: fail ({detail})")
+            raise ValueError(f"non-execution or failure: {top}: fail ({detail})")
         if action in {"fail", "skip"}:
             raise ValueError(f"non-execution or failure: {name or package}: {action}")
         if not name:
@@ -71,7 +75,6 @@ def verify(lines, package, expected):
             if event.get("Cached"):
                 raise ValueError("cached integration result")
             continue
-        top = name.split("/", 1)[0]
         if top not in runs:
             raise ValueError(f"unexpected test: {name}")
         if name == top and action == "run":

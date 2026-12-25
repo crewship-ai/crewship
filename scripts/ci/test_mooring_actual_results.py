@@ -62,6 +62,23 @@ class ActualResultsTests(unittest.TestCase):
             self.assertIn(field, detail)
         self.assertNotIn("PRIVATE", detail)
 
+    def test_disconnect_failure_only_reports_its_own_closed_fields(self):
+        name = "TestMooringHTTPActualDisconnectDuringReopenKeepsOtherRecipients"
+        events = self.events(("run", module.QUIET), ("run", name))
+        for test, text in ((module.QUIET, "first host failure stage=control.output"),
+                           (name, "phase peer-disconnected elapsed=5.1s"),
+                           (name, "runtime error=PRIVATE stage=host.close"),
+                           (name, "actual receipt/peer original-own-request updates=1 submitsAccepted=2: EOF")):
+            events.append(json.dumps(dict(Package=self.package, Test=test, Action="output",
+                                          Output=f"mooring_collab_http_saved_actual_linux_test.go:829: {text}")))
+        with self.assertRaises(ValueError) as caught:
+            module.verify(events + self.events(("fail", name)), self.package, [module.QUIET, name])
+        detail = str(caught.exception)
+        for field in (name, "line=829", "phase=peer-disconnected", "runtime=host.close", "reason=eof"):
+            self.assertIn(field, detail)
+        self.assertNotIn("control.output", detail)
+        self.assertNotIn("PRIVATE", detail)
+
     def test_quiet_timeout_does_not_expose_address(self):
         fields = {}
         module.quiet_diagnostic("mooring_collab_http_saved_actual_linux_test.go:728: actual receipt/peer "
