@@ -111,23 +111,15 @@ func TestLockLoss_PumpsAfterRequeue_SoOtherAgentsQueuedRowDrains(t *testing.T) {
 		t.Fatalf("pumpAndDispatch claimed %d, want 1", n)
 	}
 
-	// Both waits end as soon as the row settles; the bound only has to outlast
-	// a busy runner under the race detector.
-	// C must be drained WITHOUT any further external trigger — proving the
-	// lock-loss branch pumped on its own after requeuing B.
-	cFinal := pollFinalStatus(t, db, c, map[string]bool{"PENDING": true, "QUEUED": true, "RUNNING": true}, 30*time.Second)
-	if cFinal != "FAILED" {
-		t.Fatalf("c final status = %q, want FAILED (orch=nil path — proves it reached the "+
-			"orchestrator-availability check, i.e. it was actually dispatched, not left QUEUED)", cFinal)
+	// C can already be FAILED while its completion pump is about to
+	// reclaim B. Keep X busy through that last dispatch as well. Every
+	// nested pump registers its child before the parent dispatch returns.
+	h.WaitDispatches()
+	if got := statusOf(t, db, c); got != "FAILED" {
+		t.Fatalf("idle agent's assignment = %q, want FAILED from dispatch without an orchestrator", got)
 	}
-
-	// B stays behind X's still-held lock: C's own completion pump (inside
-	// finishAssignment) reclaims B again (it's the only QUEUED row left),
-	// bounces off the still-held lock, and requeues it — asynchronously, in
-	// a spawned goroutine, so poll rather than assert immediately.
-	bFinal := pollFinalStatus(t, db, b, map[string]bool{"PENDING": true, "RUNNING": true}, 30*time.Second)
-	if bFinal != "QUEUED" {
-		t.Errorf("b final status = %q, want QUEUED (agent still busy)", bFinal)
+	if got := statusOf(t, db, b); got != "QUEUED" {
+		t.Errorf("busy agent's assignment = %q, want QUEUED", got)
 	}
 }
 
