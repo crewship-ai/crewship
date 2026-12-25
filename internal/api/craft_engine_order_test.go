@@ -18,7 +18,7 @@ type namedEngine struct {
 
 func (n *namedEngine) SHA256() string { return n.name }
 
-// People open Word and Sheet first, so those are prepared first after a start,
+// With no saved documents, Word and Sheet are prepared first after a start,
 // then the Word versions kept for existing documents, then the other editors.
 func TestStartupPreparesWordAndSheetFirst(t *testing.T) {
 	d := &craftNativeDocumentsHTTP{profiles: map[string]CraftNativeDocumentProfile{}, retainedWord: map[craftNativeDocumentPin]qualifiedNativeDocumentProfile{}}
@@ -29,7 +29,11 @@ func TestStartupPreparesWordAndSheetFirst(t *testing.T) {
 		d.retainedWord[craftNativeDocumentPin{sha256: name}] = qualifiedNativeDocumentProfile{profile: CraftNativeDocumentProfile{Engine: &namedEngine{name: name}}}
 	}
 	var got []string
-	for _, engine := range d.startupEngines(nil) {
+	recent, err := recentApplications(t.Context(), setupTestDB(t))
+	if err != nil || len(recent) != 0 {
+		t.Fatalf("fresh database returned %v, err %v", recent, err)
+	}
+	for _, engine := range d.startupEngines(recent) {
 		got = append(got, engine.SHA256())
 	}
 	want := []string{"wordcraft", "gridcraft", "word-a", "word-b", "deckcraft", "pdfcraft", "figcraft", "cadcraft", "newcraft"}

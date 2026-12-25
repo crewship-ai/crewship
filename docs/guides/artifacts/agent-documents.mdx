@@ -18,17 +18,22 @@ a Sheet yourself, see [Word and Sheet editing](/guides/artifacts/word-and-sheet)
 
 ## When an agent may change a document
 
-| Document | What the agent may do |
-| --- | --- |
-| The agent created it for you in this chat | Read and change it, in this chat, until you turn **Allow agent edits** off. |
-| You opened it beside the chat or attached it | Read it. To let it change the document, turn on **Allow agent edits** before you send the message. This covers one message and the version you see. |
-| You gave the agent access in **Share** | With **Edit**, change it. With **Read** or **Can propose**, read it but not change it directly. See [Let an agent work with your document](/guides/artifacts/sharing-and-access#let-an-agent-work-with-your-document). |
-| It is shared with a crew | Suggest a change that a person accepts or rejects. No agent changes it directly. |
+In your private chat, the agent can use a document in several ways.
 
-A permission that you turned on for one message fits only the version you saw.
-If the document is saved again before the agent starts, Crewship asks you to
-allow the edits again. This doesn't concern **Edit** in **Share** or a document
-that the agent created in this chat.
+| How the agent gets access | What it can do |
+| --- | --- |
+| The agent created the document for you in this chat | Read and change it here until you turn off **Allow agent edits**. |
+| You open a personal document beside the chat or attach it to a message | Read the version you see. Turn on **Allow agent edits** before sending to let the agent change that version for this message. If someone saves a newer version first, Crewship asks you to allow edits again. |
+| You own a private document and choose the agent under **Share → Agents** | **Read** and **Can propose** let the agent find and read it in your private chats with that agent. **Edit** also lets it make changes. |
+| You share a document with a crew | An agent with permission to propose changes can suggest one for a person to accept or reject. It cannot change the document directly. |
+
+If the document is open beside the chat and **Allow agent edits** is off when
+you send a message, the agent can only read it for that message, even with
+**Edit** in **Share**. Removing a share ends that access at the agent's next
+step. If the agent created the document in this chat, use **Turn off agent
+edits** to end its separate editing permission here.
+
+See [Let an agent work with your document](/guides/artifacts/sharing-and-access#let-an-agent-work-with-your-document).
 
 ## What an agent can do
 
