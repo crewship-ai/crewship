@@ -50,6 +50,8 @@ beforeEach(() => {
     events: vi.fn((_signal: unknown, onEvent: (event: string, value?: unknown) => void) => { events = onEvent; return new Promise(() => {}) }),
     reauthorize: vi.fn(async () => ({})),
     save: vi.fn(async () => ({ version: "2" })),
+    // The server can't tell what became of a save, unless a test says otherwise.
+    reconcile: vi.fn(async () => { throw new NativeSaveError("conflict") }),
     close: vi.fn(),
     releaseOnExit: vi.fn(() => true),
   }
@@ -827,5 +829,151 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     await act(async () => close(LOST))
     expect(frame()).toBeNull()
     expect(screen.getByRole("alert")).toHaveTextContent("The connection was closed. Reload the page to continue.")
+  })
+})
+
+describe("a save of a Craft file that got no answer is checked on the server", () => {
+  const LOST = Error("native_snapshot_unconfirmed")
+  const text = () => screen.getByRole("status").textContent
+  const sent = (call: number) => m.client.save.mock.calls[call][0] as { bytes: Uint8Array; attemptId: string; baseVersion: string }
+  const press = (send: (data: Record<string, unknown>) => void, byte: number) => { send({ type: "dirty", dirty: true }); send({ type: "save", bytes: new Uint8Array([byte]).buffer }) }
+  const posted = (type: string) => port.postMessage.mock.calls.map(c => c[0]).filter(x => x.type === type)
+
+  it("is saved when the server has it", async () => {
+    const { statuses, send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    let answer!: (value: unknown) => void
+    m.client.reconcile.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    send({ type: "dirty", dirty: true })
+    send({ type: "save", bytes: new Uint8Array([1]).buffer, id: "s1" })
+    await waitFor(() => expect(text()).toBe("Checking the save…"))
+    expect(leaveWarns()).toBe(true)
+    // The question names exactly the attempt that was sent.
+    expect(m.client.reconcile.mock.calls[0][0]).toBe(m.client.save.mock.calls[0][0])
+    expect(sent(0).attemptId).toMatch(/^[A-Za-z0-9_-]{8,64}$/)
+    await act(async () => answer({ version: "2" }))
+    await waitFor(() => expect(text()).toBe("Saved"))
+    expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "2", savedVersion: "2" })
+    expect(posted("saved")).toEqual([expect.objectContaining({ id: "s1" })])
+    expect(m.client.save).toHaveBeenCalledOnce()
+  })
+
+  it("keeps a change made meanwhile unsaved", async () => {
+    const { statuses, send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    let answer!: (value: unknown) => void
+    m.client.reconcile.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    press(send, 1)
+    await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledOnce())
+    send({ type: "dirty", dirty: true })
+    await act(async () => answer({ version: "2" }))
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "2", dirty: true }))
+  })
+
+  it("is sent once more, as a new attempt, when the server ruled it out", async () => {
+    const { send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    m.client.reconcile.mockRejectedValueOnce(new NativeSaveError("absent"))
+    press(send, 1)
+    await waitFor(() => expect(text()).toBe("Saved"))
+    expect(m.client.save).toHaveBeenCalledTimes(2)
+    expect(sent(1).bytes).toEqual(sent(0).bytes)
+    expect(sent(1).attemptId).not.toBe(sent(0).attemptId)
+  })
+
+  it("sends the newest file then, and only that one", async () => {
+    const { statuses, send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    let refuse!: (cause: unknown) => void
+    m.client.reconcile.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+    press(send, 1)
+    await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledOnce())
+    press(send, 2)
+    await act(async () => refuse(new NativeSaveError("absent")))
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "2" }))
+    expect(m.client.save).toHaveBeenCalledTimes(2)
+    expect([...sent(1).bytes]).toEqual([2])
+  })
+
+  it("says Not saved when it is ruled out twice, and keeps the file", async () => {
+    const { send } = await mounted()
+    m.client.save.mockRejectedValue(LOST)
+    m.client.reconcile.mockRejectedValue(new NativeSaveError("absent"))
+    press(send, 1)
+    await waitFor(() => expect(text()).toBe("Not saved. Try saving again."))
+    expect(m.client.save).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole("button", { name: "Download my version" })).toBeInTheDocument()
+  })
+
+  it("asks again while the server does not answer, then says it is not confirmed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { send } = await mounted()
+      m.client.save.mockRejectedValueOnce(LOST)
+      m.client.reconcile.mockRejectedValue(Error("offline"))
+      press(send, 1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+      expect(m.client.reconcile).toHaveBeenCalledTimes(4)
+      expect(text()).toBe("Crewship couldn't confirm the save. Check Version history before you save again.")
+      expect(m.client.save).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
+  it("does not wait forever for one answer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { send } = await mounted()
+      m.client.save.mockRejectedValueOnce(LOST)
+      m.client.reconcile.mockImplementationOnce((_: unknown, signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(Error("aborted")))))
+        .mockResolvedValueOnce({ version: "2" })
+      press(send, 1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(12_000) })
+      expect(text()).toBe("Saved")
+    } finally { vi.useRealTimers() }
+  })
+
+  it("clears up an unknown save before the next one, so the person's own version is no conflict", async () => {
+    const { statuses, send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    press(send, 1)
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    m.client.reconcile.mockResolvedValueOnce({ version: "2" })
+    m.client.save.mockResolvedValueOnce({ version: "3" })
+    press(send, 2)
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "3" }))
+    expect(sent(1)).toMatchObject({ baseVersion: "2" })
+  })
+
+  it("does not store the same file twice when the unknown save turns out stored", async () => {
+    const { statuses, send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    press(send, 1)
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    m.client.reconcile.mockResolvedValueOnce({ version: "2" })
+    press(send, 1)
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "2" }))
+    expect(m.client.save).toHaveBeenCalledOnce()
+  })
+
+  it("asks nothing after a clear refusal", async () => {
+    const { send } = await mounted()
+    m.client.save.mockRejectedValueOnce(new NativeSaveError("quota"))
+    press(send, 1)
+    await waitFor(() => expect(text()).toBe("Not saved: the document's version history is full."))
+    expect(m.client.reconcile).not.toHaveBeenCalled()
+  })
+
+  it("sends nothing again once the edit access is gone", async () => {
+    const { send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    let refuse!: (cause: unknown) => void
+    m.client.reconcile.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+    press(send, 1)
+    await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledOnce())
+    m.client.lease.mockResolvedValue(lease(false))
+    await act(async () => { events!("lease") })
+    await act(async () => refuse(new NativeSaveError("absent")))
+    await waitFor(() => expect(text()).toBe("Not saved: your edit access ended. Take over editing, then save again."))
+    expect(m.client.save).toHaveBeenCalledOnce()
   })
 })

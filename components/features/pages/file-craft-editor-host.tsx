@@ -10,7 +10,7 @@ import { FileNeedsEdit } from "./file-needs-edit"
 import { verifyEditorHello } from "@/lib/mooring/channel"
 import { craftApp, craftFileKind } from "@/lib/mooring/craft-apps"
 import { NATIVE_DETECTION_BOUND_MS, NATIVE_REAUTHORIZE_DEADLINE_MS, NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
-import { NativeSaveError } from "@/lib/mooring/single-editor-save"
+import { NativeSaveError, type NativeSaveRequest } from "@/lib/mooring/single-editor-save"
 import { createAgentVersionPace } from "./agent-version-pace"
 import { craftActivitySaved, useCraftAgentLabel } from "@/lib/craft-agent-activity"
 import { createEditorFrame, editorFrameSupported } from "./workbook-editor-host"
@@ -121,6 +121,9 @@ const FIRST_DRAW_MS = 1_500
 const KEEP_VIEW_MAX_BYTES = 8 * 1024 * 1024
 /** How long the editor has to start a slide show. */
 const SHOW_START_MS = 10_000
+/** A save without an answer is asked about after each of these pauses; an ask without an answer ends after its own time. */
+const SAVE_CHECK_PAUSES_MS = [0, 1_500, 4_000, 10_000]
+const SAVE_CHECK_MS = 10_000
 /** How long leaving waits for a save or a take-over already on its way: a whole save. */
 const LEAVE_SETTLE_MS = 70_000
 const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("")
@@ -197,6 +200,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
   const [dirty, setDirty] = React.useState(false)
   // The file of the last save that is not known to be a version, while it holds everything the person did.
   const [unsavedFile, setUnsavedFile] = React.useState<Uint8Array>()
+  // A save got no answer and the server is asked what became of it.
+  const [checking, setChecking] = React.useState(false)
   // Saves and restores the server did not confirm: the version list is read again after each.
   const [unconfirmed, setUnconfirmed] = React.useState(0)
   // Why the connection ended, while the editor stays only for the changes it holds.
@@ -579,6 +584,63 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       setPhase("failed"); setError(message)
       setUnsavedFile(file && file.carried === edits ? file.bytes : undefined)
     }
+    const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i])
+    const savedAs = (value: unknown): string => {
+      if (!object(value) || typeof value.version !== "string" || !/^[1-9]\d{0,18}$/.test(value.version)) throw Error("invalid_receipt")
+      return value.version
+    }
+    // What became of a save that got no answer: its version, or "absent" when the server ruled it out for good.
+    // Throws when the server cannot tell or does not answer.
+    const check = async (request: NativeSaveRequest): Promise<string> => {
+      setChecking(true)
+      try {
+        for (const pause of SAVE_CHECK_PAUSES_MS) {
+          if (pause) await new Promise(resolve => setTimeout(resolve, pause))
+          if (dead) break
+          const ask = new AbortController(), giveUp = () => ask.abort()
+          const deadline = setTimeout(giveUp, SAVE_CHECK_MS)
+          signal.addEventListener("abort", giveUp, { once: true })
+          try { return savedAs(await client.reconcile(request, ask.signal)) } catch (cause) {
+            if (cause instanceof NativeSaveError) {
+              if (cause.reason === "absent") return "absent"
+              break
+            }
+          } finally { clearTimeout(deadline); signal.removeEventListener("abort", giveUp) }
+        }
+        throw Error("native_save_unconfirmed")
+      } finally { if (!dead) setChecking(false) }
+    }
+    // The last save whose outcome stayed unknown. It is asked about again before the next one, which would
+    // otherwise be refused for a newer version that is this person's own.
+    let unknown: NativeSaveRequest | undefined
+    // Sends the newest file and answers its version. A save the server ruled out is sent once more.
+    const send = async (): Promise<string> => {
+      for (let again = false; ; again = true) {
+        if (unknown && unknown.baseVersion === snapshot!.version) {
+          const found = await check(unknown)
+          if (dead) throw Error("ended")
+          if (found !== "absent") {
+            snapshot = { ...snapshot!, version: found, bytes: unknown.bytes }
+            setVersion(found); setSavedVersion(found)
+            savedSink.current?.(found)
+            if (same(unknown.bytes, current!.bytes)) { unknown = undefined; return found }
+          }
+        }
+        unknown = undefined
+        if (!lease?.generation || !writable()) throw new NativeSaveError("write_revoked")
+        const { bytes } = current!
+        const request: NativeSaveRequest = { workspaceId, pageId, applicationId, enginePin: snapshot!.enginePin, baseVersion: snapshot!.version, generation: lease.generation, sessionId, editorRevision: String(++revision), bytes, contentHash: await contentHash(bytes), attemptId: requestId() }
+        try { return savedAs(await client.save(request, signal)) } catch (cause) {
+          if (dead || cause instanceof NativeSaveError) throw cause
+          unknown = request
+          const found = await check(request)
+          unknown = undefined
+          if (found !== "absent") return found
+          if (again) throw new NativeSaveError("absent")
+          current = takeWaiting() ?? current
+        }
+      }
+    }
     const save = async (bytes: Uint8Array, id?: string, carried = edits) => {
       if (dead || !snapshot || !lease?.generation || !writable()) { post({ type: "save-refused", ...(id ? { id } : {}) }); return }
       if (!craftFileKind(app, bytes)) { keepUnsaved(); failSave(app.refusedKind ?? `Not saved: the app did not produce a ${app.label} file.`); return }
@@ -601,28 +663,25 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       setPhase("saving"); setError(undefined); setUnsavedFile(undefined)
       saving = true
       try {
-        const hash = await contentHash(bytes)
-        // The connection may end while the file is being read: then nothing is sent.
+        const version = await send()
         if (dead) return
-        const value = await client.save({ workspaceId, pageId, applicationId, enginePin: snapshot.enginePin, baseVersion: snapshot.version, generation: lease.generation, sessionId, editorRevision: String(++revision), bytes, contentHash: hash }, signal)
-        if (dead) return
-        if (!object(value) || typeof value.version !== "string" || !/^[1-9]\d{0,18}$/.test(value.version)) throw Error("invalid_receipt")
-        snapshot = { ...snapshot, version: value.version, bytes }
+        ;({ bytes, id, carried } = current!)
+        snapshot = { ...snapshot, version, bytes }
         if (id) post({ type: "saved", id })
         setPhase("saved")
-        setVersion(value.version); setSavedVersion(value.version)
+        setVersion(version); setSavedVersion(version)
         refused = false
         if (edits === carried) markDirty(false)
-        savedSink.current?.(value.version)
+        savedSink.current?.(version)
       } catch (cause) {
         if (dead) return
         keepUnsaved()
         if (!(cause instanceof NativeSaveError)) setUnconfirmed(n => n + 1)
-        failSave(saveFailedText(cause), takeWaiting() ?? { bytes, id, carried })
+        failSave(saveFailedText(cause), takeWaiting() ?? current)
       } finally {
         saving = false
         const next = dead ? undefined : takeWaiting()
-        const more = next && !(next.bytes.length === bytes.length && next.bytes.every((b, i) => b === bytes[i])) ? next : undefined
+        const more = next && !same(next.bytes, bytes) ? next : undefined
         if (more) void save(more.bytes, more.id, more.carried)
         // A version an agent saved meanwhile is shown once the person's work is saved; the save a hand-over
         // waited for is in, so the lease goes to the agent (a failed save leaves the work unsaved, nothing moves).
@@ -950,7 +1009,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       {slow === "stuck" && <Button size="sm" variant="outline" className="ml-auto" onClick={() => window.location.reload()}>Reload</Button>}
     </div>}
     {agentNote && !handover && <p role="status" aria-live="polite" data-testid="craft-agent-version-note" className="border-b px-3 py-1.5 text-sm text-muted-foreground">{agentNote}</p>}
-    <CraftStatusBar tone={statusTone(phase, holder)} text={openingShown && phase === "connecting" ? "" : cut ? checkingAccess ? accessCheckText(ended) : connectionEndedText(ended, unsavedFile !== undefined, error) : statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole
+    <CraftStatusBar tone={statusTone(phase, holder)} text={openingShown && phase === "connecting" ? "" : cut ? checkingAccess ? accessCheckText(ended) : connectionEndedText(ended, unsavedFile !== undefined, error) : checking && phase === "saving" ? "Checking the save…" : statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole
       className={phase === "failed" ? "[&_[data-slot=craft-status-text]]:whitespace-normal" : undefined}
       menu={cut ? [] : [{ key: "download", label: dirty ? `Download saved version ${version}, without your unsaved changes` : extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() },
         ...(app?.firstSave && version && version !== "1" ? [{ key: "original", label: "Download the original (version 1)", onSelect: () => control.current?.original() }] : [])]} />
