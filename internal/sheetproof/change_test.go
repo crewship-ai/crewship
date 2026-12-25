@@ -205,6 +205,14 @@ func TestDeletingASheet(t *testing.T) {
 	if Compare(t.Context(), base, pack(t, edit(t, edit(t, bare(), reads...), drop...)), change) == nil {
 		t.Error("a formula that read the deleted sheet passed")
 	}
+	// The same for the limit of a colour scale that finds the sheet by a text.
+	for limit, ok := range map[string]bool{"$B$5": true, "Přehled!$B$3": false, `INDIRECT(&quot;Přehled!$B$3&quot;)`: false} {
+		scale := []string{s1, `<pageSetup orientation="landscape"/>`, colourScale(limit)}
+		base = pack(t, edit(t, bare(), scale...))
+		if err := Compare(t.Context(), base, pack(t, edit(t, edit(t, bare(), scale...), drop...)), change); (err == nil) != ok {
+			t.Errorf("a colour scale up to %s: %v", limit, err)
+		}
+	}
 }
 
 func TestRenamingRefusesIndirect(t *testing.T) {
@@ -216,15 +224,17 @@ func TestRenamingRefusesIndirect(t *testing.T) {
 	}
 }
 
+// colourScale is a rule for B2:B4 that ends at limit, and what follows it in the sheet.
+func colourScale(limit string) string {
+	return `<conditionalFormatting sqref="B2:B4"><cfRule type="colorScale" priority="9"><colorScale><cfvo type="min"/><cfvo type="formula" val="` + limit + `"/><color rgb="FFA10000"/><color rgb="FF00FF00"/></colorScale></cfRule></conditionalFormatting><pageSetup orientation="landscape"/>`
+}
+
 // The limit of a colour scale, data bar or icon set is a formula in an
 // attribute. It follows its sheet, or the change does not pass.
 func TestLimitsOfScalesFollowTheirSheet(t *testing.T) {
 	const wasNamed, isNamed = `name="Přehled"`, `name="Souhrn"`
-	rule := func(limit string) string {
-		return `<conditionalFormatting sqref="B2:B4"><cfRule type="colorScale" priority="9"><colorScale><cfvo type="min"/><cfvo type="formula" val="` + limit + `"/><color rgb="FFA10000"/><color rgb="FF00FF00"/></colorScale></cfRule></conditionalFormatting><pageSetup orientation="landscape"/>`
-	}
 	book := func(limit, name string) []byte {
-		return pack(t, edit(t, simpleBook(t), s1, `<pageSetup orientation="landscape"/>`, rule(limit), wb, wasNamed, name))
+		return pack(t, edit(t, simpleBook(t), s1, `<pageSetup orientation="landscape"/>`, colourScale(limit), wb, wasNamed, name))
 	}
 	renamed := Change{Sheets: []Sheet{{Name: "Data", From: "Data"}, {Name: "Souhrn", From: "Přehled"}}}
 	for name, c := range map[string]struct {
@@ -232,6 +242,9 @@ func TestLimitsOfScalesFollowTheirSheet(t *testing.T) {
 		ok            bool
 	}{
 		"follows":               {"Přehled!$B$3", "Souhrn!$B$3", true},
+		"unchanged INDIRECT":    {`INDIRECT(&quot;Přehled!$B$3&quot;)`, `INDIRECT(&quot;Přehled!$B$3&quot;)`, false},
+		"INDIRECT with blanks":  {`INDIRECT  (&quot;Přehled!$B$3&quot;)`, `INDIRECT  (&quot;Přehled!$B$3&quot;)`, false},
+		"a text that is a name": {`IF($B$5=&quot;Přehled!&quot;,1,2)`, `IF($B$5=&quot;Přehled!&quot;,1,2)`, true},
 		"follows quoted":        {"'Přehled'!$B$3", "'Souhrn'!$B$3", true},
 		"left behind":           {"Přehled!$B$3", "Přehled!$B$3", false},
 		"another cell":          {"Přehled!$B$3", "Souhrn!$B$4", false},
@@ -247,5 +260,32 @@ func TestLimitsOfScalesFollowTheirSheet(t *testing.T) {
 	same := book("Přehled!$B$3", wasNamed)
 	if err := Compare(t.Context(), same, same, Change{}); err != nil {
 		t.Errorf("nothing changed: %v", err)
+	}
+}
+
+// A text can name a sheet wherever the workbook holds a formula. Such a formula
+// is as it was after a sheet got another name, and reads nothing.
+func TestRenamingRefusesIndirectEverywhere(t *testing.T) {
+	const reads = `INDIRECT("Přehled!$B$3")`
+	renamed := Change{Sheets: []Sheet{{Name: "Data", From: "Data"}, {Name: "Souhrn", From: "Přehled"}}}
+	rename := []string{wb, `name="Přehled"`, `name="Souhrn"`}
+	const setup = `<pageSetup orientation="landscape"/>`
+	for name, with := range map[string][]string{
+		"a cell":                {s2, `<f>IF(1,"Data!B5","")</f>`, `<f>` + reads + `</f>`},
+		"a conditional format":  {s1, setup, `<conditionalFormatting sqref="B2:B4"><cfRule type="expression" dxfId="0" priority="9"><formula>` + reads + `</formula></cfRule></conditionalFormatting>` + setup},
+		"a validation":          {s1, setup, `<dataValidations count="1"><dataValidation type="list" sqref="D2:D4"><formula1>` + reads + `</formula1></dataValidation></dataValidations>` + setup},
+		"a validation's end":    {s1, setup, `<dataValidations count="1"><dataValidation type="whole" sqref="D2:D4"><formula1>1</formula1><formula2>` + reads + `</formula2></dataValidation></dataValidations>` + setup},
+		"a defined name":        {wb, `</definedNames>`, `<definedName name="Zdroj">` + reads + `</definedName></definedNames>`},
+		"a chart":               {"xl/charts/chart1.xml", `<c:f>Data!$B$1</c:f>`, `<c:f>` + reads + `</c:f>`},
+		"a column of a table":   {"xl/tables/table1.xml", `</tableColumns>`, `<tableColumn id="9" name="X"><calculatedColumnFormula>` + reads + `</calculatedColumnFormula></tableColumn></tableColumns>`},
+		"the total of a column": {"xl/tables/table1.xml", `</tableColumns>`, `<tableColumn id="9" name="X"><totalsRowFormula>` + reads + `</totalsRowFormula></tableColumn></tableColumns>`},
+	} {
+		base := pack(t, edit(t, simpleBook(t), with...))
+		if err := Compare(t.Context(), base, base, Change{}); err != nil {
+			t.Errorf("%s, nothing changed: %v", name, err)
+		}
+		if Compare(t.Context(), base, pack(t, edit(t, edit(t, simpleBook(t), with...), rename...)), renamed) == nil {
+			t.Errorf("%s: a sheet was renamed under INDIRECT", name)
+		}
 	}
 }

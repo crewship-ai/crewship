@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -481,7 +482,8 @@ func (c *comparer) sameNode(px *part, x *node, py *part, y *node) string {
 				return "a link inside the workbook leads elsewhere"
 			}
 		case x.space == nsMain && x.name == "cfvo" && a.name == "val" && c.shuffled:
-			if a.value != b.value && !c.sameFormula(a.value, b.value) || c.stale(b.value) {
+			// Also when it is as before: INDIRECT("Data!B3") names a sheet in a text.
+			if !c.sameFormula(a.value, b.value) {
 				return "the limit of a colour scale, data bar or icon set names a sheet that changed"
 			}
 		case a.value == b.value:
@@ -521,8 +523,11 @@ func (c *comparer) sameNode(px *part, x *node, py *part, y *node) string {
 // neighbours without a reference that says so.
 var blind = map[string]bool{"INDIRECT": true, "HYPERLINK": true, "SHEET": true, "SHEETS": true, "CELL": true, "INFO": true, "FORMULATEXT": true}
 
-// stale: an attribute names a sheet as it was called before, as the limit of a
-// colour scale or the cell a shape shows do.
+// beforeBracket are the blanks a program may leave between a function and its (.
+var beforeBracket = regexp.MustCompile(`[\s\x{a0}]+\(`)
+
+// stale: an attribute names a sheet as it was called before, as the cell a
+// shape shows does.
 func (c *comparer) stale(value string) bool {
 	if !strings.Contains(value, "!") {
 		return false
@@ -541,7 +546,7 @@ func (c *comparer) sameFormula(x, y string) bool {
 	if !c.shuffled {
 		return x == y
 	}
-	for _, name := range sheetresults.Calls(strings.ReplaceAll(x, " (", "(")) {
+	for _, name := range sheetresults.Calls(beforeBracket.ReplaceAllString(x, "(")) {
 		if blind[strings.TrimPrefix(strings.ToUpper(name), "_XLFN.")] {
 			return false
 		}
