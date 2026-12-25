@@ -16,6 +16,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 // pipelineCmd groups all routine commands. Routines are workspace-
@@ -656,9 +657,34 @@ belong to --author-crew.`,
 	},
 }
 
+const longRoutineHint = "For long runs use --async --wait --idempotency-key <unique-key>. The wait timeout stops polling and leaves the run active."
+
+func routineStartUnconfirmed(err error, async, keyed bool) error {
+	message := "The routine may still be running."
+	if !async {
+		message = "Disconnecting before a human wait can cancel a synchronous run. Completed steps may still have taken effect."
+		if errors.Is(err, context.DeadlineExceeded) {
+			message = fmt.Sprintf("The synchronous request timed out after %s. %s", evalRunTimeout, message)
+		}
+	}
+	message += " Please check the run history before starting again."
+	if keyed {
+		message += " For the same request, keep the same idempotency key and inputs within the deduplication window."
+	}
+	return fmt.Errorf("%w\n%s %s", err, message, longRoutineHint)
+}
+
+func routineCancelled(reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		return errors.New("routine run cancelled. Check the run history for completed steps")
+	}
+	return fmt.Errorf("routine run cancelled: %s", reason)
+}
+
 var pipelineRunCmd = &cobra.Command{
 	Use:   "run <slug>",
 	Short: "Invoke a saved routine against the live execution tier",
+	Long:  "Invoke a saved routine. The synchronous request lasts up to ten minutes. Disconnecting before a human wait can cancel the run. " + longRoutineHint,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
@@ -813,8 +839,9 @@ var pipelineRunCmd = &cobra.Command{
 		// window server-side. A duplicate key within the window returns
 		// the ORIGINAL run with status DEDUPED instead of executing again.
 		runClient := client.WithTimeout(evalRunTimeout)
-		if v, _ := cmd.Flags().GetString("idempotency-key"); v != "" {
-			runClient = runClient.WithHeader("Idempotency-Key", v)
+		key, _ := cmd.Flags().GetString("idempotency-key")
+		if key != "" {
+			runClient = runClient.WithHeader("Idempotency-Key", key)
 			if ttl, _ := cmd.Flags().GetInt("idempotency-ttl"); ttl > 0 {
 				runBody["idempotency_key_ttl_seconds"] = ttl
 			}
@@ -827,11 +854,19 @@ var pipelineRunCmd = &cobra.Command{
 		if async {
 			runClient = runClient.WithHeader("Prefer", "respond-async")
 		}
-		// Synchronous run — blocks on the agent (and grader loop); lift the
-		// per-call timeout above the 30s default.
+		immediate := runBody["fire_at"] == nil && runBody["delay_seconds"] == nil && runBody["debounce_key"] == nil
+		if immediate && !async && resolvedFormatter(cmd).RoutesToHuman() && term.IsTerminal(int(os.Stderr.Fd())) {
+			fmt.Fprintln(os.Stderr, "This synchronous request can cancel the run if it disconnects before approval or exceeds ten minutes.", longRoutineHint)
+		}
+		unconfirmed := func(err error) error {
+			if !immediate {
+				return err
+			}
+			return routineStartUnconfirmed(err, async, key != "")
+		}
 		resp, err := runClient.Do("POST", fmt.Sprintf("/api/v1/workspaces/%s/pipelines/%s/run", ws, args[0]), runBody)
 		if err != nil {
-			return err
+			return unconfirmed(err)
 		}
 		defer resp.Body.Close()
 		// Convert "routine not found" 404s into actionable
@@ -886,7 +921,7 @@ var pipelineRunCmd = &cobra.Command{
 			Reason string `json:"reason,omitempty" yaml:"reason,omitempty"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-			return fmt.Errorf("decode run response: %w", err)
+			return unconfirmed(fmt.Errorf("decode run response: %w", err))
 		}
 		waitForRun, _ := cmd.Flags().GetBool("wait")
 		waitTimeout, _ := cmd.Flags().GetDuration("wait-timeout")
@@ -905,6 +940,9 @@ var pipelineRunCmd = &cobra.Command{
 			}
 			if err := f.Machine(result); err != nil {
 				return err
+			}
+			if result.Status == "CANCELLED" || result.Status == "CANCELED" {
+				return errors.New("routine run cancelled")
 			}
 			if result.Status == "FAILED" {
 				return fmt.Errorf("routine run failed")
@@ -953,6 +991,9 @@ var pipelineRunCmd = &cobra.Command{
 			return nil
 		}
 		fmt.Printf("Run %s: %s (%dms, %s)\n", result.RunID, result.Status, result.DurationMs, usdOrDash("$%.4f", result.CostUSD))
+		if result.Status == "CANCELLED" || result.Status == "CANCELED" {
+			return routineCancelled(result.ErrorMessage)
+		}
 		if result.Status == "FAILED" {
 			fmt.Printf("  failed at step: %s\n  error: %s\n", result.FailedAtStep, result.ErrorMessage)
 			return fmt.Errorf("routine run failed")
@@ -1089,7 +1130,7 @@ func waitForPipelineRun(cmd *cobra.Command, client *cli.Client, runID string, ti
 		fmt.Printf("  failed at step: %s\n  error: %s\n", detail.FailedAtStep, detail.ErrorMessage)
 		return fmt.Errorf("routine run failed")
 	case "cancelled", "canceled":
-		return fmt.Errorf("routine run cancelled")
+		return routineCancelled(detail.ErrorMessage)
 	case "needs_reconciliation":
 		return fmt.Errorf("routine run needs_reconciliation; inspect the run before retrying")
 	}

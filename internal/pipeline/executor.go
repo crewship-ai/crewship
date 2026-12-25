@@ -1065,8 +1065,8 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 	// "unexpected shutdown."
 	if res != nil && runWasCancelled(ctx, e.runs, preallocRunID) {
 		res.Status = "CANCELLED"
-		if res.ErrorMessage == "" {
-			res.ErrorMessage = "run cancelled"
+		if res.ErrorMessage == "" || errors.Is(context.Cause(ctx), ErrSyncClientDisconnected) {
+			res.ErrorMessage = cancellationReason(ctx, res.ErrorMessage, res.FailedAtStep)
 		}
 	}
 	if in.startPrepared && !bodyEntered {
@@ -1398,6 +1398,17 @@ func runWasCancelled(ctx context.Context, runs *RunRegistry, runID string) bool 
 	return errors.Is(ctx.Err(), context.Canceled)
 }
 
+// ErrSyncClientDisconnected identifies a synchronous request that ended
+// before the first human wait. Keep lifecycle and operator cancels distinct.
+var ErrSyncClientDisconnected = errors.New("synchronous client disconnected")
+
+func cancellationReason(ctx context.Context, current, step string) string {
+	if errors.Is(context.Cause(ctx), ErrSyncClientDisconnected) {
+		return cancelledRunMessage("", step) + " because the client disconnected before the routine paused for approval. Completed steps may still have taken effect. For future long runs use --async --wait --idempotency-key <unique-key>."
+	}
+	return cancelledRunMessage(current, step)
+}
+
 // cancelledRunMessage keeps a real reason and replaces a non-reason.
 //
 // "context canceled" is the Go sentinel, not an explanation: a run detail
@@ -1585,7 +1596,7 @@ func (e *Executor) runDSL(ctx context.Context, in RunInput, depth int) (result *
 				return
 			}
 			result.Status = "CANCELLED"
-			result.ErrorMessage = cancelledRunMessage(result.ErrorMessage, result.FailedAtStep)
+			result.ErrorMessage = cancellationReason(ctx, result.ErrorMessage, result.FailedAtStep)
 		}()
 	}
 

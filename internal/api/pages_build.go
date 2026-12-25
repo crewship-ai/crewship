@@ -14,9 +14,10 @@ import (
 )
 
 type pageBuildCoordinator struct {
-	worker pagebuild.Builder
-	store  *pagebuild.Store
-	slot   chan struct{}
+	resultCtx context.Context
+	worker    pagebuild.Builder
+	store     *pagebuild.Store
+	slot      chan struct{}
 }
 
 // pageAppsNotEnabledMessage is the refusal clients show; the code beside it
@@ -60,7 +61,7 @@ func (h *PageHandler) replyIfBuildsNotEnabled(w http.ResponseWriter, r *http.Req
 
 func (h *PageHandler) SetBuildWorker(worker pagebuild.Builder, store *pagebuild.Store) *PageHandler {
 	h.pageArtifacts = store
-	h.builds = &pageBuildCoordinator{worker: worker, store: store, slot: make(chan struct{}, 1)}
+	h.builds = &pageBuildCoordinator{resultCtx: context.Background(), worker: worker, store: store, slot: make(chan struct{}, 1)}
 	return h
 }
 
@@ -216,13 +217,27 @@ func (h *PageHandler) runPageBuild(c *pageBuildCoordinator, ws, slug, id string,
 	if len(message) > 64<<10 {
 		message = message[:64<<10]
 	}
-	saveCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
-	defer stop()
-	if _, saveErr := h.db.ExecContext(saveCtx, `UPDATE page_project_builds SET state=?,artifact_digest=NULLIF(?,''),error=?,completed_at=? WHERE id=? AND state='running'`, state, digest, message, tsformat.Format(time.Now()), id); saveErr != nil {
-		h.logger.Error("record Page build result", "build_id", id, "error", saveErr)
-		return
+	// Keep the worker slot and the artifact lease until the pointer is
+	// durable. Only the conditional update repeats. Shutdown hands any
+	// unfinished row to recoverPageBuilds on the next start.
+	completed := tsformat.Format(time.Now())
+	for delay := 100 * time.Millisecond; c.resultCtx.Err() == nil; delay = min(2*delay, 10*time.Second) {
+		saveCtx, stop := context.WithTimeout(c.resultCtx, 10*time.Second)
+		result, err := h.db.ExecContext(saveCtx, `UPDATE page_project_builds SET state=?,artifact_digest=NULLIF(?,''),error=?,completed_at=? WHERE id=? AND state='running'`, state, digest, message, completed, id)
+		stop()
+		if err == nil {
+			if n, rowErr := result.RowsAffected(); rowErr != nil || n != 0 {
+				broadcastWorkspaceEvent(h.hub, ws, "page.updated", map[string]any{"slug": slug})
+			}
+			return
+		}
+		h.logger.Warn("retry Page build result write", "build_id", id, "delay", delay, "error", err)
+		select {
+		case <-c.resultCtx.Done():
+			return
+		case <-time.After(delay):
+		}
 	}
-	broadcastWorkspaceEvent(h.hub, ws, "page.updated", map[string]any{"slug": slug})
 }
 
 // GetProjectPreview returns only an editor-authorized candidate. No public asset

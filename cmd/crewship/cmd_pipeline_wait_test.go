@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -86,7 +88,7 @@ func TestRoutineRunExplainsCancellation(t *testing.T) {
 			covSetupCli10(t, s.URL())
 			pipelineRunCmd.SetContext(context.Background())
 			async := status == "IN_PROGRESS"
-			setFlagCovCli10(t, pipelineRunCmd, "async", map[bool]string{true: "true", false: "false"}[async])
+			setFlagCovCli10(t, pipelineRunCmd, "async", strconv.FormatBool(async))
 			setFlagCovCli10(t, pipelineRunCmd, "wait", "true")
 			setFlagCovCli10(t, pipelineRunCmd, "idempotency-key", "one-launch")
 			const reason = "client disconnected before approval"
@@ -110,5 +112,15 @@ func TestRoutineRunExplainsCancellation(t *testing.T) {
 				t.Fatalf("missing reason: %s %v", out, err)
 			}
 		})
+	}
+}
+
+func TestRoutineRunTimeoutAdvice(t *testing.T) {
+	err := routineStartUnconfirmed(context.DeadlineExceeded, false, true)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "same idempotency key") || !strings.Contains(err.Error(), "Completed steps") || !strings.Contains(err.Error(), "--async --wait --idempotency-key") {
+		t.Fatal(err)
+	}
+	if strings.Contains(routineStartUnconfirmed(context.Canceled, true, false).Error(), "synchronous run") {
+		t.Fatal("background run labelled synchronous")
 	}
 }

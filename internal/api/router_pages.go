@@ -93,6 +93,7 @@ func (r *Router) registerPageRoutes() {
 		} else {
 			builder := &pagebuild.DockerBuilder{Resolver: &pagebuild.ImageResolver{Explicit: r.pageBuildImage, RecordDir: r.pageProjectsPath, Lookup: r.pageBuildImageLookup}}
 			p.SetBuildWorker(builder, &pagebuild.Store{Directory: filepath.Join(r.pageProjectsPath, "artifacts")})
+			p.builds.resultCtx, r.stopBuildResults = context.WithCancel(context.Background())
 			if err := p.recoverPageBuilds(context.Background()); err != nil {
 				r.logger.Error("recover Page builds", "error", err)
 				p.builds = nil
