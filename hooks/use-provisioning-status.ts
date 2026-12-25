@@ -502,16 +502,15 @@ function reduceProvisionEvent(d: ProvisioningCrewState, p: ProvisionEventPayload
   const status = p.status
   const isFailure = step === "provision.failed" || status === "failed"
 
-  // The BuildKit log tail arrives as a *failed* image_build_start carrying the
-  // multi-line tail in `detail`. Capture it as the build log without spawning a
-  // noisy step row, and mark the crew failed.
-  if (step === "image_build_start" && status === "failed" && p.detail) {
-    const lines = p.detail.split("\n").filter((l) => l.trim() !== "")
+  // The builder follows provision.failed with a separate log event. Older
+  // streams attach the tail to image_build_start. Neither adds a step.
+  if (status === "failed" && (step === "provision.build_failed" || (step === "image_build_start" && p.detail))) {
+    const lines = p.detail?.split("\n").filter((l) => l.trim() !== "")
     return {
       ...d,
       status: "failed",
-      failedStep: step,
-      buildLogTail: lines.slice(-BUILD_LOG_TAIL_CAP),
+      failedStep: "image_build_start",
+      buildLogTail: lines?.length ? lines.slice(-BUILD_LOG_TAIL_CAP) : d.buildLogTail,
       error: d.error ?? p.error,
       activeFeature: undefined,
     }

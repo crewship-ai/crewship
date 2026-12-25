@@ -400,6 +400,27 @@ describe("useProvisioningStatus", () => {
     ])
   })
 
+  it("keeps the image build step when the builder sends its separate failure log", async () => {
+    mockFetch.mockImplementation(singleCrewBuilding())
+    const { result } = renderHook(() => useProvisioningStatus("ws-image-tail"))
+    await act(async () => { await flushAsync() })
+
+    const failure = { crew_id: "c1", status: "failed", tag: "feat:abc", error: "exit 1" }
+    act(() => {
+      realtimeCallbacks["provision.event"]?.({
+        payload: { ...failure, step: "provision.failed", detail: "image_build_start" },
+      })
+      realtimeCallbacks["provision.event"]?.({
+        payload: { ...failure, step: "provision.build_failed", detail: "#7 RUN install\n#7 ERROR" },
+      })
+    })
+    expect(result.current.detail[0]).toMatchObject({
+      status: "failed", failedStep: "image_build_start", error: "exit 1",
+      buildLogTail: ["#7 RUN install", "#7 ERROR"],
+    })
+    expect(result.current.detail[0].eventSteps).toHaveLength(1)
+  })
+
   it("uses the actual step reported by the terminal failure", async () => {
     mockFetch.mockImplementation(singleCrewBuilding())
     const { result } = renderHook(() => useProvisioningStatus("ws-setup"))
