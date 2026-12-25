@@ -1,0 +1,1 @@
+- **Crew environment changes made during a build now wait for workspace capacity.** A follow-up build stays pending until it can start. Repeated requests share the same job.

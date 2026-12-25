@@ -489,6 +489,12 @@ func (h *ProvisioningHandler) EnqueueForCrew(ctx context.Context, crewID, worksp
 }
 
 func (h *ProvisioningHandler) enqueueForCrew(ctx context.Context, crewID, workspaceID string, forceRebuild bool) (EnqueueResult, error) {
+	return h.enqueueBuild(ctx, crewID, workspaceID, forceRebuild, nil)
+}
+
+// Only a follow-up to an accepted build can wait for capacity. Direct
+// requests have a caller that can handle ErrRateLimited and retry.
+func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspaceID string, forceRebuild bool, previous *ProvisionJob) (EnqueueResult, error) {
 	if h.provisioner == nil {
 		return EnqueueResult{}, ErrProvisionerUnavailable
 	}
@@ -539,28 +545,24 @@ func (h *ProvisioningHandler) enqueueForCrew(ctx context.Context, crewID, worksp
 		}
 	}
 
-	// Acquire the rate-limit slot BEFORE publishing the job. The previous
-	// order (publish "pending" → tryAcquire → delete on failure) created a
-	// visible-but-doomed job: a concurrent caller could see status="pending"
-	// and report AlreadyRunning, only for this goroutine to delete the
-	// entry a moment later when the limiter rejected it. Acquiring first
-	// keeps h.jobs honest — every published row corresponds to a goroutine
-	// the limiter has already greenlit.
-	if err := h.rateLimiter.tryAcquire(workspaceID); err != nil {
-		return EnqueueResult{}, err
-	}
-
-	// Second lock-and-check: a different caller may have raced past the
-	// first check and won the rate-limit slot before us. Recheck under the
-	// lock to avoid double-publishing the same crew. If a duplicate already
-	// landed, release our slot and report AlreadyRunning so the limiter
-	// counter stays consistent.
+	// Reserve and publish under the same lock so a concurrent retry sees
+	// the winner without consuming a second start. Never sleep under mu.
 	h.mu.Lock()
-	if existing, ok := h.jobs[crewID]; ok && (existing.Status == "pending" || existing.Status == "running") {
+	existing := h.jobs[crewID]
+	if existing != nil && (existing.Status == "pending" || existing.Status == "running") {
 		status := existing.Status
 		h.mu.Unlock()
-		h.rateLimiter.release(workspaceID)
 		return EnqueueResult{AlreadyRunning: true, Status: status}, nil
+	}
+	if previous != nil && existing != previous {
+		// A newer job already handled this generation, possibly to completion.
+		h.mu.Unlock()
+		return EnqueueResult{}, nil
+	}
+	admissionErr := h.rateLimiter.tryAcquire(workspaceID)
+	if admissionErr != nil && (previous == nil || !errors.Is(admissionErr, ErrRateLimited)) {
+		h.mu.Unlock()
+		return EnqueueResult{}, admissionErr
 	}
 	// Cache bypass belongs to this job. Keep the previous artifact and its
 	// contract until saveProvisionResult publishes a successful replacement.
@@ -578,11 +580,43 @@ func (h *ProvisioningHandler) enqueueForCrew(ctx context.Context, crewID, worksp
 	finish := beginBackgroundWork()
 	go func() {
 		defer finish()
+		if admissionErr != nil {
+			if err := h.waitForBuildSlot(workspaceID); err != nil {
+				h.markJobFailed(job, workspaceID, err)
+				return
+			}
+		}
 		h.runProvisioning(crewID, workspaceID, effectiveCfg, miseCfg.String, runtimeImage.String, job)
 		h.prepareLatestCrew(crewID, workspaceID, effectiveCfg, miseCfg.String, runtimeImage.String, job)
 	}()
 	h.logger.Info("provisioning triggered", "crew_id", crewID)
 	return EnqueueResult{Started: true}, nil
+}
+
+// Each pending crew waits independently. Both the concurrency limit and
+// the rolling start budget must admit it before runProvisioning owns a slot.
+func (h *ProvisioningHandler) waitForBuildSlot(workspaceID string) error {
+	ctx := h.bgCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for environment build capacity: %w", ctx.Err())
+		case <-ticker.C:
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := h.rateLimiter.tryAcquire(workspaceID); !errors.Is(err, ErrRateLimited) {
+				return err
+			}
+		}
+	}
 }
 
 // resumeMessageTimeout bounds a resumed message's own run — same ballpark as
@@ -1643,9 +1677,6 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 
 // markJobFailed records a failure on the job, logs it, and broadcasts a
 // `provision.failed` event so any open browser updates without polling.
-// workspaceID is required for the broadcast — callers always know it because
-// runProvisioning is the only call site.
-
 func (h *ProvisioningHandler) markJobFailed(job *ProvisionJob, workspaceID string, err error) {
 	h.logger.Error("provisioning failed", "crew_id", job.CrewID, "error", err)
 	now := time.Now()
@@ -1744,7 +1775,7 @@ func (h *ProvisioningHandler) prepareLatestCrew(crewID, workspaceID, builtConfig
 	if !changed {
 		return
 	}
-	if _, err := h.EnqueueForCrew(ctx, crewID, workspaceID); err != nil {
+	if _, err := h.enqueueBuild(ctx, crewID, workspaceID, false, job); err != nil {
 		h.logger.Warn("prepare updated crew after build", "crew_id", crewID, "error", err)
 	}
 }
