@@ -39,7 +39,7 @@ export interface ArtifactDraftStore {
   /** Atomic compare-and-set: stores only when no row exists, in one
    * transaction. Resolves false when a row exists. */
   putIfAbsent?(row: Row, text: string, revision: string): Promise<boolean>
-  capture(human: string, workspace?: string, page?: string): Promise<CapturedArtifactDraft[]>
+  capture(human: string, workspace?: string, page?: string, answerMs?: number): Promise<CapturedArtifactDraft[]>
   removeCaptured(rows: CapturedArtifactDraft[]): Promise<void>
 }
 
@@ -135,7 +135,7 @@ const indexedDbStore: ArtifactDraftStore = {
     const found = await transact<{ text?: unknown; revision?: unknown } | undefined>("readonly", store => store.get(row))
     return typeof found?.text === "string" ? { text: found.text, revision: typeof found.revision === "string" ? found.revision : undefined } : undefined
   },
-  async capture(human, workspace, page) {
+  async capture(human, workspace, page, answerMs) {
     const rows: CapturedArtifactDraft[] = []
     await transact("readwrite", store => {
       const cursor = store.openCursor()
@@ -149,7 +149,7 @@ const indexedDbStore: ArtifactDraftStore = {
         }
         row.continue()
       }
-    })
+    }, answerMs)
     return rows
   },
   async removeCaptured(rows) {
@@ -461,12 +461,12 @@ export function admittedArtifactDraftMerge(key: string, merge: (existing: string
  * localStorage copy exists: the draft may still be on disk, so a caller must
  * not treat the failure as "no draft" and write an empty or fresh value over it.
  */
-export async function loadArtifactDraft(key: string, combine?: (parts: string[]) => string): Promise<string> {
+export async function loadArtifactDraft(key: string, combine?: (parts: string[]) => string, answerMs?: number): Promise<string> {
   const row = parse(key)
   if (!row || retired(row)) return ""
   await lanes.get(key)?.tail
   const seen = writes.get(key) ?? 0
-  const captured = await captureLocalDraftPage(scopeFor(row))
+  const captured = await captureLocalDraftPage(scopeFor(row), answerMs)
   try {
     const cipher = await freshCipher(key, row)
     if (retired(row)) throw retiredError()
@@ -513,10 +513,16 @@ const DRAFT_READ_WAITS_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000]
  */
 export function openArtifactDraft(key: string, on: { read: (text: string) => void; failed: (revoked: boolean) => void }): () => void {
   let live = true, again: ReturnType<typeof setTimeout> | undefined
+  const deadline = performance.now() + DRAFT_READ_PATIENCE_MS
   const patience = setTimeout(() => { stop(); on.failed(false) }, DRAFT_READ_PATIENCE_MS)
   const stop = () => { live = false; clearTimeout(again); clearTimeout(patience) }
   const attempt = (count: number) => {
-    loadArtifactDraft(key).then(text => { if (live) { stop(); on.read(text) } }, error => {
+    // Both revision snapshots must finish before the authority check. Retrying
+    // a fresh database open with the same short deadline can never catch up.
+    const remaining = deadline - performance.now()
+    if (remaining <= 0) return
+    const answerMs = Math.min(OPEN_TIMEOUT_MS * 2 ** count, remaining)
+    loadArtifactDraft(key, undefined, answerMs).then(text => { if (live) { stop(); on.read(text) } }, error => {
       if (!live) return
       if (error instanceof LocalDraftReadRevoked) { stop(); on.failed(true); return }
       again = setTimeout(attempt, DRAFT_READ_WAITS_MS[Math.min(count, DRAFT_READ_WAITS_MS.length - 1)], count + 1)
@@ -676,8 +682,8 @@ export function finishArtifactDraftIdentity(userId: string | null) {
   }
 }
 /** Capture only persistent revisions that can later be removed with an atomic comparison. */
-export async function captureArtifactDrafts(human: string, workspace?: string, page?: string): Promise<CapturedArtifactDraft[]> {
-  return await durable()?.capture(human, workspace, page) ?? []
+export async function captureArtifactDrafts(human: string, workspace?: string, page?: string, answerMs?: number): Promise<CapturedArtifactDraft[]> {
+  return await durable()?.capture(human, workspace, page, answerMs) ?? []
 }
 export async function removeCapturedArtifactDrafts(rows: CapturedArtifactDraft[]): Promise<void> {
   await durable()?.removeCaptured(rows)
@@ -706,8 +712,11 @@ export async function clearArtifactDraft(key: string, text: string, revision: nu
 }
 export interface LocalDraftPageCapture { artifacts: CapturedArtifactDraft[]; documents: CapturedDocumentDraft[]; local: {key:string; text:string}[] }
 /** Snapshot before the authority check, so a late refusal cannot erase a new revision. */
-export async function captureLocalDraftPage(scope: LocalDraftScope): Promise<LocalDraftPageCapture> {
-  const [artifacts, documents] = await Promise.all([captureArtifactDrafts(scope.human, scope.workspace, scope.page), captureDocumentDrafts(scope.human, scope.workspace, scope.page)])
+export async function captureLocalDraftPage(scope: LocalDraftScope, answerMs?: number): Promise<LocalDraftPageCapture> {
+  const [artifacts, documents] = await Promise.all([
+    captureArtifactDrafts(scope.human, scope.workspace, scope.page, answerMs),
+    captureDocumentDrafts(scope.human, scope.workspace, scope.page, answerMs),
+  ])
   const local: {key:string; text:string}[] = []
   // Blocked localStorage must not fail a load that IndexedDB can serve.
   try {

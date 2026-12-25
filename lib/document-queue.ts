@@ -356,7 +356,7 @@ async function withDraftRows<T>(mode: IDBTransactionMode, action: (store: IDBObj
     }
   })
 }
-export function captureDocumentDrafts(human: string, workspace?: string, page?: string): Promise<CapturedDocumentDraft[]> {
+export function captureDocumentDrafts(human: string, workspace?: string, page?: string, answerMs?: number): Promise<CapturedDocumentDraft[]> {
   if (typeof indexedDB === "undefined") return Promise.resolve([])
   return withDraftRows("readwrite", (store, done) => {
     const rows: CapturedDocumentDraft[] = []; done(rows)
@@ -374,7 +374,7 @@ export function captureDocumentDrafts(human: string, workspace?: string, page?: 
       } catch { /* Unknown legacy rows are preserved. */ }
       row.continue()
     }
-  })
+  }, answerMs)
 }
 /** Deletes exactly one journal row by its full key, for a journal handle that
  * is already closed (#4348). It needs no Page lock: the key names one mount's

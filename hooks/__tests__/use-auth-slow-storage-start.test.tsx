@@ -254,3 +254,46 @@ it("half a minute covers opening the storage and using it together", async () =>
   await settled(400)
   expect(dialogs()).toBe(1)
 })
+
+it("restores only the admitted person's comment when every database open takes three seconds", async () => {
+  openMs = 3_000
+  const alice = sealed.replace("v1:x", "v1:alice")
+  artifact("alice", "kept", alice)
+  const tab = await openTab()
+  await settled(4_000)
+  expect(tab.seen).toEqual(["loading"])
+  await settled(6_000)
+  expect(tab.seen).toEqual(["loading", "alice"])
+  expect(stored()).toEqual(RETAINED)
+
+  const before = structuredClone(disk)
+  const seal = await import("@/lib/local-draft-seal")
+  const open = vi.fn(async (value: string) => value === alice ? "Alice's comment" : "Someone else's comment")
+  vi.spyOn(seal, "createLocalDraftCipher").mockResolvedValue({
+    open, seal: vi.fn(), openWorkbook: vi.fn(), sealWorkbook: vi.fn(), close: vi.fn(),
+  })
+  const drafts = await import("@/lib/artifact-drafts")
+  const key = drafts.artifactDraftKey("artifact-comment", "alice", "w", "kept")!
+  const read = vi.fn(), failed = vi.fn()
+  drafts.openArtifactDraft(key, { read, failed })
+  await settled(10_000)
+  expect(read.mock.calls).toEqual([["Alice's comment"]])
+  expect(failed).not.toHaveBeenCalled()
+  expect(disk).toEqual(before)
+})
+
+it("stops and offers a retry if the confirmed account keeps alternating", async () => {
+  answersAt = Date.now() + 3_000
+  openMs = 100
+  answered = () => { human = human === "alice" ? "bob" : "alice" }
+  const tab = await openTab()
+  await settled(10_000)
+  expect(tab.seen).toEqual(["loading"])
+  expect(dialogs()).toBe(1)
+  answered = () => {}
+  human = "bob"
+  await act(async () => { [...document.querySelectorAll("button")].find(button => button.textContent === "Retry keeping my changes")!.click() })
+  await settled(1_000)
+  expect(dialogs()).toBe(0)
+  expect(tab.seen).toEqual(["loading", "bob"])
+})

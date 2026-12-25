@@ -280,13 +280,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
     clearTimeout(unreachableTimer.current)
     unreachableTimer.current = undefined
     let admission: number
-    for (;;) {
+    for (let changes = 0; ; changes++) {
       const human = next?.user.id ?? null
       purgeOtherE2Recovery(human)
       try {
         if (admitted.current?.human) admission = await preserveDraftsForIdentity(human)
         else {
           const start = await admitWhenStorageAnswers(human, () => gen === refreshGen.current)
+          if (gen !== refreshGen.current) return
           admission = start.generation
           if (start.waited) confirmPerson.current = true
         }
@@ -300,7 +301,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
       if (!latest) { tryServerLater(gen); return }
       next = latest.session
       if ((next?.user.id ?? null) === human) break
-      // Somebody else: the cleanup was not made for them.
+      // Cleanup covered a different person. If the session keeps switching,
+      // wait for an explicit retry instead of looping or admitting either one.
+      if (changes >= 3) {
+        setDraftRecovery({ retry: () => retryDraftTransition.current() })
+        return
+      }
     }
     confirmPerson.current = false
     // The cold load and signed-out pages hold nothing of a person, so admitting
