@@ -1,6 +1,7 @@
 "use client"
 
 import { useState, useEffect, type FormEvent } from "react"
+import { useSetupStatus } from "../use-setup-status"
 import { useRouter } from "next/navigation"
 import { Rocket } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
@@ -30,21 +31,10 @@ export default function BootstrapPage() {
   // A wrong value sits under its field; `error` is what the server refused.
   const [fieldError, setFieldError] = useState<{ field: BootstrapField; message: string } | null>(null)
   const [loading, setLoading] = useState(false)
-  const [checking, setChecking] = useState(true)
-
+  const { status: setup, retry } = useSetupStatus()
   useEffect(() => {
-     
-    serverFetch("/api/v1/system/setup-status")
-      .then((r) => (r.ok ? r.json() : { needs_bootstrap: true }))
-      .then((d) => {
-        if (!d.needs_bootstrap) {
-          router.replace("/login")
-          return
-        }
-        setChecking(false)
-      })
-      .catch(() => setChecking(false))
-  }, [router])
+    if (setup && setup !== "failed" && !setup.needs_bootstrap) router.replace("/login")
+  }, [router, setup])
 
   // A wrong value goes under its field and focus goes with it; the field's
   // id is the field key.
@@ -104,10 +94,13 @@ export default function BootstrapPage() {
     }
   }
 
-  if (checking) {
+  if (!setup || setup === "failed" || !setup.needs_bootstrap) {
     return (
       <AuthScreen panel="bootstrap">
-        <AuthCardSkeleton />
+        {setup === "failed" ? <div role="alert" className="space-y-3 p-4 text-sm">
+          <p>We couldn’t check whether this server needs its first administrator. Check your connection and try again.</p>
+          <Button type="button" onClick={retry}>Try again</Button>
+        </div> : <AuthCardSkeleton />}
       </AuthScreen>
     )
   }

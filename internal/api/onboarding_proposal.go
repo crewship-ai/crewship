@@ -20,6 +20,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -365,8 +366,9 @@ func (h *OnboardingProposalHandler) SetJournal(j journal.Emitter) {
 }
 
 type onboardingProposalCreateRequest struct {
-	CrewName string `json:"crew_name"`
-	CrewSlug string `json:"crew_slug"`
+	SuggestionID string `json:"suggestion_id,omitempty"`
+	CrewName     string `json:"crew_name"`
+	CrewSlug     string `json:"crew_slug"`
 	// CrewIcon / CrewColor are the Guide's choice for the card and the crew
 	// row (lib/crew-icons.ts vocabulary, mirrored in crew_icons.go). Checked
 	// against that vocabulary and otherwise dropped — never stored as typed.
@@ -469,6 +471,33 @@ func (h *OnboardingProposalHandler) Create(w http.ResponseWriter, r *http.Reques
 		h.logger.Warn("onboarding proposal: unrecognised crew colour from setup agent, ignoring", "color_len", len(strings.TrimSpace(req.CrewColor)))
 	}
 
+	// A lost response or page reload can replay the same Guide turn. Scope
+	// its preview to the actor, workspace and exact request, including the
+	// model selection. Restore the stored outcome even after Apply.
+	id := generateCUID()
+	if req.SuggestionID != "" {
+		if len(req.SuggestionID) > 512 {
+			writeProblem(w, r, http.StatusBadRequest, "suggestion_id is too long")
+			return
+		}
+		key, err := json.Marshal([]any{wsID, user.ID, req})
+		if err != nil {
+			internalError(w, r, h.logger, "encode onboarding suggestion", err)
+			return
+		}
+		digest := sha256.Sum256(key)
+		id = fmt.Sprintf("c%x", digest[:16])
+		row, _, err := h.loadProposalRow(r.Context(), wsID, id)
+		if err == nil && row.CreatedBy == user.ID {
+			writeJSON(w, http.StatusCreated, row)
+			return
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			internalError(w, r, h.logger, "restore onboarding proposal", err)
+			return
+		}
+	}
+
 	payload, err := planOnboardingProposal(r.Context(), h.db, wsID, req.TemplateSlug, req.CrewName, req.CrewSlug, overrides, req.Agents, req.Tools)
 	if err == nil {
 		// The Guide's look wins over the template's: the template only ever
@@ -499,13 +528,27 @@ func (h *OnboardingProposalHandler) Create(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	id := generateCUID()
 	now := time.Now().UTC().Format(time.RFC3339)
-	if _, err := h.db.ExecContext(r.Context(), `
+	result, err := h.db.ExecContext(r.Context(), `
 		INSERT INTO onboarding_proposals (id, workspace_id, created_by, created_at, status, payload_json)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		id, wsID, user.ID, now, onboardingProposalStatusPending, string(payloadJSON)); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+		id, wsID, user.ID, now, onboardingProposalStatusPending, string(payloadJSON))
+	if err != nil {
 		internalError(w, r, h.logger, "insert onboarding proposal", err)
+		return
+	}
+
+	if n, err := result.RowsAffected(); err != nil {
+		internalError(w, r, h.logger, "check onboarding proposal insert", err)
+		return
+	} else if n == 0 {
+		// Another request stored this preview while we were planning it.
+		row, _, err := h.loadProposalRow(r.Context(), wsID, id)
+		if err != nil || row.CreatedBy != user.ID || req.SuggestionID == "" {
+			writeProblem(w, r, http.StatusConflict, "Could not restore the preview")
+			return
+		}
+		writeJSON(w, http.StatusCreated, row)
 		return
 	}
 

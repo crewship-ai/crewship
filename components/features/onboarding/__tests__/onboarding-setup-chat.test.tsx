@@ -292,7 +292,7 @@ describe("OnboardingSetupChat — once connected", () => {
       crewName: "Seznam Listing Scraper",
       templateSlug: "software-development",
       llmModel: "claude-sonnet-5",
-    }, "ws-test")
+    }, "ws-test", expect.any(String))
     expect(screen.getByText("Seznam Listing Scraper")).toBeTruthy()
     expect(screen.getAllByTestId("onboarding-proposal-agent-row")).toHaveLength(2)
     expect(onProposalPrepared).toHaveBeenLastCalledWith(PROPOSAL)
@@ -390,7 +390,7 @@ describe("OnboardingSetupChat — once connected", () => {
     expect(createOnboardingProposalMock).toHaveBeenCalledTimes(1)
     expect(createOnboardingProposalMock).toHaveBeenCalledWith(
       expect.objectContaining({ crewName: "Revised Crew", templateSlug: "devops-sre" }),
-      "ws-test",
+      "ws-test", expect.any(String),
     )
   })
 
@@ -825,9 +825,30 @@ describe("onboarding chat transport and asynchronous boundaries", () => {
     mockUseChat([turn({ role: "assistant", metadata: SUGGESTION_METADATA })])
     createOnboardingProposalMock.mockRejectedValue(error)
     render(<OnboardingSetupChat onUnavailable={vi.fn()} onProposalApplied={vi.fn()} />)
-    expect(await screen.findByRole("alert")).toHaveTextContent(error instanceof Error ? error.message : "Could not prepare the proposal")
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t load the crew preview")
+    createOnboardingProposalMock.mockResolvedValue(PROPOSAL)
+    expect(screen.getByRole("alert")).not.toHaveTextContent("No crew was created")
+    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }))
+    await screen.findByTestId("onboarding-proposal-card")
+    expect(createOnboardingProposalMock).toHaveBeenCalledTimes(2)
+    expect(createOnboardingProposalMock.mock.calls[0]).toEqual(createOnboardingProposalMock.mock.calls[1])
     expect(applyOnboardingProposalMock).not.toHaveBeenCalled()
   })
+  it("rechecks the same suggestion after reload and never presents Create for an applied preview", async () => {
+    mockUseChat([turn({ id: "turn", role: "assistant", metadata: SUGGESTION_METADATA })])
+    createOnboardingProposalMock.mockResolvedValueOnce(PROPOSAL).mockResolvedValueOnce({ ...PROPOSAL, status: "APPLIED" })
+    const view = () => render(<OnboardingSetupChat onUnavailable={vi.fn()} onProposalApplied={vi.fn()} />)
+    const first = view()
+    await screen.findByTestId("onboarding-proposal-card")
+    first.unmount()
+    view()
+    await waitFor(() => expect(createOnboardingProposalMock).toHaveBeenCalledTimes(2))
+    expect(createOnboardingProposalMock.mock.calls[0][2]).toBe(JSON.stringify(["s1", "turn"]))
+    expect(createOnboardingProposalMock.mock.calls[1]).toEqual(createOnboardingProposalMock.mock.calls[0])
+    expect(screen.queryByTestId("onboarding-proposal-card")).toBeNull()
+    expect(applyOnboardingProposalMock).not.toHaveBeenCalled()
+  })
+
   it.each([new Error("Apply unavailable"), "opaque failure"])("keeps a rejected proposal available for a human retry (%s)", async (error) => {
     mockUseChat([turn({ role: "assistant", metadata: SUGGESTION_METADATA })]); createOnboardingProposalMock.mockResolvedValue(PROPOSAL)
     applyOnboardingProposalMock.mockRejectedValueOnce(error).mockResolvedValueOnce({ crewId: "created" })
