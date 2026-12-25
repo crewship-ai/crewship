@@ -137,12 +137,15 @@ export function nativeOpenBudget(byteLength:number,carrier:'native'|'file'='nati
 export function sheetWarningText(code:string,count:number):string{
  const many=count!==1
  switch(code){
+  case 'vba_dropped':return 'Macros (VBA) could not be loaded. Saving here leaves them out.'
+  case 'slicer_dropped':return 'Slicers could not be loaded. Saving here leaves them out.'
   case 'vba_preserved':return 'Macros (VBA) are kept exactly as they are. They never run here.'
   case 'unsupported_function_held':return `${count} ${many?'cells use':'cell uses'} Excel functions this editor does not calculate. ${many?'They keep':'It keeps'} the value Excel calculated.`
   case 'external_links':return 'Links to other workbooks are kept, but their values are not updated here.'
   case 'encrypted_part_dropped':return `${count} encrypted ${many?'parts':'part'} cannot be kept. Saving here leaves ${many?'them':'it'} out.`
   case 'pivot_readonly':return 'Pivot tables are shown as they are and are not refreshed here.'
-  default:return `Some parts of this workbook may not be kept exactly when you save (${code}).`
+  // A code this page does not know says nothing to a person, and nothing sure about what a save keeps.
+  default:return 'Some parts of this workbook may be missing when you save it here.'
  }
 }
 const FIDELITY_PARTS:Record<string,[string,string]>={pivot_fields:['pivot table field','pivot table fields'],pivot_tables:['pivot table','pivot tables'],pivot_formats:['pivot table format','pivot table formats'],charts:['chart','charts'],conditional_formats:['conditional format','conditional formats'],data_validations:['data validation rule','data validation rules'],defined_names:['named range','named ranges'],comments:['comment','comments'],tables:['table','tables'],sheets:['sheet','sheets']}
@@ -2584,7 +2587,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [savedAt,setSavedAt]=React.useState<string>()
  React.useEffect(()=>{if(label==='Saved')setSavedAt(new Date().toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}))},[label,savedVersion])
  const arrayNote=arrayFormulaText(arrayFormulas)
- const sheetNotes=[...(openedFile?.warnings??[]).map(w=>({code:w.code,text:sheetWarningText(w.code,w.count)})),...(arrayNote?[{code:'array_formulas',text:arrayNote}]:[])]
+ const sheetNotes=[...(openedFile?.warnings??[]).map(w=>({code:w.code,text:sheetWarningText(w.code,w.count)})).filter((note,i,all)=>all.findIndex(other=>other.text===note.text)===i),...(arrayNote?[{code:'array_formulas',text:arrayNote}]:[])]
  const refusedChange=fidelityLoss?refusedChangeText(fidelityLoss,arrayNote):''
  // Said once: in the question before the first edit, or, when there is nothing else to ask, beside the open editor.
  const [savesNote,setSavesNote]=React.useState(false),savesSeen=SHEET_SAVES_SEEN+humanId
