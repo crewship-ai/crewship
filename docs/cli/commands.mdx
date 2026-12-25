@@ -22,6 +22,16 @@ crewship commands --format json | jq '.commands[].path'
 crewship commands --format json | jq '.commands[] | select(.path=="routine") .commands[].path'
 ```
 
+The default manifest includes personal slash commands loaded from
+`~/.crewship/commands`. Use `--builtins-only` for a reproducible inventory
+of the commands shipped with Crewship. It keeps commands registered at
+startup and their flags, and excludes personal commands from focused
+lookups too. The documentation check uses this option.
+
+```bash
+crewship commands --builtins-only --format json
+```
+
 Pass a canonical command path (separate words or one quoted argument) to
 return only that subtree, retaining the global flags. Aliases are not accepted
 in the path. Unknown paths print `command not found: <path>` and exit 3. The

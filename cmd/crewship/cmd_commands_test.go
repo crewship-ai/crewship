@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/cli"
 )
 
 // `crewship commands` is the agent-facing capability manifest: the full
@@ -88,4 +90,51 @@ func TestCommandsCmd_TableModeIsHumanTree(t *testing.T) {
 	if !strings.Contains(out, "routine") || !strings.Contains(out, "wait") {
 		t.Errorf("tree output missing commands: %q", out[:min(len(out), 400)])
 	}
+}
+
+func TestCommandsBuiltinsOnly(t *testing.T) {
+	guardCLIState(t)
+	saveCLIState(t)
+	cliCfg = nil
+	flagFormat = "json"
+	personal := makeSlashCobra(cli.SlashCommand{Name: "personal-fixture", Description: "private command"})
+	rootCmd.AddCommand(personal)
+	t.Cleanup(func() { rootCmd.RemoveCommand(personal) })
+	run := func(args ...string) (commandsManifest, error) {
+		t.Helper()
+		out, err := captureStdoutCovCli10(t, func() error { return commandsCmd.RunE(commandsCmd, args) })
+		var manifest commandsManifest
+		if err == nil {
+			err = json.Unmarshal([]byte(out), &manifest)
+		}
+		return manifest, err
+	}
+	all, err := run()
+	if err != nil || findCommandManifest(all.Commands, personal.Name()) == nil {
+		t.Fatalf("default manifest lost personal command: %v", err)
+	}
+	if err := commandsCmd.Flags().Set("builtins-only", "true"); err != nil {
+		t.Fatal(err)
+	}
+	builtins, err := run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if findCommandManifest(builtins.Commands, personal.Name()) != nil {
+		t.Fatal("personal command in built-in manifest")
+	}
+	if _, err := run(personal.Name()); cli.ExitCodeFor(err) != cli.ExitNotFound {
+		t.Fatalf("focused personal command should be unavailable: %v", err)
+	}
+	// This subcommand and its flags are registered by a factory at startup.
+	approve := findCommandManifest(builtins.Commands, "page artifact clients approve")
+	if approve == nil || !approve.Runnable {
+		t.Fatal("missing dynamically registered approval command")
+	}
+	for _, flag := range approve.Flags {
+		if flag.Name == "version" && flag.Required && flag.Type == "int64" {
+			return
+		}
+	}
+	t.Fatal("missing required --version flag")
 }
