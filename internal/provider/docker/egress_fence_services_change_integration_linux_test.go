@@ -237,6 +237,7 @@ func TestEgressFenceServiceUnavailableIntegration(t *testing.T) {
 
 	// Cannot start at all: the ensure fails and the fence stays narrow.
 	team.Services[0].Image = "crewship-test-does-not-exist:never"
+	team.Services[0].ResolvedImage = "" // the pin would still start the service
 	if _, err := p.EnsureCrewServices(ctx, team); err == nil {
 		t.Fatal("EnsureCrewServices must fail for a service image that does not exist")
 	}
