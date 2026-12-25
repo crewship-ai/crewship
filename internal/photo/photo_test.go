@@ -686,11 +686,14 @@ func TestThumbnail(t *testing.T) {
 	if out, err = place.Readable(t.Context(), bytes.NewReader(source), 45<<10); err != nil || out.Width != 900 {
 		t.Errorf("to read: %d wide, %v", out.Width, err)
 	}
-	noise := asPNG(t, filled(1920, 1080, func(x, y int) color.NRGBA {
+	// Wide, so that it goes through every width, and low: under the race detector a
+	// full screen takes seconds, and Readable gives up after maxShrinkTime.
+	const most = 45 << 10 / 8
+	noise := asPNG(t, filled(1920, 1080/8, func(x, y int) color.NRGBA {
 		v := uint8((x*7919 ^ y*104729) >> 3)
 		return color.NRGBA{v, v ^ 90, v ^ 200, 255}
 	}))
-	if out, err = place.Readable(t.Context(), bytes.NewReader(noise), 45<<10); err != nil && code(err) != CodeSize || len(out.Data) > 45<<10 || out.Width == 2*MaxSmall {
+	if out, err = place.Readable(t.Context(), bytes.NewReader(noise), most); err != nil || len(out.Data) > most || out.Width != MaxSmall {
 		t.Errorf("a busy picture to read: %d wide, %d bytes, %v", out.Width, len(out.Data), err)
 	}
 	place.End()
