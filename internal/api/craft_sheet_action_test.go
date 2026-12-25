@@ -43,7 +43,9 @@ func (s *sitScenario) lineAction(token, gen, attempt string, a *sheetActionReque
 	r := httptest.NewRequest(method, "/?attemptId="+attempt, bytes.NewReader(raw)).WithContext(s.human)
 	r.SetPathValue("slug", "sheet-own")
 	r.Header.Set("X-Craft-Session", token)
-	r.Header.Set("X-Craft-Generation", gen)
+	if gen != "" {
+		r.Header.Set("X-Craft-Generation", gen)
+	}
 	w := httptest.NewRecorder()
 	s.m.documents.sheetAction(w, r)
 	return w
@@ -254,5 +256,40 @@ func TestSheetPersonConcurrentRetry(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestSheetActionRefusesStaleOrMissingGeneration(t *testing.T) {
+	testSheetActionLeaseFence(t)
+}
+
+// Use a workbook and the actual generation header, unlike the Word save route.
+func testSheetActionLeaseFence(t *testing.T) {
+	engine := &lineTestEngine{next: personLineBook(t, "3", "B")}
+	s, _, _, _ := editScenarioMadeHere(t, personLineBook(t, "2", "B"), engine)
+	s.m.config.SheetEdit = func(CraftNativeDocumentProfile) sheetedit.Engine { return engine }
+	token := s.humanSession()
+	old := s.humanLease(token)
+	entry := s.m.human.sessionsByHash[sha256.Sum256([]byte(token))]
+	a := sheetActionRequest{Session: entry.id, Pin: mooring.NewNativeStore(nil, s.store).EnginePin(), Base: "2", Attempt: "unique-1234", Sheet: "Sheet1", Action: "insert_rows", Range: "1"}
+	if w := craftNativeLeaseCall(s.m.human, s.human, token, "sheet-own", "release", `{"generation":"`+old+`"}`); w.Code != 200 {
+		t.Fatalf("release: %d %s", w.Code, w.Body)
+	}
+	refuse := func(name, gen string, want int) {
+		t.Helper()
+		w := s.lineAction(token, gen, "", &a)
+		if head := s.head(); w.Code != want || engine.runs != 0 || head != 2 {
+			t.Fatalf("%s: %d %s, runs %d, head %d", name, w.Code, w.Body, engine.runs, head)
+		}
+	}
+	refuse("released lease", old, 409)
+	current := s.humanLease(token)
+	if current == old {
+		t.Fatal("reacquisition reused the released generation")
+	}
+	refuse("stale generation", old, 409)
+	refuse("missing generation", "", 400)
+	if w := s.lineAction(token, current, "", &a); w.Code != 201 || engine.runs != 1 || s.head() != 3 {
+		t.Fatalf("current generation: %d %s, runs %d, head %d", w.Code, w.Body, engine.runs, s.head())
 	}
 }
