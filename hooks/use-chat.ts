@@ -479,7 +479,20 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   }, [authorityKey, rejectPendingAsks])
   const isStreamingRef = useRef(false)
   isStreamingRef.current = isStreaming
+  // Only an explicit manual retry of the same envelope can reuse an uncertain ID.
+  // Never register these frames for automatic reconnect replay.
+  // A tab can outlive a server rollback. Silence leaves the draft unconfirmed
+  // until a private receipt arrives or the person chooses to retry.
+  type DocumentAttempt = { key: string; clientId: string; late?: () => void }
+  const uncertainDocuments = useRef(new Map<string, DocumentAttempt>())
+  const documentAttempt = useCallback((text: string, metadata: unknown, explicit: boolean | (() => void)) => {
+    if (!explicit) return undefined
+    const key = JSON.stringify([sessionId, text.trim(), metadata])
+    const previous = [...uncertainDocuments.current.values()].find(attempt => attempt.key === key)
+    return { key, clientId: previous?.clientId ?? uuid(), late: typeof explicit === "function" ? explicit : undefined }
+  }, [sessionId])
   const pendingSheetSendRef = useRef<{
+    attempt?: DocumentAttempt
     id: string
     turnId: string
     timer: ReturnType<typeof setTimeout>
@@ -487,7 +500,24 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   } | null>(null)
   const settleSheetSend = useCallback((accepted: boolean, receiptId?: string, uncertain = false) => {
     const pending = pendingSheetSendRef.current
-    if (!pending || (receiptId !== undefined && receiptId !== pending.id)) return
+    const attempts = uncertainDocuments.current
+    const late = receiptId ? attempts.get(receiptId) : undefined
+    const forget = (clientId: string) => {
+      for (const [id, attempt] of attempts) if (attempt.clientId === clientId) attempts.delete(id)
+    }
+    if (late && receiptId) {
+      attempts.delete(receiptId)
+      if (!accepted) return
+      forget(late.clientId)
+      if (pending?.attempt?.clientId !== late.clientId) {
+        late.late?.()
+        return
+      }
+    } else if (!pending || (receiptId !== undefined && receiptId !== pending.id)) return
+    if (pending.attempt) {
+      if (uncertain) attempts.set(pending.id, pending.attempt)
+      else if (accepted) forget(pending.attempt.clientId)
+    }
     pendingSheetSendRef.current = null
     clearTimeout(pending.timer)
     if (!accepted) {
@@ -503,7 +533,14 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       })
     }
   }, [])
-  useEffect(() => () => { settleSheetSend(false) }, [authorityKey, settleSheetSend])
+  const waitForDocument = useCallback((id: string, turnId: string, attempt?: DocumentAttempt) => new Promise<boolean>(resolve => {
+    const timer = setTimeout(() => settleSheetSend(false, id, true), 15000)
+    pendingSheetSendRef.current = { id, turnId, resolve, timer, attempt }
+  }), [settleSheetSend])
+  useEffect(() => {
+    const attempts = uncertainDocuments.current
+    return () => { settleSheetSend(false); attempts.clear() }
+  }, [authorityKey, settleSheetSend])
   // Observed legacy activity can open a turn without our local send state.
   // Its synchronous terminal fence also prevents stale React turns arming Stop.
   const legacyActivityRef = useRef(false)
@@ -1722,6 +1759,21 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       // success: nothing ran again, and the original stands in the chat.
       if (msg.type === QUEUE_FRAME.messageAccepted) {
         const ack = parseMessageAccepted(msg.payload)
+        const doc = pendingSheetSendRef.current
+        if (ack?.receiptId && ack.sessionId === sessionId && channelSessionId === sessionId &&
+          (doc?.attempt && doc.id === ack.receiptId || uncertainDocuments.current.has(ack.receiptId))) {
+          settleSheetSend(ack.status === "saved", ack.receiptId)
+          if (doc && doc.id === ack.receiptId) {
+            setTurns(prev => prev.filter(turn => turn.id !== doc.turnId))
+            awaitingOwnEchoRef.current = false
+            if (!activeRunIdRef.current) {
+              isStreamingRef.current = false
+              setIsStreaming(false)
+            }
+          }
+          onStreamResetRef.current?.()
+          return
+        }
         const pending = pendingQueueReceiptRef.current
         const ownId = pendingClientMessageIdRef.current
         const ours = !!ack && ack.sessionId === sessionId && channelSessionId === sessionId &&
@@ -1767,6 +1819,14 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         streamProgressAtRef.current = Date.now()
         const state = parseChatRunState(msg.payload)
         if (state) applyServerRunState(state)
+        return
+      }
+      if (msg.type === "document_send_refused") {
+        const id = typeof msg.payload === "object" && msg.payload?.receipt_id
+        if (channelSessionId === sessionId && typeof id === "string" && (id === pendingSheetSendRef.current?.id || uncertainDocuments.current.has(id))) {
+          settleSheetSend(false, id)
+          toast.error("Message not sent. Your document is still selected. Try again when the chat is free.")
+        }
         return
       }
       if (msg.type === "sheet_send_accepted") {
@@ -2137,7 +2197,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
    *  on screen the moment the message is — the reload path recovers the same
    *  thing from the persisted message (messagesToTurns above). */
   const sendPreparedMessage = useCallback(
-    (content: string, metadata?: Record<string, unknown>, refreshedSheet = false) => {
+    (content: string, metadata?: Record<string, unknown>, refreshedSheet = false, explicit: boolean | (() => void) = false) => {
       if (!canSend || !isCurrentAuthority()) return false
       const profile = getExecutionProfile?.() ?? executionProfile
       if (!content.trim() || isStreaming || profile === "pending") return false
@@ -2201,11 +2261,12 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       const submissionId = ask && typeof ask === "object" && "submission_id" in ask && typeof ask.submission_id === "string" ? ask.submission_id : undefined
       if (pendingAsksRef.current.size || pendingSheetSendRef.current) return false
       const optimisticId = uuid()
-      const receiptId = refreshedSheet ? uuid() : undefined
+      const receiptId = refreshedSheet || explicit ? uuid() : undefined
       // An opted-in plain send may be queued instead of run; its receipt ties
       // the private message_queued ack to this optimistic turn.
       const queueReceiptId = !receiptId && !hasSendMetadata(metadata) && sendOptIns?.queue_if_busy ? uuid() : undefined
-      const clientMessageId = queueReceiptId ? clientMessageIdsRef.current?.idFor(sessionId, content.trim()) : undefined
+      const attempt = documentAttempt(content, metadata, explicit)
+      const clientMessageId = queueReceiptId ? clientMessageIdsRef.current?.idFor(sessionId, content.trim()) : attempt?.clientId
       let confirmation: Promise<boolean> | undefined
       if (submissionId) {
         confirmation = new Promise<boolean>((resolve, reject) => {
@@ -2216,10 +2277,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       if (receiptId) {
         const sizeCheck = checkChatMessageSize(sessionId, content.trim(), metadata, receiptId)
         if (!sizeCheck.ok) { toast.error(sizeCheck.message); return false }
-        confirmation = new Promise<boolean>(resolve => {
-          const timer = setTimeout(() => settleSheetSend(false, receiptId, true), 15000)
-          pendingSheetSendRef.current = { id: receiptId, turnId: optimisticId, resolve, timer }
-        })
+        confirmation = waitForDocument(receiptId, optimisticId, attempt)
       }
       const frame: WSMessage = {
         type: "send_message",
@@ -2233,10 +2291,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
           ...(metadata ? { metadata } : {}),
           ...sendOptIns,
+          ...(explicit ? { document_choice: true, queue_if_busy: false } : {}),
         }),
       }
       const sent = send(frame)
-      pendingSendFrameRef.current = clientMessageId && sent !== false ? { sessionId, clientMessageId, frame } : null
+      pendingSendFrameRef.current = !attempt && clientMessageId && sent !== false ? { sessionId, clientMessageId, frame } : null
       if (sent === false) {
         if (submissionId) settleAsk(submissionId, new AskSubmissionError("Not connected — your answers are still here."))
         if (receiptId) settleSheetSend(false, receiptId)
@@ -2257,7 +2316,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       setTurns((prev) => [...prev, userTurn])
       pendingOwnTurnIdRef.current = optimisticId
       pendingQueueReceiptRef.current = queueReceiptId ? { id: queueReceiptId, turnId: optimisticId } : null
-      pendingClientMessageIdRef.current = clientMessageId
+      pendingClientMessageIdRef.current = attempt ? undefined : clientMessageId
       isStreamingRef.current = true
       setIsStreaming(true)
       textBufferRef.current = ""
@@ -2269,13 +2328,13 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
 
       return confirmation ?? true
     },
-    [sendOptIns, canSend, sessionId, send, isStreaming, executionProfile, getExecutionProfile, workspaceId, applyChatEvent, isCurrentAuthority, settleAsk, settleSheetSend, patchRunStatus],
+    [sendOptIns, canSend, sessionId, send, isStreaming, executionProfile, getExecutionProfile, workspaceId, applyChatEvent, isCurrentAuthority, settleAsk, settleSheetSend, waitForDocument, documentAttempt, patchRunStatus],
   )
 
-  const sendMessage = useCallback((content: string, metadata?: Record<string, unknown>) => {
+  const sendMessage = useCallback((content: string, metadata?: Record<string, unknown>, explicit: boolean | (() => void) = false) => {
     if (!canSend || !content.trim() || !isCurrentAuthority() || isStreamingRef.current) return false
     const refs = metadata?.artifact_refs
-    if (!Array.isArray(refs) || !refs.length) return sendPreparedMessage(content, metadata)
+    if (!Array.isArray(refs) || !refs.length) return sendPreparedMessage(content, metadata, false, explicit)
 
     // An attached Sheet in this envelope represents explicit edit consent.
     // Leave five minutes for preparation and publication on the same login.
@@ -2290,7 +2349,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         toast.error("The attached Sheet or permission changed. Review it before sending your message.")
         return false
       }
-      return sendPreparedMessage(content, metadata, refreshed)
+      return sendPreparedMessage(content, metadata, refreshed, explicit)
     }
     return typeof prepared === "boolean" ? sendIfReady(prepared, false) : prepared.then(ready => sendIfReady(ready, true))
   }, [canSend, ensureCredentialWindow, isCurrentAuthority, sendPreparedMessage, sessionId, validateSheetConsent])
@@ -2299,7 +2358,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
    * Send again: the server runs the saved message once more (resend_of) with its Sheet, which it checks
    * again; no second message is made. False when the note is gone, the chat is busy or the send did not leave.
    */
-  const resendNotRun = useCallback((messageId: string, renewedRefs?: readonly { page_id: string; version: string }[]) => {
+  const resendNotRun = useCallback((messageId: string, renewedRefs?: readonly { page_id: string; version: string }[], explicit: boolean | (() => void) = false) => {
+    if (pendingSheetSendRef.current || (explicit && !renewedRefs?.length)) return false
     if (!canSend || !isCurrentAuthority() || isStreaming) return false
     // Restricted chats do not run over the socket, and a pending profile is not decided yet.
     const profile = getExecutionProfile?.() ?? executionProfile
@@ -2315,13 +2375,26 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     const content = original?.parts.find(part => part.type === "text")?.content?.trim()
     if (!content) return false
     const refs = stalePage ? renewedRefs : original?.metadata?.artifact_refs
+    const receipt = explicit ? uuid() : undefined
+    const metadata = { resend_of: messageId, ...(Array.isArray(refs) ? { artifact_refs: refs } : {}) }
+    const removeNote = () => setTurns(prev => prev.filter(turn => turn.id !== NOT_RUN_PREFIX + messageId))
+    const attempt = documentAttempt(content, metadata, explicit)
+    if (attempt) attempt.late = () => {
+      removeNote()
+      if (typeof explicit === "function") explicit()
+    }
+    const confirmation = receipt ? waitForDocument(receipt, "", attempt) : null
     const sent = send({
       type: "send_message",
       channel: "session:" + sessionId,
-      payload: JSON.stringify({ session_id: sessionId, content, metadata: { resend_of: messageId, ...(Array.isArray(refs) ? { artifact_refs: refs } : {}) }, ...sendOptIns }),
+      payload: JSON.stringify({ session_id: sessionId, content, metadata, ...sendOptIns,
+        ...(receipt ? { document_choice: true, client_message_id: attempt?.clientId, receipt_id: receipt, queue_if_busy: false } : {}) }),
     })
-    if (sent === false) return false
-    setTurns(prev => prev.filter(turn => turn.id !== NOT_RUN_PREFIX + messageId))
+    if (sent === false) {
+      if (receipt) settleSheetSend(false, receipt)
+      return false
+    }
+    if (!confirmation) removeNote()
     isStreamingRef.current = true
     setIsStreaming(true)
     textBufferRef.current = ""
@@ -2330,8 +2403,12 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     stopPendingRef.current = false
     setStopPending(false)
     replyHasTextRef.current = false
+    if (confirmation) return confirmation.then(accepted => {
+      if (accepted && isCurrentAuthority() && sessionIdRef.current === sessionId) removeNote()
+      return accepted
+    })
     return true
-  }, [sendOptIns, canSend, isCurrentAuthority, isStreaming, getExecutionProfile, executionProfile, turns, send, sessionId, validateSheetConsent])
+  }, [sendOptIns, canSend, isCurrentAuthority, isStreaming, getExecutionProfile, executionProfile, turns, send, sessionId, validateSheetConsent, settleSheetSend, waitForDocument, documentAttempt])
 
   const stopGeneration = useCallback(() => {
     if (!isCurrentAuthority() || stopPendingRef.current) return

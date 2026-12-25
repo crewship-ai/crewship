@@ -8,7 +8,7 @@ vi.mock("../virtual-conversation", () => ({ virtualChatEnabled: () => false, Vir
 const chat = vi.hoisted(() => ({
   turns: [{ id: "saved-turn", role: "assistant", parts: [], timestamp: new Date() }],
   onSendRefused: undefined as undefined | ((reason: string) => void),
-  sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(),
+  resendNotRun: vi.fn(), sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(),
   loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), resubscribeSession: vi.fn(),
   isStreaming: false, connectionStatus: "connected",
 }))
@@ -30,21 +30,25 @@ vi.mock("../right-drawer", () => ({ RightDrawer: ({ children }: { children: Reac
 vi.mock("../right-panel", () => ({ RightPanel: () => null }))
 vi.mock("../artifact/artifact-pane", () => ({ ArtifactPane: () => null }))
 vi.mock("../composer/slash-palette", () => ({ SlashPalette: () => null }))
+const lateDraft = vi.hoisted(() => ({ clear: vi.fn(), enabled: false }))
 const intake = vi.hoisted(() => ({ take: null as null | ((files: File[]) => File[]) }))
 vi.mock("../artifact-context/sheet/sheet-from-file", () => ({ SheetFromFileRow: ({ file }: { file: File }) => <p data-testid="sheet-offer">{file.name}</p> }))
 vi.mock("../composer/chat-composer", async () => {
   const { useSheetIntake } = await import("../artifact-context/sheet/sheet-intake")
-  return { ChatComposer: ({ sendMessage }: { sendMessage: (text: string, metadata?: Record<string, unknown>) => unknown }) => {
+  return { ChatComposer: ({ sendMessage, documentDraftRef }: { documentDraftRef: { current: (() => () => boolean) | null }; sendMessage: (text: string, metadata?: Record<string, unknown>) => unknown }) => {
+    documentDraftRef.current = lateDraft.enabled ? () => lateDraft.clear : null
     intake.take = useSheetIntake()
     return <button type="button" onClick={() => void (extra.metadata ? sendMessage("Update it", extra.metadata) : sendMessage("Update it"))}>Send message</button>
   } }
 })
-const editor = vi.hoisted(() => ({ handBack: null as null | (() => Promise<{ state: string; reason?: string }>), status: undefined as undefined | ((s: unknown) => void), /** Still opening: says no version yet. */ silent: false, dirty: false, prepareLeave: null as (() => Promise<boolean>) | null }))
+const editor = vi.hoisted(() => ({ report: false, handBack: null as null | (() => Promise<{ state: string; reason?: string }>), status: undefined as undefined | ((s: unknown) => void), /** Still opening: says no version yet. */ silent: false, dirty: false, prepareLeave: null as (() => Promise<boolean>) | null }))
 // What the editor reports once it opened: version 3, shown to a reader.
 const opened = { ready: true, dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, version: "3" }
 vi.mock("../artifact-context/sheet/sheet-side-panel", async () => {
   const { useEffect } = await import("react")
-  return { SheetSidePanel: ({ pageId, dirtyRef, prepareLeaveRef, handBackRef, onStatus }: { pageId: string; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
+  const { useReportOpenDocument } = await import("../artifact-context/open-document")
+  return { SheetSidePanel: ({ pageId, hidden, realtimeChatId, dirtyRef, prepareLeaveRef, handBackRef, onStatus }: { pageId: string; hidden: boolean; realtimeChatId?: string; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
+    useReportOpenDocument(realtimeChatId, hidden || !editor.report ? null : { page_id: pageId, format: "xlsx", version: 3, view: "viewing" }, "Quarterly plan")
     if (dirtyRef) dirtyRef.current = editor.dirty
     if (prepareLeaveRef) prepareLeaveRef.current = editor.prepareLeave
     if (handBackRef) handBackRef.current = editor.handBack
@@ -59,18 +63,24 @@ vi.mock("../turn-renderer", async () => {
 })
 vi.mock("../v5/v5-chat-panel-surface", async () => {
   const { useSheetPanel } = await import("../artifact-context/sheet/sheet-panel-context")
-  return { V5ChatPanelSurface: ({ composer, aboveComposer, rightPanel, onOpenDocument }: { onOpenDocument: (att: ChatAttachment) => void; composer: ReactNode; aboveComposer: ReactNode; rightPanel: ReactNode }) => {
+  return { V5ChatPanelSurface: ({ composer, aboveComposer, rightPanel, onOpenDocument, sendAgain }: { sendAgain?: { label?: string; run: () => void }; onOpenDocument: (att: ChatAttachment) => void; composer: ReactNode; aboveComposer: ReactNode; rightPanel: ReactNode }) => {
     const panel = useSheetPanel()
     return <>{panel?.openDocument && <>
       <button onClick={() => panel.open("pg_1")}>Open Sheet</button>
       {panel.realtimeFiles && <button onClick={() => onOpenDocument({ id: "att-2", chatId: "sess-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "", storage: "output", path: "attachments/att-2" })}>Open file B</button>}
+      <button onClick={() => onOpenDocument({ id: "att-3", chatId: "sess-1", filename: "Brief.docx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", createdAt: "", storage: "output", path: "attachments/att-3" })}>Open attachment</button>
+      <button onClick={() => panel.noteDocument?.("pg_2")}>Agent saved Brief</button>
       <button onClick={() => panel.openDocument?.("word_2")}>Open Word</button>
-    </>}{aboveComposer}{composer}{rightPanel}</>
+    </>}{sendAgain && <button onClick={sendAgain.run}>{sendAgain.label || "Send again"}</button>}{aboveComposer}{composer}{rightPanel}</>
   } }
 })
-vi.mock("../v5/panel/chat-panel-region", () => ({
-  V5ChatPanelRegion: ({ openDocument }: { openDocument?: { content: ReactNode } }) => <div data-v5-document-host="">{openDocument?.content}</div>,
-}))
+vi.mock("../v5/panel/chat-panel-region", async original => {
+  const { useV5SessionMemory } = await original<typeof import("../v5/panel/chat-panel-region")>()
+  return { V5ChatPanelRegion: (props: import("../v5/panel/chat-panel-region").V5ChatPanelRegionProps) => {
+    useV5SessionMemory({ sessionId: props.sessionId, document: props.openDocument, canRestore: props.canRestoreDocument, restoreDocument: props.restoreDocument })
+    return <div data-v5-document-host="">{props.openDocument?.content}</div>
+  } }
+})
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ gridcraftWorkbook: true, wordcraftNative: true }) }))
 vi.mock("@/lib/crew-files/chat-document", async original => ({
   ...await original<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: async () => ({ pageId: "pg_2" }),
@@ -92,6 +102,8 @@ vi.mock("@/components/features/artifacts-library/native-editor", async () => {
 })
 vi.mock("sonner", () => ({ toast }))
 
+import { useV5PanelMemory } from "../v5/panel/panel-store"
+import { useDrawerStore } from "@/stores/drawer-store"
 import { ChatPanel } from "../chat-panel"
 import { installMemoryStorage } from "../artifact-context/sheet/__tests__/memory-storage"
 
@@ -101,11 +113,14 @@ const json = (value: unknown) => new Response(JSON.stringify(value), { status: 2
 beforeEach(() => {
   word.leave.mockReset().mockResolvedValue({ state: "released" })
   word.confirm.mockReset().mockResolvedValue(false)
+  useV5PanelMemory.setState({ sessions: {} })
+  useDrawerStore.setState({ open: true, activeTab: "artifacts" })
   sessionStorage.clear()
   extra.metadata = undefined
   access.value = { allowed: true, max_sheets: 1 }
   refs.value = { refs: [] }
   phone.value = false
+  editor.report = false
   editor.handBack = null
   editor.silent = false
   editor.dirty = false
@@ -132,6 +147,60 @@ const openSheet = async () => {
   return toggle
 }
 const send = () => fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+
+it.each(["close", "memory", "work"] as const)("does not restore hidden Sheet context after remount (%s)", async action => {
+  editor.report = true
+  const mount = () => render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  const first = mount()
+  fireEvent.click(await screen.findByText("Open Sheet"))
+  await waitFor(() => expect(screen.getByRole("switch")).toBeChecked())
+  expect(useV5PanelMemory.getState().sessions["sess-1"].document?.pageId).toBe("pg_1")
+  act(() => useDrawerStore.setState(action === "close" ? { open: false } : { activeTab: action }))
+  first.unmount()
+  useDrawerStore.setState({ open: true, activeTab: "artifacts" })
+  mount()
+  await screen.findByText("Open Sheet")
+  expect(screen.queryByTestId("sheet-editor")).toBeNull()
+  send()
+  expect(chat.sendMessage.mock.calls[0][1]).toBeUndefined()
+})
+
+it.each(["close", "memory"] as const)("leaves a hidden Sheet mounted and offers it for only one read-only message (%s)", async action => {
+  editor.report = true
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByRole("button", { name: "Open Sheet" }))
+  await waitFor(() => expect(screen.getByRole("switch", { name: /Allow agent edits/ })).toBeChecked())
+  const mounted = screen.getByTestId("sheet-editor")
+  act(() => useDrawerStore.setState(action === "close" ? { open: false } : { activeTab: "memory" }))
+  send()
+  await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1))
+  expect(chat.sendMessage.mock.calls[0][1]).toBeUndefined()
+  expect(mounted).toBeInTheDocument()
+  fireEvent.click(await screen.findByRole("button", { name: /^Attach Quarterly plan/ }))
+  chat.sendMessage.mockReturnValueOnce(false)
+  send()
+  expect(await screen.findByRole("button", { name: /^Remove Quarterly plan/ })).toBeInTheDocument()
+  send()
+  await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(3))
+  expect(chat.sendMessage.mock.calls[2][1]).toEqual({ open_document: { page_id: "pg_1", format: "xlsx", version: 3, view: "viewing" } })
+  send()
+  await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(4))
+  expect(chat.sendMessage.mock.calls[3][1]).toBeUndefined()
+})
+
+it("recognizes an attachment by its resolved page even after manual close", async () => {
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByText("Open attachment"))
+  const editor = await screen.findByText("Word is open")
+  const update = screen.getByText("Agent saved Brief")
+  fireEvent.click(update)
+  expect(editor).toBeInTheDocument()
+  expect(screen.queryByText("Open document result")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+  await waitFor(() => expect(editor).not.toBeInTheDocument())
+  fireEvent.click(update)
+  expect(screen.queryByRole("button", { name: "Close document" })).toBeNull()
+})
 
 it("keeps a covered Sheet mounted without sending its edit consent with a Word message", async () => {
   render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
@@ -247,7 +316,15 @@ it("asks for a fresh Allow after refusal and waits until the editor shows the cu
   expect(screen.queryByText(/Turn Allow agent edits on again/)).toBeNull()
 })
 
-it("never puts the agent's new Sheet over unsaved work; it opens once that work is saved", async () => {
+it("offers the new Sheet instead of replacing a saved Sheet", async () => {
+  await openSheet()
+  fireEvent.click(screen.getByRole("button", { name: "Agent made a workbook" }))
+  expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_1")
+  fireEvent.click(await screen.findByRole("button", { name: "Open Sheet result" }))
+  expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_2")
+})
+
+it("keeps the original Sheet after unsaved work is saved", async () => {
   await openSheet()
   editor.dirty = true
   act(() => editor.status?.({ ...opened, dirty: true, editing: true }))
@@ -259,7 +336,8 @@ it("never puts the agent's new Sheet over unsaved work; it opens once that work 
   expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_1")
   editor.dirty = false
   act(() => editor.status?.({ ...opened, version: "4", editing: true }))
-  await waitFor(() => expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_2"), { timeout: 4000 })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 1700)) })
+  expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_1")
 })
 
 it("keeps the choice when the message did not go", async () => {
@@ -376,13 +454,83 @@ describe("on a phone, where no Sheet is open beside the chat", () => {
     expect(screen.getByRole("switch")).not.toBeChecked()
     fireEvent.click(screen.getByRole("switch"))
     send()
-    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "12" }] }))
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "12" }] }, true))
+  })
+
+  it("keeps a failed phone pick and consumes it on the first accepted message", async () => {
+    await choose()
+    chat.sendMessage.mockReturnValueOnce(false)
+    send()
+    expect(screen.getByRole("group", { name: "Sheet for this message" })).toBeVisible()
+    send()
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2))
+    expect(chat.sendMessage.mock.calls[1][1]).toEqual({ artifact_refs: [{ page_id: "pg_1", version: "12" }] })
+    expect(screen.queryByRole("group", { name: "Sheet for this message" })).toBeNull()
+    send()
+    expect(chat.sendMessage.mock.calls[2][1]).toBeUndefined()
+  })
+
+  it("keeps a newer selection of the same Sheet when the earlier receipt arrives", async () => {
+    await choose()
+    let finish!: (ok: boolean) => void
+    chat.sendMessage.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    send()
+    fireEvent.click(screen.getByRole("button", { name: "Remove Quarterly plan from this message" }))
+    fireEvent.click(screen.getByRole("button", { name: "Use Quarterly plan with the next message" }))
+    await act(async () => finish(true))
+    expect(screen.getByRole("group", { name: "Sheet for this message" })).toBeVisible()
+  })
+
+  it.each(["unchanged", "new text", "new selection", "no receipt"])("protects the mobile draft after timeout: %s", async mode => {
+    lateDraft.enabled = true
+    lateDraft.clear.mockReset().mockReturnValue(mode !== "new text")
+    try {
+      await choose()
+      chat.sendMessage.mockReturnValueOnce(Promise.resolve(false))
+      await act(async () => send())
+      const late = chat.sendMessage.mock.calls[0][2]
+      expect(late).toBeTypeOf("function")
+      if (mode === "new selection") {
+        fireEvent.click(screen.getByRole("button", { name: "Remove Quarterly plan from this message" }))
+        fireEvent.click(screen.getByRole("button", { name: "Use Quarterly plan with the next message" }))
+      }
+      if (mode !== "no receipt") act(() => late())
+      expect(lateDraft.clear).toHaveBeenCalledTimes(mode === "unchanged" || mode === "new text" ? 1 : 0)
+      expect(Boolean(screen.queryByRole("group", { name: "Sheet for this message" }))).toBe(mode !== "unchanged")
+    } finally { lateDraft.enabled = false }
+  })
+
+  it("keeps a phone choice as read-only context when edits are off", async () => {
+    const toggle = await choose()
+    fireEvent.click(toggle)
+    send()
+    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ open_document: { page_id: "pg_1", format: "xlsx", version: 12, view: "viewing" } })
+  })
+
+  it.each([true, false])("spends a reviewed mobile Sheet only on accepted Send again (%s)", async accepted => {
+    phone.value = true; refs.value = listed; access.value = seen
+    const note = { id: "notrun-m1", role: "system", parts: [], timestamp: new Date(), metadata: { reason: "consent_stale", artifact_refs: [{ page_id: "pg_1", version: "2" }] } }
+    chat.turns.push(note)
+    let finish!: (ok: boolean) => void
+    chat.resendNotRun.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    try {
+      render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+      fireEvent.click(await screen.findByText("Review Sheet"))
+      const toggle = await screen.findByRole("switch")
+      await waitFor(() => expect(toggle).toBeEnabled())
+      fireEvent.click(toggle)
+      fireEvent.click(await screen.findByText("Send again"))
+      expect(screen.getByRole("group", { name: "Sheet for this message" })).toBeVisible()
+      await act(async () => finish(accepted))
+      expect(Boolean(screen.queryByRole("group", { name: "Sheet for this message" }))).toBe(!accepted)
+      if (accepted) { send(); expect(chat.sendMessage.mock.calls[0][1]).toBeUndefined() }
+    } finally { chat.turns.pop() }
   })
 
   it("sends the version shown", async () => {
     await choose()
     send()
-    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "12" }] }))
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "12" }] }, true))
   })
 
   it("offers no choice before the server named a version", async () => {
@@ -504,4 +652,13 @@ it("keeps a dirty Sheet mounted until its draft is protected before opening anot
   openSecond()
   await act(async () => { finishCapture(true) })
   expect(shown()).toHaveAttribute("data-page-id", "pg_2")
+})
+
+it("opens the drawer when the person opens the same Sheet again", async () => {
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByText("Open Sheet"))
+  await screen.findByTestId("sheet-editor")
+  act(() => useDrawerStore.setState({ open: false, activeTab: "work" }))
+  fireEvent.click(screen.getByText("Open Sheet"))
+  await waitFor(() => expect(useDrawerStore.getState()).toMatchObject({ open: true, activeTab: "artifacts" }))
 })

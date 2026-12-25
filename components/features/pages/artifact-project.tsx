@@ -349,6 +349,8 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
      <span>Comments{data.comments.length > 0 ? ` · ${data.comments.length}` : ""}</span>
      <ChevronDown aria-hidden className={cn("size-4 text-muted-foreground transition-transform", showComments && "rotate-180")} />
     </button>
+    {canComment && draftKey && draftState?.key !== draftKey &&
+     <p role="status" className={cn("mb-2 px-4 text-xs text-muted-foreground md:px-0", !showComments && "max-md:hidden")}>Loading your draft…</p>}
     <div id="artifact-comments-body" className={cn("max-md:px-4 max-md:pb-4", !showComments && "max-md:hidden")}>
     {canComment && draftKey && draftState?.key === draftKey && draftState.copies ?
      <CommentCopyPicker copies={draftState.copies} className="mb-4" choose={which => setDraftState(previous =>

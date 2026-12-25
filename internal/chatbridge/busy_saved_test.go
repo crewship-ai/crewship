@@ -203,3 +203,26 @@ func TestCrossSurfaceBusyKeepsNetworkContinuationQueued(t *testing.T) {
 		t.Fatalf("busy continuation stored %d messages: %+v", len(msgs), msgs)
 	}
 }
+
+func TestDocumentChoiceBusyLeavesNoMessage(t *testing.T) {
+	dir := t.TempDir()
+	logger := slog.Default()
+	store := conversation.NewStore(dir, logger)
+	resolver := &countingResolver{mockResolver: mockResolver{info: exclusivityChatInfo()}}
+	ctr := &failContainer{}
+	b := New(orchestrator.New(ctr, &memState{data: make(map[string]map[string][]byte)}, logger), ctr, store, logcollector.NewWriter(dir, logger), resolver, BridgeConfig{}, logger)
+	if !b.AgentRunLock().TryStart("agent-1") {
+		t.Fatal("busy setup")
+	}
+	defer b.AgentRunLock().End("agent-1")
+	const chat = "chat-choice"
+	err := b.HandleChatMessage(context.Background(), "user-1", chat, "TEST", func(ws.ChatEvent) {}, ws.ChatMessageOption{AcceptDocument: func() { t.Error("accepted a busy send") }})
+	var saved *ws.MessageNotRun
+	if !errors.Is(err, ws.ErrAgentBusy) || errors.As(err, &saved) {
+		t.Fatalf("expected unsaved busy refusal, got %v", err)
+	}
+	msgs, err := store.Read(context.Background(), chat, 0, 100)
+	if err != nil || len(msgs) != 0 {
+		t.Fatalf("read after refusal: %v, %d messages", err, len(msgs))
+	}
+}

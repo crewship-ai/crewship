@@ -1169,7 +1169,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// is checked again on run (Ask, Page, document and project intents) keep the refusal that
 	// saves nothing; their client puts the message back into the composer. The answer's metadata
 	// (nil when not kept) goes on the refusal's error event.
-	keepable := info.Visibility != "group" && (!msgOpt.HumanResume || resend) && !instructionOnly && rerun == nil &&
+	keepable := msgOpt.AcceptDocument == nil && info.Visibility != "group" && (!msgOpt.HumanResume || resend) && !instructionOnly && rerun == nil &&
 		askEnvelope == nil && pageContext == nil && documentCreation == nil && documentIteration == nil && artifactProject == nil && memoryReview == nil
 	userTurnSaved := msgOpt.UserMessagePersisted
 	// keepNotRunWith is keepNotRun whose note carries noteMeta (B9 marks a
@@ -1825,6 +1825,16 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 	if !alreadySaved {
 		broadcastUserMsg()
+	} else if resend && msgOpt.AcceptDocument != nil {
+		// This turn was saved on its first attempt. Only the original sender
+		// needs to know that the new attempt passed admission.
+		if msgOpt.SendReservation != "" {
+			if err := b.acceptDirectSend(ctx, msgOpt.SendReservation, triggerMessageID); err != nil {
+				return fmt.Errorf("record resend acceptance: %w", err)
+			}
+			b.settleSendWait(msgOpt.SendReservation)
+		}
+		msgOpt.AcceptDocument()
 	}
 
 	b.autoTitle(ctx, chatID, content)

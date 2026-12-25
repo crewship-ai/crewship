@@ -70,7 +70,7 @@ export function ChatAttachmentPreview({ att, workspaceId, agentId, onClose, onOp
   const href = chatAttachmentHref(workspaceId, agentId, att.chatId, att.id)
   const kind = attachmentPreviewKind(att.filename)
   // P1b: a file read here is still the document beside the chat ("this PDF"), its latest version, read only.
-  useReportOpenDocument(att.chatId, { attachment_id: att.id, view: "viewing" })
+  useReportOpenDocument(att.chatId, { attachment_id: att.id, view: "viewing" }, att.filename)
   const [loaded, setLoaded] = useState<{ href: string; bytes?: Uint8Array<ArrayBuffer>; error?: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
