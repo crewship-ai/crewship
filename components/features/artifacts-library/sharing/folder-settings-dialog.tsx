@@ -10,7 +10,7 @@ import {
 import { KINDS, storedKind } from "../kinds"
 import { LevelSelect, SubjectSelect, useSubjects, type Subject } from "./share-controls"
 import {
-  entryKey, SharingError, useFolderSettings, useSharingApi, useSharingHuman, useSharingMutation,
+  entryKey, SharingError, useFolderSettings, useRecipientChoices, useSharingApi, useSharingHuman, useSharingMutation,
   FOLDER_AGENT_LABEL, FOLDER_AGENT_LEVELS,
   type AccessEntry, type DefaultAudience, type FolderAgentLevel, type FolderSettings, type ShareLevel, type SharingApi, type SharingCapabilities,
 } from "./sharing-api"
@@ -66,7 +66,13 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
   const [entries, setEntries] = useState<AccessEntry[]>(initial.entries)
   const [subject, setSubject] = useState<Subject | null>(null)
   const [level, setLevel] = useState<ShareLevel>("read")
-  const { subjects, error: peopleError } = useSubjects(workspaceId, true)
+  const { subjects: directory, error: peopleError } = useSubjects(workspaceId, true)
+  const bulk = initial.recipientLevels && Object.keys(initial.recipientLevels).length > 0
+  const subjects = directory.filter(person => person.subjectType !== "user" || !bulk || initial.recipientLevels?.[person.subjectId]?.length)
+  const selected = subject?.subjectType === "user" ? subject.subjectId : ""
+  const recipient = useRecipientChoices(workspaceId, folder.slug, "folder", selected, initial.recipientLevels)
+  const canAdd = Boolean(subject && subjects.some(s => entryKey(s) === entryKey(subject)) &&
+    (!selected || !initial.recipientLevels || recipient.levels?.includes(level)))
   const [agents, setAgents] = useState<FolderAgentLevel | null>(initial.agents?.level ?? null)
   const agentsSaved = useRef(initial.agents ?? null)
   // Can suggest is offered only for the kinds the server says take a real proposal (#5317 step 5.2: Docs).
@@ -104,7 +110,7 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
   }, folder.slug)
 
   const add = () => {
-    if (!subject) return
+    if (!subject || !canAdd) return
     setEntries(list => [...list.filter(e => entryKey(e) !== entryKey(subject)), { ...subject, level, via: "folder" }])
     setSubject(null)
     setLevel("read")
@@ -139,8 +145,10 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
       <div className="flex flex-wrap items-center gap-2">
         <SubjectSelect label="Add person or everyone" subjects={subjects} value={subject} onChange={setSubject} exclude={entries.map(entryKey)} />
         <LevelSelect label="Level to add" levels={levels} value={level} onChange={setLevel} />
-        <Button type="button" variant="outline" size="xs" disabled={!subject} onClick={add}>Add</Button>
+        <Button type="button" variant="outline" size="xs" disabled={!canAdd} onClick={add}>Add</Button>
       </div>
+      {bulk && <p className="text-muted-foreground">Guests can’t open folders. Share an individual item with them instead.</p>}
+      {selected && !canAdd && <p role="status" className="text-muted-foreground">{recipient.loading ? "Checking access…" : recipient.error ? "Couldn’t check access. Select the person again to retry." : "This person can’t open folders. Share an individual item with them instead."}</p>}
       {peopleError && <p role="status" className="text-muted-foreground">People could not be read; Everyone is still available.</p>}
       {!levels.includes("comment") && <p className="text-muted-foreground">A folder shares Read or Edit. Give Comment on each artifact from Share.</p>}
       <p className="text-muted-foreground">PDF, CAD and FigCraft files in the folder open only with Edit.</p>

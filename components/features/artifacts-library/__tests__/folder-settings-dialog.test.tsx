@@ -160,7 +160,7 @@ it("on the server, a retry after a failed entry save does not resend the agents 
       version++
       return new Response("{}", { status: 200 })
     }
-    return new Response(JSON.stringify({ folder: "design", acl_version: version, acl: [], agent_access: "none", agent_access_available: true }), { status: 200 })
+    return new Response(JSON.stringify({ folder: "design", recipient_levels: { u2: ["read","write"], u3: ["read","write"] }, acl_version: version, acl: [], agent_access: "none", agent_access_available: true }), { status: 200 })
   })
   const onOpenChange = vi.fn()
   renderDialog(onOpenChange)
@@ -203,7 +203,7 @@ function serverWithPartialEntrySave(opts: { otherChangesAgentsTo?: "read" | "non
       version++
       return new Response("{}", { status: 200 })
     }
-    return new Response(JSON.stringify({ folder: "design", acl_version: version, acl: [], agent_access: agentLevel, agent_access_available: true }), { status: 200 })
+    return new Response(JSON.stringify({ folder: "design", recipient_levels: { u2: ["read","write"], u3: ["read","write"] }, acl_version: version, acl: [], agent_access: agentLevel, agent_access_available: true }), { status: 200 })
   })
   return { agentPuts: () => flags.fetch.mock.calls.map(call => call as unknown as [string, RequestInit | undefined])
     .filter(([url, init]) => init?.method === "PUT" && url.includes("/agent-access")).map(([, init]) => JSON.parse(String(init!.body))) }
@@ -384,4 +384,26 @@ it("keeps the agents row and its Docs note within a phone-width dialog", async (
   for (const note of [screen.getByTestId("folder-agents-suggest-note"), screen.getByText(/never edit through a folder/)]) {
     expect(note.className).not.toMatch(/nowrap|truncate|\bw-\[|min-w-\[/)
   }
+})
+
+it("excludes people who cannot open folders", async () => {
+  flags.mock = false
+  flags.fetch.mockImplementation(async () => Response.json({ acl: [], recipient_levels: { u2: ["read", "write"], u3: [] } }))
+  renderDialog()
+  const picker = await screen.findByLabelText("Add person or everyone")
+  expect(within(picker).getByText("Ann Novak")).toBeTruthy()
+  expect(within(picker).queryByText("Bo Lind")).toBeNull()
+  expect(screen.getByText(/Guests can’t open folders/)).toBeTruthy()
+})
+
+it("checks one selected folder recipient without filtering the member directory", async () => {
+  flags.mock = false
+  flags.fetch.mockImplementation(async url => Response.json(url.includes("recipient_id=u3") ? { acl: [], recipient_levels: { u3: [] } } : { acl: [] }))
+  renderDialog()
+  const picker = await screen.findByLabelText("Add person or everyone")
+  expect(within(picker).getByText("Bo Lind")).toBeTruthy()
+  expect(screen.queryByText(/can’t open folders/)).toBeNull()
+  fireEvent.change(picker, { target: { value: "user:u3" } })
+  expect(await screen.findByText(/This person can’t open folders/)).toBeVisible()
+  expect(screen.getByRole("button", { name: "Add" })).toBeDisabled()
 })

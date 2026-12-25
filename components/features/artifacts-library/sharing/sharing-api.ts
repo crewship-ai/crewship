@@ -101,7 +101,16 @@ export type FolderAgentLevel = "none" | "read" | "propose"
  * 5.2: Docs); on every other kind it reads like `read`. */
 export const FOLDER_AGENT_LEVELS: readonly FolderAgentLevel[] = ["none", "read"]
 export const FOLDER_AGENT_LABEL: Record<FolderAgentLevel, string> = { none: "No access", read: "Viewer", propose: "Can suggest" }
+type RecipientLevels = Record<string, ShareLevel[]>
+
+function recipientLevels(body: unknown): RecipientLevels {
+  if (!isRecord(body) || !isRecord(body.recipient_levels)) return {}
+  return Object.fromEntries(Object.entries(body.recipient_levels).map(([id, levels]) =>
+    [id, SHARE_LEVELS.filter(level => Array.isArray(levels) && levels.includes(level))]))
+}
+
 export interface FolderSettings {
+  recipientLevels?: RecipientLevels
   slug: string
   /** Null where the server has no default audience for new artifacts. */
   defaultAudience: DefaultAudience | null
@@ -157,6 +166,7 @@ export interface SharingApi {
   mock: boolean
   capabilities: SharingCapabilities
   access(item: LibraryItem, signal?: AbortSignal): Promise<AccessEntry[]>
+  accessDetails?(item: LibraryItem, signal?: AbortSignal): Promise<{ entries: AccessEntry[]; recipients: RecipientLevels }>
   share(item: LibraryItem, input: ShareInput): Promise<void>
   /** Answers which agent made the document, when the server says so: its own edits outlast its share. */
   revoke(item: LibraryItem, subjectType: AccessSubjectType, subjectId: string): Promise<CreatorAgent | null>
@@ -326,7 +336,7 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
   const heldLevels = (grants: WireGrant[], type: AccessSubjectType, id: string) =>
     grants.filter(g => g.subject_type === type && (type === "workspace" || g.subject_id === id)).map(g => g.level)
 
-  async function access(item: LibraryItem, signal?: AbortSignal): Promise<AccessEntry[]> {
+  async function accessDetails(item: LibraryItem, signal?: AbortSignal) {
     const subjects: unknown[] = []
     const readSubjects = async () => {
       let cursor = ""
@@ -339,13 +349,17 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
       }
       throw unreadable("access list (too many pages)")
     }
-    const [, grants] = await Promise.all([readSubjects(), readGrants(item.slug, signal)])
+    const [, grants] = await Promise.all([readSubjects(), call(`${page(item.slug)}/grants?${ws}&recipient_options=1`, { signal })])
     const { rows, labels } = accessRows(subjects, item.folder)
-    return [...rows, ...directGrants(grants, labels)]
+    return { entries: [...rows, ...directGrants(grantRows(grants), labels)], recipients: recipientLevels(grants) }
+  }
+
+  async function access(item: LibraryItem, signal?: AbortSignal) {
+    return (await accessDetails(item, signal)).entries
   }
 
   async function readFolder(slug: string, signal?: AbortSignal): Promise<FolderSettings> {
-    const body = await call(`${folder(slug)}/acl?${ws}`, { signal })
+    const body = await call(`${folder(slug)}/acl?${ws}&recipient_options=1`, { signal })
     if (!isRecord(body) || !Array.isArray(body.acl)) throw unreadable("folder permissions")
     const entries = body.acl.flatMap((raw): AccessEntry[] => {
       if (!isRecord(raw)) return []
@@ -358,7 +372,7 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
     // agent_propose_kinds: the UI kinds on which `propose` gives a real proposal; absent from a server without one.
     const suggestKinds = Array.isArray(body.agent_propose_kinds) ? body.agent_propose_kinds.filter((k): k is string => typeof k === "string") : []
     const agents = body.agent_access_available === true && level && typeof body.acl_version === "number" ? { level, aclVersion: body.acl_version, suggestKinds } : null
-    return { slug, defaultAudience: null, entries, agents }
+    return { slug, defaultAudience: null, entries, agents, recipientLevels: recipientLevels(body) }
   }
 
   const put = (slug: string, type: AccessSubjectType, id: string, level: AccessLevel) =>
@@ -369,16 +383,29 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
   return {
     mock: false,
     capabilities: HTTP_CAPABILITIES,
-    access,
+    access, accessDetails,
     async share(item, input) {
       // A grant row is keyed by level, so a change is: add the new level, then take the others away.
       const held = heldLevels(await readGrants(item.slug), input.subjectType, input.subjectId)
-      await put(item.slug, input.subjectType, input.subjectId, input.level)
-      for (const level of held) {
-        if (level === input.level) continue
-        try { await remove(item.slug, input.subjectType, input.subjectId, level) } catch (error) {
-          throw new SharingError(`${ACCESS_LEVEL_LABEL[input.level]} was added, but ${input.label} still has ${ACCESS_LEVEL_LABEL[level]}: ${error instanceof Error ? sharingMessage(error) : reasonOf(error)}`, error instanceof SharingError ? error.status : 500)
+      let added = false
+      try {
+        await put(item.slug, input.subjectType, input.subjectId, input.level)
+        added = true
+        for (const level of held) {
+          if (level !== input.level) await remove(item.slug, input.subjectType, input.subjectId, level)
         }
+      } catch (error) {
+        if (!added && error instanceof SharingError && error.status < 500 && error.status !== 408) throw error
+        // A lost response can follow a committed write. Read once without replaying either write.
+        const current = await readGrants(item.slug).catch(() => null)
+        if (current) {
+          const levels = heldLevels(current, input.subjectType, input.subjectId)
+          const live = heldLevels(current.filter(g => g.live), input.subjectType, input.subjectId)
+          if (levels.length === 1 && live.includes(input.level)) return
+          const remaining = live.find(level => level !== input.level)
+          if (remaining) throw new SharingError(`${input.label} still has ${ACCESS_LEVEL_LABEL[remaining]}. Check access before trying again.`, 409)
+        }
+        throw new SharingError("We couldn’t confirm the change. Reopen sharing to check access.", 503)
       }
     },
     async revoke(item, type, id) {
@@ -795,12 +822,37 @@ export function useSharingApi(workspaceId: string): SharingApi {
 /** The server is asked only for a known human; the in-browser mock needs none. */
 const canRead = (api: SharingApi, humanId: string | null) => api.mock || Boolean(humanId)
 
+/** Without a bulk directory, request choices only for the selected member. */
+export function useRecipientChoices(workspaceId: string, slug: string, kind: "page" | "folder", id: string, directory?: RecipientLevels | null) {
+  const { humanId } = useSharingHuman()
+  const api = useSharingApi(workspaceId)
+  const check = !api.mock && Boolean(id) && directory !== null && directory?.[id] === undefined
+  const query = useQuery({
+    queryKey: [...sharingKeys.all(workspaceId), "recipient", humanId, kind, slug, id],
+    enabled: check && Boolean(humanId),
+    gcTime: 0, retry: false,
+    queryFn: async ({ signal }) => {
+      const path = kind === "page" ? `pages/${encodeURIComponent(slug)}/grants` : `page-folders/${encodeURIComponent(slug)}/acl`
+      const params = new URLSearchParams({ workspace_id: workspaceId, recipient_options: "1", recipient_id: id })
+      const body = await send(`/api/v1/${path}?${params}`, { signal })
+      return recipientLevels(body)[id] ?? []
+    },
+  })
+  return {
+    levels: check ? query.error ? [] : query.data : directory?.[id],
+    loading: check && query.isPending,
+    error: check && query.isError,
+  }
+}
+
 export function useAccess(workspaceId: string, item: LibraryItem | null) {
   const api = useSharingApi(workspaceId)
   const { humanId } = useSharingHuman()
   return useQuery({
     queryKey: sharingKeys.access(workspaceId, item?.slug ?? "", humanId ?? ""),
-    queryFn: ({ signal }) => api.access(item!, signal),
+    queryFn: async ({ signal }) => api.accessDetails
+      ? api.accessDetails(item!, signal)
+      : { entries: await api.access(item!, signal), recipients: null },
     enabled: Boolean(workspaceId && item) && canRead(api, humanId),
     gcTime: 0, retry: false,
   })

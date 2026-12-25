@@ -159,6 +159,7 @@ describe("share and revoke: PUT/DELETE /pages/{slug}/grants", () => {
       { method: "GET", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [grant("user", "ann@example.test", "u2", "write")] } },
       { method: "PUT", path: "/api/v1/pages/brief/grants", body: { page: "brief", grants: [] } },
       { method: "DELETE", path: "/api/v1/pages/brief/grants", status: 500, body: { error: "internal" } },
+      { method: "GET", path: "/api/v1/pages/brief/grants", body: { grants: [grant("user", "ann@example.test", "u2", "write")] } },
     )
     await expect(api().share(item(), { subjectType: "user", subjectId: "u2", label: "Ann", level: "read" }))
       .rejects.toThrow(/Ann still has Edit/)
@@ -404,4 +405,18 @@ describe("library state from the page fields", () => {
     expect([...state.archived]).toEqual(["a"])
     expect([...state.test]).toEqual(["c"])
   })
+})
+
+it.each([200, 503])("checks a lost removal response once (verification %i)", async status => {
+  const path = "/api/v1/pages/brief/grants"
+  serve(
+    { method: "GET", path, body: { grants: [grant("user", "ann", "u2", "write")] } },
+    { method: "PUT", path, body: {} },
+    { method: "DELETE", path, status: 502 },
+    { method: "GET", path, status, body: { grants: [grant("user", "ann", "u2", "read")] } },
+  )
+  const result = api().share(item(), { subjectType: "user", subjectId: "u2", label: "Ann", level: "read" })
+  if (status === 200) await expect(result).resolves.toBeUndefined()
+  else await expect(result).rejects.toThrow(/couldn’t confirm/)
+  expect(calls.map(c => c.method)).toEqual(["GET", "PUT", "DELETE", "GET"])
 })

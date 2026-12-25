@@ -19,7 +19,7 @@ export interface AccessTabProps {
 export function AccessTab({ workspaceId, item, onShare }: AccessTabProps) {
   const access = useAccess(workspaceId, item)
   const { humanId } = useSharingHuman()
-  const entries = accessSubjects(access.data ?? [])
+  const entries = accessSubjects(access.data?.entries ?? [])
   const groups = ACCESS_LEVELS_DESC.map(level => ({ level, entries: entries.filter(({ entry }) => entry.level === level) })).filter(g => g.entries.length > 0)
 
   return <section aria-label="Access" className="flex min-w-0 flex-col gap-3 p-3">

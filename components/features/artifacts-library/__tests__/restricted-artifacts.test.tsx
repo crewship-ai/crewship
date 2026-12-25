@@ -1,4 +1,5 @@
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "guest" } } }) }))
+import { SharedArtifactPreview } from "../shared-artifact-preview"
 import React from "react"
 import { afterEach, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
@@ -407,4 +408,14 @@ it("checks an interrupted run after reload without another submission", async ()
   await screen.findByText("Recovered result")
   expect(api.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1)
   expect(JSON.stringify(sessionStorage)).not.toContain("resume-me")
+})
+
+it.each([true, false])("explains read-only Apps without naming hidden controls (full=%s)", async full => {
+  const app = { schema_version: 1, title: "Work", screens: [{ id: "week", title: "Week", blocks: [{ id: "intro", type: "text", content: [{ paragraph: "Welcome" }] }] }] }
+  api.mockResolvedValueOnce(response({ ...pinned, manifest: { version: 2, entrypoint: "app.json", files: [
+    { path: "app.json", media_type: "application/json", content: JSON.stringify(app) },
+  ] } }))
+  render(<SharedArtifactPreview workspaceId="workspace" id={share.id} name={share.name} version={2} full={full} onDenied={vi.fn()} />)
+  expect(await screen.findByText("You can view this App. You can’t submit answers here.")).toBeVisible()
+  expect(screen.getByText("Read only · Version 2")).toBeVisible()
 })

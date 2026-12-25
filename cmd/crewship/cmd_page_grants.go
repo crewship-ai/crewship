@@ -96,6 +96,10 @@ var pageGrantCmd = &cobra.Command{
   crewship page grant fleet-201 --crew lookout --level read
   crewship page grant fleet-201 --user ada@example.com --level write
   crewship page grant fleet-201 --everyone --level read
+  crewship page grant fleet-201 --user user-id --level read --replace
+
+By default grants are additive. --replace changes an existing direct user grant
+by ID and verifies it. Crew, folder, workspace and producer access can still apply.
 
 --everyone grants to every current member of the workspace, including anyone
 who joins later, and carries read, comment or write: produce names a producer,
@@ -165,7 +169,14 @@ with you. "crewship page grants <slug>" shows which rows are still live.`,
 			return err
 		}
 		body := pageGrantWriteBody{SubjectType: subjectType, Subject: subject, Level: level, Panels: panels}
-		resp, err := client.Put("/api/v1/pages/"+pagePathEscape(args[0])+"/grants", body)
+		path := "/api/v1/pages/" + pagePathEscape(args[0]) + "/grants"
+		if replace, _ := cmd.Flags().GetBool("replace"); replace {
+			if subjectType != "user" || level == "produce" {
+				return cli.WithExitCode(errors.New("--replace requires --user ID and read, comment or write"), cli.ExitValidation)
+			}
+			return replacePageUserGrant(client, path, args[0], body)
+		}
+		resp, err := client.Put(path, body)
 		if err != nil {
 			return err
 		}
@@ -417,6 +428,7 @@ func init() {
 	}
 	pageGrantCmd.SetFlagErrorFunc(pageGrantFlagError)
 	pageRevokeCmd.SetFlagErrorFunc(pageGrantFlagError)
+	pageGrantCmd.Flags().Bool("replace", false, "Replace and verify an existing direct user level by user ID")
 	pageGrantCmd.Flags().String("level", "", `What is granted: "read", "comment", "propose" (agents; the default for --agent), "produce" or "write"`)
 	pageGrantCmd.Flags().StringSlice("panels", nil,
 		"Panel ids a produce grant covers (comma-separated, or repeat the flag); omit to cover every panel")
@@ -426,4 +438,92 @@ func init() {
 	pageCmd.AddCommand(pageGrantCmd)
 	pageCmd.AddCommand(pageRevokeCmd)
 	pageCmd.AddCommand(pageGrantsCmd)
+}
+
+// Each change is a separate request. Never remove the old level before a
+// fresh read confirms a live replacement, even if a response was lost.
+func replacePageUserGrant(client *cli.Client, path, slug string, body pageGrantWriteBody) error {
+	read := func() ([]byte, map[string]bool, error) {
+		resp, err := client.Get(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer resp.Body.Close()
+		if err := pageCheckError(resp); err != nil {
+			return nil, nil, err
+		}
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, nil, err
+		}
+		var doc pageGrantsJSON
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return nil, nil, err
+		}
+		held := map[string]bool{}
+		for _, g := range doc.Grants {
+			if g.SubjectType == "user" && g.SubjectID == body.Subject && (g.Level == "read" || g.Level == "comment" || g.Level == "write") {
+				held[g.Level] = g.Live
+			}
+		}
+		return raw, held, nil
+	}
+	raw, held, err := read()
+	if err != nil {
+		return err
+	}
+	if len(held) == 0 {
+		return cli.WithExitCode(errors.New("no direct grant for that user ID. Check page grants first"), cli.ExitValidation)
+	}
+	if !held[body.Level] {
+		resp, putErr := client.Put(path, body)
+		if putErr == nil {
+			putErr = pageCheckError(resp)
+			resp.Body.Close()
+			if putErr != nil && resp.StatusCode < 500 && resp.StatusCode != 408 {
+				return putErr
+			}
+		}
+		raw, held, err = read()
+		if err != nil {
+			return fmt.Errorf("could not verify the new grant. Check page grants: %w", err)
+		}
+		if !held[body.Level] {
+			return errors.New("could not confirm a live replacement. Check page grants before retrying")
+		}
+	}
+	for _, level := range []string{"read", "comment", "write"} {
+		if _, ok := held[level]; !ok || level == body.Level {
+			continue
+		}
+		q := url.Values{"subject_type": {"user"}, "subject": {body.Subject}, "level": {level}}
+		resp, removeErr := client.Delete(path + "?" + q.Encode())
+		if removeErr == nil {
+			removeErr = pageCheckError(resp)
+			resp.Body.Close()
+		}
+		raw, held, err = read()
+		if err != nil {
+			return fmt.Errorf("could not verify the change. Check page grants: %w", err)
+		}
+		if _, remains := held[level]; remains {
+			if removeErr != nil {
+				return fmt.Errorf("direct %s grant remains: %w", level, removeErr)
+			}
+			return fmt.Errorf("direct %s grant remains. Check page grants", level)
+		}
+		if !held[body.Level] {
+			return errors.New("replacement grant is no longer live. Check page grants")
+		}
+	}
+	if len(held) != 1 || !held[body.Level] {
+		return errors.New("direct grants changed. Check page grants")
+	}
+	f := newFormatter()
+	switch f.Format {
+	case "json", "yaml", "ndjson":
+		return pageEmitMachine(f, raw, "{}")
+	}
+	fmt.Printf("Verified direct %s access on %s for user/%s. Other sources of access may apply.\n", body.Level, slug, body.Subject)
+	return nil
 }

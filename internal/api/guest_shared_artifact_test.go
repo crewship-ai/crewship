@@ -266,3 +266,57 @@ func TestRestrictedSharedArtifactAdmission(t *testing.T) {
 		t.Error("revoked grant still admitted")
 	}
 }
+
+func TestGuestRecipientChoicesMatchAdmission(t *testing.T) {
+	m := guestArtifactMatrix(t)
+	path := "/api/v1/pages/matrix/grants"
+	read := func(actor, id string) map[string][]string {
+		t.Helper()
+		rr := m.do(actor, "GET", path+"?recipient_options=1&recipient_id="+id, "")
+		var doc pageGrantsWire
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &doc) != nil || strings.Contains(rr.Body.String(), "access_mode") {
+			t.Fatalf("choices: %d %s", rr.Code, rr.Body)
+		}
+		return doc.RecipientLevels
+	}
+	m.tokens["limited"] = mintIngressScopedToken(t, m.f.db, "wsadmin", "recipientoptions000000000000", "agents:read")
+	for _, actor := range []string{"author", "limited"} {
+		if choices := read(actor, ""); len(choices) != 0 {
+			t.Fatalf("%s received bulk choices: %v", actor, choices)
+		}
+		if choices := read(actor, "bystander"); len(choices) != 1 || !slices.Equal(choices["bystander"], []string{"read"}) {
+			t.Fatalf("%s selected choices: %v", actor, choices)
+		}
+		if choices := read(actor, "missing"); len(choices) != 0 {
+			t.Fatalf("outside directory: %v", choices)
+		}
+	}
+	mustExec(t, m.f.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role,access_mode) VALUES('elsewhere','ws-new','member','MEMBER','restricted')`)
+	choices := read("wsadmin", "")
+	for _, user := range []string{"bystander", "member", "reader"} {
+		single := read("author", user)
+		if len(single) != 1 || !slices.Equal(choices[user], single[user]) || slices.Contains(single[user], "produce") {
+			t.Fatalf("inconsistent choices for %s: %v / %v", user, choices[user], single)
+		}
+	}
+	if !slices.Equal(choices["member"], []string{"read"}) || !slices.Contains(choices["reader"], "comment") {
+		t.Fatalf("choices: %v", choices)
+	}
+	for _, level := range []string{"comment", "write"} {
+		wantCode(t, m.do("author", "PUT", path, `{"subject_type":"user","subject_id":"member","level":"`+level+`"}`), 409, "unavailable level")
+	}
+	mustExec(t, m.f.db, `INSERT INTO crews(id,workspace_id,name,slug) VALUES('mixed-crew',?,'Crew','mixed-crew')`, rbacWS)
+	mustExec(t, m.f.db, `INSERT INTO page_folders(id,workspace_id,slug,name,owner_crew_id,created_at,updated_at) VALUES('mixed-folder',?,'mixed-folder','Folder','mixed-crew',datetime('now'),datetime('now'))`, rbacWS)
+	wantCode(t, m.do("wsadmin", "PUT", "/api/v1/page-folders/mixed-folder/acl", `{"subject_type":"user","subject_id":"member","can_write":false}`), 409, "folder access")
+	wantCode(t, m.do("author", "PUT", path, `{"subject_type":"user","subject_id":"member","level":"read"}`), 200, "share pin")
+	pin := m.do("member", "GET", "/api/v1/pages/matrix/artifact?version=2", "")
+	wantCode(t, pin, 200, "read shared version")
+	if got := rbacMarkers(pin.Body.String()); got != "2" {
+		t.Fatalf("version markers: %s", got)
+	}
+	mustExec(t, m.f.db, `UPDATE artifact_version_heads SET shared_version=0 WHERE page_id=?`, m.page)
+	if len(read("author", "bystander")["bystander"]) != 0 {
+		t.Fatal("offered an unpinned version")
+	}
+	wantCode(t, m.do("author", "PUT", path, `{"subject_type":"user","subject_id":"bystander","level":"read"}`), 409, "no shared pin")
+}
