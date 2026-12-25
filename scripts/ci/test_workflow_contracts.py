@@ -1187,6 +1187,7 @@ class WorkflowContracts(unittest.TestCase):
         collected, = [s for s in build if s.get('uses', '').startswith('actions/download-artifact@')]
         self.assertEqual(collected['with'], {'pattern': 'craft-package-*', 'path': 'build/craft-parts'})
         shared, = [s for s in build if s.get('uses', '').startswith('actions/upload-artifact@')]
+        self.assertIs(shared['with'].get('overwrite'), True)
         taken = [s for s in browser if s.get('uses', '').startswith('actions/download-artifact@')]
         self.assertIn(shared['with']['name'], [s['with']['name'] for s in taken])
         cache, = [s for s in parts if s.get('id') == 'packages']

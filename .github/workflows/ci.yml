@@ -3175,6 +3175,8 @@ jobs:
             build/craft-components/dist/catalog.txt
             build/craft-components/dist/qualification.json
             build/craft-components/dist/*.craftpkg
+          # A repeated run of this job replaces the packages of the first one.
+          overwrite: true
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
