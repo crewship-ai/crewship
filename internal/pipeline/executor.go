@@ -922,8 +922,8 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 		if idemTTL <= 0 {
 			idemTTL = DefaultIdempotencyTTL
 		}
-		resolvedID, isNew, idemErr := e.idempotency.LookupOrReserve(
-			ctx, in.WorkspaceID, in.IdempotencyKey, preallocRunID, p.ID, idemTTL,
+		resolvedID, isNew, idemErr := e.idempotency.lookupOrReserve(
+			ctx, in.WorkspaceID, in.IdempotencyKey, preallocRunID, p.ID, idemTTL, in.BindScheduleTarget,
 		)
 		if idemErr != nil {
 			return nil, fmt.Errorf("executor: idempotency: %w", idemErr)
@@ -1155,6 +1155,8 @@ type RunInput struct {
 	// (workspace_id, key) within the TTL returns the original run id
 	// with Status="DEDUPED" instead of executing again.
 	IdempotencyKey string
+	// BindScheduleTarget is set only for a server-keyed manual schedule fire.
+	BindScheduleTarget bool `json:"-" yaml:"-"`
 	// IdempotencyKeyTTL bounds how long the dedupe key is honored. Zero
 	// uses DefaultIdempotencyTTL (24h). Lets a caller scope dedup tightly
 	// (e.g. "same key only collides within 5 min").

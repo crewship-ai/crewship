@@ -2000,7 +2000,9 @@ Force-fire ad-hoc (out-of-cycle invocation for testing). Honours the schedule's 
 If the connection drops, check the run history first. To recover the receipt
 within the deduplication window, repeat `now` with the same schedule ID and
 the `--idempotency-key` printed in the error. A retry that finds the original
-run returns its `run_id` and `status: DEDUPED`. Omitting the key starts a new attempt.
+run returns its `run_id` and `status: DEDUPED`. If the schedule now targets a
+different routine, the same key returns `409` without starting that routine.
+Check the original run before using a new key. Omitting the key starts a new attempt.
 
 ```bash
 crewship routine schedules now psched_abc --idempotency-key cli-8ac3

@@ -337,3 +337,46 @@ WHERE workspace_id = ? AND idempotency_key = ? AND expires_at > ?`,
 	// errors import must resolve (used elsewhere in this file)
 	_ = errors.New
 }
+
+func TestScheduleNowConcurrentTargets(t *testing.T) {
+	// Separate SQLite connections can hold different snapshots of one schedule.
+	db, err := sql.Open("sqlite", "file:"+t.TempDir()+"/reservations.db?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(idempotencySchemaSQL); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		target, run string
+		fresh       bool
+		err         error
+	}
+	reserve := func(target string) result {
+		id, fresh, err := NewIdempotencyStore(db).lookupOrReserve(t.Context(), "ws", "key", "run-"+target, target, time.Hour, true)
+		return result{target, id, fresh, err}
+	}
+	start := make(chan struct{})
+	done := make(chan result, 2)
+	for _, target := range []string{"a", "b"} {
+		go func() { <-start; done <- reserve(target) }()
+	}
+	close(start)
+	win, lose := <-done, <-done
+	if !win.fresh {
+		win, lose = lose, win
+	}
+	if win.err != nil || !win.fresh || lose.fresh || lose.run != "" || !errors.Is(lose.err, ErrScheduleTargetChanged) {
+		t.Fatalf("winner %+v, loser %+v", win, lose)
+	}
+	if replay := reserve(win.target); replay.err != nil || replay.fresh || replay.run != win.run {
+		t.Fatalf("replay: %+v", replay)
+	}
+	if _, err := db.Exec("UPDATE pipeline_run_idempotency SET expires_at='2000-01-01T00:00:00Z'"); err != nil {
+		t.Fatal(err)
+	}
+	if fresh := reserve(lose.target); fresh.err != nil || !fresh.fresh {
+		t.Fatalf("expired key: %+v", fresh)
+	}
+}

@@ -1262,9 +1262,10 @@ func (h *PipelineHandler) RunSchedule(w http.ResponseWriter, r *http.Request) {
 		runKey = pipeline.ScheduledFireIdempotencyKey("schedule-now", sched.ID, user.ID+"\x00"+key)
 	}
 	res, receipt, err := h.runSynchronously(r, exec, pipeline.RunInput{
-		IdempotencyKey: runKey,
-		PipelineID:     p.ID,
-		ChatOriginID:   sched.ChatOriginID,
+		IdempotencyKey:     runKey,
+		BindScheduleTarget: runKey != "",
+		PipelineID:         p.ID,
+		ChatOriginID:       sched.ChatOriginID,
 		// Manual force-fire retains the authenticated operator. Its create-tier
 		// floor matches batch execution, not an autonomous scheduler trigger.
 		InvokingUserID:      user.ID,
@@ -1284,6 +1285,10 @@ func (h *PipelineHandler) RunSchedule(w http.ResponseWriter, r *http.Request) {
 		ArtifactScheduleID: sched.ID,
 	})
 	if err != nil {
+		if errors.Is(err, pipeline.ErrScheduleTargetChanged) {
+			replyError(w, http.StatusConflict, "This request key belongs to another schedule target. Check the original run before starting a new one.")
+			return
+		}
 		if writeRoutineOriginError(w, err) {
 			return
 		}

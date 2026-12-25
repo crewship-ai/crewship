@@ -752,3 +752,63 @@ func TestScheduleNowReservation(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduleNowRetryAfterRetarget(t *testing.T) {
+	h, db, user, ws := scheduleHandlerRig(t)
+	h.SetRunner(&stubRunner{output: "ok"})
+	h.SetRunStore(pipeline.NewRunStore(db))
+	seedVersionedPipeline(t, db, ws, "target_a", "alpha")
+	seedVersionedPipeline(t, db, ws, "target_b", "beta")
+	saved, err := pipeline.NewScheduleStore(db).Save(t.Context(), pipeline.SaveScheduleInput{
+		WorkspaceID: ws, Name: "retarget", TargetPipelineID: "target_a", CronExpr: "0 8 * * *", Timezone: "UTC", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(key string) *httptest.ResponseRecorder {
+		r := withWorkspaceUser(httptest.NewRequest("POST", "/schedule/run", nil), user, ws, "OWNER")
+		r.SetPathValue("scheduleId", saved.ID)
+		r.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		h.RunSchedule(w, r)
+		return w
+	}
+	checkRuns := func(target string, want int) {
+		t.Helper()
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM pipeline_runs WHERE pipeline_id=?", target).Scan(&count); err != nil || count != want {
+			t.Fatalf("%s runs = %d, want %d: %v", target, count, want, err)
+		}
+	}
+	// The client loses the first receipt. Only the test can see the original ID.
+	var first, repeated pipeline.RunResult
+	if w := run("K"); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &first) != nil || first.RunID == "" {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	if w := run("K"); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &repeated) != nil || repeated.RunID != first.RunID || repeated.Status != "DEDUPED" {
+		t.Fatalf("replay: %d %s", w.Code, w.Body)
+	}
+	patch := withWorkspaceUser(httptest.NewRequest("PATCH", "/schedule", strings.NewReader(`{"target_pipeline_id":"target_b"}`)), user, ws, "OWNER")
+	patch.SetPathValue("scheduleId", saved.ID)
+	w := httptest.NewRecorder()
+	h.UpdateSchedule(w, patch)
+	if w.Code != 200 {
+		t.Fatalf("patch: %d %s", w.Code, w.Body)
+	}
+	replies := make(chan *httptest.ResponseRecorder, 4)
+	for range 4 {
+		go func() { replies <- run("K") }()
+	}
+	for range 4 {
+		w := <-replies
+		if w.Code != 409 || strings.Contains(w.Body.String(), first.RunID) {
+			t.Errorf("retargeted retry: %d %s", w.Code, w.Body)
+		}
+	}
+	checkRuns("target_a", 1)
+	checkRuns("target_b", 0)
+	if w := run("fresh"); w.Code != 200 {
+		t.Fatalf("new key: %d %s", w.Code, w.Body)
+	}
+	checkRuns("target_b", 1)
+}
