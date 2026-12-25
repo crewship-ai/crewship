@@ -31,7 +31,20 @@ import (
 	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
-var compileOnce sync.Once
+var (
+	compileOnce  sync.Once
+	compileCache string
+)
+
+// runSheetTests runs the tests and takes the compiled engine away after them.
+func runSheetTests(m *testing.M) int {
+	defer func() {
+		if compileCache != "" {
+			_ = os.RemoveAll(compileCache)
+		}
+	}()
+	return m.Run()
+}
 
 func realSheetEditor(t *testing.T) *sheetEditor {
 	t.Helper()
@@ -44,6 +57,7 @@ func realSheetEditor(t *testing.T) *sheetEditor {
 	compileOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "craft-compile-cache-")
 		if err == nil {
+			compileCache = dir
 			err = craftengine.EnableCompileCache(dir)
 		}
 		if err != nil {
