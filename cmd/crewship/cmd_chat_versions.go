@@ -471,6 +471,18 @@ Examples:
 			return unconfirmedStart("Chat start", "--request-id", requestID, resp, err)
 		}
 		if err := cli.CheckError(resp); err != nil {
+			if api, ok := err.(*cli.APIError); ok {
+				code, _ := api.Extensions["code"].(string)
+				chat, _ := api.Extensions["chat_id"].(string)
+				if api.Status == http.StatusConflict && code == "in_progress" || api.Status == http.StatusTooManyRequests && chat != "" {
+					message := "The first message is still being sent."
+					if api.Status == http.StatusTooManyRequests {
+						message = "The chat was created but the server is busy."
+						code = "server_capacity"
+					}
+					return api.Redacted(message+" Check the chat and retry with the same arguments and --request-id "+shellArg(requestID)+".", map[string]any{"code": code, "request_id": requestID})
+				}
+			}
 			return err
 		}
 		if err := cli.ReadJSON(resp, &out); err != nil || out.ChatID == "" || out.State == "" {

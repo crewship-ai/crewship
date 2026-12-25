@@ -579,6 +579,8 @@ func TestChatStartUnconfirmedRequestID(t *testing.T) {
 		data string
 		file bool
 	}{
+		{"sending", 409, `{"code":"in_progress","chat_id":"made","error":"private-body"}`, false},
+		{"capacity", 429, `{"code":"server_capacity","chat_id":"made","error":"private-body"}`, true},
 		{"missing state", 200, `{"chat_id":"abc"}`, false},
 		{"malformed", 200, "{", false},
 		{"upload", 502, `{"error":"private-body"}`, true},
@@ -609,6 +611,17 @@ func TestChatStartUnconfirmedRequestID(t *testing.T) {
 				setFlag(t, chatStartCmd, "request-id", "explicit")
 			}
 			err := chatStartCmd.RunE(chatStartCmd, []string{"atlas"})
+			if tc.code == 409 || tc.code == 429 {
+				envelope := cli.NewErrorEnvelope(err).Error
+				encoded, _ := json.Marshal(envelope)
+				if envelope.Status != tc.code || envelope.Extensions["request_id"] == nil || envelope.Extensions["code"] == nil || strings.Contains(string(encoded), "private-") {
+					t.Fatal("unsafe or incomplete structured error")
+				}
+				want := (&cli.APIError{Status: tc.code}).ExitCode()
+				if cli.ExitCodeFor(err) != want {
+					t.Fatalf("exit=%d want %d", cli.ExitCodeFor(err), want)
+				}
+			}
 			if err == nil || strings.Contains(err.Error(), "private-") {
 				t.Fatalf("err=%v", err)
 			}
