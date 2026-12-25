@@ -2743,7 +2743,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   <SheetLineActions key={lineOffer.version} offer={lineOffer} disabled={busy||networkDown||uncertain||agentWorking} undo={lineUndo}
     apply={(action,base)=>runLine.current(action,base)}/>
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
-  {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>}
+  {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} inlineAccess={{
+   verified:opening===reopened&&readVerified&&view!==vacant&&!accessCheck&&!hostBlocked&&!hostRetiring&&!error,
+   retainedBuffer,calculationBlocked:!!notCalculated,disconnected:connectionRetired||!!offlineText||resuming,appOff:!!appOff,
+  }} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>}
   {!realtimeSheet&&reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button size="sm" disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}
   {lineButton}
   {/* What the agent just changed takes the place of "is editing…": one line, so the row keeps its height. */}
