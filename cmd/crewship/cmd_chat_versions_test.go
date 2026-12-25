@@ -571,3 +571,69 @@ func TestChatStartFormTemporaryInput(t *testing.T) {
 	}
 	checkTemp(0)
 }
+
+func TestChatStartUnconfirmedRequestID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+		data string
+		file bool
+	}{
+		{"missing state", 200, `{"chat_id":"abc"}`, false},
+		{"malformed", 200, "{", false},
+		{"upload", 502, `{"error":"private-body"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := versionsSetup(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/chats/start") {
+					m.handler()(w, r)
+					return
+				}
+				raw, _ := io.ReadAll(r.Body)
+				m.mu.Lock()
+				m.calls = append(m.calls, versionsCall{method: r.Method, path: r.URL.Path, body: raw})
+				m.mu.Unlock()
+				w.WriteHeader(tc.code)
+				_, _ = w.Write([]byte(tc.data))
+			}))
+			defer srv.Close()
+			cliCfg.Server = srv.URL
+			setFlag(t, chatStartCmd, "text", "private-text")
+			if tc.file {
+				file := filepath.Join(t.TempDir(), "private-file.csv")
+				if err := os.WriteFile(file, []byte("x,y"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				setFlag(t, chatStartCmd, "file", file)
+				setFlag(t, chatStartCmd, "request-id", "explicit")
+			}
+			err := chatStartCmd.RunE(chatStartCmd, []string{"atlas"})
+			if err == nil || strings.Contains(err.Error(), "private-") {
+				t.Fatalf("err=%v", err)
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			posts := 0
+			for _, c := range m.calls {
+				if c.method != "POST" {
+					continue
+				}
+				posts++
+				key := "explicit"
+				if !tc.file {
+					key, _ = jsonBody(t, &c)["client_request_id"].(string)
+					if !strings.HasPrefix(key, "cli-") {
+						t.Fatal("missing generated key")
+					}
+				}
+				if !strings.Contains(string(c.body), key) || !strings.Contains(err.Error(), "--request-id "+key) {
+					t.Fatalf("missing original key: %v", err)
+				}
+			}
+			if posts != 1 {
+				t.Fatalf("posts=%d", posts)
+			}
+		})
+	}
+}

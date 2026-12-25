@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -446,31 +447,34 @@ Examples:
 		given, _ := cmd.Flags().GetString("request-id")
 		requestID := newCLIIdempotencyKey(given)
 		queueIfBusy, _ := cmd.Flags().GetBool("queue-if-busy")
+		client = client.WithoutPostReplay()
 		var out chatStartResult
+		var resp *http.Response
 		if len(files) == 0 {
 			body := map[string]any{"client_request_id": requestID, "content": text, "send": true}
 			if queueIfBusy {
 				body["queue_if_busy"] = true
 			}
-			if err := postJSON(client, "/api/v1/agents/"+url.PathEscape(agentID)+"/chats/start", body, &out); err != nil {
-				return err
-			}
+			resp, err = client.Post("/api/v1/agents/"+url.PathEscape(agentID)+"/chats/start", body)
 		} else {
-			form, contentType, err := chatStartForm(requestID, text, files, queueIfBusy)
-			if err != nil {
-				return err
+			form, contentType, formErr := chatStartForm(requestID, text, files, queueIfBusy)
+			if formErr != nil {
+				return formErr
 			}
 			defer form.cleanup()
-			resp, err := postMultipart(cmd.Context(), client, "/api/v1/agents/"+url.PathEscape(agentID)+"/chats/start", contentType, form)
-			if err != nil {
-				return err
+			resp, err = postMultipart(cmd.Context(), client, "/api/v1/agents/"+url.PathEscape(agentID)+"/chats/start", contentType, form)
+		}
+		if err != nil || uncertainStartResponse(resp) {
+			if resp != nil {
+				resp.Body.Close()
 			}
-			if err := cli.CheckError(resp); err != nil {
-				return err
-			}
-			if err := cli.ReadJSON(resp, &out); err != nil {
-				return err
-			}
+			return unconfirmedStart("Chat start", "--request-id", requestID, resp, err)
+		}
+		if err := cli.CheckError(resp); err != nil {
+			return err
+		}
+		if err := cli.ReadJSON(resp, &out); err != nil || out.ChatID == "" || out.State == "" {
+			return unconfirmedStart("Chat start", "--request-id", requestID, resp, err)
 		}
 		f := newFormatter()
 		if !f.RoutesToHuman() {
