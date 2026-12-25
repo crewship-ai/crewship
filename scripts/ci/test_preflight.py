@@ -1,8 +1,9 @@
 import contextlib
 import io
+import json
 from pathlib import Path
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import preflight
 
@@ -46,6 +47,39 @@ class Preflight(unittest.TestCase):
                 self.assertEqual(checks.record.call_args_list,
                                  [call(args[1], 'CI', detail=deferred[args[1]])
                                   for args in commands if args[1] in deferred])
+
+    def test_go_failure_includes_full_test_and_only_defers_confirmed_mac_mount(self):
+        package = 'github.com/crewship-ai/crewship/internal/provider/docker'
+        name = 'TestResilienceNetworkRecreate'
+        root = '/tmp/crewship-resilience-123'
+        proof = ('mandatory bind source is unreachable from the daemon (#1706) '
+                 f'daemon cannot see the host path {root}/.runtime/crewship-sidecar. '
+                 'It exists on this machine')
+        error = f'bind source path does not exist: {root}/res-001'
+        for platform, evidence, other, expected in [
+            ('darwin', proof, False, 'CI'), ('linux', proof, False, 'FAIL'),
+            ('darwin', '', False, 'FAIL'), ('darwin', proof, True, 'FAIL'),
+            ('darwin', proof.replace('123', '456'), False, 'FAIL'),
+        ]:
+            with self.subTest(platform=platform, evidence=evidence, other=other):
+                events = [('output', name, 'first line'), ('output', name, evidence),
+                          ('output', name, error), ('fail', name, ''), ('fail', '', '')]
+                if other:
+                    events.extend([('output', 'TestOther/sub', 'second failure'), ('fail', 'TestOther', '')])
+                events.extend([('output', 'TestPassed', 'noise')] * 30)
+                log = io.StringIO(''.join(json.dumps(dict(Package=package, Action=a, Test=t, Output=o + '\n'))
+                                          + '\n' for a, t, o in events))
+                checks = preflight.Checks()
+                out = io.StringIO()
+                with patch.object(preflight.sys, 'platform', platform), contextlib.redirect_stdout(out), \
+                        patch.object(preflight.tempfile, 'gettempdir', return_value='/tmp'):
+                    checks.check('Go packages', lambda: preflight.go_failure(log, 1))
+                self.assertEqual([row[1] for row in checks.rows], [expected])
+                self.assertIn('first line', out.getvalue())
+                self.assertIn(error, out.getvalue())
+                self.assertNotIn('noise', out.getvalue())
+                if other:
+                    self.assertIn('second failure', out.getvalue())
 
     def test_go_lint_uses_selected_base_for_diff_checks_only(self):
         checks = Mock(spec=preflight.Checks)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check a committed revision in a disposable local clone. GitHub remains authoritative."""
 import argparse
+import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir
 import os
@@ -108,6 +109,44 @@ def go_graph(target):
     return module, graph
 
 
+class LinuxDockerRequired(Exception):
+    pass
+
+
+def docker_mount_unavailable(output):
+    # The provider's #1706 diagnostic requires an existing host file. Match
+    # the failing ownership mount in that same fixture, not arbitrary binds.
+    root = re.escape(os.path.join(tempfile.gettempdir(), 'crewship-resilience-'))
+    match = re.search(r'bind source path does not exist: (' + root + r'[0-9]+)/res-001$', output, re.M)
+    return bool(match and 'mandatory bind source is unreachable from the daemon (#1706)' in output
+                and f'daemon cannot see the host path {match[1]}/.runtime/crewship-sidecar. '
+                    'It exists on this machine' in output)
+
+
+def go_failure(log, code):
+    # Read twice to retain only failed tests and their subtests in memory.
+    log.seek(0)
+    failures = set()
+    for line in log:
+        event = json.loads(line)
+        if event['Action'] in ('fail', 'build-fail'):
+            failures.add((event.get('Package', event.get('ImportPath')), event.get('Test', '').split('/')[0]))
+    log.seek(0)
+    lines = []
+    for line in log:
+        event = json.loads(line)
+        key = (event.get('Package', event.get('ImportPath')), event.get('Test', '').split('/')[0])
+        if key in failures or event['Action'] == 'build-output':
+            lines.append(event.get('Output', ''))
+    output = ''.join(lines)
+    package = 'github.com/crewship-ai/crewship/internal/provider/docker'
+    if (sys.platform == 'darwin' and code == 1
+            and failures == {(package, ''), (package, 'TestResilienceNetworkRecreate')}
+            and docker_mount_unavailable(output)):
+        raise LinuxDockerRequired(output)
+    raise ValueError(output or f'go test exited {code}')
+
+
 class Checks:
     def __init__(self):
         self.rows = []
@@ -117,10 +156,21 @@ class Checks:
         if detail:
             print(f'[{status}] {name}: {detail}', flush=True)
 
+    def go_tests(self, packages):
+        args = ['go', 'test', '-json', '-p', '1', '-count=1', '-timeout', '40m',
+                *('./' + p for p in packages)]
+        print('+', shlex.join(args), flush=True)
+        with tempfile.TemporaryFile() as log:
+            result = subprocess.run(args, stdout=log)
+            if result.returncode:
+                go_failure(log, result.returncode)
+
     def check(self, name, task):
         start = time.monotonic()
         try:
             task()
+        except LinuxDockerRequired as e:
+            self.record('Go packages (TestResilienceNetworkRecreate)', 'CI', time.monotonic() - start, str(e))
         except (FileNotFoundError, ModuleNotFoundError) as e:
             self.record(name, 'CI', time.monotonic() - start, str(e))
         except Exception as e:
@@ -174,8 +224,7 @@ def go_checks(checks, paths):
             selected = sorted(changed | direct)
             print('Changed:', *sorted(changed), '\nDirect importers:', *sorted(direct), flush=True)
             if selected:
-                checks.command('Go packages', ['go', 'test', '-p', '1', '-count=1', '-timeout', '40m',
-                                               *('./' + p for p in selected)])
+                checks.check('Go packages', lambda: checks.go_tests(selected))
         if changed:
             checks.command('vet ' + system, ['go', 'vet', *('./' + p for p in sorted(changed))], env)
     for pkg in sorted(set.union(*targets.values()) - targets[host]):
