@@ -284,11 +284,18 @@ func TestRealEngineComparesCalculatedResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runs := 0 // the first is the comparison; a file saved with an old result is refused
 	stale := func(file []byte) []byte {
+		if runs++; runs > 1 {
+			return file
+		}
 		return rewriteSheet(t, file, strings.NewReplacer("<v>14500</v>", "<v>1</v>").Replace)
 	}
 	if got, err := r.Apply(t.Context(), resultsEngine{e, stale, nil}, base); err != nil || len(got.Saved.Changed) > 0 {
 		t.Errorf("an old result beside the change: %v %v", got.Saved.Changed, err)
+	}
+	if runs != 2 {
+		t.Errorf("%d runs", runs)
 	}
 	var problem *sheetedit.Problem
 	if _, err := r.Apply(t.Context(), resultsEngine{e, nil, []string{"'Data'!D6"}}, base); !errors.As(err, &problem) || !strings.Contains(problem.Why, "can't be checked") {
