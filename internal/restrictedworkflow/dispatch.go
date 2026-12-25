@@ -18,7 +18,7 @@ import (
 // Missing authority is a denial. A failed query must keep the receipt
 // retryable without returning any output.
 func receiptCheckError(err error) error {
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, access.ErrDenied) || errors.Is(err, access.ErrConflict) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, access.ErrDenied) || errors.Is(err, access.ErrConflict) || errors.Is(err, pipeline.ErrInvocationAuthorityRevoked) {
 		return ErrDenied
 	}
 	return err
@@ -49,8 +49,11 @@ func (s *Service) checkJob(ctx context.Context, q pipeline.PageActionQuery, j jo
 		return ErrDenied
 	}
 	if j.SourceFacet != "" {
-		if j.SourceFacet != "issue" || s.SourceChecker == nil || s.SourceChecker(ctx, q, j.Origin) != nil {
+		if j.SourceFacet != "issue" || s.SourceChecker == nil {
 			return ErrDenied
+		}
+		if err := s.SourceChecker(ctx, q, j.Origin); err != nil {
+			return receiptCheckError(err)
 		}
 	}
 	var rights []access.Right
@@ -104,7 +107,7 @@ func (s *Service) checkJob(ctx context.Context, q pipeline.PageActionQuery, j jo
 		return ErrDenied
 	}
 	if err = pipeline.CheckDeclaredPageAction(ctx, q, j.Principal, j.Workspace, action); err != nil {
-		return ErrDenied
+		return receiptCheckError(err)
 	}
 	return nil
 }

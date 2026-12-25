@@ -254,15 +254,23 @@ func resolveState(ctx context.Context, q queryer, key string, byHandle bool, see
 		if p.Principal != a.Principal || p.Workspace != a.Workspace || p.Chat != a.Chat || !subset(a.Rights, p.Rights) || (!slices.Contains(p.Rights, Right{"agent", a.Agent, "delegate"}) && !a.WorkflowContinuation) {
 			return Attempt{}, ErrDenied
 		}
-		if a.WorkflowContinuation && (a.AdmissionOperation != "run" || workflowContinuationSlot(ctx, q, p, a.Agent) != nil) {
-			return Attempt{}, ErrDenied
+		if a.WorkflowContinuation {
+			if a.AdmissionOperation != "run" {
+				return Attempt{}, ErrDenied
+			}
+			if err := workflowContinuationSlot(ctx, q, p, a.Agent); err != nil {
+				return Attempt{}, err
+			}
 		}
 	} else if a.WorkflowContinuation {
 		return Attempt{}, ErrDenied
 	}
 
 	audience, err := contextAudience(ctx, q, a)
-	if err != nil || audience != a.ContextAudience {
+	if err != nil {
+		return Attempt{}, err
+	}
+	if audience != a.ContextAudience {
 		return Attempt{}, ErrDenied
 	}
 	a.Scope = scope(a)

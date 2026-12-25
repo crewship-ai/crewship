@@ -98,8 +98,8 @@ func (s Store) importDelegatedContext(ctx context.Context, parentHandle, childHa
 
 func readDelegatedContextSource(ctx context.Context, q queryer, reader Attempt, entryID, sourceID string, seen map[string]bool) (ContextEntry, error) {
 	var parentID, childID, originID string
-	if q.QueryRowContext(ctx, `SELECT d.parent_attempt_id,d.child_attempt_id,c.attempt_id FROM access_context_delegations d JOIN access_context c ON c.id=d.source_context_id WHERE d.entry_id=? AND d.source_context_id=?`, entryID, sourceID).Scan(&parentID, &childID, &originID) != nil {
-		return ContextEntry{}, ErrDenied
+	if err := q.QueryRowContext(ctx, `SELECT d.parent_attempt_id,d.child_attempt_id,c.attempt_id FROM access_context_delegations d JOIN access_context c ON c.id=d.source_context_id WHERE d.entry_id=? AND d.source_context_id=?`, entryID, sourceID).Scan(&parentID, &childID, &originID); err != nil {
+		return ContextEntry{}, proofQueryError(err)
 	}
 	parent, err := resolveState(ctx, q, parentID, false, map[string]bool{}, true)
 	if err != nil {

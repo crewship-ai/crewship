@@ -157,7 +157,7 @@ func TestRestrictedOrdinaryRoutineAndDeclaredPageUsePrivateQueue(t *testing.T) {
 	// Keep the foreign caller indistinguishable from an unknown job.
 	resultURL := "/api/v1/workspaces/" + workspace + "/restricted-routine-runs/" + jobs["wf-h1"]
 	// Exercise the dispatch receipt, checkJob authorization and output proof.
-	for _, table := range []string{"work_items", "pipelines", "access_context"} {
+	for _, table := range []string{"work_items", "pipelines", "restricted_workflow_recipe_bindings", "restricted_workflow_provider_policies", "access_context", "restricted_workflow_delegate_slots", "attempt_project_inputs"} {
 		execOrFatal(t, db, "ALTER TABLE "+table+" RENAME TO unavailable_"+table)
 		for actor, want := range map[string]int{"wf-h1": 503, "wf-h2": 404} {
 			rec := request(actor, http.MethodGet, resultURL, "")
@@ -178,6 +178,9 @@ func TestRestrictedOrdinaryRoutineAndDeclaredPageUsePrivateQueue(t *testing.T) {
 		}
 	}
 	execOrFatal(t, db, `DELETE FROM access_grants WHERE member_id=(SELECT id FROM workspace_members WHERE user_id='wf-h2' AND workspace_id=?) AND resource_kind='routine'`, workspace)
+	if rec := request("wf-h2", http.MethodGet, "/api/v1/workspaces/"+workspace+"/restricted-routine-runs/"+jobs["wf-h2"], ""); rec.Code != 404 || strings.Contains(rec.Body.String(), "answer-") {
+		t.Fatalf("revoked owner: %d %s", rec.Code, rec.Body.String())
+	}
 	if rec := request("wf-h2", http.MethodPost, manualPath, `{"inputs":{"task":"run grant alone"}}`); rec.Code != 404 {
 		t.Fatalf("agent run grant bypassed exact routine grant %d", rec.Code)
 	}
