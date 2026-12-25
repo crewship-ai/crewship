@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 )
 
@@ -31,12 +32,30 @@ func TestConversationAgentsRoutes(t *testing.T) {
 	}
 	channel := newConversation(t, f, f.boss, `{"title":"Planning","kind":"channel"}`)
 	group := newConversation(t, f, f.boss, `{"title":"Few","kind":"group","member_ids":["wsadmin"]}`)
-	agents := func(id string) (n int) {
+	// Keep the creator and agent valid in ws-new so only the channel belongs elsewhere.
+	mustExec(t, f.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('boss-new','ws-new','boss','ADMIN')`)
+	type binding struct{ conversation, agent string }
+	wantBindings := func(want ...binding) {
 		t.Helper()
-		if err := f.db.QueryRow(`SELECT COUNT(*) FROM workspace_conversation_agents WHERE conversation_id=? AND agent_id='agent-ws-old'`, id).Scan(&n); err != nil {
+		rows, err := f.db.Query(`SELECT conversation_id, agent_id FROM workspace_conversation_agents ORDER BY conversation_id, agent_id`)
+		if err != nil {
 			t.Fatal(err)
 		}
-		return n
+		defer rows.Close()
+		var got []binding
+		for rows.Next() {
+			var b binding
+			if err := rows.Scan(&b.conversation, &b.agent); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, b)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("conversation agents = %v, want %v", got, want)
+		}
 	}
 	path := func(id, agent, ws string) string {
 		p := "/api/v1/conversations/" + id + "/agents"
@@ -46,30 +65,37 @@ func TestConversationAgentsRoutes(t *testing.T) {
 		return p + "?workspace_id=" + ws
 	}
 	const body = `{"agent_id":"agent-ws-old"}`
-
-	wantCode(t, f.do(f.wsAdmin, http.MethodPost, path(channel, "", "ws-old"), body), http.StatusNotFound, "add by someone who did not create the channel")
-	wantCode(t, f.do(carol, http.MethodPost, path(channel, "", "ws-new"), body), http.StatusNotFound, "add from another workspace")
-	wantCode(t, f.do(carol, http.MethodPost, path(channel, "", "ws-old"), body), http.StatusForbidden, "add as an outsider of the workspace")
-	wantCode(t, f.do(f.boss, http.MethodPost, path(channel, "", "ws-old"), `{"agent_id":"agent-ws-new"}`), http.StatusNotFound, "add an agent of another workspace")
-	wantCode(t, f.do(f.boss, http.MethodPost, path(group, "", "ws-old"), body), http.StatusBadRequest, "add to a group")
-	if n := agents(channel) + agents(group); n != 0 {
-		t.Fatalf("a refused request added %d agents", n)
+	const other = `{"agent_id":"agent-ws-new"}`
+	for _, tc := range []struct {
+		name, token, id, ws, payload string
+		code                         int
+	}{
+		{"non-creator", f.wsAdmin, channel, "ws-old", body, http.StatusNotFound},
+		{"foreign channel", f.boss, channel, "ws-new", other, http.StatusNotFound},
+		{"outsider", carol, channel, "ws-old", body, http.StatusForbidden},
+		{"foreign agent", f.boss, channel, "ws-old", other, http.StatusNotFound},
+		{"group", f.boss, group, "ws-old", body, http.StatusBadRequest},
+	} {
+		wantCode(t, f.do(tc.token, http.MethodPost, path(tc.id, "", tc.ws), tc.payload), tc.code, "add: "+tc.name)
+		wantBindings()
 	}
 	wantCode(t, f.do(f.boss, http.MethodPost, path(channel, "", "ws-old"), body), http.StatusNoContent, "add")
-	if n := agents(channel); n != 1 {
-		t.Fatalf("agents after add = %d", n)
-	}
-
-	wantCode(t, f.do(f.wsAdmin, http.MethodDelete, path(channel, "agent-ws-old", "ws-old"), ""), http.StatusNotFound, "remove by someone who did not create the channel")
-	wantCode(t, f.do(carol, http.MethodDelete, path(channel, "agent-ws-old", "ws-new"), ""), http.StatusNotFound, "remove from another workspace")
-	wantCode(t, f.do(carol, http.MethodDelete, path(channel, "agent-ws-old", "ws-old"), ""), http.StatusForbidden, "remove as an outsider of the workspace")
-	if n := agents(channel); n != 1 {
-		t.Fatal("a refused request removed the agent")
+	member := binding{channel, "agent-ws-old"}
+	wantBindings(member)
+	for _, tc := range []struct {
+		name, token, ws, agent string
+		code                   int
+	}{
+		{"non-creator", f.wsAdmin, "ws-old", "agent-ws-old", http.StatusNotFound},
+		{"foreign channel", f.boss, "ws-new", "agent-ws-new", http.StatusNotFound},
+		{"outsider", carol, "ws-old", "agent-ws-old", http.StatusForbidden},
+		{"foreign agent", f.boss, "ws-old", "agent-ws-new", http.StatusNotFound},
+	} {
+		wantCode(t, f.do(tc.token, http.MethodDelete, path(channel, tc.agent, tc.ws), ""), tc.code, "remove: "+tc.name)
+		wantBindings(member)
 	}
 	wantCode(t, f.do(f.boss, http.MethodDelete, path(channel, "agent-ws-old", "ws-old"), ""), http.StatusNoContent, "remove")
-	if n := agents(channel); n != 0 {
-		t.Fatalf("agents after remove = %d", n)
-	}
+	wantBindings()
 }
 
 // Muting is each person's own setting, on a conversation they can open.

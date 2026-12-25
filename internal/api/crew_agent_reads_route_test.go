@@ -1,8 +1,9 @@
 package api
 
 import (
+	"encoding/json"
+	"maps"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -49,21 +50,33 @@ func TestCrewServiceStatesRoute(t *testing.T) {
 
 	wantCode(t, f.do(carol, http.MethodGet, path("crew-run", "ws-old"), ""), http.StatusForbidden, "read as an outsider of the workspace")
 	wantCode(t, f.do(carol, http.MethodGet, path("crew-run", "ws-new"), ""), http.StatusNotFound, "read through another workspace")
-	for crew, want := range map[string]serviceStateResponse{
-		"crew-run":  {Name: "redis", ID: "intent-1", DesiredState: "running", ObservedState: "failed", Version: 4, LastError: "no image"},
-		"crew-idle": {Name: "redis", DesiredState: "on_demand", ObservedState: "unmanaged"},
+	for crew, want := range map[string]map[string]any{
+		"crew-run":  {"name": "redis", "id": "intent-1", "desired_state": "running", "observed_state": "failed", "version": json.Number("4"), "last_error": "no image"},
+		"crew-idle": {"name": "redis", "desired_state": "on_demand", "observed_state": "unmanaged", "version": json.Number("0")},
 	} {
 		w := f.do(f.boss, http.MethodGet, path(crew, "ws-old"), "")
 		wantCode(t, w, http.StatusOK, "read "+crew)
-		got := decodeAs[struct {
-			Services  []serviceStateResponse `json:"services"`
-			Supported bool                   `json:"supported"`
-		}](t, w.Body.Bytes())
-		if !slices.Equal(got.Services, []serviceStateResponse{want}) || got.Supported {
-			t.Fatalf("%s: states = %s", crew, w.Body)
+		// Compare the wire keys independently of the handler's response type.
+		var got struct {
+			Services  []map[string]any `json:"services"`
+			Supported *bool            `json:"supported"`
 		}
-		if strings.Contains(w.Body.String(), "s3cret") {
-			t.Fatalf("%s: the answer carries a service's environment", crew)
+		dec := json.NewDecoder(strings.NewReader(w.Body.String()))
+		dec.UseNumber()
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&got); err != nil {
+			t.Fatalf("%s: unexpected service state payload: %v", crew, err)
+		}
+		if len(got.Services) != 1 || got.Supported == nil || *got.Supported {
+			t.Fatalf("%s: unexpected service count or runtime support", crew)
+		}
+		for field := range got.Services[0] {
+			if _, ok := want[field]; !ok {
+				t.Fatalf("%s: unexpected service field %q", crew, field)
+			}
+		}
+		if !maps.Equal(got.Services[0], want) {
+			t.Fatalf("%s: service state differs from the declared or observed state", crew)
 		}
 	}
 }
