@@ -158,13 +158,7 @@ func testDocumentCreationManagedRouterSidecarCLI(t *testing.T, drafting bool) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("owned sidecar readiness timeout")
 	}
-	binary := filepath.Join(dir, "crewship-cli")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./cmd/crewship")
-	build.Dir = root
-	build.Env = nestedGoBuildEnv(t)
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("actual CLI build: %v %s", err, output)
-	}
+	binary := apiCLIBinary(t)
 	authoring := `{"slug":"managed-launch-plan","name":"Launch plan","mutation_id":"launch-one","blocks":[{"type":"heading","level":1,"text":"Launch plan"},{"type":"paragraph","text":"Pilot with one team and review feedback."},{"type":"bulletList","items":["Choose an owner.","Record acceptance results."]},{"type":"orderedList","items":["Qualify the pilot.","Expand after review."]},{"type":"codeBlock","text":"const literal = '<script>';\n"}]}`
 	file := filepath.Join(dir, "authoring.json")
 	if err = os.WriteFile(file, []byte(authoring), 0600); err != nil {
