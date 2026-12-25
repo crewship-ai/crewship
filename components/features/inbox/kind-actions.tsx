@@ -5,6 +5,7 @@ import { HumanDecisionForm } from "@/components/features/approvals/human-decisio
 import { isDecisionForm } from "@/lib/decision-form"
 import { useEffect, useState } from "react"
 import Link from "next/link"
+import { entityHref } from "@/lib/entity-links"
 import {
   CheckCircle2,
   CircleDot,
@@ -798,12 +799,21 @@ export function KindActions({
           </Button>
         )
       }
-      // Retry actually re-fires the routine: POST /pipelines/{slug}/run
-      // with the same inputs that produced the failure (replayed from
-      // the run's inputs_json so dynamic context is preserved). The
-      // payload carries the slug + inputs the writer captured at
-      // failure time. If the slug is missing we fall back to just
-      // marking the inbox item resolved so the user isn't stuck.
+      // Scheduled failures carry a run ID but no slug or replayable inputs.
+      if (typeof item.payload?.pipeline_slug !== "string" || !item.payload.pipeline_slug) {
+        const runId = item.payload?.run_id
+        const hasRun = typeof runId === "string" && runId.length > 0
+        return <div className={DOCK_ROW}>
+          <Button size="sm" variant="ghost" disabled={disabled || busy !== null}
+            onClick={() => wrap("dismissed", async () => onResolve("dismissed"))}>Dismiss</Button>
+          <ReplaceToken item={item} />
+          <Button size="sm" asChild>
+            <Link href={hasRun ? entityHref({ kind: "run", runId }) : "/routines"}>
+              {hasRun ? "Open run" : "Open routines"}
+            </Link>
+          </Button>
+        </div>
+      }
       return (
         <div className={DOCK_ROW}>
           <Button
@@ -821,28 +831,9 @@ export function KindActions({
             disabled={disabled || busy !== null}
             onClick={() =>
               wrap("retried", async () => {
-                // The writer does NOT put `pipeline_slug` or `inputs` on the
-                // payload — alertFailedScheduledRun emits schedule_id,
-                // pipeline_id and run_id, and nothing else. So the old
-                // `payload.pipeline_slug ?? sender_name` read always fell
-                // through to sender_name, which is the SCHEDULE's name, and
-                // POSTed /pipelines/{schedule name}/run. That 404s unless the
-                // two happen to be spelled the same, and the `!slug` guard
-                // never fired because sender_name is always set: the user got
-                // a red toast and the row stayed put.
-                //
-                // Only a real slug is accepted now. Without one there is
-                // nothing to re-fire, and saying so beats a button that
-                // pretends.
-                const slug =
-                  typeof item.payload?.pipeline_slug === "string" ? item.payload.pipeline_slug : ""
+                const slug = item.payload?.pipeline_slug
+                if (typeof slug !== "string" || !slug) return
                 const inputs = (item.payload?.inputs ?? {}) as Record<string, unknown>
-                if (!slug) {
-                  toast.error(
-                    "This run cannot be retried from here — open the routine and run it again",
-                  )
-                  return
-                }
                 try {
                   const res = await apiFetch(`/api/v1/inbox/${encodeURIComponent(item.id)}?workspace_id=${encodeURIComponent(item.workspace_id)}`, { cache: "no-store" })
                   const fresh = res.ok ? await res.json() : null

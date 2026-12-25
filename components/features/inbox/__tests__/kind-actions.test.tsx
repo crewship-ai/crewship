@@ -354,20 +354,17 @@ describe("waitpoints are source-managed", () => {
 })
 
 describe("failed runs", () => {
-  it("refuses to guess a slug it was not given", async () => {
-    mount(item({ kind: "failed_run", payload: { pipeline_id: "pl-1" } }))
-    fireEvent.click(screen.getByRole("button", { name: /Retry/ }))
-
-    // The scheduler writes pipeline_id, not pipeline_slug. Posting to whatever
-    // is left over would fire the wrong routine, or none — the old fallback
-    // read sender_name, which is the SCHEDULE's name, and 404'd.
-    await waitFor(() =>
-      expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/cannot be retried/i), { duration: Infinity }),
-    )
-    // …and a failed Retry must not quietly resolve the row as cancelled. The
-    // user asked to re-run it; Cancel is a separate button, right there.
-    expect(onResolve).not.toHaveBeenCalled()
+  it("opens the failed run from the scheduler payload without guessing a slug", () => {
+    mount(item({ kind: "failed_run", sender_name: "Nightly", payload: { schedule_id: "s1", pipeline_id: "p1", run_id: "r1" } }))
+    expect(screen.getByRole("link", { name: "Open run" })).toHaveAttribute("href", "/activity?run=r1")
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
     expect(apiFetch).not.toHaveBeenCalled()
+  })
+
+  it("offers routines when the scheduler could not create a run", () => {
+    mount(item({ kind: "failed_run", payload: { schedule_id: "s1", pipeline_id: "", run_id: "" } }))
+    expect(screen.getByRole("link", { name: "Open routines" })).toHaveAttribute("href", "/routines")
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
   })
 
   it("cancels without touching the routine", async () => {
