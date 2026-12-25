@@ -2743,7 +2743,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const lineButton=sheetEditing&&lineOffer&&readVerified&&!hostBlocked&&!hostRetiring&&!fidelityAsk&&!refusalAsk&&
   (offeredActions(lineOffer)?<SheetLineActions key={lineOffer.version} offer={lineOffer} disabled={lineDisabled} undo={lineUndo}
     apply={(action,base)=>runLine.current(action,base)}/>:
-   lineUndo?.version===lineOffer.version&&<Button size="sm" variant="outline" className="coarse:min-h-12" disabled={lineDisabled}
+   lineUndo?.version===lineOffer.version&&<Button size="sm" variant="outline" className="coarse:min-h-[44px]" disabled={lineDisabled}
     onClick={()=>void runLine.current({action:"undo",undoOf:lineUndo.operationId},lineOffer.version)}>Undo last Sheet change</Button>)
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
   {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} inlineAccess={{

@@ -217,7 +217,7 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
     <div className={notice ? "space-y-5" : "mx-auto grid w-full max-w-5xl content-start gap-6"}>
     {receipt.interrupted && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
       <span>We couldn’t check the result. Your run may still be active.</span>
-      <Button type="button" className="coarse:min-h-12" onClick={receipt.check}>Check status</Button>
+      <Button type="button" className="coarse:min-h-[44px]" onClick={receipt.check}>Check status</Button>
     </div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {missingActions && !runtimeNotice && <p role="status" className="text-sm text-muted-foreground">{RESTRICTED_RUNTIME_MISSING_MESSAGE}</p>}

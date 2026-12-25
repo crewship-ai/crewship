@@ -19,11 +19,11 @@ export function useHeldOpen(scope: string, empty: () => boolean, open: (file: Re
   const label = file && ("sheet" in file ? "Sheet" : "page" in file ? "document" : "App")
   const action = file && <div role="status" className="flex items-center gap-2 text-sm">
     The agent updated {label === "App" ? "an App" : label === "Sheet" ? "a Sheet" : "a document"}.
-    <button type="button" className="underline coarse:min-h-12" onClick={() => {
+    <button type="button" className="underline coarse:min-h-[44px]" onClick={() => {
       setHeld(null)
       latest.current({ ...file, manual: true })
     }}>Open {label} result</button>
-    <button type="button" className="coarse:min-h-12" aria-label="Dismiss result" onClick={() => setHeld(null)}>×</button>
+    <button type="button" className="coarse:min-h-[44px]" aria-label="Dismiss result" onClick={() => setHeld(null)}>×</button>
   </div>
   return { suggest, action }
 }

@@ -112,7 +112,7 @@ function RoutineCatalog({ workspaceId, access }: Props) {
     {!notice && <p className="text-sm text-muted-foreground">Run an allowed routine. Its results are visible to you.</p>}
     {receipt.interrupted && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
       <span>We couldn’t check the result. Your run may still be active.</span>
-      <Button type="button" className="coarse:min-h-12" onClick={receipt.check}>Check status</Button>
+      <Button type="button" className="coarse:min-h-[44px]" onClick={receipt.check}>Check status</Button>
     </div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {catalogState === "loading" ? <p role="status" className="text-sm text-muted-foreground">Loading routines…</p> : catalogState === "runtime_missing" ? <AccessNotice kind="not-installed" title="Routine execution isn't set up here" description={RESTRICTED_RUNTIME_MISSING_MESSAGE} context={access} current="routines" /> : catalogState === "unavailable" ? <AccessNotice kind="unavailable" title="Routine catalog unavailable." description="The list of what you can run could not be loaded." context={access} current="routines" onRetry={() => setReload(n => n + 1)} /> : catalog.length === 0 ? <AccessNotice kind="no-access" title="No executable routines shared with you yet" description="No routines can currently be run with your access. Shared definitions appear above." context={access} current="routines" /> : <>
