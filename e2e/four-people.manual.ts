@@ -15,7 +15,7 @@ import { loginStorageState } from "./acceptance/prd/auth"
 import { APPLICATIONS, NativePage } from "./acceptance/prd/craft-lease/native"
 import { lockButton, lockControls } from "./acceptance/prd/craft-session/frame"
 import { frameOf, typeMarker } from "./acceptance/prd/drafts-crash/native"
-import { sheetCell, wordText } from "./acceptance/prd/craft-proposal/native"
+import { initializeNative, testContent } from "./fixtures/native-test-content"
 
 import { cleanupTrackedPage, createTrackedPage, required, target, verifyAccount } from "./fixtures/test-page-ledger"
 
@@ -210,7 +210,7 @@ for (const { application, label } of APPLICATIONS) {
     const { people, ws, id, measure, shots } = scenario
     const doc = new NativePage(ws, id, application)
     const owner = people[0].page
-    expect(await doc.initialize(owner.request), label + " must be open").toBe(true)
+    await initializeNative(owner.request, doc)
     const sessions = await Promise.all(people.map(async ({ page }) => {
       const [response] = await Promise.all([
         page.waitForResponse(r => new URL(r.url()).pathname.endsWith("/craft/sessions") && r.status() === 201),
@@ -224,9 +224,7 @@ for (const { application, label } of APPLICATIONS) {
     let previous: number[] | undefined
     const read = async (person: Person, index: number) => {
       const head = await doc.document(person.page.request, sessions[index])
-      const data = JSON.parse(Buffer.from(head.bytes, "base64").toString("utf8"))
-      if (application === "wordcraft") return wordText(data).split("\n").filter(Boolean)
-      return markers.map((_, row) => sheetCell(data, row, 0))
+      return testContent(person.page, application, Buffer.from(head.bytes, "base64"))
     }
     for (const [i, writer] of people.entries()) {
       await measure("take-" + i, async () => {
