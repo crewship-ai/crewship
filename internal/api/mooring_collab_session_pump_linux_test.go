@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -947,6 +948,105 @@ func TestCollaborationSessionPumpJoinedHandoffSharesControlBudget(t *testing.T) 
 				t.Fatal("handoff released held token", err)
 			}
 			r.cancel()
+		})
+	}
+}
+
+// Hold the first Joined continuation in Saved while the child fills the
+// shared control budget. The DATA worker must keep that original token.
+func TestCollaborationSessionPumpSavedWaitSharesControlBudget(t *testing.T) {
+	for _, count := range []int{128, 129} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			c, chain := savedHorizonFixture(t)
+			started := make(chan struct{})
+			full := make(chan struct{})
+			order := make(chan string, 129)
+			finished := make(chan error, 1)
+			captured := 0
+			r := newConfiguredPumpTestRig(t, fmt.Sprintf("joined-handoff-%d", count), "", "", func(h *collaborationSessionPumpHandlers) {
+				renew := h.Renew
+				h.Renew = func(ctx context.Context, q protocol.OwnerRenew) (protocol.OwnerGrant, error) {
+					select {
+					case <-started:
+						c.mu.Lock()
+						waiting := c.savedWake.Load() != nil
+						c.mu.Unlock()
+						if !waiting {
+							return protocol.OwnerGrant{}, errCollaborationSessionPump
+						}
+					case <-ctx.Done():
+						return protocol.OwnerGrant{}, ctx.Err()
+					}
+					return renew(ctx, q)
+				}
+				h.OutputControl = func(context.Context, mooring.SessionControl, protocol.SessionParticipantOutput) error {
+					return errCollaborationSessionPump
+				}
+				h.JoinedControl = func(_ context.Context, _ mooring.SessionControl, q protocol.SessionParticipantOutput) (func(context.Context) error, error) {
+					captured++
+					if captured == 128 {
+						close(full)
+					}
+					return func(ctx context.Context) error {
+						if q.RequestID != "held-joined-0" {
+							order <- string(q.RequestID)
+							return nil
+						}
+						first := true
+						err := c.sendSavedChainWith(ctx, chain, func(context.Context, bool) error { return nil }, func(*http.Request, []byte) error {
+							if first {
+								first = false
+								close(started)
+								// Drive the wake with renewal or cancellation, independent of
+								// subprocess scheduling. Virtual-time tests cover real deadlines.
+								return &collaborationShortGate{remaining: 249 * time.Millisecond, until: time.Now().Add(time.Minute)}
+							}
+							order <- string(q.RequestID)
+							return nil
+						})
+						finished <- err
+						return err
+					}, nil
+				}
+			})
+			if err := pumpWait(t, r.ctx, r.opened); err != nil {
+				t.Fatal(err)
+			}
+			if id := pumpWait(t, r.ctx, r.renewed); id != "joined-barrier" {
+				t.Fatal(id)
+			}
+			if count == 129 {
+				select {
+				case <-r.runtime.Done():
+				case <-time.After(5 * time.Second):
+					t.Fatal("overflow did not stop runtime")
+				}
+				select {
+				case err := <-finished:
+					if err == nil || len(order) != 0 {
+						t.Fatal("overflow delivered Saved")
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("overflow did not cancel Saved")
+				}
+				return
+			}
+			pumpWait(t, r.ctx, full)
+			c.mu.Lock()
+			waiting := c.savedWake.Load() != nil
+			c.deliveryRenewedLocked("confirmed")
+			c.mu.Unlock()
+			if !waiting {
+				t.Fatal("Saved did not remain at head")
+			}
+			if err := pumpWait(t, r.ctx, finished); err != nil {
+				t.Fatal(err)
+			}
+			for i := range count {
+				if got := pumpWait(t, r.ctx, order); got != fmt.Sprintf("held-joined-%d", i) {
+					t.Fatal(i, got)
+				}
+			}
 		})
 	}
 }
