@@ -169,3 +169,38 @@ func TestProvisioningLatestIndependentCrewsStopWhileRateLimited(t *testing.T) {
 		t.Fatal("acquired a slot during shutdown")
 	}
 }
+
+func TestProvisioningRepairDuringFailure(t *testing.T) {
+	const initial = `{"image":"ubuntu:22.04"}`
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%t", changed), func(t *testing.T) {
+			h, ws, id, _ := resumeTestRig(t, initial)
+			job := covJob(id)
+			h.jobs[id] = job
+			h.rateLimiter.running[ws] = 1
+			fake := &changingBuildClient{}
+			attempts := 0
+			fake.onList = func() {
+				attempts++
+				fake.listErr = nil
+				if attempts != 1 {
+					return
+				}
+				fake.listErr = fmt.Errorf("broken image")
+				if changed {
+					if _, err := h.db.Exec(`UPDATE crews SET devcontainer_config='{"image":"ubuntu:24.04"}' WHERE id=?`, id); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if r, err := h.EnqueueForCrew(context.Background(), id, ws); err != nil || !r.AlreadyRunning {
+					t.Fatalf("coalesce: %+v %v", r, err)
+				}
+			}
+			h.provisioner = devcontainer.NewProvisioner(fake, nil, nil, newTestLogger())
+			h.runProvisioning(id, ws, initial, "", "", job)
+			if changed && (attempts != 2 || job.Status != "completed") || !changed && (attempts != 1 || job.Status != "failed") {
+				t.Fatalf("attempts=%d status=%s error=%s", attempts, job.Status, job.Error)
+			}
+		})
+	}
+}
