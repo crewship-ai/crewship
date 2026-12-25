@@ -232,6 +232,9 @@ func (p *planner) lines(t *target, moved []sheetproof.Moved) error {
 		for _, s := range m.Short {
 			p.Short = append(p.Short, s.String())
 		}
+		for _, s := range m.Check {
+			p.Check = append(p.Check, s.String())
+		}
 		t.changes.Lines = append(t.changes.Lines, m.Lines)
 	}
 	p.Moved = true

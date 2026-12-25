@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,6 +62,9 @@ type Moved struct {
 	// Extended is what took the new rows in, Short the formulas over a list
 	// that the new rows or columns stand at the edge of and that leave them out.
 	Extended, Short []Spot
+	// Check are formulas that keep their cells and may still mean others now: a
+	// balance that goes on from the row above the new ones, a column by number.
+	Check []Spot
 	// Gone says what the lines taken away held.
 	Gone string
 }
@@ -280,6 +284,134 @@ func (l Lines) counted(d definedName) error {
 	return nil
 }
 
+// edge: a list along the lines ends right before the new ones and stays as it is.
+func (m Moved) edge(y span) bool {
+	if m.Delete || m.Last > 0 || !y.two || m.At < 2 {
+		return false
+	}
+	if m.Columns {
+		return !y.rows && !y.cols && y.Row1 == y.Row2 && y.Col1 < y.Col2 && y.Col2 == m.At-1
+	}
+	return !y.cols && !y.rows && y.Row1 < y.Row2 && y.Row2 == m.At-1
+}
+
+// goesOn: a formula right behind the new lines reads the one before them, as a
+// running balance does, or a formula elsewhere reads the last item of a list.
+func (b *book) goesOn(s, x *sheet, r ref, l Lines, y span) bool {
+	if y.two && (y.Col1 != y.Col2 || y.Row1 != y.Row2) || l.At < 2 {
+		return false
+	}
+	line, own, next, fixed := y.Row1, r.row, ref{y.Col1, l.At}, y.fixed[1]
+	if l.Columns {
+		line, own, next, fixed = y.Col1, r.col, ref{l.At, y.Row1}, y.fixed[0]
+	}
+	if fixed || line != l.At-1 {
+		return false
+	}
+	if x == s && own == l.At {
+		return true
+	}
+	if x == s && own < l.At {
+		return false
+	}
+	read, after := s.cells[ref{y.Col1, y.Row1}], s.cells[next]
+	return read != nil && read.formula != nil && (after == nil || after.value == "" && after.formula == nil)
+}
+
+// tableTotal: a formula right under a table adds up one of its columns, and the
+// new rows stand between them, outside the table.
+func (b *book) tableTotal(s, x *sheet, r ref, formula string, l Lines) bool {
+	if l.Columns || x != s || r.row != l.At || !strings.Contains(formula, "[") {
+		return false
+	}
+	for _, rel := range s.part.rels {
+		if strings.TrimPrefix(rel.kind, relDoc) != "table" {
+			continue
+		}
+		doc := b.parts[rel.target].doc
+		if a, ok := ParseArea(doc.get("ref")); ok && a.Row2 == l.At-1 && strings.Contains(strings.ToLower(formula), strings.ToLower(doc.get("displayName"))+"[") {
+			return true
+		}
+	}
+	return false
+}
+
+const unevenRanges = "reads ranges side by side, and only one of them would get longer or shorter with these lines, so it would match the wrong cells; change the lines in both places by hand, or the formula first"
+
+var (
+	sideBySide = regexp.MustCompile(`(?i)\b(?:SUMIFS?|COUNTIFS|AVERAGEIFS?|MAXIFS|MINIFS|SUMPRODUCT|SUMX2MY2|SUMX2PY2|SUMXMY2|XLOOKUP|LOOKUP|MATCH|XMATCH|FILTER|SORTBY|CORREL|PEARSON|COVARIANCE\.[PS]|COVAR|SLOPE|INTERCEPT|RSQ|STEYX|FORECAST(?:\.LINEAR)?|TREND|GROWTH|LINEST|LOGEST|XNPV|XIRR|PROB|FREQUENCY|MMULT|CHISQ\.TEST|T\.TEST|F\.TEST)\s*\(`)
+	byIndex    = regexp.MustCompile(`(?i)\b(VLOOKUP|HLOOKUP|INDEX|OFFSET|CHOOSECOLS|CHOOSEROWS|TAKE|DROP|ROWS?|COLUMNS?)\s*\(`)
+	searched   = regexp.MustCompile(`(?i)\bX?MATCH\s*\(`)
+	inQuotes   = regexp.MustCompile(`"(?:[^"]|"")*"|'(?:[^']|'')*'!`)
+)
+
+// lengths are how long the ranges of a formula are along the lines, 0 for a
+// single cell or whole lines.
+func lengths(columns bool, formula string) []int {
+	var out []int
+	_, _ = eachRef(formula, "", func(_ string, y *span) error {
+		n := y.Row2 - y.Row1
+		if columns {
+			n = y.Col2 - y.Col1
+		}
+		if !y.two || columns && y.rows || !columns && y.cols {
+			n = 0
+		}
+		out = append(out, n)
+		return nil
+	})
+	return out
+}
+
+// uneven: two ranges that a function goes through side by side were as long as
+// each other, and are not any more.
+func uneven(columns bool, before, after string) bool {
+	if before == after || !sideBySide.MatchString(inQuotes.ReplaceAllString(before, "")) {
+		return false
+	}
+	was, now := lengths(columns, before), lengths(columns, after)
+	if len(was) != len(now) {
+		return true
+	}
+	for i := range was {
+		for j := range i {
+			if was[i] == was[j] && was[i] > 0 && now[i] != now[j] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// byNumber: a function counts rows or columns inside a range that the lines
+// made longer or shorter.
+func byNumber(columns bool, before, after string) bool {
+	formula := inQuotes.ReplaceAllString(before, "")
+	if before == after || searched.MatchString(formula) {
+		return false
+	}
+	resized := !slices.Equal(lengths(columns, before), lengths(columns, after))
+	for _, m := range byIndex.FindAllStringSubmatch(formula, -1) {
+		switch strings.ToUpper(m[1]) {
+		case "OFFSET":
+			return true
+		case "VLOOKUP", "CHOOSECOLS":
+			if columns && resized {
+				return true
+			}
+		case "HLOOKUP", "CHOOSEROWS":
+			if !columns && resized {
+				return true
+			}
+		default:
+			if resized {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ending: the range takes in rows put in below the row last.
 func (s span) ending(last int) bool {
 	return s.two && !s.cols && s.Row2 == last && (s.Row1 < last || s.Row1 == last && s.Col1 == s.Col2 && !s.rows)
@@ -347,7 +479,7 @@ func (b *book) shift(ctx context.Context, lines map[string][]Lines) (map[string]
 			}
 			for _, list := range out {
 				for _, was := range list {
-					for _, spots := range [][]Spot{was.Extended, was.Short} {
+					for _, spots := range [][]Spot{was.Extended, was.Short, was.Check} {
 						for k := range spots {
 							if spots[k].Sheet == s.name && spots[k].Area != (Area{}) {
 								spots[k].Area, _ = m.engine().area(spots[k].Area)
@@ -755,10 +887,16 @@ func (b *book) formulas(s *sheet, l Lines, m *Moved) error {
 		if movesAddresses(n.text) {
 			return errors.New(what + " builds an address from text, which would not move")
 		}
-		extended := false
+		extended, short := false, false
 		out, err := eachRef(n.text, own, func(sheet string, x *span) error {
+			if sheet == "" {
+				return errors.New("a reference that does not say on which sheet it is")
+			}
 			if !strings.EqualFold(sheet, s.name) {
 				return nil
+			}
+			if m.edge(*x) {
+				short = true
 			}
 			if m.Last > 0 && !x.cols && x.Row1 == m.Last {
 				return fmt.Errorf("it reads row %d, the last of the list, by itself", m.Last)
@@ -773,6 +911,13 @@ func (b *book) formulas(s *sheet, l Lines, m *Moved) error {
 			if spot := (Spot{What: what}); !slices.Contains(m.Extended, spot) {
 				m.Extended = append(m.Extended, spot)
 			}
+		} else if short {
+			if spot := (Spot{What: what}); !slices.Contains(m.Short, spot) {
+				m.Short = append(m.Short, spot)
+			}
+		}
+		if uneven(l.Columns, n.text, out) {
+			return errors.New(what + " " + unevenRanges)
 		}
 		n.text = out
 		return nil
@@ -930,18 +1075,31 @@ func (b *book) cellFormula(s, x *sheet, r, at ref, l Lines, m *Moved) error {
 		}
 		m.Written[x.name] = append(m.Written[x.name], Cell{Col: at.col, Row: at.row, Value: Formula(out)})
 	}
+	if uneven(l.Columns, c.formula.text, out) {
+		return fmt.Errorf("%s (=%s) %s", where, clipped(c.formula.text), unevenRanges)
+	}
 	if extended {
 		m.Extended = append(m.Extended, Spot{"the formula in", x.name, Area{at.col, at.row, at.col, at.row}})
 	}
+	here := Area{at.col, at.row, at.col, at.row}
 	if !l.Delete {
+		short, on := !extended && b.tableTotal(s, x, r, c.formula.text, m.Lines), false
 		_, _ = eachRef(c.formula.text, x.name, func(sheet string, y *span) error {
-			if strings.EqualFold(sheet, s.name) && b.leftOut(l, x == s, r, y) {
-				if spot := (Spot{"", x.name, Area{at.col, at.row, at.col, at.row}}); !slices.Contains(m.Short, spot) {
-					m.Short = append(m.Short, spot)
-				}
+			if strings.EqualFold(sheet, s.name) {
+				short = short || b.leftOut(l, x == s, r, y) || !extended && m.edge(*y)
+				on = on || b.goesOn(s, x, r, m.Lines, *y)
 			}
 			return nil
 		})
+		if short {
+			m.Short = append(m.Short, Spot{"", x.name, here})
+		}
+		if on {
+			m.Check = append(m.Check, Spot{"still reads the line before the new ones, not them:", x.name, here})
+		}
+	}
+	if byNumber(l.Columns, c.formula.text, out) {
+		m.Check = append(m.Check, Spot{"finds a row or column by its number, which did not change with the range:", x.name, here})
 	}
 	if out != c.formula.text || at != r {
 		x.moved[at] = true
@@ -952,6 +1110,25 @@ func (b *book) cellFormula(s, x *sheet, r, at ref, l Lines, m *Moved) error {
 
 // places moves the areas that elements of the sheet name.
 func (b *book) places(s *sheet, l Lines, m *Moved) error {
+	// cut: the first of its lines goes and others stay.
+	cut := func(a Area) bool {
+		from, to := l.axis(a)
+		return l.Delete && from >= l.At && from <= l.end() && to > l.end()
+	}
+	for _, n := range s.rest["mergeCells"] {
+		for _, k := range n.kids {
+			if a, ok := ParseArea(k.get("ref")); ok && cut(a) {
+				if c := s.cells[ref{a.Col1, a.Row1}]; c != nil && (c.value != "" || c.formula != nil) {
+					return fmt.Errorf("the merged area %s would lose what it shows, which stands in its first cell, and keep the rest of its cells; write it again after deleting all of the area, or take the merge off first", a)
+				}
+			}
+		}
+	}
+	for _, g := range s.groups {
+		if from, to := l.axis(g.area); from != to && (l.Delete && l.At <= to && l.end() >= from && (l.At > from || l.end() < to) || !l.Delete && l.At > from && l.At <= to) {
+			return fmt.Errorf("the array formula in %s stands in cells that these lines would cut", g.area)
+		}
+	}
 	move := func(n *node, name, what string) (bool, error) {
 		var out []string
 		for _, text := range strings.Fields(n.get(name)) {

@@ -33,6 +33,8 @@ type Plan struct {
 	// in, Short the formulas that leave out rows or columns at the edge of
 	// what they read.
 	Inserted, Extended, Short []string
+	// Check are formulas that may mean other cells now.
+	Check []string
 	// Moved: a cell may no longer be where, or what, it was under its address.
 	Moved bool
 	// Gone names the sheets deleted.

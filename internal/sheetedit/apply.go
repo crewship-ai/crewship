@@ -59,12 +59,14 @@ type Saved struct {
 	Format  string       `json:"format,omitempty"`
 	Deleted []string     `json:"deleted,omitempty"`
 	// Inserted, Extended and Short are those of Plan.
-	Inserted []string          `json:"inserted,omitempty"`
-	Extended []string          `json:"extended,omitempty"`
-	Short    []string          `json:"not_counted,omitempty"`
-	Tell     string            `json:"tell,omitempty"`
-	Results  map[string]string `json:"results,omitempty"`
-	More     string            `json:"more,omitempty"`
+	Inserted []string `json:"inserted,omitempty"`
+	Extended []string `json:"extended,omitempty"`
+	Short    []string `json:"not_counted,omitempty"`
+	// Check is that of Plan.
+	Check   []string          `json:"check_formulas,omitempty"`
+	Tell    string            `json:"tell,omitempty"`
+	Results map[string]string `json:"results,omitempty"`
+	More    string            `json:"more,omitempty"`
 }
 
 // SavedSheet is one sheet, in the workbook's order.
@@ -215,7 +217,19 @@ func saved(plan Plan, book sheetproof.Outline) Saved {
 	if len(out.Short) > 0 {
 		out.Tell = strings.TrimSpace(out.Tell + " The formulas in not_counted read a list that the new rows or columns stand at the edge of and do not count them: write them again if they should, and tell the person.")
 	}
+	if out.Check = plan.Check; len(out.Check) > 0 {
+		out.Tell = strings.TrimSpace(out.Tell + " Read the formulas in check_formulas and write them again where they now mean other cells; tell the person.")
+	}
 	var more []string
+	for _, x := range []struct {
+		list *[]string
+		name string
+	}{{&out.Extended, "extended"}, {&out.Short, "not_counted"}, {&out.Check, "check_formulas"}} {
+		if n := len(*x.list) - maxSaidAreas; n > 0 {
+			*x.list = (*x.list)[:maxSaidAreas]
+			more = append(more, fmt.Sprintf("%d more in %s", n, x.name))
+		}
+	}
 	if n := len(book.Sheets) - maxSaidSheets; n > 0 {
 		more = append(more, fmt.Sprintf("%d more sheets", n))
 	}
