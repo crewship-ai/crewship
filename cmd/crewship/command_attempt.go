@@ -39,8 +39,8 @@ func verifiedAttemptAccount(client *cli.Client) (string, error) {
 		return "", errAttemptIdentity
 	}
 	var identity struct {
-		Valid  bool   `json:"valid"`
-		UserID string `json:"user_id"`
+		Valid  bool   `json:"valid" yaml:"valid"`
+		UserID string `json:"user_id" yaml:"user_id"`
 	}
 	if cli.ReadJSON(resp, &identity) != nil || !identity.Valid || strings.TrimSpace(identity.UserID) == "" {
 		return "", errAttemptIdentity
