@@ -23,7 +23,7 @@ const (
 	groups   = `[1-9]\d{0,2}(?:[ \x{a0}\x{202f}]\d{3})+|[1-9]\d{0,2}(?:\.\d{3})+`
 	european = `[+-]?(?:0|[1-9]\d*|` + groups + `),\d+`
 	american = `[+-]?(?:[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?|(?:0|[1-9]\d*)\.\d+)`
-	whole    = `[+-]?(?:0|[1-9]\d*|` + groups + `)(?:,-{1,2})?`
+	whole    = `-?(?:0|[1-9]\d*|` + groups + `)(?:,-{1,2})?`
 	anyValue = `(` + european + `|` + american + `|` + whole + `)`
 	currency = `(?:Kč|CZK|€|EUR|zł|PLN|\$|USD|£|GBP)`
 )
