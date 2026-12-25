@@ -22,11 +22,30 @@ Environment variables override the corresponding YAML settings. Some settings, i
 | `CREWSHIP_HOST` | `0.0.0.0` | Server listen address |
 | `CREWSHIP_PORT` | `8080` | Server listen port |
 
+## Skill imports and Slides
+
+| Variable | Default | Description |
+|---|---|---|
+| `CREWSHIP_SKILLS_PRIVATE_HOSTS` | Empty | Comma-separated exact Git hosts allowed to resolve to private addresses for skill imports. An empty value clears the YAML list. |
+| `CREWSHIP_SLIDES_ENABLED` | `false` | Register the native Slides routes to initialize a presentation and read its current or earlier revisions. |
+
 ## Native Craft edit lease
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CREWSHIP_CRAFT_NATIVE_ENABLED` | Unset | Without an operator profile or environment override, Admin controls each application. Applications with a package trusted by this build default to on. Explicit `false` locks all applications off. Explicit `true` locks them on. Each application still needs a compatible package. |
+| `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED` | Unset | Locks agent access on or off. Otherwise Admin decides. The default is on with a trusted package or active operator profile. |
+| `CREWSHIP_CRAFT_NATIVE_EDITOR_BUNDLE_DIR` | Unset | Clean absolute directory for operator-qualified editor bundles. See [Native Craft profiles](/configuration/artifacts#native-craft-profiles). |
+| `CREWSHIP_CRAFT_NATIVE_WORD_ENGINE_REVISION` | Unset | WordCraft profile engine revision. |
+| `CREWSHIP_CRAFT_NATIVE_WORD_CLI_PATH` | Unset | WordCraft profile absolute path to the command-line executable. |
+| `CREWSHIP_CRAFT_NATIVE_WORD_CLI_SHA256` | Unset | WordCraft profile SHA-256 digest of the executable. |
+| `CREWSHIP_CRAFT_NATIVE_WORD_EDITOR_BUNDLE` | Unset | WordCraft profile SHA-256 digest of the editor bundle. |
+| `CREWSHIP_CRAFT_NATIVE_WORD_EDITOR_URL` | Unset | WordCraft profile URL of the pinned editor bundle. |
+| `CREWSHIP_CRAFT_NATIVE_GRID_ENGINE_REVISION` | Unset | GridCraft profile engine revision. |
+| `CREWSHIP_CRAFT_NATIVE_GRID_CLI_PATH` | Unset | GridCraft profile absolute path to the command-line executable. |
+| `CREWSHIP_CRAFT_NATIVE_GRID_CLI_SHA256` | Unset | GridCraft profile SHA-256 digest of the executable. |
+| `CREWSHIP_CRAFT_NATIVE_GRID_EDITOR_BUNDLE` | Unset | GridCraft profile SHA-256 digest of the editor bundle. |
+| `CREWSHIP_CRAFT_NATIVE_GRID_EDITOR_URL` | Unset | GridCraft profile URL of the pinned editor bundle. |
 
 See the [native Craft lease contract](/specs/craft-native) for admission and handoff.
 
@@ -83,6 +102,7 @@ packages does not revert document versions.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CREWSHIP_MOORING_ENABLED` | `false` | Opt in to the experimental Rust-backed human session HTTP/WS profile. Disabled registers neither session route. Published releases do not include the runtime (checked in v0.1.0-rc.4 for Linux amd64), so on a server from a release this has no effect: the server starts with Mooring off, logs a warning, and Admin › Artifacts says why. Leave it off unless you built the runtime yourself. Startup also requires Linux suspend-aware timing; invalid enabled configuration, or a runtime that is present but fails verification, still stops startup. This flag does not grant Page access or qualify multiuser/agent acceptance. |
+| `CREWSHIP_MOORING_COMMANDS_ENABLED` | `false` | Enable command delivery over Mooring. Requires `CREWSHIP_MOORING_ENABLED=true`. |
 | `CREWSHIP_MOORING_DELIVERY_LEASE_MS` | `5000` | Delivery authorization lease in milliseconds. Zero selects the default; explicit nonzero values must be 1–5000. A grant is timed from sending its request, so a late reply cannot extend the horizon. This operator policy cannot grant participant authority. |
 
 See the [session transport contract](/specs/mooring-session-transport) for the
@@ -101,6 +121,10 @@ current HTTP boundary and acceptance limitations.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CREWSHIP_CONTAINER_PROVIDER` | `docker` | Container provider: `docker`, `apple`, `auto` (Kubernetes provider on the v0.2 roadmap) |
+| `CREWSHIP_BUILD_MAX_CONCURRENT` | `0` | Maximum simultaneous image builds across the server (1–128). Zero removes this limit. |
+| `CREWSHIP_BUILD_SCRATCH_MEMORY_MB` | `0` | Memory limit for each temporary build container in MiB (6–262144). Zero leaves it unset. |
+| `CREWSHIP_BUILD_SCRATCH_CPUS` | `0` | CPU limit for each temporary build container (0.01–512). Zero leaves it unset. |
+| `CREWSHIP_EGRESS_FENCE_CREWS` | Empty | Comma-separated crew slugs or IDs that opt into the [network egress fence](/security/container-isolation). |
 | `CREWSHIP_RUNTIME` | (unset — uses `container.default_runtime`, else `runc`) | Overrides the OCI runtime handed to Docker for crew containers (`runc`, `runsc`, `kata-runtime`, `sysbox-runc`). Wins over the YAML `container.default_runtime`. Read by `internal/provider/docker/docker_container.go`. |
 | `CREWSHIP_CONTAINER_NETWORK` | `crewship-agents` | Docker bridge network name |
 | `CREWSHIP_CONTAINER_PREFIX` | (empty) | Container name prefix for multi-instance isolation |

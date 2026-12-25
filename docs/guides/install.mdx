@@ -219,6 +219,40 @@ xattr -d com.apple.quarantine ./crewship
 ```
 </Note>
 
+### Fedora RPM with rootless Podman
+
+Verify the RPM signature above before installing with `dnf`. The system
+service runs as `crewship`. Prepare rootless Podman for **that account**,
+including its home directory, subordinate UID and GID ranges and a persistent
+user service manager. The RPM does not set these up for you.
+
+On a host with that user manager running, enable the socket and check that
+the service account can reach it.
+
+```bash
+runtime_dir=/run/user/$(id -u crewship)
+sudo -u crewship env XDG_RUNTIME_DIR="$runtime_dir" systemctl --user enable --now podman.socket
+sudo -u crewship curl -fsS --unix-socket "$runtime_dir/podman/podman.sock" http://localhost/_ping
+printf 'DOCKER_HOST=unix://%s/podman/podman.sock\n' "$runtime_dir"
+```
+
+Put the printed `DOCKER_HOST` line in `/etc/crewship/crewship.env`.
+Keep the Docker provider for Podman's compatible API. Remove any
+`--no-docker` option from `CREWSHIP_ARGS`. On a fresh installation use
+`sudo systemctl enable --now crewship`. Restart an already running service
+after changing its environment. Check the default port and start a test chat.
+
+```bash
+getenforce
+sudo systemctl is-active crewship
+curl -fsS http://127.0.0.1:8080/healthz
+```
+
+Keep SELinux enforcing. If container startup fails, compare
+`sudo journalctl -u crewship -b` with `sudo ausearch -m AVC -ts recent`
+on hosts with audit tools installed. Check the affected path's owner and
+SELinux context with `ls -ldZ` before changing permissions.
+
 ## Docker Compose
 
 The default Compose file runs agents. The server keeps its state in the
