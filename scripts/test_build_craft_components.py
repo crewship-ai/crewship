@@ -401,6 +401,99 @@ class Qualification(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'packages do not match'):
                 build.verify_packages(dist)
 
+    def release_parts(self, sha):
+        """What the matrix jobs hand over: one directory per application, named after the commit."""
+        parts = self.out / 'parts'
+        for r in self.recipe['components']:
+            part = parts / build.part_name(r['application'], sha)
+            part.mkdir(parents=True)
+            archive = self.out / build.asset_name(r['application'])
+            (part / archive.name).write_bytes(archive.read_bytes())
+        return parts
+
+    def test_assembly_joins_the_applications_into_the_release_set(self):
+        sha = 'a' * 40
+        whole, dist, expected = self.out / 'whole', self.out / 'dist', self.out / 'expected.txt'
+        whole.mkdir()
+        catalog = build.write_catalog(whole, self.recipe, self.manifests)
+        expected.write_text(catalog)
+        parts = self.release_parts(sha)
+        with mock.patch.object(build, 'EXPECTED', expected):
+            self.assertEqual(build.assemble(parts, sha, dist), catalog)
+            build.verify_packages(dist)
+        # Exactly what one build of the whole recipe writes, in the same order.
+        for name in ('catalog.txt', 'qualification.json'):
+            self.assertEqual((dist / name).read_bytes(), (whole / name).read_bytes())
+        for r in self.recipe['components']:
+            name = build.asset_name(r['application'])
+            self.assertEqual((dist / name).read_bytes(), (self.out / name).read_bytes())
+
+    def test_assembly_refuses_anything_but_one_pinned_package_per_application(self):
+        sha, other = 'a' * 40, 'b' * 40
+        dist, expected = self.out / 'dist', self.out / 'expected.txt'
+        expected.write_text(build.write_catalog(self.out, self.recipe, self.manifests))
+        parts = self.release_parts(sha)
+        pdf, word = (parts / build.part_name(app, sha) for app in ('pdfcraft', 'wordcraft'))
+        archive = pdf / build.asset_name('pdfcraft')
+        data = archive.read_bytes()
+
+        def refused(error, text):
+            with self.assertRaisesRegex(error, text):
+                build.assemble(parts, sha, dist)
+
+        with mock.patch.object(build, 'EXPECTED', expected):
+            # Built from another commit, whether it replaces the right part or joins it.
+            stale = parts / build.part_name('pdfcraft', other)
+            pdf.rename(stale)
+            refused(ValueError, 'missing .*pdfcraft-aaaa.*unexpected .*pdfcraft-bbbb')
+            stale.rename(pdf)
+            stale.mkdir()
+            refused(ValueError, r'missing \[\], unexpected .*pdfcraft-bbbb')
+            stale.rmdir()
+            # Missing: the whole part, then only the package in it.
+            aside = self.out / 'aside'
+            pdf.rename(aside)
+            refused(ValueError, 'missing .*pdfcraft')
+            aside.rename(pdf)
+            archive.unlink()
+            refused(ValueError, 'packages do not match')
+            # The same application twice: a second package in a part, then one under another name.
+            archive.write_bytes(data)
+            extra = pdf / build.asset_name('wordcraft')
+            extra.write_bytes((word / extra.name).read_bytes())
+            refused(ValueError, 'packages do not match')
+            extra.unlink()
+            archive.write_bytes((word / extra.name).read_bytes())
+            refused(ValueError, 'archive name')
+            self.assertFalse(dist.exists())
+            # A valid package of the right source whose manifest has another pin.
+            component, = [c for c in (json.loads(m)['component'] for m in self.manifests) if c['application'] == 'pdfcraft']
+            build.write_package(self.out, component, 'another toolchain', pdf)
+            refused(SystemExit, 'other than')
+            archive.write_bytes(data)
+            build.assemble(parts, sha, dist)
+            for bad in ('', 'main', sha[:12]):
+                with self.assertRaisesRegex(ValueError, 'full commit id'):
+                    build.assemble(parts, bad, dist)
+
+    def test_release_build_of_one_application_checks_its_own_pin(self):
+        pin = 'pdfcraft=1.0=' + 'c' * 64
+        expected = self.out / 'expected.txt'
+        expected.write_text(f'cadcraft=1.0={"d" * 64},{pin}\n')
+        with mock.patch.object(build, 'build_packages', return_value=pin + '\n') as package, \
+                mock.patch.object(build, 'EXPECTED', expected):
+            build.build_application('/rust/bin', 'pdfcraft')
+            args = package.call_args.args
+            # The release recipe and the release build root (None), limited to one application.
+            self.assertEqual(args[1:4], (None, None, build.PARTS / 'pdfcraft'))
+            self.assertEqual(args[4], build.one_application(build.load_recipe(), 'pdfcraft'))
+            self.assertEqual(args[5], build.RECIPE)
+            package.return_value = pin[:-1] + 'e\n'
+            with self.assertRaisesRegex(SystemExit, 'built: ' + pin[:-1] + 'e'):
+                build.build_application('/rust/bin', 'pdfcraft')
+            with self.assertRaises(ValueError):
+                build.build_application('/rust/bin', 'deckcraft')
+
     def test_candidate_build_is_scoped_to_one_application(self):
         with mock.patch.object(build, 'build_packages') as package, mock.patch.object(build, 'check_expected') as pins:
             build.build_candidate('/rust/bin', 'pdfcraft')

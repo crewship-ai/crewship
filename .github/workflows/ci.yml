@@ -3068,7 +3068,7 @@ jobs:
 
   # ── Word and Sheet packages: build, install, browser gate (#5315, #5362) ──
   # A package may be pinned (tools/craft-components/catalog.txt) only when its
-  # editor works with the real host. Both jobs run on every code change, since
+  # editor works with the real host. All these jobs run on every code change, since
   # the host, server, install and route code the gate drives is spread over
   # the tree (#5362 was a one-line host change). The packages themselves are
   # cached by the hash of the recipe inputs and rebuilt exactly as the release
@@ -3076,43 +3076,78 @@ jobs:
   # or when plan.py's `craft` output says a recipe or CI control input changed
   # or there is no diff to compare. The catalog check and the server install
   # test run on every build, cached or not.
-  craft-packages-build:
+  # One job per application of the release recipe, so the slowest one sets the time and not their sum.
+  craft-package:
     needs: [merge-conflict-markers, changes]
     if: needs.changes.outputs.code == 'true'
-    name: Craft packages build
+    name: Craft package (${{ matrix.app }})
     runs-on: ubuntu-latest
-    # Build all applications in the recipe together so the editor and CLI pins travel together.
-    timeout-minutes: 165
+    timeout-minutes: 100
+    strategy:
+      # Every application prints its own pin, also when another one fails.
+      fail-fast: false
+      matrix:
+        app: [cadcraft, figcraft, gridcraft, pdfcraft, wordcraft]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Keyed on the recipe inputs and the toolchain pin only. A hit is still
-      # checked against catalog.txt and the pins below before anything uses it.
-      - name: Restore the packages built from this recipe
+      # checked against catalog.txt and the pins in craft-packages-build before anything uses it.
+      - name: Restore the package built from this recipe
         id: packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: build/craft-components/dist
-          key: craft-packages-v1-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
+          path: build/craft-parts/${{ matrix.app }}/crewship-craft-${{ matrix.app }}.craftpkg
+          key: craft-package-v1-${{ matrix.app }}-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
       - name: Install pinned Rust and both WASM targets
         if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
         timeout-minutes: 5
         run: timeout --kill-after=15s 4m rustup toolchain install 1.99.1 --profile minimal --target wasm32-wasip1 --target wasm32-unknown-unknown
-      - name: Build packages
+      # Fails on a pin other than the one in catalog.txt, after printing the built one.
+      - name: Build the package
         if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
-        timeout-minutes: 150
-        run: python3 scripts/build-craft-components.py --rust-bin "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
-      # A new application has no pin before its first reproducible build.
-      # Run the same required checks even on a pin mismatch, after printing the built pins.
+        timeout-minutes: 90
+        env:
+          APP: ${{ matrix.app }}
+        run: python3 scripts/build-craft-components.py --application "$APP" --rust-bin "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
+      # The name carries the commit; the assembly takes no other.
+      - name: Hand the package over
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: craft-package-${{ matrix.app }}-${{ github.sha }}
+          path: build/craft-parts/${{ matrix.app }}/crewship-craft-${{ matrix.app }}.craftpkg
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  # Joins the packages into the exact release set, checks it and runs it through the server.
+  craft-packages-build:
+    needs: [merge-conflict-markers, changes, craft-package]
+    if: needs.changes.outputs.code == 'true'
+    name: Craft packages build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Test the build script and committed catalog
-        if: ${{ !cancelled() }}
         run: python3 -m unittest scripts/test_build_craft_components.py
+      # A pattern keeps one directory per artifact, so two packages never overwrite each other.
+      - name: Collect the packages of this commit
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: craft-package-*
+          path: build/craft-parts
+      - name: Assemble the release set
+        run: python3 scripts/build-craft-components.py --assemble build/craft-parts --source-sha "$GITHUB_SHA"
       - name: Check the packages against the catalog as the release does
         run: |
           set -euo pipefail
           # On a mismatch, print the pins this build produced so the catalog can be corrected from them.
           cmp build/craft-components/dist/catalog.txt tools/craft-components/catalog.txt || { echo "::error::catalog.txt does not match the built packages"; tr ',' '\n' < build/craft-components/dist/catalog.txt; exit 1; }
+          python3 scripts/build-craft-components.py --verify-packages build/craft-components/dist
           rm -rf build/craft-packages
           mkdir -p build/craft-packages
           cp build/craft-components/dist/*.craftpkg build/craft-packages/
@@ -3222,7 +3257,7 @@ jobs:
   result:
     name: CI Result
     if: always()
-    needs: [release-rehearsal, image, changes, mooring, mooring-actual, docs-inventory, go-parity, frontend-parity, merge-conflict-markers, shell, frontend, frontend-test-types, frontend-test-shards, frontend-test, binary, go, go-test, go-race, go-race-backup, go-race-cli-shards, go-race-cli, cli-subprocess-race, go-race-api-template, go-race-api-shards, go-race-api, go-platforms, go-lint, go-shuffle, managed-environments, harness-pr, cli-command-smoke, onboarding-default-boots, pages-apps, playwright-pr, onboarding-journey, craft-packages-build, craft-packages]
+    needs: [release-rehearsal, image, changes, mooring, mooring-actual, docs-inventory, go-parity, frontend-parity, merge-conflict-markers, shell, frontend, frontend-test-types, frontend-test-shards, frontend-test, binary, go, go-test, go-race, go-race-backup, go-race-cli-shards, go-race-cli, cli-subprocess-race, go-race-api-template, go-race-api-shards, go-race-api, go-platforms, go-lint, go-shuffle, managed-environments, harness-pr, cli-command-smoke, onboarding-default-boots, pages-apps, playwright-pr, onboarding-journey, craft-package, craft-packages-build, craft-packages]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

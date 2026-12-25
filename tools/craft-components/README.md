@@ -84,8 +84,8 @@ trusts no package would turn Word and Sheet off for every instance that
 upgrades. There is no switch to skip the packages; the fix is to repair the
 recipe or to release from a tag whose recipe still builds.
 
-Every pull request that changes code runs the required `craft-packages-build`
-and `craft-packages` jobs of CI. They install and run both packages through the
+Every pull request that changes code runs the required `craft-package`,
+`craft-packages-build` and `craft-packages` jobs of CI. They build, install and run both packages through the
 server, and then open each editor through the real host in a browser: open,
 edit, save, reopen (`scripts/ci/craft-package-gate.sh`, "Browser gate" below).
 A package whose editor does not connect cannot be pinned.
@@ -100,7 +100,8 @@ and the CI jobs.
 A Word or Sheet package may be pinned in `tools/craft-components/catalog.txt` only
 when its editor works with the real host (#5362: packages that installed and passed
 every server check never connected in a browser). The required CI job
-`craft-packages-build` builds both packages and checks them against the catalog;
+`craft-packages-build` joins the packages, which `craft-package` builds one per job,
+and checks them against the catalog;
 `craft-packages` then runs `scripts/ci/craft-package-gate.sh` against the CI server
 binary: a throwaway server (own data directory, `HOME` and port) trusts exactly the
 built pins, the packages are
@@ -116,10 +117,13 @@ for byte. Any host refusal ("did not connect safely", "cannot be opened
 safely") fails at once. The spec types only once the editor has taken the keyboard
 (its canvas or its hidden text input has focus) and saves only once the host shows
 the edit: the editor handles keys on its next frame, so on a slow runner keys sent
-earlier were lost. Both jobs run with every code change: the host, server,
+earlier were lost. The jobs run with every code change: the host, server,
 install and route code the gate drives is spread over the tree;
 `scripts/ci/test_gates.py` proves that for every host file of the packaged editors
-(`test_gate_runs_when_the_host_changes`). The packages are
+(`test_gate_runs_when_the_host_changes`). Each application is built in a job of its
+own (`--application`); **Craft packages build** joins them (`--assemble`) and refuses a
+missing or repeated package, one from another commit and any pin other than the
+committed one. The packages are
 cached by the hash of the recipe inputs (this directory, the build scripts,
 `mooring/build-tools.json`, `scripts/check-craft-packages.sh` and the Rust pin)
 and rebuilt exactly as the release builds them on a cache miss, or when `plan.py`'s

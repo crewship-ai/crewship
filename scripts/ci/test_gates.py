@@ -407,7 +407,7 @@ class GateTests(unittest.TestCase):
     ]
 
     def test_craft_gate_runs_with_every_code_change(self):
-        self.assertEqual(CRAFT, {'craft-packages-build', 'craft-packages'})
+        self.assertEqual(CRAFT, {'craft-package', 'craft-packages-build', 'craft-packages'})
         for path in self.GATE_PATHS:
             self.assertTrue(classify([path])['code'], path)
         # A host-only change is code: both jobs must succeed although nothing is rebuilt.

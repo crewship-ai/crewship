@@ -1162,14 +1162,39 @@ class WorkflowContracts(unittest.TestCase):
         for source in ('scripts/ci/plan.py', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py'):
             self.assertNotRegex((ROOT / source).read_text(), r'\bverdict\.py\b|\b(?:from|import) [^\n]*\bverdict\b')
 
-        build, browser = jobs['craft-packages-build']['steps'], jobs['craft-packages']['steps']
-        cache, = [s for s in build if s.get('id') == 'packages']
+        # One application per job; the build check still waits for all of them and fails closed with them.
+        package = jobs['craft-package']
+        self.assertEqual(package['if'], "needs.changes.outputs.code == 'true'")
+        self.assertIn('craft-package', jobs['craft-packages-build']['needs'])
+        self.assertIn('craft-packages-build', jobs['craft-packages']['needs'])
+        self.assertEqual(jobs['craft-packages-build']['name'], 'Craft packages build')
+        self.assertEqual(jobs['craft-packages']['name'], 'Craft packages browser gate')
+        self.assertNotIn('continue-on-error', package)
+        self.assertIs(package['strategy']['fail-fast'], False)
+        recipe = json.loads((ROOT / 'tools/craft-components/components.json').read_text())
+        self.assertEqual(package['strategy']['matrix'], {'app': sorted(c['application'] for c in recipe['components'])})
+        parts, build, browser = (jobs[name]['steps'] for name in ('craft-package', 'craft-packages-build', 'craft-packages'))
+        # The packages travel under the commit's name and are assembled only under it.
+        handed, = [s for s in parts if s.get('uses', '').startswith('actions/upload-artifact@')]
+        self.assertEqual(handed['with']['name'], 'craft-package-${{ matrix.app }}-${{ github.sha }}')
+        self.assertEqual(handed['with']['if-no-files-found'], 'error')
+        self.assertNotIn('if', handed)
+        collected, = [s for s in build if s.get('uses', '').startswith('actions/download-artifact@')]
+        self.assertEqual(collected['with'], {'pattern': 'craft-package-*', 'path': 'build/craft-parts'})
+        shared, = [s for s in build if s.get('uses', '').startswith('actions/upload-artifact@')]
+        taken = [s for s in browser if s.get('uses', '').startswith('actions/download-artifact@')]
+        self.assertIn(shared['with']['name'], [s['with']['name'] for s in taken])
+        cache, = [s for s in parts if s.get('id') == 'packages']
+        self.assertIn('${{ matrix.app }}', cache['with']['key'])
         self.assertTrue(cache['uses'].startswith('actions/cache@'))
         self.assertNotIn('restore-keys', cache['with'])
         rebuild = "steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'"
         for steps, command, condition in [
-            (build, 'rustup toolchain install', rebuild),
-            (build, 'python3 scripts/build-craft-components.py', rebuild),
+            (parts, 'rustup toolchain install', rebuild),
+            (parts, 'python3 scripts/build-craft-components.py --application', rebuild),
+            (build, 'python3 -m unittest scripts/test_build_craft_components.py', None),
+            (build, '--assemble build/craft-parts --source-sha "$GITHUB_SHA"', None),
+            (build, '--verify-packages build/craft-components/dist', None),
             (build, 'cmp build/craft-components/dist/catalog.txt', None),
             (build, 'bash scripts/check-craft-packages.sh', None),
             (build, '-run ReleaseCraftPackages', None),

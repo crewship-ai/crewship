@@ -35,6 +35,8 @@ CANDIDATE_OUTPUT = ROOT / 'build/craft-candidate'
 PREVIEW = RECIPE / 'preview'
 PREVIEW_OUTPUT = ROOT / 'build/craft-preview'
 OUTPUT = ROOT / 'build/craft-components/dist'
+# One directory per release application built on its own (--application, --assemble).
+PARTS = ROOT / 'build/craft-parts'
 # The pins this recipe is expected to produce. A build that produces others
 # fails: the recipe changed without its pins, or the build is not
 # reproducible. Reviewers see a pin change in the diff.
@@ -679,6 +681,49 @@ def build(rust_bin, keep, build_dir=None, out=None, update_expected=False):
     check_expected(catalog, update_expected)
 
 
+def one_application(recipe, app):
+    selected = [c for c in recipe['components'] if c['application'] == app]
+    if len(selected) != 1:
+        raise ValueError('unknown application: ' + app)
+    return dict(recipe, components=selected)
+
+
+def build_application(rust_bin, app):
+    """One application of the release recipe, checked against its own pin."""
+    # The build root stays the release one, so the package is byte for byte the one a full build writes.
+    catalog = build_packages(rust_bin, None, None, PARTS / app, one_application(load_recipe(), app), RECIPE)
+    if catalog.strip() not in EXPECTED.read_text().strip().split(','):
+        raise SystemExit(f'{app}: the build produced a pin that {EXPECTED} does not hold:\n  built: {catalog.strip()}')
+
+
+def part_name(app, source_sha):
+    """The directory and CI artifact that carry one application built from a Crewship commit."""
+    return f'craft-package-{app}-{source_sha}'
+
+
+def assemble(parts, source_sha, out=None):
+    """Join the applications built on their own into the release set. It takes exactly one part per
+    application, each built from source_sha, and the pins the committed catalog holds."""
+    if not HEX40.fullmatch(source_sha):
+        raise ValueError('--source-sha must be a full commit id')
+    recipe = load_recipe()
+    names = {part_name(c['application'], source_sha): c['application'] for c in recipe['components']}
+    found = {p.name for p in parts.iterdir()}
+    if found != names.keys():
+        raise ValueError(f'parts do not match the recipe: missing {sorted(names.keys() - found)}, unexpected {sorted(found - names.keys())}')
+    for name, app in names.items():
+        package_manifests(parts / name, one_application(recipe, app))
+    out = Path(out).resolve() if out else mooring.confined(OUTPUT)
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    for name, app in names.items():
+        shutil.copyfile(parts / name / asset_name(app), out / asset_name(app))
+    catalog = write_catalog(out, recipe, package_manifests(out, recipe))
+    check_expected(catalog)
+    return catalog
+
+
 def build_packages(rust_bin, keep, build_dir, out, recipe, directory):
     config = json.loads((ROOT / 'mooring/build-tools.json').read_text())
     cargo, env, rustc_version = rust_env(rust_bin, recipe['rust_version'], recipe['targets'])
@@ -745,21 +790,12 @@ def candidate_recipe():
 
 
 def build_candidate(rust_bin, app):
-    recipe = candidate_recipe()
-    selected = [c for c in recipe['components'] if c['application'] == app]
-    if len(selected) != 1:
-        raise ValueError('unknown candidate application')
     # Preserve the release build root so remapped source paths stay identical.
-    build_packages(rust_bin, None, None, CANDIDATE_OUTPUT / app,
-                   dict(recipe, components=selected), CANDIDATE)
+    build_packages(rust_bin, None, None, CANDIDATE_OUTPUT / app, one_application(candidate_recipe(), app), CANDIDATE)
 
 
 def build_preview(rust_bin, app):
-    recipe = load_recipe(PREVIEW)
-    selected = [c for c in recipe['components'] if c['application'] == app]
-    if len(selected) != 1:
-        raise ValueError('unknown preview application')
-    build_packages(rust_bin, None, None, PREVIEW_OUTPUT / app, dict(recipe, components=selected), PREVIEW)
+    build_packages(rust_bin, None, None, PREVIEW_OUTPUT / app, one_application(load_recipe(PREVIEW), app), PREVIEW)
 
 
 def package_manifests(directory, recipe, metadata=()):
@@ -816,11 +852,21 @@ if __name__ == '__main__':
     parser.add_argument('--out', help='package directory (default build/craft-components/dist)')
     parser.add_argument('--update-catalog', action='store_true', help='write the produced pins to ' + str(EXPECTED.relative_to(ROOT)))
     candidates = parser.add_mutually_exclusive_group()
+    candidates.add_argument('--application', choices=APPLICATIONS, help='build one application of the release recipe into ' + str(PARTS.relative_to(ROOT)))
+    candidates.add_argument('--assemble', type=Path, metavar='PARTS', help='join the applications built with --application into the release set')
     candidates.add_argument('--candidate-app', choices=APPLICATIONS)
     candidates.add_argument('--preview-app', choices=PREVIEW_APPLICATIONS)
     candidates.add_argument('--assemble-candidate', action='store_true')
     candidates.add_argument('--verify-packages', type=Path, help='verify both catalogs and all package manifests before installation')
+    parser.add_argument('--source-sha', help='with --assemble: the commit every part must be built from')
     args = parser.parse_args()
+    if bool(args.assemble) != bool(args.source_sha):
+        parser.error('--assemble and --source-sha belong together')
+    if args.assemble:
+        if args.update_catalog or args.out or args.keep or args.build_dir or args.rust_bin:
+            parser.error('assembly takes only the parts and their commit')
+        print('catalog: ' + assemble(args.assemble, args.source_sha).strip())
+        raise SystemExit(0)
     if args.verify_packages:
         if args.update_catalog or args.out or args.keep or args.build_dir or args.rust_bin:
             parser.error('package verification takes only the package directory')
@@ -828,10 +874,12 @@ if __name__ == '__main__':
         raise SystemExit(0)
     if not args.assemble_candidate and not args.rust_bin:
         parser.error('--rust-bin is required to build packages')
-    if args.candidate_app or args.assemble_candidate or args.preview_app:
+    if args.application or args.candidate_app or args.assemble_candidate or args.preview_app:
         if args.update_catalog or args.out or args.keep or args.build_dir:
-            parser.error('candidate and preview packages use a separate fixed output directory')
-        if args.assemble_candidate:
+            parser.error('single applications, candidate and preview packages use a separate fixed output directory')
+        if args.application:
+            build_application(args.rust_bin, args.application)
+        elif args.assemble_candidate:
             print(assemble_candidate(CANDIDATE_OUTPUT / 'dist').strip())
         elif args.preview_app:
             build_preview(args.rust_bin, args.preview_app)
