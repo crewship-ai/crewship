@@ -37,9 +37,9 @@ func init() {
 }
 
 type comparisonCase struct {
-	ID       string                     `json:"id"`
-	Inputs   map[string]json.RawMessage `json:"inputs"`
-	Expected *string                    `json:"expected_output"`
+	ID       string                     `json:"id" yaml:"id"`
+	Inputs   map[string]json.RawMessage `json:"inputs" yaml:"inputs"`
+	Expected *string                    `json:"expected_output" yaml:"expected_output"`
 }
 
 type comparisonRow struct {
@@ -57,13 +57,13 @@ type comparisonRow struct {
 // key without an ID means the server may have received the POST.
 type comparisonState struct {
 	syncFile    func(*os.File) error
-	Fingerprint string               `json:"fingerprint"`
-	Batch       string               `json:"batch"`
-	Jobs        []comparisonDispatch `json:"jobs"`
+	Fingerprint string               `json:"fingerprint" yaml:"fingerprint"`
+	Batch       string               `json:"batch" yaml:"batch"`
+	Jobs        []comparisonDispatch `json:"jobs" yaml:"jobs"`
 }
 type comparisonDispatch struct {
-	Key string `json:"key"`
-	ID  string `json:"run_id"`
+	Key string `json:"key" yaml:"key"`
+	ID  string `json:"run_id" yaml:"run_id"`
 }
 
 func (s *comparisonState) save(path string, first bool) error {
@@ -202,8 +202,8 @@ func runRoutineCompare(cmd *cobra.Command, args []string) error {
 	hashes := map[int]string{}
 	for _, v := range []int{left, right} {
 		var archive struct {
-			Version int    `json:"version"`
-			Hash    string `json:"definition_hash"`
+			Version int    `json:"version" yaml:"version"`
+			Hash    string `json:"definition_hash" yaml:"definition_hash"`
 		}
 		if err = comparisonGet(c, routine+"/versions/"+strconv.Itoa(v), &archive); err != nil {
 			return fmt.Errorf("load archived version %d: %w", v, err)
@@ -281,8 +281,8 @@ func (s *comparisonState) dispatch(c *cli.Client, path, routine string, i int, t
 	}
 	if job.Key != "" {
 		var records []struct {
-			ID  string `json:"id"`
-			Key string `json:"idempotency_key"`
+			ID  string `json:"id" yaml:"id"`
+			Key string `json:"idempotency_key" yaml:"idempotency_key"`
 		}
 		if err := comparisonGet(c, routine+"/run-records?limit=500", &records); err != nil {
 			return fmt.Errorf("cannot check History. Repeat with the same --state: %w", err)
@@ -309,9 +309,9 @@ func (s *comparisonState) dispatch(c *cli.Client, path, routine string, i int, t
 		if err == nil {
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				var ack struct {
-					ID      string `json:"run_id"`
-					Status  string `json:"status"`
-					Pending string `json:"pending_id"`
+					ID      string `json:"run_id" yaml:"run_id"`
+					Status  string `json:"status" yaml:"status"`
+					Pending string `json:"pending_id" yaml:"pending_id"`
 				}
 				if cli.ReadJSON(resp, &ack) == nil {
 					if ack.ID == "" && ack.Status == "SCHEDULED" && ack.Pending != "" {
@@ -343,16 +343,16 @@ func (s *comparisonState) dispatch(c *cli.Client, path, routine string, i int, t
 func waitComparison(cmd *cobra.Command, c *cli.Client, base, ws, slug, key, hash string, expected *string, row *comparisonRow) error {
 	for {
 		var run struct {
-			ID        string   `json:"id"`
-			Workspace string   `json:"workspace_id"`
-			Slug      string   `json:"pipeline_slug"`
-			Version   int      `json:"pipeline_version"`
-			Hash      string   `json:"definition_hash"`
-			Key       string   `json:"idempotency_key"`
-			Status    string   `json:"status"`
-			Output    *string  `json:"output"`
-			Cost      *float64 `json:"cost_usd"`
-			Duration  *int64   `json:"duration_ms"`
+			ID        string   `json:"id" yaml:"id"`
+			Workspace string   `json:"workspace_id" yaml:"workspace_id"`
+			Slug      string   `json:"pipeline_slug" yaml:"pipeline_slug"`
+			Version   int      `json:"pipeline_version" yaml:"pipeline_version"`
+			Hash      string   `json:"definition_hash" yaml:"definition_hash"`
+			Key       string   `json:"idempotency_key" yaml:"idempotency_key"`
+			Status    string   `json:"status" yaml:"status"`
+			Output    *string  `json:"output" yaml:"output"`
+			Cost      *float64 `json:"cost_usd" yaml:"cost_usd"`
+			Duration  *int64   `json:"duration_ms" yaml:"duration_ms"`
 		}
 		if err := comparisonGet(c, base+"/pipeline-runs/"+url.PathEscape(row.RunID), &run); err != nil {
 			return fmt.Errorf("cannot read accepted run. Repeat with the same --state: %w", err)

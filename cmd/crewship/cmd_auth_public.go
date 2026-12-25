@@ -90,7 +90,7 @@ func postPublicAccount(cmd *cobra.Command, client *cli.Client, path string, body
 		resp.Body.Close()
 	case resp.StatusCode == expected:
 		var reply struct {
-			OK bool `json:"ok"`
+			OK bool `json:"ok" yaml:"ok"`
 		}
 		if err := cli.ReadJSON(resp, &reply); err != nil || !reply.OK {
 			return errors.New("account request could not be confirmed")
