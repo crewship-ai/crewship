@@ -871,9 +871,11 @@ var pipelineRunCmd = &cobra.Command{
 			WaitpointToken string            `json:"waitpoint_token" yaml:"waitpoint_token"`
 			CurrentStep    string            `json:"current_step" yaml:"current_step"`
 			// Deferred-dispatch receipt (delay/debounce path).
-			PendingID string `json:"pending_id" yaml:"pending_id"`
-			FireAt    string `json:"fire_at" yaml:"fire_at"`
-			Coalesced bool   `json:"coalesced" yaml:"coalesced"`
+			PendingID     string `json:"pending_id" yaml:"pending_id"`
+			FireAt        string `json:"fire_at" yaml:"fire_at"`
+			Coalesced     bool   `json:"coalesced" yaml:"coalesced"`
+			PinnedVersion *int   `json:"pinned_version,omitempty" yaml:"pinned_version,omitempty"`
+			Priority      *int   `json:"priority,omitempty" yaml:"priority,omitempty"`
 			// Queued: an immediate start accepted into the deferred queue
 			// because its concurrency slot was full (Reason
 			// "concurrency_limit").
