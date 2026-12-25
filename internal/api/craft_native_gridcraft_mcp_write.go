@@ -320,14 +320,7 @@ func (m *craftNativeAgentManager) saveGridCraftMCPWrite(ctx, active context.Cont
 	var notes craftsession.SnapshotNotes
 	var told []string
 	apply := func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
-		candidate, err := gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan, &notes)
-		if err == nil {
-			told, err = gridCraftEntries(ctx, candidate, call, plan.address)
-		}
-		if err != nil {
-			return nil, err
-		}
-		return candidate, nil
+		return gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan, &notes, &told)
 	}
 	if structural != nil {
 		apply = func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
@@ -566,9 +559,14 @@ func gridCraftMCPMatchingJSON(left, right []byte) bool {
 	return errA == nil && errB == nil && bytes.Equal(a, b)
 }
 
-func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.HostedWriter, closeSession func(), base []byte, call gridCraftMCPToolCall, plan gridCraftMCPPreparedWrite, notes *craftsession.SnapshotNotes) ([]byte, error) {
+func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.HostedWriter, closeSession func(), base []byte, call gridCraftMCPToolCall, plan gridCraftMCPPreparedWrite, notes *craftsession.SnapshotNotes, told *[]string) ([]byte, error) {
 	candidate, err := gridCraftMCPRunAndSnapshot(ctx, session, closeSession, call, plan, notes)
 	if err != nil {
+		return nil, err
+	}
+	// Before the package check: a date read the wrong way can also fail that
+	// one, for the format it brings, and this reason says what to send.
+	if *told, err = gridCraftEntries(ctx, candidate, call, plan.address); err != nil {
 		return nil, err
 	}
 	var edits craftWorkbookEdits
