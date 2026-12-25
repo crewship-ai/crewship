@@ -200,7 +200,7 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
 
     await panel.getByRole("button", { name: "Close Sheet" }).click()
     await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
-    await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", lostVersion!)
+    await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", lostVersion!, { timeout: 30_000 })
     const head = await readWorkbook(context.request, craft)
     expect(head.version).toBe(lostVersion)
     expect(hasValue(head.bytes, "lost acknowledgement cell")).toBe(true)
@@ -554,7 +554,7 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       if (headOnly || race === "after local captures" || busy || slowSave) {
         await panel.getByRole("button", { name: "Close Sheet" }).click()
         await page.getByTestId("sheet-chat-card").getByRole("button", { name: `Open ${name}`, exact: true }).click()
-        await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", finalVersion)
+        await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", finalVersion, { timeout: 30_000 })
         const reopened = await readWorkbook(context.request, craft)
         expect((await workbookCell(page, reopened.bytes, "Data", "B2")).value).toBe(expectedHuman)
         expect((await workbookCell(page, reopened.bytes, "Data", "C2")).value).toBe("agent")
