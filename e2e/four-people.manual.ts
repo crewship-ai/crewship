@@ -11,6 +11,7 @@
 import { test as base, expect, type Page } from "@playwright/test"
 import { randomUUID } from "node:crypto"
 import { mkdir, writeFile } from "node:fs/promises"
+import { throwawayRefusal } from "./throwaway-guard"
 import { loginStorageState } from "./acceptance/prd/auth"
 import { APPLICATIONS, NativePage } from "./acceptance/prd/craft-lease/native"
 import { lockButton, lockControls } from "./acceptance/prd/craft-session/frame"
@@ -33,6 +34,10 @@ const test = base.extend<{ scenario: Scenario }, { people: Person[] }>({
   people: [async ({ browser }, provide) => {
     if (required("COLLAB_FOUR_TEST") !== "1") throw new Error("Explicit test opt-in required")
     const { origin } = target("four")
+    if (process.env.COLLAB_THROWAWAY_NAME) {
+      const refusal = throwawayRefusal(process.env, origin, [])
+      if (refusal) throw new Error(refusal)
+    }
     const accounts = ["OWNER", "EDITOR1", "EDITOR2", "EDITOR3"].map(role => ({
       email: required("COLLAB_" + role + "_EMAIL"),
       password: required("COLLAB_" + role + "_PASSWORD"),
@@ -109,7 +114,7 @@ async function position(page: Page, index: number) {
 }
 
 test("Docs shares four carets, converges and enforces revocation", async ({ scenario }) => {
-  const { people, id, url, measure, shots } = scenario
+  const { people, id, ws, url, measure, shots } = scenario
   const owner = people[0].page
   const disconnected = people[3].page
   const initial = ["TEST", "TEST online", "TEST offline", "TEST fourth"]
@@ -117,13 +122,13 @@ test("Docs shares four carets, converges and enforces revocation", async ({ scen
     type: "paragraph", attrs: { id: "p" + (i + 1) }, content: [{ type: "text", text }],
   }))
   const init = await owner.request.post(url("/document/initialize"), {
-    data: { id: randomUUID(), schema: 4, page_id: id, body: { type: "doc", content } },
+    data: { id: randomUUID(), schema: 5, page_id: id, body: { type: "doc", content } },
   })
-  expect(init.ok()).toBe(true)
+  expect(init.status(), "Initialize TEST document " + (init.ok() ? "" : (await init.json()).error)).toBe(200)
   const views = () => Promise.all(people.map(p => blocks(p.page).allTextContents()))
   await measure("presence", async () => {
     await Promise.all(people.map(async ({ page }, i) => {
-      await page.goto("/artifacts/" + id)
+      await page.goto("/artifacts/" + id + "?" + new URLSearchParams({ workspace_id: ws }))
       await expect(editor(page)).toBeEditable()
       await expect(page.locator("button[data-status]")).toHaveAttribute("data-status", /^(live|saved)$/)
       await position(page, i)
