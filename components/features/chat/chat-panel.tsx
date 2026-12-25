@@ -601,6 +601,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // until the first send creates the row (#2898). That answer is what lets
   // the composer offer the first send — which still goes through
   // ensureSessionForSend, so nothing is sent on a pending or denied profile.
+  const [profileRetry, setProfileRetry] = useState(0)
   const [profileProbeSettled, setProfileProbeSettled] = useState(false)
   useEffect(() => {
     setVerifiedChatScope(null)
@@ -624,7 +625,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       if (profile.mode === "trusted" || profile.mode === "restricted") {executionProfileRef.current = profile.mode;setExecutionProfile(profile.mode);setSharedRestrictedChat(profile.mode === "restricted" && profile.audience === "group")}
     }).catch(() => {}).finally(() => { if (!controller.signal.aborted && currentChatReadScopeRef.current === chatReadScope) setProfileProbeSettled(true) })
     return () => controller.abort()
-  }, [sessionId,workspaceId,currentUserId,chatReadScope,isDraft])
+  }, [sessionId,workspaceId,currentUserId,chatReadScope,isDraft,profileRetry])
 
   const [incompleteAuditScope, setIncompleteAuditScope] = useState<string>()
   const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, contextReport, queue } = useChat({
@@ -1695,6 +1696,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const docChip = docConsent.pageId && docConsent.version && workspaceId
     ? <CraftDocumentChip workspaceId={workspaceId} pageId={docConsent.pageId} version={docConsent.version} allowed={docConsent.allowed} checking={docAccess.checking} refusal={docAccess.refusal} sentWithConsent={sheetRunPage === docConsent.pageId} sending={isStreaming} stored={docAccess.editsOn !== undefined} onAllowedChange={value => { if (docAccess.editsOn === undefined) docConsent.setAllowed(value); else void agentEdits.set(docConsent.pageId!, value) }} />
     : null
+  const sheetAccessRetry = staleRetryPage && canChat && !isDraft && !historyDenied && !isStreaming &&
+    workspaceId && sessionId && currentUserId && profileProbeSettled && executionProfile === "pending"
+    ? <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span role="alert">We couldn’t check your access.</span>
+        <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={() => setProfileRetry(n => n + 1)}>Try again</Button>
+      </div>
+    : null
   const sheetChip = sheetForMessage && workspaceId
     ? <SheetMessageChip workspaceId={workspaceId} pageId={sheetForMessage} structuralEditsUnavailable={connectionStatus === "connected" && sheetAccess.structuralEditsUnavailable} allowed={sheetMessage.allowed} offline={Boolean(sheetStatus?.offlineText)} chosen={sheetMessage.chosen} blocked={sheetBlocked} checking={sheetAccess.checking || restoringSheetConsent} refusal={sheetAccess.refusal} warning={null} notice={sheetMessage.stale ? (savedRetryKey ? "The Sheet changed. Turn Allow agent edits on again, then send the saved message again." : SHEET_CONSENT_STALE_NOTICE) : null} seen={sheetTarget ? null : sheetAccess.seen} sending={isStreaming}
         standing={sheetDefaultAllowed} stored={sheetAccess.editsOn !== undefined} onAllowedChange={setSheetAllowed} onRemove={() => { sheetMessage.setAllowed(false); setSheetDetached(sheetForMessage); setPhonePick(null); focusComposer() }} /> : null
@@ -2538,7 +2546,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         aboveComposer={<>
           {prepareProjectInputs}
           {executionProfile === "restricted" && currentUserId && sessionId && workspaceId && <ProjectInputPicker key={projectInputScope} userId={currentUserId} chatId={sessionId} workspaceId={workspaceId} selected={selectedProjectInputs} onChange={changeProjectInputs} disabled={isStreaming} refreshKey={turns.length * 2 + Number(isStreaming)} />}
-          {pageContextChip}{proposalChip}{artifactStrip}{sheetLinks}{sheetFileRows}{sheetChip}{docChip}{offer.chip}{resultAction}
+          {pageContextChip}{proposalChip}{artifactStrip}{sheetLinks}{sheetFileRows}{sheetAccessRetry}{sheetChip}{docChip}{offer.chip}{resultAction}
           <FollowUps prompts={[]} onPick={handleSuggestionClick} forms={askFormList} onPickForm={handleFormClick} disabled={creatingSession}
             show={canChat && !isStreaming && !hasStagedAttachment && turns.length > 0 && turns[turns.length - 1].role === "assistant"} />
         </>}
@@ -2673,7 +2681,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             {artifactStrip}
             {sheetLinks}
             {sheetFileRows}
-            {sheetChip}{docChip}{offer.chip}{resultAction}
+            {sheetAccessRetry}{sheetChip}{docChip}{offer.chip}{resultAction}
             {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && <RunPreflight key={chatReadScope} chatId={sessionId} workspaceId={workspaceId} userId={currentUserId} enabled />}
           </div>
           {canChat ? <ChatComposer documentDraftRef={documentDraftRef}
@@ -2822,7 +2830,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         {artifactStrip}
         {sheetLinks}
         {sheetFileRows}
-        {sheetChip}{docChip}{offer.chip}{resultAction}
+        {sheetAccessRetry}{sheetChip}{docChip}{offer.chip}{resultAction}
         {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && <RunPreflight key={chatReadScope} chatId={sessionId} workspaceId={workspaceId} userId={currentUserId} enabled />}
         {canChat ? <ChatComposer documentDraftRef={documentDraftRef}
           agentId={agentId}

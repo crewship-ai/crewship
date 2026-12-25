@@ -549,10 +549,11 @@ describe("on a phone, where no Sheet is open beside the chat", () => {
     expect(chat.sendMessage.mock.calls[0][1]).toEqual({ open_document: { page_id: "pg_1", format: "xlsx", version: 12, view: "viewing" } })
   })
 
+  const staleSheetNote = () => ({ id: "notrun-m1", role: "system", parts: [], timestamp: new Date(), metadata: { reason: "consent_stale", artifact_refs: [{ page_id: "pg_1", version: "2" }] } })
+
   it.each([true, false])("spends a reviewed mobile Sheet only on accepted Send again (%s)", async accepted => {
     phone.value = true; refs.value = listed; access.value = seen
-    const note = { id: "notrun-m1", role: "system", parts: [], timestamp: new Date(), metadata: { reason: "consent_stale", artifact_refs: [{ page_id: "pg_1", version: "2" }] } }
-    chat.turns.push(note)
+    chat.turns.push(staleSheetNote())
     let finish!: (ok: boolean) => void
     chat.resendNotRun.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const fetch = global.fetch
@@ -573,6 +574,35 @@ describe("on a phone, where no Sheet is open beside the chat", () => {
       await act(async () => finish(accepted))
       expect(Boolean(screen.queryByRole("group", { name: "Sheet for this message" }))).toBe(!accepted)
       if (accepted) { send(); expect(chat.sendMessage.mock.calls[0][1]).toBeUndefined() }
+    } finally { global.fetch = fetch; chat.turns.pop() }
+  })
+
+  it.each(["503", "network"])("retries a failed profile check (%s) before offering Sheet review", async failure => {
+    phone.value = true; refs.value = listed; access.value = seen
+    chat.turns.push(staleSheetNote())
+    const fetch = global.fetch
+    let checks = 0
+    let verify!: (response: Response) => void
+    const profile = new Promise<Response>(resolve => { verify = resolve })
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).includes("/execution-profile")) return fetch(input, init)
+      if (++checks > 1) return profile
+      if (failure === "network") throw new TypeError("offline")
+      return new Response(null, { status: 503 })
+    }) as typeof global.fetch
+    try {
+      render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+      const review = () => screen.queryByRole("button", { name: "Review Sheet" })
+      expect(await screen.findByText("We couldn’t check your access.")).toBeVisible()
+      expect(review()).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+      await waitFor(() => expect(checks).toBe(2))
+      expect(review()).toBeNull()
+      expect(screen.queryByRole("switch")).toBeNull()
+      await act(async () => verify(json({ mode: "trusted" })))
+      fireEvent.click(await screen.findByRole("button", { name: "Review Sheet" }))
+      expect(await screen.findByRole("switch", { name: /Allow agent edits/ })).toBeVisible()
+      expect(screen.queryByText("We couldn’t check your access.")).toBeNull()
     } finally { global.fetch = fetch; chat.turns.pop() }
   })
 
