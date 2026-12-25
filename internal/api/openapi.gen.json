@@ -152745,6 +152745,27 @@
             }
           },
           {
+            "description": "Limit sharing choices to this workspace user ID. Requires recipient_options=1.",
+            "in": "query",
+            "name": "recipient_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Set to 1 to request sharing choices. Without recipient_id, only callers allowed to view member access receive the directory-wide list.",
+            "in": "query",
+            "name": "recipient_options",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "description": "Workspace ID or slug.",
             "in": "header",
             "name": "X-Workspace-ID",
@@ -152891,6 +152912,20 @@
                     },
                     "folder": {
                       "type": "string"
+                    },
+                    "recipient_levels": {
+                      "additionalProperties": {
+                        "items": {
+                          "enum": [
+                            "read",
+                            "write"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "description": "Available sharing levels by user ID. An empty array means no level is available. The map is omitted when no options were requested, visible or found.",
+                      "type": "object"
                     }
                   },
                   "required": [
@@ -188562,6 +188597,27 @@
             }
           },
           {
+            "description": "Limit sharing choices to this workspace user ID. Requires recipient_options=1.",
+            "in": "query",
+            "name": "recipient_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Set to 1 to request sharing choices. Without recipient_id, only callers allowed to view member access receive the directory-wide list.",
+            "in": "query",
+            "name": "recipient_options",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "description": "Workspace ID or slug.",
             "in": "header",
             "name": "X-Workspace-ID",
@@ -188659,6 +188715,21 @@
                     },
                     "page": {
                       "type": "string"
+                    },
+                    "recipient_levels": {
+                      "additionalProperties": {
+                        "items": {
+                          "enum": [
+                            "read",
+                            "comment",
+                            "write"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "description": "Available sharing levels by user ID. An empty array means no level is available. The map is omitted when no options were requested, visible or found.",
+                      "type": "object"
                     }
                   },
                   "type": "object"
@@ -188720,6 +188791,24 @@
               }
             },
             "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           }
         },
         "security": [

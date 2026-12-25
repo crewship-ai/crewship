@@ -1,1 +1,1 @@
-Sharing now shows which levels each person can use, explains read-only Apps to guests and checks access again after an uncertain change. Use `page grant --user ID --level read --replace` to replace and verify a direct grant.
+Sharing now shows which levels each person can use, explains read-only Apps to guests and checks access again after an uncertain change. Use `page grant <slug> --user ID --level read --replace` to replace and verify a direct grant.

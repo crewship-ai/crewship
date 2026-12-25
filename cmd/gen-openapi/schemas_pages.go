@@ -1,5 +1,7 @@
 package main
 
+import "maps"
+
 // pagesSchemaCatalog describes the /api/v1/pages surface — docs/specs/pages.md
 // §11 (the routes), §11b (the wire decisions), §4 (freshness) and §7
 // (permissions).
@@ -511,6 +513,25 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 	archiveRequest, archiveResponse, folderReview := pageManagementSchemas(accessSubject)
 	page["required"] = []string{"created_by_test", "archived"}
 	pageRow["required"] = []string{"created_by_test", "archived"}
+	// Only the two reads can return recipient choices. Mutations share the base schemas.
+	sharingRead := func(base map[string]any, levels ...string) DomainSchema {
+		response := maps.Clone(base)
+		props := maps.Clone(base["properties"].(map[string]any))
+		props["recipient_levels"] = map[string]any{
+			"type": "object", "description": "Available sharing levels by user ID. An empty array means no level is available. The map is omitted when no options were requested, visible or found.",
+			"additionalProperties": arr(map[string]any{"type": "string", "enum": levels}),
+		}
+		response["properties"] = props
+		return DomainSchema{Response: response, Parameters: []map[string]any{
+			{"name": "recipient_options", "in": "query", "required": false,
+				"description": "Set to 1 to request sharing choices. Without recipient_id, only callers allowed to view member access receive the directory-wide list.",
+				"schema":      map[string]any{"type": "string", "enum": []string{"1"}}},
+			{"name": "recipient_id", "in": "query", "required": false,
+				"description": "Limit sharing choices to this workspace user ID. Requires recipient_options=1.",
+				"schema":      str()},
+		}}
+	}
+
 	return map[string]DomainSchema{
 		"POST /api/v1/pages/{slug}/archive":        {Request: archiveRequest, RequestRequired: true, Response: archiveResponse},
 		"POST /api/v1/pages/{slug}/archive/delete": pageArchiveDeleteSchema(),
@@ -529,7 +550,7 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 			// rather than leaving a client to guess at an empty object.
 			Response: obj(map[string]any{}),
 		},
-		"GET /api/v1/pages/{slug}/grants": {Response: grantsResponse},
+		"GET /api/v1/pages/{slug}/grants": sharingRead(grantsResponse, "read", "comment", "write"),
 		"PUT /api/v1/pages/{slug}/grants": {
 			Request: obj(map[string]any{
 				"subject_type": map[string]any{"type": "string", "enum": []string{"user", "crew", "agent", "workspace"}},
@@ -607,7 +628,7 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 			RequestRequired: true,
 			Response:        folderPages,
 		},
-		"GET /api/v1/page-folders/{slug}/acl": {Response: folderACL},
+		"GET /api/v1/page-folders/{slug}/acl": sharingRead(folderACL, "read", "write"),
 		"PUT /api/v1/page-folders/{slug}/acl": {
 			Request: obj(map[string]any{
 				"subject_type": map[string]any{"type": "string", "enum": []string{"user", "crew", "workspace"}, "description": "`agent` is refused with 400."},
