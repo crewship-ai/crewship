@@ -93,9 +93,10 @@ type pageGrantWire struct {
 // it changed would leave the CLI guessing at the resulting state, and the
 // resulting state is the only thing an operator is deciding about.
 type pageGrantsWire struct {
-	Page    string          `json:"page"`
-	Grants  []pageGrantWire `json:"grants"`
-	Changed int             `json:"changed,omitempty"`
+	RecipientLevels map[string][]string `json:"recipient_levels,omitempty"`
+	Page            string              `json:"page"`
+	Grants          []pageGrantWire     `json:"grants"`
+	Changed         int                 `json:"changed,omitempty"`
 	// CanDelegateAgentEdit is whether the CALLER may grant an agent write
 	// (R71 §0.14/1: the page owner only), so a client hides the choice from
 	// everyone the server would refuse rather than offering it.
@@ -159,6 +160,14 @@ func (h *PageHandler) ListGrants(w http.ResponseWriter, r *http.Request) {
 	out, ok := h.grantsDocument(w, r, wsID, rec, 0)
 	if !ok {
 		return
+	}
+	if r.URL.Query().Get("recipient_options") == "1" {
+		levels, err := h.recipientLevels(r.Context(), read.tx, wsID, rec, "")
+		if err != nil {
+			replyInternalError(w, h.logger, "load sharing choices", err)
+			return
+		}
+		out.RecipientLevels = levels
 	}
 	if !h.finishMetadataRead(w, r, read) {
 		return
@@ -329,16 +338,14 @@ func (h *PageHandler) PutGrant(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// A Guest only ever views: any other level would be stored, listed and
-	// believed while reaching nothing, so it is refused in a sentence.
-	if req.SubjectType == pageSubjectUser && req.Level != pageGrantRead {
-		var guest bool
-		if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM workspace_members WHERE user_id=? AND access_mode='restricted')`, subjectID).Scan(&guest); err != nil {
-			replyInternalError(w, h.logger, "resolve guest grant subject", err)
+	if req.SubjectType == pageSubjectUser {
+		allowed, err := h.recipientCanReceive(r.Context(), tx, wsID, rec, subjectID, req.Level)
+		if err != nil {
+			replyInternalError(w, h.logger, "check grant level", err)
 			return
 		}
-		if guest {
-			replyError(w, http.StatusConflict, "a Guest can be given Read access only; Guests view what is shared with them and cannot comment or edit")
+		if !allowed {
+			replyError(w, http.StatusConflict, "This person cannot use that access level. Guests can only view a shared version.")
 			return
 		}
 	}

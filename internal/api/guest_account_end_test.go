@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -215,6 +216,11 @@ func TestFolderACLRefusesGuests(t *testing.T) {
 	seedGuest(t, f, "visitor")
 	mustExec(t, f.db, `INSERT INTO crews(id,workspace_id,name,slug) VALUES('guest-folder-crew','ws-old','Crew','guest-folder-crew')`)
 	mustExec(t, f.db, `INSERT INTO page_folders(id,workspace_id,slug,name,owner_crew_id,created_at,updated_at) VALUES('guest-folder','ws-old','guest-folder','Folder','guest-folder-crew',datetime('now'),datetime('now'))`)
+	options := f.do(f.boss, "GET", "/api/v1/page-folders/guest-folder/acl?workspace_id=ws-old&recipient_options=1", "")
+	var doc pageFolderACLDocument
+	if options.Code != 200 || json.Unmarshal(options.Body.Bytes(), &doc) != nil || len(doc.RecipientLevels["visitor"]) != 0 || len(doc.RecipientLevels["wsadmin"]) != 2 {
+		t.Fatalf("folder choices: %d %s", options.Code, options.Body)
+	}
 	rr := f.do(f.boss, "PUT", "/api/v1/page-folders/guest-folder/acl?workspace_id=ws-old", `{"subject_type":"user","subject_id":"visitor","can_write":false}`)
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("folder ACL for a guest: HTTP %d %s, want 409", rr.Code, rr.Body)

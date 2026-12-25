@@ -266,3 +266,26 @@ func TestRestrictedSharedArtifactAdmission(t *testing.T) {
 		t.Error("revoked grant still admitted")
 	}
 }
+
+func TestGuestRecipientChoicesMatchAdmission(t *testing.T) {
+	m := guestArtifactMatrix(t)
+	path := "/api/v1/pages/matrix/grants"
+	read := func() map[string][]string {
+		t.Helper()
+		rr := m.do("author", "GET", path+"?recipient_options=1", "")
+		var doc pageGrantsWire
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &doc) != nil || strings.Contains(rr.Body.String(), "access_mode") {
+			t.Fatalf("choices: %d %s", rr.Code, rr.Body)
+		}
+		return doc.RecipientLevels
+	}
+	choices := read()
+	if !slices.Equal(choices["bystander"], []string{"read"}) || !slices.Contains(choices["member"], "comment") {
+		t.Fatalf("choices: %v", choices)
+	}
+	mustExec(t, m.f.db, `UPDATE artifact_version_heads SET shared_version=0 WHERE page_id=?`, m.page)
+	if len(read()["bystander"]) != 0 {
+		t.Fatal("offered an unpinned version")
+	}
+	wantCode(t, m.do("author", "PUT", path, `{"subject_type":"user","subject_id":"bystander","level":"read"}`), 409, "no shared pin")
+}
