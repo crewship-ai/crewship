@@ -434,14 +434,22 @@ answered the authenticated readiness probe and checked the Go authority.
 If the service goes down, a write can return HTTP 503 without confirmation.
 After recovery, check readiness and read the document again. For a lost
 `crewship doc patch` confirmation, retry the identical request with the same
-operation ID. On macOS a stale socket can block startup after a crash.
-Verify the old process has exited and the socket is unused before removing it.
+operation ID.
+
+After a Node crash, the service can reclaim an abandoned `service.sock` on
+Linux. On macOS it refuses to start if the socket still exists. After a Go
+crash, a leftover `authority.sock` blocks Crewship startup even on Linux.
+Before removing either socket, always verify that its process has exited
+and no other process is using the socket.
 
 Before an upgrade, [back up the workspace](/guides/backup#artifacts-in-a-backup)
 with the `pages` category. It includes document updates, checkpoints, receipts,
 comments and proposals. After restoring, configure the sockets and token again
-and check a known document with `crewship doc read`. Keep a compatible reader
-when rolling back. Older validators can reject newer snapshots.
+and check a known document with `crewship doc read`. Deploy the compatible
+Docs service before the new browser editor. On rollback, keep a reader that
+understands the Yjs position history in newer snapshots. Older validators
+can reject them. The service protocol and schema must still match the Go
+authority.
 
 To turn Docs off, stop the Node supervisor from restarting the service and
 send the service `SIGTERM` while Go is still running. Allow it to finish queued
