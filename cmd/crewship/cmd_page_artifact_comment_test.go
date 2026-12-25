@@ -60,3 +60,57 @@ func TestPageArtifactCommentInvalidInputAndAgentCannotFallBack(t *testing.T) {
 		})
 	}
 }
+
+func TestPageArtifactCommentOnlyConfirmsPendingTask(t *testing.T) {
+	guardCLIState(t)
+	for _, tc := range []struct {
+		name   string
+		code   int
+		data   string
+		queued bool
+	}{
+		{"pending", 201, `{"id":"c","version":3,"status":"pending"}`, true},
+		{"wrong version", 201, `{"id":"c","version":2,"status":"pending"}`, false},
+		{"missing id", 200, `{"version":3,"status":"pending"}`, false},
+		{"saved", 201, `{"id":"c","version":3,"status":"open"}`, false},
+		{"broken", 200, "{", false},
+		{"timeout", 408, `{"error":"private-body"}`, false},
+		{"error", 503, `{"error":"private-body"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := pageStub(t)
+			const path = "/api/v1/pages/demo/artifact/comments"
+			stub.OnPost(path, func(*http.Request, []byte) (int, []byte, string) { return tc.code, []byte(tc.data), "application/json" })
+			cmd := newPageArtifactCommand()
+			cmd.PersistentPreRun = rootCmd.PersistentPreRun
+			var stderr bytes.Buffer
+			cmd.SetErr(&stderr)
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetArgs([]string{"comment", "demo", "--version", "3", "--path", "index.html", "--selector", "#title", "--quote", "Title", "--text", "Change", "--send-to-agent"})
+			err := cmd.Execute()
+			if (err == nil) != tc.queued || strings.Contains(stderr.String(), "task queued") != tc.queued || strings.Contains(stderr.String(), "private-body") || len(stub.CallsFor("POST", path)) != 1 {
+				t.Fatalf("err=%v stderr=%s", err, stderr.String())
+			}
+		})
+	}
+}
+
+func TestPageArtifactCommentRetryKey(t *testing.T) {
+	stub := pageStub(t)
+	const path = "/api/v1/pages/demo/artifact/comments"
+	stub.OnPost(path, func(*http.Request, []byte) (int, []byte, string) { return 408, []byte("private-body"), "text/plain" })
+	cmd := newPageArtifactCommand()
+	cmd.PersistentPreRun = rootCmd.PersistentPreRun
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"comment", "demo", "--version", "3", "--path", "index.html", "--selector", "#title", "--quote", "Title", "--text", "Change", "--send-to-agent"})
+	err := cmd.Execute()
+	calls := stub.CallsFor("POST", path)
+	if len(calls) != 1 {
+		t.Fatalf("posts=%d", len(calls))
+	}
+	key := calls[0].Headers.Get("Idempotency-Key")
+	if key == "" || err == nil || !strings.Contains(err.Error(), "--idempotency-key "+key) {
+		t.Fatalf("no retry key: %v", err)
+	}
+}

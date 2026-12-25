@@ -328,10 +328,48 @@ func TestOneTimeStartConcurrentReplayAndConflict(t *testing.T) {
 	if got := check("OWNER", past, "", 202); !strings.Contains(got, "UNKNOWN") {
 		t.Fatalf("uncertain start: %s", got)
 	}
-	if _, err := h.db.ExecContext(t.Context(), `UPDATE pending_runs SET fired_run_id='run-done' WHERE id=?`, receipt.ID); err != nil {
-		t.Fatal(err)
-	}
+	seedFiredReceipt(t, h.db, receipt.ID, "run-done", user)
 	if got := check("OWNER", past, "", 200); !strings.Contains(got, "run-done") {
 		t.Fatalf("missing run link: %s", got)
+	}
+}
+
+func TestDelayedStartReplaysOriginalDeadline(t *testing.T) {
+	h, user, ws := newPipelineHandlerForCRUDTest(t)
+	h.SetRunner(&stubRunner{output: "unused"})
+	h.SetRunStore(pipeline.NewRunStore(h.db))
+	now := time.Now()
+	p, err := h.store.Save(t.Context(), pipeline.SaveInput{WorkspaceID: ws, Slug: "keyed", Name: "Keyed", DefinitionJSON: `{"name":"keyed","agentless":true,"steps":[]}`, LastTestRunAt: &now, LastTestRunPassed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(body string, want int) map[string]any {
+		t.Helper()
+		r := withWorkspaceUser(httptest.NewRequest("POST", "/run", strings.NewReader(body)), user, ws, "OWNER")
+		r.SetPathValue("slug", p.Slug)
+		r.Header.Set("Idempotency-Key", "same")
+		rr := httptest.NewRecorder()
+		h.Run(rr, r)
+		if rr.Code != want {
+			t.Fatalf("start: %d %s", rr.Code, rr.Body)
+		}
+		var receipt map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &receipt); err != nil {
+			t.Fatal(err)
+		}
+		return receipt
+	}
+	const original = `{"delay_seconds":90,"ttl_seconds":180}`
+	first := start(original, 202)
+	again := start(original, 202)
+	if first["pending_id"] == nil || !reflect.DeepEqual(first, again) || again["queued"] != nil {
+		t.Fatalf("receipts differ: %v / %v", first, again)
+	}
+	start(`{"delay_seconds":91,"ttl_seconds":180}`, 409)
+	start(`{"delay_seconds":90,"ttl_seconds":181}`, 409)
+	start(`{"delay_seconds":90,"ttl_seconds":180,"inputs":{"x":"other"}}`, 409)
+	rows, err := pipeline.NewPendingRunStore(h.db).DueRuns(t.Context(), now.Add(2*time.Minute), 10)
+	if err != nil || len(rows) != 1 || first["fire_at"] != rows[0].FireAt.Format(time.RFC3339Nano) {
+		t.Fatalf("rows=%d receipt=%v err=%v", len(rows), first, err)
 	}
 }

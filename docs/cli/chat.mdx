@@ -406,7 +406,7 @@ crewship chat edit c_abc123 -m "use the staging database, not prod"
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--agent <slug-or-id>` | from the chat | Override the chat's agent. |
-| `--idempotency-key <key>` | new per call | Repeat an earlier attempt without running it twice. |
+| `--idempotency-key <key>` | generated per attempt | Reuse the original target and revision for this key within 24 hours. |
 
 Sends `POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again`. Unlike
 `chat retry`, which sends a new turn, the server replaces the last answer and
@@ -421,7 +421,22 @@ follow it with `crewship chat stream <chat-id>`.
 | Outcome | Exit | `--format json` |
 | --- | --- | --- |
 | Accepted | `0` | `{"status":"accepted","kind":"answer_again","run_id":…,"superseded_message_ids":[…],"revision":…}` |
-| Refused | `1` | error envelope with the reason |
+| Refused | `1` | error envelope with the HTTP status |
+| Outcome unknown | `1` | recovery instructions |
+
+#### Recovering an uncertain answer or edit
+
+If `chat answer-again` or `chat edit-last` reports `chat outcome unknown`,
+inspect the chat first. To retry within 24 hours of the original attempt,
+repeat the identical command on the same machine with the same CLI config,
+server, workspace and account. Keep the same edit text and any explicit
+`--agent` or `--idempotency-key`. If you omitted the key, omit it again.
+The CLI reuses the saved key, message or turn, and revision even after you
+sign back in. It stops before submitting if it cannot verify your account.
+
+If the saved attempt no longer matches or the window has expired, inspect
+the chat history before proceeding. A different key starts a new attempt
+and can run the agent again.
 
 ### `chat edit-last <chat-id>`
 
@@ -429,7 +444,7 @@ follow it with `crewship chat stream <chat-id>`.
 | --- | --- | --- |
 | `-t`, `--text <text>` | (required) | The replacement text. |
 | `--agent <slug-or-id>` | from the chat | Override the chat's agent. |
-| `--idempotency-key <key>` | new per call | Repeat an earlier attempt without running it twice. |
+| `--idempotency-key <key>` | generated per attempt | Reuse the original target and revision for this key within 24 hours. |
 
 Sends `POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last` for your last
 message. The old message and its answer stay readable as an earlier version.
@@ -680,6 +695,16 @@ saved message's note names the full server; `--queue-if-busy` queues it.
 
 ```bash
 crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx
+```
+
+If the connection drops, repeat the start with the same agent, message,
+files and options. Copy the `--request-id` from the error. Keep that ID
+also when a message is still being sent (`409 in_progress`) or the server
+has created the chat but has no free slot (`429`). For example,
+if the ID was `cli-42ac`, retry the command above with
+
+```bash
+crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx --request-id cli-42ac
 ```
 
 ### `chat stop <chat-id>`

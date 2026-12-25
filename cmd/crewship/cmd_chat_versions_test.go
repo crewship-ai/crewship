@@ -41,6 +41,10 @@ type versionsServer struct {
 
 func (m *versionsServer) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/cli-token/validate" {
+			attemptTestIdentity(w, r)
+			return
+		}
 		raw, _ := io.ReadAll(r.Body)
 		m.mu.Lock()
 		m.calls = append(m.calls, versionsCall{r.Method, r.URL.Path, r.Header.Get("Idempotency-Key"), r.Header.Get("Content-Type"), raw})
@@ -97,6 +101,7 @@ func (m *versionsServer) call(method, suffix string) *versionsCall {
 
 func versionsSetup(t *testing.T) *versionsServer {
 	t.Helper()
+	t.Setenv("CREWSHIP_CONFIG", filepath.Join(t.TempDir(), "cli-config.yaml"))
 	m := &versionsServer{}
 	srv := httptest.NewServer(m.handler())
 	t.Cleanup(srv.Close)
@@ -570,4 +575,328 @@ func TestChatStartFormTemporaryInput(t *testing.T) {
 		t.Fatal("accepted a missing attachment")
 	}
 	checkTemp(0)
+}
+
+func TestChatStartUnconfirmedRequestID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+		data string
+		file bool
+	}{
+		{"sending", 409, `{"code":"in_progress","chat_id":"made","error":"private-body"}`, false},
+		{"capacity", 429, `{"code":"server_capacity","chat_id":"made","error":"private-body"}`, true},
+		{"missing state", 200, `{"chat_id":"abc"}`, false},
+		{"malformed", 200, "{", false},
+		{"upload", 502, `{"error":"private-body"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := versionsSetup(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/chats/start") {
+					m.handler()(w, r)
+					return
+				}
+				raw, _ := io.ReadAll(r.Body)
+				m.mu.Lock()
+				m.calls = append(m.calls, versionsCall{method: r.Method, path: r.URL.Path, body: raw})
+				m.mu.Unlock()
+				w.WriteHeader(tc.code)
+				_, _ = w.Write([]byte(tc.data))
+			}))
+			defer srv.Close()
+			cliCfg.Server = srv.URL
+			setFlag(t, chatStartCmd, "text", "private-text")
+			if tc.file {
+				file := filepath.Join(t.TempDir(), "private-file.csv")
+				if err := os.WriteFile(file, []byte("x,y"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				setFlag(t, chatStartCmd, "file", file)
+				setFlag(t, chatStartCmd, "request-id", "explicit")
+			}
+			err := chatStartCmd.RunE(chatStartCmd, []string{"atlas"})
+			if tc.code == 409 || tc.code == 429 {
+				envelope := cli.NewErrorEnvelope(err).Error
+				encoded, _ := json.Marshal(envelope)
+				if envelope.Status != tc.code || envelope.Extensions["request_id"] == nil || envelope.Extensions["code"] == nil || strings.Contains(string(encoded), "private-") {
+					t.Fatal("unsafe or incomplete structured error")
+				}
+				want := (&cli.APIError{Status: tc.code}).ExitCode()
+				if cli.ExitCodeFor(err) != want {
+					t.Fatalf("exit=%d want %d", cli.ExitCodeFor(err), want)
+				}
+			}
+			if err == nil || strings.Contains(err.Error(), "private-") {
+				t.Fatalf("err=%v", err)
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			posts := 0
+			for _, c := range m.calls {
+				if c.method != "POST" {
+					continue
+				}
+				posts++
+				key := "explicit"
+				if !tc.file {
+					key, _ = jsonBody(t, &c)["client_request_id"].(string)
+					if !strings.HasPrefix(key, "cli-") {
+						t.Fatal("missing generated key")
+					}
+				}
+				if !strings.Contains(string(c.body), key) || !strings.Contains(err.Error(), "--request-id "+key) {
+					t.Fatalf("missing original key: %v", err)
+				}
+			}
+			if posts != 1 {
+				t.Fatalf("posts=%d", posts)
+			}
+		})
+	}
+}
+
+func TestChatRetryUsesOriginalSelection(t *testing.T) {
+	for _, cmd := range []*cobra.Command{chatAnswerAgainCmd, chatEditLastCmd} {
+		t.Run(cmd.Name(), func(t *testing.T) {
+			m := versionsSetup(t)
+			original := m.handler()
+			var posts, heads int
+			var key, body string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/messages") {
+					heads++
+					if heads > 1 {
+						http.Error(w, "changed", 409)
+						return
+					}
+				}
+				if r.Method == "POST" {
+					posts++
+					raw, _ := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(strings.NewReader(string(raw)))
+					if posts == 1 {
+						key, body = r.Header.Get("Idempotency-Key"), string(raw)
+						w.Header().Set("Location", "/duplicate")
+						http.Error(w, "secret text", 307)
+						return
+					}
+					if key == "" || key != r.Header.Get("Idempotency-Key") || body != string(raw) {
+						t.Error("selection or key changed")
+					}
+				}
+				original.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			cliCfg.Server = srv.URL
+			setFlag(t, cmd, "agent", "atlas")
+			if cmd == chatEditLastCmd {
+				setFlag(t, cmd, "text", "secret text")
+				setFlag(t, cmd, "idempotency-key", "private-key")
+			}
+			run := func() error { return cmd.RunE(cmd, []string{"c_abc123"}) }
+			if err := run(); err == nil || !strings.Contains(err.Error(), "unknown") || strings.Contains(err.Error(), "secret") {
+				t.Fatal(err)
+			}
+			files, _ := filepath.Glob(filepath.Join(filepath.Dir(os.Getenv("CREWSHIP_CONFIG")), "attempts", "*.json"))
+			if len(files) != 1 {
+				t.Fatal(files)
+			}
+			record, err := os.ReadFile(files[0])
+			if err != nil || strings.Contains(string(record), "secret text") || strings.Contains(string(record), "private-key") || strings.Contains(string(record), "fake-token") {
+				t.Fatal("unsafe record")
+			}
+			if cmd == chatEditLastCmd {
+				setFlag(t, cmd, "text", "different")
+				if err := run(); err == nil {
+					t.Fatal("accepted changed edit")
+				}
+				setFlag(t, cmd, "text", "secret text")
+			}
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			if heads != 1 || posts != 2 {
+				t.Fatal(heads, posts)
+			}
+		})
+	}
+}
+
+func TestChatRetrySerializesThroughCleanup(t *testing.T) {
+	m := versionsSetup(t)
+	setFlag(t, chatAnswerAgainCmd, "agent", "atlas")
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	var first sync.Once
+	var mu sync.Mutex
+	var keys []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			mu.Lock()
+			keys = append(keys, r.Header.Get("Idempotency-Key"))
+			n := len(keys)
+			mu.Unlock()
+			if n == 1 {
+				first.Do(func() { close(entered) })
+				<-release
+			}
+			if n == 2 {
+				http.Error(w, "lost", 502)
+				return
+			}
+		}
+		m.handler().ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	defer unblock()
+	client := cli.NewClient(srv.URL, "token", "cabcdefghijklmnopqrs")
+	run := func() error { return runVersionedChat(chatAnswerAgainCmd, client, "c_abc123", "") }
+	done := make(chan error, 1)
+	go func() { done <- run() }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no POST")
+	}
+	blocked := run()
+	unblock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if blocked == nil || !strings.Contains(blocked.Error(), "lock") {
+		t.Fatalf("concurrent retry reached the server: %v", blocked)
+	}
+	if err := run(); err == nil {
+		t.Fatal("missing uncertainty")
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(keys) != 3 || keys[0] == keys[1] || keys[1] != keys[2] {
+		t.Fatal("lost the next pending attempt")
+	}
+}
+
+func TestChatRetryUnsafeState(t *testing.T) {
+	for _, mode := range []string{"permissions", "broken", "cleanup"} {
+		t.Run(mode, func(t *testing.T) {
+			m := versionsSetup(t)
+			setFlag(t, chatAnswerAgainCmd, "agent", "atlas")
+			var path string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" && mode == "cleanup" {
+					if err := os.Remove(path); err != nil {
+						t.Error(err)
+					}
+					if err := os.Mkdir(path, 0700); err != nil {
+						t.Error(err)
+					}
+					if err := os.WriteFile(filepath.Join(path, "keep"), nil, 0600); err != nil {
+						t.Error(err)
+					}
+				}
+				m.handler().ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			client := cli.NewClient(srv.URL, "token", "cabcdefghijklmnopqrs")
+			var err error
+			path, err = commandAttemptPath(client, "chat", "c_abc123", "answer-again", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "permissions":
+				if runtime.GOOS == "windows" {
+					t.Skip("POSIX mode bits")
+				}
+				if err := os.Chmod(filepath.Dir(path), 0755); err != nil {
+					t.Fatal(err)
+				}
+			case "broken":
+				if err := os.WriteFile(path, []byte("{secret"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = runVersionedChat(chatAnswerAgainCmd, client, "c_abc123", "")
+			if err == nil || strings.Contains(err.Error(), "secret") || mode == "broken" && !strings.Contains(err.Error(), path) {
+				t.Fatalf("missing state error: %v", err)
+			}
+			if mode != "cleanup" && m.call("POST", "/answer-again") != nil {
+				t.Fatal("sent despite unsafe state")
+			}
+		})
+	}
+}
+
+func attemptTestIdentity(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" || r.URL.Path != "/api/v1/auth/cli-token/validate" {
+		http.NotFound(w, r)
+		return
+	}
+	switch r.Header.Get("Authorization") {
+	case "Bearer token-B":
+		io.WriteString(w, `{"valid":true,"user_id":"account-B"}`)
+	case "Bearer unverified":
+		http.Error(w, `{"valid":true,"user_id":"account-A"}`, 503)
+	case "Bearer invalid":
+		io.WriteString(w, `{"valid":false,"user_id":"account-A"}`)
+	default:
+		io.WriteString(w, `{"valid":true,"user_id":"account-A"}`)
+	}
+}
+
+func TestChatRetryAcrossLogin(t *testing.T) {
+	for _, cmd := range []*cobra.Command{chatEditLastCmd, chatAnswerAgainCmd} {
+		t.Run(cmd.Name(), func(t *testing.T) {
+			m := versionsSetup(t)
+			setFlag(t, cmd, "agent", "atlas")
+			var mu sync.Mutex
+			var keys []string
+			var heads int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if strings.HasSuffix(r.URL.Path, "/messages") {
+					heads++
+				}
+				if r.Method == "POST" {
+					keys = append(keys, r.Header.Get("Idempotency-Key"))
+					if len(keys) == 1 {
+						http.Error(w, "lost", 502)
+						return
+					}
+				}
+				m.handler().ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			run := func(token string) error {
+				c := cli.NewClient(srv.URL, token, "cabcdefghijklmnopqrs")
+				return runVersionedChat(cmd, c, "c_abc123", "same edit")
+			}
+			if err := run("token-A"); err == nil {
+				t.Fatal("expected uncertain outcome")
+			}
+			if err := run("token-B"); err != nil {
+				t.Fatal(err)
+			}
+			for _, token := range []string{"unverified", "invalid"} {
+				if err := run(token); err == nil {
+					t.Error("unverified account sent a request")
+				}
+			}
+			if err := run("token-A2"); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if heads != 2 || len(keys) != 3 || keys[0] != keys[2] || keys[1] == keys[0] {
+				t.Fatalf("expected two selections and three submissions, got %d and %d", heads, len(keys))
+			}
+		})
+	}
 }

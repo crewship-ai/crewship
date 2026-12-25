@@ -677,3 +677,78 @@ func TestPipelineSchedules_Run_OtherWorkspace_Returns404(t *testing.T) {
 		t.Fatalf("cross-workspace force-fire leaked: status = %d, want 404; body=%s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestScheduleCreateKey(t *testing.T) {
+	h, db, user, ws := scheduleHandlerRig(t)
+	seedPipelineRow(t, db, ws, "pln_x", "ping-hosts")
+	create := func(name string, want int) string {
+		t.Helper()
+		req := withWorkspaceUser(httptest.NewRequest("POST", "/schedules", strings.NewReader(`{"name":"`+name+`","cron_expr":"0 9 * * *","target_pipeline_slug":"ping-hosts"}`)), user, ws, "OWNER")
+		req.Header.Set("Idempotency-Key", "same")
+		rr := httptest.NewRecorder()
+		h.CreateSchedule(rr, req)
+		if rr.Code != want {
+			t.Fatalf("got %d %s", rr.Code, rr.Body)
+		}
+		var out scheduleResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.ID
+	}
+	id := create("first", 201)
+	if !strings.HasPrefix(id, "psched_c") || id != create("first", 201) {
+		t.Fatal("different schedule")
+	}
+	create("changed", 409)
+	if err := h.schedules.SoftDelete(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	create("first", 409)
+}
+
+func TestScheduleNowReservation(t *testing.T) {
+	h, db, user, ws, release := queueIfBusyRig(t)
+	defer release()
+	store := pipeline.NewScheduleStore(db)
+	h.SetScheduleStore(store)
+	saved, err := store.Save(t.Context(), pipeline.SaveScheduleInput{WorkspaceID: ws, Name: "busy", TargetPipelineID: "serial_pipeline", CronExpr: "0 9 * * *", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hold the first request between LookupOrReserve and the failing Acquire.
+	key := pipeline.ScheduledFireIdempotencyKey("schedule-now", saved.ID, user+"\x00same")
+	reservations := pipeline.NewIdempotencyStore(db)
+	if _, fresh, err := reservations.LookupOrReserve(t.Context(), ws, key, "never-started", "serial_pipeline", time.Hour); err != nil || !fresh {
+		t.Fatalf("reserve: %v", err)
+	}
+	run := func() *httptest.ResponseRecorder {
+		r := withWorkspaceUser(httptest.NewRequest("POST", "/run", nil), user, ws, "OWNER")
+		r.SetPathValue("scheduleId", saved.ID)
+		r.Header.Set("Idempotency-Key", "same")
+		w := httptest.NewRecorder()
+		h.RunSchedule(w, r)
+		return w
+	}
+	replies := make(chan *httptest.ResponseRecorder, 4)
+	for range 4 {
+		go func() { replies <- run() }()
+	}
+	for range 4 {
+		w := <-replies
+		if w.Code != 429 || w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), "never-started") {
+			t.Errorf("unconfirmed reservation returned %d %s", w.Code, w.Body)
+		}
+	}
+	if err := reservations.Forget(t.Context(), ws, "serial_pipeline", key); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		go func() { replies <- run() }()
+	}
+	for range 4 {
+		if w := <-replies; w.Code != 429 || strings.Contains(w.Body.String(), "run_id") {
+			t.Errorf("slot full: %d %s", w.Code, w.Body)
+		}
+	}
+}

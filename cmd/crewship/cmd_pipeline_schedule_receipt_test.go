@@ -33,3 +33,17 @@ func TestPipelineRunScheduleReceipt(t *testing.T) {
 		t.Fatalf("incomplete schedule receipt: %v", got)
 	}
 }
+
+func TestPipelineRunUnknownReceipt(t *testing.T) {
+	stub := clitest.NewStubServer()
+	defer stub.Close()
+	setupStubCLICov(t, stub)
+	flagFormat = "json"
+	setFlagCov(t, pipelineRunCmd, "delay", "90")
+	stub.OnPost(pipelinesPathCov()+"/demo/run", clitest.JSONResponse(202, map[string]any{"pending_id": "pending-one", "status": "UNKNOWN", "reason": "recovery_unknown"}))
+	out, err := captureStdoutCov(t, func() error { return pipelineRunCmd.RunE(pipelineRunCmd, []string{"demo"}) })
+	var got map[string]any
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || got["status"] != "UNKNOWN" || got["pending_id"] != "pending-one" || got["reason"] != "recovery_unknown" {
+		t.Fatalf("lost receipt: %q %v", out, err)
+	}
+}

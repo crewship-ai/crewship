@@ -209,9 +209,7 @@ func TestRunQueueRetryReportsWhatBecameOfTheStart(t *testing.T) {
 	}
 	_ = json.Unmarshal(first.Body.Bytes(), &queued)
 
-	if _, err := db.Exec(`UPDATE pending_runs SET status='fired', fired_run_id='run_done' WHERE id=?`, queued.PendingID); err != nil {
-		t.Fatal(err)
-	}
+	seedFiredReceipt(t, db, queued.PendingID, "run_done", user)
 	rr := postQueueIfBusyRun(t, h, user, ws, `{"inputs":{}}`, "outcome-key")
 	var deduped map[string]any
 	_ = json.Unmarshal(rr.Body.Bytes(), &deduped)
@@ -246,5 +244,97 @@ func TestRunQueueKeepsManualTrigger(t *testing.T) {
 	}
 	if via != string(pipeline.TriggeredViaManual) {
 		t.Fatalf("queued manual start recorded as %q", via)
+	}
+}
+
+func TestManualReceiptQueueOwner(t *testing.T) {
+	h, db, user, ws, release := queueIfBusyRig(t)
+	defer release()
+	seedRoleMemberToken(t, db, ws, "other", "OWNER", "queue-other")
+	const key = "same"
+	first := postQueueIfBusyRun(t, h, user, ws, "{}", key)
+	if first.Code != 202 {
+		t.Fatal(first.Body)
+	}
+	var p struct {
+		ID string `json:"pending_id"`
+	}
+	if json.Unmarshal(first.Body.Bytes(), &p) != nil || p.ID == "" {
+		t.Fatal(first.Body)
+	}
+	check := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code != 409 || strings.Contains(w.Body.String(), p.ID) || !strings.Contains(w.Body.String(), "another key") {
+			t.Errorf("foreign queued receipt: %d %s", w.Code, w.Body)
+		}
+	}
+	check(postQueueIfBusyRun(t, h, "other", ws, "{}", key))
+	routine, err := h.store.GetByID(t.Context(), "serial_pipeline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r := withWorkspaceUser(httptest.NewRequest("POST", "/run", nil), "other", ws, "OWNER")
+	h.enqueueDeferredRun(w, r, ws, "other", routine, runRequestBody{}, deferredOptions{queuedForCapacity: true, id: p.ID, triggeredVia: pipeline.TriggeredViaManual})
+	check(w)
+	if pendingCount(t, db, ws) != 1 {
+		t.Fatal("duplicate queue row")
+	}
+	mustExec(t, db, "UPDATE pending_runs SET triggered_via='schedule' WHERE id=?", p.ID)
+	check(postQueueIfBusyRun(t, h, user, ws, "{}", key))
+}
+
+func TestManualReceiptQueueReadFailure(t *testing.T) {
+	h, db, user, ws, release := queueIfBusyRig(t)
+	release()
+	h.SetRunner(&stubRunner{output: "ok"})
+	mustExec(t, db, "ALTER TABLE pending_runs RENAME TO inaccessible_pending")
+	w := postQueueIfBusyRun(t, h, user, ws, "{}", "occupied")
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM pipeline_runs").Scan(&n); err != nil || n != 0 || w.Code != 500 {
+		t.Fatalf("lookup failure started %d runs (HTTP %d) %v", n, w.Code, err)
+	}
+}
+
+func seedFiredReceipt(t *testing.T, db *sql.DB, pending, run, user string) {
+	t.Helper()
+	mustExec(t, db, `INSERT INTO pipeline_runs(id,workspace_id,pipeline_id,pipeline_slug,status,mode,started_at,invoking_user_id,triggered_via,triggered_by_id)
+ SELECT ?,workspace_id,pipeline_id,pipeline_slug,'completed','run',datetime('now'),?,
+ COALESCE(NULLIF(triggered_via,''),'schedule'),CASE WHEN COALESCE(triggered_via,'')='' THEN id ELSE triggered_by_id END
+ FROM pending_runs WHERE id=?`, run, user, pending)
+	mustExec(t, db, "UPDATE pending_runs SET status='fired',fired_run_id=? WHERE id=?", run, pending)
+}
+
+func TestManualReceiptFiredOwner(t *testing.T) {
+	for _, body := range []string{"{}", `{"delay_seconds":90}`} {
+		t.Run(body, func(t *testing.T) {
+			h, db, user, ws, release := queueIfBusyRig(t)
+			defer release()
+			seedRoleMemberToken(t, db, ws, "other", "OWNER", "other-fired")
+			post := func() *httptest.ResponseRecorder { return postQueueIfBusyRun(t, h, user, ws, body, "same-fired") }
+			first := post()
+			var p struct {
+				ID string `json:"pending_id"`
+			}
+			if first.Code != 202 || json.Unmarshal(first.Body.Bytes(), &p) != nil || p.ID == "" {
+				t.Fatal(first.Code, first.Body)
+			}
+			seedFiredReceipt(t, db, p.ID, "foreign-run", "other")
+			check := func() {
+				t.Helper()
+				if w := post(); w.Code != 409 || strings.Contains(w.Body.String(), "foreign-run") {
+					t.Errorf("foreign run: %d %s", w.Code, w.Body)
+				}
+			}
+			check()
+			mustExec(t, db, "UPDATE pipeline_runs SET invoking_user_id=? WHERE id='foreign-run'", user)
+			if w := post(); w.Code != 200 || !strings.Contains(w.Body.String(), "foreign-run") {
+				t.Fatalf("own run: %d %s", w.Code, w.Body)
+			}
+			mustExec(t, db, "UPDATE pipeline_runs SET triggered_by_id='wrong' WHERE id='foreign-run'")
+			check()
+			mustExec(t, db, "UPDATE pending_runs SET fired_run_id='missing' WHERE id=?", p.ID)
+			check()
+		})
 	}
 }

@@ -32,7 +32,7 @@ func schedFmtStub(t *testing.T) *clitest.StubServer {
 func TestRoutineSchedulesNowRunE_Format(t *testing.T) {
 	stub := schedFmtStub(t)
 	stub.OnPost("/api/v1/workspaces/"+covWSCli5+"/pipeline-schedules/"+covSchedID+"/run",
-		clitest.JSONResponse(200, map[string]any{"ok": true}))
+		clitest.JSONResponse(200, map[string]any{"run_id": "run_a", "status": "WAITING"}))
 
 	t.Run("json", func(t *testing.T) {
 		flagFormat = "json"
@@ -51,7 +51,7 @@ func TestRoutineSchedulesNowRunE_Format(t *testing.T) {
 		if got["id"] != covSchedID {
 			t.Errorf("json should carry the full schedule id, got: %s", out)
 		}
-		if got["fired"] != true {
+		if got["run_id"] != "run_a" || got["status"] != "WAITING" || got["fired"] != true {
 			t.Errorf("json should report fired=true, got: %s", out)
 		}
 	})
@@ -182,5 +182,30 @@ func TestRoutineSchedulesDeleteRunE_Format(t *testing.T) {
 	}
 	if got["id"] != covSchedID || got["deleted"] != true {
 		t.Errorf("json should report the deleted id, got: %s", out)
+	}
+}
+
+func TestScheduleUnconfirmedKeys(t *testing.T) {
+	stub := schedFmtStub(t)
+	base := "/api/v1/workspaces/" + covWSCli5 + "/pipeline-schedules"
+	setFlagCov(t, routineSchedulesCreateCmd, "slug", "demo")
+	setFlagCov(t, routineSchedulesCreateCmd, "cron", "0 9 * * *")
+	setFlagCov(t, routineSchedulesNowCmd, "idempotency-key", "given")
+	for _, path := range []string{base, base + "/sch/run"} {
+		stub.OnPost(path, clitest.TextResponse(200, "{}"))
+		var err error
+		if path == base {
+			err = routineSchedulesCreateCmd.RunE(routineSchedulesCreateCmd, nil)
+		} else {
+			err = routineSchedulesNowCmd.RunE(routineSchedulesNowCmd, []string{"sch"})
+		}
+		calls := stub.CallsFor("POST", path)
+		if len(calls) != 1 {
+			t.Fatalf("posts=%d", len(calls))
+		}
+		key := calls[0].Headers.Get("Idempotency-Key")
+		if key == "" || path != base && key != "given" || err == nil || !strings.Contains(err.Error(), "--idempotency-key "+key) {
+			t.Fatalf("key=%q err=%v", key, err)
+		}
 	}
 }

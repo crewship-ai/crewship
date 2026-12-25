@@ -446,8 +446,22 @@ crewship routine run nightly-report --async
 crewship routine run nightly-report --async --wait --idempotency-key "$launch_key"
 ```
 
-Choose a unique `launch_key` for each intended run. Keep that key and the same
-inputs if you need to repeat the request within the deduplication window.
+For an immediate run, `--delay` or `--fire-at`, the CLI generates a key unless
+you supply one. If the connection drops, check `crewship routine runs nightly-report`
+or `crewship routine pending list --status all`. To recover a missing receipt,
+repeat the same command with the key printed in the error. For example, if
+the original command used `--delay 90` and the error showed `cli-7bf2`, run
+
+```bash
+crewship routine run nightly-report --delay 90 --idempotency-key cli-7bf2
+```
+
+A pending start keeps its original `pending_id` and `fire_at`. Changing the
+delay or inputs with that key returns `409`. For immediate starts, only retry
+within the deduplication window. If the server cannot yet confirm who
+started the run, check the history and keep the same key. Choose another
+key only for a new run.
+
 A synchronous request times out after ten minutes. Disconnecting before a
 human wait can cancel the run, and completed steps may already have taken
 effect. Check the run history before starting again. With `--async --wait`,
@@ -468,7 +482,7 @@ the polling timeout leaves the run active. Continue watching it with
 | `--ttl` | Expire a deferred run if not dispatched within N seconds. A start queued for a full concurrency slot defaults to 3600 |
 | `--reject-if-busy` | When the routine's concurrency slot is full, fail with `429` instead of queuing the start. By default the start is queued and the CLI prints `Queued:` with its pending ID (`SCHEDULED`, `queued: true`). Sent as `queue_if_busy: false` |
 | `--priority` | Dispatch priority for deferred runs (higher fires first) |
-| `--idempotency-key` | Dedupe key; a duplicate within the TTL returns the original run as `DEDUPED` instead of executing again |
+| `--idempotency-key` | Reuse the original request key to recover a pending start or an existing run (`DEDUPED`). |
 | `--idempotency-ttl` | Dedupe window in seconds for `--idempotency-key` (`0` = server default, 24h) |
 | `--debounce-key` | Coalesce burst triggers sharing this key into one run |
 | `--debounce-window` | Debounce window in seconds (default 30) — fires this long after the last trigger |
@@ -494,6 +508,11 @@ instead of a run id. For `--fire-at`, the machine output also includes
 `--async` an in-flight run returns `IN_PROGRESS` plus the run id. A run that
 finishes before the asynchronous acknowledgement may still return its ordinary
 `200` result. The API uses `202` for deferred and in-flight async receipts.
+
+An immediate start queued for capacity also returns a `pending_id`. If a
+retry returns `UNKNOWN`, inspect `crewship routine pending get <pending_id>`
+and the run history before starting again. A `pending_id` identifies the
+start. Use the actual `run_id` for `routine result` once the run is linked.
 
 <Note>
 If the routine hits a `kind: approval` gate, `run` terminates with **`status: WAITING`** (exit 0, not a failure): it prints `paused at approval step: <id>` plus the waitpoint token and the `approve`/`reject` command hints, then releases its execution slot. A held `crewship` action inside `foreach` returns the same `WAITING` receipt, with that item's token, once the item starts waiting; that run keeps its slot, shows as `running`, and continues on the server, so the CLI may exit (a server restart cancels it). A held action in a nested routine still blocks a synchronous `run`; use `--async` for those. Before anything waits for a person, interrupting a synchronous `run` still cancels it. Resume it with [`crewship routine waitpoints approve|reject <token>`](#crewship-routine-waitpoints). See [HITL waitpoints](/guides/routines#hitl-waitpoints).
@@ -1277,6 +1296,18 @@ crewship routine step-run reconcile-invoices reconcile --input @sample.json --ou
 | `--input` | `string` | JSON input object, inline or `@file.json`. |
 | `--outputs` | `string` | JSON `step_id` → output fixture for upstream references, inline or `@file.json`. |
 | `--tier-override` | `string` | Agent tier override: `trivial`, `fast`, `moderate`, or `smart`; ignored for deterministic steps. |
+| `--confirm-repeat` | `string` | Supply the unresolved attempt ID to authorize another live execution. |
+
+If you see `live step outcome unknown`, check external writes and model
+charges. The server has no run record to consult. The CLI remembers the
+attempt for this server, workspace, account, routine and step in the same
+local configuration, even after you sign back in or change the inputs.
+If account verification fails, sign in again before proceeding.
+
+Only if you intend to run the step again, repeat the command with
+`--confirm-repeat <attempt-id>` using the ID from the warning. This can
+duplicate side effects. If the new execution also has an unknown outcome,
+check its effects again and use the new ID for any further confirmation.
 
 The human output includes the PASS/FAIL validation verdict and output; JSON,
 YAML, and NDJSON return the structured result. Backed by
@@ -1890,6 +1921,7 @@ crewship routine schedules create \
 
 | Flag | Required | Description |
 |------|:---:|-------------|
+| `--idempotency-key` | | If the connection drops, repeat `create` with the same settings and the key printed in the error to recover the original schedule ID. |
 | `--slug` | ✓ | Target routine slug |
 | `--cron` | one of `--cron` / `--when` | 5-field cron expression |
 | `--when` | one of `--cron` / `--when` | Natural-language schedule phrase — e.g. `"every weekday at 9"`, `"every day at 9am"`, `"every monday at 14:00"`, `"every hour"`, `"every 15 minutes"`. Parsed to a cron expression, previewed with its next 3 fire times, and confirmed before saving (skip the prompt with `--yes`). Mutually exclusive with `--cron`. |
@@ -1965,6 +1997,15 @@ no longer fit; disabling is never judged.
 
 Force-fire ad-hoc (out-of-cycle invocation for testing). Honours the schedule's version pin — it executes exactly what the next cron tick would, and answers `409` if the pinned version no longer exists.
 
+If the connection drops, check the run history first. To recover the receipt
+within the deduplication window, repeat `now` with the same schedule ID and
+the `--idempotency-key` printed in the error. A retry that finds the original
+run returns its `run_id` and `status: DEDUPED`. Omitting the key starts a new attempt.
+
+```bash
+crewship routine schedules now psched_abc --idempotency-key cli-8ac3
+```
+
 ### `schedules activate <id>`
 
 Turn on a draft trigger created by atomic routine authoring (`routine save
@@ -2000,11 +2041,14 @@ acknowledgement carrying the schedule `id` plus the verb that was applied:
 $ crewship routine schedules now psched_abc --format json
 {
   "id": "psched_abc",
+  "run_id": "prun_123",
+  "status": "COMPLETED",
   "fired": true
 }
 ```
 
-The default (table) output stays human-readable and is unchanged.
+For a deduplicated `now` request, the CLI omits `fired`. Use
+`crewship routine result <run-id>` to check the original outcome.
 
 ---
 

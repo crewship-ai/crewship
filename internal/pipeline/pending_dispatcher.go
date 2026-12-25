@@ -322,16 +322,16 @@ func (d *PendingRunDispatcher) fireOne(ctx context.Context, pr PendingRun) {
 	unknown := false
 	if uerr := quiesce.Do(writeCtx, func(ctx context.Context) error {
 		if res.Deduped {
-			var exists bool
-			if err := d.store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pipeline_runs WHERE id=? AND workspace_id=? AND pipeline_id=?)`, res.RunID, pr.WorkspaceID, pr.PipelineID).Scan(&exists); err != nil {
+			matches, err := d.store.MatchesPendingRun(ctx, pr, res.RunID)
+			if err != nil {
 				return err
 			}
-			if !exists {
+			if !matches {
 				// A reservation is not proof of a start. Preserve uncertain
 				// work and its reservation without automatically retrying.
 				unknown = true
 				pr.ReasonCode = "recovery_unknown"
-				return d.store.FinishDispatchError(ctx, pr, "fired", "Reserved run does not exist in this scope; inspect before retrying.", nil)
+				return d.store.FinishDispatchError(ctx, pr, "fired", "Cannot confirm the reserved run for this start. Inspect before retrying.", nil)
 			}
 		}
 		return d.store.SetFiredRunID(ctx, pr, res.RunID)

@@ -2592,11 +2592,17 @@ and element text. This request preserves `409` without retrying a newer version:
 crewship page artifact comment demo --version 1 --path index.html --selector '#artifact-heading' --quote 'Current title' --text 'Make this title shorter' --send-to-agent
 ```
 
-Omit `--send-to-agent` to store only the comment. There is no idempotency key: a
-retry after a lost reply stores a second comment, so read `page artifact comments`
-first. Queuing a task does not confirm
-agent delivery. A protected agent invocation cannot fall back to a saved human
-profile to create the comment. `page artifact comments` remains the read command.
+For a human `--send-to-agent` request, the CLI prints `task queued` only
+after the server confirms the pending task. If the connection drops, check
+`crewship page artifact comments demo --version 1`. To recover a missing
+receipt, repeat the same command with the `--idempotency-key` from the error.
+The same key and selection recover the original task while the version is
+current. Changing the comment or selection returns `409`.
+
+Omit `--send-to-agent` to store only a comment. Check the list before
+resubmitting a plain comment because it has no retry key.
+A protected agent invocation cannot fall back to a saved human profile to
+create the comment.
 
 `--send-to-agent` alone leaves the task `pending`: like the viewer, the task
 starts only when the artifact's source chat receives a message carrying the

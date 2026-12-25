@@ -84,7 +84,11 @@ func artifactCommentDispatch(cmd *cobra.Command, kind, slug string, body any, ti
 		base = "/api/v1/pages/" + pagePathEscape(slug) + "/design"
 	}
 	var comment artifactQueuedComment
-	if err := artifactJSONRequest(client, http.MethodPost, base+"/comments", body, &comment); err != nil {
+	if project, ok := body.(artifactCommentRequest); ok && kind == "project" {
+		if _, err := submitArtifactTask(cmd, client, base+"/comments", project, &comment); err != nil {
+			return err
+		}
+	} else if err := artifactJSONRequest(client, http.MethodPost, base+"/comments", body, &comment); err != nil {
 		return err
 	}
 	if comment.ID == "" || comment.Version < 1 || comment.Status != "pending" {
@@ -276,7 +280,7 @@ func artifactJSONRequest(client *cli.Client, method, path string, body any, out 
 	if method == http.MethodGet {
 		resp, err = client.Get(path)
 	} else {
-		resp, err = client.Post(path, body)
+		resp, err = client.WithoutPostReplay().Post(path, body)
 	}
 	if err != nil {
 		return err
