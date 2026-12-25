@@ -134,7 +134,7 @@ func nativeAgentEngineFormula(text string) bool {
 			code.WriteString(string(runes[start : i+1]))
 		}
 	}
-	return depth == 0 && nativeAgentFormulaRangesAreBounded(strings.ToUpper(code.String()))
+	return depth == 0 && nativeAgentFormulaRangesAreBounded(strings.ToUpper(code.String())) && formulaAmbiguousDate(body) == ""
 }
 
 const nativeAgentFormulaMaxDepth = 64
@@ -222,6 +222,9 @@ func CraftAgentFormulaRefusal(text string) string {
 		if !nativeAgentFormulaFunctions[strings.ToUpper(name)] {
 			return "the function " + name + " is not offered to agents; calculate it another way or tell the person"
 		}
+	}
+	if date := formulaAmbiguousDate(text); date != "" {
+		return "the text \"" + date + "\" would be read as a date with the month first; write DATE(year,month,day) there, or ask the person which day is meant"
 	}
 	if strings.Contains(text, ";") {
 		return "arguments are separated by commas, not semicolons"
