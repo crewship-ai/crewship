@@ -16,21 +16,32 @@ import (
 	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
-type sheetActionRequest struct {
-	Session string `json:"sessionId"`
-	Pin     string `json:"enginePin"`
-	Base    string `json:"baseVersion"`
-	Attempt string `json:"attemptId"`
-	Action  string `json:"action"`
-	Sheet   string `json:"sheet"`
-	Range   string `json:"range"`
-	UndoOf  string `json:"undoOf,omitempty"`
-	Count   *int   `json:"count,omitempty"`
+type sheetSortKey struct {
+	Column string `json:"column"`
+	Order  string `json:"order"`
 }
 
-var sheetLineActions = [...]string{"insert_rows", "delete_rows", "insert_columns", "delete_columns"}
+type sheetActionRequest struct {
+	Header   *bool          `json:"header,omitempty"`
+	Language string         `json:"language,omitempty"`
+	By       []sheetSortKey `json:"by,omitempty"`
+	Session  string         `json:"sessionId"`
+	Pin      string         `json:"enginePin"`
+	Base     string         `json:"baseVersion"`
+	Attempt  string         `json:"attemptId"`
+	Action   string         `json:"action"`
+	Sheet    string         `json:"sheet"`
+	Range    string         `json:"range"`
+	UndoOf   string         `json:"undoOf,omitempty"`
+	Count    *int           `json:"count,omitempty"`
+}
+
+var sheetLineActions = [...]string{"insert_rows", "delete_rows", "insert_columns", "delete_columns", "sort"}
 
 func (a sheetActionRequest) plan() (sheetedit.Request, error) {
+	if a.Action != "sort" && (a.Header != nil || a.Language != "" || a.By != nil) {
+		return sheetedit.Request{}, mooring.ErrInvalid
+	}
 	if a.Action == "undo" && strings.HasPrefix(a.UndoOf, "lines:sha256:") && a.Range == "" && a.Sheet == "" && a.Count == nil {
 		return sheetedit.Request{}, nil
 	}
@@ -39,6 +50,10 @@ func (a sheetActionRequest) plan() (sheetedit.Request, error) {
 	}
 	var item any
 	switch a.Action {
+	case "sort":
+		if a.Count != nil || a.Header == nil || a.Language == "" {
+			return sheetedit.Request{}, mooring.ErrInvalid
+		}
 	case "insert_rows", "insert_columns":
 		item = struct {
 			Before string `json:"before"`
@@ -55,7 +70,11 @@ func (a sheetActionRequest) plan() (sheetedit.Request, error) {
 	if strings.TrimSpace(a.Sheet) == "" || len(a.Range) > 32 {
 		return sheetedit.Request{}, mooring.ErrInvalid
 	}
-	raw, err := json.Marshal(map[string]any{"sheets": []any{map[string]any{"sheet": a.Sheet, a.Action: []any{item}}}})
+	value := any([]any{item})
+	if a.Action == "sort" {
+		value = map[string]any{"range": a.Range, "header": a.Header, "by": a.By, "language": a.Language}
+	}
+	raw, err := json.Marshal(map[string]any{"sheets": []any{map[string]any{"sheet": a.Sheet, a.Action: value}}})
 	if err != nil {
 		return sheetedit.Request{}, err
 	}
@@ -237,7 +256,7 @@ func (d *craftNativeDocumentsHTTP) sheetAction(w http.ResponseWriter, r *http.Re
 				}
 			}
 			if len(sheets) == 0 {
-				reason = "No visible, unprotected sheet supports row or column changes."
+				reason = "No visible, unprotected sheet supports these actions."
 			}
 		}
 		actions := map[string]sheetActionOption{}

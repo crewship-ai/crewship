@@ -161,3 +161,41 @@ func TestSheetPersonRefusesUnsafeChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestSheetPersonSort(t *testing.T) {
+	book := func(a, b string) []byte {
+		_, blank, _ := craftapps.Blank(craftapps.Sheet)
+		return craftRezip(t, blank, craftReplaceIn("xl/worksheets/sheet1.xml", "<sheetData/>", `<sheetData><row r="1"><c r="A1"><v>`+a+`</v></c></row><row r="2"><c r="A2"><v>`+b+`</v></c></row></sheetData>`), nil)
+	}
+	engine := &lineTestEngine{next: book("1", "2")}
+	s, _, _, _ := editScenarioMadeHere(t, book("2", "1"), engine)
+	s.m.config.SheetEdit = func(CraftNativeDocumentProfile) sheetedit.Engine { return engine }
+	token := s.humanSession()
+	gen := s.humanLease(token)
+	entry := s.m.human.sessionsByHash[sha256.Sum256([]byte(token))]
+	header := false
+	a := sheetActionRequest{Session: entry.id, Pin: mooring.NewNativeStore(nil, s.store).EnginePin(), Base: "2", Attempt: "sort-0001", Action: "sort", Sheet: "Sheet1", Range: "A1:A2", Header: &header, Language: "cs", By: []sheetSortKey{{"A", "asc"}}}
+	for _, change := range []func(*sheetActionRequest){
+		func(r *sheetActionRequest) { r.Header = nil },
+		func(r *sheetActionRequest) { r.Language = "xx" },
+		func(r *sheetActionRequest) { r.By = []sheetSortKey{{"B", "asc"}} },
+		func(r *sheetActionRequest) { r.By = append(r.By, sheetSortKey{"A", "desc"}) },
+		func(r *sheetActionRequest) { r.Action = "delete_rows"; r.Range = "1" },
+	} {
+		bad := a
+		change(&bad)
+		if _, err := bad.plan(); err == nil {
+			t.Fatalf("invalid sort accepted: %+v", bad)
+		}
+	}
+	if w := s.lineAction(token, gen, "", nil); !bytes.Contains(w.Body.Bytes(), []byte(`"sort":{"available":true`)) {
+		t.Fatal(w.Body.String())
+	}
+	if w := s.lineAction(token, gen, "", &a); w.Code != 201 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	a.Language = "sk"
+	if w := s.lineAction(token, gen, "", &a); w.Code != 409 {
+		t.Fatalf("changed sort replay %d %s", w.Code, w.Body)
+	}
+}
