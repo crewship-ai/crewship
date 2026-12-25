@@ -83,11 +83,26 @@ describe("Provisioning toolbar controls", () => {
     if ("steps" in progress) expect(screen.getByText("Resolve")).toBeInTheDocument()
     else expect(screen.getByText(progress.message ?? "Building image…")).toBeInTheDocument()
   })
-  it("shows failure context and recent fallback log tails without hiding the retry", () => {
-    render(<ProvisioningRow {...rowProps} crew={crew({ status: "failed", error: "x".repeat(300), recent: { outcome: "failed", at: Date.now(), stepCount: 0, features: [], failedStep: "Install", buildLogTail: ["build error"] }, featureIds: ["ghcr.io/devcontainers/features/python:1"], resolvedFeatures: { "ghcr.io/devcontainers/features/python:1": { pinned: true, version: "1.2" } } })} />)
-    expect(screen.getByText("Install")).toBeInTheDocument()
-    expect(screen.getByText("x".repeat(240))).toBeInTheDocument()
-    expect(screen.getByText("build error")).toBeInTheDocument()
+  it.each([undefined, "Failed", "provision.failed", "unknown_action"])("omits an unknown failed step (%s)", failedStep => {
+    render(<ProvisioningRow {...rowProps} crew={crew({ status: "failed", failedStep })} />)
+    expect(screen.getByText("The workspace could not be prepared.")).toBeVisible()
+    expect(screen.queryByText(/Failed (at|while)|unknown_action/)).toBeNull()
+    expect(screen.queryByText("Details")).toBeNull()
+  })
+  it("names the failed action and keeps the full diagnostic and log behind Details", () => {
+    const error = `provision: postCreateCommand "${"x".repeat(300)}" exited with code 67`
+    render(<ProvisioningRow {...rowProps} crew={crew({
+      status: "failed",
+      recent: { outcome: "failed", at: Date.now(), stepCount: 0, features: [], failedStep: "post_create", error, buildLogTail: ["build error sk-123456789012"] },
+      featureIds: ["ghcr.io/devcontainers/features/python:1"],
+      resolvedFeatures: { "ghcr.io/devcontainers/features/python:1": { pinned: true, version: "1.2" } },
+    })} />)
+    expect(screen.getByText("Failed while running the setup command.")).toBeVisible()
+    const diagnostic = screen.getByText(/postCreateCommand/)
+    expect(diagnostic).not.toBeVisible()
+    fireEvent.click(screen.getByText("Details"))
+    expect(diagnostic).toBeVisible()
+    expect(diagnostic.textContent).toBe(error + "\nbuild error ***")
     expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled()
     expect(screen.getByTestId("feature-chip")).toHaveTextContent("python")
   })

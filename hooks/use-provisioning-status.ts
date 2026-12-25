@@ -134,9 +134,9 @@ export interface ProvisioningCrewState {
    *  "installing ansible" label in the card/badge. */
   activeFeature?: string
   /** Bounded BuildKit log tail captured on a build failure, surfaced behind
-   *  an expandable "build log" in the card. */
+   *  the Details disclosure in the card. */
   buildLogTail?: string[]
-  /** Human label of the step a failed build died on. */
+  /** Failed provisioner step ID or feature name. */
   failedStep?: string
   /** Lingering summary of the last finished build (see RecentBuild). */
   recent?: RecentBuild
@@ -502,15 +502,15 @@ function reduceProvisionEvent(d: ProvisioningCrewState, p: ProvisionEventPayload
   const status = p.status
   const isFailure = step === "provision.failed" || status === "failed"
 
-  // The BuildKit log tail arrives as a *failed* image_build_start carrying the
-  // multi-line tail in `detail`. Capture it as the build log without spawning a
-  // noisy step row, and mark the crew failed.
-  if (step === "image_build_start" && status === "failed" && p.detail) {
-    const lines = p.detail.split("\n").filter((l) => l.trim() !== "")
+  // The builder follows provision.failed with a separate log event. Older
+  // streams attach the tail to image_build_start. Neither adds a step.
+  if (status === "failed" && (step === "provision.build_failed" || (step === "image_build_start" && p.detail))) {
+    const lines = p.detail?.split("\n").filter((l) => l.trim() !== "")
     return {
       ...d,
       status: "failed",
-      buildLogTail: lines.slice(-BUILD_LOG_TAIL_CAP),
+      failedStep: "image_build_start",
+      buildLogTail: lines?.length ? lines.slice(-BUILD_LOG_TAIL_CAP) : d.buildLogTail,
       error: d.error ?? p.error,
       activeFeature: undefined,
     }
@@ -534,7 +534,11 @@ function reduceProvisionEvent(d: ProvisioningCrewState, p: ProvisionEventPayload
   }
 
   if (isFailure) {
-    const failedStep = (p.feature ?? STEP_LABELS[step] ?? step) || d.failedStep
+    // The terminal event carries the actual step in detail. Keep a more
+    // specific failure already reported by a feature or the image builder.
+    const failedStep = step === "provision.failed"
+      ? d.failedStep || p.detail
+      : p.feature || step || d.failedStep
     return {
       ...d,
       status: "failed",

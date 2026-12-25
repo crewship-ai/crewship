@@ -1,0 +1,1 @@
+- Failed workspace builds now describe the step in plain English when known and keep the full error and build log under Details.
