@@ -1,0 +1,1 @@
+- **Documents and applications open with less flicker.** Brief waits no longer flash a loading message in the reader or application view. Once a document preview appears, its opening notice moves to the lower corner. If a PDF is missing, the reader clears the drawing and version together and immediately checks for a replacement.

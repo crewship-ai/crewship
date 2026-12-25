@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react"
+import { act, fireEvent, cleanup, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 
@@ -133,4 +133,12 @@ it("reads nothing for an editor that is still being prepared, and drops what was
   expect(m.start).not.toHaveBeenCalled()
   await answer({ enabled: true, can_edit: true })
   expect(screen.getByText("host")).toBeInTheDocument()
+})
+
+it("keeps the opening message off the top of a drawn preview", () => {
+  show()
+  fireEvent.load(drawn()!.querySelector("img")!)
+  act(() => vi.advanceTimersByTime(400))
+  expect(screen.getByRole("status")).toHaveClass("bottom-3")
+  expect(screen.getByRole("status")).toHaveTextContent("Opening…")
 })

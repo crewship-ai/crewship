@@ -35,7 +35,10 @@ it("conceals the empty document until render readiness, then preserves the frame
 })
 it("replaces a stalled load with a recoverable error and removes executable content", () => {
   render(<PagePreviewFrame {...props} />)
-  act(() => vi.advanceTimersByTime(20000))
+  expect(screen.getByText("Loading application…")).toHaveClass("sr-only")
+  act(() => vi.advanceTimersByTime(400))
+  expect(screen.getByText("Loading application…")).not.toHaveClass("sr-only")
+  act(() => vi.advanceTimersByTime(19600))
   expect(screen.getByRole("alert").textContent).toContain("reopen")
   expect(screen.queryByTitle("Application preview")).toBeNull()
 })

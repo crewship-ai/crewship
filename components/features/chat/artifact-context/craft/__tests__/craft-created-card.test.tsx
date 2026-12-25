@@ -32,6 +32,15 @@ describe("craftCreatedOfTool", () => {
 })
 
 describe("the card of a document the agent created", () => {
+  it("reserves the card without flashing a placeholder for a fast read", () => {
+    page.value = { page: null, loading: true, notFound: false }
+    show(false)
+    const card = screen.getByTestId("craft-created-card")
+    expect(card).toHaveAttribute("aria-busy", "true")
+    expect(card).not.toHaveClass("invisible")
+    expect(card.firstElementChild).toHaveClass("invisible")
+  })
+
   let editsOn = true
   const noteChanged = vi.fn()
   const open = vi.fn(), noteDocument = vi.fn(), openDocument = vi.fn()
