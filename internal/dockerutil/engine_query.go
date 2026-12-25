@@ -19,6 +19,10 @@ var (
 
 const engineQueryAttempts = 3
 
+// ErrEngineSilent means that a query stayed without any answer in every
+// attempt. Asking the same engine something else would only wait as long again.
+var ErrEngineSilent = errors.New("the container engine did not answer")
+
 // QueryEngine runs a read-only engine query that a container start depends on
 // and repeats it when no answer came in time. Any answer, an error included,
 // is returned as it is. Cancelling ctx ends the wait at once.
@@ -38,7 +42,7 @@ func QueryEngine(ctx context.Context, what string, query func(context.Context) e
 			return err
 		}
 		if attempt == engineQueryAttempts {
-			return fmt.Errorf("%s: the container engine did not answer after %d attempts; check that it is running and not overloaded: %w", what, attempt, err)
+			return fmt.Errorf("%s: %w after %d attempts; check that it is running and not overloaded: %w", what, ErrEngineSilent, attempt, err)
 		}
 		slog.Warn("container engine did not answer in time; asking again", "query", what, "attempt", attempt)
 		select {
