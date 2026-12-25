@@ -63,6 +63,27 @@ on endpoints that implement it. Tool errors carry `error.exit_code`; fix bad inp
 missing authentication, or permissions before retrying. API success does not
 necessarily mean background work finished: inspect the returned run/receipt.
 
+### Recovering CLI writes
+
+Keep the same local CLI config, server, workspace and account. If account
+verification fails, stop and sign in again.
+
+- On `chat outcome unknown`, inspect the chat. To retry `chat answer-again`
+  or `chat edit-last` within 24 hours, repeat the identical command here,
+  including the same text and flags. Leave `--idempotency-key` omitted if
+  originally omitted. The CLI reuses the original key, target and revision.
+  Stop on mismatch or expiry. A new key can start another run.
+- On `live step outcome unknown` from `routine step-run`, check external
+  writes and model charges. There is no server run record. Use
+  `--confirm-repeat <attempt-id>` from the warning only when the user
+  authorizes another live execution. Never automate confirmation.
+- After a lost `workspace member invite` receipt, the CLI checks membership
+  and role. If confirmed, do not invite again. Claimed accounts sign in
+  normally. Only for an unclaimed account may an instance administrator
+  replace the link with `crewship admin instance setup-link <email>`.
+  For a different role or `invite outcome unknown`, inspect
+  `crewship workspace member list` before any change.
+
 ## Common workflows
 
 - Discover with `crewship_list_agents`, `crewship_list_crews` and

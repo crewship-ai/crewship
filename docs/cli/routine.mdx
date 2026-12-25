@@ -1291,6 +1291,18 @@ crewship routine step-run reconcile-invoices reconcile --input @sample.json --ou
 | `--input` | `string` | JSON input object, inline or `@file.json`. |
 | `--outputs` | `string` | JSON `step_id` → output fixture for upstream references, inline or `@file.json`. |
 | `--tier-override` | `string` | Agent tier override: `trivial`, `fast`, `moderate`, or `smart`; ignored for deterministic steps. |
+| `--confirm-repeat` | `string` | Supply the unresolved attempt ID to authorize another live execution. |
+
+If you see `live step outcome unknown`, check external writes and model
+charges. The server has no run record to consult. The CLI remembers the
+attempt for this server, workspace, account, routine and step in the same
+local configuration, even after you sign back in or change the inputs.
+If account verification fails, sign in again before proceeding.
+
+Only if you intend to run the step again, repeat the command with
+`--confirm-repeat <attempt-id>` using the ID from the warning. This can
+duplicate side effects. If the new execution also has an unknown outcome,
+check its effects again and use the new ID for any further confirmation.
 
 The human output includes the PASS/FAIL validation verdict and output; JSON,
 YAML, and NDJSON return the structured result. Backed by

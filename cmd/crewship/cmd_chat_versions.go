@@ -127,30 +127,7 @@ Examples:
 		if err != nil {
 			return err
 		}
-		chatID := args[0]
-		agentID, err := resolveChatAgent(cmd, client, chatID)
-		if err != nil {
-			return err
-		}
-		head, err := readChatHead(client, chatID)
-		if err != nil {
-			return err
-		}
-		turn := answerAgainTurn(head.Messages)
-		if turn == "" {
-			return fmt.Errorf("chat %s has no message to answer again", chatID)
-		}
-		body := map[string]any{"turn_id": turn}
-		if head.Revision != nil {
-			body["expected_revision"] = *head.Revision
-		}
-		key, _ := cmd.Flags().GetString("idempotency-key")
-		var out rerunAccepted
-		if err := postJSON(client.WithHeader("Idempotency-Key", newCLIIdempotencyKey(key)),
-			"/api/v1/agents/"+url.PathEscape(agentID)+"/chats/"+url.PathEscape(chatID)+"/answer-again", body, &out); err != nil {
-			return err
-		}
-		return printRerunAccepted(chatID, out)
+		return runVersionedChat(cmd, client, args[0], "")
 	},
 }
 
@@ -175,30 +152,7 @@ Examples:
 		if err != nil {
 			return err
 		}
-		chatID := args[0]
-		agentID, err := resolveChatAgent(cmd, client, chatID)
-		if err != nil {
-			return err
-		}
-		head, err := readChatHead(client, chatID)
-		if err != nil {
-			return err
-		}
-		messageID := lastUserMessageID(head.Messages)
-		if messageID == "" {
-			return fmt.Errorf("chat %s has no message to edit", chatID)
-		}
-		body := map[string]any{"message_id": messageID, "content": text}
-		if head.Revision != nil {
-			body["expected_revision"] = *head.Revision
-		}
-		key, _ := cmd.Flags().GetString("idempotency-key")
-		var out rerunAccepted
-		if err := postJSON(client.WithHeader("Idempotency-Key", newCLIIdempotencyKey(key)),
-			"/api/v1/agents/"+url.PathEscape(agentID)+"/chats/"+url.PathEscape(chatID)+"/edit-last", body, &out); err != nil {
-			return err
-		}
-		return printRerunAccepted(chatID, out)
+		return runVersionedChat(cmd, client, args[0], text)
 	},
 }
 
@@ -519,7 +473,8 @@ func init() {
 		c.Flags().String("agent", "", "Override the auto-resolved agent slug or ID")
 	}
 	for _, c := range []*cobra.Command{chatAnswerAgainCmd, chatEditLastCmd} {
-		c.Flags().String("idempotency-key", "", "Repeat an earlier attempt without running it twice")
+		c.Long += "\n\nAfter an uncertain result, repeat the same command on this machine within 24 hours. The CLI keeps the original target and revision, without storing message text. Use a different explicit --idempotency-key only for a new attempt."
+		c.Flags().String("idempotency-key", "", "Reuse the original target and revision for this key within 24 hours")
 	}
 	chatEditLastCmd.Flags().StringP("text", "t", "", "Replacement message text (required)")
 	chatStartCmd.Flags().StringP("text", "t", "", "The first message")
