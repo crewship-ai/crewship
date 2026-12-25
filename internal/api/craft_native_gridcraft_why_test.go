@@ -36,7 +36,7 @@ func TestGridCraftStructuralWhy(t *testing.T) {
 // An agent that writes cells learns which formula was refused and what to write.
 func TestGridCraftFormulaWhy(t *testing.T) {
 	for _, c := range []struct{ tool, params, want string }{
-		{"set_cell", `{"cell":"A1","input":"=VALUE(\"5.6.2026\")"}`, "DATE(year,month,day)"},
+		{"set_cell", `{"cell":"A1","input":"=VALUE(\"5.6.2026\")"}`, "DATE(2026,6,5)"},
 		{"write_range", `{"range":"A1:B1","values":[[1,"=\"5/6/2026\"+0"]]}`, "month first"},
 		{"write_range", `{"range":"A1:B1","values":[["=A2",  "=NOW()"]]}`, "=NOW(): the function NOW is not offered"},
 		{"evaluate_formula", `{"formula":"YEAR(\"5.6.2026\")"}`, "month first"},

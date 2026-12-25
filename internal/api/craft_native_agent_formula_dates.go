@@ -13,12 +13,16 @@ import (
 
 var (
 	formulaDateText  = regexp.MustCompile(`^\s*([0-9]{1,2})\s*[./-]\s*([0-9]{1,2})\s*[./-]\s*(?:[0-9]{4}|[0-9]{2})\.?(?:\s+[0-9]{1,2}:.*)?\s*$`)
+	formulaDayText   = regexp.MustCompile(`^\s*([0-9]{1,2})\s*[/-]\s*([0-9]{1,2})\s*$`) // without a year; "5.6" is a number
 	formulaCriterion = regexp.MustCompile(`^\s*(?:<=|>=|<>|<|>|=)`)
 )
 
 // ambiguousDate: the text is a date that is another day with the month first.
 func ambiguousDate(text string) bool {
 	m := formulaDateText.FindStringSubmatch(text)
+	if m == nil {
+		m = formulaDayText.FindStringSubmatch(text)
+	}
 	if m == nil {
 		return false
 	}
@@ -127,7 +131,8 @@ func formulaAmbiguousDate(formula string) string {
 				around = open[len(open)-1-n]
 			}
 			if formulaCriteria[around] {
-				if ambiguousDate(formulaCriterion.ReplaceAllString(t.text, "")) {
+				// "1/2" alone may be a label the cells hold.
+				if ambiguousDate(formulaCriterion.ReplaceAllString(t.text, "")) && !formulaDayText.MatchString(t.text) {
 					return t.text
 				}
 				continue

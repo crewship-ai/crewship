@@ -224,7 +224,7 @@ func CraftAgentFormulaRefusal(text string) string {
 		}
 	}
 	if date := formulaAmbiguousDate(text); date != "" {
-		return "the text \"" + date + "\" would be read as a date with the month first; write DATE(year,month,day) there, or ask the person which day is meant"
+		return "the text \"" + date + "\" would be read as a date with the month first; write the year first, for 5 June 2026 DATE(2026,6,5) or \"2026-06-05\", and ask the person if it is not clear which day is meant"
 	}
 	if strings.Contains(text, ";") {
 		return "arguments are separated by commas, not semicolons"

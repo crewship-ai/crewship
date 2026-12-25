@@ -126,9 +126,9 @@ a total leaves it out without an error. `edit_workbook` refuses such a text
 where a formula reads it and lists the others in `stored_as_text`.
 `write_range` and `set_cell` do the same, name the others in `warnings`, and
 refuse `"5.6.2026"` where it would be saved as 6 May.
-Write a date in a formula as `DATE(2026,6,5)`. A text such as `"5.6.2026"` is
-refused where a number or a condition is needed: the engine would read it with
-the month first.
+Write a date in a formula as `DATE(2026,6,5)`, or in a condition as
+`">=2026-06-05"`. A text such as `"5.6.2026"` is refused where a number or a
+condition is needed: the engine would read it with the month first.
 A row right under a table looks like the row above it, number format too. A
 column right beside a table takes the look but not the number format: give
 that in `formats`.
