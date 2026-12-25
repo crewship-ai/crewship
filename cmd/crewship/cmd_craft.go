@@ -22,7 +22,7 @@ import (
 func init() { rootCmd.AddCommand(newCraftCommand()) }
 func newCraftCommand() *cobra.Command {
 	craft := &cobra.Command{Use: "craft", Short: "Use a native document's human edit session"}
-	craft.AddCommand(&cobra.Command{Use: "availability <page>", Args: cobra.ExactArgs(1), Short: "Say whether you can open and edit this document now, and why not", RunE: func(cmd *cobra.Command, args []string) error {
+	craft.AddCommand(&cobra.Command{Use: "availability <page>", Args: cobra.ExactArgs(1), Short: "Show whether you can open and edit this document and give the reason for refusal when available", RunE: func(cmd *cobra.Command, args []string) error {
 		c, e := pageClient()
 		if e != nil {
 			return e

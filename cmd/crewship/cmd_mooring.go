@@ -40,7 +40,7 @@ func newMooringCommand() *cobra.Command {
 		"revoke":          "Withdraw a permission given with admit",
 		"session":         "Request a live editing session, or refresh one with --reauthorize",
 		"command-session": "Open a native command editor session (experimental, default-off profile)",
-		"provenance":      "List a document's recent agent edits and the chat messages they came from",
+		"provenance":      "List recent agent edits to a non-private Word document and their source chat and message IDs",
 	}
 	for _, op := range []string{"apps", "create", "read", "command", "admit", "revoke", "session", "command-session", "provenance"} {
 		operation := op
