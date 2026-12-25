@@ -28,6 +28,14 @@ export type RemoveOutcome =
 
 const PAGE_TRANSFER = "page_ownership_transfer_required"
 
+export async function fetchWorkspaceMembers(workspaceId: string, signal: AbortSignal): Promise<Member[]> {
+  const ws = encodeURIComponent(workspaceId)
+  const res = await apiFetch(`/api/v1/workspaces/${ws}/members?workspace_id=${ws}`, { signal })
+  if (!res.ok) throw new Error("Failed to load members")
+  const data = await res.json()
+  return Array.isArray(data) ? data : []
+}
+
 /**
  * The workspace roster, and the two membership writes the page makes (role
  * change, removal) — the same endpoints and the same error handling the
@@ -44,13 +52,7 @@ export function useMembers(workspaceId: string | null) {
   const query = useQuery({
     queryKey: ["workspace-members", workspaceId],
     enabled: Boolean(workspaceId),
-    queryFn: async ({ signal }): Promise<Member[]> => {
-      const ws = encodeURIComponent(workspaceId ?? "")
-      const res = await apiFetch(`/api/v1/workspaces/${ws}/members?workspace_id=${ws}`, { signal })
-      if (!res.ok) throw new Error("Failed to load members")
-      const data = await res.json()
-      return Array.isArray(data) ? data : []
-    },
+    queryFn: ({ signal }) => fetchWorkspaceMembers(workspaceId ?? "", signal),
   })
 
   // A refresh keeps this workspace's list mounted (and an invite's one-time

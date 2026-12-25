@@ -13,13 +13,13 @@ import { requireApiPathSegment } from "@/lib/api-path-segment"
 import { Capability } from "@/lib/capabilities"
 import { formatStatus } from "@/lib/format-status"
 import { isAdminTier } from "@/lib/permissions/tiers"
-import { useMemberCapabilities } from "@/components/admin/member-capabilities"
+import { fetchMemberCapabilities } from "@/components/admin/member-capabilities"
 import { SettingsCard, SettingsRow, nativeSelect } from "@/components/features/settings/shared"
 import { SettingsDrillPage } from "@/components/features/settings/settings-drill-page"
 import { RolePill } from "@/components/features/settings/members/member-bits"
 import { CAPABILITY_NAME, ROLE_LABEL, byRoleThenName, type Member } from "@/components/features/settings/members/members-model"
 import { kindName, operationName } from "@/components/features/settings/members/resource-labels"
-import { useMembers } from "@/components/features/settings/members/use-members"
+import { fetchWorkspaceMembers } from "@/components/features/settings/members/use-members"
 import { DrillNavItem, DrillNavSection } from "@/components/layout/drill-page"
 import { EmptyState } from "@/components/layout/empty-state"
 import { PageError, PageLoading, PageNoAccess } from "@/components/layout/page-state"
@@ -91,14 +91,44 @@ function Shell({ children, ...panel }: { children: React.ReactNode } & Partial<P
 
 function Overview({ workspaceId }: { workspaceId: string }) {
   const search = useSearchParams()
-  const { members, loading, error, refresh } = useMembers(workspaceId)
   const [selectedId, setSelectedId] = React.useState(() => search.get("member") ?? "")
   const [q, setQ] = React.useState("")
 
-  const people = React.useMemo(() => [...members].sort(byRoleThenName), [members])
+  // Publish one complete answer. A failed or pending refresh must hide
+  // the previous role, capabilities and shares together.
+  const { data, isError, fetchStatus, refetch } = useQuery({
+    queryKey: ["access-overview", workspaceId, selectedId],
+    retry: false, staleTime: 0, gcTime: 0,
+    refetchOnMount: "always", refetchOnWindowFocus: "always",
+    queryFn: async ({ signal }) => {
+      const members = await fetchWorkspaceMembers(workspaceId, signal)
+      const member = members.find(m => m.user.id === selectedId)
+      if (!member) return { members }
+      const [response, caps] = await Promise.all([
+        apiFetch(`/api/v1/workspaces/${requireApiPathSegment(workspaceId)}/members/${requireApiPathSegment(member.id)}/access/effective?workspace_id=${encodeURIComponent(workspaceId)}`, { signal }),
+        fetchMemberCapabilities(workspaceId, signal),
+      ])
+      if (!response.ok) throw new Error(`access ${response.status}`)
+      const access = effectiveSchema.parse(await response.json())
+      if (access.membership_id !== member.id) throw new Error("membership changed")
+      const held = caps[member.user.id]
+      if (!access.account_restricted && !held) throw new Error("member capabilities missing")
+      return { members, selected: { member, access, held } }
+    },
+  })
+
+  // React Query handles tab visibility. Switching windows can leave the tab visible.
+  React.useEffect(() => {
+    const refresh = () => { void refetch({ cancelRefetch: false }) }
+    window.addEventListener("focus", refresh)
+    return () => window.removeEventListener("focus", refresh)
+  }, [refetch])
+
+  const loading = fetchStatus !== "idle" || !data
+  const people = React.useMemo(() => loading ? [] : [...data.members].sort(byRoleThenName), [data, loading])
   const needle = q.trim().toLowerCase()
   const shown = needle ? people.filter((m) => `${m.user.full_name ?? ""} ${m.user.email}`.toLowerCase().includes(needle)) : people
-  const selected = members.find((m) => m.user.id === selectedId)
+  const selected = data?.selected
 
   const pick = (userId: string) => {
     setSelectedId(userId)
@@ -108,8 +138,8 @@ function Overview({ workspaceId }: { workspaceId: string }) {
     window.history.replaceState(null, "", url.toString())
   }
 
-  if (error) {
-    return <Shell><PageError title="Couldn’t load the people in this workspace" onRetry={refresh} /></Shell>
+  if (isError) {
+    return <Shell><PageError title="Couldn’t check access in this workspace" onRetry={() => void refetch()} /></Shell>
   }
 
   return (
@@ -133,40 +163,15 @@ function Overview({ workspaceId }: { workspaceId: string }) {
       }
     >
       {loading ? <PageLoading delay={1000} />
-        : selected ? <PersonAccess key={selected.id} workspaceId={workspaceId} member={selected} />
+        : selected ? <PersonAnswer {...selected} />
         : selectedId ? <EmptyState icon={UserSearch} title="This person is not in this workspace" description="They may have been removed. Choose someone from the list." />
         : <EmptyState icon={UserSearch} title="Choose a person" description="See what they can do in this workspace, and why." />}
     </Shell>
   )
 }
 
-function PersonAccess({ workspaceId, member }: { workspaceId: string; member: Member }) {
+function PersonAnswer({ member, access, held }: { member: Member; access: EffectiveAccess; held: string[] }) {
   const label = personLabel(member.user.full_name, member.user.email)
-  const access = useQuery({
-    // Never cached past the screen: a revoked grant must not come back from memory.
-    queryKey: ["access-overview", workspaceId, member.id], retry: false, staleTime: 0, gcTime: 0,
-    queryFn: async ({ signal }) => {
-      const response = await apiFetch(`/api/v1/workspaces/${requireApiPathSegment(workspaceId)}/members/${requireApiPathSegment(member.id)}/access/effective?workspace_id=${encodeURIComponent(workspaceId)}`, { signal })
-      if (!response.ok) throw new Error(`access ${response.status}`)
-      const result = effectiveSchema.parse(await response.json())
-      if (result.membership_id !== member.id) throw new Error("membership changed")
-      return result
-    },
-  })
-
-  // A failed read shows no rows, not even the previous ones.
-  if (access.isError) {
-    return (
-      <PageError title={`Couldn’t check what ${label} can do`}
-        description="Nothing is shown, because it might be out of date. They may have just been changed or removed."
-        onRetry={() => void access.refetch()} />
-    )
-  }
-  if (!access.data) return <PageLoading />
-  return <PersonAnswer workspaceId={workspaceId} member={member} label={label} access={access.data} />
-}
-
-function PersonAnswer({ workspaceId, member, label, access }: { workspaceId: string; member: Member; label: string; access: EffectiveAccess }) {
   const guest = access.mode === "restricted"
   return (
     <section aria-label={`Access of ${label}`} className="flex flex-col gap-3">
@@ -188,7 +193,7 @@ function PersonAnswer({ workspaceId, member, label, access }: { workspaceId: str
 
       {/* Guest restrictions deny on top of the stored abilities, so listing
           them for a restricted account would promise more than it has. */}
-      {!access.account_restricted && <Abilities workspaceId={workspaceId} userId={member.user.id} />}
+      {!access.account_restricted && <Abilities held={held} />}
 
       <SettingsCard title="Shared with them" description="Individual shares, each with the server’s reason">
         {access.decisions.length === 0
@@ -205,17 +210,13 @@ function PersonAnswer({ workspaceId, member, label, access }: { workspaceId: str
   )
 }
 
-function Abilities({ workspaceId, userId }: { workspaceId: string; userId: string }) {
-  const caps = useMemberCapabilities(workspaceId, true)
-  const held = caps.isError ? undefined : caps.data?.[userId]
+function Abilities({ held }: { held: string[] }) {
   return (
     <SettingsCard title="Abilities" description="What they may do themselves. The server does not say where each one came from.">
       <div className="px-4 py-3 text-control">
-        {held ? (held.length > 0
+        {held.length > 0
           ? <ul aria-label="Abilities" className="flex flex-wrap gap-x-4 gap-y-1">{held.map((c) => <li key={c}>{c === Capability.Chat ? "Chat" : CAPABILITY_NAME[c] ?? c}</li>)}</ul>
-          : <p className="text-muted-foreground">None.</p>)
-          : caps.isPending ? <p role="status" className="text-muted-foreground">Loading abilities…</p>
-          : <p role="alert">Abilities unavailable. <button type="button" className="font-medium text-primary-hover hover:underline" onClick={() => void caps.refetch()}>Try again</button></p>}
+          : <p className="text-muted-foreground">None.</p>}
       </div>
     </SettingsCard>
   )

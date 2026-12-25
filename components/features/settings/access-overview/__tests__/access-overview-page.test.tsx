@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 
 const api = vi.fn()
@@ -24,25 +24,33 @@ const guest = (decisions: unknown[]) => answer("gus", { mode: "restricted", acco
 const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body })
 const refused = (status: number) => ({ ok: false, status, json: async () => ({}) })
 
+let denied = ""
+let changed = false
 let effective: (memberId: string) => unknown
 
 beforeEach(() => {
+  denied = ""
+  changed = false
   h.role = "ADMIN"
   effective = (id) => ok(answer(id.replace("m-", "")))
   api.mockReset()
   api.mockImplementation(async (url: string) => {
+    if (denied && url.includes(denied)) return refused(403)
     const access = /\/members\/([^/]+)\/access\/effective/.exec(url)
     if (access) return effective(access[1])
-    if (url.includes("/members/capabilities")) return ok({ members: ROSTER.map((m) => ({ user_id: m.user.id, role: m.role, capabilities: ["chat", "routine.run"] })) })
-    if (url.includes("/members?")) return ok(ROSTER)
+    if (url.includes("/members/capabilities")) return ok({ members: ROSTER.map((m) => ({ user_id: m.user.id, role: m.role, capabilities: changed ? [] : ["chat", "routine.run"] })) })
+    if (url.includes("/members?")) return ok(ROSTER.map(m => changed && m.id === "m-mel" ? { ...m, role: "VIEWER" } : m))
     return refused(404)
   })
 })
 afterEach(() => cleanup())
 
-function renderPage(url = "/settings/access") {
+const newClient = () => new QueryClient({
+  defaultOptions: { queries: { retry: false, staleTime: 30_000, refetchOnWindowFocus: false } },
+})
+function renderPage(url = "/settings/access", client = newClient()) {
   window.history.replaceState(null, "", url)
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><AccessOverviewPage /></QueryClientProvider>)
+  render(<QueryClientProvider client={client}><AccessOverviewPage /></QueryClientProvider>)
 }
 const region = (name: string) => screen.findByRole("region", { name: `Access of ${name}` })
 
@@ -75,6 +83,46 @@ describe("Settings › Access overview", () => {
     expect(api.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true)
   })
 
+  it.each(["focus", "reopen"])("refreshes role, abilities and access together on %s", async event => {
+    const client = newClient()
+    renderPage("/settings/access?member=u-mel", client)
+    await within(await region("Mel Member")).findByText("Run routines")
+    changed = true
+    effective = () => ok(answer("mel", { explanation: "Changed access" }))
+    if (event === "focus") act(() => { window.dispatchEvent(new Event("focus")) })
+    else {
+      cleanup()
+      renderPage("/settings/access?member=u-mel", client)
+    }
+    await screen.findByText("Changed access")
+    const card = within(await region("Mel Member"))
+    expect(card.getByText("Viewer")).toBeInTheDocument()
+    expect(card.queryByText("Run routines")).toBeNull()
+    expect(card.getByText("None.")).toBeInTheDocument()
+  })
+
+  it("hides the old answer while a returning tab awaits confirmation", async () => {
+    renderPage("/settings/access?member=u-mel")
+    await region("Mel Member")
+    const pending = vi.fn(() => new Promise(() => {}))
+    effective = pending
+    act(() => { document.dispatchEvent(new Event("visibilitychange", { bubbles: true })) })
+    await waitFor(() => expect(pending).toHaveBeenCalled())
+    await waitFor(() => expect(screen.queryByText(TRUSTED)).toBeNull())
+    expect(screen.queryByText("Run routines")).toBeNull()
+  })
+
+  it.each(["/members?", "/members/capabilities", "/access/effective"])("clears the whole overview when %s refuses a refresh", async endpoint => {
+    renderPage("/settings/access?member=u-mel")
+    await within(await region("Mel Member")).findByText("Run routines")
+    denied = endpoint
+    act(() => { window.dispatchEvent(new Event("focus")) })
+    await screen.findByRole("button", { name: "Retry" })
+    expect(screen.queryByRole("region", { name: /^Access of/ })).toBeNull()
+    expect(screen.queryByText("Mel Member")).toBeNull()
+    expect(screen.queryByText(TRUSTED)).toBeNull()
+  })
+
   it("shows every share with the server's own state and reason", async () => {
     effective = () => ok(guest([
       { kind: "agent", id: "a1", name: "Scout", operation: "chat", state: "conditional", reason: "Chat granted for this agent." },
@@ -104,7 +152,7 @@ describe("Settings › Access overview", () => {
   it("shows no access at all when the check fails, and checks again on request", async () => {
     effective = () => refused(404)
     renderPage("/settings/access?member=u-mel")
-    expect(await screen.findByText("Couldn’t check what Mel Member can do")).toBeInTheDocument()
+    expect(await screen.findByText("Couldn’t check access in this workspace")).toBeInTheDocument()
     expect(screen.queryByRole("region", { name: /^Access of/ })).toBeNull()
     effective = () => ok(answer("mel"))
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
@@ -114,7 +162,7 @@ describe("Settings › Access overview", () => {
   it("never shows an answer about another membership", async () => {
     effective = () => ok(answer("ada"))
     renderPage("/settings/access?member=u-mel")
-    expect(await screen.findByText("Couldn’t check what Mel Member can do")).toBeInTheDocument()
+    expect(await screen.findByText("Couldn’t check access in this workspace")).toBeInTheDocument()
   })
 
   it("says it is loading, and says when a linked person is not here", async () => {
