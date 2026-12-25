@@ -1154,6 +1154,71 @@ describe("a save of a Craft file that got no answer is checked on the server", (
     expect(screen.getByRole("button", { name: "Download my version" })).toBeInTheDocument()
   })
 
+  // The edit access ended while the save was unknown, and the person took it again under a new generation.
+  const lostThenTaken = async () => {
+    const view = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    press(view.send, 1)
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    m.client.lease.mockResolvedValue(lease(false))
+    await act(async () => { events!("lease") })
+    m.client.leaseAction.mockResolvedValue({ ...lease(true), generation: "7" })
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Edit" })) })
+    await waitFor(() => expect(view.statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: true, version: "1" }))
+    return view
+  }
+
+  it("saves again after the edit access was taken again, although the server can't tell about the old save", async () => {
+    // The server rules nothing out for an access that ended: it answers so every time.
+    const { statuses, send } = await lostThenTaken()
+    for (const [byte, base] of [[2, "1"], [3, "2"], [4, "3"]] as const) {
+      const version = String(Number(base) + 1)
+      m.client.save.mockResolvedValueOnce({ version })
+      press(send, byte)
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version }))
+      expect(m.client.save.mock.calls.at(-1)![0]).toMatchObject({ baseVersion: base, generation: "7", bytes: new Uint8Array([byte]) })
+    }
+    expect(m.client.save).toHaveBeenCalledTimes(4)
+  })
+
+  it("keeps the changes and their file when the old save was stored after all and the server refuses the new one", async () => {
+    const { statuses, send } = await lostThenTaken()
+    m.client.save.mockRejectedValue(new NativeSaveError("conflict"))
+    press(send, 2)
+    await waitFor(() => expect(text()).toContain("Not saved: the document changed since you opened it."))
+    expect(sent(1)).toMatchObject({ baseVersion: "1", generation: "7" })
+    // Refused is refused: nothing goes out again by itself, and nothing counts as saved.
+    expect(m.client.save).toHaveBeenCalledTimes(2)
+    expect(statuses.at(-1)).toMatchObject({ dirty: true, version: "1" })
+    expect(posted("saved")).toEqual([])
+    expect(posted("open")).toHaveLength(1)
+    expect(screen.getByRole("button", { name: "Download my version" })).toBeInTheDocument()
+  })
+
+  it("still sends nothing over an unknown save of the same edit access", async () => {
+    const { send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    press(send, 1)
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    press(send, 2)
+    await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    expect(m.client.save).toHaveBeenCalledOnce()
+  })
+
+  it("still sends nothing while the server does not answer about the old save, also under a new edit access", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { send } = await lostThenTaken()
+      m.client.reconcile.mockReset().mockRejectedValue(Error("offline"))
+      press(send, 2)
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+      expect(m.client.reconcile).toHaveBeenCalledTimes(4)
+      expect(text()).toContain("couldn't confirm the save")
+      expect(m.client.save).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
   it("asks nothing after a clear refusal", async () => {
     const { send } = await mounted()
     m.client.save.mockRejectedValueOnce(new NativeSaveError("quota"))
