@@ -295,20 +295,20 @@ func TestPageCLI_GrantSurfacesTheServersRefusal(t *testing.T) {
 
 func TestPageCLI_ReplaceUserGrant(t *testing.T) {
 	for _, tc := range []struct {
-		name                    string
-		added, removed          bool
-		putStatus, deleteStatus int
+		name           string
+		added, removed bool
+		putStatus      int
 	}{
-		{"lost creation response", true, true, 502, 200},
-		{"lost removal response", true, true, 200, 502},
-		{"old level remains", true, false, 200, 502},
-		{"new level not live", false, false, 502, 200},
+		{"lost creation response", true, true, 502},
+		{"atomic replacement", true, true, 200},
+		{"old level remains", true, false, 200},
+		{"new level not live", false, false, 502},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := pageStub(t)
 			stub.OnGet(pageGrantsRoute, func(_ *http.Request, _ []byte) (int, []byte, string) {
 				grants := []pageGrantJSON{{SubjectType: "user", SubjectID: "u1", Level: "produce", Live: true}, {SubjectType: "user", SubjectID: "u2", Level: "write", Live: true}}
-				if !tc.removed || len(stub.CallsFor("DELETE", pageGrantsRoute)) == 0 {
+				if !tc.removed || len(stub.CallsFor("PUT", pageGrantsRoute)) == 0 {
 					grants = append(grants, pageGrantJSON{SubjectType: "user", SubjectID: "u1", Level: "write", Live: true})
 				}
 				if len(stub.CallsFor("PUT", pageGrantsRoute)) > 0 {
@@ -317,23 +317,24 @@ func TestPageCLI_ReplaceUserGrant(t *testing.T) {
 				raw, _ := json.Marshal(pageGrantsJSON{Page: pageGrantSlug, Grants: grants})
 				return 200, raw, "application/json"
 			})
-			stub.OnPut(pageGrantsRoute, func(_ *http.Request, _ []byte) (int, []byte, string) {
+			stub.OnPut(pageGrantsRoute, func(_ *http.Request, raw []byte) (int, []byte, string) {
+				var body pageGrantWriteBody
+				if json.Unmarshal(raw, &body) != nil || strings.Join(body.ReplaceLevels, ",") != "write" || body.Level != "read" {
+					t.Errorf("unexpected PUT %s", raw)
+				}
 				return tc.putStatus, []byte("{}"), "application/json"
 			})
-			stub.OnDelete(pageGrantsRoute, func(r *http.Request, _ []byte) (int, []byte, string) {
-				if q := r.URL.Query(); q.Get("subject") != "u1" || q.Get("level") != "write" || q.Get("subject_type") != "user" {
-					t.Errorf("unexpected removal %s", r.URL)
-				}
-				return tc.deleteStatus, []byte("{}"), "application/json"
+			stub.OnGet(strings.TrimSuffix(pageGrantsRoute, "/grants")+"/access", func(_ *http.Request, _ []byte) (int, []byte, string) {
+				return 200, []byte(`{"subjects":[{"subject_type":"user","subject_id":"u1","effective_permissions":{"edit":true}}]}`), "application/json"
 			})
 			out, err := runPageGrantCLI(t, "page", "grant", pageGrantSlug, "--user", "u1", "--level", "read", "--replace")
-			if (err == nil) != tc.removed || tc.removed && !strings.Contains(out, "Verified direct read") {
+			if (err == nil) != tc.removed || tc.removed && (!strings.Contains(out, "Verified direct read") || !strings.Contains(out, "Effective access: write") || !strings.Contains(out, "produce grant: all panels")) {
 				t.Fatalf("output %s error %v", out, err)
 			}
 			if n := len(stub.CallsFor("PUT", pageGrantsRoute)); n != 1 {
 				t.Fatalf("puts %d", n)
 			}
-			if n := len(stub.CallsFor("DELETE", pageGrantsRoute)); (n == 1) != tc.added || n > 1 {
+			if n := len(stub.CallsFor("DELETE", pageGrantsRoute)); n != 0 {
 				t.Fatalf("deletes %d", n)
 			}
 		})
