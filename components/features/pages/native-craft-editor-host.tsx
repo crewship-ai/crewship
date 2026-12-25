@@ -448,8 +448,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // Where an agent's version changed the document, said once that version is on the screen. It can quote the
   // document, so whatever withdraws or questions read takes it away too.
   let agentChanges:CraftAgentVersionEvent[]=[],agentChangeFrom:string|undefined,agentChangeTimer:ReturnType<typeof setTimeout>|undefined,replaced:CraftAgentDocument|undefined
+  // The version the note is about: it leaves as soon as the editor shows another one.
+  let agentChangeOf:string|undefined
   const agentChangesTold=new Set<string>()
-  const dropAgentChange=()=>{clearTimeout(agentChangeTimer);setAgentChange(undefined)}
+  const dropAgentChange=()=>{clearTimeout(agentChangeTimer);agentChangeOf=undefined;setAgentChange(undefined)}
   function versionOnScreen():string|undefined{
    const r=current
    if(!r||!r.ready||!live(r))return undefined
@@ -458,21 +460,26 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   function noteAgentChange(event:CraftAgentVersionEvent){
    // A reloaded chat repeats old results: only a version newer than the first one shown here is news.
    if(agentChangeFrom===undefined||event.app!==sessionApplication||BigInt(event.version)<=BigInt(agentChangeFrom)||agentChangesTold.has(event.version))return
-   agentChangesTold.add(event.version);agentChanges.push(event)
+   agentChangesTold.add(event.version)
+   // A late result about a version the editor has already passed: its place may be gone, and what is said now stays.
+   const shown=versionOnScreen()
+   if(shown!==undefined&&BigInt(event.version)<BigInt(shown))return
+   agentChanges.push(event)
    dropAgentChange();showAgentChanges()
   }
   function showAgentChanges(){
    const version=versionOnScreen()
    if(version===undefined)return
    agentChangeFrom??=version
+   if(agentChangeOf!==undefined&&agentChangeOf!==version)dropAgentChange()
    if(agentChanges.length===0||!readable||offerStale||concealed)return
    const due=agentChanges.filter(e=>BigInt(e.version)<=BigInt(version)).sort((a,b)=>BigInt(a.version)<BigInt(b.version)?-1:1),newest=due.at(-1)
    if(!newest)return
    agentChanges=agentChanges.filter(e=>!due.includes(e))
-   const note=craftAgentChangeNote(newest,{version:current!.version,bytes:current!.loadedBytes},replaced,due.length-1)
+   const note=craftAgentChangeNote(newest,{version,...(current!.version===version?{bytes:current!.loadedBytes}:{})},replaced,due.length-1)
    dropAgentChange()
    if(!note)return
-   setAgentChange(note);agentChangeTimer=setTimeout(()=>setAgentChange(undefined),AGENT_CHANGE_NOTE_MS)
+   agentChangeOf=version;setAgentChange(note);agentChangeTimer=setTimeout(dropAgentChange,AGENT_CHANGE_NOTE_MS)
   }
   // The generation this editor already gave back, so leaving never sends that release again.
   let releasedGeneration:string|undefined
@@ -674,7 +681,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    rebased:(_event,outcome)=>{
     if(realtimeSheet)return
     // Keep mine moves this editor's save base to the head, as it is, while the same editor is open.
-    const r=current;keepMine.current=r&&r.coordinator?(version,hash)=>{agentChanges=[];/* their change is not shown here */return live(r)&&r.coordinator!.rebaseBase(version,hash,{keepLocal:true})}:undefined
+    const r=current;keepMine.current=r&&r.coordinator?(version,hash)=>{agentChanges=[];agentChangeFrom=version;dropAgentChange();/* their change is not shown here */return live(r)&&r.coordinator!.rebaseBase(version,hash,{keepLocal:true})}:undefined
     if(!dead)setRebaseNote(outcome.kind==='current'||outcome.kind==='reload'||outcome.kind==='rebased'&&outcome.conflicts.length===0?undefined:outcome)},
    working:on=>{if(!dead){setAgentWorking(on);if(!on)showAgentChanges()}},
    baseRevision:()=>current?.savedRevision??current?.revision,
@@ -2634,7 +2641,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:'Opens your unsaved changes in the editor and saves them.',onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
   info={openedFile?<>{savedValues&&<p>{SAVED_VALUES_HINT}</p>}<p>{SHEET_SAVES_CELLS}</p></>:undefined} infoLabel={savedValues?SAVED_VALUES:'What saving keeps'} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
  // Who works on the Sheet now: the agent's current operation, else its run that was given this Sheet.
- const agentLabel=useCraftAgentLabel(pageId,applicationId,agentWorking?agentSaved??(applicationId==='wordcraft'?'The agent is changing the document…':'The agent is changing the Sheet…'):undefined)
+ const agentLabel=useCraftAgentLabel(pageId,applicationId,agentWorking?agentSaved??(applicationId==='wordcraft'?'The agent changed the document. Opening the new version…':'The agent is changing the Sheet…'):undefined)
  const shownChange=readVerified&&!connectionRetired&&!offerWithdrawn&&!accessCheck&&!editorHidden?agentChange:undefined
  const shownPresence=realtimeSheet?(readVerified&&!connectionRetired?sheetWaits:undefined)??presenceNotice??(agentActive&&readVerified&&!connectionRetired?`${agentName?.trim()||'The agent'} is editing…`:undefined):undefined
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">

@@ -68,8 +68,7 @@ function quote(block: Block | undefined): string | undefined {
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 function wordPlace(event: CraftAgentVersionEvent, shown: CraftAgentDocument, before: CraftAgentDocument | undefined): string | undefined {
-  // Paragraph numbers are those of exactly this version.
-  const change = shown.version === event.version && event.changes.length === 1 ? event.changes[0] : undefined
+  const change = event.changes.length === 1 ? event.changes[0] : undefined
   const body = change && bodyOf(shown.bytes)
   if (!change || !body) return undefined
   const base = before?.version === event.baseVersion ? bodyOf(before.bytes) : undefined
@@ -95,6 +94,8 @@ export interface CraftAgentDocument { version: string; bytes?: Uint8Array }
 export function craftAgentChangeNote(event: CraftAgentVersionEvent, shown: CraftAgentDocument, before?: CraftAgentDocument, earlier = 0): CraftAgentChangeNote | undefined {
   // An undo names the version it took back, not a place.
   if (event.undo) return undefined
+  // Another version is on the screen: a sheet may have another name there, a paragraph another number.
+  if (event.version !== shown.version) return undefined
   const lead = craftActivitySaved(event)?.slice(0, -OPENING.length - 1) ?? (event.app === "gridcraft" && event.changes[0]?.kind === "cells" ? "The agent changed cells" : undefined)
   const place = event.app === "gridcraft" ? sheetPlace(event) : event.app === "wordcraft" ? wordPlace(event, shown, before) : undefined
   if (!lead || !place) return undefined

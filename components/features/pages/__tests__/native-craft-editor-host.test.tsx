@@ -2181,6 +2181,16 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   else act(()=>{window.dispatchEvent(new Event('pageshow'))})
   expect(note()).toBeNull()
  })
+ it('the note leaves when the next version is on the screen, although nothing said what that one changed',async()=>{
+  await opens('1',body('Old'));mount();await ready()
+  await opens('2',body('New'))
+  act(()=>publishCraftAgentVersion({...event('2','1'),changes:[{kind:'paragraph',target:'p:0'}]}))
+  await waitFor(()=>expect(note()).not.toBeNull())
+  await opens('3',body('Newer'))
+  act(()=>{publishAgentVersion({pageId:'p',version:'3'})})
+  await waitFor(()=>expect(ports).toHaveLength(3),{timeout:4000})
+  await waitFor(()=>expect(note()).toBeNull())
+ })
  it('an old result a reloaded chat repeats, or a change without a known place, gets no note',async()=>{
   await opens('3',body('One'));mount();await ready()
   act(()=>publishCraftAgentVersion({...event('3','2'),changes:[{kind:'paragraph',target:'p:0'}]}));await settle()
@@ -2205,15 +2215,16 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   expect(ports).toHaveLength(3);expect(client.read).toHaveBeenCalledTimes(2)
   expect(screen.queryByTestId('agent-changed-notice')).not.toBeInTheDocument()
  })
- it('a large document is closed before its next version opens',async()=>{
+ it.each(['rewrite_paragraph','a_tool_without_words'])('a large document is closed before its next version opens, and the line below says so (%s)',async tool=>{
   client.read.mockResolvedValue({...await client.read(),bytes:new Uint8Array(9*1024*1024).fill(32)})
   mount();await ready()
   const before=frames()[0],create=m.createPort.getMockImplementation()!
   m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(new Promise(()=>{}));return port})
   client.read.mockResolvedValue({...await client.read(),version:'2'})
-  act(()=>publishCraftAgentVersion(event('2','1')))
+  act(()=>publishCraftAgentVersion({...event('2','1'),tool}))
   await waitFor(()=>expect(ports[1]?.bootstrap).toHaveBeenCalled())
   expect(before.isConnected).toBe(false)
+  expect(screen.getByTestId('agent-line')).toHaveTextContent('Opening the new version…')
  })
  it('unsaved work is never replaced: the version waits and the notice says so',async()=>{
   mount();await ready();await acquire();await screen.findByText('Ready to edit')

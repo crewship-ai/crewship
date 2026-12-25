@@ -19,6 +19,8 @@ describe("a changed Sheet", () => {
   ])("%s %o", (tool, change, text) => expect(sheet(tool, change)).toBe(text))
   it.each([["cells", ""], ["cells", "'Open!A1"], ["cells", "everywhere"], ["add_charts", "A1:D5"], ["cells", "'a\u0007'!A1"]])("no place is claimed for %s %s", (kind, target) =>
     expect(sheet("write_range", { kind, target })).toBeUndefined())
+  it("says nothing when another version is on the screen", () =>
+    expect(craftAgentChangeNote(event("gridcraft", "write_range", { kind: "cells", target: "'Budget'!B2" }), { version: "3" })).toBeUndefined())
   it("an undo names no place, and earlier versions shown with this one are counted", () => {
     expect(sheet("undo", { kind: "undo", target: "v2" }, { undo: { undoesVersion: 2, restoresVersion: 1 } })).toBeUndefined()
     expect(sheet("set_cell", { kind: "cells", target: "A1" }, {}, 2)).toBe("The agent wrote a cell in A1. 2 earlier changes are shown too.")
