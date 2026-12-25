@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -198,5 +199,63 @@ func TestChunkedOneTimeStartPreservesInputsAndPinnedVersion(t *testing.T) {
 				t.Fatalf("body compatibility: %d %s", res.StatusCode, raw)
 			}
 		})
+	}
+}
+
+func TestOneTimeStartReplaysOnlyTheCallersReceipt(t *testing.T) {
+	h, user, ws := newPipelineHandlerForCRUDTest(t)
+	h.SetRunner(&stubRunner{output: "unused"})
+	h.SetRunStore(pipeline.NewRunStore(h.db))
+	now := time.Now()
+	p, err := h.store.Save(t.Context(), pipeline.SaveInput{WorkspaceID: ws, Slug: "keyed", Name: "Keyed", DefinitionJSON: `{"name":"keyed","agentless":true,"steps":[]}`, LastTestRunAt: &now, LastTestRunPassed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(key string, want int) map[string]any {
+		t.Helper()
+		body := `{"fire_at":"` + now.Add(time.Hour).UTC().Format(time.RFC3339) + `"}`
+		r := withWorkspaceUser(httptest.NewRequest("POST", "/run", strings.NewReader(body)), user, ws, "OWNER")
+		r.SetPathValue("slug", p.Slug)
+		r.Header.Set("Idempotency-Key", key)
+		rr := httptest.NewRecorder()
+		h.Run(rr, r)
+		if rr.Code != want {
+			t.Fatalf("start: %d %s", rr.Code, rr.Body)
+		}
+		var receipt map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &receipt); err != nil {
+			t.Fatal(err)
+		}
+		return receipt
+	}
+	first := start("one", 202)
+	again := start("one", 202)
+	if first["pending_id"] == nil || !reflect.DeepEqual(first, again) || again["queued"] != nil {
+		t.Fatalf("receipts differ: %v / %v", first, again)
+	}
+	rows, err := pipeline.NewPendingRunStore(h.db).DueRuns(t.Context(), now.Add(2*time.Hour), 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("got %d rows: %v", len(rows), err)
+	}
+	if _, err := h.db.ExecContext(t.Context(), "UPDATE pending_runs SET status='cancelled' WHERE id=?", first["pending_id"]); err != nil {
+		t.Fatal(err)
+	}
+	if start("one", 409)["pending_status"] != "cancelled" {
+		t.Fatal("lost cancelled receipt")
+	}
+	if start("two", 202)["pending_id"] == first["pending_id"] || start("", 202)["pending_id"] == start("", 202)["pending_id"] {
+		t.Fatal("independent starts coalesced")
+	}
+}
+
+func TestOneTimeStartKeyScope(t *testing.T) {
+	id := scheduledStartID("ws", "p", "user", "key")
+	if id == "" || scheduledStartID("ws", "p", "user", "") != "" {
+		t.Fatal("incorrect optional key handling")
+	}
+	for _, other := range []string{scheduledStartID("other", "p", "user", "key"), scheduledStartID("ws", "other", "user", "key"), scheduledStartID("ws", "p", "other", "key"), queuedStartID("ws", "p", "key")} {
+		if other == id {
+			t.Fatal("shared key across start scopes")
+		}
 	}
 }

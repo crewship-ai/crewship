@@ -309,7 +309,22 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 	// ttl elapses first). Immediate runs (no delay/debounce) fall through
 	// to the synchronous path below unchanged.
 	if h.db != nil && (body.DelaySeconds > 0 || body.DebounceKey != "" || body.FireAt != "") {
-		h.enqueueDeferredRun(w, r, workspaceID, invokingUser, p, body, deferredOptions{})
+		var opts deferredOptions
+		if body.FireAt != "" && idempotencyKey != "" {
+			opts.id = scheduledStartID(workspaceID, p.ID, invokingUser, idempotencyKey)
+			defer h.queuedKeys.lock(opts.id)()
+			// Look up the accepted start even after its requested time has passed.
+			existing, err := pipeline.NewPendingRunStore(h.db).Get(r.Context(), workspaceID, opts.id)
+			if err != nil {
+				replyError(w, http.StatusInternalServerError, "Could not check the scheduled start.")
+				return
+			}
+			if existing != nil {
+				writeScheduledStartReceipt(w, *existing)
+				return
+			}
+		}
+		h.enqueueDeferredRun(w, r, workspaceID, invokingUser, p, body, opts)
 		return
 	}
 	// Requests with one Idempotency-Key pass the lookup → run → queue

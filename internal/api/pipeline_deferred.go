@@ -92,6 +92,26 @@ func queuedStartID(workspaceID, pipelineID, key string) string {
 	return "pnd_q" + hex.EncodeToString(sum[:12])
 }
 
+// Keep manual one-time starts separate from capacity retries and other callers.
+func scheduledStartID(workspaceID, pipelineID, userID, key string) string {
+	if key == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(workspaceID + "\x00" + pipelineID + "\x00" + userID + "\x00" + key))
+	return "pnd_s" + hex.EncodeToString(sum[:16])
+}
+
+func writeScheduledStartReceipt(w http.ResponseWriter, pr pipeline.PendingRun) {
+	if pr.Status != "pending" && !(pr.Status == "fired" && pr.FiredRunID == "") {
+		writeKeyedStartReceipt(w, pr)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status": "SCHEDULED", "pending_id": pr.ID, "fire_at": pr.FireAt.Format(time.RFC3339Nano),
+		"coalesced": false, "pinned_version": pr.PinnedVersion, "priority": pr.Priority,
+	})
+}
+
 // queuedStartForKey returns the capacity-queued start this Idempotency-Key
 // already created, in any status, or nil.
 func (h *PipelineHandler) queuedStartForKey(ctx context.Context, workspaceID, pipelineID, key string) *pipeline.PendingRun {
@@ -284,7 +304,11 @@ func (h *PipelineHandler) enqueueDeferredRun(w http.ResponseWriter, r *http.Requ
 		// The key's start already exists (written by another request with
 		// the same key): answer with it instead of failing.
 		if existing, gerr := store.Get(r.Context(), workspaceID, opts.id); gerr == nil && existing != nil {
-			writeKeyedStartReceipt(w, *existing)
+			if opts.queuedForCapacity {
+				writeKeyedStartReceipt(w, *existing)
+			} else {
+				writeScheduledStartReceipt(w, *existing)
+			}
 			return
 		}
 	}
