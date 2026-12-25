@@ -84,10 +84,9 @@ trusts no package would turn Word and Sheet off for every instance that
 upgrades. There is no switch to skip the packages; the fix is to repair the
 recipe or to release from a tag whose recipe still builds.
 
-Every pull request that changes code runs the required `craft-package`,
-`craft-packages-build` and `craft-packages` jobs of CI. They build, install and run both packages through the
-server, and then open each editor through the real host in a browser: open,
-edit, save, reopen (`scripts/ci/craft-package-gate.sh`, "Browser gate" below).
+Every pull request that changes code checks the packages against the catalog,
+runs them through the server and opens the editors through the real host in
+Chromium. The server and browser checks run in parallel on the same packages.
 A package whose editor does not connect cannot be pinned.
 
 `catalog.txt` here holds the pins this recipe produces. The build fails when it
@@ -100,15 +99,20 @@ and the CI jobs.
 A Word or Sheet package may be pinned in `tools/craft-components/catalog.txt` only
 when its editor works with the real host (#5362: packages that installed and passed
 every server check never connected in a browser). The required CI job
-`craft-packages-build` joins the packages, which `craft-package` builds one per job,
-and checks them against the catalog. Two required jobs then run
-`scripts/ci/craft-package-gate.sh` with one browser worker each.
-`craft-concurrency` runs `sheet-concurrency.spec.ts` and the Word agent profile
-check. `craft-packages` runs every other spec. Each job checks its completed tests
-against its share of the full Playwright list before reporting success.
-Without `CRAFT_PACKAGE_SHARD` the script runs the full package suite.
+`craft-packages-build` assembles the packages and checks them against the catalog.
+Four required jobs then consume the same release set.
 
-Each job starts a throwaway server with its own data directory, `HOME` and port.
+- `craft-server` runs the server installation tests and the Word agent profile check.
+- `craft-concurrency` runs `sheet-concurrency.spec.ts`.
+- `craft-packages` runs the editor suite on two separate servers. The main server
+  exercises the live Word upgrade. The foreign-file specs use the current default.
+- `craft-demo` walks both halves of the seeded samples on separate servers.
+
+Each browser job compares completed test IDs with its share of the full
+Playwright list before reporting success. Without `CRAFT_PACKAGE_SHARD`,
+`scripts/ci/craft-package-gate.sh` runs the full package suite.
+
+Each throwaway server has its own data directory, `HOME` and port.
 The server trusts exactly the built pins. The packages are installed with `crewship admin instance applications install --file` and turned on,
 and `playwright.craft-packages.config.ts` runs `e2e/craft-packages/` in full headed
 Chromium under Xvfb with software WebGL. For Word and for Sheet it opens a new
