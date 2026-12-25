@@ -11,7 +11,7 @@ vi.mock("@/lib/api-fetch", () => ({ apiFetch: api }))
 const workspace = vi.hoisted(() => ({ mode: "restricted" }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "workspace", workspace: { currentUserAccessMode: workspace.mode }, workspaces: [{ id: "workspace", currentUserAccessMode: workspace.mode }], loading: false }) }))
 vi.mock("../routines-layout", () => ({ RoutinesLayout: () => <div>Trusted routine editor</div> }))
-afterEach(() => { cleanup(); localStorage.clear(); api.mockReset(); vi.restoreAllMocks(); workspace.mode = "restricted" })
+afterEach(() => { cleanup(); sessionStorage.clear(); api.mockReset(); vi.restoreAllMocks(); workspace.mode = "restricted" })
 const catalog = [{ slug: "allowed", name: "Allowed routine", definition_hash: "frozen-hash", execution_hash: "compiled-graph-hash", inputs: [{ name: "task", type: "string", required: true }] }]
 function response(body: unknown, status = 200) { return new Response(JSON.stringify(body), { status }) }
 
@@ -104,7 +104,7 @@ it("checks an interrupted run after reload without another submission", async ()
   fireEvent.click(screen.getByRole("button", { name: "Run routine" }))
   await screen.findByRole("button", { name: "Check status" })
   expect(screen.getByRole("button", { name: "Run routine" })).toBeDisabled()
-  expect(JSON.stringify(localStorage)).not.toContain("private input")
+  expect(JSON.stringify(sessionStorage)).not.toContain("private input")
   page.unmount()
   render(<RestrictedRoutines workspaceId="workspace" />)
   const retry = await screen.findByRole("button", { name: "Check status" })
@@ -113,7 +113,7 @@ it("checks an interrupted run after reload without another submission", async ()
   fireEvent.click(retry)
   await screen.findByText("Recovered result")
   expect(api.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1)
-  expect(JSON.stringify(localStorage)).not.toContain("resume-me")
+  expect(JSON.stringify(sessionStorage)).not.toContain("resume-me")
 })
 
 it("recovers a lost first response after reload and refreshes access after denial", async () => {
@@ -138,7 +138,7 @@ it("recovers a lost first response after reload and refreshes access after denia
   const first = await submit()
   await screen.findByText(/Could not confirm the outcome/)
   first.unmount()
-  expect(JSON.stringify(localStorage)).not.toContain("private input")
+  expect(JSON.stringify(sessionStorage)).not.toContain("private input")
   await submit()
   await screen.findByText(/No executable routines/)
   expect(screen.queryByRole("button", { name: "Run routine" })).toBeNull()
@@ -147,6 +147,12 @@ it("recovers a lost first response after reload and refreshes access after denia
   expect(keys).toEqual([keys[0], keys[0]])
 })
 
-// The suite-wide localStorage mock discards writes. Use the DOM storage
-// implementation here to exercise persistence across component mounts.
-vi.stubGlobal("localStorage", window.sessionStorage)
+it("reloads the allowed routines after a refused first start", async () => {
+  api.mockResolvedValueOnce(response(catalog)).mockResolvedValueOnce(response({}, 404)).mockResolvedValueOnce(response([]))
+  render(<RestrictedRoutines workspaceId="workspace" />)
+  fireEvent.click(await screen.findByRole("radio", { name: /Allowed routine/ }))
+  fireEvent.change(screen.getByRole("textbox", { name: "task" }), { target: { value: "private input" } })
+  fireEvent.click(screen.getByRole("button", { name: "Run routine" }))
+  await screen.findByText(/No executable routines/)
+  expect(screen.queryByRole("button", { name: "Run routine" })).toBeNull()
+})

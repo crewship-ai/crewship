@@ -24,7 +24,7 @@ export function useRestrictedRun(workspaceId: string, scope: string, onDenied: (
   const forget = useCallback((id: string) => {
     if (!key) return
     try {
-      if (JSON.parse(localStorage.getItem(key) ?? "null")?.id === id) localStorage.removeItem(key)
+      if (JSON.parse(sessionStorage.getItem(key) ?? "null")?.id === id) sessionStorage.removeItem(key)
     } catch { /* Storage is optional. */ }
   }, [key])
 
@@ -33,8 +33,7 @@ export function useRestrictedRun(workspaceId: string, scope: string, onDenied: (
   const restore = (allowed: (selection: string) => boolean) => {
     if (!key || run) return
     try {
-      const saved = JSON.parse(localStorage.getItem(key) ?? "null")
-      if (saved && !(saved.expires > Date.now())) { localStorage.removeItem(key); return }
+      const saved = JSON.parse(sessionStorage.getItem(key) ?? "null")
       if (!saved || typeof saved.selection !== "string" || !allowed(saved.selection)) return
       const id = saved.id
       if (typeof id !== "string" || !requireApiPathSegment(id)) return
@@ -47,7 +46,7 @@ export function useRestrictedRun(workspaceId: string, scope: string, onDenied: (
     const id = result.run_id
     if (typeof id !== "string" || !requireApiPathSegment(id) || !result.status) throw new TypeError()
     if (key && active(result.status)) {
-      try { localStorage.setItem(key, JSON.stringify({ selection, id, expires: Date.now() + 86400000 })) } catch { /* Keep polling in memory. */ }
+      try { sessionStorage.setItem(key, JSON.stringify({ selection, id })) } catch { /* Keep polling in memory. */ }
     }
     setRun(result)
   }

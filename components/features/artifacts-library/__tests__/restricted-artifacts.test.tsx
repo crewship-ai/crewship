@@ -17,7 +17,7 @@ vi.mock("@/components/features/pages/pages-layout", () => ({ PagesLayout: () => 
 const nav = vi.hoisted(() => ({ replace: vi.fn() }))
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: nav.replace, push: vi.fn() }), useSearchParams: () => new URLSearchParams(), usePathname: () => window.location.pathname }))
 function Allowed() { return <RestrictedArtifacts workspaceId="workspace" focus="allowed" hrefFor={slug => `/artifacts?item=${slug}`} homeHref="/artifacts" /> }
-afterEach(() => { cleanup(); localStorage.clear(); api.mockReset(); nav.replace.mockReset(); vi.restoreAllMocks();  workspace.mode = "restricted" })
+afterEach(() => { cleanup(); sessionStorage.clear(); api.mockReset(); nav.replace.mockReset(); vi.restoreAllMocks();  workspace.mode = "restricted" })
 const catalog = [{ id: "page-allowed", slug: "allowed", name: "Allowed Page", publication: 7, actions: [{ intent_hash: "frozen-intent", panel_id: "panel", id: "work", label: "Allowed action", inputs: [{ name: "task", type: "text", required: true }], confirm: { title: "Confirm work", body: "Run this declared action?" } }] }]
 const key = JSON.stringify(["page-allowed", "panel", "work", "frozen-intent"])
 function response(body: unknown, status = 200) { return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }) }
@@ -397,7 +397,7 @@ it("checks an interrupted run after reload without another submission", async ()
   await answerConfirm("Run action")
   await screen.findByRole("button", { name: "Check status" })
   expect(screen.getByRole("button", { name: "Run action" })).toBeDisabled()
-  expect(JSON.stringify(localStorage)).not.toContain("private input")
+  expect(JSON.stringify(sessionStorage)).not.toContain("private input")
   page.unmount()
   render(<Allowed />)
   const retry = await screen.findByRole("button", { name: "Check status" })
@@ -406,9 +406,5 @@ it("checks an interrupted run after reload without another submission", async ()
   fireEvent.click(retry)
   await screen.findByText("Recovered result")
   expect(api.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1)
-  expect(JSON.stringify(localStorage)).not.toContain("resume-me")
+  expect(JSON.stringify(sessionStorage)).not.toContain("resume-me")
 })
-
-// The suite-wide localStorage mock discards writes. Use the DOM storage
-// implementation here to exercise persistence across component mounts.
-vi.stubGlobal("localStorage", window.sessionStorage)

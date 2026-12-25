@@ -65,7 +65,7 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
   })
   const { run, clear } = receipt
   // The frozen request a retry resends, bound to the one action it was built for.
-  const request = useRef<{ action: string; body: string; url: string } | null>(null)
+  const request = useRef<{ saved?: Awaited<ReturnType<typeof beginRoutineAttempt>>; action: string; body: string; url: string } | null>(null)
   const scope = JSON.stringify([workspaceId, focus, byId])
   // Late confirmations, submissions and polls belong only to the selection
   // that started them. An unchanged background read keeps that selection.
@@ -143,7 +143,7 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
   useEffect(() => { selectAction("") }, [scope, selectAction])
 
   const submit = async () => {
-    if (!action || submitting || receipt.pending) return
+    if (!receipt.user || !action || submitting || receipt.pending) return
     const workspace = workspaceId
     const started = generation.current
     const current = () => generation.current === started
@@ -168,9 +168,16 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
       }
       const attempt = request.current
       const url = attempt.url
-      const saved = await beginRoutineAttempt(receipt.user, url, attempt.action, attempt.body)
+      const saved = attempt.saved ??= await beginRoutineAttempt(receipt.user, url, attempt.action, attempt.body)
       if (!current()) return
       const response = await apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": saved.key }, body: attempt.body })
+      if (!current()) return
+      if (response.status === 404) {
+        saved.finish()
+        request.current = null
+        setReload(n => n + 1)
+        throw new Error("This action is no longer available.")
+      }
       const body = await response.json().catch(() => { throw new TypeError() })
       if (!current()) return
       if (response.status >= 500 || response.status === 408) throw new TypeError()
@@ -232,7 +239,7 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
         <label className="block space-y-2"><span>Action</span><select aria-label="Action" className="min-h-10 w-full rounded-md border bg-background p-2 coarse:min-h-[44px]" value={selected} disabled={locked} onChange={event => selectAction(event.target.value)}><option value="">Choose an action</option>{actions.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
         {action && <form className="space-y-4" onSubmit={event => { event.preventDefault(); void submit() }}>
           {action.inputs.map(field => <label key={field.name} className="block space-y-2"><span>{field.label ?? field.name}{field.required ? " (required)" : ""}</span>{field.type === "select" ? <select aria-label={field.name} disabled={locked} value={values[field.name] ?? ""} className="min-h-10 w-full rounded-md border bg-background p-2 coarse:min-h-[44px]" onChange={event => setValues(current => ({ ...current, [field.name]: event.target.value }))}><option value="">Choose a value</option>{field.options?.map(value => <option key={value} value={value}>{value}</option>)}</select> : field.type === "textarea" ? <textarea aria-label={field.name} disabled={locked} value={values[field.name] ?? ""} className="min-h-24 w-full rounded-md border bg-background p-2" onChange={event => setValues(current => ({ ...current, [field.name]: event.target.value }))} /> : <Input aria-label={field.name} disabled={locked} value={values[field.name] ?? ""} onChange={event => setValues(current => ({ ...current, [field.name]: event.target.value }))} />}</label>)}
-          <Button type="submit" disabled={active}>{submitting ? "Submitting…" : request.current ? "Retry request" : "Run action"}</Button>
+          <Button type="submit" disabled={active || !receipt.user}>{submitting ? "Submitting…" : request.current ? "Retry request" : "Run action"}</Button>
         </form>}
         {action && run && <section className="space-y-3" aria-live="polite"><p>Status: {run.status === "needs_reconciliation" ? "Needs review" : run.status}</p>{run.status === "needs_reconciliation" && <p className="text-sm text-muted-foreground">An administrator must review this run’s outcome. It will not run again automatically.</p>}{Object.entries(run.step_outputs).map(([step, output]) => <div key={step}><h3 className="text-sm font-medium">{step}</h3><pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-sm">{output}</pre></div>)}</section>}
         </>}

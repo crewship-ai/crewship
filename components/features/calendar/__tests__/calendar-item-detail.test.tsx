@@ -1,3 +1,4 @@
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "member" } } }) }))
 import { useState } from "react"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -135,7 +136,3 @@ it("keeps the immediate start key when the receipt is incomplete", async () => {
   expect(keys[0]).toBeTruthy()
   expect(keys).toEqual([keys[0], keys[0]])
 })
-
-// The suite-wide localStorage mock discards writes. Use the DOM storage
-// implementation here to exercise persistence across component mounts.
-vi.stubGlobal("localStorage", window.sessionStorage)

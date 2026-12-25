@@ -1,66 +1,53 @@
-// Only the fingerprint, random request key and expiry survive a lost response.
-// Never store a user's routine inputs or an action's request body here.
-const prefix = "crewship:routine-attempt:"
-const lifetime = 24 * 60 * 60 * 1000
-interface RecordData { key: string; expires: number; accepted?: string }
-const memory = new Map<string, RecordData>()
-const userPrefix = (user: string) => prefix + encodeURIComponent(user) + ":"
+import { randomUUIDv4 } from "@/lib/random-id"
+
+type Attempt = { key: string; accepted?: string }
+const memory = new Map<string, Attempt>()
+const prefix = (user: string) => "crewship:routine-attempt:" + encodeURIComponent(user) + ":"
 
 export function guestReceiptKey(user: string, workspace: string, scope: string) {
-  return userPrefix(user) + JSON.stringify([workspace, scope])
-}
-
-function read(name: string): RecordData | undefined {
-  try {
-    const raw = localStorage.getItem(name)
-    if (!raw) return memory.get(name)
-    const data = JSON.parse(raw)
-    if (typeof data.key === "string" && data.expires > Date.now()) return data
-    localStorage.removeItem(name)
-  } catch { return memory.get(name) }
-}
-
-function save(name: string, value?: RecordData) {
-  memory.delete(name)
-  try {
-    if (value) localStorage.setItem(name, JSON.stringify(value))
-    else localStorage.removeItem(name)
-  } catch { if (value) memory.set(name, value) }
+  return prefix(user) + JSON.stringify([workspace, scope])
 }
 
 export function forgetRoutineAttempts(user: string) {
-  const match = userPrefix(user)
+  const match = prefix(user)
   for (const name of memory.keys()) if (name.startsWith(match)) memory.delete(name)
   try {
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const name = localStorage.key(i)
-      if (name?.startsWith(match)) localStorage.removeItem(name)
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const name = sessionStorage.key(i)
+      if (name?.startsWith(match)) sessionStorage.removeItem(name)
     }
   } catch { /* Storage may be disabled. */ }
 }
 
 export async function beginRoutineAttempt(user: string | undefined, url: string, source: string, body: string, past = false) {
-  const input = new TextEncoder().encode(JSON.stringify([url, source, body]))
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", input))
-  const name = userPrefix(user ?? "") + Array.from(digest, n => n.toString(16).padStart(2, "0")).join("")
-  const reserve = () => {
-    const found = read(name)
-    if (found && found.expires > Date.now()) return found
-    if (past) throw new Error("Choose a time in the future.")
-    const data: RecordData = { key: crypto.randomUUID(), expires: Date.now() + lifetime }
-    save(name, data)
-    return data
+  if (!user) throw new Error("Wait for your account to load before starting a routine.")
+  const input = JSON.stringify([url, source, body])
+  // Plain HTTP on a LAN has no SubtleCrypto. Never persist the raw request.
+  const hash = crypto.subtle?.digest && await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input))
+  const name = prefix(user) + (hash ? Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, "0")).join("") : input)
+  let data = memory.get(name)
+  if (hash && !data) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(name) ?? "null")
+      if (typeof saved?.key === "string") data = saved
+    } catch { /* Retry in memory. */ }
   }
-  // Serialize the read and write across tabs, without holding the lock for HTTP.
-  const data = navigator.locks?.request ? await navigator.locks.request(name, reserve) : reserve()
+  if (!data && past) throw new Error("Choose a time in the future.")
+  const attempt = data ?? { key: randomUUIDv4() }
+  function save() {
+    memory.set(name, attempt)
+    if (hash) try { sessionStorage.setItem(name, JSON.stringify(attempt)) } catch { /* Retry in memory. */ }
+  }
+  save()
   return {
-    key: data.key,
-    accepted: data.accepted,
+    ...attempt,
     remember(id: string) {
-      if (read(name)?.key === data.key) save(name, { ...data, accepted: id })
+      if (memory.get(name) === attempt) { attempt.accepted = id; save() }
     },
     finish() {
-      if (read(name)?.key === data.key) save(name)
+      if (memory.get(name) !== attempt) return
+      memory.delete(name)
+      if (hash) try { sessionStorage.removeItem(name) } catch { /* Storage may be disabled. */ }
     },
   }
 }

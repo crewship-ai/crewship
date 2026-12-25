@@ -1,3 +1,4 @@
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "member" } } }) }))
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react"
 
@@ -378,6 +379,7 @@ describe("failed runs", () => {
   })
 
   it("reports a retry the server rejected", async () => {
+    apiFetch.mockResolvedValueOnce(Response.json(item({ kind: "failed_run", payload: { pipeline_slug: "nightly" } })))
     apiFetch.mockResolvedValueOnce({
       ok: false,
       status: 400,

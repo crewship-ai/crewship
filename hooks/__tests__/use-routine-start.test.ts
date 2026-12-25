@@ -7,9 +7,9 @@ const { api, confirm } = vi.hoisted(() => ({ api: vi.fn(), confirm: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "guest" } } }) }))
 vi.mock("@/components/ui/confirm-host", () => ({ askConfirm: confirm }))
-afterEach(() => { localStorage.clear(); vi.restoreAllMocks(); api.mockReset(); confirm.mockReset() })
+afterEach(() => { sessionStorage.clear(); vi.restoreAllMocks(); api.mockReset(); confirm.mockReset() })
 
-it("shares unresolved attempts across tabs, scopes by account and action, expires and clears at sign-out", async () => {
+it("retains unresolved attempts by account and action until sign-out", async () => {
   const reserve = (body = "private inputs", user = "guest", url = "workspace/routine", action = "one") =>
     beginRoutineAttempt(user, url, action, body)
   const [a, b] = await Promise.all([reserve(), reserve()])
@@ -19,12 +19,11 @@ it("shares unresolved attempts across tabs, scopes by account and action, expire
   expect((await reserve(undefined, undefined, "other/routine")).key).not.toBe(a.key)
   expect((await reserve(undefined, undefined, undefined, "two")).key).not.toBe(a.key)
   expect((await reserve()).key).toBe(a.key)
-  expect(JSON.stringify(localStorage)).not.toContain("private inputs")
+  expect(JSON.stringify(sessionStorage)).not.toContain("private inputs")
   forgetRoutineAttempts("guest")
   const next = await reserve()
   expect(next.key).not.toBe(a.key)
-  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86400001)
-  expect((await reserve()).key).not.toBe(next.key)
+  await expect(beginRoutineAttempt(undefined, "url", "", "{}")).rejects.toThrow(/account/)
 })
 
 it("checks an existing scheduled request after its time passes", async () => {
@@ -50,6 +49,24 @@ it("uses a fresh key only on explicit restart and recognizes a capacity receipt"
   expect(api.mock.calls[0][1].headers["Idempotency-Key"]).not.toBe(api.mock.calls[1][1].headers["Idempotency-Key"])
 })
 
-// The suite-wide localStorage mock discards writes. Use the DOM storage
-// implementation here to exercise persistence across component mounts.
-vi.stubGlobal("localStorage", window.sessionStorage)
+
+it("starts and retries in the same tab over LAN HTTP without writing inputs or keys to storage", async () => {
+  const original = globalThis.crypto
+  vi.stubGlobal("crypto", { getRandomValues: original.getRandomValues.bind(original) })
+  try {
+    api.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(Response.json({ run_id: "r1" }))
+    const payload = { inputs: { text: "private input" } }
+    const first = renderHook(useRoutineStart)
+    await expect(first.result.current("lan", payload)).rejects.toThrow(/confirm/)
+    first.unmount()
+    expect(sessionStorage.length).toBe(0)
+    const retry = renderHook(useRoutineStart)
+    await expect(retry.result.current("lan", payload)).resolves.toEqual({ kind: "run", id: "r1" })
+    const keys = api.mock.calls.map(([, options]) => options.headers["Idempotency-Key"])
+    expect(keys[0]).toMatch(/^[a-f0-9-]{36}$/)
+    expect(keys[1]).toBe(keys[0])
+    expect(sessionStorage.length).toBe(0)
+  } finally {
+    vi.stubGlobal("crypto", original)
+  }
+})

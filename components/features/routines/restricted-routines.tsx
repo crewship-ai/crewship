@@ -42,7 +42,7 @@ function RoutineCatalog({ workspaceId, access }: Props) {
     setReload(n => n + 1)
   })
   const { run, clear } = receipt
-  const request = useRef<{ body: string; slug: string } | null>(null)
+  const request = useRef<{ saved?: Awaited<ReturnType<typeof beginRoutineAttempt>>; body: string; slug: string } | null>(null)
   const owner = useRef(workspaceId)
   useEffect(() => { owner.current = workspaceId; return () => { owner.current = "" } }, [workspaceId])
   const routine = catalog.find(item => item.slug === selected)
@@ -64,7 +64,7 @@ function RoutineCatalog({ workspaceId, access }: Props) {
   }, [workspaceId, reload, clear])
 
   const submit = async () => {
-    if (!routine || submitting || receipt.pending) return
+    if (!receipt.user || !routine || submitting || receipt.pending) return
     const workspace = workspaceId
     setSubmitting(true); setError(""); clear()
     try {
@@ -81,9 +81,16 @@ function RoutineCatalog({ workspaceId, access }: Props) {
       }
       const attempt = request.current
       const url = `/api/v1/workspaces/${requireApiPathSegment(workspace)}/pipelines/${requireApiPathSegment(attempt.slug)}/run`
-      const saved = await beginRoutineAttempt(receipt.user, url, "guest-routine", attempt.body)
+      const saved = attempt.saved ??= await beginRoutineAttempt(receipt.user, url, "guest-routine", attempt.body)
       if (owner.current !== workspace) return
       const response = await apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json", Prefer: "respond-async", "Idempotency-Key": saved.key }, body: attempt.body })
+      if (owner.current !== workspace) return
+      if (response.status === 404) {
+        saved.finish()
+        request.current = null
+        setReload(n => n + 1)
+        throw new Error("This action is no longer available.")
+      }
       const body = await response.json().catch(() => { throw new TypeError() })
       if (owner.current !== workspace) return
       if (response.status >= 500 || response.status === 408) throw new TypeError()
@@ -122,7 +129,7 @@ function RoutineCatalog({ workspaceId, access }: Props) {
       </div>
       {routine && <form className="flex flex-col gap-4 rounded-card border border-hairline bg-card p-4" onSubmit={event => { event.preventDefault(); void submit() }}>
         {routine.inputs.map(field => <label key={field.name} className="flex flex-col gap-1.5 text-sm"><span className="text-xs font-medium text-muted-foreground">{field.name}{field.required ? " (required)" : ""}</span><Input aria-label={field.name} disabled={active || !!request.current} value={values[field.name] ?? ""} onChange={event => setValues(current => ({ ...current, [field.name]: event.target.value }))} /></label>)}
-        <Button type="submit" className="w-fit coarse:h-[44px]" disabled={active}>{submitting ? "Submitting…" : request.current ? "Retry request" : "Run routine"}</Button>
+        <Button type="submit" className="w-fit coarse:h-[44px]" disabled={active || !receipt.user}>{submitting ? "Submitting…" : request.current ? "Retry request" : "Run routine"}</Button>
       </form>}
     </>}
     {run && <section className="space-y-3" aria-live="polite"><p className="flex items-center gap-2 text-sm"><span className="text-muted-foreground">Status</span><StatusPill status={run.status === "needs_reconciliation" ? "NEEDS_REVIEW" : run.status} label={run.status === "needs_reconciliation" ? "Needs review" : undefined} /></p>{run.status === "needs_reconciliation" && <p className="text-sm text-muted-foreground">An administrator must review this run’s outcome. It will not run again automatically.</p>}{Object.entries(run.step_outputs).map(([step, output]) => <div key={step}><h2 className="text-sm font-medium">{step}</h2><pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-sm">{output}</pre></div>)}</section>}

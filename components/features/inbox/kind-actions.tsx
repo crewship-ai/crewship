@@ -844,6 +844,17 @@ export function KindActions({
                   return
                 }
                 try {
+                  const res = await apiFetch(`/api/v1/inbox/${encodeURIComponent(item.id)}?workspace_id=${encodeURIComponent(item.workspace_id)}`, { cache: "no-store" })
+                  const fresh = res.ok ? await res.json() : null
+                  if (fresh?.id !== item.id || fresh.workspace_id !== item.workspace_id || fresh.kind !== "failed_run" || fresh.payload?.pipeline_slug !== slug) {
+                    throw new Error("We couldn’t verify the current Inbox item. Refresh and try again.")
+                  }
+                  if (fresh.state === "resolved") {
+                    toast.success("This item has already been resolved.")
+                    await onRefresh()
+                    return
+                  }
+                  if (fresh.state !== "read" && fresh.state !== "unread") throw new Error("Refresh the Inbox before retrying.")
                   await startRoutine(
                     `/api/v1/workspaces/${encodeURIComponent(item.workspace_id)}/pipelines/${encodeURIComponent(slug)}/run`,
                     { inputs, triggered_via: "manual" },
