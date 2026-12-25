@@ -1313,6 +1313,24 @@ func (h *PipelineHandler) RunSchedule(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, receipt)
 		return
 	}
+	// A reservation precedes Acquire. A competing attempt can still lose
+	// its slot and drop the reservation without ever creating a run.
+	if res != nil && res.Deduped && runKey != "" {
+		var started bool
+		err := h.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM pipeline_runs
+ WHERE id=? AND workspace_id=? AND pipeline_id=? AND idempotency_key=?
+ AND triggered_via='schedule' AND triggered_by_id=? AND invoking_user_id=?)`,
+			res.RunID, workspaceID, p.ID, runKey, sched.ID, user.ID).Scan(&started)
+		if err != nil {
+			replyInternalError(w, h.logger, "check scheduled run receipt", err)
+			return
+		}
+		if !started {
+			w.Header().Set("Retry-After", "5")
+			replyError(w, http.StatusTooManyRequests, "Schedule start unconfirmed. Check the run history, then retry with the same key.")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 
