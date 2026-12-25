@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 
@@ -275,8 +276,26 @@ func runSetup(cmd *cobra.Command, _ []string) error {
 	defer resp.Body.Close()
 	if err := cli.CheckError(resp); err != nil {
 		var apiErr *cli.APIError
-		if errors.As(err, &apiErr) && apiErr.Status == 409 && apiErr.Detail == "Crew slug already exists" {
-			return cli.WithExitCode(errors.New("crew name already exists. Retry setup with a different --crew-name"), cli.ExitConflict)
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict {
+			code, _ := apiErr.Extensions["code"].(string)
+			if code == "" {
+				switch apiErr.Detail {
+				case "Crew slug already exists":
+					code = "crew_slug_conflict"
+				case "Onboarding already completed":
+					code = "onboarding_completed"
+				}
+			}
+			switch code {
+			case "crew_slug_conflict":
+				hint := "Retry setup with a different --crew-name"
+				if crewSlug != "blank" {
+					hint += " and --existing-access, omitting --token and --api-key because workspace access may already be saved"
+				}
+				return fmt.Errorf("%s: %w", hint, err)
+			case "onboarding_completed":
+				return fmt.Errorf("open Chat and choose an agent: %w", err)
+			}
 		}
 		return fmt.Errorf("setup: %w", err)
 	}

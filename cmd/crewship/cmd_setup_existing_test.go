@@ -75,3 +75,34 @@ func TestRunSetupExistingAccessIncomplete(t *testing.T) {
 		t.Fatal("incomplete confirmation must not report success or retry")
 	}
 }
+
+func TestRunSetupCodedConflict(t *testing.T) {
+	for _, tc := range []struct {
+		code  string
+		hints []string
+	}{
+		{"crew_slug_conflict", []string{"--crew-name", "--existing-access", "omitting --token and --api-key"}},
+		{"onboarding_completed", []string{"open Chat", "choose an agent"}},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			stub := existingSetup(t)
+			covSetFlagCli5(t, setupCmd, "existing-access", "false")
+			setupAPIKeyFlag = "private-token"
+			stub.OnPost("/api/v1/onboarding/setup", clitest.JSONResponse(409, map[string]string{"code": tc.code, "error": "different server wording"}))
+			var err error
+			out := covCaptureAll(t, func() { err = runSetup(setupCmd, nil) })
+			envelope := cli.NewErrorEnvelope(err)
+			if out != "" || cli.ExitCodeFor(err) != cli.ExitConflict || envelope.Error.Extensions["code"] != tc.code || len(stub.Calls()) != 1 {
+				t.Fatal("lost conflict details or replayed setup")
+			}
+			for _, hint := range tc.hints {
+				if !strings.Contains(err.Error(), hint) {
+					t.Errorf("missing %s", hint)
+				}
+			}
+			if strings.Contains(err.Error(), "private-token") {
+				t.Fatal("printed provider token")
+			}
+		})
+	}
+}

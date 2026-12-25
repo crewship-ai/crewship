@@ -24,10 +24,10 @@ Requires an authenticated session (`crewship login`). Errors with `not logged in
 crewship setup --crew software-development --adapter CLAUDE_CODE --existing-access --yes -f json
 ```
 
-Add `--pairing-mode` if you paired the local CLI. Pairing signs you in to Crewship. Agents still need workspace provider access. The receipt confirms deployment only. Check provider access separately before sending work.
+Add `--pairing-mode` if you paired the local CLI. This flag declares your choice. The setup endpoint does not verify pairing. Pairing signs you in to Crewship. Agents still need workspace provider access. The receipt confirms deployment only. Check provider access separately before sending work.
 
 JSON includes `workspace_id`, `crew_id`, `agent_id`, `agent_ids` and `agent_count`. Quiet output prints the crew ID.
-If the name is taken, repeat with `--crew-name "Platform"`. After a lost connection check the workspace first. If the crew exists, open Chat and choose its agent. If the setup saved your credential before deployment failed, retry with `--existing-access` to avoid storing it twice.
+If the name is taken, retry with `--crew-name "Platform" --existing-access` and omit `--token` and `--api-key`. The server stores access before deploying the template. A 409 response keeps the server code in `error.extensions.code`. For `onboarding_completed`, open Chat and choose an agent. After a lost connection check the workspace first. If the crew exists, open Chat and choose its agent. If the setup saved your credential before deployment failed, retry with `--existing-access` to avoid storing it twice.
 
 ## Flags
 
