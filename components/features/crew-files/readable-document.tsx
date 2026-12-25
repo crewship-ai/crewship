@@ -195,7 +195,7 @@ function ReadableDocumentSession({ scope, workspaceId, pageId, applicationId, na
   if (deck?.hidden) notes.push(deck.hidden === 1 ? "1 hidden slide is not shown here." : `${deck.hidden} hidden slides are not shown here.`)
   if (deck?.more) notes.push(`The first ${deck.slides} slides are shown.`)
   return <div data-testid="readable-document" data-version={version} className="flex min-h-0 flex-1 flex-col">
-    {error && version && <p role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground">Showing version {version}. We couldn’t check for updates. Retrying…</p>}
+    {error && version && <p role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground">We couldn’t check for updates. Retrying…</p>}
     {!error && data?.state === "pending" && <p role="status" aria-busy="true" className={updating ? "border-b px-3 py-1.5 text-xs text-muted-foreground" : "sr-only"}>A newer version is being prepared. It shows here by itself.</p>}
     {notes.length > 0 && <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">{notes.join(" ")}</p>}
     {"pdf" in shown

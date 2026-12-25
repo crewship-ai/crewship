@@ -1,1 +1,1 @@
-Changing a direct sharing level now takes one conditional update. Sharing and the CLI verify the result and show when broader access still applies.
+- **Changing direct access takes one step.** Sharing and the CLI now apply the change in one conditional update, verify the result and show when broader access still applies.
