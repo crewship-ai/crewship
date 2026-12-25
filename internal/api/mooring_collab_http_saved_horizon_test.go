@@ -2,8 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -79,4 +82,217 @@ func TestMooringSavedHorizon(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestMooringSavedHorizonWaiting(t *testing.T) {
+	for _, mode := range []string{"renew", "rotate", "revoked", "checkpoint", "disconnect", "pump", "document", "request", "short-again"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, chain := savedHorizonFixture(t)
+				ctx, stopPump := context.WithCancel(t.Context())
+				defer stopPump()
+				doc, stopDoc := context.WithCancel(t.Context())
+				defer stopDoc()
+				c.document.ctx = doc
+				request, stopRequest := context.WithCancel(t.Context())
+				defer stopRequest()
+				c.request = c.request.WithContext(request)
+				c.lastDeliveryNonce = "first"
+				checks, attempts, writes := 0, 0, 0
+				start := time.Now()
+				ensure := func(context.Context, bool) error {
+					checks++
+					if checks == 2 && mode == "revoked" {
+						return errCollaborationRecipientDenied
+					}
+					return nil
+				}
+				send := func(_ *http.Request, _ []byte) error {
+					attempts++
+					if attempts == 1 || mode == "short-again" {
+						_, err := collaborationSendGateTime(0, int64(249*time.Millisecond))
+						return err
+					}
+					writes++
+					return nil
+				}
+				done := make(chan error, 1)
+				go func() { done <- c.sendSavedChainWith(ctx, chain, ensure, send) }()
+				synctest.Wait()
+				if !c.deliveryMu.TryLock() {
+					t.Fatal("delivery lock held during wait")
+				}
+				if !c.mu.TryLock() {
+					t.Fatal("recipient lock held during wait")
+				}
+				if !c.document.originals.mu.TryLock() {
+					t.Fatal("cursor lock held during wait")
+				}
+				if len(c.document.originals.sources[c].observed) != 1 || attempts != 1 || writes != 0 || c.savedWake == nil {
+					t.Fatal("frame did not wait before write and observe")
+				}
+				c.document.originals.mu.Unlock()
+				c.deliveryRenewedLocked("first")
+				c.mu.Unlock()
+				c.deliveryMu.Unlock()
+				synctest.Wait()
+				if checks != 1 {
+					t.Fatal("duplicate renewal woke delivery")
+				}
+				wantChecks, wantAttempts, wantWrites, wantObserved := 1, 1, 0, 1
+				var wantErr error
+				switch mode {
+				case "pump":
+					stopPump()
+					wantErr = context.Canceled
+				case "document":
+					stopDoc()
+					wantErr = context.Canceled
+				case "request":
+					stopRequest()
+					wantErr = context.Canceled
+				case "disconnect":
+					c.beginSocketTeardown()
+				default:
+					c.mu.Lock()
+					wantChecks = 2
+					switch mode {
+					case "renew":
+						wantAttempts, wantWrites, wantObserved = 2, 1, 2
+					case "short-again":
+						wantAttempts = 2
+						wantErr = errCollaborationHTTP
+					case "checkpoint":
+						if err := c.document.originals.observe(c, chain[0].observed); err != nil {
+							t.Fatal(err)
+						}
+						wantObserved = 2
+					case "rotate":
+						c.transition = &collaborationGateTransition{ready: make(chan struct{})}
+						wantChecks = 1
+					}
+					if mode != "rotate" {
+						c.deliveryRenewedLocked("second")
+					}
+					c.mu.Unlock()
+				}
+				err := <-done
+				if !errors.Is(err, wantErr) || checks != wantChecks || attempts != wantAttempts || writes != wantWrites || len(c.document.originals.sources[c].observed) != wantObserved {
+					t.Fatalf("checks=%d attempts=%d writes=%d error=%v", checks, attempts, writes, err)
+				}
+				elapsed := time.Since(start)
+				if mode == "rotate" {
+					if elapsed != 249*time.Millisecond {
+						t.Fatalf("rotation wait %v", elapsed)
+					}
+					// Joined owns the remaining catch-up. A repeated trigger must not duplicate it.
+					c.transition = nil
+					for range 2 {
+						if err := c.sendSavedChainWith(ctx, chain, ensure, send); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if writes != 1 {
+						t.Fatalf("writes after Joined=%d", writes)
+					}
+				} else if elapsed != 0 {
+					t.Fatalf("missed early wake, elapsed %v", elapsed)
+				}
+			})
+		})
+	}
+}
+
+func TestMooringSavedHorizonOnlyBeforeWrite(t *testing.T) {
+	for _, mode := range []string{"expired", "crossed", "owner", "credential", "transport", "generic"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, chain := savedHorizonFixture(t)
+				start := time.Now()
+				checks, attempts, writes := 0, 0, 0
+				ensure := func(context.Context, bool) error { checks++; return nil }
+				failure := errCollaborationHTTP
+				if mode == "transport" {
+					failure = errors.New("uncertain write")
+				}
+				if mode == "credential" {
+					failure = errCollaborationAdmissionHorizon
+				}
+				send := func(_ *http.Request, _ []byte) error {
+					attempts++
+					if attempts == 1 {
+						switch mode {
+						case "expired", "crossed":
+							now := time.Second
+							if mode == "crossed" {
+								now += time.Nanosecond
+							}
+							check, err := collaborationSendGateTime(now, int64(time.Second))
+							if check != "send_gate_expired" {
+								t.Fatal(check)
+							}
+							return err
+						case "transport":
+							writes++
+						}
+						return failure
+					}
+					writes++
+					return nil
+				}
+				err := c.sendSavedChainWith(t.Context(), chain, ensure, send)
+				if mode == "expired" || mode == "crossed" {
+					if err != nil || checks != 2 || attempts != 2 || writes != 1 || time.Since(start) != 0 {
+						t.Fatalf("missing immediate requalification: %d %d %d %v", checks, attempts, writes, err)
+					}
+				} else if err != failure || checks != 1 || attempts != 1 || len(c.document.originals.sources[c].observed) != 1 {
+					t.Fatalf("retried or observed failed send: %d %d %v", checks, attempts, err)
+				}
+			})
+		})
+	}
+}
+
+// Exercise cursor ownership across two recipients and repeated DATA triggers.
+// The tagged test checks the actual private receipts and native replay.
+func TestMooringSavedHorizonOrderedRecipients(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, chain := savedHorizonFixture(t)
+		peer := &collaborationHTTPConnection{document: c.document, request: c.request, ref: "peer"}
+		l := c.document.originals
+		if err := l.observe(peer, l.sources[c].observed["0"]); err != nil {
+			t.Fatal(err)
+		}
+		second := chain[0]
+		second.update.RequestID = "actor-update:2"
+		second.update.FromRevision = "1"
+		second.update.ToRevision = "2"
+		second.observed.revision = "2"
+		chain = append(chain, second)
+		var writes []string
+		first := true
+		for _, recipient := range []*collaborationHTTPConnection{c, peer, c, peer} {
+			err := recipient.sendSavedChainWith(t.Context(), chain, func(context.Context, bool) error { return nil }, func(_ *http.Request, raw []byte) error {
+				if first {
+					first = false
+					_, err := collaborationSendGateTime(0, int64(time.Millisecond))
+					return err
+				}
+				var frame struct {
+					Revision string `json:"to_revision"`
+				}
+				if err := json.Unmarshal(raw, &frame); err != nil {
+					return err
+				}
+				writes = append(writes, recipient.ref+":"+frame.Revision)
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !slices.Equal(writes, []string{"connection:1", "connection:2", "peer:1", "peer:2"}) {
+			t.Fatal(writes)
+		}
+	})
 }

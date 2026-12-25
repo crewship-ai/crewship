@@ -115,6 +115,9 @@ type collaborationHTTPConnection struct {
 	retirements              map[string]*collaborationRetiredGate
 	// The socket is going away: start no reopen and send it nothing further.
 	tearingDown atomic.Bool
+	// Protected by mu. Only the serial DATA worker waits for a Saved frame.
+	savedWake         chan struct{}
+	lastDeliveryNonce string
 }
 
 func newCollaborationHTTPManager(pages *PageHandler, c MooringHTTPConfig) (*collaborationHTTPManager, error) {

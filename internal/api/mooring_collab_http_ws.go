@@ -208,7 +208,7 @@ func (m *collaborationHTTPManager) websocket(w http.ResponseWriter, r *http.Requ
 		stopLiveness = collaborationSocketLiveness(operationContext, ws, time.Minute, 30*time.Second)
 		stopGateWatch := c.startGateWatch(operationContext, collaborationGateWatchInterval)
 		defer func() {
-			c.tearingDown.Store(true)
+			c.beginSocketTeardown()
 			stopGateWatch()
 		}()
 		for {
@@ -301,7 +301,7 @@ func (c *collaborationHTTPConnection) close() {
 	if c == nil {
 		return
 	}
-	c.tearingDown.Store(true)
+	c.beginSocketTeardown()
 	c.lockAfterSentReopen()
 	defer c.deliveryMu.Unlock()
 	c.mu.Lock()
@@ -395,6 +395,7 @@ func (d *collaborationHTTPDocument) ticket(ctx context.Context, q protocol.Ticke
 		return empty, errCollaborationHTTP
 	}
 	c.joined = joined
+	c.lastDeliveryNonce = joined.gate.RenewalNonce
 	read, write := true, c.admission.write
 	return protocol.TicketValidationResult{Type: "ticket_validated", RequestID: q.RequestID, Scope: q.Scope, SessionID: q.SessionID, Generation: q.Fence.Generation, ParticipantRef: protocol.Identifier(c.admission.participant), PermissionVersion: protocol.Counter(joined.gate.PermissionVersion), Granted: protocol.Capabilities{Read: &read, Write: &write}, Versions: d.wireVersions(), ExpiresInMs: protocol.PositiveCounter(strconv.FormatInt(joined.gate.DurationMilliseconds, 10)), ValidationNonce: q.ValidationNonce, GateID: protocol.Identifier(joined.gate.GateID)}, nil
 }
@@ -445,7 +446,11 @@ func (d *collaborationHTTPDocument) renewDelivery(ctx context.Context, q protoco
 	if c.closed {
 		return protocol.DeliveryGrant{}, errCollaborationHTTP
 	}
-	return c.joined.renewDelivery(ctx, d.humans, d.owner, q)
+	grant, err := c.joined.renewDelivery(ctx, d.humans, d.owner, q)
+	if err == nil {
+		c.deliveryRenewedLocked(string(grant.RenewalNonce))
+	}
+	return grant, err
 }
 
 // checkedSend holds the ORIGINAL operation and SQL writer through the physical
@@ -459,7 +464,12 @@ func (c *collaborationHTTPConnection) checkedSend(raw []byte) error {
 
 // Caller holds c.mu through the SQL writer and physical send.
 func (c *collaborationHTTPConnection) checkedSendLocked(raw []byte) error {
-	return c.checkedSendRequestLocked(c.request, raw)
+	err := c.checkedSendRequestLocked(c.request, raw)
+	// Only the Saved FIFO can retain a frame for requalification.
+	if _, short := err.(*collaborationShortGate); short {
+		return errCollaborationHTTP
+	}
+	return err
 }
 
 // The operation request preserves the original principal/context deadline.
@@ -517,12 +527,23 @@ func (c *collaborationHTTPConnection) checkedSendRequestLocked(request *http.Req
 		})
 	})
 }
+
+// Only issued by the SQL check before any socket operation. Zero remaining
+// means the live gate expired between requalification and the send transaction.
+type collaborationShortGate struct {
+	remaining time.Duration
+	until     time.Time
+}
+
+func (e *collaborationShortGate) Error() string { return errCollaborationHTTP.Error() }
+func (e *collaborationShortGate) Unwrap() error { return errCollaborationHTTP }
+
 func collaborationSendGateTime(now time.Duration, expires int64) (string, error) {
 	if int64(now) >= expires {
-		return "send_gate_expired", errCollaborationHTTP
+		return "send_gate_expired", &collaborationShortGate{}
 	}
-	if expires-int64(now) < int64(collaborationHTTPSendDeadline) {
-		return "send_gate_horizon", errCollaborationHTTP
+	if remaining := time.Duration(expires - int64(now)); remaining < collaborationHTTPSendDeadline {
+		return "send_gate_horizon", &collaborationShortGate{remaining: remaining, until: time.Now().Add(remaining)}
 	}
 	return "", nil
 }

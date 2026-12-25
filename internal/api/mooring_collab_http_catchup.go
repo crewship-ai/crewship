@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"time"
 
 	protocol "github.com/crewship-ai/crewship/mooring/protocol/generated/go"
 )
@@ -215,70 +216,144 @@ func (c *collaborationHTTPConnection) sendSavedChainWith(ctx context.Context, ch
 	ensure func(context.Context, bool) error, sendLocked func(*http.Request, []byte) error,
 ) error {
 	for _, frame := range chain {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		c.mu.Lock()
-		deferred := c.savedRecipientDeferredLocked()
-		c.mu.Unlock()
-		if deferred {
-			return nil
-		}
-		if err := ensure(ctx, true); err != nil {
-			if err == errCollaborationRecipientDenied {
-				return nil
+		for attempt := 0; ; attempt++ {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			return err
-		}
-		deferredDuringSend := false
-		err := func() error {
 			c.mu.Lock()
-			defer c.mu.Unlock()
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if c.savedRecipientDeferredLocked() {
-				deferredDuringSend = true
+			deferred := c.savedRecipientDeferredLocked()
+			c.mu.Unlock()
+			if deferred {
 				return nil
 			}
-			l := c.document.originals
-			l.mu.Lock()
-			latest := ""
-			if source := l.sources[c]; source != nil && !source.retired {
-				for revision := range source.observed {
-					if latest == "" || collaborationRevisionLess(latest, revision) {
-						latest = revision
-					}
+			if attempt != 0 {
+				if err := c.document.ctx.Err(); err != nil {
+					return err
+				}
+				if err := c.request.Context().Err(); err != nil {
+					return err
 				}
 			}
-			l.mu.Unlock()
-			needed, err := collaborationSavedFrameNeeded(latest, frame)
-			if err != nil || !needed {
+			if err := ensure(ctx, true); err != nil {
+				if err == errCollaborationRecipientDenied {
+					return nil
+				}
 				return err
 			}
-			raw, err := c.encodeSavedFrame(frame)
-			if err != nil {
+			var wake chan struct{}
+			err := func() error {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				if c.savedRecipientDeferredLocked() {
+					deferred = true
+					return nil
+				}
+				err := c.sendSavedFrameLocked(ctx, frame, sendLocked)
+				if short, ok := err.(*collaborationShortGate); ok && attempt == 0 && short.remaining > 0 {
+					// Subscribe before unlocking so a concurrent renewal cannot be missed.
+					wake = make(chan struct{})
+					c.savedWake = wake
+				}
+				return err
+			}()
+			if deferred {
+				return nil
+			}
+			if err == nil {
+				break
+			}
+			short, ok := err.(*collaborationShortGate)
+			if !ok || attempt != 0 {
 				return err
 			}
-			// Add pump cancellation to the ORIGINAL request context. No new credential,
-			// expiry, origin, source or author authority is captured here.
-			operation, cancel := context.WithCancel(c.request.Context())
-			stop := context.AfterFunc(ctx, cancel)
-			defer stop()
-			defer cancel()
-			if ctx.Err() != nil {
-				return ctx.Err()
+			// No SQL writer or recipient lock is held during the one bounded wait.
+			if wake != nil {
+				if err := c.waitSavedGate(ctx, short.until, wake); err != nil {
+					if c.tearingDown.Load() {
+						return nil
+					}
+					return err
+				}
 			}
-			if err = sendLocked(c.request.WithContext(operation), raw); err != nil {
-				return err
-			}
-			return l.observe(c, frame.observed)
-		}()
-		if err != nil || deferredDuringSend {
-			return err
+			// Re-enter with the original context. The wait budget must never
+			// cancel an Open, and a pending rotation owns its Joined catch-up.
 		}
 	}
 	return nil
+}
+
+func (c *collaborationHTTPConnection) waitSavedGate(ctx context.Context, until time.Time, wake <-chan struct{}) error {
+	timer := time.NewTimer(time.Until(until))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.document.ctx.Done():
+		return c.document.ctx.Err()
+	case <-c.request.Context().Done():
+		return c.request.Context().Err()
+	case <-wake:
+	case <-timer.C:
+	}
+	return nil
+}
+
+func (c *collaborationHTTPConnection) wakeSavedLocked() {
+	if c.savedWake != nil {
+		close(c.savedWake)
+		c.savedWake = nil
+	}
+}
+
+func (c *collaborationHTTPConnection) deliveryRenewedLocked(nonce string) {
+	// DeliveryStore.Renew returns the original grant for duplicate nonces
+	// without extending the SQL deadline.
+	if nonce != c.lastDeliveryNonce {
+		c.lastDeliveryNonce = nonce
+		c.wakeSavedLocked()
+	}
+}
+
+func (c *collaborationHTTPConnection) beginSocketTeardown() {
+	c.tearingDown.Store(true)
+	c.mu.Lock()
+	c.wakeSavedLocked()
+	c.mu.Unlock()
+}
+
+func (c *collaborationHTTPConnection) sendSavedFrameLocked(ctx context.Context, frame collaborationSavedFrame, sendLocked func(*http.Request, []byte) error) error {
+	l := c.document.originals
+	l.mu.Lock()
+	latest := ""
+	if source := l.sources[c]; source != nil && !source.retired {
+		for revision := range source.observed {
+			if latest == "" || collaborationRevisionLess(latest, revision) {
+				latest = revision
+			}
+		}
+	}
+	l.mu.Unlock()
+	needed, err := collaborationSavedFrameNeeded(latest, frame)
+	if err != nil || !needed {
+		return err
+	}
+	raw, err := c.encodeSavedFrame(frame)
+	if err != nil {
+		return err
+	}
+	// Add pump cancellation to the ORIGINAL request context. No new credential,
+	// expiry, origin, source or author authority is captured here.
+	operation, cancel := context.WithCancel(c.request.Context())
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	defer cancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err = sendLocked(c.request.WithContext(operation), raw); err != nil {
+		return err
+	}
+	return l.observe(c, frame.observed)
 }
 
 // This owned DATA continuation is created only after opaque Joined capture.
