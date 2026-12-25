@@ -14,12 +14,12 @@ func (h *PageHandler) recipientOptions(ctx context.Context, q pageAuthQueryer, w
 			return nil, err
 		}
 	}
-	return h.recipientLevels(ctx, q, workspace, page, selected)
+	return h.recipientLevels(ctx, q, workspace, page, selected, false)
 }
 
 // Only expose the levels that work on this item. Membership access policy
 // remains private. A nil page denotes a folder.
-func (h *PageHandler) recipientLevels(ctx context.Context, q pageAuthQueryer, workspace string, page *pageRecord, only string) (map[string][]string, error) {
+func (h *PageHandler) recipientLevels(ctx context.Context, q pageAuthQueryer, workspace string, page *pageRecord, only string, includeProducer bool) (map[string][]string, error) {
 	// loadPage omits the catalog's version fields. Read the actual pin
 	// with the same reader as the grant so a stale catalog cannot authorize it.
 	var shared bool
@@ -30,7 +30,10 @@ func (h *PageHandler) recipientLevels(ctx context.Context, q pageAuthQueryer, wo
 		}
 		shared = shared && h.artifactProjectEnabled(ctx)
 	}
-	query := `SELECT wm.user_id, wm.access_mode='restricted'
+	// Membership in this workspace determines directory visibility. The
+	// effective ceiling follows access.Store.HasRestrictedMembership.
+	query := `SELECT wm.user_id, EXISTS(SELECT 1 FROM workspace_members other
+ WHERE other.user_id=wm.user_id AND other.access_mode='restricted')
  FROM workspace_members wm JOIN users u ON u.id=wm.user_id
  WHERE wm.workspace_id=? AND u.suspended_at IS NULL`
 	args := []any{workspace}
@@ -66,7 +69,7 @@ func (h *PageHandler) recipientLevels(ctx context.Context, q pageAuthQueryer, wo
 			levels[id] = []string{pageGrantRead, pageGrantComment, pageGrantWrite}
 		}
 		// Producer grants are separate from the human levels in the picker.
-		if only != "" && page != nil && !guest && !page.PrivateAudience {
+		if includeProducer && page != nil && !guest && !page.PrivateAudience {
 			levels[id] = append(levels[id], pageGrantProduce)
 		}
 	}
@@ -74,6 +77,6 @@ func (h *PageHandler) recipientLevels(ctx context.Context, q pageAuthQueryer, wo
 }
 
 func (h *PageHandler) recipientCanReceive(ctx context.Context, q pageAuthQueryer, workspace string, page *pageRecord, user, level string) (bool, error) {
-	levels, err := h.recipientLevels(ctx, q, workspace, page, user)
+	levels, err := h.recipientLevels(ctx, q, workspace, page, user, level == pageGrantProduce)
 	return slices.Contains(levels[user], level), err
 }

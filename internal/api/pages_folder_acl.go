@@ -520,7 +520,7 @@ func (h *PageHandler) PutFolderACL(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !allowed {
-			replyError(w, http.StatusConflict, "folder access cannot be given to a Guest; share an artifact with them by name with Read access instead")
+			replyError(w, http.StatusConflict, "This person cannot open folders. Share an individual item with them instead.")
 			return
 		}
 	}

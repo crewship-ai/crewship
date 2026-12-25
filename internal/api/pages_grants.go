@@ -345,7 +345,7 @@ func (h *PageHandler) PutGrant(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !allowed {
-			replyError(w, http.StatusConflict, "This person cannot use that access level. Guests can only view a shared version.")
+			replyError(w, http.StatusConflict, "This person cannot use that access level.")
 			return
 		}
 	}
