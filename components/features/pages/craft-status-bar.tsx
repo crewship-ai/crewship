@@ -92,7 +92,7 @@ export function CraftStatusBar({ tone, text, info, infoLabel = "About this state
       </PopoverTrigger>
       <PopoverContent align="start" className="max-w-xs text-sm">{info}</PopoverContent>
     </Popover>}
-    {note && <span className="min-w-0 truncate text-xs text-muted-foreground">{note}</span>}
+    {note && <span className="min-w-0 whitespace-normal break-words text-xs text-muted-foreground">{note}</span>}
     <span className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
       {actions.map(action => <CraftStatusActionButton key={action.key ?? action.label} action={action} />)}
       {items.length > 0 && <DropdownMenu>

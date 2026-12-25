@@ -3,14 +3,26 @@ import {describe,it,expect,vi} from "vitest"
 import {NativeCraftLeaseBar,type NativeCraftLeaseView} from "../native-craft-lease-bar"
 const view:NativeCraftLeaseView={holder:{actor_id:"user:private-id",display_name:"Pavel",kind:"human"},mine:false,generation:"9007199254740995",can_write:false,acquired_at:null,handoff_requested_by:[]}
 describe("native Craft lease controls",()=>{
+ const verified = {verified:true,retainedBuffer:false,calculationBlocked:false,disconnected:false,appOff:false}
+ it.each([
+  ["opening",{verified:false}],["local copy",{retainedBuffer:true}],["calculation pending",{calculationBlocked:true}],
+  ["disconnected",{disconnected:true}],["application off",{appOff:true}],
+ ] as const)("does not infer missing permission while %s",(_,state)=>{
+  render(<NativeCraftLeaseBar variant="inline" inlineAccess={{...verified,...state}} view={{...view,can_edit:false}} mayEdit={false} onAction={vi.fn()}/>)
+  expect(screen.queryByText(/Ask the owner/)).toBeNull()
+ })
+ it.each([true,undefined])("requires an explicit denial (can_edit=%s)",can_edit=>{
+  render(<NativeCraftLeaseBar variant="inline" inlineAccess={verified} view={{...view,can_edit}} mayEdit={false} onAction={vi.fn()}/>)
+  expect(screen.queryByText(/Ask the owner/)).toBeNull()
+ })
  it.each([null,view.holder])("explains read-only access in the chat panel with holder %j",holder=>{
-  render(<NativeCraftLeaseBar variant="inline" view={{...view,holder}} mayEdit={false} onAction={vi.fn()}/>)
+  render(<NativeCraftLeaseBar variant="inline" inlineAccess={verified} view={{...view,holder,can_edit:false}} mayEdit={false} onAction={vi.fn()}/>)
   expect(screen.getByText("View only. Ask the owner for edit access.")).toBeVisible()
   expect(screen.queryByRole("button")).toBeNull()
  })
  it("explains a request before the user asks an agent for editing",()=>{
   render(<NativeCraftLeaseBar variant="inline" view={{...view,holder:{actor_id:"agent:one",display_name:"Jamie",kind:"agent"}}} mayEdit onAction={vi.fn()}/>)
-  expect(screen.getByText(/Requesting access won’t stop it/)).toBeVisible()
+  expect(screen.getByText(/When it finishes, choose Edit if available/)).toBeVisible()
   expect(screen.getByRole("button",{name:"Ask to take over"})).toBeEnabled()
  })
  it("renders the same controls in the status popover, without the row chrome",()=>{

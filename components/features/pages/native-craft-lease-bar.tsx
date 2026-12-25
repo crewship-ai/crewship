@@ -103,7 +103,7 @@ export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested
 
   const note = <>
     {mayEdit && view.holder?.kind === "agent" && !view.mine && !ended && !requested && (
-      <span className="text-xs">An agent is editing. Requesting access won’t stop it. You can edit when it finishes.</span>
+      <span className="text-xs">An agent is editing. When it finishes, choose Edit if available.</span>
     )}
     {otherSession && !ended && !connected && <span role="status">{releaseIn !== null && releaseIn > 0 ? `If you closed or reloaded it, editing is released within ${releaseIn} s.` : "Waiting for the other tab to release editing…"}</span>}
     {mayEdit && view.holder && !view.mine && !ended && <span data-slot="handoff-request-status" aria-live="polite" aria-atomic="true" role={requested ? "status" : undefined}>{requested ? view.holder.kind === "agent" ? "Request recorded. An agent does not hand over editing by itself." : "Waiting for the handover." : ""}</span>}
@@ -111,8 +111,18 @@ export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested
   return { tone, text, note, actions, holderText, since }
 }
 
+interface InlineAccess {
+  verified: boolean
+  retainedBuffer: boolean
+  calculationBlocked: boolean
+  disconnected: boolean
+  appOff: boolean
+}
+
 /** The lock controls. "bar": the Craft status bar above the editor. "popover": inside a status popover (the Artifacts frame), not a row above the editor. "inline": one line in the bar of the panel beside the chat. */
-export function NativeCraftLeaseBar({ variant = "bar", editElsewhere = false, ...input }: NativeLeaseStatusInput & { variant?: "bar" | "popover" | "inline"; /** The host shows Edit itself (`LeaseEdit`), so it is not repeated here. */ editElsewhere?: boolean }) {
+export function NativeCraftLeaseBar({ variant = "bar", editElsewhere = false, inlineAccess, ...input }: NativeLeaseStatusInput & { variant?: "bar" | "popover" | "inline"; /** The host shows Edit itself (`LeaseEdit`), so it is not repeated here. */ editElsewhere?: boolean; inlineAccess?: InlineAccess }) {
+  const missingPermission = inlineAccess?.verified && input.view.can_edit === false &&
+    !inlineAccess.retainedBuffer && !inlineAccess.calculationBlocked && !inlineAccess.disconnected && !inlineAccess.appOff
   const status = useNativeLeaseStatus(input)
   const pending = input.pending ?? false
   if (variant === "bar") return <CraftStatusBar tone={status.tone} text={status.text} note={status.note} actions={status.actions} busy={pending} />
@@ -124,7 +134,7 @@ export function NativeCraftLeaseBar({ variant = "bar", editElsewhere = false, ..
         {input.view.holder.kind === "agent" ? <Bot className="size-4" aria-hidden /> : <UserRound className="size-4" aria-hidden />}<span className="sr-only">{status.holderText}</span>
       </span>
       : <span className="flex w-full items-center gap-2 font-medium"><span aria-hidden data-slot="craft-status-dot" data-tone={status.tone} className={`size-2 shrink-0 rounded-full ${status.tone === "editing" ? "bg-success" : status.tone === "other" ? "bg-warn" : "bg-muted-foreground/50"}`} />{status.text}{status.since ? ` · since ${status.since}` : ""}</span>}
-    {variant === "inline" && !input.mayEdit && <span>View only. Ask the owner for edit access.</span>}
+    {variant === "inline" && missingPermission && <span>View only. Ask the owner for edit access.</span>}
     {variant === "popover" ? <span className="text-muted-foreground">{status.note}</span> : status.note}
     {buttons}
   </div>

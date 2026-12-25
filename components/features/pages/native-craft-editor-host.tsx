@@ -2603,7 +2603,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const agentLabel=useCraftAgentLabel(pageId,applicationId,agentWorking?agentSaved??(applicationId==='wordcraft'?'The agent is changing the document…':'The agent is changing the Sheet…'):undefined)
  const shownPresence=realtimeSheet?(readVerified&&!connectionRetired?sheetWaits:undefined)??presenceNotice??(agentActive&&readVerified&&!connectionRetired?`${agentName?.trim()||'The agent'} is editing…`:undefined):undefined
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
-  {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>}
+  {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} inlineAccess={{
+   verified:opening===reopened&&readVerified&&view!==vacant&&!accessCheck&&!hostBlocked&&!hostRetiring&&!error,
+   retainedBuffer,calculationBlocked:!!notCalculated,disconnected:connectionRetired||!!offlineText||resuming,appOff:!!appOff,
+  }} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>}
   {!realtimeSheet&&reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button size="sm" disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}
   {shownPresence&&<span role="status" data-testid="sheet-agent-presence" className="flex min-w-0 items-center gap-1 truncate text-xs text-muted-foreground"><Bot aria-hidden className="size-3.5 shrink-0"/>{shownPresence}</span>}
   <SheetCalculationMark state={calculation.state}/>
