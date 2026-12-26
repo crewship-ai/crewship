@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
-vi.mock("@/hooks/use-channel-agents", () => ({ useChannelAgents: () => ({ agents: [], loading: false }) }))
+const allowed = vi.hoisted(() => ({ current: { agents: [] as { id: string; agent_id: string; agent_name?: string }[], loading: false, error: null as string | null, refresh: vi.fn() } }))
+vi.mock("@/hooks/use-channel-agents", () => ({ useChannelAgents: () => allowed.current }))
 
 import { ChannelPage, toggleCategory } from "../channel-page"
 import type { ConnectionRow } from "../connection-model"
@@ -104,4 +105,21 @@ describe("toggleCategory", () => {
     expect(off).not.toContain("memory")
     expect(toggleCategory(off, "memory", true)).toEqual([])
   })
+})
+
+it("does not say that no agent can send here when the list could not be loaded", () => {
+  const refresh = vi.fn()
+  const before = allowed.current
+  allowed.current = { agents: [], loading: false, error: "500", refresh }
+  renderPage("overview")
+  expect(screen.queryByText(/no agent can post of its own accord/)).toBeNull()
+  expect(screen.getByRole("alert")).toHaveTextContent("This list could not be loaded, so an agent may be allowed to send here.")
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(refresh).toHaveBeenCalledOnce()
+  cleanup()
+  allowed.current = { agents: [{ id: "p", agent_id: "a", agent_name: "Scout" }], loading: false, error: "500", refresh }
+  renderPage("overview")
+  expect(screen.getByText("Scout")).toBeInTheDocument()
+  expect(screen.getByRole("alert")).toHaveTextContent("may be out of date")
+  allowed.current = before
 })

@@ -5,6 +5,7 @@ import { uncertainWrite } from "@/lib/uncertain-write"
 import { Button } from "@/components/ui/button"
 import { useArtifactProjectMutations } from "@/components/features/chat/artifact-context/projects/use-artifact-project-data"
 import { ShareVersionConfirm } from "./share-files"
+import { usePrivateArtifact } from "./private-artifact"
 
 /** The versions of an open project: `shared` is 0 until one is shared, `shown` is the one on screen. */
 export interface ShareVersionState { latest: number; shared: number; shown: number
@@ -18,15 +19,18 @@ export interface ShareVersionState { latest: number; shared: number; shown: numb
 export function ShareVersion({ workspaceId, slug, versions }: { workspaceId: string; slug: string; versions: ShareVersionState }) {
   const { latest, shared, shown } = versions
   const { share } = useArtifactProjectMutations(workspaceId, slug)
+  const { isPrivate } = usePrivateArtifact(workspaceId, slug)
   const unconfirmed = share.isError && uncertainWrite(share.error)
   const [asked, setAsked] = useState<number | null>(null)
   // Newest first; the one on screen too when it is neither the newest nor what readers already see.
-  const offered = (versions.waiting ? [shown] : [...new Set([latest, shown])]).filter(version => version !== shared)
+  // While the artifact is private nobody else sees the shared one either: sharing it again opens it.
+  const offered = (versions.waiting ? [shown] : [...new Set([latest, shown])]).filter(version => isPrivate || version !== shared)
   return <section aria-label="Shared version" className="mb-4 grid gap-2 rounded-card border p-3 text-sm">
     <div className="flex flex-wrap items-center gap-2">
       <p className="min-w-0 flex-1">{unconfirmed
         ? shared ? `Last known shared version: v${shared}.` : "No shared version confirmed."
         : shared === 0 ? "No version is shared yet, so readers can’t open it."
+        : isPrivate ? `v${shared} is marked as shared, but the artifact is private, so readers can’t open it.`
         : shared === latest ? `Readers see v${shared}, the latest version.` : `Readers see v${shared}, latest is v${latest}.`}</p>
       {asked === null && offered.map((version, index) => <Button key={version} type="button" size="sm" variant={index === 0 ? "secondary" : "ghost"} className="coarse:min-h-[44px]"
         onClick={() => { share.reset(); setAsked(version) }}>Share v{version}…</Button>)}

@@ -1,6 +1,6 @@
 "use client"
 import { SheetIcon } from "./sheet-icon"
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react"
+import { useCallback, useContext, useEffect, useRef, useState, type MutableRefObject } from "react"
 import { Maximize2, Minimize2, Share2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { HintTooltip } from "@/components/ui/hint-tooltip"
@@ -19,7 +19,7 @@ import { useCraftAgentActivity } from "@/lib/craft-agent-activity"
 import { announceChatAttachments } from "@/lib/crew-files/live-events"
 import { shareChatDocument } from "@/lib/crew-files/chat-document"
 import { cn } from "@/lib/utils"
-import { useReportOpenDocument, versionNumber } from "../open-document"
+import { DocumentOnScreen, useReportOpenDocument, versionNumber } from "../open-document"
 
 /** After this long without the editor being ready, say that a large Sheet takes a while. */
 const SLOW_MS = 5000
@@ -56,7 +56,7 @@ function saveState(status: NativeCraftHostStatus | undefined): string {
  * something is unsaved. While the agent holds the lock the host shows the
  * Sheet read-only and says so; nothing here takes or releases a lock.
  */
-export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, agentPending, opener, realtimeChatId, chatFile, agentName, agentRunning = false, navigate = href => window.location.assign(href) }: {
+export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, onStayed, agentPending, opener, realtimeChatId, chatFile, agentName, agentRunning = false, navigate = href => window.location.assign(href) }: {
   realtimeChatId?: string
   /** The chat file this Sheet was opened from in Files (P2a): Share as artifact, and Files told of each save. */
   chatFile?: SheetChatFile
@@ -80,6 +80,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   handBackRef?: MutableRefObject<(() => Promise<NativeCraftHandBack>) | null>
   prepareLeaveRef?: MutableRefObject<NativeLeave<boolean> | null>
   onStatus?: (status: NativeCraftHostStatus | undefined) => void
+  /** Asked whether to leave the chat with unsaved changes, the person chose to stay: this Sheet has to be seen, also where it was hidden. */
+  onStayed?: () => void
   /** A message let the agent change this Sheet and the agent has not taken it yet. */
   agentPending?: boolean
   /** What the person pressed to open this Sheet: the keyboard moves into the panel only while it is still there (never from where they type). */
@@ -98,9 +100,15 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
     const left = await askEditorToLeave(prepareLeave, () => latestStatus.current, answer => !answer)
     return left === "kept" || left === true
   }, [prepareLeave])
+  const stayed = useRef(onStayed)
+  stayed.current = onStayed
   // Leaving the chat with a change not saved yet saves it first and waits for the server; only when it can't
   // be saved is the person asked (Leave without saving or Keep editing), never left behind as a silent draft.
-  const [saveOrAsk, leaving] = useLeaving(useCallback(async () => ({ leaves: await askEditor(), ask: () => confirmLeaveUnsavedSheet() }), [askEditor]))
+  const [saveOrAsk, leaving] = useLeaving(useCallback(async () => ({ leaves: await askEditor(), ask: async () => {
+    const leaves = await confirmLeaveUnsavedSheet()
+    if (!leaves) stayed.current?.()
+    return leaves
+  } }), [askEditor]))
   useUnsavedNavigationGuard(leaving || Boolean(status?.holderIsMe) || mayHoldWork(status), "", saveOrAsk)
   useEffect(() => { if (dirtyRef) dirtyRef.current = mayHoldWork(status) }, [dirtyRef, status])
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
@@ -155,6 +163,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
     return () => clearInterval(timer)
   }, [saving])
   const savingLine = savingFor < 1 ? "Saving…" : `Saving… ${savingFor} s${savingFor >= SLOW_SAVE_S ? " · A large workbook can take up to half a minute to save." : ""}`
+  // Covered by another document counts as gone from the screen too: the editor keeps a copy here at that moment.
+  const onScreen = useContext(DocumentOnScreen) && !hidden
   const headingRef = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     if (hidden) return
@@ -245,8 +255,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
       <div className="h-full w-full bg-primary opacity-0 transition-opacity [[data-active=true]>&]:opacity-60 motion-safe:[[data-active=true]>&]:animate-pulse" />
     </div>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
-      <ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} onAvailability={answer => setUnconfirmed(answer === "error")} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
-        toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} openingText={false} />
+      <DocumentOnScreen.Provider value={onScreen}><ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} onAvailability={answer => setUnconfirmed(answer === "error")} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
+        toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} openingText={false} /></DocumentOnScreen.Provider>
     </div>
   </section>
 }

@@ -94,3 +94,22 @@ describe("CrewOverview", () => {
     ])
   })
 })
+
+describe("CrewOverview for a reader who may not build or create", () => {
+  it("says whom to ask instead of Build now and offers no New agent", () => {
+    renderOverview({ onBuild: undefined, onNewAgent: undefined, onHire: undefined })
+    const card = screen.getByTestId("crew-needs-you")
+    expect(within(card).getByText("Container image needs rebuild")).toBeInTheDocument()
+    expect(within(card).getByText("Ask an owner, admin or manager")).toBeInTheDocument()
+    expect(within(card).queryByRole("button", { name: "Build now" })).toBeNull()
+    expect(screen.queryByRole("button", { name: /New agent/ })).toBeNull()
+  })
+})
+
+it("says whom to ask instead of Install to a reader who may not change the crew", () => {
+  renderOverview({ onInstall: undefined })
+  const card = screen.getByTestId("crew-needs-you")
+  expect(within(card).queryByRole("button", { name: "Install gh" })).toBeNull()
+  expect(within(card).getByText("Ask an owner or admin")).toBeInTheDocument()
+  expect(within(card).getByRole("button", { name: "Build now" })).toBeInTheDocument()
+})

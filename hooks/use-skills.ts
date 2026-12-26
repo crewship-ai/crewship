@@ -1,8 +1,9 @@
 "use client"
 
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueries, useQuery, useQueryClient, type QueryFunctionContext } from "@tanstack/react-query"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { dropRefused } from "@/lib/drop-refused"
 import { listAnswer } from "@/lib/list-answer"
 import { createdUnseen, readAnswer, savedUnseen, UnconfirmedWrite } from "@/lib/uncertain-write"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
@@ -91,18 +92,21 @@ export function useSkillsCrews(workspaceId: string | null | undefined) {
 
 /**
  * Staged proposals across the workspace's crews. Reviewing them needs a
- * manager role: for anyone else the endpoint refuses and the page simply
- * has nothing to review, so a refusal reads as an empty list.
+ * manager role, so the page asks only for those who have it. A crew that
+ * could not be read is an error, not a crew with nothing proposed.
  */
 export function useProposedSkills(workspaceId: string | null | undefined, crewIds: string[]) {
   const results = useQueries({
     queries: crewIds.map((crewId) => ({
       queryKey: skillsKeys.proposed(workspaceId ?? "", crewId),
       enabled: !!workspaceId,
-      queryFn: async ({ signal }: { signal?: AbortSignal }) => {
-        const res = await apiFetch(`/api/v1/skills/proposed?crew_id=${encodeURIComponent(crewId)}&${ws(workspaceId!)}`, { signal })
-        if (!res.ok) return [] as ProposedSkill[]
-        const rows = ((await res.json()) ?? []) as Omit<ProposedSkill, "crew_id">[]
+      // A refusal is an answer: say so at once instead of asking three more times.
+      retry: (count: number, err: Error) => !/\bHTTP 40[134]\b/.test(err.message) && count < 3,
+      queryFn: async (query: QueryFunctionContext) => {
+        const res = await apiFetch(`/api/v1/skills/proposed?crew_id=${encodeURIComponent(crewId)}&${ws(workspaceId!)}`, { signal: query.signal })
+        dropRefused(res, query)
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const rows = listAnswer<Omit<ProposedSkill, "crew_id">>(await res.json(), "proposed skills")
         return rows.map((r) => ({ ...r, crew_id: crewId }))
       },
     })),
@@ -110,6 +114,8 @@ export function useProposedSkills(workspaceId: string | null | undefined, crewId
   return {
     proposed: results.flatMap((r) => r.data ?? []),
     loading: results.some((r) => r.isLoading),
+    failed: results.some((r) => r.isError),
+    retry: () => { for (const r of results) if (r.isError) void r.refetch() },
   }
 }
 

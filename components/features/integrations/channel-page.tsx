@@ -309,15 +309,21 @@ X-Crewship-Event: routines.failed
 
 /** "Agents that may send here" — kept from the product; the server has an allowlist. */
 function ChannelAgents({ workspaceId, channelId }: { workspaceId: string; channelId: string }) {
-  const { agents, loading } = useChannelAgents(workspaceId, channelId)
+  const { agents, loading, error, refresh } = useChannelAgents(workspaceId, channelId)
   return (
-    <InfoCard title="Agents that may send here" icon={Bot} right={loading ? undefined : <span className="text-label tabular-nums text-muted-foreground">{agents.length}</span>}>
+    <InfoCard title="Agents that may send here" icon={Bot} right={loading || error ? undefined : <span className="text-label tabular-nums text-muted-foreground">{agents.length}</span>}>
+      {error && !loading && (
+        <p role="alert" className="px-4 py-3 text-body text-destructive">
+          {agents.length > 0 ? "This list could not be refreshed and may be out of date." : "This list could not be loaded, so an agent may be allowed to send here."}{" "}
+          <button type="button" className="underline" onClick={() => void refresh()}>Retry</button>
+        </p>
+      )}
       {loading ? (
         <div className="space-y-2 px-4 py-3">
           <Skeleton className="h-4 w-40" />
           <Skeleton className="h-4 w-28" />
         </div>
-      ) : agents.length === 0 ? (
+      ) : agents.length === 0 ? !error && (
         <p className="px-4 py-3 text-body text-muted-foreground">None. Only Crewship itself delivers here; no agent can post of its own accord.</p>
       ) : (
         <ul className="divide-y divide-border">

@@ -1,6 +1,6 @@
 import {webcrypto} from 'node:crypto'
 import {render,screen,waitFor,act,fireEvent} from '@testing-library/react'
-import {afterEach,beforeEach,expect,it,vi} from 'vitest'
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import {NativeCraftPreview} from '../native-craft-preview'
 const m=vi.hoisted(()=>({frames:true,confirmed:vi.fn(),read:vi.fn(),port:vi.fn(),privacy:vi.fn(),unregister:vi.fn(),handlers:new Map<string,Array<(event:{type:string;payload:Record<string,unknown>})=>void>>()}))
 vi.mock('@/hooks/use-realtime',()=>({useRealtimeEventSafe:(type:string,cb:(event:{type:string;payload:Record<string,unknown>})=>void)=>{const React=require('react');React.useEffect(()=>{const list=m.handlers.get(type)??[];list.push(cb);m.handlers.set(type,list);return()=>{m.handlers.set(type,(m.handlers.get(type)??[]).filter(h=>h!==cb))}})}}))
@@ -13,6 +13,8 @@ vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>m.frames,create
 }}))
 vi.mock('@/lib/mooring/native-editor-port',()=>({createNativeEditorPort:m.port}))
 vi.mock('@/lib/document-queue',()=>({registerDocumentDraftWriter:m.privacy}))
+const exported=vi.hoisted(()=>vi.fn())
+vi.mock('@/lib/mooring/native-export-download',()=>({downloadNativeExport:exported}))
 vi.mock('../native-craft-editor-host',()=>({nativeCraftFrameURL:()=> 'about:blank'}))
 vi.mock('@/lib/mooring/native-read-loss',()=>({confirmNativeRead:m.confirmed}))
 const snapshot=()=>({version:'2',bytes:new Uint8Array([1,2]),applicationId:'wordcraft',enginePin:'a'.repeat(64),editorBundle:'b'.repeat(64),editorURL:'unused'})
@@ -242,4 +244,40 @@ it.each([{latest:undefined},{latest:true,bytes:new Uint8Array(8*1024*1024+1)}])(
  await startVersion('3')
  expect(old).not.toBeInTheDocument()
  expect(document.querySelectorAll('iframe')).toHaveLength(1)
+})
+
+describe('after the computer slept',()=>{
+ const box=()=>document.querySelector('iframe')?.parentElement
+ const held=()=>{let answer!:(value:unknown)=>void;m.read.mockImplementationOnce(()=>new Promise(resolve=>{answer=resolve}));return (value:unknown)=>act(async()=>answer(value))}
+ const slept=()=>vi.setSystemTime(Date.now()+10*60_000),later=(ms:number)=>act(async()=>{await vi.advanceTimersByTimeAsync(ms)})
+ beforeEach(async()=>{vi.useFakeTimers();exported.mockReset()})
+ const shown=async()=>{await act(async()=>{render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p"/>)});await later(0)}
+ it('covers the document and gives nothing out until the access is confirmed, then shows the same frame',async()=>{
+  await shown();const before=document.querySelector('iframe'),options=m.port.mock.calls[0]![0],answer=held()
+  slept();act(()=>options.onExport({name:'a',bytes:new Uint8Array([1])}))
+  expect(exported).not.toHaveBeenCalled();expect(box()).not.toBeVisible();expect(box()).toHaveAttribute('inert')
+  expect(screen.getByRole('status')).toHaveTextContent('Checking your access…')
+  await answer(snapshot())
+  expect(box()).toBeVisible();expect(box()).not.toHaveAttribute('inert');expect(document.querySelector('iframe')).toBe(before)
+  act(()=>options.onExport({name:'a',bytes:new Uint8Array([1])}));expect(exported).toHaveBeenCalledOnce()
+ })
+ it('covers it within a second also when nobody comes back to the window, and ends without an answer',async()=>{
+  await shown();m.read.mockImplementation(()=>new Promise(()=>{}))
+  slept();await later(1_000);expect(box()).not.toBeVisible()
+  await later(31_000);expect(document.querySelector('iframe')).toBeNull()
+ })
+ it('takes an answer that was on its way before the sleep for none, and asks again',async()=>{
+  await shown();const old=held();act(()=>{window.dispatchEvent(new Event('focus'))});const fresh=held()
+  slept();await old(snapshot());expect(box()).not.toBeVisible()
+  await fresh(snapshot());expect(box()).toBeVisible()
+ })
+ it('does not give out a Sheet as JSON whose answer was held up, and does once it is asked for again',async()=>{
+  m.read.mockResolvedValue({...snapshot(),applicationId:'gridcraft',format:'native'});await shown()
+  const press=()=>fireEvent.click(screen.getByRole('button',{name:'Download Sheet version as JSON'}))
+  const old=held();press();const fresh=held();slept()
+  await old({...snapshot(),applicationId:'gridcraft',format:'native'});expect(exported).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button',{name:'Download Sheet version as JSON'})).toBeNull()
+  await fresh({...snapshot(),applicationId:'gridcraft',format:'native'});expect(exported).not.toHaveBeenCalled()
+  await act(async()=>press());expect(exported).toHaveBeenCalledOnce()
+ })
 })

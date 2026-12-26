@@ -5,8 +5,9 @@ import type {NativeDocumentClient} from '@/lib/mooring/native-document-client'
 import type {NativeEditorPort,NativeEditorPortOptions,NativeStructuredPort} from '@/lib/mooring/native-editor-port'
 import {NativeCraftEditorHost} from '../native-craft-editor-host'
 
-const mock=vi.hoisted(()=>({client:vi.fn(),port:vi.fn(),journal:vi.fn(),frames:true,arrival:undefined as ((arriving:boolean)=>void)|undefined}))
+const mock=vi.hoisted(()=>({word:vi.fn(),client:vi.fn(),port:vi.fn(),journal:vi.fn(),frames:true,arrival:undefined as ((arriving:boolean)=>void)|undefined}))
 vi.mock('@/lib/mooring/native-document-client',async()=>({...await vi.importActual('@/lib/mooring/native-document-client'),createNativeDocumentClient:mock.client}))
+vi.mock('@/lib/word-download',async original=>({...await original<typeof import('@/lib/word-download')>(),downloadWord:mock.word}))
 vi.mock('@/lib/mooring/native-editor-port',()=>({createNativeEditorPort:mock.port}))
 vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:mock.journal}))
@@ -98,6 +99,16 @@ describe('a browser without isolated frames',()=>{
   expect(file.reauthorize).toHaveBeenCalledOnce();expect(create).not.toHaveBeenCalled()
   await act(async()=>yes(true));await tick(0);expect(create).toHaveBeenCalledOnce()
  })
+ it.each([[true,1],[false,0]] as const)('asks again before it gives out a Word file that was held up while the computer slept (may read: %s)',async(may,given)=>{
+  mock.frames=false;await mount('wordcraft')
+  let release!:(value:unknown)=>void;mock.word.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve}))
+  const own=makeClient('wordcraft');if(!may)own.open.mockRejectedValue(Error('refused'));mock.client.mockReturnValue(own)
+  const create=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:plan');vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  fireEvent.click(screen.getByRole('button',{name:'Download as Word file'}));await tick(0);expect(own.open).not.toHaveBeenCalled()
+  vi.setSystemTime(Date.now()+10*60_000);await act(async()=>release({blob:new Blob(['PK']),filename:'Plan.docx',version:'4',loss:[]}));await tick(0)
+  expect(own.open).toHaveBeenCalledOnce();expect(own.close).toHaveBeenCalled();expect(create).toHaveBeenCalledTimes(given)
+  expect(screen.getByText(may?'Downloaded version 4 as .docx.':'Nothing was downloaded, because your access could not be checked. Try again.')).toBeInTheDocument()
+ })
  it('still gives the Sheet as a file, over a connection of its own',async()=>{
   mock.frames=false;await mount('gridcraft');const first=client
   const file=Object.assign(makeClient('gridcraft'),{exportXlsx:vi.fn().mockResolvedValue({blob:new Blob(['PK']),filename:'Plan.xlsx',version:'4'})})
@@ -109,9 +120,15 @@ describe('a browser without isolated frames',()=>{
   expect(create).toHaveBeenCalledOnce();expect(click).toHaveBeenCalledOnce();expect(screen.getByText('Downloaded version 4 as .xlsx.')).toBeInTheDocument()
   expect(file.open).toHaveBeenCalledOnce();expect(file.close).toHaveBeenCalled();expect(file.leaseAction).not.toHaveBeenCalled();expect(first.close).toHaveBeenCalled()
  })
- it('offers no file for Word, which has no download',async()=>{
+ it('still gives Word as a file',async()=>{
   mock.frames=false;await mount('wordcraft')
   expect(screen.queryByRole('button',{name:'Download as Excel file'})).not.toBeInTheDocument()
+  mock.word.mockResolvedValueOnce({blob:new Blob(['PK']),filename:'Plan.docx',version:'4',loss:[]})
+  vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:plan')
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  fireEvent.click(screen.getByRole('button',{name:'Download as Word file'}));await tick(0)
+  expect(click).toHaveBeenCalledOnce();expect(screen.getByText('Downloaded version 4 as .docx.')).toBeInTheDocument()
+  expect(client.leaseAction).not.toHaveBeenCalled()
  })
 })
 

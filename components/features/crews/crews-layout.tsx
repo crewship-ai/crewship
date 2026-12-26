@@ -17,6 +17,7 @@ import { useCrewsSelection } from "@/hooks/use-crews-selection"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useProvisioningStatus } from "@/hooks/use-provisioning-status"
 import { useCredentialReadiness } from "@/hooks/use-credential-readiness"
+import { useCrewCreationAccess } from "@/hooks/use-crew-creation-access"
 
 import { CrewsCreateProvider, useCrewsCreate, type CrewsCreateApi } from "./crews-create"
 import type { CrewStart } from "./create-crew/types"
@@ -164,6 +165,9 @@ export function CrewsLayout({
 
   // The crew whose agents the panel lists: the open one, or the open agent's.
   const openCrewId = selectedAgent ? selectedAgent.crew_id : selectedCrew?.id ?? null
+  const creation = useCrewCreationAccess(workspaceId, openCrewId)
+  // The URL names a crew the lists have not brought yet: its answer is still open.
+  const access = { ...creation, loading: creation.loading || (!loaded && !openCrewId && !!(selectedCrewSlug || selectedAgentSlug)) }
 
   const [dockRequest, setDockRequest] = useState<{ tab: BottomTab; at: number } | null>(null)
   // A phone keeps no resting dock: its strip would take a row from every crew
@@ -245,7 +249,7 @@ export function CrewsLayout({
         selectedAgentId={selectedAgent?.id ?? null}
         onCrewSelect={(slug) => { closePanelSheet(); guardNavigation(() => selectCrew(slug)) }}
         onAgentSelect={({ slug, crewSlug }) => { closePanelSheet(); guardNavigation(() => update({ agent: slug, crew: crewSlug })) }}
-        onNewCrew={() => newCrew("suggest")}
+        onNewCrew={access.canCreateCrew ? () => newCrew("suggest") : undefined}
         crewsTotal={crewsTotal}
         hasMore={hasMore}
         loadingMore={loadingMore}
@@ -261,6 +265,7 @@ export function CrewsLayout({
       workspaceId={workspaceId}
       crews={crews}
       currentCrewSlug={selectedCrewSlug ?? (selectedAgent?.crew_id ? crews.find((c) => c.id === selectedAgent.crew_id)?.slug ?? null : null)}
+      access={access}
       onCrewCreated={(slug) => {
         // Through the selection, not router.replace: it reads the URL once,
         // so a navigation left the auto-opened crew on the canvas.
@@ -287,9 +292,11 @@ export function CrewsLayout({
         <PageEmpty
           icon={Users}
           title="No crews yet"
-          description="A crew is a team of agents with one container, memory and set of tools."
-          primary={{ label: "New crew", onClick: () => newCrew("suggest") }}
-          cli="crewship crew create"
+          description={access.canCreateCrew || access.loading
+            ? "A crew is a team of agents with one container, memory and set of tools."
+            : "A crew is a team of agents with one container, memory and set of tools. A workspace owner, admin or manager creates the first one."}
+          primary={access.canCreateCrew ? { label: "New crew", onClick: () => newCrew("suggest") } : undefined}
+          cli={access.canCreateCrew ? "crewship crew create" : undefined}
         />
       </div>,
     )

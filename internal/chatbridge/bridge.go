@@ -302,14 +302,25 @@ type Bridge struct {
 	activeRunsMu sync.Mutex
 	activeRuns   map[string]int
 	// queueClaims: chats whose run slot claimWhileIdle holds for a claim,
-	// not for a run. owedDrains: chats where a message was queued during
-	// such a claim; the claim drains again once it frees the slot, since
-	// no run ends there to drain it. Both guarded by activeRunsMu.
+	// not for a run, or a failed turn that pauses the queue (releaseTurn).
+	// owedDrains: chats where a message was queued meanwhile; the claim
+	// drains again once it frees the slot, since no run ends there to drain
+	// it, and the failed turn pauses again. Both guarded by activeRunsMu.
 	queueClaims map[string]bool
 	owedDrains  map[string]bool
+	// sentNow: the items of a chat promoted with "Send now" while its run
+	// slot was held. The run's last pause leaves them queued (releaseTurn).
+	// Forgotten when the slot is freed. Guarded by activeRunsMu.
+	sentNow map[string][]string
+	// sendNowMu keeps a promotion with its entry in sentNow, and the last
+	// pause of a failed turn, one after the other.
+	sendNowMu sync.Mutex
 	// claimHook, when set (tests only), runs while claimWhileIdle still
 	// holds the chat's run slot, after its claim.
 	claimHook func(chatID string)
+	// turnReleasedHook, when set (tests only), runs once a turn returned and
+	// freed the chat's run slot, before anything that follows a turn.
+	turnReleasedHook func(chatID string)
 
 	// agentRunLock is the cross-surface, per-AGENT exclusivity lock: at most
 	// one live RunAgent exec per agent, regardless of whether it was started
@@ -434,6 +445,7 @@ func New(
 		activeRuns:     make(map[string]int),
 		queueClaims:    make(map[string]bool),
 		owedDrains:     make(map[string]bool),
+		sentNow:        make(map[string][]string),
 		agentRunLock:   NewAgentRunLock(),
 		credentialWake: make(chan struct{}, 1),
 	}
@@ -572,10 +584,18 @@ func terminalRunMeta(startedAt time.Time, acc *orchestrator.Accumulator, extra m
 // ensuring the container is running, persisting the message, and streaming the
 // agent's response back to the client.
 func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), opts ...ws.ChatMessageOption) error {
-	turn := &chatTurn{}
+	return b.handleTurn(ctx, userID, chatID, content, streamFn, &chatTurn{}, opts...)
+}
+
+// handleTurn is HandleChatMessage for a caller that reads what the turn owned.
+func (b *Bridge) handleTurn(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), turn *chatTurn, opts ...ws.ChatMessageOption) error {
 	err := b.handleChatMessage(ctx, userID, chatID, content, streamFn, turn, opts...)
+	if b.turnReleasedHook != nil {
+		b.turnReleasedHook(chatID)
+	}
 	// The run slot is free again here: the deferred releases inside ran.
-	// A turn that owned the slot decides what the chat's queue does next.
+	// A turn that owned the slot decides what the chat's queue does next. A
+	// failed one paused it before it freed the slot (releaseTurn).
 	if turn.claimed {
 		if turn.mailboxAgent == "" {
 			// The turn ran, or ended before it took the ledger slot for a
@@ -1610,7 +1630,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		refusal, _ := keepNotRun(fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy), "agent_busy_chat", busyMessageReason(notRunBusyChatReason, hasArtifactRefs))
 		return refusal
 	}
-	defer b.markRunEnd(chatID)
+	defer func() { b.releaseTurn(chatID, turn, turnErr) }()
 	turn.slotAgent = info.AgentID
 
 	// Cross-surface exclusivity: at most one live RunAgent exec per AGENT,

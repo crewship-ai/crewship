@@ -42,6 +42,8 @@ it("an invitation says which address to use", () => {
   window.history.replaceState({}, "", "/signup?invitation_token=synthetic-invitation-proof")
   render(<SignupPage />)
   expect(screen.getByText("You're accepting an invitation. Use the address it was sent to.")).toBeVisible()
+  // Signing up accepts it, so a Guest reads what that means before, not after.
+  expect(screen.getByText("If it is a Guest invitation, your whole account reaches only what people share with you.")).toBeVisible()
   window.history.replaceState({}, "", "/signup")
 })
 it("keeps signup pending until accepted and redirects to the same generic sign-in notice", async () => {

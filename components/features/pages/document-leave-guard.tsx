@@ -21,14 +21,18 @@ type LeaveRef = MutableRefObject<LeaveRoutine | null>
  * `off`: the surface around the editor guards leaving itself (the Sheet panel
  * beside a chat).
  */
-export function DocumentLeaveGuard({ leaveRef, off = false, children }: {
+export function DocumentLeaveGuard({ leaveRef, off = false, onStayed, children }: {
   leaveRef?: LeaveRef
   off?: boolean
+  /** Asked whether to leave, the person chose to stay: the document has to be seen, also where something covered it. */
+  onStayed?: () => void
   children: (guard: { leaveRef: LeaveRef; onStatus: (status: NativeCraftHostStatus) => void }) => ReactNode
 }) {
   const own = useRef<LeaveRoutine | null>(null)
   const routine = leaveRef ?? own
   const [guarded, setGuarded] = useState(false)
+  const stayed = useRef(onStayed)
+  stayed.current = onStayed
   const latest = useRef<NativeCraftHostStatus | undefined>(undefined)
   const onStatus = useCallback((status: NativeCraftHostStatus) => {
     latest.current = status
@@ -38,7 +42,11 @@ export function DocumentLeaveGuard({ leaveRef, off = false, children }: {
     const outcome = await askEditorToLeave((kept, staying) => routine.current?.(kept, staying), () => latest.current, answer => !answer || !nativeLeaveCloses(answer))
     if (outcome === "kept") return { leaves: true, ask: async () => true }
     return { leaves: Boolean(outcome && nativeLeaveCloses(outcome)),
-      ask: () => confirmLeaveUnsavedSheet("document", outcome?.state === "unsaved" && outcome.reason === "save-unconfirmed") }
+      ask: async () => {
+        const leaves = await confirmLeaveUnsavedSheet("document", outcome?.state === "unsaved" && outcome.reason === "save-unconfirmed")
+        if (!leaves) stayed.current?.()
+        return leaves
+      } }
   }, [routine]))
   useUnsavedNavigationGuard((guarded || leaving) && !off, "", saveOrAsk)
   return <>{children({ leaveRef: routine, onStatus })}</>

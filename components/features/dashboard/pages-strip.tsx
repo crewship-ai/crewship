@@ -24,6 +24,9 @@
  *     distinct cases get two distinct sentences, because the correct next
  *     step is different: a workspace with zero pages needs one *created*; a
  *     workspace whose pages have never received data needs a producer *run*.
+ *     A person who may not create a page is told whom to ask instead of a
+ *     command the server would refuse. Asking an agent is no way round it:
+ *     an agent creates a document only for somebody who may create one.
  */
 
 import * as React from "react"
@@ -35,6 +38,7 @@ import { StatusPill } from "@/components/ui/status-pill"
 import type { StatusTone } from "@/lib/format-status"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { usePages, summarisePages } from "@/hooks/use-pages"
+import { usePageCreationAccess } from "@/hooks/use-page-creation-access"
 import { PAGE_STATE_META } from "@/components/features/pages/page-state"
 import type { PanelState } from "@/components/features/pages/panels/types"
 import { EM_DASH, formatInstant } from "@/components/features/pages/panels/freshness"
@@ -68,6 +72,7 @@ export interface PagesStripProps {
 export function PagesStrip({ now }: PagesStripProps) {
   const { workspaceId } = useWorkspace()
   const { pages, loading, error } = usePages(workspaceId)
+  const canCreatePage = usePageCreationAccess(workspaceId ?? "")
 
   // One clock for the whole render, ticking on its own timer rather than
   // being re-derived on every render — otherwise "3 stale" and the row ages
@@ -113,7 +118,9 @@ export function PagesStrip({ now }: PagesStripProps) {
         <DashNote tone="error">{error}</DashNote>
       ) : recent.length === 0 ? (
         pages.length === 0 ? (
-          <DashNote>
+          !canCreatePage ? <DashNote>
+            <b className="font-medium text-foreground">No pages yet</b> · Pages you can open show up here. To create your own, ask a workspace owner or admin for access.
+          </DashNote> : <DashNote>
             <b className="font-medium text-foreground">No pages yet</b> · A page is a named set of panels a producer pushes to. Create one with <code className="font-mono">crewship page create --file page.yaml</code>, then give it a first payload.
           </DashNote>
         ) : (

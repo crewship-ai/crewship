@@ -35,6 +35,13 @@ func AnyTableMarks(dropped []WordDroppedMarkup) bool {
 	return slices.ContainsFunc(dropped, func(d WordDroppedMarkup) bool { return slices.ContainsFunc(d.Namespaces, isTableMark) })
 }
 
+// AnyExtensionMarkup reports whether markup other than table marks was left out.
+func AnyExtensionMarkup(dropped []WordDroppedMarkup) bool {
+	return slices.ContainsFunc(dropped, func(d WordDroppedMarkup) bool {
+		return slices.ContainsFunc(d.Namespaces, func(n string) bool { return !isTableMark(n) && n != UncheckedTableMark })
+	})
+}
+
 func isTableMark(name string) bool {
 	mark, ok := strings.CutPrefix(name, wordMainNamespace+"#")
 	return ok && mark != tableMarksUnchecked

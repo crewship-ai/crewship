@@ -26,6 +26,7 @@ const (
 	craftSheetDetailNotSheet      = "not_a_sheet"
 	craftSheetDetailNotOwner      = "not_owner"
 	craftSheetDetailShared        = "not_in_personal_space"
+	craftSheetDetailShareEdit     = "needs_edit_in_share"
 	craftSheetDetailAgent         = "agent_unavailable"
 	craftSheetDetailNoWrite       = "no_write_access"
 	craftSheetDetailAgentsClosed  = "agents_" // + the administrator's mode reason
@@ -263,6 +264,8 @@ func (m *craftNativeHTTP) agentAccess(w http.ResponseWriter, r *http.Request) {
 	out.Message = craftSheetReasonText[out.Reason]
 	if out.Reason == CraftSheetReasonEditsOff {
 		out.Message = "You turned the agent's edits of this document off."
+	} else if out.Detail == craftSheetDetailShareEdit {
+		out.Message = "This agent can't change this document yet. Open Share and give it Edit."
 	} else if !out.Allowed && proof.application != craftapps.Sheet {
 		out.Message = "Agent edits are unavailable for this document in this chat."
 		if out.Detail == craftSheetDetailNotSheet || out.Detail == craftSheetDetailWorkspaceFlag {
@@ -404,6 +407,13 @@ func (m *craftNativeHTTP) agentAccessRefusal(ctx context.Context, tx *sql.Tx, sc
 		shared, err := m.pages.craftSharedDocuments(ctx, scope.WorkspaceID, user, receipt.AgentID, rec.ID)
 		if err != nil {
 			return "", "", err
+		}
+		if len(shared) == 0 || !shared[0].Write {
+			if opens, err := m.pages.craftShareOpensEdits(ctx, scope.WorkspaceID, user, rec); err != nil {
+				return "", "", err
+			} else if opens {
+				return CraftSheetReasonNotAttached, craftSheetDetailShareEdit, nil
+			}
 		}
 		if len(shared) == 0 {
 			return CraftSheetReasonNotAttached, craftSheetDetailShared, nil

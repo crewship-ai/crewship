@@ -224,6 +224,7 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
   const routineFolders = useRoutineFolders(workspaceId, changed)
   const folderProps = {
     list: routineFolders.folders,
+    onRetry: routineFolders.error ? () => void routineFolders.refresh() : undefined,
     onCreate: canCreate ? routineFolders.create : undefined,
     onMove: canCreate ? routineFolders.move : undefined,
     onUpdate: canCreate ? routineFolders.update : undefined,
@@ -583,7 +584,7 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
                         onOpenRun={openRun}
                         onRunNow={roleAtLeast(role, "MEMBER") ? (slug) => void runNow(slug) : undefined}
                         bulk={roleAtLeast(role, "MEMBER") ? bulk : undefined}
-                        folders={{ list: routineFolders.folders, onMove: canCreate ? routineFolders.move : undefined }}
+                        folders={{ list: routineFolders.folders, failed: !!routineFolders.error, onMove: canCreate ? routineFolders.move : undefined }}
                         onApprove={
                           canApproveRoutine(role)
                             ? async (runId) => {

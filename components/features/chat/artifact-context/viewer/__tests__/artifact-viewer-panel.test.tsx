@@ -5,7 +5,7 @@ vi.mock("@/lib/local-draft-seal", () => ({
 }))
 import { act, cleanup, fireEvent, render as renderPlain, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import type { ReactElement } from "react"
+import type { ReactElement, ReactNode } from "react"
 import { purgeOtherArtifactDrafts, setArtifactDraftStore, suspendOtherArtifactDrafts } from "@/lib/artifact-drafts"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "../../projects/types"
@@ -22,6 +22,12 @@ const state = vi.hoisted(() => ({
   sendToAgent: undefined as undefined | ((request: unknown) => Promise<boolean>),
 }))
 
+// The question itself has its own tests in the library: here only what follows from the answer.
+const privacy = vi.hoisted(() => ({ on: false }))
+vi.mock("@/components/features/artifacts-library/sharing/private-artifact", () => ({
+  usePrivateArtifact: () => ({ isPrivate: privacy.on, known: true, asking: false }),
+  WhilePrivate: ({ children }: { children: ReactNode }) => privacy.on ? children : null,
+}))
 vi.mock("@/hooks/use-artifact-agent-dispatch",()=>({useArtifactAgentDispatch:(...args:unknown[])=>{state.agentHook(...args);return {dispatch:vi.fn(),ready:false}}}))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: state.userId } } }) }))
 vi.mock("../../projects/artifact-viewer-context", () => ({
@@ -117,6 +123,18 @@ it("hides the Shared segment when the latest version is shared", async () => {
   expect(within(screen.getByRole("radiogroup", { name: "Version" })).getAllByRole("radio")).toHaveLength(1)
   expect(screen.getByText("Shared")).toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "Share" })).toBeNull()
+})
+
+it("offers the shared version again while the artifact is private", async () => {
+  privacy.on = true
+  try {
+    state.snapshot.data = snap({ shared_version: 3 })
+    render(<ArtifactViewerPanel />)
+    fireEvent.click(screen.getByRole("button", { name: "Share" }))
+    expect(screen.getByText(/This artifact stops being private./)).toBeInTheDocument()
+    await confirmShare()
+    expect(state.share).toHaveBeenCalledWith({ base_version: 3, version: 3 }, expect.anything())
+  } finally { privacy.on = false }
 })
 
 it("switches to the shared version and offers to share the latest", async () => {

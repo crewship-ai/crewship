@@ -1,9 +1,9 @@
 import type { ReactNode } from "react"
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RoutinesLayout } from "../routines-layout"
 
-const answers = vi.hoisted(() => ({ fail: true, shapeless: false, wait: null as Promise<void> | null }))
+const answers = vi.hoisted(() => ({ fail: true, shapeless: false, folders: 200, wait: null as Promise<void> | null }))
 const routine = {
   id: "pipe-1", slug: "weekly", name: "Weekly", description: "Reads.", definition: { display_name: "Weekly", description: "Reads.", steps: [] },
   definition_hash: "h", dsl_version: "1.0", ephemeral: false, workspace_visible: true, invocation_count: 0, authored_via: "user_api",
@@ -21,6 +21,7 @@ vi.mock("@/lib/api-fetch", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api-fetch")>()),
   apiFetch: vi.fn(async (url: string) => {
     if (answers.fail && /\/(pipeline-runs|run-records)\?/.test(url)) return { ok: false, status: 500, json: async () => ({}), text: async () => "", clone() { return this } }
+    if (answers.folders !== 200 && /\/pipeline-folders$/.test(url)) return { ok: false, status: answers.folders, json: async () => ({}), text: async () => "", clone() { return this } }
     if (answers.wait && /\/pipeline-runs\?/.test(url)) await answers.wait
     const missing = url.endsWith("/draft")
     const body = url.endsWith("/pipelines/weekly") ? routine : url.includes("/me/preferences") || (answers.shapeless && /\/(pipeline-runs|run-records)\?/.test(url)) ? {} : /\/pipeline-runs\?/.test(url) ? { rows: [], count: 0 } : []
@@ -35,7 +36,7 @@ vi.mock("motion/react", () => ({ AnimatePresence: ({ children }: { children: Rea
 
 beforeEach(() => {
   window.localStorage.clear()
-  Object.assign(answers, { fail: true, shapeless: false, wait: null })
+  Object.assign(answers, { fail: true, shapeless: false, folders: 200, wait: null })
   window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
 })
 afterEach(cleanup)
@@ -95,4 +96,13 @@ it("a routine in the list waits for the first answer before it says there were n
   answer()
   expect(await list.findByText("No runs yet")).toBeInTheDocument()
   expect(list.queryByText("Loading…")).toBeNull()
+})
+
+it("the panel says that the folders could not be loaded, and Retry reads them again", async () => {
+  Object.assign(answers, { fail: false, folders: 500 })
+  open("")
+  const alert = await screen.findByText(/Folders could not be loaded/)
+  answers.folders = 200
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }))
+  await waitFor(() => expect(screen.queryByText(/Folders could not be loaded/)).toBeNull())
 })

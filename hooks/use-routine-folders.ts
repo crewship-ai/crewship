@@ -1,8 +1,9 @@
 "use client"
 
 import { createdUnseen, readAnswer, writeResponse } from "@/lib/uncertain-write"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 
 // Routine folders (ODCH-RT-01): GET/POST/PATCH/DELETE .../pipeline-folders and
 // POST .../pipeline-folders/move. A folder only organises the panel. A folder
@@ -27,6 +28,8 @@ export interface RoutineFolderPatch {
 
 export interface RoutineFolders {
   folders: RoutineFolder[]
+  /** The folders could not be read; `folders` holds what was read before, if anything. */
+  error: string | null
   byId: ReadonlyMap<string, { id: string; name: string }>
   refresh: () => Promise<void>
   /** Resolves to an error message, or to the new folder's id. A parent makes it a subfolder.
@@ -53,20 +56,40 @@ export function useRoutineFolders(workspaceId: string, onMoved?: () => void): Ro
   const [folders, setFolders] = useState<RoutineFolder[]>([])
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipeline-folders`
 
+  const [error, setError] = useState<string | null>(null)
+  // The newest request, and the workspace it may still answer for.
+  const req = useRef(0)
+  const active = useRef<string | null>(null)
+
   const refresh = useCallback(async () => {
+    if (active.current !== base) return
+    const id = ++req.current
     try {
       const res = await apiFetch(base)
-      if (!res.ok) return
-      const body = await res.json()
-      setFolders(Array.isArray(body) ? body : [])
-    } catch {
-      /* the panel falls back to its other groupings */
+      if (id !== req.current) return
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403 || res.status === 404) setFolders([])
+        throw new Error(`folders: ${res.status}`)
+      }
+      const list = listAnswer<RoutineFolder>(await res.json(), "folders")
+      if (id !== req.current) return
+      setFolders(list)
+      setError(null)
+    } catch (e) {
+      if (id === req.current) setError(e instanceof Error ? e.message : String(e))
     }
   }, [base])
 
   useEffect(() => {
+    active.current = base
+    setFolders([])
+    setError(null)
     void refresh()
-  }, [refresh])
+    return () => {
+      active.current = null
+      req.current++
+    }
+  }, [refresh, base])
 
   const create = useCallback(
     async (name: string, parentId?: string | null) => {
@@ -127,5 +150,5 @@ export function useRoutineFolders(workspaceId: string, onMoved?: () => void): Ro
   )
 
   const byId = useMemo(() => new Map(folders.map((f) => [f.id, { id: f.id, name: f.name }])), [folders])
-  return { folders, byId, refresh, create, move, update, remove }
+  return { folders, error, byId, refresh, create, move, update, remove }
 }

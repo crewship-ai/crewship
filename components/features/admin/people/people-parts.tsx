@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { toast } from "@/lib/toast"
+import { HttpLinkNote } from "@/components/features/members/invitation-notes"
 import { copyToClipboard } from "@/lib/clipboard"
 import { Copy, Link2 } from "lucide-react"
 
@@ -119,6 +120,7 @@ export function SetupLinkBox({ url, expiresAt, onDone }: { url: string; expiresA
       <span className="text-label text-muted-foreground">valid {daysUntil(expiresAt)} days · shown once</span>
       <Button size="xs" variant="outline" onClick={copy}><Copy />Copy</Button>
       {onDone && <Button size="xs" variant="ghost" onClick={onDone}>Done</Button>}
+      <HttpLinkNote link={url} />
     </div>
   )
 }

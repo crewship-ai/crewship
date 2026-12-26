@@ -115,11 +115,25 @@ it("archive says not deleted, shows refusals with their reason, and archives onl
 })
 
 it("share previews the subject and level per item and leaves grants alone until Confirm", async () => {
-  renderBar([item("a", "Alpha", { private: true })])
+  renderBar([item("a", "Alpha", { private: false })])
   fireEvent.click(screen.getByRole("button", { name: "Share…" }))
   fireEvent.change(screen.getByRole("combobox", { name: "Level" }), { target: { value: "comment" } })
   fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
   expect((await impact())[0].textContent).toContain("Gains: Ann Novak (Comment).")
+  expect((await mockSharingApi("ws1").access(item("a", "Alpha", { private: false }))).map(e => e.label)).not.toContain("Ann Novak")
+})
+
+it("share skips a private item, says why, and shares only the rest", async () => {
+  const { onDone } = renderBar([item("a", "Alpha", { private: true }), item("b", "Beta")])
+  fireEvent.click(screen.getByRole("button", { name: "Share…" }))
+  fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
+  const rows = await impact()
+  expect(rows[0].textContent).toContain("Skipped")
+  expect(rows[0].textContent).toContain("Private. It can’t be shared with people yet.")
+  expect(rows[1].textContent).toContain("Gains: Ann Novak")
+  expect(screen.getByText("1 will be shared, 1 skipped")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Share 1" }))
+  await vi.waitFor(() => expect(onDone).toHaveBeenCalled())
   expect((await mockSharingApi("ws1").access(item("a", "Alpha", { private: true }))).map(e => e.label)).toEqual(["You"])
 })
 

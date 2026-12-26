@@ -6,11 +6,14 @@ import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
 import {NativeSaveError,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
 import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeLeaveOutcome} from "../native-craft-editor-host"
 import {mayHoldWork} from "../ask-editor-to-leave"
+import {DocumentLeaveGuard} from "../document-leave-guard"
+import {ConfirmHost} from "@/components/ui/confirm-host"
+import {navigationAllowed} from "@/hooks/use-navigation-guard"
 import {publishAgentVersion} from "@/lib/mooring/native-agent-version"
 import {noteCraftAgentCall} from "@/lib/craft-agent-activity"
 import {publishCraftAgentVersion,routeCraftAgentStreamEvent} from "@/lib/mooring/craft-agent-tools"
 
-const m=vi.hoisted(()=>({apiFetch:vi.fn(),createClient:vi.fn(),openJournal:vi.fn(),createPort:vi.fn(),registerPrivacy:vi.fn(),purge:vi.fn()}))
+const m=vi.hoisted(()=>({apiFetch:vi.fn(),createClient:vi.fn(),openJournal:vi.fn(),createPort:vi.fn(),downloadWord:vi.fn(),registerPrivacy:vi.fn(),purge:vi.fn()}))
 import { requestSheetUndo } from "@/lib/mooring/native-undo"
 import {SheetNotCalculatedError,SheetShareUnconfirmedError} from "@/lib/mooring/sheet-calculation"
 vi.mock("@/lib/api-fetch",()=>({apiFetch:m.apiFetch,AUTH_EVENT:"unit-native-auth-retired"}))
@@ -19,6 +22,7 @@ vi.mock("@/lib/mooring/native-document-client",async importOriginal=>({
  ...await importOriginal<typeof import("@/lib/mooring/native-document-client")>(),
  createNativeDocumentClient:m.createClient,
 }))
+vi.mock("@/lib/word-download",async original=>({...await original<typeof import("@/lib/word-download")>(),downloadWord:m.downloadWord}))
 vi.mock("@/lib/mooring/native-editor-port",()=>({createNativeEditorPort:m.createPort}))
 vi.mock("@/lib/mooring/native-draft",async()=>({...await vi.importActual("@/lib/mooring/native-draft"),openNativeDraftJournal:m.openJournal}))
 // Journal retries without real pauses; deadlines and late-answer handling stay real.
@@ -2500,13 +2504,22 @@ describe('a slow save of a large workbook',()=>{
   await waitFor(()=>expect(screen.getByRole('status')).toHaveAttribute('data-save-phase','saved'))
   expect(leaveWarns()).toBe(false)
  })
+ it('says of a Word document that the document is too large to save, not a workbook',async()=>{
+  mount();await ready();await acquire()
+  client.save.mockRejectedValueOnce(new NativeSaveError('too_large'))
+  act(()=>portOptions.at(-1)!.onChanged('r2','doc'))
+  const alert=(await screen.findByText(/exceeds the save limit/)).closest('[role="alert"]')!
+  expect(alert).toHaveTextContent('The document exceeds the save limit.')
+  expect(alert).toHaveTextContent('remove content or split the document')
+  expect(document.body.textContent).not.toMatch(/workbook|this Sheet|the Sheet/i)
+ })
  it('on a conflict keeps the changes, says so, and offers the latest version or a copy, never a retry the server refuses again',async()=>{
   mount();await ready();await acquire()
   client.save.mockRejectedValueOnce(new NativeSaveError('conflict'))
   act(()=>portOptions.at(-1)!.onChanged('r2','doc'))
   const alert=await screen.findByRole('alert')
   // One sentence and two actions; the detail is there, folded.
-  expect(alert.querySelector('p')).toHaveTextContent(/^Not saved: this Sheet changed on the server meanwhile\. Your changes are kept here\.$/)
+  expect(alert.querySelector('p')).toHaveTextContent(/^Not saved: this document changed on the server meanwhile\. Your changes are kept here\.$/)
   expect(alert.querySelectorAll('b, strong'),'nothing in bold').toHaveLength(0)
   const detail=alert.querySelector('details')!
   expect(detail).not.toHaveAttribute('open')
@@ -2606,6 +2619,56 @@ describe('Download as .xlsx for a Sheet',()=>{
   await choose()
   expect(await screen.findByRole('alert')).toHaveTextContent('You can no longer read this Sheet, so it cannot be downloaded.')
   expect(await offered()).toBe(false)
+ })
+})
+
+describe('Download as .docx for a Word document',()=>{
+ const NAME=/^Download as \.docx/
+ const item=async()=>{await openMore();return screen.findByRole('menuitem',{name:NAME})}
+ const close=async()=>{fireEvent.keyDown(screen.getByRole('menu'),{key:'Escape'});await waitFor(()=>expect(screen.queryByRole('menu')).toBeNull())}
+ const state=async()=>{const menu=await openMore();if(!menu)return 'absent';const found=within(menu).queryByRole('menuitem',{name:NAME});const now=found?found.getAttribute('aria-disabled')==='true'?'disabled':'enabled':'absent';await close();return now}
+ let saved:string[]
+ const original={create:URL.createObjectURL,revoke:URL.revokeObjectURL,click:Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype,'click')}
+ beforeEach(()=>{
+  saved=[];URL.createObjectURL=()=>'blob:docx';URL.revokeObjectURL=()=>{}
+  Object.defineProperty(HTMLAnchorElement.prototype,'click',{configurable:true,writable:true,value:function(this:HTMLAnchorElement){saved.push(this.download)}})
+ })
+ afterEach(()=>{
+  URL.createObjectURL=original.create;URL.revokeObjectURL=original.revoke
+  if(original.click)Object.defineProperty(HTMLAnchorElement.prototype,'click',original.click);else delete (HTMLAnchorElement.prototype as {click?:unknown}).click
+ })
+ const word=(more:object={})=>({blob:new Blob(['PK']),filename:'Plan.docx',version:'3',loss:[],...more})
+ it('downloads the saved version once and cannot be pressed twice meanwhile',async()=>{
+  mount();await ready()
+  const answer=deferred<ReturnType<typeof word>>();m.downloadWord.mockReturnValueOnce(answer.promise)
+  fireEvent.click(await item())
+  expect(screen.getByText('Preparing the .docx… a long document can take a minute.')).toBeInTheDocument()
+  expect(await state()).toBe('disabled')
+  await act(async()=>answer.resolve(word()))
+  expect(saved).toEqual(['Plan.docx'])
+  expect(m.downloadWord).toHaveBeenCalledExactlyOnceWith({workspaceId:'w',pageId:'p',signal:expect.any(AbortSignal)})
+  expect(await screen.findByText('Downloaded version 3 as .docx.')).toBeInTheDocument()
+  expect(await state()).toBe('enabled')
+ })
+ it('says before and after that unsaved changes are not in the file',async()=>{
+  mount();await ready();await acquire()
+  client.save.mockRejectedValueOnce(new NativeSaveError('conflict'))
+  act(()=>portOptions.at(-1)!.onChanged('r2','doc'))
+  await waitFor(()=>expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','draft'))
+  const offered=await item();expect(offered).toHaveTextContent('Last saved version, without unsaved changes')
+  m.downloadWord.mockResolvedValueOnce(word());fireEvent.click(offered)
+  expect(await screen.findByText('Downloaded version 3 as .docx. It is the last saved version. Your unsaved changes are not in it.')).toBeInTheDocument()
+ })
+ it('says what the import left out',async()=>{
+  mount();await ready();m.downloadWord.mockResolvedValueOnce(word({loss:['table-changes']}));fireEvent.click(await item())
+  expect(await screen.findByText(/Tracked changes that insert, delete or merge table rows or cells are not in this file/)).toBeInTheDocument()
+ })
+ it.each([['busy','The server is preparing other downloads. Try again in a moment.','enabled'],['failed','The document could not be downloaded. The document itself did not change.','enabled'],
+  ['too_large','This document is too large to download as .docx.','disabled'],['forbidden','You can no longer read this document, so it cannot be downloaded.','absent']] as const)('a refusal (%s) says why, and offers it again only when it can help',async(reason,text,after)=>{
+  const {WordDownloadError}=await import('@/lib/word-download')
+  mount();await ready();m.downloadWord.mockRejectedValueOnce(new WordDownloadError(reason));fireEvent.click(await item())
+  expect(await screen.findByText(text)).toBeInTheDocument()
+  expect(await state()).toBe(after);expect(saved).toEqual([])
  })
 })
 
@@ -2918,4 +2981,41 @@ describe.each(['wordcraft','gridcraft'] as const)('the person stays because leav
   await act(async()=>{gate.resolve();await leaving})
   expect(locked()).toBe(false);expect(inert()).toBe(false)
  })
+})
+
+describe('leaving a document that is only large, or whose export is never byte for byte the same',()=>{
+ const pause=(ms:number)=>act(async()=>{await new Promise(r=>setTimeout(r,ms))})
+ it('a large document without a change, whose export takes 4 s: no question, it leaves by itself',async()=>{
+  rigNativeState='revision:opened'
+  render(<><ConfirmHost/><DocumentLeaveGuard>{g=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled {...g}/>}</DocumentLeaveGuard></>)
+  await ready();await acquire();await pause(60)
+  const same=await ports.at(-1)!.bootstrap.mock.results[0].value
+  ports.at(-1)!.snapshot.mockImplementation(async()=>{await new Promise(r=>setTimeout(r,4000));return {...same}})
+  const retry=vi.fn();expect(navigationAllowed(retry)).toBe(false);await pause(3500)
+  expect(screen.queryByRole('alertdialog')).toBeNull();expect(retry).not.toHaveBeenCalled()
+  // Leaving reads it out twice: before the save, and once more after the editor is locked.
+  await pause(5500);expect(screen.queryByRole('alertdialog')).toBeNull();expect(retry).toHaveBeenCalledOnce()
+ },20000)
+ const leaveSheet=async(edit:boolean,late=false)=>{
+  client.open.mockResolvedValue({sessionId:'private-session',applicationId:'gridcraft'})
+  const base=await client.read();client.read.mockResolvedValue({...base,applicationId:'gridcraft'})
+  rigNativeState='doc:1'
+  const ref:{current:null|(()=>Promise<NativeLeaveOutcome>)}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref}/>);await ready();await acquire()
+  let n=0;const rev=edit?'doc:2':'doc:1'
+  const port=ports.at(-1)!,options=portOptions.at(-1)!
+  port.snapshot.mockImplementation(async()=>{
+   // A change that comes in after the save, while the editor is read out for the last time.
+   const now=late&&client.save.mock.calls.length?'doc:3':rev
+   if(now==='doc:3')options.onChanged(now,'doc')
+   return {bytes:new TextEncoder().encode(JSON.stringify({sheets:[],exported:++n})),editorRevision:`${now}#${n}`,documentId:'doc',nativeState:now}
+  })
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  if(edit)act(()=>portOptions.at(-1)!.onChanged('doc:2','doc'))
+  let outcome:NativeLeaveOutcome|undefined;await act(async()=>{outcome=await ref.current!()})
+  return outcome
+ }
+ it('a Sheet edited and saved on leaving leaves without a question',async()=>{const o=await leaveSheet(true);expect(client.save).toHaveBeenCalled();expect(o).toEqual({state:'released'})},10000)
+ it('a change made after that save is not left behind: the person is asked',async()=>{const o=await leaveSheet(true,true);expect(client.save).toHaveBeenCalled();expect(o).toMatchObject({state:'unsaved'})},10000)
+ it('a Sheet opened and not changed leaves without a question',async()=>{expect(await leaveSheet(false)).toEqual({state:'released'})},10000)
 })

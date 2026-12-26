@@ -154,7 +154,7 @@ function ResetForm() {
         {done ? (
           <div role="status" aria-live="polite">
             <AuthReceipt title="Password updated">
-              All existing sessions have been signed out.
+              You can sign in with your new password. Any other sessions were signed out.
             </AuthReceipt>
             <p className="mt-3 text-label text-muted-foreground">Opening sign-in in {Math.max(secondsLeft, 0)} s…</p>
           </div>

@@ -5,6 +5,7 @@ import { useQueries, useQuery, useQueryClient, type QueryFunctionContext } from 
 
 import { apiFetch } from "@/lib/api-fetch"
 import { listAnswer } from "@/lib/list-answer"
+import { dropRefused } from "@/lib/drop-refused"
 import type { Mission } from "@/lib/types/mission"
 import type {
   AgentSummary, CrewSummary, ProjectSummary, RunsResponse,
@@ -106,9 +107,7 @@ async function fetchOr<T>(url: string, fallback: T, signal?: AbortSignal): Promi
  *  error, which is right after an outage; a refusal also drops what was read. */
 async function readList<T>(url: string, what: string, { client, queryKey, signal }: QueryFunctionContext): Promise<T[]> {
   const res = await apiFetch(url, { signal })
-  if (!signal.aborted && (res.status === 401 || res.status === 403 || res.status === 404)) {
-    client.getQueryCache().find({ queryKey, exact: true })?.setState({ data: undefined, dataUpdatedAt: 0, status: "pending" })
-  }
+  dropRefused(res, { client, queryKey, signal })
   if (!res.ok) throw new Error(`${what}: ${res.status}`)
   return listAnswer<T>(await res.json(), what)
 }

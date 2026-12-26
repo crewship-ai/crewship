@@ -327,6 +327,25 @@ describe("V5RightPanel editor lifecycle (P14)", () => {
     expect(onCloseDocument).toHaveBeenCalled()
   })
 
+  it("leaves the keyboard in the document when the window gets narrower, and still takes it when it opens over the thread", () => {
+    const doc: V5PanelDocument = { id: "sheet", title: "Budget", content: <Editor /> }
+    render(<><button>Message</button><Controlled document={doc} /></>)
+    const cell = screen.getByLabelText("Cell B2"), close = () => screen.getByRole("button", { name: "Close side panel" })
+    cell.focus()
+    setWidth(1000)
+    expect(document.activeElement).toBe(cell)
+    setWidth(600)
+    expect(document.activeElement).toBe(cell)
+    // The thread is covered now: the keyboard must not stay under the scrim.
+    setWidth(1440)
+    screen.getByRole("button", { name: "Message" }).focus()
+    setWidth(1000)
+    expect(document.activeElement).toBe(close())
+    fireEvent.click(close())
+    fireEvent.click(screen.getByTestId("v5-rail-artifacts"))
+    expect(document.activeElement).toBe(close())
+  })
+
   it("returns focus to the thread card that opened the document without moving the thread (P15)", async () => {
     const scroller = document.createElement("div")
     const card = document.createElement("button")

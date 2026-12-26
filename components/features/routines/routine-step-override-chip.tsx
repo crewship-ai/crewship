@@ -2,7 +2,15 @@
 
 import { SlidersHorizontal } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
-import type { PipelineStepOverride } from "@/hooks/use-pipeline-step-overrides"
+
+// PipelineStepOverride mirrors one row of the wire shape returned by
+// GET /api/v1/workspaces/{ws}/pipelines/{slug}/overrides. See
+// internal/api/pipeline_step_overrides.go.
+export interface PipelineStepOverride {
+  step_id: string
+  prompt?: string
+  model_override?: string
+}
 
 // StepOverrideChip — surfaces the v121 runtime override layer: an
 // operator can pin a prompt or model tier for a single step without

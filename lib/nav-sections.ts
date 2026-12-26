@@ -1,5 +1,5 @@
 import { roleAtLeast } from "@/lib/routine-governance"
-import { RESTRICTED_LEGACY_PATHS, RESTRICTED_SURFACE_PATHS, restrictedHome, restrictedPathAllowed, type RestrictedSurface } from "@/lib/restricted-surfaces"
+import { RESTRICTED_LEGACY_PATHS, RESTRICTED_SURFACE_PATHS, nothingToOpen, restrictedHome, restrictedPathAllowed, type RestrictedSurface } from "@/lib/restricted-surfaces"
 import type { LucideIcon } from "lucide-react"
 
 import { CONCEPT_ICON } from "@/lib/concept-icons"
@@ -155,7 +155,8 @@ function restrictedDestination(item: NavItem): NavItem {
  */
 export function visiblePhoneTabs({ surfaces }: Pick<NavViewer, "surfaces"> & Partial<NavViewer>): NavItem[] {
   if (!surfaces) return phoneTabs()
-  const home = restrictedHome(surfaces)
+  // With nothing to open yet the root says so.
+  const home = nothingToOpen(surfaces) ? "/" : restrictedHome(surfaces)
   return phoneTabs().flatMap((tab) => {
     if (tab.href === "/") return home ? [{ ...tab, href: home }] : []
     return tab.href !== home && restrictedPathAllowed(tab.href, surfaces) ? [tab] : []

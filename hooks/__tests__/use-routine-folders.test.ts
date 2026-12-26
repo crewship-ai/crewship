@@ -98,3 +98,36 @@ it("does not take a folder over by its name when the answer to a new one broke o
   })
   expect(view.result.current.folders.map((f) => f.name)).toEqual(["Intel"])
 })
+
+it.each([["500", {}, 500], ["an answer without a list", {}, 200]])("says the folders could not be read after %s, and keeps the ones it had", async (_name, body, status) => {
+  fetch.mockResolvedValueOnce(json(body, status))
+  const view = renderHook(() => useRoutineFolders("ws"))
+  await waitFor(() => expect(view.result.current.error).toBeTruthy())
+  fetch.mockResolvedValueOnce(json([{ id: "f1", name: "Ops", routine_count: 1 }]))
+  await act(async () => { await view.result.current.refresh() })
+  expect(view.result.current).toMatchObject({ error: null, folders: [{ id: "f1" }] })
+  fetch.mockResolvedValueOnce(json(body, status))
+  await act(async () => { await view.result.current.refresh() })
+  expect(view.result.current.folders).toHaveLength(1)
+  expect(view.result.current.error).toBeTruthy()
+})
+
+it.each([401, 403, 404])("drops the folders once they are refused (%s)", async (status) => {
+  fetch.mockResolvedValueOnce(json([{ id: "f1", name: "Ops", routine_count: 1 }]))
+  const view = renderHook(() => useRoutineFolders("ws"))
+  await waitFor(() => expect(view.result.current.folders).toHaveLength(1))
+  fetch.mockResolvedValueOnce(json({}, status))
+  await act(async () => { await view.result.current.refresh() })
+  expect(view.result.current.folders).toEqual([])
+  expect(view.result.current.error).toBeTruthy()
+})
+
+it("does not show one workspace's folders in another", async () => {
+  fetch.mockResolvedValueOnce(json([{ id: "f1", name: "Ops", routine_count: 1 }]))
+  const view = renderHook(({ ws }) => useRoutineFolders(ws), { initialProps: { ws: "a" } })
+  await waitFor(() => expect(view.result.current.folders).toHaveLength(1))
+  fetch.mockResolvedValueOnce(json({}, 500))
+  view.rerender({ ws: "b" })
+  await waitFor(() => expect(view.result.current.error).toBeTruthy())
+  expect(view.result.current.folders).toEqual([])
+})

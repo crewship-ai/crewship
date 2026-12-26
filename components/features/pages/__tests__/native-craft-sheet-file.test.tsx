@@ -2043,6 +2043,31 @@ describe('a Sheet calculated before anyone asked',()=>{
   expect(client.open).toHaveBeenCalledTimes(2);expect(client.read).toHaveBeenCalledTimes(2)
   expect(sent.filter(message=>message.type==='gridcraft:set-access').at(-1)).toMatchObject({readOnly:false})
  })
+ it.each(['key','pointer'] as const)('outside a chat, as on a phone, does not say meanwhile that it cannot be edited, and says once it can that a key was not entered (%s)',async kind=>{
+  let done=false
+  const notice=()=>document.querySelector('[data-take-over-notice]')?.getAttribute('data-take-over-notice')
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>(async()=>done?{...current,version:'4'}:{state:'pending',version:'3',canEdit:false,confirmed:false,canRetry:false,canConfirm:false,message:'Calculating this Sheet. You can edit it when that is done.'})
+  await mount('xlsx',undefined,undefined,undefined,undefined,{},false);await settle(500)
+  expect(screen.getByText(/Calculating this Sheet/)).toBeInTheDocument()
+  act(()=>(seen.at(-1) as unknown as {onEditAttempt(kind:'pointer'|'key'):void}).onEditAttempt(kind));await settle(200)
+  expect(notice()).toBe('')
+  done=true;client.lease.mockResolvedValue({...vacant,can_edit:true});client.read.mockResolvedValue({...await client.read.mock.results[0].value,version:'4'})
+  let told=false;for(let i=0;i<200;i++){await settle(200);told||=notice()==='dropped'}
+  expect(client.read.mock.calls.length,'the Sheet opened again').toBeGreaterThan(1);expect(told).toBe(kind==='key')
+ })
+ it('outside a chat, tells somebody who may not edit so meanwhile too, and asks nothing to be typed again',async()=>{
+  let done=false
+  const notice=()=>document.querySelector('[data-take-over-notice]')?.getAttribute('data-take-over-notice')
+  network.mockImplementation(async()=>new Response(JSON.stringify({enabled:true,can_edit:false}),{status:200}))
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>(async()=>done?{...current,version:'4'}:{state:'pending',version:'3',canEdit:false,confirmed:false,canRetry:false,canConfirm:false,message:'Calculating this Sheet. You can edit it when that is done.'})
+  await mount('xlsx',undefined,undefined,undefined,undefined,{},false);await settle(500)
+  act(()=>(seen.at(-1) as unknown as {onEditAttempt(kind:'pointer'|'key'):void}).onEditAttempt('key'));await settle(200)
+  expect(notice()).toBe('viewer');expect(network.mock.calls.filter(call=>String((call as unknown[])[0]).includes('/craft/availability'))).toHaveLength(1)
+  // Even if the right arrives with the results: they were told, so nothing says later that the key was lost.
+  done=true;client.lease.mockResolvedValue({...vacant,can_edit:true});client.read.mockResolvedValue({...await client.read.mock.results[0].value,version:'4'})
+  let told=false;for(let i=0;i<200;i++){await settle(200);told||=notice()==='dropped'}
+  expect(client.read.mock.calls.length,'the Sheet opened again').toBeGreaterThan(1);expect(told).toBe(false)
+ })
  it('stays open when it already shows that version',async()=>{
   calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue({...current,version:'3'})
   await mount('xlsx',document.createElement('div'),'chat-1');await settle(20000)

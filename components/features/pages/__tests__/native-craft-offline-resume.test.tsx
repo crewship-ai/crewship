@@ -215,7 +215,7 @@ describe('Restore',()=>{
   await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
   fireEvent.click(screen.getByRole('button',{name:'Restore'}))
   await advance(2_000)
-  expect(m.confirmNewer).toHaveBeenCalledWith('1','2','unknown');expect(saves()).toBe(0);expect(server.count('action')).toBe(0)
+  expect(m.confirmNewer).toHaveBeenCalledWith('1','2','unknown',false);expect(saves()).toBe(0);expect(server.count('action')).toBe(0)
   expect(screen.getByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
   m.confirmNewer.mockResolvedValue(true);leaseNow=mineLease
   fireEvent.click(screen.getByRole('button',{name:'Restore my changes'}))
@@ -232,7 +232,7 @@ describe('Restore',()=>{
   fireEvent.click(button);fireEvent.click(button)
   await settle(()=>m.confirmNewer.mock.calls.length>0)
   await advance(500)
-  expect(m.confirmNewer.mock.calls).toEqual([['1','2','off']])
+  expect(m.confirmNewer.mock.calls).toEqual([['1','2','off',false]])
  })
  it('asks again when somebody saved while the person decided, and saves nothing on No',async()=>{
   leaseNow=vacant;docVersion='2';const row=kept();m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
@@ -242,7 +242,7 @@ describe('Restore',()=>{
   m.confirmNewer.mockImplementationOnce(async()=>{docVersion='3';return true}).mockResolvedValueOnce(false)
   fireEvent.click(screen.getByRole('button',{name:'Restore'}))
   await settle(()=>m.confirmNewer.mock.calls.length>1)
-  expect(m.confirmNewer.mock.calls).toEqual([['1','2','unknown'],['1','3','unknown']])
+  expect(m.confirmNewer.mock.calls).toEqual([['1','2','unknown',false],['1','3','unknown',false]])
   await advance(2_000)
   expect(saves()).toBe(0);expect(journal.discardRecovered).not.toHaveBeenCalled()
  })
@@ -262,7 +262,7 @@ describe('Restore',()=>{
   expect(m.port.mock.calls.length).toBeGreaterThan(readers)
   await act(async()=>{answer(true)})
   await settle(()=>saves()>0&&journal.discardRecovered.mock.calls.length>0)
-  expect(m.confirmNewer.mock.calls).toEqual([['1','2','unknown'],['1','3','unknown']])
+  expect(m.confirmNewer.mock.calls).toEqual([['1','2','unknown',false],['1','3','unknown',false]])
   expect(saves()).toBe(1);expect(journal.discardRecovered).toHaveBeenCalledWith(row)
  })
  it('does not ask again, and saves nothing, when giving the edit access back was not confirmed',async()=>{
@@ -302,6 +302,11 @@ describe('a lost network',()=>{
   expect(barText()).toMatch(/Saved/);expect(barText()).not.toContain('Offline')
   expect((m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]).toBe(false)
  })
+ it('says of a Word document, not of a Sheet, that it is hidden after a minute',async()=>{
+  await edit();await goOffline();await advance(61_000)
+  expect(document.body.textContent).toContain('Offline for over a minute, so the document is hidden until the connection is back.')
+  expect(document.body.textContent).not.toMatch(/\bSheet\b/)
+ })
  it('when someone saved meanwhile keeps the draft and offers Restore my changes instead of saving',async()=>{
   await edit()
   journal.recovery.mockImplementation(async()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()})).slice(-1))
@@ -317,6 +322,63 @@ describe('a lost network',()=>{
   await advance(5_000)
   expect(saves()).toBe(offlineSaves);expect(journal.discardRecovered).not.toHaveBeenCalled();expect(server.count('action')).toBe(1)
   expect(barText()).toMatch(/You have unsaved changes from \d{1,2}:\d{2}/);expect(barText()).not.toContain('Offline')
+ })
+})
+describe('the kept copy of changes that went back into the editor',()=>{
+ // Saves go through the scripted server, not jsdom's XMLHttpRequest upload.
+ beforeEach(()=>{vi.stubGlobal('XMLHttpRequest',undefined)})
+ /** The browser's draft storage: a row per editor, and nothing is removed through a journal that was closed. */
+ function draftStore(...first:NativeRecovery[]){
+  const rows=new Map(first.map(row=>[row.source!.id,row]));let opened=0
+  m.journal.mockImplementation(async()=>{
+   const id=`editor-${++opened}`;let open=true
+   const own={...journal,
+    persist:vi.fn(async(draft:NativeDraft)=>{await journal.persist(draft);rows.set(id,{draft,actions:['compare','copy'],source:{id,snapshot:draft.editorRevision},savedAt:Date.now()})}),
+    confirm:vi.fn(async(draft:NativeDraft)=>{if(rows.get(id)?.draft.editorRevision===draft.editorRevision)rows.delete(id)}),
+    recovery:vi.fn(async()=>[...rows.values()].filter(row=>row.source!.id!==id)),
+    discardRecovered:vi.fn(async(row:NativeRecovery)=>{if(!open)throw Error('closed');rows.delete(row.source!.id)}),
+    close:vi.fn(async()=>{open=false})}
+   return own
+  })
+  return rows
+ }
+ async function restore(row:NativeRecovery){
+  leaseNow=vacant;m.peek.mockResolvedValue([row])
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  leaseNow=mineLease
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+ }
+ it('goes when the server has it, although the person typed on while it was being saved',async()=>{
+  const row=kept(),rows=draftStore(row),answer=m.server
+  let typed=false
+  m.server=async(input,init)=>{
+   const reply=await answer(input,init)
+   if(route(String(input))==='save'&&!typed){typed=true;act(()=>options.at(-1)!.onChanged('typed on','doc'))}
+   return reply
+  }
+  await restore(row)
+  await settle(()=>saves()>0);await advance(1_000)
+  expect(typed).toBe(true)
+  expect(rows.has('row-1')).toBe(false)
+ })
+ it('stays while neither the server nor this browser holds the work anywhere else',async()=>{
+  const row=kept(),rows=draftStore(row)
+  journal.persist.mockRejectedValue(new DOMException('full','QuotaExceededError'));server.posts=503
+  await restore(row)
+  await settle(()=>saves()>0);await advance(10_000)
+  expect(saves()).toBeGreaterThan(0)
+  expect(rows.has('row-1')).toBe(true)
+ })
+ it.each([['user:human',true],['user:jana',false]])('asks naming the person only for their own newer version (%s)',async(actorId,own)=>{
+  leaseNow=vacant;docVersion='3';m.peek.mockResolvedValue([kept()])
+  const answer=m.server
+  m.server=async(input,init)=>String(input).includes('/document/versions?')?json({currentVersion:'3',truncated:false,versions:[{version:'3',createdAt:'2026-12-26T18:00:00Z',current:true,author:{actorId,kind:'human',displayName:'P'}}]}):answer(input,init)
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+  await settle(()=>m.confirmNewer.mock.calls.length>0)
+  expect(m.confirmNewer.mock.calls).toEqual([['1','3','on',own]])
  })
 })
 // D14 (2026-12-17, round 5): after an outage with nothing unsaved, a tab that was editing edits again,

@@ -12,6 +12,7 @@ import { useAbilities } from "@/hooks/use-abilities"
 import { usePagedList } from "@/hooks/use-paged-list"
 import { useProvisioningStatus, type ProvisioningStatus } from "@/hooks/use-provisioning-status"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
+import { useCrewCreationAccess } from "@/hooks/use-crew-creation-access"
 import { useCrewManagement } from "@/hooks/use-crew-management"
 import { apiFetch } from "@/lib/api-fetch"
 import { toApiError } from "@/lib/api-error"
@@ -112,7 +113,10 @@ export function CrewCanvas({
   const management = useCrewManagement(workspaceId, crew?.id ?? "")
   const canUpdate = abilities.can("update", "Crew")
   const isAdmin = role === "OWNER" || role === "ADMIN"
+  // Installing a tool changes the crew (admins, or a Manage grant on it) and then builds its image (managers and up).
+  const canInstall = isAdmin || (role === "MANAGER" && management.canManage)
   const { newAgent } = useCrewsCreate()
+  const creation = useCrewCreationAccess(workspaceId, crew?.id)
 
   const ws = encodeURIComponent(workspaceId)
   const roster = usePagedList<AgentSummary>({ url: crew ? `/api/v1/agents?workspace_id=${ws}&crew_id=${encodeURIComponent(crew.id)}` : null, reloadKey: agentsSnapshot })
@@ -344,15 +348,15 @@ export function CrewCanvas({
               agents={agents}
               needs={needs}
               busyNeedId={needBusy}
-              onBuild={triggerBuild}
-              onInstall={installTool}
+              onBuild={creation.canCreateCrew ? triggerBuild : undefined}
+              onInstall={canInstall ? installTool : undefined}
               containers={containers}
               provisioning={provisioningCrew?.status}
               gapCount={gaps.length}
               integrations={integrations}
               onSelectAgent={onSelectAgent}
               onTab={onTabChange}
-              onNewAgent={() => newAgent(crew.slug)}
+              onNewAgent={creation.canCreateAgent ? () => newAgent(crew.slug) : undefined}
               onHire={canUpdate ? () => setHireOpen(true) : undefined}
               spend={spend}
             />
@@ -366,10 +370,10 @@ export function CrewCanvas({
                 hireLimit={crew.max_ephemeral_agents ?? null}
                 leadName={lead?.name ?? null}
                 onSelectAgent={onSelectAgent}
-                onNewAgent={() => newAgent(crew.slug)}
-                onHire={() => setHireOpen(true)}
-                onApprove={(a) => void approveHire(a)}
-                onRehire={(a) => { setExtendingHire(false); setRehireAgent(a) }}
+                onNewAgent={creation.canCreateAgent ? () => newAgent(crew.slug) : undefined}
+                onHire={canUpdate ? () => setHireOpen(true) : undefined}
+                onApprove={canUpdate ? (a) => void approveHire(a) : undefined}
+                onRehire={canUpdate ? (a) => { setExtendingHire(false); setRehireAgent(a) } : undefined}
                 onExtend={canUpdate ? (a) => { setExtendingHire(true); setRehireAgent(a) } : undefined}
                 onRelease={canUpdate ? (a) => void releaseHire(a) : undefined}
                 costByAgent={spend?.byAgent ?? null}

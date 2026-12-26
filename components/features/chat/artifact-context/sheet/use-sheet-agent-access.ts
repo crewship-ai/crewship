@@ -19,6 +19,8 @@ class AgentAccessDenied { constructor(readonly status: number) {} }
 export interface AgentAccessAdvice {
   /** Why the choice is not offered, in words; null when it may be chosen. */
   refusal: string | null
+  /** The person owns the document and may give the agent Edit in Share, which lifts the refusal. */
+  shareLifts?: true
   /** The person edits this Sheet here: it is handed over when the message is sent. */
   handOver: boolean
   /** The server starts the choice on (own private chat, a Sheet uploaded there); present only when true. Never a permission. */
@@ -48,7 +50,7 @@ export function agentAccessAdvice(value: unknown, editingHere: boolean): AgentAc
       : { refusal: "You are editing this Sheet in another tab or window. Hand it back there to let the agent change it.", handOver: false, ...created }
   }
   const message = typeof v.message === "string" && v.message.trim() ? v.message.trim() : REASON_TEXT[typeof v.reason === "string" ? v.reason : ""]
-  return { refusal: message ?? UNCHECKED, handOver: false, ...created }
+  return { refusal: message ?? UNCHECKED, handOver: false, ...created, ...(v.detail === "needs_edit_in_share" ? { shareLifts: true as const } : {}) }
 }
 
 /** The version the server names as the Sheet's head, for leave given without an editor open; null when it named none it can stand behind. */

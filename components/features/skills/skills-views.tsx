@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { CrewIcon } from "@/components/ui/crew-icon"
 import { StatusPill } from "@/components/ui/status-pill"
-import { PageEmpty } from "@/components/layout/page-state"
+import { PageEmpty, PageError, PageLoading } from "@/components/layout/page-state"
 import { entityHref } from "@/lib/entity-links"
 import { SkillSourceMark, SkillTile } from "./skill-marks"
 import { attentionReasons, skillName, type ProposedSkill, type SkillRow, type SkillTab, type SkillsCrew } from "./skills-model"
@@ -60,14 +60,28 @@ export function ProposedView({
   crews,
   busy,
   onReview,
+  loading = false,
+  onRetry,
 }: {
   proposed: ProposedSkill[]
   crews: SkillsCrew[]
   busy: boolean
   onReview: (p: ProposedSkill, approve: boolean) => Promise<void>
+  loading?: boolean
+  /** Present while the proposals of some crew could not be read; reads them again. */
+  onRetry?: () => void
 }) {
   const [rejecting, setRejecting] = useState<ProposedSkill | null>(null)
+  const failed = onRetry && (
+    <PageError
+      title="Proposed skills could not be loaded"
+      description={proposed.length > 0 ? "The list below may be missing some or be out of date." : "There may be skills waiting for your review."}
+      onRetry={onRetry}
+    />
+  )
   if (proposed.length === 0) {
+    if (failed) return failed
+    if (loading) return <PageLoading variant="cards" />
     return (
       <PageEmpty
         icon={Sparkles}
@@ -79,6 +93,7 @@ export function ProposedView({
   }
   return (
     <div className="flex flex-col gap-3" data-slot="skills-proposed">
+      {failed}
       {proposed.map((p) => {
         const crew = crews.find((c) => c.id === p.crew_id)
         return (

@@ -230,8 +230,57 @@ func TestCraftExportFilename(t *testing.T) {
 		"":                     `attachment; filename="sheet.xlsx"; filename*=UTF-8''sheet.xlsx`,
 		"a\r\nSet-Cookie: x=1": `attachment; filename="a__Set-Cookie_ x=1.xlsx"; filename*=UTF-8''a%0D%0ASet-Cookie%3A%20x%3D1.xlsx`,
 	} {
-		if got := craftExportDisposition(in, "xlsx"); got != want {
+		if got := craftExportDisposition(in, "xlsx", "sheet"); got != want {
 			t.Errorf("%q: %s, want %s", in, got, want)
 		}
+	}
+}
+
+// Access taken away while the Sheet is being converted ends the download: no file, no record of one.
+func TestCraftSheetExportXLSXAccessRemovedDuringConversion(t *testing.T) {
+	rig := sheetExportFixture(t)
+	editor := craftNativeVersionsUser(t, rig.f, "native-version-editor", "Editor Eva", true, "write")
+	token := rig.issued(editor)
+	convert := rig.d.importer().export
+	rig.d.importer().export = func(ctx context.Context, native []byte) ([]byte, error) {
+		mustExec(t, rig.f.db, `DELETE FROM page_grants WHERE page_id='native-page' AND subject_id='native-version-editor'`)
+		return convert(ctx, native)
+	}
+	w := rig.export(editor, token, "")
+	if w.Code != 403 || strings.Contains(w.Body.String(), "PK-") || w.Header().Get("Content-Disposition") != "" {
+		t.Fatalf("running download: %d %s %v", w.Code, w.Body, w.Header())
+	}
+	if len(rig.got) != 1 {
+		t.Fatalf("%d conversions, want one", len(rig.got))
+	}
+	if rows := auditRowsOf(t, rig.f.db, auditActionCraftSheetExported, "native-page"); len(rows) != 0 {
+		t.Fatalf("audited as exported: %+v", rows)
+	}
+}
+
+// The check before sending leaves the page as it was read alone: the audits and the file name go by that.
+func TestCraftSheetExportXLSXKeepsTheRecordOfTheRead(t *testing.T) {
+	rig := sheetExportFixture(t)
+	var capture *craftNativeReadCapture
+	var read *pageRecord
+	convert := rig.d.importer().export
+	rig.d.importer().export = func(ctx context.Context, native []byte) ([]byte, error) {
+		capture, _ = ctx.Value(craftNativeReadCaptureKey{}).(*craftNativeReadCapture)
+		if capture == nil || capture.record == nil {
+			t.Fatal("no record of the read")
+		}
+		read = capture.record
+		mustExec(t, rig.f.db, `UPDATE pages SET name='Renamed meanwhile' WHERE id='native-page'`)
+		return convert(ctx, native)
+	}
+	w := rig.export(rig.owner, rig.token, "")
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if capture.record != read {
+		t.Fatalf("the record of the read was replaced: %q, want %q", capture.record.Name, read.Name)
+	}
+	if name := w.Header().Get("Content-Disposition"); strings.Contains(name, "Renamed") {
+		t.Fatalf("named after a later state: %s", name)
 	}
 }

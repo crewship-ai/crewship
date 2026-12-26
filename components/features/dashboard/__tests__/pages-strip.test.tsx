@@ -18,10 +18,13 @@ const NOW = new Date("2026-08-12T12:00:00Z")
 let PAGES: ReturnType<typeof toPageView>[] = []
 let LOADING = false
 let ERROR: string | null = null
+let CAN_CREATE = true
 
 vi.mock("@/hooks/use-workspace", () => ({
   useWorkspace: () => ({ workspaceId: "ws-1", loading: false }),
 }))
+
+vi.mock("@/hooks/use-page-creation-access", () => ({ usePageCreationAccess: () => CAN_CREATE }))
 
 vi.mock("@/hooks/use-pages", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/hooks/use-pages")>()
@@ -51,6 +54,7 @@ describe("PagesStrip", () => {
     PAGES = []
     LOADING = false
     ERROR = null
+    CAN_CREATE = true
   })
 
   it("titles the card ARTIFACTS (ODCH-19)", () => {
@@ -131,6 +135,15 @@ describe("PagesStrip", () => {
     expect(screen.getByText("No pages yet")).toBeInTheDocument()
     expect(document.querySelectorAll("[data-slot='dash-note']")).toHaveLength(1)
     expect(screen.getByText(/crewship page create --file/i)).toBeInTheDocument()
+  })
+
+  it("tells a person who may not create pages whom to ask, not a command", () => {
+    CAN_CREATE = false
+    renderStrip()
+    expect(screen.getByText("No pages yet")).toBeInTheDocument()
+    // Only an owner or admin can give the access to create pages; a manager can't.
+    expect(screen.getByText(/ask a workspace owner or admin for access/)).toBeInTheDocument()
+    expect(screen.queryByText(/crewship page/)).toBeNull()
   })
 
   it("gives a different instruction when pages exist but none has ever received data", () => {

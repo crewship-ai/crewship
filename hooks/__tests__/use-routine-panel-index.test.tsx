@@ -1,5 +1,7 @@
-import { act, renderHook } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
+import { apiFetch } from "@/lib/api-fetch"
+import type { Pipeline } from "@/hooks/use-pipelines"
 import { useRoutinePanelIndex } from "@/hooks/use-routine-panel-index"
 
 const h = vi.hoisted(() => ({ schedulesError: null as string | null, webhooksError: null as string | null, schedules: vi.fn(), webhooks: vi.fn(), none: [] as never[] }))
@@ -22,4 +24,33 @@ it("offers another read only while schedules or webhooks could not be read", () 
   expect(h.webhooks).toHaveBeenCalledOnce()
   rerender()
   expect(result.current.retryTriggers).toBeUndefined()
+})
+
+const ROUTINES = [{ id: "p1", slug: "digest" }] as Pipeline[]
+const commands = (body: unknown, status = 200) => vi.mocked(apiFetch).mockResolvedValueOnce(new Response(JSON.stringify(body), { status }))
+const digest = [{ id: "routine.run:digest" }]
+
+it.each([["500", {}, 500], ["an answer without a list", {}, 200]])("offers another read when the chat commands could not be read (%s)", async (_name, body, status) => {
+  commands(body, status)
+  const { result } = renderHook(() => useRoutinePanelIndex("ws", ROUTINES))
+  await waitFor(() => expect(result.current.retryTriggers).toBeDefined())
+  commands(digest)
+  await act(async () => result.current.retryTriggers?.())
+  await waitFor(() => expect(result.current.triggers.get("digest")).toEqual(["chat"]))
+  expect(result.current.retryTriggers).toBeUndefined()
+})
+
+it.each([[500, ["chat"]], [401, []], [403, []], [404, []]] as const)("after %s on a later read the chat triggers are %j", async (status, left) => {
+  commands(digest)
+  const { result, rerender } = renderHook(() => useRoutinePanelIndex("ws", ROUTINES))
+  await waitFor(() => expect(result.current.triggers.get("digest")).toEqual(["chat"]))
+  // Another list failed, so Retry is offered; it reads the chat commands too.
+  h.schedulesError = "500"
+  rerender()
+  commands({}, status)
+  await act(async () => result.current.retryTriggers?.())
+  h.schedulesError = null
+  rerender()
+  await waitFor(() => expect(result.current.retryTriggers).toBeDefined())
+  expect(result.current.triggers.get("digest")).toEqual(left)
 })

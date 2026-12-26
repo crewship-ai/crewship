@@ -5,6 +5,7 @@ import { useRef, useState, type FormEvent } from "react"
 import { Check, Copy, TriangleAlert, UserPlus } from "lucide-react"
 
 import { InitialResourceGrants, type InitialRight } from "./initial-resource-grants"
+import { GuestSignupNote, HttpLinkNote } from "./invitation-notes"
 import { requireApiPathSegment } from "@/lib/api-path-segment"
 import { inviteMemberSchema } from "@/lib/validations"
 import { useLateEdits } from "@/hooks/use-late-edits"
@@ -314,6 +315,10 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
                 </Button>
               </div>
               {copyFailed && <p role="alert" className="text-label text-destructive">Couldn’t copy the link. Select it and copy it by hand.</p>}
+              <HttpLinkNote link={result.setup_url} />
+              {!result.invitation && <p className="text-label text-muted-foreground">
+                If the link is lost or runs out, a server administrator can issue a new one in Admin, People &amp; workspaces.
+              </p>}
             </div>
             ) : null}
             <div className="flex justify-end gap-2">
@@ -386,6 +391,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
               <input type="checkbox" aria-label="Guest access" checked={guest} onChange={event=>{setGuest(event.target.checked); if(event.target.checked && role==="ADMIN")setRole("MEMBER")}} />
               <span>Guest: reaches only what you share with them<span className="block text-xs text-muted-foreground">Restricts their entire account across all workspaces. Administrators cannot be guests.</span></span>
             </label>
+            {guest && <GuestSignupNote />}
             {guest && <InitialResourceGrants workspaceId={workspaceId} rights={rights} onChange={setRights} />}
 
             {status === "error" && error && (

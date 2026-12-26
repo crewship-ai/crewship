@@ -184,7 +184,8 @@ export function CraftBody({ workspaceId, item, craft, onStatus, onAvailability, 
   const pageId = item.pageId ?? null
   const onNoText = React.useCallback(() => setTextless(pageId), [pageId])
   // A phone reads a Word reflowed; the editor surface appears once this person holds the lock, or at once, read-only, when there is no text.
-  const reading = textless !== pageId && kind === "word" && frame?.layout === "phone" && craft?.ready === true && !craft.editing
+  // Changes not saved yet are only in the editor, so the saved text never covers them.
+  const reading = textless !== pageId && kind === "word" && frame?.layout === "phone" && craft?.ready === true && !craft.editing && !craft.dirty
   // A phone reads a file first. Settled once this person's editor may open: turning the phone or narrowing the window
   // later never closes an editor, nor opens one over what is being read.
   const phone = frame?.layout === "phone"

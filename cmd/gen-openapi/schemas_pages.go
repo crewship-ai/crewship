@@ -188,6 +188,7 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 	sharedMetadata := map[string]any{"type": "integer", "minimum": 1, "description": "Current shared code pin; omitted when nothing has been shared."}
 	createdByAgent := map[string]any{"type": "boolean", "description": "True when an agent created it in a chat. Omitted when that is not recorded; its absence does not mean that a person created it."}
 	page := obj(map[string]any{
+		"private_audience":          map[string]any{"type": "boolean", "readOnly": true, "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false."},
 		"rules_on_hold":             pageRulesOnHoldSchema("The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none."),
 		"rules_on_hold_unavailable": pageRulesUnavailableSchema(),
 		"artifact_kind":             kindMetadata, "artifact_shared_version": sharedMetadata,
