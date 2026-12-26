@@ -1,0 +1,1 @@
+- **Edits made to a skill while it saves are no longer lost.** The editor stays open with them, and saving again changes the same skill, also a newly created one.

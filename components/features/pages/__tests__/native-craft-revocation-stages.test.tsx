@@ -2,7 +2,7 @@
 // T0 the server committed it, T1 it reached this client, T2 the client reacted,
 // T3 what a reconnect may do. The real document client and draft-key cipher run
 // against a scripted server, so no stage can be taken for another.
-import {webcrypto} from 'node:crypto'
+import {createHash,webcrypto} from 'node:crypto'
 import {act,cleanup,fireEvent,render,screen} from '@testing-library/react'
 import {afterEach,beforeEach,describe,expect,it,vi,type Mock} from 'vitest'
 import type {NativeDraftJournal} from '@/lib/mooring/native-draft'
@@ -103,7 +103,7 @@ const recovered={draft:{applicationId:'wordcraft',enginePin:'a'.repeat(64),sessi
 // The newest one: an editor being replaced stays before it until the new one is shown.
 const frame=()=>[...document.querySelectorAll('iframe')].at(-1)??null
 // The host conceals a frame by opacity first (#5060, #5073); visibility follows only after
-// the write capture, which hashes with real crypto that fake time does not move.
+// the write capture has been hashed.
 const contentVisible=()=>{const f=frame();return Boolean(f&&f.style.visibility!=='hidden'&&f.style.opacity!=='0')}
 const offered=()=>screen.queryAllByRole('button',{name:'Keep a copy'}).length>0
 /** An unconfirmed edit is captured locally while the network is already gone. */
@@ -123,7 +123,12 @@ async function editWhileOffline(beforeRetirementWait?:()=>void){
  expect(captured(),`offline setup did not finish retirement: ${screen.getByRole('status').textContent}`).toBe(true)
 }
 async function advance(ms:number){let left=ms;while(left>0){const step=Math.min(250,left);await act(async()=>{await vi.advanceTimersByTimeAsync(step)});left-=step}}
-// Hashing runs on real crypto threads, so waiting for it takes real time too.
+// WebCrypto's digest finishes on Node's thread pool, outside the fake clock, so a slow runner could let a
+// fixed advance return before a capture was hashed. The same SHA-256, answered in a microtask, keeps every
+// step on the fake clock (as in single-editor-save-deadline.test.ts).
+const digest=async(_algorithm:string,data:Uint8Array)=>{const hash=createHash('sha256').update(data).digest();return hash.buffer.slice(hash.byteOffset,hash.byteOffset+hash.byteLength)}
+const testCrypto=()=>({getRandomValues:webcrypto.getRandomValues.bind(webcrypto),randomUUID:webcrypto.randomUUID.bind(webcrypto),subtle:{digest}})
+// Work outside the fake clock may still be under way, so waiting also takes real time.
 const realTimeout=globalThis.setTimeout
 async function settle(ready:()=>boolean){for(let i=0;i<300&&!ready();i++){await advance(20);await new Promise(resolve=>realTimeout(resolve,5))}}
 async function opened(){
@@ -137,7 +142,7 @@ async function opened(){
  server.calls.length=0
 }
 /** Starts T0 right after a confirmed reauthorization, the worst case for a silent
- * stream. opened() spends a varying part of the first interval on real hashing. */
+ * stream. opened() spends a varying part of the first interval. */
 async function justConfirmed(){
  for(let i=0;i<1300&&!server.count('reauthorize');i++)await advance(25)
  expect(server.count('reauthorize')).toBe(1)
@@ -146,7 +151,7 @@ async function justConfirmed(){
 beforeEach(()=>{
  leaseDurationMs=15_000
  vi.useFakeTimers({shouldAdvanceTime:false})
- vi.stubGlobal('crypto',webcrypto)
+ vi.stubGlobal('crypto',testCrypto())
  server=scriptedServer();options=[]
  journal={persist:vi.fn<NativeDraftJournal['persist']>().mockResolvedValue(undefined),confirm:vi.fn().mockResolvedValue(undefined),recovery:vi.fn().mockResolvedValue([recovered]),discardRecovered:vi.fn().mockResolvedValue(undefined),onRetire:vi.fn(()=>()=>{}),close:vi.fn().mockResolvedValue(undefined),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn().mockResolvedValue(undefined)}
  m.journal.mockResolvedValue(journal);m.capture.mockResolvedValue({local:[],artifacts:[],documents:[{key:['row']}]});m.purge.mockResolvedValue(undefined)
@@ -401,7 +406,7 @@ describe('a draft kept after write loss',()=>{
  })
  it('marks the capture of a retiring editor as final, and an edit as not',async()=>{
   await opened()
-  // The capture hashes with real crypto, which fake time does not move on a busy host.
+  // The capture is hashed before it is stored.
   const settled=async(final:boolean)=>{await settle(()=>journal.persist.mock.calls.at(-1)?.[1]===final)}
   act(()=>options.at(-1)!.onChanged('typed','doc'))
   await settled(false)

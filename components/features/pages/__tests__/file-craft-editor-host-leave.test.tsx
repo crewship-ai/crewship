@@ -1,3 +1,4 @@
+import { createHash, webcrypto } from "node:crypto"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MutableRefObject } from "react"
@@ -42,7 +43,14 @@ let windowMessage: ((event: unknown) => void) | undefined
 // The document stream's callback: "lease" makes the host read the lease again.
 let events: ((event: string, value?: unknown) => void) | undefined
 
+// WebCrypto's digest finishes on Node's thread pool, outside the fake clock, so a slow runner could let
+// advanceTimersByTimeAsync return before a file was hashed and sent. The same SHA-256, answered in a
+// microtask, keeps every step on the fake clock (as in single-editor-save-deadline.test.ts).
+const digest = async (_algorithm: string, data: Uint8Array) => { const hash = createHash("sha256").update(data).digest(); return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.byteLength) }
+const testCrypto = () => ({ getRandomValues: webcrypto.getRandomValues.bind(webcrypto), randomUUID: webcrypto.randomUUID.bind(webcrypto), subtle: { digest } })
+
 beforeEach(() => {
+  vi.stubGlobal("crypto", testCrypto())
   m.client = {
     open: vi.fn(async () => ({ applicationId: "cadcraft", sessionId: "s1" })),
     read: vi.fn(async () => ({ version: "1", bytes: new Uint8Array([48]), fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })),
@@ -969,7 +977,7 @@ describe("a save of a Craft file that got no answer is checked on the server", (
         firstCheck.resolve(signal)
         return new Promise((_, reject) => signal.addEventListener("abort", () => reject(Error("aborted"))))
       }).mockResolvedValueOnce({ version: "2" })
-      // WebCrypto runs outside the fake clock. Wait for the first check before advancing time.
+      // Wait for the first check before advancing time.
       press(send, 1)
       await act(async () => { await firstCheck.promise })
       expect(text()).toBe("Checking the save…")

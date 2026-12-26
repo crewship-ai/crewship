@@ -69,6 +69,11 @@ export function useEntityFetch<T>({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
+  // The record on screen, and the workspace it was read in.
+  const shown = useRef<T | null>(null)
+  shown.current = entity
+  const shownIn = useRef(workspaceId)
+
   const generation = useRef(0)
   const cancelPending = useCallback(() => { generation.current++ }, [])
   const wsParam = `workspace_id=${encodeURIComponent(workspaceId)}`
@@ -83,14 +88,23 @@ export function useEntityFetch<T>({
   const refetch = useCallback(async (signal?: AbortSignal) => {
     const request = ++generation.current
     try {
-      const listRes = await fetchWithRetry(listFull, { signal })
-      if (!listRes.ok) throw new Error(`${listErrorMessage} (${listRes.status})`)
-      const list: T[] = await listRes.json()
-      const match = list.find((r) => matchSlug(r) === slug)
-      if (!match) throw new Error(notFoundMessage)
-      const detailBase = detailUrl((match as unknown as { id: string }).id)
-      const detailFull = detailBase.includes("?") ? `${detailBase}&${wsParam}` : `${detailBase}?${wsParam}`
-      const detailRes = await fetchWithRetry(detailFull, { signal })
+      const readDetail = (record: T) => {
+        const detailBase = detailUrl((record as unknown as { id: string }).id)
+        return fetchWithRetry(detailBase.includes("?") ? `${detailBase}&${wsParam}` : `${detailBase}?${wsParam}`, { signal })
+      }
+      // The record on screen is read by its id: it may have been renamed a
+      // moment ago, and another one may already have its old slug. The slug is
+      // searched only when nothing is open yet.
+      let record = shown.current
+      if (!record) {
+        const listRes = await fetchWithRetry(listFull, { signal })
+        if (!listRes.ok) throw new Error(`${listErrorMessage} (${listRes.status})`)
+        const list: T[] = await listRes.json()
+        record = list.find((r) => matchSlug(r) === slug) ?? null
+        if (!record) throw new Error(notFoundMessage)
+      }
+      const detailRes = await readDetail(record)
+      if (detailRes.status === 404) throw new Error(notFoundMessage)
       if (!detailRes.ok) throw new Error(`${detailErrorMessage} (${detailRes.status})`)
       const detail: T = await detailRes.json()
       if (!signal?.aborted && request === generation.current) {
@@ -108,13 +122,22 @@ export function useEntityFetch<T>({
   }, [slug, workspaceId])
 
   useEffect(() => {
-    setLoading(true)
-    setEntity(null)
-    setError(null)
+    // A new slug of the record already on screen is a rename, not another
+    // record: it stays, with whatever is being typed into it.
+    const renamed = shown.current !== null && shownIn.current === workspaceId && matchSlug(shown.current) === slug
+    shownIn.current = workspaceId
+    if (!renamed) {
+      shown.current = null
+      setLoading(true)
+      setEntity(null)
+      setError(null)
+    }
     const controller = new AbortController()
     void refetch(controller.signal)
     return () => { controller.abort(); cancelPending() }
-  }, [slug, refetch, cancelPending])
+  // matchSlug is an inline function of each caller; the slug it reads is in deps.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug, workspaceId, refetch, cancelPending])
 
   return { entity, setEntity, loading, error, refetch }
 }

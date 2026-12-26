@@ -755,7 +755,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   // A queue_if_busy send (Chat v5 opt-in) waiting to learn whether it ran or
   // was queued: a message_queued ack with this receipt replaces its optimistic
   // turn with the queued item.
-  const pendingQueueReceiptRef = useRef<{ id: string; turnId: string } | null>(null)
+  const pendingQueueReceiptRef = useRef<{ id: string; turnId: string; ran?: true } | null>(null)
   // Chat v5: one client_message_id per composed plain send, reused when the
   // same text is sent again before the server confirmed it (a send that did
   // not leave, or an answer lost in a reconnect), so the mailbox dedupes it.
@@ -1210,6 +1210,9 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         if (own) unconfirmed.forget(own)
         ownSendRef.current = null
         untrackedRef.current = null
+        // It runs already: a message_queued that comes only now takes nothing off the screen.
+        const receipt = pendingQueueReceiptRef.current
+        if (receipt && sentAs && pendingClientMessageIdRef.current === sentAs) receipt.ran = true
         const optimistic = optimisticSheetTurnRef.current
         if (awaitingOwnEchoRef.current && optimistic && typeof metadata?.message_id === "string") {
           const originalMessageId = metadata.message_id
@@ -2071,13 +2074,15 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         const pending = pendingQueueReceiptRef.current
         if (ack && pending && ack.receiptId === pending.id && ack.sessionId === sessionId && channelSessionId === sessionId) {
           pendingQueueReceiptRef.current = null
-          clientMessageIdsRef.current?.settle(pendingClientMessageIdRef.current)
-          pendingClientMessageIdRef.current = undefined
-          if (pendingOwnTurnIdRef.current === pending.turnId) pendingOwnTurnIdRef.current = null
-          awaitingOwnEchoRef.current = false
-          isStreamingRef.current = false
-          setIsStreaming(false)
-          setTurns(prev => prev.filter(turn => turn.id !== pending.turnId))
+          if (!pending.ran) {
+            clientMessageIdsRef.current?.settle(pendingClientMessageIdRef.current)
+            pendingClientMessageIdRef.current = undefined
+            if (pendingOwnTurnIdRef.current === pending.turnId) pendingOwnTurnIdRef.current = null
+            awaitingOwnEchoRef.current = false
+            isStreamingRef.current = false
+            setIsStreaming(false)
+            setTurns(prev => prev.filter(turn => turn.id !== pending.turnId))
+          }
         }
       }
       if (msg.type === QUEUE_FRAME.messageQueued || msg.type === QUEUE_FRAME.messageAccepted) {
@@ -2239,10 +2244,14 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       // advanced on earlier runs. Never regress the baseline.
       if (msg.type === "run_begin") {
         if (channelSessionId && channelSessionId !== sessionId) return
-        patchRunStatus("running")
         // A fresh baseline supersedes any pending adopt-next resync.
         adoptNextSeqRef.current = false
         if (envSeq > lastSeqRef.current) {
+          // Not for a repeated frame: a run that was stopped stays stopped.
+          patchRunStatus("running")
+          // What was stopped here is over: this is another run, started from
+          // the queue or from another tab, and its message and reply show.
+          cancelledRef.current = false
           lastSeqRef.current = envSeq
           for (const k of pendingRef.current.keys()) {
             if (k <= lastSeqRef.current) pendingRef.current.delete(k)

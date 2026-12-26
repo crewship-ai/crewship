@@ -40,7 +40,7 @@ export function RoutineWebhooksTab({ workspaceId, pipelineId, slug, addRequest =
   const [editing, setEditing] = useState<PipelineWebhook | null>(null)
   const [editSaving, setEditSaving] = useState(false)
   const saveEdit = async (body: WebhookUpdateBody) => {
-    if (!editing) return
+    if (!editing) return false
     setEditSaving(true)
     try {
       const updated = await update(editing.id, body)
@@ -55,9 +55,10 @@ export function RoutineWebhooksTab({ workspaceId, pipelineId, slug, addRequest =
       } else {
         toast.success("Webhook updated")
       }
-      setEditing(null)
+      return true
     } catch (e) {
       toast.error("Update failed", { description: e instanceof Error ? e.message : String(e) })
+      return false
     } finally {
       setEditSaving(false)
     }

@@ -1,0 +1,1 @@
+- **A folder name changed while the folder saves is no longer lost.** The dialog stays open with it, and saving again renames the same folder, also a newly created one.

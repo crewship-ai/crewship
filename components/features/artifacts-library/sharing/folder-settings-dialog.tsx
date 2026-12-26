@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { FolderCog } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -132,7 +132,22 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
   const summary = `${entries.length} ${entries.length === 1 ? "entry" : "entries"}${audience === null ? "" : ` · new artifacts ${audience === "private" ? "private" : "shared like the folder"}`}`
 
   const reopen = save.error instanceof FolderReopenRequired
-  const submit = () => { if (!reopen && !save.isPending) save.mutate({ defaultAudience: audience, entries, agents }, { onSuccess: onClose }) }
+  // Only close the form the person submitted. Confirmed entries already advance
+  // entriesSaved, so another Save sends just the outstanding edits.
+  const snapshot = JSON.stringify([audience, agents, entries.map(e => [entryKey(e), e.level]), subject && entryKey(subject), level])
+  const latest = useRef(snapshot)
+  useLayoutEffect(() => { latest.current = snapshot }, [snapshot])
+  const [moreEdits, setMoreEdits] = useState(false)
+  const submit = () => {
+    if (reopen || save.isPending) return
+    setMoreEdits(false)
+    save.mutate({ defaultAudience: audience, entries, agents }, {
+      onSuccess: () => {
+        if (latest.current === snapshot) onClose()
+        else setMoreEdits(true)
+      },
+    })
+  }
 
   return <>
   <CreateSurfaceBody className="flex flex-col gap-4 text-xs">
@@ -187,6 +202,7 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
 
     <p role="status" data-slot="folder-settings-summary" className="text-muted-foreground">{summary}</p>
     {!capabilities.atomicFolderSave && <p className="text-muted-foreground">Each change is saved on its own; if one fails, the ones before it stay saved.</p>}
+    {moreEdits && <p role="status">Earlier changes saved. Review your newer edits before saving again.</p>}
     {save.error && <p role="alert" className="text-destructive">{save.error.message}</p>}
   </CreateSurfaceBody>
   <CreateSurfaceFooter hint={null} onCancel={onClose} primaryLabel={save.isPending ? "Saving…" : "Save"} onPrimary={submit} primaryDisabled={reopen} busy={save.isPending} />

@@ -110,6 +110,9 @@ interface AuthContextValue {
   /** Resolves false when the server did not confirm the sign-out (the
    *  session is still alive), so the caller does not say "signed out". */
   signOut: () => Promise<boolean | void>
+  /** The person logged out here and the server confirmed it: not a session that
+   *  ran out, and not a visitor who never had one. */
+  signedOut?: boolean
   refresh: () => Promise<void>
   /**
    * Set while a cold load cannot reach the backend at all (#3787): the status
@@ -242,6 +245,8 @@ interface AuthProviderProps {
 export function AuthProvider({ children }: AuthProviderProps) {
   const [session, setSession] = useState<AuthSession | null>(null)
   const [status, setStatus] = useState<AuthStatus>("loading")
+  // Kept here: a sign-out mounts everything below anew, layouts included.
+  const [signedOut, setSignedOut] = useState(false)
   const [draftAdmission, setDraftAdmission] = useState(0)
   // Last admitted identity transition. Only a tree a person used can hold their
   // drafts or editors, so only a change after one remounts it.
@@ -319,6 +324,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     sessionRef.current = next
     statusRef.current = next ? "authenticated" : "unauthenticated"
     setSession(next)
+    if (next) setSignedOut(false)
     setStatus(next ? "authenticated" : "unauthenticated")
   }, [tryServerLater])
 
@@ -611,7 +617,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         if (gen !== refreshGen.current) return false
         sessionRef.current = null; statusRef.current = "unauthenticated"
         admitted.current = { generation: admission, human: null }
-        setSession(null); setStatus("unauthenticated"); setDraftAdmission(admission); setDraftRecovery(null)
+        setSession(null); setSignedOut(true); setStatus("unauthenticated"); setDraftAdmission(admission); setDraftRecovery(null)
         broadcastSignOut(signingOutHuman)
         return true
       } catch {
@@ -625,7 +631,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, [])
 
   return (
-    <AuthContext value={{ session, status, signIn, signOut, refresh, unreachable, retryNow }}>
+    <AuthContext value={{ session, status, signIn, signOut, signedOut, refresh, unreachable, retryNow }}>
       <div key={draftAdmission} inert={Boolean(draftRecovery)} aria-hidden={draftRecovery ? true : undefined} style={{ display: draftRecovery ? "none" : "contents" }}>{children}</div>
       {draftRecovery && <section ref={recoveryElement} tabIndex={-1} onKeyDown={event => {
         event.stopPropagation()

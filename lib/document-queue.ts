@@ -26,6 +26,8 @@ export interface DocumentDraftStore {
   exclusive: boolean
 }
 export class DocumentStorageError extends Error {}
+/** The browser has no room for the draft; every other failure stays a DocumentStorageError. */
+export class DocumentStorageFull extends DocumentStorageError { override name = "QuotaExceededError" }
 /** Another tab of this browser is the active writer of this Page's journal. */
 export class DocumentStorageBusy extends DocumentStorageError {}
 /** A browser that never answers an open (blocked profile, stuck upgrade) must not stall the editor. */
@@ -37,12 +39,12 @@ const message = "Private document storage is unavailable. Changes are unsaved; r
  * Abort the actual transaction before releasing a privacy barrier: a rejected
  * promise alone would still permit a late write after the final purge. */
 function boundDraftTransaction(tx: IDBTransaction, complete: () => void, reject: (cause: Error) => void): () => void {
-  let settled = false
+  let settled = false, full = false
   const finish = (ok: boolean) => {
     if (settled) return
     settled = true; clearTimeout(timer)
     if (ok) complete()
-    else reject(new DocumentStorageError(message))
+    else reject(full || tx.error?.name === "QuotaExceededError" ? new DocumentStorageFull(message) : new DocumentStorageError(message))
   }
   const abort = () => {
     if (settled) return
@@ -53,7 +55,7 @@ function boundDraftTransaction(tx: IDBTransaction, complete: () => void, reject:
   const timer = setTimeout(abort, STORAGE_OPEN_TIMEOUT_MS)
   tx.oncomplete = () => finish(true)
   tx.onabort = () => finish(false)
-  tx.onerror = abort
+  tx.onerror = event => { full = (event?.target as IDBRequest | null)?.error?.name === "QuotaExceededError"; abort() }
   return abort
 }
 

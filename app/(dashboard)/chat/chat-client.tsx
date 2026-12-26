@@ -333,6 +333,11 @@ function ChatClientBody() {
    */
   const [statusOverrides, setStatusOverrides] = useState<Record<string, string>>({})
 
+  // Lists lost with the connection come back with it. Once per connection: what
+  // the server itself refuses stays on Retry.
+  useRealtimeEventSafe("realtime.reconnected", () => {
+    if (Object.keys(tree.threadErrors).length > 0) retryThreads()
+  })
   useRealtimeEventSafe("agent.status", (event) => {
     const agentId = event.payload?.agent_id
     const status = event.payload?.status

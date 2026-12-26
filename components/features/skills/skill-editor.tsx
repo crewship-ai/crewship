@@ -19,8 +19,10 @@ import {
 import { StatusPill } from "@/components/ui/status-pill"
 import { Textarea } from "@/components/ui/textarea"
 import { Input } from "@/components/ui/input"
+import { useLateEdits } from "@/hooks/use-late-edits"
 import { useGenerateSkill, useImportSkill } from "@/hooks/use-skills"
 import { CREW_ICON_CATEGORIES, getCrewIconDef, searchCrewIcons } from "@/lib/entities"
+import { UnconfirmedWrite } from "@/lib/uncertain-write"
 import { cn } from "@/lib/utils"
 import { SkillTile } from "./skill-marks"
 import { SKILL_BODY_TEMPLATE, patchFrontmatter, skillMarkdown, slugifySkill, type SkillMeta } from "./skill-doc"
@@ -85,6 +87,14 @@ function draftFor(target: SkillEditorTarget): Draft {
   }
 }
 
+/** A skill this editor has already made, while the rest of the form is still unsaved. */
+interface Created {
+  id: string
+  slug: string
+  /** The SKILL.md Claude wrote; the next save changes it instead of asking for another. */
+  written?: string
+}
+
 export function SkillEditor({
   target,
   workspaceId,
@@ -108,26 +118,39 @@ export function SkillEditor({
   const [refusal, setRefusal] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const nameRef = useRef<HTMLInputElement>(null)
+  // Set when a save left edits behind: what it sent, and the skill it made.
+  const [saved, setSaved] = useState<Draft | null>(null)
+  const [created, setCreated] = useState<Created | null>(null)
+  // The new skill may exist, nobody knows: creating again is off.
+  const [unseen, setUnseen] = useState<string | null>(null)
+  const { sending, settled, edited } = useLateEdits(draft)
+  // Counts openings, so a save that lands after a close leaves the next one alone.
+  const opening = useRef(0)
 
   const open = target !== null
   const editing = target?.kind === "edit"
   // Reset per opening: the target object changes identity on every open.
   useEffect(() => {
+    opening.current++
+    settled()
     if (!target) return
+    setSaved(null)
+    setCreated(null)
+    setUnseen(null)
     setDraft(draftFor(target))
     setPanel(target.kind === "edit" && target.panel === "icon" ? "icon" : null)
     setIconQuery("")
     setIconCategory(null)
     setRefusal(null)
     if (target.kind !== "edit") setTimeout(() => nameRef.current?.focus(), 100)
-  }, [target])
+  }, [target, settled])
 
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setDraft((d) => ({ ...d, [k]: v }))
-  const slug = editing ? target.skill.slug : slugifySkill(draft.name)
-  const taken = !editing && slug !== "" && takenSlugs.has(slug)
+  const slug = editing ? target.skill.slug : created ? created.slug : slugifySkill(draft.name)
+  const taken = !editing && !created && slug !== "" && takenSlugs.has(slug)
   const creds = parseCredentials(draft.credentials)
   const initial = useMemo(() => (target ? draftFor(target) : null), [target])
-  const dirty = !!initial && JSON.stringify(initial) !== JSON.stringify(draft)
+  const dirty = edited || (!!initial && JSON.stringify(saved ?? initial) !== JSON.stringify(draft))
 
   const meta: SkillMeta = {
     name: slug || "new-skill",
@@ -148,6 +171,7 @@ export function SkillEditor({
   const preview = draft.method === "write" ? skillMarkdown(meta, draft.body) : ""
 
   const problem = (() => {
+    if (unseen) return unseen
     if (!draft.name.trim() || !slug) return "Give the skill a name."
     if (taken) return `A skill called ${slug} already exists. Pick another name.`
     if (draft.method === "describe") return draft.prompt.trim().length < 20 ? "Describe what it should do in a sentence or two." : null
@@ -157,6 +181,9 @@ export function SkillEditor({
     return null
   })()
 
+  // Leaving with a skill already made goes to it, as a finished save does.
+  const close = () => (created ? onSaved(created.id) : onClose())
+
   const submit = async () => {
     if (panel) {
       setPanel(null)
@@ -165,25 +192,53 @@ export function SkillEditor({
     if (problem || busy) return
     setBusy(true)
     setRefusal(null)
+    const { sent, changed } = sending()
+    const opened = opening.current
+    // Closes the editor, unless something was typed since the draft was sent:
+    // then the skill is there and the rest of the form is not saved yet.
+    const finish = (made: Created, stored: Draft, left: boolean) => {
+      if (opening.current !== opened) return
+      settled()
+      if (!left) return onSaved(made.id)
+      setSaved(stored)
+      if (!editing) setCreated(made)
+    }
     try {
       if (draft.method === "write") {
-        const res = await save.mutateAsync({ content: preview })
-        toast.success(editing ? `${draft.name.trim()} saved. Agents load the new version on their next run.` : `${draft.name.trim()} created`)
-        onSaved(res.skill_id)
+        const res = await save.mutateAsync({ content: preview, exists: editing || !!created })
+        toast.success(editing || created ? `${draft.name.trim()} saved. Agents load the new version on their next run.` : `${draft.name.trim()} created`)
+        finish({ id: res.skill_id, slug }, sent, changed().length > 0)
         return
       }
-      const gen = await generate.mutateAsync({ slug, prompt: draft.prompt.trim() })
+      const gen = created?.written
+        ? { skill_id: created.id, slug: created.slug, content: created.written }
+        : await generate.mutateAsync({ slug, prompt: draft.prompt.trim() })
       const patch: Record<string, string> = { name: gen.slug, display_name: draft.name.trim(), category: draft.category }
       if (draft.icon) patch.icon = draft.icon
       try {
-        await save.mutateAsync({ content: patchFrontmatter(gen.content, patch) })
-        toast.success(`${draft.name.trim()} written. Give it to an agent to use it.`)
+        await save.mutateAsync({ content: patchFrontmatter(gen.content, patch), exists: true })
+        toast.success(created ? `${draft.name.trim()} saved. Agents load the new version on their next run.` : `${draft.name.trim()} written. Give it to an agent to use it.`)
       } catch (e) {
-        toast.warning(`${draft.name.trim()} was written, but its icon and domain were not saved: ${e instanceof Error ? e.message : "unknown error"}`)
+        const what = e instanceof Error ? e.message : "unknown error"
+        const reason = e instanceof UnconfirmedWrite
+          ? created ? what : `${draft.name.trim()} was written. ${what}`
+          : `${draft.name.trim()} ${created ? "was not saved" : "was written, but its name, icon and domain were not saved"}: ${what}`
+        // Closed meanwhile: there is no form left to say it in.
+        if (opening.current !== opened) {
+          toast.warning(reason)
+          return
+        }
+        // The skill is there; what was picked here is not, and stays to be saved again.
+        if (!created) setCreated({ id: gen.skill_id, slug: gen.slug, written: gen.content })
+        setRefusal(reason)
+        return
       }
-      onSaved(gen.skill_id)
+      finish({ id: gen.skill_id, slug: gen.slug, written: gen.content }, sent, changed().length > 0)
     } catch (e) {
-      setRefusal(e instanceof Error ? e.message : "Could not save the skill")
+      if (opening.current !== opened) return
+      // An existing skill is only saved again; a new one could be made twice.
+      if (e instanceof UnconfirmedWrite && !editing && !created) setUnseen(e.message)
+      else setRefusal(e instanceof Error ? e.message : "Could not save the skill")
     } finally {
       setBusy(false)
     }
@@ -198,13 +253,13 @@ export function SkillEditor({
         : target?.kind === "duplicate"
           ? "Duplicate skill"
           : "New skill"
-  const primary = panel ? "Use this icon" : draft.method === "describe" ? "Write skill" : editing ? "Save changes" : "Create skill"
+  const primary = panel ? "Use this icon" : created ? "Save changes" : draft.method === "describe" ? "Write skill" : editing ? "Save changes" : "Create skill"
   const dm = domainMeta(draft.category)
 
   return (
     <CreateSurface
       open={open}
-      onOpenChange={(o) => !o && !busy && onClose()}
+      onOpenChange={(o) => !o && !busy && close()}
       size="xl"
       dirty={dirty}
       discardLabel="this skill"
@@ -220,7 +275,7 @@ export function SkillEditor({
             : "A skill is a SKILL.md agents load on their next run."
         }
         onBack={panel ? () => setPanel(null) : undefined}
-        onClose={onClose}
+        onClose={close}
       />
 
       <CreateSurfaceBody className="flex flex-col gap-4">
@@ -261,11 +316,11 @@ export function SkillEditor({
         ) : (
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
             <div className="flex min-w-0 flex-col gap-4">
-              {target?.kind === "new" && (
+              {target?.kind === "new" && !created && (
                 <CreateSurfaceChoice<Method>
                   ariaLabel="How to make it"
                   value={draft.method}
-                  onChange={(m) => set("method", m)}
+                  onChange={(m) => !busy && set("method", m)}
                   options={[
                     { value: "describe", label: <span className="inline-flex items-center gap-1.5"><Sparkles className="h-3.5 w-3.5" />Describe it</span>, hint: "Claude writes the SKILL.md" },
                     { value: "write", label: <span className="inline-flex items-center gap-1.5"><FileText className="h-3.5 w-3.5" />Write it</span>, hint: "You write the SKILL.md" },
@@ -296,7 +351,7 @@ export function SkillEditor({
                     />
                     <p className={cn("mt-1 font-mono text-micro", taken ? "text-destructive" : "text-muted-foreground-soft")}>
                       {slug || "slug appears here"}
-                      {editing && " · the slug stays"}
+                      {(editing || created) && " · the slug stays"}
                       {taken && " · taken"}
                     </p>
                   </div>
@@ -319,6 +374,8 @@ export function SkillEditor({
                   <Textarea
                     id="skill-prompt"
                     rows={6}
+                    // Claude is writing from this text, or already has: a change would go nowhere.
+                    readOnly={busy || !!created}
                     value={draft.prompt}
                     onChange={(e) => set("prompt", e.target.value)}
                     placeholder="Match incoming payments to open invoices by amount, date window and reference. Use when a payment arrives without an invoice number. Never mark an invoice paid; propose the match."
@@ -406,11 +463,12 @@ export function SkillEditor({
       {!panel && <CreateSurfaceRefusal message={refusal} onDismiss={() => setRefusal(null)} />}
 
       <CreateSurfaceFooter
+        hint={saved && dirty ? "Saved. What you changed meanwhile is not saved yet." : undefined}
         lead={!panel && problem && (draft.name || draft.prompt || draft.description) ? <span className="text-label text-muted-foreground">{problem}</span> : undefined}
-        onCancel={panel ? () => setPanel(null) : onClose}
+        onCancel={panel ? () => setPanel(null) : close}
         guardCancel={!panel}
         cancelLabel={panel ? "Back" : "Cancel"}
-        primaryLabel={busy ? (draft.method === "describe" ? "Writing…" : "Saving…") : primary}
+        primaryLabel={busy ? (draft.method === "describe" && !created ? "Writing…" : "Saving…") : primary}
         onPrimary={() => void submit()}
         primaryDisabled={panel ? false : !!problem || busy}
         busy={!panel && busy}

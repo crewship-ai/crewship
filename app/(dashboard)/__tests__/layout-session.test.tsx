@@ -9,7 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 
 import { loginRedirectUrl } from "@/lib/login-redirect"
 
-const auth = vi.hoisted(() => ({ status: "loading" as string, signOut: vi.fn(async () => {}), unreachable: null as { retryAt: number } | null, retryNow: vi.fn() }))
+const auth = vi.hoisted(() => ({ status: "loading" as string, signedOut: false, signOut: vi.fn(async () => {}), unreachable: null as { retryAt: number } | null, retryNow: vi.fn() }))
 vi.mock("@/hooks/use-auth", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/hooks/use-auth")>()
   const session = { user: { id: "u-1", name: "Pavel", email: "p@example.test", avatar_url: "", is_instance_admin: false }, expires: "2099-01-01" }
@@ -18,7 +18,7 @@ vi.mock("@/hooks/use-auth", async (importOriginal) => {
     ...actual,
     useSession: () => ({ data: data(), status: auth.status }),
     useSessionSafe: () => ({ data: data(), status: auth.status }),
-    useAuth: () => ({ session: data(), status: auth.status, signIn: vi.fn(), signOut: auth.signOut, refresh: vi.fn(), unreachable: auth.unreachable, retryNow: auth.retryNow }),
+    useAuth: () => ({ session: data(), status: auth.status, signIn: vi.fn(), signOut: auth.signOut, refresh: vi.fn(), signedOut: auth.signedOut, unreachable: auth.unreachable, retryNow: auth.retryNow }),
     useIsInstanceAdmin: () => false,
   }
 })
@@ -54,6 +54,7 @@ function goTo(pathname: string, search = "") {
 beforeEach(() => {
   vi.useFakeTimers()
   auth.status = "loading"
+  auth.signedOut = false
   auth.signOut.mockClear()
   auth.unreachable = null
   auth.retryNow.mockClear()
@@ -96,6 +97,13 @@ describe("dashboard layout — before the session", () => {
     const view = mount()
     auth.status = "unauthenticated"
     view.rerender(<QueryClientProvider client={new QueryClient()}><DashboardLayout><div /></DashboardLayout></QueryClientProvider>)
+    expect(replaced).toBe("/login?reason=signed-out")
+  })
+
+  it("so does a layout mounted anew by the Log out", () => {
+    auth.status = "unauthenticated"
+    auth.signedOut = true
+    mount()
     expect(replaced).toBe("/login?reason=signed-out")
   })
 

@@ -1,0 +1,1 @@
+- **A schedule or webhook change whose confirmation broke off is no longer called failed.** The app says it could not confirm the save, shows the current list and lets you save again.

@@ -297,6 +297,14 @@ export function CreateSurface({
   // confirming does not depend on a render landing first.
   const pendingRef = React.useRef<(() => void) | null>(null)
 
+  // A save that lands while the question is up closes the surface: the question
+  // goes with it instead of staying behind on its own.
+  React.useEffect(() => {
+    if (open) return
+    pendingRef.current = null
+    setConfirmingDiscard(false)
+  }, [open])
+
   const guard = React.useCallback(
     (run: () => void) => {
       if (!dirty) {

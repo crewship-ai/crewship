@@ -152,6 +152,10 @@ export function CrewsLayout({
     () => (selectedAgentSlug ? (resolvedAgent?.slug === selectedAgentSlug ? resolvedAgent : agents.find((a) => a.slug === selectedAgentSlug)) || null : null),
     [agents, selectedAgentSlug, resolvedAgent],
   )
+  // An agent renamed on its own page keeps that page: the address changes, the
+  // canvas and the edits in it do not.
+  const [renamed, setRenamed] = useState<{ from: string; to: string } | null>(null)
+  const canvasAgent = renamed && renamed.to === selectedAgentSlug ? renamed.from : selectedAgentSlug
   const crewAgents = useMemo(
     () => (selectedCrew ? agents.filter((a) => a.crew_id === selectedCrew.id) : []),
     [agents, selectedCrew],
@@ -295,7 +299,7 @@ export function CrewsLayout({
       {nothingOpen && <CrewsRootBar view={viewLabel(panelState.view, panelState.list)} />}
       <div className="relative flex min-h-0 flex-1">
         {panel}
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" key={canvasKey(selectedAgentSlug, selectedCrewSlug)}>
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" key={canvasKey(canvasAgent, selectedCrewSlug)}>
             {nothingOpen ? (
               <div className="mx-auto w-full max-w-5xl px-4 py-5 md:px-8 md:py-6">
                 <CrewsRootList
@@ -319,7 +323,10 @@ export function CrewsLayout({
                 saveGuardRef={saveGuardRef}
                 onOpenTerminal={openTerminal}
                 onAgentChanged={(nextSlug) => {
-                  if (nextSlug && nextSlug !== selectedAgentSlug) update({ agent: nextSlug, tab })
+                  if (nextSlug && nextSlug !== selectedAgentSlug) {
+                    setRenamed({ from: canvasAgent ?? selectedAgentSlug, to: nextSlug })
+                    update({ agent: nextSlug, tab })
+                  }
                   onRefresh()
                 }}
                 onSelectCrew={(slug) => selectCrew(slug)}

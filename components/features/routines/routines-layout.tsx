@@ -600,8 +600,8 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
           crews={[...crews.values()]}
           defaultCrewId={lastCrew && crews.has(lastCrew) ? lastCrew : null}
           onClose={() => setImportDialogOpen(false)}
+          onSaved={changed}
           onImported={(slug) => {
-            changed()
             setImportDialogOpen(false)
             setSelectedRun(null, { replace: true })
             clearRoutineView()

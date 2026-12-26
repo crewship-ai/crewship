@@ -1,0 +1,1 @@
+- **Log out opens "You're signed out" on a computer too.** It opened the plain sign-in page instead, and whoever signed in next landed on the page the last person had left. A session that ends by itself still brings you back to where you were.

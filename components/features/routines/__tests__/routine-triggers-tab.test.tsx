@@ -1,7 +1,8 @@
 import { toast } from "sonner"
 import * as React from "react"
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react"
+import { createdUnseen, savedUnseen } from "@/lib/uncertain-write"
 import { RoutineTriggersTab } from "../routine-triggers-tab"
 import { routineTriggerRows } from "@/lib/routine-page"
 import type { RoutineDetail } from "../routines-detail-panel"
@@ -11,7 +12,8 @@ const h = vi.hoisted(() => ({
   create: vi.fn(async () => ({})),
   remove: vi.fn(async () => {}),
   preview: vi.fn(async () => ({ cron_expr: "0 9 * * *", timezone: "Europe/Prague", occurrences: ["2026-10-18T07:00:00Z", "2026-10-19T07:00:00Z", "2026-10-20T07:00:00Z", "2026-10-21T07:00:00Z", "2026-10-22T07:00:00Z"] })),
-  update: vi.fn(async () => ({})),
+  update: vi.fn(async (..._: unknown[]) => ({})),
+  updateWebhook: vi.fn(async (..._: unknown[]): Promise<Record<string, unknown>> => ({})),
   createWebhook: vi.fn(async (body: Record<string, unknown>) => ({ id: "w9", token: "tok_9", signing_secret: "sec_9", ...body })),
   starts: [] as Record<string, unknown>[],
   refreshStarts: vi.fn(async () => {}),
@@ -29,7 +31,7 @@ vi.mock("@/hooks/use-pipeline-schedules", () => ({
   usePipelineSchedules: () => ({ schedules: h.schedules, loading: false, error: null, refresh: vi.fn(), create: h.create, update: h.update, remove: h.remove, preview: h.preview }),
 }))
 vi.mock("@/hooks/use-pipeline-webhooks", () => ({
-  usePipelineWebhooks: () => ({ webhooks: h.webhooks, loading: false, error: null, create: h.createWebhook, update: vi.fn(), remove: vi.fn() }),
+  usePipelineWebhooks: () => ({ webhooks: h.webhooks, loading: false, error: null, create: h.createWebhook, update: h.updateWebhook, remove: vi.fn() }),
 }))
 vi.mock("@/hooks/use-automations", () => ({ useAutomations: () => ({ automations: [], loading: false, error: null }) }))
 // The preset form reads the routine's inputs; this routine has none.
@@ -68,6 +70,7 @@ beforeEach(() => {
   h.webhooks = []
   h.starts = []
   h.update.mockClear()
+  h.updateWebhook.mockClear()
   h.createWebhook.mockClear()
   h.role = "ADMIN"
 })
@@ -172,6 +175,48 @@ describe("<RoutineTriggersTab>", () => {
     expect(await screen.findByText(/copy values now/i)).toBeInTheDocument()
   })
 
+  it("Add trigger › Webhook creates no second one when nobody knows how the first ended", async () => {
+    h.fetcher.mockResolvedValue(json({ items: [], next_cursor: null }))
+    h.createWebhook.mockRejectedValueOnce(createdUnseen("webhook", "the list of triggers"))
+    renderTab()
+    fireEvent.click(screen.getByRole("button", { name: "Add trigger" }))
+    const dialog = within(screen.getByRole("dialog"))
+    fireEvent.click(dialog.getByRole("radio", { name: "Webhook" }))
+    fireEvent.change(dialog.getByLabelText("Webhook name"), { target: { value: "github-push" } })
+    fireEvent.click(dialog.getByRole("button", { name: "Create webhook" }))
+    expect(await dialog.findByText(/Check the list of triggers before creating it again/)).toBeInTheDocument()
+    fireEvent.change(dialog.getByLabelText("Webhook name"), { target: { value: "another" } })
+    expect(dialog.getByRole("button", { name: "Create webhook" })).toBeDisabled()
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter", metaKey: true })
+    expect(dialog.getByLabelText("Webhook name")).toHaveValue("another")
+    expect(h.createWebhook).toHaveBeenCalledTimes(1)
+  })
+
+  it("Turn off is not called failed when its answer broke off", async () => {
+    h.schedules = [schedule]
+    h.fetcher.mockResolvedValue(json([]))
+    h.update.mockRejectedValueOnce(savedUnseen())
+    vi.mocked(toast.error).mockClear()
+    renderTab()
+    openRowMenu("Schedule Every day at 09:00")
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Turn off" }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Save not confirmed", expect.anything()))
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  })
+
+  it("saving a schedule's answers is not called failed when its answer broke off", async () => {
+    h.schedules = [schedule]
+    h.fetcher.mockResolvedValue(json([]))
+    h.update.mockRejectedValueOnce(savedUnseen())
+    vi.mocked(toast.error).mockClear()
+    renderTab()
+    openRowMenu("Schedule Every day at 09:00")
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Answers…" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Save inputs" }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Save not confirmed", expect.anything()))
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+  })
+
   it("each schedule and webhook row carries its #schedule-/#webhook- anchor, and the URL hash focuses it", async () => {
     // ⌘K schedule hits and the calendar link to /routines?slug=…&view=plan#schedule-<id>;
     // the row is the deep-link target, as it was on the Plan tab.
@@ -247,4 +292,149 @@ it("One-time keeps the same start after losing the receipt", async () => {
   const keys = h.fetcher.mock.calls.map(([,init]) => new Headers(init.headers).get("Idempotency-Key"))
   expect(keys[0]).toBeTruthy()
   expect(keys).toEqual([keys[0], keys[0]])
+})
+
+describe("typing while a trigger is being saved", () => {
+  // A save that waits for `land`, so the test can type in between.
+  const slowSave = () => {
+    let land!: () => void
+    const gate = new Promise<void>((resolve) => { land = resolve })
+    h.update.mockImplementationOnce(async () => { await gate; return {} })
+    return async () => { await act(async () => land()) }
+  }
+  const openSchedule = async () => {
+    h.schedules = [schedule]
+    h.fetcher.mockResolvedValue(json({ items: [], next_cursor: null }))
+    renderTab()
+    fireEvent.click(screen.getByRole("button", { name: "Edit schedule Every day at 09:00" }))
+    return within(await screen.findByRole("dialog"))
+  }
+
+  it.each([
+    ["a newer name", "Later"],
+    ["the old name put back", "Mornings"],
+  ])("a schedule stays open with %s, and the next Save sends it", async (_, later) => {
+    const land = slowSave()
+    const dialog = await openSchedule()
+    fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "First" } })
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+    fireEvent.change(dialog.getByLabelText("Name"), { target: { value: later } })
+    await land()
+
+    expect(h.update).toHaveBeenLastCalledWith("s1", expect.objectContaining({ name: "First" }))
+    expect(dialog.getByLabelText("Name")).toHaveValue(later)
+    expect(dialog.getByText("Saved. What you changed meanwhile is not saved yet.")).toBeInTheDocument()
+
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(h.update).toHaveBeenLastCalledWith("s1", expect.objectContaining({ name: later }))
+    expect(h.update).toHaveBeenCalledTimes(2)
+  })
+
+  it("a schedule left alone closes once it is saved, and a refused one stays", async () => {
+    h.update.mockRejectedValueOnce(new Error("no"))
+    const dialog = await openSchedule()
+    fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "First" } })
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Update failed", expect.objectContaining({ description: "no" })))
+    expect(dialog.getByLabelText("Name")).toHaveValue("First")
+    await waitFor(() => expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled())
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+  })
+
+  it("a save nobody confirmed is not called failed, and the old name put back is sent again", async () => {
+    h.update.mockRejectedValueOnce(savedUnseen())
+    const dialog = await openSchedule()
+    fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "First" } })
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Save not confirmed", expect.objectContaining({ description: expect.stringContaining("Save again") })))
+    fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "Mornings" } })
+    await waitFor(() => expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled())
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(h.update).toHaveBeenLastCalledWith("s1", expect.objectContaining({ name: "Mornings" })))
+  })
+
+  it("a save that lands late does not close another schedule opened since", async () => {
+    const land = slowSave()
+    const dialog = await openSchedule()
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole("button", { name: "Edit schedule Every day at 09:00" }))
+    await land()
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+  })
+
+  const openWebhook = async () => {
+    h.webhooks = [webhook]
+    h.fetcher.mockResolvedValue(json({ items: [], next_cursor: null }))
+    renderTab()
+    fireEvent.click(screen.getByRole("button", { name: "Edit webhook competitor-change" }))
+    return within(await screen.findByRole("dialog"))
+  }
+  const slowWebhookSave = (answer: Record<string, unknown> = {}) => {
+    let land!: () => void
+    const gate = new Promise<void>((resolve) => { land = resolve })
+    h.updateWebhook.mockImplementationOnce(async () => { await gate; return answer })
+    return async () => { await act(async () => land()) }
+  }
+
+  it.each([
+    ["a newer name", "Later"],
+    ["the old name put back", "competitor-change"],
+  ])("a webhook stays open with %s, and the next Save sends it", async (_, later) => {
+    const land = slowWebhookSave()
+    const dialog = await openWebhook()
+    fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "First" } })
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+    fireEvent.change(dialog.getByLabelText("Name"), { target: { value: later } })
+    await land()
+
+    expect(h.updateWebhook).toHaveBeenLastCalledWith("w1", expect.objectContaining({ name: "First" }))
+    expect(dialog.getByLabelText("Name")).toHaveValue(later)
+
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(h.updateWebhook).toHaveBeenLastCalledWith("w1", expect.objectContaining({ name: later }))
+    expect(h.updateWebhook).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ["schedule", "a newer name", "Later"],
+    ["schedule", "the old name put back", "Mornings"],
+    ["webhook", "a newer name", "Later"],
+    ["webhook", "the old name put back", "competitor-change"],
+  ])("closing a %s during the save asks before it drops %s", async (kind, _, later) => {
+    const land = kind === "webhook" ? slowWebhookSave() : slowSave()
+    const dialog = await (kind === "webhook" ? openWebhook() : openSchedule())
+    const field = dialog.getByLabelText("Name")
+    fireEvent.change(field, { target: { value: "First" } })
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+    fireEvent.change(field, { target: { value: later } })
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })
+    expect(await screen.findByText("Discard the changes that are not saved yet?")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
+    await land()
+    expect(field).toBeInTheDocument()
+    expect(field).toHaveValue(later)
+  })
+
+  it("saving the rest of a webhook does not rotate its secret a second time", async () => {
+    const land = slowWebhookSave({ ...webhook, signing_secret: "sec_new" })
+    const dialog = await openWebhook()
+    fireEvent.click(dialog.getByRole("switch", { name: "Rotate signing secret" }))
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Rotate and save" }))
+    await waitFor(() => expect(h.updateWebhook).toHaveBeenCalledWith("w1", expect.objectContaining({ rotate_secret: true })))
+    fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "Later" } })
+    await land()
+
+    expect(dialog.getByLabelText("Name")).toHaveValue("Later")
+    expect(dialog.getByRole("switch", { name: "Rotate signing secret" })).not.toBeChecked()
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(h.updateWebhook.mock.calls[1][1]).not.toHaveProperty("rotate_secret")
+    expect(screen.getByText("Signing secret rotated — copy it now")).toBeInTheDocument()
+  })
 })

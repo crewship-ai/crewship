@@ -1,5 +1,7 @@
 "use client"
 
+import { useFormDraft } from "@/hooks/use-form-draft"
+
 import * as React from "react"
 import { CheckCircle2, MessageSquare, RotateCcw } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -28,7 +30,8 @@ function initials(name: string) { return name.split(/\s+/).filter(Boolean).slice
  * behind one toggle. Every write is a request; nothing shows as sent until
  * the read after it says so.
  */
-export function DocsComments({ data, nameOf, draft, notice, onCancelDraft, onWrite, onJump, active }: {
+export function DocsComments({ scope, data, nameOf, draft, notice, onCancelDraft, onWrite, onJump, active }: {
+  scope: string[]
   data: DocumentComments
   nameOf: (actor: string) => string
   draft: CommentTarget | null
@@ -44,38 +47,38 @@ export function DocsComments({ data, nameOf, draft, notice, onCancelDraft, onWri
   const resolved = threads.filter(thread => thread.root.resolved)
   const [showResolved, setShowResolved] = React.useState(false)
   return <div className="grid content-start gap-3 p-3.5">
-    {draft && data.canComment && <NewThread draft={draft} onCancel={onCancelDraft} onWrite={onWrite} />}
+    {draft && data.canComment && <NewThread scope={scope} draft={draft} onCancel={onCancelDraft} onWrite={onWrite} />}
     {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
     {open.length === 0 && !draft && <p className="flex items-start gap-2 text-sm text-muted-foreground"><MessageSquare aria-hidden className="mt-0.5 size-4 shrink-0" />
       {data.canComment ? "No open comments. Select text in the page, then choose Comment." : "No open comments."}</p>}
-    {open.map(thread => <Thread key={thread.root.id} thread={thread} data={data} nameOf={nameOf} onWrite={onWrite} onJump={onJump} active={active === thread.root.id} />)}
+    {open.map(thread => <Thread scope={scope} key={thread.root.id} thread={thread} data={data} nameOf={nameOf} onWrite={onWrite} onJump={onJump} active={active === thread.root.id} />)}
     {resolved.length > 0 && <div className="flex items-center gap-2 rounded-card border px-3 py-2 text-sm text-muted-foreground">
       <CheckCircle2 aria-hidden className="size-4" />
       <span className="flex-1">{resolved.length === 1 ? "1 resolved thread" : `${resolved.length} resolved threads`}</span>
       <Button type="button" variant="link" size="sm" className="h-auto p-0 coarse:min-h-[44px]" aria-expanded={showResolved} onClick={() => setShowResolved(value => !value)}>{showResolved ? "Hide" : "Show"}</Button>
     </div>}
-    {showResolved && resolved.map(thread => <Thread key={thread.root.id} thread={thread} data={data} nameOf={nameOf} onWrite={onWrite} onJump={onJump} active={active === thread.root.id} />)}
+    {showResolved && resolved.map(thread => <Thread scope={scope} key={thread.root.id} thread={thread} data={data} nameOf={nameOf} onWrite={onWrite} onJump={onJump} active={active === thread.root.id} />)}
     {!data.canComment && <p className="text-xs text-muted-foreground">You can read comments. Commenting needs comment access.</p>}
   </div>
 }
 
-function NewThread({ draft, onCancel, onWrite }: { draft: CommentTarget; onCancel: () => void; onWrite: (change: CommentWrite) => Promise<void> }) {
-  const [body, setBody] = React.useState("")
-  const [busy, setBusy] = React.useState(false)
+function NewThread({ scope, draft, onCancel, onWrite }: { scope: string[]; draft: CommentTarget; onCancel: () => void; onWrite: (change: CommentWrite) => Promise<void> }) {
+  const { value: body, change: setBody, busy, submit, clearIfSent } = useFormDraft(["comment", ...scope, draft.block, draft.from, draft.to, draft.quote], "")
   const [error, setError] = React.useState<string>()
-  const send = async () => {
-    if (!body.trim() || busy) return
-    setBusy(true); setError(undefined)
-    try { await onWrite({ kind: "thread", block: draft.block, from: draft.from, to: draft.to, text: body }); setBody(""); onCancel() }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
-    finally { setBusy(false) }
-  }
+  const send = () => submit(async () => {
+    if (!body.trim()) return
+    setError(undefined)
+    try {
+      await onWrite({ kind: "thread", block: draft.block, from: draft.from, to: draft.to, text: body })
+      if (clearIfSent(body)) onCancel()
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
+  })
   return <form aria-label="New comment" className="grid gap-2 rounded-card border p-3" onSubmit={event => { event.preventDefault(); void send() }}>
     <Quote text={draft.quote} />
     <Textarea aria-label="Comment" value={body} maxLength={10000} rows={3} autoFocus placeholder="Add a comment…" onChange={event => setBody(event.target.value)} />
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     <div className="flex justify-end gap-2">
-      <Button type="button" size="sm" variant="ghost" className="coarse:min-h-[44px]" onClick={onCancel}>Cancel</Button>
+      <Button type="button" size="sm" variant="ghost" className="coarse:min-h-[44px]" onClick={() => { setBody(""); onCancel() }}>Cancel</Button>
       <Button type="submit" size="sm" className="coarse:min-h-[44px]" disabled={!body.trim() || busy}>{busy ? "Sending…" : "Comment"}</Button>
     </div>
   </form>
@@ -98,23 +101,21 @@ function Remark({ comment, nameOf, reply }: { comment: DocumentComment; nameOf: 
   </div>
 }
 
-function Thread({ thread, data, nameOf, onWrite, onJump, active }: { thread: CommentThread; data: DocumentComments; nameOf: (actor: string) => string; onWrite: (change: CommentWrite) => Promise<void>; onJump: (thread: DocumentComment) => void; active: boolean }) {
+function Thread({ scope, thread, data, nameOf, onWrite, onJump, active }: { scope: string[]; thread: CommentThread; data: DocumentComments; nameOf: (actor: string) => string; onWrite: (change: CommentWrite) => Promise<void>; onJump: (thread: DocumentComment) => void; active: boolean }) {
   const { root, replies } = thread
-  const [replying, setReplying] = React.useState(false)
-  const [body, setBody] = React.useState("")
-  const [busy, setBusy] = React.useState(false)
+  const { value: body, change: setBody, busy, submit, clearIfSent } = useFormDraft(["reply", ...scope, root.id], "")
+  const [replying, setReplying] = React.useState(Boolean(body))
   const [error, setError] = React.useState<string>()
-  const run = async (change: CommentWrite, done?: () => void) => {
-    if (busy) return
-    setBusy(true); setError(undefined)
-    try { await onWrite(change); done?.() } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) } finally { setBusy(false) }
-  }
+  const run = (change: CommentWrite, done?: () => void) => submit(async () => {
+    setError(undefined)
+    try { await onWrite(change); done?.() } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
+  })
   const gone = root.status === "detached" || root.status === "collapsed"
   return <article aria-label={`Comment by ${nameOf(root.actor)}`} data-comment-thread={root.id} className={cn("grid gap-2 rounded-card border p-3", active && "border-primary", root.resolved && "opacity-75")}>
     <Quote text={root.quote ?? ""} hint={root.resolved ? "Resolved" : gone ? "Text removed" : undefined} onClick={gone ? undefined : () => onJump(root)} />
     <Remark comment={root} nameOf={nameOf} />
     {replies.map(reply => <Remark key={reply.id} comment={reply} nameOf={nameOf} reply />)}
-    {replying && <form aria-label="Reply" className="grid gap-2 pl-6" onSubmit={event => { event.preventDefault(); if (body.trim()) void run({ kind: "reply", parent: root.id, text: body }, () => { setBody(""); setReplying(false) }) }}>
+    {replying && data.canComment && !root.resolved && <form aria-label="Reply" className="grid gap-2 pl-6" onSubmit={event => { event.preventDefault(); if (body.trim()) void run({ kind: "reply", parent: root.id, text: body }, () => { if (clearIfSent(body)) setReplying(false) }) }}>
       <Textarea aria-label="Reply" value={body} maxLength={10000} rows={2} autoFocus placeholder="Reply…" onChange={event => setBody(event.target.value)} />
       <div className="flex justify-end gap-2">
         <Button type="button" size="sm" variant="ghost" className="coarse:min-h-[44px]" onClick={() => { setReplying(false); setBody("") }}>Cancel</Button>
@@ -122,7 +123,7 @@ function Thread({ thread, data, nameOf, onWrite, onJump, active }: { thread: Com
       </div>
     </form>}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-    {(data.canComment || data.canResolve) && !replying && <div className="flex justify-end gap-1">
+    {(data.canComment || data.canResolve) && (!replying || root.resolved || !data.canComment) && <div className="flex justify-end gap-1">
       {data.canComment && !root.resolved && <Button type="button" size="sm" variant="ghost" className="coarse:min-h-[44px]" onClick={() => setReplying(true)}>Reply</Button>}
       {data.canResolve && <Button type="button" size="sm" variant="ghost" className="coarse:min-h-[44px]" disabled={busy}
         onClick={() => void run({ kind: "resolve", comment: root.id, version: root.version, resolved: !root.resolved })}>

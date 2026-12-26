@@ -1,0 +1,1 @@
+- **After Stop, the next message shows at once.** In the tab where Stop was pressed, a queued message started with Send now, or a message sent from another tab, stayed hidden with its reply for about 8 seconds.

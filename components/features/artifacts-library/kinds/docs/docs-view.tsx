@@ -356,8 +356,8 @@ function DocsWorkspace(props: DocumentWorkspaceProps & { pin: VersionPin; onFram
       {discussion.canComment && !editable && view === "page" && <div className="px-3.5 pt-3.5">
         <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={startComment}>Comment on selection</Button>
       </div>}
-      <DocsComments data={discussion} nameOf={nameOf} draft={draft} notice={commentNotice} active={activeThread}
-        onCancelDraft={() => setDraft(null)} onWrite={writeComment} onJump={jumpToComment} />
+      <DocsComments scope={[workspaceId, pageId, humanId]} data={discussion} nameOf={nameOf} draft={draft} notice={commentNotice} active={activeThread}
+        onCancelDraft={() => setDraft(current => current === draft ? null : current)} onWrite={writeComment} onJump={jumpToComment} />
     </ArtifactDrawerSection>}
 
     {proposalsServed && sync.state && <>

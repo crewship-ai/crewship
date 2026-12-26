@@ -287,7 +287,7 @@ func TestVerticalServer_AdmittedCreationIsUnknownWhateverTheJournalDid(t *testin
 		}},
 	} {
 		t.Run("cancel/"+tc.name, func(t *testing.T) {
-			rig, runner, container := newPreflightRig(t, true)
+			rig, runner, container := attachPreflightRunner(t, newParallelVerticalRig(t), true)
 			runner.holdAfterGate = true
 			runner.journal = tc.journal(t, rig)
 			rig.startDispatcher()
@@ -319,7 +319,7 @@ func TestVerticalServer_AdmittedCreationIsUnknownWhateverTheJournalDid(t *testin
 			}
 		})
 		t.Run("shutdown/"+tc.name, func(t *testing.T) {
-			rig, runner, _ := newPreflightRig(t, true)
+			rig, runner, _ := attachPreflightRunner(t, newParallelVerticalRig(t), true)
 			runner.holdAfterGate = true
 			runner.journal = tc.journal(t, rig)
 			rig.startDispatcher()

@@ -117,6 +117,8 @@ func TestATrackedEditIsProved(t *testing.T) {
 	}
 	mine := []any{by("delete", author), by("insert", author)}
 	jana := []any{by("delete", "Jana"), by("insert", "Jana")}
+	moved := by("insert", "Jana") // as the engine reads a moved text
+	moved["move_name"] = "m1"
 	plain := document([]any{}, "Pay in 14 days.", run(15, ""))
 	bold := document([]any{}, "Pay in 14 days.", run(7, ""), run(2, `"bold":true`), run(6, ""))
 	const replace, rewrite = `{"find":"14","replace":"30"}`, `{"paragraph":1,"text":"Pay now."}`
@@ -157,8 +159,18 @@ func TestATrackedEditIsProved(t *testing.T) {
 		"the kinds changed round":  {"replace_text", replace, plain, document(mine, "Pay in 3014 days.", run(7, ""), run(2, `"ins":0`), run(2, `"del":1`), run(6, "")), "can't be read"},
 		"one deletion for both":    {"replace_text", replace, plain, document(mine[:1], "Pay in 3014 days.", run(7, ""), run(2, `"ins":0`), run(2, `"del":0`), run(6, "")), "can't be read"},
 		"one insertion for both":   {"replace_text", replace, plain, document(mine[1:], "Pay in 3014 days.", run(7, ""), run(2, `"ins":0`), run(2, `"del":0`), run(6, "")), "can't be read"},
-		"a mark that names none":   {"replace_text", replace, plain, document(mine, "Pay in 3014 days.", run(7, ""), run(2, `"ins":7`), run(2, `"del":0`), run(6, "")), "can't be read"},
-		"another rewritten text":   {"rewrite_paragraph", rewrite, plain, document(mine, "Pay new.Pay in 14 days.", run(8, `"ins":1`), run(15, `"del":0`)), there},
+		// Marks changed round before the edit are not its doing: the document can
+		// still be edited. Those it changes round itself are refused, whoever's.
+		"another's kinds changed round before": {"replace_text", replace, document(jana, "Pay on in 14 days.", run(4, ""), run(3, `"ins":0`), run(11, "")), document(append(slices.Clone(jana), mine...), "Pay on in 3014 days.", run(4, ""), run(3, `"ins":0`), run(3, ""), run(2, `"ins":3`), run(2, `"del":2`), run(6, "")), ""},
+		"its own kinds changed round before": {"rewrite_paragraph", `{"paragraph":0,"text":"After"}`, document(mine, "Pay on in 14 days.", run(4, ""), run(3, `"ins":0`), run(11, "")),
+			first(document(append(slices.Clone(mine), mine...), "Pay on in 14 days.", run(4, ""), run(3, `"ins":0`), run(11, "")), "AfterBefore", run(5, `"ins":3`), run(6, `"del":2`)), ""},
+		"another's insertion now names a deletion":          {"replace_text", replace, document(jana, "Pay on in 14 days.", run(4, ""), run(3, `"ins":1`), run(11, "")), document(append(slices.Clone(jana), mine...), "Pay on in 3014 days.", run(4, ""), run(3, `"ins":0`), run(3, ""), run(2, `"ins":3`), run(2, `"del":2`), run(6, "")), back},
+		"another's insertion now marked deleted":            {"replace_text", replace, document(jana, "Pay on in 14 days.", run(4, ""), run(3, `"ins":1`), run(11, "")), document(append(slices.Clone(jana), mine...), "Pay on in 3014 days.", run(4, ""), run(3, `"del":1`), run(3, ""), run(2, `"ins":3`), run(2, `"del":2`), run(6, "")), back},
+		"another's entry now of the other kind":             {"replace_text", replace, document(jana[:1], "Pay on in 14 days.", run(4, ""), run(3, `"del":0`), run(11, "")), document([]any{jana[1], mine[0], mine[1]}, "Pay on in 3014 days.", run(4, ""), run(3, `"del":0`), run(3, ""), run(2, `"ins":2`), run(2, `"del":1`), run(6, "")), back},
+		"the new text also marked another's, changed round": {"replace_text", replace, document(jana, "Pay on in 14 days.", run(4, ""), run(3, `"ins":1`), run(11, "")), document(append(slices.Clone(jana), mine...), "Pay on in 3014 days.", run(4, ""), run(3, `"ins":1`), run(3, ""), run(2, `"ins":3,"del":1`), run(2, `"del":2`), run(6, "")), there},
+		"another's moved text":                              {"replace_text", replace, document([]any{moved}, "Pay on in 14 days.", run(4, ""), run(3, `"ins":0`), run(11, "")), document([]any{moved, mine[0], mine[1]}, "Pay on in 3014 days.", run(4, ""), run(3, `"ins":0`), run(3, ""), run(2, `"ins":2`), run(2, `"del":1`), run(6, "")), ""},
+		"a mark that names none":                            {"replace_text", replace, plain, document(mine, "Pay in 3014 days.", run(7, ""), run(2, `"ins":7`), run(2, `"del":0`), run(6, "")), "can't be read"},
+		"another rewritten text":                            {"rewrite_paragraph", rewrite, plain, document(mine, "Pay new.Pay in 14 days.", run(8, `"ins":1`), run(15, `"del":0`)), there},
 	} {
 		err := verifyTracked(c.tool, json.RawMessage(c.params), author, c.base, c.result)
 		if c.problem == "" {

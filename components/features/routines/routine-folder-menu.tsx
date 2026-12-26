@@ -44,7 +44,7 @@ const TRIGGER_CLASS =
 export interface RoutineFolderMenuProps {
   folder: PanelFolder
   folders: ReadonlyMap<string, PanelFolder>
-  onCreate: (name: string, parentId?: string | null) => Promise<string | null>
+  onCreate: (name: string, parentId?: string | null) => Promise<string | { id: string } | null>
   onUpdate: (id: string, patch: RoutineFolderPatch) => Promise<string | null>
   onDelete: (id: string) => Promise<string | null>
 }
@@ -116,7 +116,7 @@ export function RoutineFolderMenu({ folder, folders, onCreate, onUpdate, onDelet
         title="New subfolder"
         description={`Goes inside ${folder.name}. Folders nest at most ${ROUTINE_FOLDER_MAX_DEPTH} levels deep.`}
         context={folder.name}
-        onCreate={(name) => onCreate(name, folder.id)}
+        onCreate={(name, madeId) => (madeId ? onUpdate(madeId, { name }) : onCreate(name, folder.id))}
       />
       <IconPickerDialog
         open={open === "icon"}

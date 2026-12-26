@@ -105,7 +105,7 @@ interface RoutinesExplorerProps {
   folders?: {
     list: PanelFolder[]
     /** A parent makes it a subfolder; resolves to a refusal message or null. */
-    onCreate?: (name: string, parentId?: string | null) => Promise<string | null>
+    onCreate?: (name: string, parentId?: string | null) => Promise<string | { id: string } | null>
     /** File routines in a folder, or out of any with null; resolves to a refusal message or null. */
     onMove?: (slugs: string[], folderId: string | null) => Promise<string | null>
     /** Rename, icon and colour, move a folder. With onCreate and onDelete it draws the folder's menu. */
@@ -481,7 +481,7 @@ function RoutinesList({
           <p className="px-4 py-6 text-center text-xs text-muted-foreground-soft">Nothing matches these filters.</p>
         )}
       </div>
-      {folders?.onCreate && <RoutineFolderDialog open={newFolderOpen} onOpenChange={setNewFolderOpen} onCreate={(name) => folders.onCreate!(name)} />}
+      {folders?.onCreate && <RoutineFolderDialog open={newFolderOpen} onOpenChange={setNewFolderOpen} onCreate={(name, madeId) => (madeId && folders.onUpdate ? folders.onUpdate(madeId, { name }) : folders.onCreate!(name))} />}
     </div>
   )
 }

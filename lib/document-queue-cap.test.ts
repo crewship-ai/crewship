@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest"
-import { DocumentStorageError, openDocumentDrafts } from "./document-queue"
+import { DocumentStorageError, DocumentStorageFull, openDocumentDrafts } from "./document-queue"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -47,5 +47,27 @@ it("rejects a cap above 128 MiB before opening private storage, and opens at 128
   expect(open).not.toHaveBeenCalled()
   const store = await openDocumentDrafts("h", "w", "p", { maxDraftBytes: 128 * 1024 * 1024 })
   expect(open).toHaveBeenCalledOnce()
+  store.close()
+})
+
+// A browser refuses the row at the put or only as the transaction ends.
+it.each([["put", "QuotaExceededError", true], ["commit", "QuotaExceededError", true], ["put", "UnknownError", false], ["commit", "UnknownError", false]] as const)("a draft refused at %s with %s: no room is %s", async (when, name, full) => {
+  vi.stubGlobal("navigator", {})
+  const refused = { name }
+  const db = { close: vi.fn(), transaction: () => {
+    const tx = { objectStore: () => ({ put: () => ({}) }), error: null as unknown, abort: vi.fn(),
+      onabort: null as null | (() => void), onerror: null as null | ((event: unknown) => void) }
+    queueMicrotask(() => { if (when === "put") tx.onerror?.({ target: { error: refused } }); else { tx.error = refused; tx.onabort?.() } })
+    return tx
+  } }
+  vi.stubGlobal("indexedDB", { open: () => {
+    const request = { result: db, onsuccess: null as null | (() => void) }
+    queueMicrotask(() => request.onsuccess?.())
+    return request
+  } })
+  const store = await openDocumentDrafts("h", "w", "p")
+  const error = await store.put({ id: "d", schema: 1, epoch: "native", attempted: false, update: "", snapshot: "x" }).catch(e => e)
+  expect(error).toBeInstanceOf(DocumentStorageError)
+  expect(error instanceof DocumentStorageFull).toBe(full)
   store.close()
 })

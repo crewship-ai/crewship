@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Clock, RotateCcw } from "lucide-react"
 import { toast } from "@/lib/toast"
 
@@ -14,6 +14,7 @@ import {
   CreateSurfaceFooter,
   CreateSurfaceHeader,
 } from "@/components/layout/create-surface"
+import { useLateEdits } from "@/hooks/use-late-edits"
 import { apiFetch } from "@/lib/api-fetch"
 import { toApiError } from "@/lib/api-error"
 import { cn } from "@/lib/utils"
@@ -160,6 +161,17 @@ function CrewDefaultCard({ workspaceId, crew, canEdit, onSaved }: {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState("")
   const [busy, setBusy] = useState(false)
+  const { sending, settled, edited } = useLateEdits({ draft })
+  // Saved, but with text typed while it was saving: that is not saved yet.
+  const [late, setLate] = useState(false)
+  // Counts openings, so a save that lands after a close leaves the next one alone.
+  const opening = useRef(0)
+  const show = (next: boolean) => {
+    opening.current++
+    settled()
+    setLate(false)
+    setOpen(next)
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -172,6 +184,9 @@ function CrewDefaultCard({ workspaceId, crew, canEdit, onSaved }: {
   }, [crew.id, ws, rev])
 
   const save = async () => {
+    if (busy) return
+    const { changed } = sending()
+    const opened = opening.current
     setBusy(true)
     try {
       const r = await apiFetch(`/api/v1/crews/${crew.id}/persona?workspace_id=${ws}`, {
@@ -181,7 +196,12 @@ function CrewDefaultCard({ workspaceId, crew, canEdit, onSaved }: {
       })
       if (!r.ok) throw await toApiError(r, `HTTP ${r.status}`)
       toast.success(`${crew.name} default saved`)
-      setOpen(false)
+      setContent(draft)
+      if (opening.current === opened) {
+        settled()
+        if (changed().length > 0) setLate(true)
+        else show(false)
+      }
       setRev((n) => n + 1)
       onSaved()
     } catch (err) {
@@ -196,7 +216,7 @@ function CrewDefaultCard({ workspaceId, crew, canEdit, onSaved }: {
       title={`Crew default · ${crew.name}`}
       concept="crews"
       action={canEdit && content !== null ? (
-        <Button variant="ghost" size="sm" onClick={() => { setDraft(content); setOpen(true) }}>Edit crew default</Button>
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setDraft(content); show(true) }}>Edit crew default</Button>
       ) : undefined}
     >
       {failed ? <CrNote tone="error">The crew default could not be loaded.</CrNote>
@@ -204,14 +224,14 @@ function CrewDefaultCard({ workspaceId, crew, canEdit, onSaved }: {
           : content.trim() === "" ? <CrNote>No crew default yet. Agents without their own instructions use the built-in default.</CrNote>
             : <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words border-t border-border px-4 py-3 font-mono text-label text-muted-foreground">{content}</pre>}
 
-      <CreateSurface open={open} onOpenChange={setOpen} size="md" dirty={draft !== content} discardLabel="this crew default" onSubmit={() => void save()}>
-        <CreateSurfaceHeader concept="crews" context={crew.name} title="Crew default instructions" description="Every agent of this crew reads these unless it has its own." onClose={() => setOpen(false)} />
+      <CreateSurface open={open} onOpenChange={show} size="md" dirty={edited || draft !== content} discardLabel="this crew default" onSubmit={() => void save()}>
+        <CreateSurfaceHeader concept="crews" context={crew.name} title="Crew default instructions" description="Every agent of this crew reads these unless it has its own." onClose={() => show(false)} />
         <CreateSurfaceBody>
           <CreateSurfaceField label="Instructions" htmlFor="crew-default-persona">
             <textarea id="crew-default-persona" aria-label="Crew default instructions" rows={10} spellCheck={false} className={cn(FIELD, "h-auto")} value={draft} onChange={(e) => setDraft(e.target.value)} />
           </CreateSurfaceField>
         </CreateSurfaceBody>
-        <CreateSurfaceFooter onCancel={() => setOpen(false)} primaryLabel="Save crew default" busy={busy} onPrimary={() => void save()} />
+        <CreateSurfaceFooter hint={late ? "Saved. What you changed meanwhile is not saved yet." : undefined} onCancel={() => show(false)} primaryLabel="Save crew default" busy={busy} onPrimary={() => void save()} />
       </CreateSurface>
     </CrCard>
   )

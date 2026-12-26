@@ -5,6 +5,7 @@ import { useSessionSafe } from "@/hooks/use-auth"
 import { createScheduleRequest } from "@/lib/create-schedule-request"
 import { apiFetch } from "@/lib/api-fetch"
 import { toApiError } from "@/lib/api-error"
+import { readAnswer, savedUnseen } from "@/lib/uncertain-write"
 import { fetchAllRoutinePages } from "@/lib/routine-list"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
 
@@ -191,8 +192,9 @@ export function usePipelineSchedules(workspaceId: string | null | undefined) {
       if (!res.ok) {
         throw await toApiError(res, `update schedule failed: HTTP ${res.status}`)
       }
-      const out: PipelineSchedule = await res.json()
+      const out = await readAnswer<PipelineSchedule>(res)
       if (activeRefresh.current === refresh) await refresh()
+      if (!out) throw savedUnseen()
       return out
     },
     [workspaceId, refresh],

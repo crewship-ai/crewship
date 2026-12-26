@@ -117,6 +117,8 @@ func decided(document []byte, earlier waiting, author string, accept bool) (map[
 			delete(props, name)
 			return true, true
 		}
+		// With its whole entry, so that one this edit gave another entry or kind
+		// differs from the document there was; one that was wrong before does not.
 		props[name] = list[i]
 		return true, false
 	}

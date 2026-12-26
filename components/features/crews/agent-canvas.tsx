@@ -34,7 +34,7 @@ import {
   usePatchEntity,
 } from "./canvas-base"
 import { OverviewTab } from "./agent-canvas-tabs/overview-tab"
-import { CreateAgentDialog } from "./create-agent/create-agent-dialog"
+import { AgentPageForm } from "./create-agent/agent-page-form"
 import { AgentOverview } from "./workspace-overview"
 import { AgentMemoryCards } from "./agent-memory"
 import { TeammateMessages } from "./agent-teammate-messages"
@@ -322,15 +322,19 @@ export function AgentCanvas({
   const hireReason = latestHireReason(agent.hire_reason)
   const crewName = agent.crew?.name ?? null
   const tool = TOOL_ACCESS_LABEL[agent.tool_profile]
-  const editorKey = `${agent.id}:${agent.updated_at}`
   const editorProps = {
     workspaceId,
-    open: true,
-    onOpenChange: () => {},
     defaultCrewSlug: agent.crew?.slug ?? null,
     crews,
     agent,
-    onCreated: (slug: string) => { onAgentChanged(slug); void fetchAgent(); setRevision((n) => n + 1) },
+    onCreated: (slug: string) => {
+      // The record takes its new slug before the address does, so the page knows
+      // it for the same agent. The new address reads it again by itself.
+      if (slug !== agent.slug) setAgent({ ...agent, slug })
+      onAgentChanged(slug)
+      if (slug === agentSlug) void fetchAgent()
+      setRevision((n) => n + 1)
+    },
   }
 
   return (
@@ -437,7 +441,7 @@ export function AgentCanvas({
           ))}
           {tab === "persona" && (
             <>
-              <CreateAgentDialog key={`persona:${editorKey}:${personaRev}`} {...editorProps} inlineSections={["instructions", "chat"]} inlineLabel="Instructions" />
+              <AgentPageForm key={`persona:${agent.id}:${personaRev}`} {...editorProps} inlineSections={["instructions", "chat"]} inlineLabel="Instructions" />
               <AgentInstructionsExtras
                 workspaceId={workspaceId}
                 agentId={agent.id}
@@ -451,7 +455,7 @@ export function AgentCanvas({
           )}
           {tab === "model" && (
             <>
-              <CreateAgentDialog key={`model:${editorKey}`} {...editorProps} inlineSections={["model", "access"]} inlineLabel="Model and limits" />
+              <AgentPageForm key={`model:${agent.id}`} {...editorProps} inlineSections={["model", "access"]} inlineLabel="Model and limits" />
               <RoutinesMovedNote />
             </>
           )}
@@ -493,7 +497,7 @@ export function AgentCanvas({
           )}
           {tab === "settings" && (
             <>
-              <CreateAgentDialog key={`identity:${editorKey}`} {...editorProps} inlineSections={["identity"]} inlineLabel="Identity" />
+              <AgentPageForm key={`identity:${agent.id}`} {...editorProps} inlineSections={["identity"]} inlineLabel="Identity" />
               <AgentCommandLine agent={agent} />
               {canDelete && (
                 <CrCard title="Danger zone" concept="settings">

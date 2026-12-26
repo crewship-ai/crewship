@@ -40,6 +40,17 @@ export class NativeSaveError extends Error {
 /** After an edit that cannot be saved soon (offline, a save still on its way, a refused save), the
  * draft is written to this browser this long after the last change, not only when a save is tried. */
 export const LOCAL_CAPTURE_MS = 1000
+/** With a healthy server the draft is copied to this browser as well, as often as the document is cheap to
+ * export: the editor stands still meanwhile. An export up to QUICK_EXPORT_MS is copied LOCAL_CAPTURE_MS after
+ * the last change, one up to SLOW_EXPORT_MS later, and a slower one only when no save can carry the change. */
+const QUICK_EXPORT_MS = 150, SLOW_EXPORT_MS = 1000
+export const SLOWER_CAPTURE_MS = 3000
+/** Somebody who types without a pause gets a copy this long after the first change that has none. */
+export const MAX_UNCOPIED_MS = 5000, SLOWER_MAX_UNCOPIED_MS = 10_000
+/** Until an export was timed, the size of the opened document says how often. */
+const QUICK_DOCUMENT_BYTES = 1 << 20
+/** An agent's version waits this long for a copy being made, then goes first: a large workbook may take minutes to export. */
+export const COPY_WAIT_MS = 3000
 export interface NativeSaveState {
   /** `revoked` is terminal: read access was removed and a journal purge was requested (best effort, not awaited). */
   phase: "idle" | "dirty" | "saving" | "saved" | "draft" | "uncertain" | "read-only" | "stopped" | "revoked"
@@ -99,6 +110,9 @@ export interface SingleEditorSaveOptions {
   /** Whether every edit so far is in this browser's draft journal (or saved): only then is the work kept
    * here when the page closes. Called when that changes. */
   onKept?(kept: boolean): void
+  /** Unsaved work this browser refused to keep, for want of room or otherwise; undefined once it keeps it or it
+   * is saved. Called when that changes, so not with every edit in between. */
+  onCopyRefused?(why: "full" | "failed" | undefined): void
   /** A workbook Sheet (the file is the document): its format as opened. */
   format?: NativeFileFormat
   /** Local steps (draft journal, write retirement) and each status poll of an unconfirmed save. */
@@ -113,7 +127,7 @@ export interface SingleEditorSaveOptions {
 }
 /** Upload progress of one save request: body bytes sent so far, and the body's size. */
 export type SaveProgress = (sent: number, total: number) => void
-interface Prepared { longBudget?: boolean; slowRetry?: boolean; timedOut?: boolean; draft: NativeSaveRequest; epoch: number; sequence: number; nativeState?: string; captureId?: string; requestId?: string; /** rebaseBase calls seen when the snapshot was asked for. */ rebases?: number; /** Phase timings, only while save tracing is turned on. */ trace?: SaveTraceRun }
+interface Prepared { /** Browser storage had no room for this capture: it is sent from memory. */ unkept?: boolean; longBudget?: boolean; slowRetry?: boolean; timedOut?: boolean; draft: NativeSaveRequest; epoch: number; sequence: number; nativeState?: string; captureId?: string; requestId?: string; /** rebaseBase calls seen when the snapshot was asked for. */ rebases?: number; /** Phase timings, only while save tracing is turned on. */ trace?: SaveTraceRun }
 
 const REALTIME_PUBLICATION_TIMEOUT_MS = 60_000
 const MIN_PUBLICATION_TIMEOUT_MS = 15_000
@@ -140,6 +154,11 @@ export function serverDeadlineMs(bytes: number): number { return MIN_PUBLICATION
 export const MAX_PROGRESS_DEADLINE_MS = 10 * 60_000
 const MAX_WORKBOOK_TRANSFER_MS = 15 * 60_000
 const WORKBOOK_STALL_MS = 2 * 60_000
+/** Browser storage refused the draft and its work is still not saved: tried again after these waits, the last
+ * one repeating, until it takes the draft or the server has the work. Each try exports the document. */
+export const STORAGE_RETRY_MS = [15_000, 30_000, 60_000]
+/** The browser answered that it has no room: this draft is not written, also not later. */
+const noRoom = (error: unknown) => error instanceof Error && error.name === "QuotaExceededError"
 const WORKER_BUSY_BACKOFF_MS = [250, 500, 1_000, 2_000, 2_000, 2_000, 2_000, 2_000]
 const RECONCILE_BACKOFF_MS = [2_000, 10_000, 30_000, 60_000]
 /** Waits while the server prepares its engine: at least its Retry-After, growing to a minute, never a storm. */
@@ -211,6 +230,15 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // The editor moved on to a merged version with work still unsaved. A copy made on the version before
   // lacks the other author's change: it does not count as kept until one on the merged version replaces it.
   let copyOutdated = false
+  // How long the last export took, and when the first change without a copy was made (or its copy last tried).
+  let exportMs: number | undefined, uncopiedSince = 0
+  // The last capture handed to the journal, written, refused or still waiting for either, and how many edits it held.
+  let capturedRevision: string | undefined, capturedEdits = 0
+  let copyRefused: "full" | "failed" | undefined, refusedReported: typeof copyRefused
+  // The last row written. A save sent without a copy leaves an older row behind, whose work the server then has too.
+  let row: { draft: NativeDraft; sequence: number } | undefined
+  let storageTimer: ReturnType<typeof setTimeout> | undefined, storageRetries = 0
+  let copying: Promise<void> | undefined, dropCopy: (() => void) | undefined, copyAgain = false
   // One automatic retry per failed row retirement (#4852); reset by any
   // retirement that succeeds. A retry that fails again stays visible.
   let retirementRetried = false
@@ -222,7 +250,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   let largeDocument = false
   const emit = (phase: NativeSaveState["phase"], reason?: string) => {
     if (!active && phase !== "stopped" && phase !== "revoked") return
-    if (phase === "saved" && !dirty) notStored = copyOutdated = false
+    if (phase === "saved" && !dirty) { notStored = copyOutdated = false; keptEdits = edits }
     lastState = { phase, dirty, ...(reason ? { reason } : {}), ...(reason === "fidelity_loss" && refusedParts ? { parts: refusedParts.map(p => ({ ...p })) } : {}) }
     try { options.onState({ ...lastState }) } catch { /* UI observers cannot alter persistence or privacy fences. */ }
     notifyStateWaiters()
@@ -231,31 +259,127 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // Called only when it changes: every edit is saved, or in a durable row of the journal.
   function reportKept() {
     const kept = !dirty || keptEdits >= edits && !copyOutdated
+    const refused = kept ? undefined : copyRefused
+    if (active && refused !== refusedReported) {
+      refusedReported = refused
+      try { options.onCopyRefused?.(refused) } catch { /* As below. */ }
+    }
     if (kept === keptReported || !active) return
     keptReported = kept
     try { options.onKept?.(kept) } catch { /* A display observer cannot change persistence. */ }
   }
-  // D12: an edit no save will carry soon is written to the journal shortly after it, so a closed or
-  // reloaded page still offers it. Only a capture: nothing is sent from here.
-  function keepSoon(delay = options.localCaptureMs ?? LOCAL_CAPTURE_MS) {
+  // D12: an edit no save will carry soon (offline, refused, a save still on its way).
+  // Only publication waits for the preceding package checkpoint. Keep
+  // the original ticket live while later edits get their own local copy.
+  // Worker backoff already uses the idle timer for local capture.
+  const noSaveSoon = () => offline || notStored || copyOutdated || (options.adoptMerged
+    ? !pending?.waitingForWorker && Boolean(pending || unconfirmed || blocked === "merge_adoption" || blocked === "head_range_conflict")
+    : Boolean(pending || unconfirmed || blocked && blocked !== "storage"))
+  const needsCopy = () => active && writable && !held && !replaying && dirty && (keptEdits < edits || copyOutdated)
+  function exportPace(): "quick" | "slower" | "slow" {
+    if (exportMs !== undefined) return exportMs <= QUICK_EXPORT_MS ? "quick" : exportMs <= SLOW_EXPORT_MS ? "slower" : "slow"
+    const bytes = options.loaded?.bytes.byteLength
+    return bytes === undefined ? "slower" : bytes < QUICK_DOCUMENT_BYTES ? "quick" : bytes <= LARGE_DOCUMENT_BYTES ? "slower" : "slow"
+  }
+  // An edit is written to the journal shortly after it, so a closed, crashed or reloaded page still
+  // offers it. Only a capture: nothing is sent from here.
+  function keepSoon(delay?: number) {
     clearTimeout(localTimer); localTimer = undefined
-    // Only publication waits for the preceding package checkpoint. Keep
-    // the original ticket live while later edits get their own local copy.
-    // Worker backoff already uses the idle timer for local capture.
-    const needsCopy = () => active && writable && !held && dirty && (keptEdits < edits || copyOutdated)
-      && (!options.adoptMerged || offline || notStored || copyOutdated || !pending?.waitingForWorker && (pending || unconfirmed || blocked === "merge_adoption" || blocked === "head_range_conflict"))
-    if (!offline && !notStored && !copyOutdated && !pending && !unconfirmed && !(blocked && blocked !== "storage")) return
-    if (!needsCopy()) return
+    const pace = exportPace()
+    if (!needsCopy() || pace === "slow" && !noSaveSoon()) return
+    if (delay === undefined) {
+      delay = options.localCaptureMs ?? LOCAL_CAPTURE_MS
+      if (pace === "slower" && !noSaveSoon()) delay = Math.max(delay, SLOWER_CAPTURE_MS)
+      // Every change puts the copy off, so typing without a pause needs a limit.
+      if (pace !== "slow") delay = Math.min(delay, Math.max(0, uncopiedSince + (pace === "quick" ? MAX_UNCOPIED_MS : SLOWER_MAX_UNCOPIED_MS) - Date.now()))
+    }
     localTimer = setTimeout(() => {
       localTimer = undefined
-      if (needsCopy()) void save(undefined, undefined, false, true).catch(() => {})
+      if (!needsCopy()) return
+      // Counted from this try: storage that refuses is not asked again at every key.
+      uncopiedSince = Date.now()
+      if (noSaveSoon()) void save(undefined, undefined, false, true).catch(() => {})
+      else if (exportPace() !== "slow") copyAside()
     }, delay)
+  }
+  // The copy made while saving works. It leaves the autosave, its timer and the shown state alone; when it
+  // fails, the change only does not count as kept, and the save that follows reports what is wrong.
+  function copyAside() {
+    if (copying) { copyAgain = true; return }
+    // Numbered when queued, as every capture: the journal keeps the newest.
+    const sequence = ++nextPreparation
+    let captureId: string | undefined, dropped = false, started: number | undefined, end!: () => void
+    const gone = new Promise<void>(resolve => { end = resolve })
+    const giveBack = () => { const id = captureId; captureId = undefined; discardCapture(id) }
+    async function copy() {
+      if (dropped || !needsCopy()) return
+      const epoch = edits, rebasesAsked = rebases, asked = started = Date.now()
+      // An export the editor refuses in the end took its time as well.
+      // Once dropped it was counted already, and later exports were timed since.
+      const snapshot = await options.engine.snapshot(lifetime.signal).finally(() => { if (!dropped) exportMs = Date.now() - asked })
+      captureId = snapshot.captureId
+      if (dropped) { giveBack(); return }
+      // Another author's change is going into the editor, or did meanwhile: what follows it copies again.
+      if (!active || !writable || replaying || rebasesAsked !== rebases || !beforeHeldInput(snapshot.revision)) return
+      const proven = heldInput() && hasWorkBeforeHold(snapshot.revision) ? heldAt : epoch
+      const bytes = await exportedBytes(snapshot.bytes)
+      if (!active || dropped || replaying || rebasesAsked !== rebases || bytes.byteLength > (workbook ? MAX_WORKBOOK_BYTES : MAX_NATIVE_BYTES)) return
+      const draft = draftOf(snapshot, bytes)
+      if (!validNativeDraft(draft)) return
+      captured(draft, proven)
+      await persistDraft(draft, sequence)
+      if (dropped) return
+      durable(draft, proven, rebasesAsked, asked)
+      // There is space again: the save that waits for it need not wait for its next try.
+      if (storageTimer !== undefined && timer === undefined) scheduleIfNeeded()
+    }
+    // The export itself is not cancelled: the editor answers it later, and that answer is only given back.
+    dropCopy = () => {
+      dropped = true
+      if (started !== undefined) exportMs = Math.max(exportMs ?? 0, Date.now() - started)
+      giveBack(); end()
+    }
+    preparations = copying = preparations.then(() => Promise.race([copy().catch(reportKept), gone])).finally(() => {
+      copying = dropCopy = undefined
+      giveBack()
+      if (copyAgain) { copyAgain = false; keepSoon() }
+    })
+  }
+  // A Sheet's engine export is indented JSON (80 MB for a large workbook); the compact form
+  // is what is hashed, validated, kept as a draft and sent, so both sides hash the same bytes.
+  // A workbook file is kept exactly as the editor wrote it.
+  async function exportedBytes(bytes: Uint8Array): Promise<Uint8Array> {
+    return !workbook && options.applicationId === "gridcraft" && bytes.byteLength > (1 << 20) ? await compactNativeJson(bytes, lifetime.signal) : bytes.slice()
+  }
+  function draftOf(snapshot: Awaited<ReturnType<SingleEditorSaveOptions["engine"]["snapshot"]>>, bytes: Uint8Array): NativeDraft {
+    // The cells the person changed: the editor's own list since its checkpoint and, for a restored
+    // draft, what that draft changed before (counted from its own version when that is older).
+    const touched = carried ? unionTouched(carried.touched, snapshot.touched ?? "unknown") : snapshot.touched
+    const touchedBase = carried && touched !== undefined && BigInt(carried.base) < BigInt(baseVersion) ? carried.base : undefined
+    return { applicationId: options.applicationId, enginePin: options.enginePin, sessionId: options.sessionId, generation: options.generation, baseVersion, editorRevision: snapshot.editorRevision, bytes, ...(workbook ? { format: snapshot.format ?? options.format, ...(touched !== undefined ? { touched } : {}), ...(touchedBase ? { touchedBase } : {}) } : {}) }
+  }
+  // `draft`, asked for at `started` with the first `proven` edits in it, is in a row of the journal.
+  function durable(draft: NativeDraft, proven: number, rebasesAsked: number, started: number) {
+    // A write begun before the editor moved to another version proves nothing about that one.
+    if (rebasesAsked === rebases) {
+      // GridCraft named this very revision once more meanwhile: it is no newer change.
+      if (workbook && !held && lastRevision === draft.editorRevision) proven = edits
+      keptEdits = Math.max(keptEdits, proven); copyOutdated = false
+      if (keptEdits < edits) uncopiedSince = started
+    }
+    reportKept()
+  }
+  // `draft` is about to be written. Named once more by GridCraft, before or after the browser took or refused it,
+  // its revision is no newer change.
+  function captured(draft: NativeDraft, proven: number) {
+    if (workbook && !held && lastRevision === draft.editorRevision) proven = edits
+    capturedEdits = Math.max(capturedEdits, proven); capturedRevision = draft.editorRevision
   }
   // Set once read access is gone; every later refusal names it (#4721).
   let readRevoked = false
   const stop = (phase: "stopped" | "revoked" = "stopped") => {
     if (!active) return
-    active = false; clearTimeout(timer); clearTimeout(reconcileTimer); clearTimeout(localTimer); lifetime.abort(); pending?.abort.abort()
+    active = false; stopAutosave(); clearTimeout(reconcileTimer); clearTimeout(localTimer); clearTimeout(storageTimer); lifetime.abort(); pending?.abort.abort()
     latest = undefined; unconfirmed = undefined; confirmed = undefined; owedReceipt = undefined
     if (phase === "revoked") emit("revoked", "read_revoked"); else emit("stopped")
   }
@@ -278,14 +402,30 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     || options.applicationId === "gridcraft" && sheetOrder(revision) >= sheetOrder(heldRevision))
   const beforeHeldInput = (revision: string | undefined) => !heldInput() || revision !== undefined && (revision === heldRevision
     || options.applicationId === "gridcraft" && firstHeldRevision !== undefined && sheetOrder(revision) < sheetOrder(firstHeldRevision))
+  function stopAutosave() { clearTimeout(timer); timer = undefined }
   function schedule() {
-    clearTimeout(timer)
+    stopAutosave()
     const token = ++nextAutosave
     if (active && !held && !replaying) {
       timer = setTimeout(() => {
+        timer = undefined
         if (token === nextAutosave) void save(undefined, token, false, Boolean(pending?.retryingBusy))
       }, largeDocument ? Math.max(idleMs, LARGE_DOCUMENT_IDLE_MS) : idleMs)
     }
+  }
+  // What could not be sent either (a refusal, a conflict, a lost answer) still wants its copy, and space
+  // can come back with nobody typing. An edit's own autosave comes first and starts this wait anew.
+  function retryStorage() {
+    clearTimeout(storageTimer)
+    if (!active || !writable) return
+    storageTimer = setTimeout(() => {
+      storageTimer = undefined
+      if (!active || !writable || !dirty) return
+      // Each of these goes on by itself once it ends, and may not have needed this try.
+      if (held || replaying || timer !== undefined || preparingCount > 0) { retryStorage(); return }
+      storageRetries++
+      void save(undefined, ++nextAutosave).catch(() => {})
+    }, STORAGE_RETRY_MS[Math.min(storageRetries, STORAGE_RETRY_MS.length - 1)])
   }
   // A local storage fence is retried: the next capture either persists (which
   // lifts it) or fails visibly again. Server and authority fences never are.
@@ -337,7 +477,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         rebases++
         if (adopted.dirty || edits !== epoch) { copyOutdated = true; keepSoon(0) }
         // Retirement is scoped to the old submitted row; never erase a newer draft.
-        await confirmRow(attempt.draft)
+        await retireRow(attempt)
         if (!active || !writable) return
         owedReceipt = undefined
         retirementRetried = false
@@ -372,7 +512,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     if (!receipt.unchanged) stored(attempt)
     keepLocalFor = undefined
     unconfirmed = undefined
-    try { await confirmRow(attempt.draft) } catch {
+    try { await retireRow(attempt) } catch {
       // The server committed exactly these bytes; only the local recovery row
       // could not be retired (e.g. an IDB deadline that fired late after a
       // main-thread stall, or a journal that never answered). Keep the row,
@@ -419,6 +559,12 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     })
   }
   const confirmRow = (draft: NativeDraft) => journalStep(() => options.journal.confirm(draft))
+  // The server has this capture. Sent without a copy, it holds what an older row of this editor holds;
+  // left there, that row would be offered over the newer saved work. A newer row stays.
+  async function retireRow(attempt: Prepared) {
+    if (!attempt.unkept) { await confirmRow(attempt.draft); if (row?.sequence === attempt.sequence) row = undefined }
+    else if (row && row.sequence <= attempt.sequence) { const { draft } = row; await confirmRow(draft); if (row?.draft === draft) row = undefined }
+  }
   // Whether nothing newer than `attempt` was captured or edited since it was prepared.
   const newerThan = (attempt: Prepared) => {
     // GridCraft can report the revision of a just-exported workbook after
@@ -643,6 +789,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       unsettledWrites.add(sequence)
       void write.then(() => {
         if (sequence > lastPersistedSequence) lastPersistedSequence = sequence
+        row = { draft, sequence }; copyRefused = undefined
         // Storage answered durably again: an earlier failed row retirement must
         // not stop every later save while the lease is held (#4852).
         if (blocked === "storage") blocked = undefined
@@ -651,7 +798,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       if (sequence > lastPersistedSequence) lastPersistedSequence = sequence
       if (blocked === "storage") blocked = undefined
     })
-    draftWrites = writing.catch(() => {})
+    draftWrites = writing.catch(error => { copyRefused = noRoom(error) ? "full" : "failed" })
     return writing
   }
   function save(requestId?: string, autosaveToken?: number, hostFlush = false, localOnly = false, catchUpTo?: string): Promise<void> {
@@ -664,7 +811,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     if (requestId !== undefined && (typeof requestId !== "string" || !requestId || requestId.length > 128 || requestId.includes("\0"))) return Promise.reject(new Error("invalid_native_save_ticket"))
     if (manual && manualCount >= 4) return Promise.reject(new Error("native_save_backpressure"))
     if (manual) manualCount++
-    clearTimeout(timer)
+    stopAutosave()
     preparingCount++
     let captureId: string | undefined
     // GridCraft's merge and exact ACK both replace the package behind an export.
@@ -684,16 +831,14 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       try {
         const trace = saveTraceEnabled() ? new SaveTraceRun(options.adoptMerged ? "realtime" : "single-editor") : undefined
         const timed = <T,>(key: Parameters<SaveTraceRun["phase"]>[0], step: () => Promise<T>) => trace ? trace.phase(key, step) : step()
-        const snapshot = await timed("exportMs", () => options.engine.snapshot(lifetime.signal, requestId))
+        const started = Date.now()
+        const snapshot = await timed("exportMs", () => options.engine.snapshot(lifetime.signal, requestId)).finally(() => { exportMs = Date.now() - started })
         captureId = snapshot.captureId
         if (!active || !beforeHeldInput(snapshot.revision)) return
         // Taken before the other author's change was replayed: neither kept nor sent; a fresh capture follows.
         if (rebasesAsked !== rebases) { lastFailedPreparation = sequence; scheduleIfNeeded(); return }
         const proven = heldInput() && hasWorkBeforeHold(snapshot.revision) ? heldAt : epoch
-        // A Sheet's engine export is indented JSON (80 MB for a large workbook); the compact form
-        // is what is hashed, validated, kept as a draft and sent, so both sides hash the same bytes.
-        // A workbook file is kept exactly as the editor wrote it.
-        const exported = !workbook && options.applicationId === "gridcraft" && snapshot.bytes.byteLength > (1 << 20) ? await compactNativeJson(snapshot.bytes, lifetime.signal) : snapshot.bytes.slice()
+        const exported = await exportedBytes(snapshot.bytes)
         if (!active) return
         // Past the stored-document limit nothing can be saved: say so (the work stays in the editor)
         // instead of failing as an anonymous snapshot error. Large documents also wait longer to autosave.
@@ -703,18 +848,29 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
           emit(writable ? "draft" : "read-only", "document_too_large")
           return
         }
-        // The cells the person changed: the editor's own list since its checkpoint and, for a restored
-        // draft, what that draft changed before (counted from its own version when that is older).
-        const touched = carried ? unionTouched(carried.touched, snapshot.touched ?? "unknown") : snapshot.touched
-        const touchedBase = carried && touched !== undefined && BigInt(carried.base) < BigInt(baseVersion) ? carried.base : undefined
-        const draft: NativeDraft = { applicationId: options.applicationId, enginePin: options.enginePin, sessionId: options.sessionId, generation: options.generation, baseVersion, editorRevision: snapshot.editorRevision, bytes: exported, ...(workbook ? { format: snapshot.format ?? options.format, ...(touched !== undefined ? { touched } : {}), ...(touchedBase ? { touchedBase } : {}) } : {}) }
+        const draft = draftOf(snapshot, exported)
         if (!validNativeDraft(draft)) throw new Error("invalid_native_snapshot")
         stage = "storage"
         if (trace) trace.trace.bytes = exported.byteLength
-        await timed("localWriteMs", () => persistDraft(draft, sequence))
-        // A write begun before the editor moved to another version proves nothing about that one.
-        if (rebasesAsked === rebases) { keptEdits = Math.max(keptEdits, proven); copyOutdated = false }
-        reportKept()
+        captured(draft, proven)
+        let unkept = false
+        try { await timed("localWriteMs", () => persistDraft(draft, sequence)) } catch (error) {
+          // The work is then in this page only. The server is the safer place for it, so the save goes on from
+          // memory: its attempt id, and the question to the server after a lost answer, are kept there as well.
+          // Where the draft itself is what counts (a hand-over, a hold, a copy), a refusal stays a failure.
+          // So does every other failure: a journal that never answered can still write this row later, and one
+          // that was closed may be closed because the person signed out.
+          if (localOnly || hostFlush || !writable || !noRoom(error)) throw error
+          unkept = true
+        }
+        if (unkept) {
+          // A row that could not be removed waited for storage; it must not hold up the work that came after it.
+          if (blocked === "storage") blocked = undefined
+          reportKept(); retryStorage()
+        } else {
+          durable(draft, proven, rebasesAsked, started)
+          clearTimeout(storageTimer); storageTimer = undefined; storageRetries = 0
+        }
         if (!active) return
         stage = "engine"
         if (!workbook) await options.engine.validate!({ ...draft, bytes: draft.bytes.slice() }, lifetime.signal)
@@ -726,11 +882,13 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         // Word's engine identity, and a workbook file's editor revision (its file is not the stored one byte for byte).
         const nativeState = (options.applicationId === "wordcraft" || workbook) && typeof snapshot.nativeState === "string" && snapshot.nativeState.length > 0 && snapshot.nativeState.length <= 256 && !snapshot.nativeState.includes("\0") ? snapshot.nativeState : undefined
         if (rebasesAsked !== rebases) { lastFailedPreparation = sequence; scheduleIfNeeded(); return }
-        latest = { nativeState, requestId, captureId: snapshot.captureId, draft: { ...draft, workspaceId: options.workspaceId, pageId: options.pageId, contentHash, ...(!workbook && snapshot.touched !== undefined ? { touched: snapshot.touched } : {}) }, epoch, sequence, rebases: rebasesAsked, ...(trace ? { trace } : {}) }
+        latest = { nativeState, requestId, captureId: snapshot.captureId, draft: { ...draft, workspaceId: options.workspaceId, pageId: options.pageId, contentHash, ...(!workbook && snapshot.touched !== undefined ? { touched: snapshot.touched } : {}) }, epoch, sequence, rebases: rebasesAsked, ...(unkept ? { unkept } : {}), ...(trace ? { trace } : {}) }
         return latest
-      } catch {
-        lastFailedPreparation = sequence
+      } catch (error) {
+        // Without room only the copy is missing: whether there is newer work, the edits tell.
+        if (!noRoom(error)) lastFailedPreparation = sequence
         if (active) emit(writable ? "draft" : "read-only", stage)
+        if (stage === "storage") retryStorage()
       }
     }
     function prepare() {
@@ -791,7 +949,11 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
           break
         }
         attempt = { ...attempt, draft: { ...attempt.draft, baseVersion } }
-        try { await persistDraft(attempt.draft, attempt.sequence) } catch { emit("draft", "storage"); if (manual) throw new Error("storage"); return }
+        // The row then still names the version before; the attempt itself is sent from memory.
+        try { await persistDraft(attempt.draft, attempt.sequence) } catch (error) {
+          if (hostFlush || !noRoom(error)) { emit("draft", "storage"); if (manual) throw new Error("storage"); return }
+          attempt = { ...attempt, unkept: true }; reportKept(); retryStorage()
+        }
         if (latest?.sequence === attempt.sequence) latest = attempt
         // Another manual operation may have started while this journal write
         // awaited storage. Repeat both the transport fence and base sampling.
@@ -812,7 +974,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         : baseline.nativeState === attempt.nativeState)
       if (catchUpTo === undefined && baseline && unchanged && sameState && baseline.version === baseVersion) {
         const confirmation: NativeSaveReceipt | undefined = explicit ? { ...unsent(attempt.draft), baseVersion: baseline.version, version: baseline.version, durability: "node", issuedBy: "crewship", phase: "committed", candidateHash: attempt.draft.contentHash, unchanged: true } : undefined
-        try { await confirmRow(attempt.draft) } catch {
+        try { await retireRow(attempt) } catch {
           // The bytes are committed; only their row stayed. Retry once by
           // itself, as after a failed retirement in settle, instead of waiting
           // for the next edit, Ctrl+S or flush (#4852). A press is owed its ACK
@@ -921,7 +1083,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     // A save already sent may have committed; its reply is abandoned here, so
     // keep it as the unconfirmed attempt for proveLost to reconcile.
     if (pending && !pending.waitingForWorker && !unconfirmed) unconfirmed = pending.attempt
-    writable = false; blocked = "write_revoked"; clearTimeout(timer); clearTimeout(reconcileTimer); pending?.abort.abort()
+    writable = false; blocked = "write_revoked"; stopAutosave(); clearTimeout(reconcileTimer); pending?.abort.abort()
     const sequence = nextPreparation + 1, heldEdits = held ? heldAt : undefined
     writeRetirement = new Promise<boolean>(resolve => {
       let finished = false
@@ -957,7 +1119,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       const receipt: unknown = raw && typeof raw === "object" ? { ...raw } : raw
       if (!active || unconfirmed !== attempt || !validReceipt(receipt, attempt, Boolean(options.adoptMerged && attempt.draft.attemptId))) return
       unconfirmed = undefined
-      await confirmRow(attempt.draft)
+      await retireRow(attempt)
       const capture = latest?.draft
       if (active && capture && capture !== attempt.draft && capture.contentHash === attempt.draft.contentHash) await confirmRow(capture)
     } catch (error) {
@@ -1007,6 +1169,14 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       if (!active) return
       if (held) firstHeldRevision ??= revision
       lastRevision = revision
+      // GridCraft can name a revision again that is saved, copied, refused or being copied right now: no new change,
+      // so nothing shown and no timer moves. A change of the person always has a revision of its own.
+      if (workbook && !held && revision !== undefined && revision === capturedRevision && capturedEdits >= edits) {
+        if (timer === undefined && storageTimer === undefined) scheduleIfNeeded()
+        return
+      }
+      const copied = keptEdits >= edits
+      if (copied) uncopiedSince = Date.now()
       edits++; dirty = true
       if (writable && (blocked === "server_timeout" || blocked === "too_many_ranges" || blocked === "head_range_conflict" || blocked === "merge_adoption")) emit("draft", blocked)
       else if (writable && pending && lastState.reason === "slow_server" && !pending.waitingForWorker) emit("saving", "slow_server")
@@ -1020,12 +1190,26 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       offline = down
       if (down) keepSoon(0)
     },
+    /** A save is being prepared, on its way, refused or unconfirmed: the save base cannot move to another version
+     * now. Work that waits for its save, copied to this browser or not, is no save. */
+    saveUnsettled(): boolean { return preparingCount > 0 || manualCount > 0 || held || replaying || pending !== undefined || unconfirmed !== undefined || blocked !== undefined },
+    /** Before another version goes into the editor: waits for the copy being made right now, whose file GridCraft
+     * would refuse the version over, at most COPY_WAIT_MS. False: that copy was dropped and the editor may still
+     * be busy with it. The work itself stays in the editor and is copied or saved after the version. */
+    async copySettled(): Promise<boolean> {
+      if (!copying) return true
+      let late: ReturnType<typeof setTimeout> | undefined
+      const answered = await Promise.race([copying.then(() => true), new Promise<boolean>(resolve => { late = setTimeout(() => resolve(false), COPY_WAIT_MS) })])
+      clearTimeout(late)
+      if (!answered) dropCopy?.()
+      return answered
+    },
     // A hidden tab takes no keys, so this copy is clean. It is no barrier: a tab can
     // freeze before it finishes, and retirement still asks what reached the journal.
     captureLocal() { return active && writable && dirty && !held ? save(undefined, undefined, false, true).catch(() => {}) : Promise.resolve() },
     hold() {
       if (!writable || held) return
-      clearTimeout(timer); clearTimeout(localTimer)
+      stopAutosave(); clearTimeout(localTimer)
       if (!dirty) keptEdits = edits
       // In this turn, ahead of any key: save() refuses once the hold is on.
       preReturn = keptEdits < edits || dirty && copyOutdated ? save(undefined, ++nextAutosave, false, true).catch(() => {}) : Promise.resolve()
@@ -1036,7 +1220,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       held = false
       // Local, whatever the transport is doing: the send fences stay where they are.
       if (typed && writable) void save(undefined, ++nextAutosave).catch(() => {})
-      else { scheduleIfNeeded(); if (copyOutdated) keepSoon(0) }
+      else { scheduleIfNeeded(); keepSoon(copyOutdated ? 0 : undefined) }
     },
     save: (requestId?: string) => save(requestId),
     /** Bring a displayed chat Sheet up to an agent version through the same
@@ -1058,8 +1242,8 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     beginReplay(): (() => void) | undefined {
       if (!active || !writable || replaying || held || unconfirmed || pending || blocked && blocked !== "moved") return undefined
       replaying = true
-      clearTimeout(timer)
-      return () => { replaying = false; scheduleIfNeeded() }
+      stopAutosave()
+      return () => { replaying = false; scheduleIfNeeded(); keepSoon() }
     },
     /** The server holds version `version` (hash `contentHash`, as sent by whoever stored it, for
      * example an agent) and the editor has just been brought to exactly that state without
@@ -1141,6 +1325,9 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         if (pollable() && !pending) await transmit(unconfirmed!, true)
       }
       await waitForCleanSaved()
+      // Saved from memory by a save that was already on its way. The write retirement that follows needs the
+      // draft and would lock the editor for good; refused here, the person can hand over once there is room.
+      if (copyRefused === "full") throw new Error("storage")
     },
     // The server version the editor's clean, saved content is confirmed at: the
     // last receipt, or the loaded version when nothing has changed since opening.

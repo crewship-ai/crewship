@@ -29,7 +29,7 @@ interface Message {
   parts?: Array<{ type: string; content: string }>
   superseded?: Superseded
 }
-interface QueueItem { id: string; content: string; state: "queued" | "paused" | "starting"; created_at: string; sentAs?: unknown }
+interface QueueItem { id: string; content: string; state: "queued" | "paused" | "starting"; created_at: string; client_message_id?: unknown }
 interface CredentialWait { message_id: string; created_at: string }
 interface Run { id: string; question?: string }
 interface Approval { id: string; runId: string; triggerId: string; summary: string; audience: string; preview: string; status: "pending" | "approved" | "rejected"; answeredAt?: string }
@@ -108,6 +108,9 @@ export class FakeChat {
   /** Every socket the page opened for this chat's group, and whether new ones are refused (connection lost). */
   private routes = new Map<WebSocketRoute, WebSocketRoute>()
   private offline = false
+  /** The number of the last frame of a turn, and the frames of the turn that has not ended. */
+  private frameSeq = 0
+  private recorded: ({ seq: number } & Record<string, unknown>)[] | null = null
 
   constructor(readonly scope: FixtureScope, chatId = `e2e-chat-v5-${randomUUID()}`) {
     this.chatId = chatId
@@ -211,7 +214,7 @@ export class FakeChat {
     this.event("context_report", "", { run_id: this.run.id, prompt_tokens: tokens })
   }
 
-  /** End the current run with `answer`, the way the server does: text, done, run_state. */
+  /** End the current run with `answer`, the way the server does: text, then done. */
   finishRun(answer: string): void {
     const run = this.run
     if (!run) throw new Error("no run to finish")
@@ -222,12 +225,11 @@ export class FakeChat {
     this.lastStatus = "completed"
     this.event("text", answer, { run_id: run.id })
     this.event("done", "", { message_id: id, run_id: run.id, replied_at: at() })
-    this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() })
     // B4 rule 1: a successful run starts the first queued item.
     const next = this.queue.find(item => item.state === "queued")
     if (next) {
       this.queue = this.queue.filter(item => item !== next)
-      this.startRun(next.content, { echo: true, sentAs: next.sentAs, queueItem: next.id })
+      this.startRun(next.content, { echo: true, sentAs: next.client_message_id, queueItem: next.id })
     }
     this.broadcastQueue()
   }
@@ -251,7 +253,6 @@ export class FakeChat {
     // The server's failed-run shape (internal/ws/client.go): the error, then a terminal done without a message id.
     this.event("error", error, { run_id: run.id })
     this.event("done", "", {})
-    this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() })
     return id
   }
 
@@ -332,7 +333,6 @@ export class FakeChat {
       if (echo) this.echo(question, id, sentAs, queueItem)
     }
     this.run = run
-    this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() })
     this.event("status", "Thinking…", { run_id: run.id })
     return run
   }
@@ -372,7 +372,7 @@ export class FakeChat {
       approval.status = body.action === "reject" ? "rejected" : "approved"
       approval.answeredAt = at()
       // Allowed: the held run starts (no new user message; the trigger is the person's message).
-      if (approval.status === "approved") { this.run = { id: approval.runId }; this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() }); this.event("status", "Thinking…", { run_id: approval.runId }) }
+      if (approval.status === "approved") { this.run = { id: approval.runId }; this.event("status", "Thinking…", { run_id: approval.runId }) }
       return json(200, this.approvalRef(approval))
     }
     if (path === `${chat}/run-preflight`) {
@@ -478,7 +478,6 @@ export class FakeChat {
       this.revision++ // the supersede control row
     }
     this.run = { id: run }
-    this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() })
     return { status: "accepted", kind: edit ? "edit_last" : "answer_again", run_id: run, trigger_message_id: trigger, superseded_message_ids: replaced.map(row => row.id), revision: this.revision }
   }
 
@@ -535,9 +534,12 @@ export class FakeChat {
           const run = this.run, id = this.nextId("a")
           this.push({ id, role: "assistant", content: this.finishBeforeResume, ts: at(), run_id: run.id })
           this.run = null
+          this.recorded = null
           this.lastStatus = "completed"
           this.finishBeforeResume = null
         }
+        // The frames of a running turn that the page has not seen come first, then its state (internal/ws/client.go handleResume).
+        for (const missed of this.recorded ?? []) if (missed.seq > Number(payload.last_seq ?? 0)) this.send(ws, missed)
         this.send(ws, { type: "run_state", channel: this.channel, payload: this.runState() })
         return
       }
@@ -545,10 +547,11 @@ export class FakeChat {
         this.sends.push(payload)
         const content = String(payload.content ?? "")
         if (this.run && payload.queue_if_busy === true) {
-          const item: QueueItem = { id: this.nextId("cq"), content, state: "queued", created_at: at(), sentAs: payload.client_message_id }
+          const item: QueueItem = { id: this.nextId("cq"), content, state: "queued", created_at: at(), client_message_id: payload.client_message_id }
           this.queue.push(item)
-          this.send(ws, { type: "message_queued", channel: this.channel, payload: { session_id: this.chatId, item_id: item.id, position: this.queue.length } })
+          // Everybody hears of the queue first; the sender's own answer names its receipt.
           this.broadcastQueue()
+          this.send(ws, { type: "message_queued", channel: this.channel, payload: { session_id: this.chatId, item_id: item.id, position: this.queue.length, ...(payload.receipt_id ? { receipt_id: payload.receipt_id } : {}) } })
           return
         }
         if (this.run) {
@@ -562,6 +565,7 @@ export class FakeChat {
           this.echo(content, id, payload.client_message_id)
           this.push({ id: `notrun-${id}`, role: "system", content: "This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after that.", ts: at(), metadata })
           this.event("error", "This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after that.", metadata)
+          this.event("done", "", {})
           this.waits.push({ message_id: id, created_at: at() })
           this.broadcastQueue()
           return
@@ -572,21 +576,28 @@ export class FakeChat {
       case "cancel_message": {
         this.cancels.push(payload)
         const run = this.run
+        const result = { session_id: this.chatId, request_id: payload.request_id }
+        if (!run) {
+          this.send(ws, { type: "cancel_result", payload: { ...result, cancelled: false, reason: "no_active_run" } })
+          return
+        }
+        // The server's order: the Stop is taken, the run ends, and only then its result (internal/ws/client.go awaitCancelResult).
+        this.send(ws, { type: "cancel_accepted", payload: result })
         this.run = null
-        if (run) this.lastStatus = "stopped"
-        if (run && this.partial) {
+        this.lastStatus = "stopped"
+        this.revision++ // the interrupted marker
+        if (this.partial) {
           // B2: the part of the reply that streamed is saved as a stopped (interrupted) message.
-          this.push({ id: this.nextId("a"), role: "assistant", content: this.partial, ts: at(), run_id: run.id, metadata: { interrupted: true } })
+          const id = this.nextId("a")
+          this.push({ id, role: "assistant", content: this.partial, ts: at(), run_id: run.id, metadata: { interrupted: true } })
+          this.event("message_saved", "", { run_id: run.id, message_id: id, interrupted: true, replied_at: at(), revision: this.revision })
         }
         this.partial = ""
-        this.send(ws, { type: "cancel_result", channel: this.channel, payload: { session_id: this.chatId, request_id: payload.request_id, cancelled: !!run } })
-        if (run) {
-          this.revision++ // the interrupted marker
-          this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() })
-          // B4 rule 2: Stop pauses every queued item.
-          this.queue = this.queue.map(item => item.state === "queued" ? { ...item, state: "paused" } : item)
-          this.broadcastQueue()
-        }
+        // B4 rule 2: Stop pauses every queued item.
+        this.queue = this.queue.map(item => item.state === "queued" ? { ...item, state: "paused" } : item)
+        this.broadcastQueue()
+        this.event("done", "", {})
+        this.send(ws, { type: "cancel_result", payload: { ...result, cancelled: true } })
         return
       }
       case "queue_list":
@@ -601,7 +612,7 @@ export class FakeChat {
           this.queue = [item, ...this.queue.filter(i => i !== item)]
           if (!this.run) {
             this.queue = this.queue.filter(i => i !== item)
-            this.startRun(item.content, { echo: true, sentAs: item.sentAs, queueItem: item.id })
+            this.startRun(item.content, { echo: true, sentAs: item.client_message_id, queueItem: item.id })
             started = true
           } else item.state = "queued"
         }
@@ -641,8 +652,24 @@ export class FakeChat {
     }
   }
 
+  /**
+   * A frame of a turn: numbered, kept for a resume and sent to every open tab.
+   * The first one is preceded by run_begin; `done` ends the recording
+   * (internal/ws/session_run.go). The numbers go on across turns.
+   */
   private event(type: string, content: string, metadata: Record<string, unknown>): void {
-    this.broadcast({ type: "chat_event", channel: this.channel, payload: { type, content, metadata } })
+    if (!this.recorded) {
+      this.recorded = []
+      this.record({ type: "run_begin", channel: this.channel, payload: { from_seq: this.frameSeq } })
+    }
+    this.record({ type: "chat_event", channel: this.channel, payload: { type, content, metadata } })
+    if (type === "done") this.recorded = null
+  }
+
+  private record(frame: Record<string, unknown>): void {
+    const numbered = { ...frame, seq: ++this.frameSeq }
+    this.recorded?.push(numbered)
+    this.broadcast(numbered)
   }
 
   private broadcastQueue(): void {

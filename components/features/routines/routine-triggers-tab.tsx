@@ -30,6 +30,7 @@ import {
   CreateSurfaceFooter,
   CreateSurfaceHeader,
   CreateSurfaceNotice,
+  CreateSurfaceRefusal,
 } from "@/components/layout/create-surface"
 import { toast } from "@/lib/toast"
 import { useRoutineStart } from "@/hooks/use-routine-start"
@@ -50,6 +51,7 @@ import { RoutinePresetForm } from "./routine-preset-form"
 import { RoutineRunInputsDialog, inputsSubmitContent, submitInputsForm } from "./routine-run-inputs-dialog"
 import { defaultScheduleName } from "./routine-schedules-tab"
 import { RoutineScheduleEditorDialog } from "./routine-schedule-editor-dialog"
+import { UnconfirmedWrite } from "@/lib/uncertain-write"
 import { RoutineWebhookEditorDialog } from "./routine-webhook-editor-dialog"
 import { CreatedReveal } from "./routine-webhooks-tab"
 import type { RoutineDetail } from "./routines-detail-panel"
@@ -229,24 +231,25 @@ export function RoutineTriggersTab({
       await update(s.id, { cron_expr: s.cron_expr, enabled: !s.enabled })
       toast.success(s.enabled ? "Schedule off · nothing starts automatically" : `Schedule on${s.next_run_at ? ` · next ${formatRoutineTime(s.next_run_at, s.timezone)}` : ""}`)
     } catch (e) {
-      toast.error("Could not change the schedule", { description: e instanceof Error ? e.message : String(e) })
+      toast.error(failedTitle(e, "Could not change the schedule"), { description: e instanceof Error ? e.message : String(e) })
     }
   }
   const saveSchedule = async (body: SchedulePatchBody) => {
-    if (!editingSchedule) return
+    if (!editingSchedule) return false
     setBusy(true)
     try {
       await update(editingSchedule.id, body)
       toast.success("Schedule saved")
-      setEditingSchedule(null)
+      return true
     } catch (e) {
-      toast.error("Update failed", { description: e instanceof Error ? e.message : String(e) })
+      toast.error(failedTitle(e, "Update failed"), { description: e instanceof Error ? e.message : String(e) })
+      return false
     } finally {
       setBusy(false)
     }
   }
   const saveWebhook = async (body: WebhookUpdateBody) => {
-    if (!editingWebhook) return
+    if (!editingWebhook) return false
     setBusy(true)
     try {
       const updated = await updateWebhook(editingWebhook.id, body)
@@ -254,9 +257,10 @@ export function RoutineTriggersTab({
         setReveal({ webhook: updated, mode: "rotated" })
         toast.success("Secret rotated", { description: "Copy the new signing secret now — it won't be shown again" })
       } else toast.success("Webhook updated")
-      setEditingWebhook(null)
+      return true
     } catch (e) {
-      toast.error("Update failed", { description: e instanceof Error ? e.message : String(e) })
+      toast.error(failedTitle(e, "Update failed"), { description: e instanceof Error ? e.message : String(e) })
+      return false
     } finally {
       setBusy(false)
     }
@@ -480,10 +484,10 @@ export function RoutineTriggersTab({
         headVersion={routine.head_version}
         submitting={busy}
         onCancel={() => setEditingSchedule(null)}
-        onSave={(body) => void saveSchedule(body)}
+        onSave={saveSchedule}
         onPreview={preview}
       />
-      <RoutineWebhookEditorDialog webhook={editingWebhook} submitting={busy} onCancel={() => setEditingWebhook(null)} onSave={(body) => void saveWebhook(body)} />
+      <RoutineWebhookEditorDialog webhook={editingWebhook} submitting={busy} onCancel={() => setEditingWebhook(null)} onSave={saveWebhook} />
       {answersFor && <ScheduleAnswers workspaceId={workspaceId} slug={routine.slug} schedule={answersFor} update={update} onClose={() => setAnswersFor(null)} />}
       <ConfirmDialog
         open={deletingSchedule !== null}
@@ -572,7 +576,7 @@ function ScheduleAnswers({
               toast.success("Schedule answers updated")
               onClose()
             } catch (e) {
-              toast.error("Could not update the answers", { description: e instanceof Error ? e.message : String(e) })
+              toast.error(failedTitle(e, "Could not update the answers"), { description: e instanceof Error ? e.message : String(e) })
             } finally {
               setBusy(false)
             }
@@ -590,6 +594,9 @@ function ScheduleAnswers({
     </CreateSurface>
   )
 }
+
+/** A change that went through without a readable answer is not a failed one. */
+const failedTitle = (e: unknown, failed: string) => (e instanceof UnconfirmedWrite ? "Save not confirmed" : failed)
 
 function AddTrigger({
   kind,
@@ -627,6 +634,8 @@ function AddTrigger({
   const [busy, setBusy] = React.useState(false)
   const [ready, setReady] = React.useState(false)
   const [hookName, setHookName] = React.useState("")
+  // The webhook may exist, nobody knows: creating another here is off.
+  const [unseen, setUnseen] = React.useState<string | null>(null)
   const [profile, setProfile] = React.useState<"crewship" | "github">("crewship")
   const [rateLimit, setRateLimit] = React.useState(60)
   const formId = React.useId()
@@ -660,6 +669,7 @@ function AddTrigger({
   }
 
   const saveWebhook = async () => {
+    if (busy || unseen) return
     setBusy(true)
     try {
       const w = await createWebhook({
@@ -674,7 +684,8 @@ function AddTrigger({
       if (w) onWebhookCreated(w)
       else onClose()
     } catch (e) {
-      toast.error("Could not create the webhook", { description: e instanceof Error ? e.message : String(e) })
+      if (e instanceof UnconfirmedWrite) setUnseen(e.message)
+      else toast.error("Could not create the webhook", { description: e instanceof Error ? e.message : String(e) })
     } finally {
       setBusy(false)
     }
@@ -778,9 +789,11 @@ function AddTrigger({
           </CreateSurfaceNotice>
         )}
       </CreateSurfaceBody>
+      {kind === "webhook" && <CreateSurfaceRefusal message={unseen} />}
       <CreateSurfaceFooter
         onCancel={onClose}
         guardCancel={false}
+        primaryDisabled={kind === "webhook" && unseen !== null}
         primaryLabel={
           kind === "schedule"
             ? canSchedule && ready

@@ -185,7 +185,7 @@ it("reconciles the original plain realtime no-op after a lost reply, then publis
   } finally { await r.controller.close() }
 })
 
-it("automatically retries explicit worker contention with one capture and one attempt", async () => {
+it("automatically retries explicit worker contention with the original capture and one attempt", async () => {
   const reconcile = vi.fn()
   let busy = true
   const save = vi.fn(async (request: NativeSaveRequest) => {
@@ -199,9 +199,10 @@ it("automatically retries explicit worker contention with one capture and one at
     expect(r.discard).not.toHaveBeenCalled()
     r.edit()
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(5), { timeout: 7_000 })
-    expect(r.snapshot).toHaveBeenCalledOnce()
-    expect(r.persist).toHaveBeenCalledOnce()
-    expect(r.discard).not.toHaveBeenCalled()
+    // The later edit gets a copy in this browser; the capture being sent keeps its ticket.
+    expect(r.snapshot).toHaveBeenCalledTimes(2)
+    expect(r.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "doc:5" }))
+    expect(r.discard.mock.calls).toEqual([["capture-5"]])
     busy = false
     await expect(saving).resolves.toBe(true)
     expect(save).toHaveBeenCalledTimes(6)
@@ -211,7 +212,7 @@ it("automatically retries explicit worker contention with one capture and one at
     expect(reconcile).not.toHaveBeenCalled()
     expect(r.adoptMerged).toHaveBeenCalledWith(expect.any(Object), "capture-4")
     expect(r.confirm).toHaveBeenCalledOnce()
-    expect(r.discard).toHaveBeenCalledOnce()
+    expect(r.discard).toHaveBeenCalledTimes(2)
     expect(r.controller.currentBase()).toBe("3")
   } finally { await r.controller.close() }
 })
