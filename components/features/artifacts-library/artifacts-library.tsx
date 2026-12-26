@@ -27,15 +27,13 @@ import { creatableKinds } from "@/components/features/chat/artifact-context/new-
 import { useArtifactCapabilities } from "@/components/features/chat/artifact-context/new-artifact/use-artifact-capabilities"
 import { craftApplicationsOf, libraryItems, withLibraryState, type LibraryItem } from "./library-items"
 import { sharingKeys, useSharingApi } from "./sharing/sharing-api"
-import { ShareDialog } from "./sharing/share-dialog"
-import { FolderSettingsDialog } from "./sharing/folder-settings-dialog"
 import { BulkBar } from "./sharing/bulk-actions"
 import {
   applyFilters, EMPTY_FILTERS, filtersFromParams, filtersToParams, groupItems, hiddenAsEmpty, inView, libraryTrail, serverCatalogParams, SERVER_PAGE_SIZE, sortItems, versioned,
   type GroupKey, type LibraryFilters, type Personal, type SortKey, type TrailStep,
 } from "./library-filter"
 import { attentionItems, attentionReason } from "./attention"
-import { LaterArtifactDetail, LaterNewArtifactDialog, LaterNewDocumentDialog, useFetchLater } from "./later"
+import { LaterArtifactDetail, LaterFolderSettingsDialog, LaterNewArtifactDialog, LaterNewDocumentDialog, LaterShareDialog, useFetchLater } from "./later"
 import { ArtifactFrame, NO_FRAME_CAPABILITIES } from "./frame"
 import { kindAccent, kindOf, KINDS, kindText, uiKindCounts, type ArtifactKind } from "./kinds"
 import { KindBadge, KindTile } from "./kind-tile"
@@ -49,6 +47,10 @@ import { UnfinishedImportsNotice } from "./unfinished-imports-notice"
 
 /** The server leaves archived and test-made Pages out unless asked (#4444); the Archive and Test items views need them. */
 const CATALOG: PageCatalogFilter = { archived: "include", testItems: "include" }
+
+/** While a dialog's code is on its way. */
+const opening = <p role="status" className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-card border bg-background px-3 py-2 text-sm text-muted-foreground shadow-md">Loading…</p>
+const notOpened = (what: string) => toast.error(`${what} could not be opened. Reload the page and try again.`)
 
 const meta = (item: LibraryItem) => [item.ownerLabel, item.folder?.name, item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : null].filter(Boolean).join(" · ")
 
@@ -176,7 +178,7 @@ function ArtifactRow({ workspaceId, item, open, onToggle, onOpen, selection, fav
         </div>
       </div>
     </QuietRow>
-    {sharing && <ShareDialog workspaceId={workspaceId} item={item} open onOpenChange={next => { if (!next) setSharing(false) }} />}
+    {sharing && <LaterShareDialog waiting={opening} onFailed={() => { setSharing(false); notOpened("Share") }} workspaceId={workspaceId} item={item} open onOpenChange={next => { if (!next) setSharing(false) }} />}
   </div>
 }
 
@@ -469,7 +471,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   useFetchLater(!loading && item === null, item !== null)
   const dialogFailed = () => {
     setNewKind(undefined); setNewDefault(undefined)
-    toast.error("New artifact could not be opened. Reload the page and try again.")
+    notOpened("New artifact")
   }
   const contentRef = useRef<HTMLDivElement>(null)
   const openedSlug = selected?.slug
@@ -528,7 +530,6 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
     box.focus({ preventScroll: true })
     box.addEventListener("blur", () => box.removeAttribute("tabindex"), { once: true })
   }
-  const opening = <p role="status" className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-card border bg-background px-3 py-2 text-sm text-muted-foreground shadow-md">Loading…</p>
 
   let content: React.ReactNode
   if (loading) content = <div aria-label="Loading artifacts"><PageLoading variant="cards" /></div>
@@ -630,7 +631,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
           : <div className="mx-auto flex w-full max-w-6xl flex-col p-4 md:p-6">{content}</div>}
       </div>
     </div>
-    {folderSettings && <FolderSettingsDialog workspaceId={workspaceId} folder={folderSettings} open onOpenChange={open => { if (!open) setFolderSettings(null) }} />}
+    {folderSettings && <LaterFolderSettingsDialog waiting={opening} onFailed={() => { setFolderSettings(null); notOpened("Folder settings") }} workspaceId={workspaceId} folder={folderSettings} open onOpenChange={open => { if (!open) setFolderSettings(null) }} />}
     {/* A just-created artifact is not in the list yet. With its ID it opens at /artifacts/<id> at once: opening it by
         slug first mounted the editor (whose admission refreshes the session) right before the exported build reloaded
         the page as /artifacts/<id>, losing that refresh's cookies and signing the person out (#4902). */}

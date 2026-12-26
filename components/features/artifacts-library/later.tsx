@@ -42,7 +42,9 @@ export function later<P extends object>(load: () => Promise<ComponentType<P>>) {
 export const LaterArtifactDetail = later(() => import("./artifact-detail").then(module => module.ArtifactDetail))
 export const LaterNewArtifactDialog = later(() => import("./new-artifact-dialog").then(module => module.NewArtifactDialog))
 export const LaterNewDocumentDialog = later(() => import("@/components/features/pages/new-document-dialog").then(module => module.NewDocumentDialog))
-const all = [LaterArtifactDetail, LaterNewArtifactDialog, LaterNewDocumentDialog]
+export const LaterShareDialog = later(() => import("./sharing/share-dialog").then(module => module.ShareDialog))
+export const LaterFolderSettingsDialog = later(() => import("./sharing/folder-settings-dialog").then(module => module.FolderSettingsDialog))
+const all = [LaterArtifactDetail, LaterNewArtifactDialog, LaterNewDocumentDialog, LaterShareDialog, LaterFolderSettingsDialog]
 
 /** Fetches all of it now. A failure is silent here: opening tries again and says so. */
 export const fetchLater = () => Promise.allSettled(all.map(part => part.start()))
