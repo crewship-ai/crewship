@@ -748,6 +748,10 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 	}
 	opt := v5ServerRunOptions()
 	opt.MaxTurns, opt.QueuedItemID = item.MaxTurns, item.ID
+	// Only named in the saved echo. The send was accepted when it was queued:
+	// with QueuedItemID set it is not reserved again (dedupeEligible) and is
+	// never answered as a repeat of itself.
+	opt.ClientMessageID = item.ClientMessageID
 	opt.NetworkContinuation = item.NetworkContinuation
 	opt.HumanAuthority = authority
 	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, opt)

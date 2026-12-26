@@ -478,8 +478,11 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "Failed to start pipeline run")
 		return
 	}
-	if res != nil && res.Deduped && !h.manualReceiptAllowed(w, r, workspaceID, p.ID, res.RunID, body, false) {
-		return
+	if res != nil && res.Deduped {
+		if !h.manualReceiptAllowed(w, r, workspaceID, p.ID, res.RunID, body, false) {
+			return
+		}
+		w.Header().Set("Idempotency-Replayed", "true")
 	}
 	writeCostAwareJSON(w, r, http.StatusOK, res)
 }
@@ -504,6 +507,7 @@ func (h *PipelineHandler) existingIdempotentRun(w http.ResponseWriter, r *http.R
 		return true
 	}
 	if h.manualReceiptAllowed(w, r, workspaceID, pipelineID, id, body, false) {
+		w.Header().Set("Idempotency-Replayed", "true")
 		writeJSON(w, http.StatusOK, map[string]any{"run_id": id, "status": "DEDUPED", "deduped": true})
 	}
 	return true

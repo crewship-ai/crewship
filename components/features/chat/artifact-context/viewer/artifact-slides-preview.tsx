@@ -5,6 +5,7 @@ import { SlideCanvas } from "@/components/features/slides/slide-canvas"
 import { SlidePresent } from "@/components/features/slides/slide-present"
 import { artifactSlideThumbnail, type ArtifactSlidesProjection } from "@/lib/pages/artifact-slides"
 import { useArtifactSlides } from "../projects/use-artifact-slides"
+import { useKeptVersion } from "./use-kept-version"
 import type { PreviewSelection } from "./artifact-preview-frame"
 import { slideFontFaces, type PinnedFile } from "@/components/features/artifacts/design-system/pinned-theme"
 import "./artifact-slides-preview.css"
@@ -14,6 +15,8 @@ export interface ArtifactSlidesPreviewProps {
   /** Fonts the project pinned from a Library (#5248). */
   pinnedFiles?: readonly PinnedFile[]
   pinnedTheme?: SlidePreviewTheme
+  /** The version still on screen in place of `codeVersion`, which is not drawn yet. Null once it is. */
+  onKept?: (version: number | null) => void
 }
 
 /** Registers pinned faces in the document for this deck only and returns family → alias. */
@@ -37,6 +40,7 @@ export function usePinnedSlideFonts(files: readonly PinnedFile[] | undefined, de
 }
 export function ArtifactSlidesPreview(props: ArtifactSlidesPreviewProps) {
   const data = useArtifactSlides(props)
+  useKeptVersion(data.held, props.onKept)
   const [font, setFont] = useState("loading")
   useEffect(() => {
     if (!data.enabled) return
@@ -50,18 +54,18 @@ export function ArtifactSlidesPreview(props: ArtifactSlidesPreviewProps) {
   if (!data.projection) return <p role="status">Loading Slides…</p>
   if (font === "error") return <p role="alert">Slides font is unavailable.</p>
   if (font !== "ready") return <p role="status">Loading Slides font…</p>
-  return <Slides key={data.scope} {...props} projection={data.projection} download={data.downloadPDF} />
+  return <Slides key={`${props.workspaceId}/${props.pageId}`} {...props} projection={data.projection} held={data.held !== null} download={data.downloadPDF} />
 }
 
 const control = "min-h-9 coarse:min-h-[44px] rounded border px-3 text-sm"
-function Slides({ projection, path, title, selectMode, onSelect, onNavigate, className, codeVersion, download, pinnedFiles, pinnedTheme, pageId }: ArtifactSlidesPreviewProps & { projection: ArtifactSlidesProjection; download: () => Promise<Uint8Array<ArrayBuffer> | null> }) {
+function Slides({ projection, path, title, selectMode, onSelect, onNavigate, className, codeVersion, download, pinnedFiles, pinnedTheme, pageId, held }: ArtifactSlidesPreviewProps & { projection: ArtifactSlidesProjection; /** Still the version before `codeVersion`: shown, but not selected from or downloaded. */ held: boolean; download: () => Promise<Uint8Array<ArrayBuffer> | null> }) {
   const { deck, anchors } = projection
   const fontAliases = usePinnedSlideFonts(pinnedFiles, pageId)
   const requested = deck.slide_order.find(id => path === `slides/${id}.html`)
   const slideId = requested ?? deck.slide_order[0]
   // The server's slide order chooses the initial view; the parent must own the
   // corresponding source path before an authored selection can become a comment.
-  useEffect(() => { if (!requested) onNavigate(`slides/${slideId}.html`) }, [requested, slideId, onNavigate])
+  useEffect(() => { if (!requested && !held) onNavigate(`slides/${slideId}.html`) }, [requested, held, slideId, onNavigate])
   const thumbnails = useMemo(() => deck.slide_order.map(id => ({ id, deck: artifactSlideThumbnail(deck, id) })), [deck])
   const [present, setPresent] = useState(false)
   const [pdfPending, setPdfPending] = useState(false)
@@ -94,11 +98,11 @@ function Slides({ projection, path, title, selectMode, onSelect, onNavigate, cla
     <div className="mb-3 flex flex-wrap items-center gap-2">
       <span className="mr-auto text-sm">Slide {deck.slide_order.indexOf(slideId) + 1} / {deck.slide_order.length}</span>
       <button type="button" className={control} onClick={() => setPresent(true)}>Present</button>
-      <button type="button" className={control} disabled={pdfPending} onClick={() => void pdf()}>{pdfPending ? "Preparing PDF…" : "Download PDF"}</button>
+      <button type="button" className={control} disabled={pdfPending || held} onClick={() => void pdf()}>{pdfPending ? "Preparing PDF…" : "Download PDF"}</button>
     </div>
     {pdfError && <p role="alert" className="mb-2 text-sm">{pdfError}</p>}
     {selectionError && <p role="status" className="mb-2 text-sm">{selectionError}</p>}
-    <div className="artifact-slides-main min-h-0 w-full flex-1 rounded border bg-white"><SlideCanvas deck={deck} slideId={slideId} onSelectElement={selectMode && requested ? select : undefined} onOverflowChange={onOverflow} fontAliases={fontAliases} previewTheme={pinnedTheme} /></div>
+    <div className="artifact-slides-main min-h-0 w-full flex-1 rounded border bg-white"><SlideCanvas deck={deck} slideId={slideId} onSelectElement={selectMode && requested && !held ? select : undefined} onOverflowChange={onOverflow} fontAliases={fontAliases} previewTheme={pinnedTheme} /></div>
     {overflow.length > 0 && <p role="status" className="mt-2 text-sm">Some slide content overflows its frame. PDF export may be unavailable.</p>}
     <nav aria-label="Slide thumbnails" className="mt-3 flex shrink-0 gap-2 overflow-x-auto pb-1">
       {thumbnails.map(({ id, deck: thumbnail }, index) => <button type="button" key={id} aria-label={`Slide ${index + 1}`} aria-current={id === slideId ? "true" : undefined} className="w-36 shrink-0 overflow-hidden rounded border-2 border-transparent aria-[current=true]:border-primary coarse:min-h-[44px]" onClick={() => { setSelectionError(""); onNavigate(`slides/${id}.html`) }}>

@@ -83,7 +83,8 @@ function Fields({ block, id, draft: draftKey }: { block: FormBlock; id: string; 
     if (first >= 0) form.current?.querySelector<HTMLElement>(`[data-app-field="${first}"] :is(input, select, textarea)`)?.focus()
   }
 
-  const result = typeof state === "object" && state.version === version ? state.sent : null
+  // A version that waited for this answer opens right after it is saved, and the answer is still saved.
+  const result = typeof state === "object" && (state.version === version || state.sent.saved) ? state.sent : null
   const problems = result && !result.saved ? result.problems : []
   const says = (reason: Exclude<Sent, { saved: true }>["reason"]) => reason === "answers" ? words.correct
     // The first try may have been saved, so "nothing was saved" would be a guess.

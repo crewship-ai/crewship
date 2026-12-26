@@ -51,7 +51,11 @@ func problem(param, format string, args ...any) error {
 }
 
 // Request is a checked request. Checking it against a workbook is Plan's work.
-type Request struct{ sheets []sheetEntry }
+type Request struct {
+	sheets []sheetEntry
+	// inPlace: the change goes into the workbook's own file, not through the engine.
+	inPlace bool
+}
 
 type sheetEntry struct {
 	param   string
@@ -123,7 +127,7 @@ const Schema = `{"type":"object","additionalProperties":false,"required":["sheet
 	widthsSchema +
 	`"merge":{"type":"array","items":{"type":"string"}},"unmerge":{"type":"array","items":{"type":"string"}},` +
 	rulesSchema +
-	arrangeSchema +
+	sortSchema + filterSchema +
 	printSchema +
 	`"charts":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"chart":{"type":"integer","minimum":1,"description":"Which existing chart of this sheet. Leave out for a new chart."},"type":{"type":"string","enum":["column","bar","line","pie","doughnut","area"]},"title":{"type":"string","description":"Required for a new chart."},"data":{"type":"string","description":"The labels and values with their headings, on any sheet: 'Data'!A1:B5. Columns that are not beside each other: A1:A6,D1:D6. Its first row holds the names, its first column the labels, which may be years. Dates there must be text. With chart it is the new data of that chart, which keeps its place, size and title."},"at":{"type":"string","description":"Required for a new chart: the cell of this sheet under its upper left corner."},"move_to":{"type":"string","description":"The sheet to move an existing chart to."},"delete":{"type":"boolean"}}}}}}}}}`
 
@@ -134,9 +138,9 @@ const Description = "Build or change a workbook in one call and one saved versio
 // program made: only what is written into its own file (internal/sheetpatch).
 var InPlaceSchema = `{"type":"object","additionalProperties":false,"required":["sheets"],"properties":{"sheets":{"type":"array","minItems":1,"maxItems":50,"description":"One entry for each sheet you change; leave the others out.","items":{"type":"object","additionalProperties":false,"required":["sheet"],"properties":{` +
 	`"sheet":{"type":"string","description":"The sheet to change."},"freeze":{"type":"string","description":"The first cell that scrolls: A2 keeps row 1 in view. A1 keeps nothing."},` +
-	formatsSchema + strings.TrimSuffix(widthsSchema, ",") + `}}}}}`
+	formatsSchema + widthsSchema + sortSchema + strings.TrimSuffix(filterSchema, ",") + `}}}}}`
 
-const InPlaceDescription = "Change how a workbook looks in one call and one saved version: number formats, fonts, colours, borders, alignment, column widths and the rows and columns kept in view, on any of its sheets. Put every such change the person asked for into one call. This workbook came from another program: its values and formulas stay as they are, and what cells hold is changed with the other tools. Freezing also scrolls that sheet to its start and selects its first cell that scrolls. The answer lists what is saved, checked against the saved file: do not read it again to check it. A refusal names the parameter and the reason; nothing was saved then."
+const InPlaceDescription = "Change how a workbook looks in one call and one saved version: number formats, fonts, colours, borders, alignment, column widths, the rows and columns kept in view and the filter of a list, on any of its sheets. It also sorts a list. Put every such change the person asked for into one call; only a sort goes in a call of its own. This workbook came from another program: its values and formulas stay as they are, and what cells hold is changed with the other tools. Freezing also scrolls that sheet to its start and selects its first cell that scrolls. A filter hides rows and deletes none: tell the person. A sort moves whole rows of the list with their formats; the list must have no formulas, merged cells or conditional formats. Texts with Czech or Slovak letters need sort.language (cs, sk or en) from the data. Never guess. Ask the person if unsure. Equal keys keep their order and blanks come last. The answer lists what is saved, checked against the saved file: do not read it again to check it. A refusal names the parameter and the reason; nothing was saved then."
 
 // strict reads an object with known fields only and says which one is wrong.
 func strict(param string, raw json.RawMessage, into any) error {

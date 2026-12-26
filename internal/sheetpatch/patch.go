@@ -1,4 +1,5 @@
-// Package sheetpatch writes formats, column widths and frozen rows into an
+// Package sheetpatch writes formats, column widths, frozen rows, filters and
+// the order of rows into an
 // .xlsx workbook itself, whoever made it.
 //
 // The Sheet engine writes a whole workbook anew, in its own words, and a
@@ -6,9 +7,11 @@
 // new cell formats go to the end of the style lists, a cell gets the number of
 // its new one, and other parts of the file keep their bytes, as does the rest of
 // the parts that change. Frozen rows also replace what the sheet had selected
-// and how far it was scrolled.
+// and how far it was scrolled. A filter hides rows, and its cells have a hidden name
+// in the workbook part.
 //
-// It writes no value and no formula, so no result can change. The outcome is
+// It writes no value and no formula. A sort moves whole cells of a list without
+// formulas, and what reads the list is for the caller to check. The outcome is
 // proved by internal/sheetproof, which reads both files itself.
 package sheetpatch
 
@@ -44,11 +47,12 @@ func (r *Refused) Error() string { return r.Why }
 func refuse(format string, args ...any) error { return &Refused{fmt.Sprintf(format, args...)} }
 
 // Apply makes the change and proves it. The change names every sheet of the
-// workbook, in order, and holds only formats, widths and frozen rows.
+// workbook, in order, and holds only formats, widths, frozen rows, a sort
+// and filters.
 func Apply(ctx context.Context, file []byte, change sheetproof.Change) ([]byte, error) {
 	for _, s := range change.Sheets {
 		if s.From != s.Name || s.Hidden != nil || s.TabColor != nil || s.ChangesCharts || len(s.Cells)+len(s.Likes)+len(s.Merge)+len(s.Unmerge) > 0 {
-			return nil, refuse("only formats, column widths and frozen rows can be changed in a workbook that was not made in Crewship")
+			return nil, refuse("only formats, column widths, frozen rows, the order of rows and filters can be changed in a workbook that was not made in Crewship")
 		}
 	}
 	z, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
@@ -66,10 +70,10 @@ func Apply(ctx context.Context, file []byte, change sheetproof.Change) ([]byte, 
 			return nil, refuse("this workbook is signed, and any change would break its signature")
 		}
 		if strings.HasSuffix(lower, "vbaproject.bin") {
-			return nil, refuse("this workbook has macros; its formats can't be changed here yet")
+			return nil, refuse("this workbook has macros and can't be changed here yet")
 		}
 	}
-	sheets, stylesAt, err := locate(files)
+	sheets, stylesAt, bookAt, err := locate(files)
 	if err != nil {
 		return nil, err
 	}
@@ -81,9 +85,17 @@ func Apply(ctx context.Context, file []byte, change sheetproof.Change) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
+	hidden, err := filterRows(ctx, file, change)
+	if err != nil {
+		return nil, err
+	}
+	orders, err := sortOrders(ctx, file, change)
+	if err != nil {
+		return nil, err
+	}
 	changed := map[string][]byte{}
-	for _, s := range change.Sheets {
-		if len(s.Formats)+len(s.Widths) == 0 && s.Freeze == nil {
+	for i, s := range change.Sheets {
+		if len(s.Formats)+len(s.Widths) == 0 && s.Freeze == nil && s.Filter == nil && s.Sort == nil {
 			continue
 		}
 		at, ok := sheets[s.Name]
@@ -94,9 +106,29 @@ func Apply(ctx context.Context, file []byte, change sheetproof.Change) ([]byte, 
 		if err != nil {
 			return nil, err
 		}
-		if changed[at], err = patchSheet(body, s, st); err != nil {
+		if body, err = patchSheet(body, s, st); err != nil {
 			return nil, err
 		}
+		if s.Sort != nil {
+			if body, err = patchOrder(body, *s.Sort, orders[i]); err != nil {
+				return nil, err
+			}
+		}
+		if s.Filter != nil {
+			if body, err = patchFilter(body, *s.Filter, hidden[i]); err != nil {
+				return nil, err
+			}
+			book := changed[bookAt]
+			if book == nil {
+				if book, err = read(files[bookAt]); err != nil {
+					return nil, err
+				}
+			}
+			if changed[bookAt], err = nameFilter(book, s.Name, *s.Filter); err != nil {
+				return nil, err
+			}
+		}
+		changed[at] = body
 	}
 	if st.changed() {
 		changed[stylesAt] = st.file()
@@ -110,6 +142,31 @@ func Apply(ctx context.Context, file []byte, change sheetproof.Change) ([]byte, 
 	}
 	if err := sheetproof.Compare(ctx, file, out, change); err != nil {
 		return nil, err
+	}
+	return out, nil
+}
+
+// filterRows are the rows each filter of the change hides or shows, by the place
+// of its sheet.
+func filterRows(ctx context.Context, file []byte, change sheetproof.Change) (map[int]map[int]bool, error) {
+	out := map[int]map[int]bool{}
+	var book sheetproof.Outline
+	for i, s := range change.Sheets {
+		if s.Filter == nil {
+			continue
+		}
+		var err error
+		if book.Sheets == nil {
+			if book, err = sheetproof.Read(ctx, file); err != nil {
+				return nil, err
+			}
+		}
+		if i >= len(book.Sheets) {
+			return nil, ErrUnreadable
+		}
+		if out[i], err = book.Sheets[i].FilterRows(*s.Filter, s.Formats); err != nil {
+			return nil, refuse("%s", err)
+		}
 	}
 	return out, nil
 }
@@ -162,13 +219,12 @@ func targets(files map[string]*zip.File, from string) (map[string][2]string, err
 	return out, nil
 }
 
-// locate finds the worksheets by name, and the styles.
-func locate(files map[string]*zip.File) (sheets map[string]string, styles string, err error) {
+// locate finds the worksheets by name, the styles and the workbook part.
+func locate(files map[string]*zip.File) (sheets map[string]string, styles, book string, err error) {
 	root, err := targets(files, "")
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
-	book := ""
 	for _, t := range root {
 		if t[1] == nsRel+"/officeDocument" {
 			book = t[0]
@@ -176,7 +232,7 @@ func locate(files map[string]*zip.File) (sheets map[string]string, styles string
 	}
 	to, err := targets(files, book)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	for _, t := range to {
 		if t[1] == nsRel+"/styles" {
@@ -185,14 +241,14 @@ func locate(files map[string]*zip.File) (sheets map[string]string, styles string
 	}
 	body, err := read(files[book])
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	doc, err := parse(body, 2)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if !doc.is("workbook") || styles == "" {
-		return nil, "", ErrUnreadable
+		return nil, "", "", ErrUnreadable
 	}
 	sheets = map[string]string{}
 	if list := doc.child("sheets"); list != nil {
@@ -204,7 +260,7 @@ func locate(files map[string]*zip.File) (sheets map[string]string, styles string
 			}
 		}
 	}
-	return sheets, styles, nil
+	return sheets, styles, book, nil
 }
 
 func pack(z *zip.Reader, changed map[string][]byte) ([]byte, error) {

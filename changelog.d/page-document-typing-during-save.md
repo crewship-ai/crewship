@@ -1,0 +1,1 @@
+- **Text typed into a Page document while it saves is no longer lost.** The editor stays open with the rest unsaved, and saving again changes the same Page, also a newly created one.

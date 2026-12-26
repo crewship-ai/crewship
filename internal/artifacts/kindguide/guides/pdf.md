@@ -1,7 +1,7 @@
 ---
 kind: pdf
 title: PDF (native Craft)
-version: 1.3.0
+version: 1.4.0
 modes: [ask, propose, edit]
 application: pdfcraft
 start_note: "Pages count from 1. Omit the engine's numeric document id from the parameters."
@@ -38,6 +38,11 @@ For replies or edits use `comment_list` and the current page and index.
 IDs can repeat across replies. Refresh the list after each change.
 For page operations inspect page count and use the schema's one-based
 positions. Confirm the target before deleting pages or replacing text.
+Write the text as the person gave it, with every accent, also where the PDF has
+it without: asked for `52 000 Kč` in an invoice that says `48 400 Kc`, send
+`52 000 Kč`. When the font lacks a character, `text_replace` changes nothing and
+names it: write the paragraph with `text_edit`, or tell the person. Never put a
+similar character in its place.
 `redact_mark` only marks content. `redact_apply` asks for confirmation unless only you have worked on the document.
 Explain that earlier versions may retain the original text. Never claim
 a marked file is sanitized or apply a person's digital signature.

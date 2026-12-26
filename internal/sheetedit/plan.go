@@ -68,6 +68,7 @@ func (t *target) name() string {
 type planner struct {
 	Plan
 	all, kept []*target
+	inPlace   bool
 }
 
 func (p *planner) do(param, id string, params map[string]any) {
@@ -104,7 +105,7 @@ func (p *planner) after(param, name string) (*target, error) {
 // The book is as it is after the request's rows and columns came and went;
 // moved says for each sheet what that did.
 func (r Request) Plan(book sheetproof.Outline, moved map[string][]sheetproof.Moved) (Plan, error) {
-	p := &planner{}
+	p := &planner{inPlace: r.inPlace}
 	number := 0
 	for i := range book.Sheets {
 		o := &book.Sheets[i]

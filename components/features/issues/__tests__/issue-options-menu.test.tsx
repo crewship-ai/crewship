@@ -6,7 +6,7 @@ import { apiFetch } from "@/lib/api-fetch"
 import type { Mission } from "@/lib/types/mission"
 
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: vi.fn() }))
-vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock("@/lib/toast", () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn() } }))
 
 const ISSUE = {
   id: "m1",
@@ -63,4 +63,22 @@ describe("IssueOptionsMenu: Duplicate issue", () => {
     open()
     expect(screen.queryByText("Duplicate issue")).toBeNull()
   })
+})
+
+it.each([404, 403, 200, 503])("checks an uncertain deletion once (read status %i)", async status => {
+  const { toast } = await import("@/lib/toast")
+  vi.clearAllMocks()
+  vi.mocked(apiFetch).mockReset().mockResolvedValueOnce(new Response(null, { status: 504 }))
+    .mockResolvedValueOnce(new Response(null, { status }))
+  const deleted = vi.fn()
+  render(<IssueOptionsMenu issue={{ ...ISSUE, status: "BACKLOG", allowed_actions: ["delete"] } as Mission} projects={[]} workspaceId="ws-1" onChanged={vi.fn()} onDeleted={deleted} />)
+  open()
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Delete issue/ }))
+  fireEvent.click(await screen.findByRole("button", { name: "Delete issue" }))
+  await waitFor(() => expect(toast.info).toHaveBeenCalledOnce())
+  const url = "/api/v1/crews/crew-1/issues/ENG-7?workspace_id=ws-1"
+  expect(vi.mocked(apiFetch).mock.calls).toEqual([[url, { method: "DELETE" }], [url, { method: "GET", cache: "no-store" }]])
+  expect(deleted).toHaveBeenCalledTimes(status === 404 ? 1 : 0)
+  expect(toast.success).not.toHaveBeenCalled()
+  expect(toast.error).not.toHaveBeenCalled()
 })

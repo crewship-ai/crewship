@@ -19,7 +19,7 @@ vi.mock("../sharing/sharing-api", async importOriginal => {
       ...api,
       bulk: async request => {
         const result = await api.bulk(request)
-        return { ...result, items: result.items.map(row => row.slug === m.refuse ? { ...row, ok: false, reason: "the page changed since the preview" } : row) }
+        return { ...result, items: result.items.map(row => row.slug === "uncertain" ? { ...row, ok: false, unconfirmed: true, reason: "Check Archive." } : row.slug === m.refuse ? { ...row, ok: false, reason: "the page changed since the preview" } : row) }
       },
     }, input), scope)) as typeof real.useSharingMutation,
     useSharingApi: (workspaceId: string): SharingApi => useMemo(() => {
@@ -174,4 +174,13 @@ it("keeps skipped sharing rows in the final summary", async () => {
   expect(await screen.findByText("1 shared, 1 not")).toBeTruthy()
   expect(within(screen.getByRole("list", { name: "Not applied" })).getByText("Alpha")).toBeTruthy()
   expect(onDone.mock.calls[0][0].items).toHaveLength(2)
+})
+
+it("counts lost receipts separately from confirmed deletions and refusals", async () => {
+  renderBar(["a", "b", "uncertain"].map(slug => item(slug, slug, { archived: true })), { archivedView: true })
+  fireEvent.click(screen.getByRole("button", { name: "Delete…" }))
+  await impact()
+  m.refuse = "b"
+  fireEvent.click(screen.getByRole("button", { name: "Delete 3" }))
+  expect(await screen.findByText("1 deleted, 1 not, 1 unconfirmed")).toBeTruthy()
 })

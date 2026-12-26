@@ -1,7 +1,8 @@
 "use client"
 
 import { create } from "zustand"
-import { persist, createJSONStorage } from "zustand/middleware"
+import { persist } from "zustand/middleware"
+import { localPersistStorage } from "@/lib/browser-storage"
 import { isV5PanelTab, type V5PanelTab, type V5RememberedDocument } from "./types"
 
 /** What one session remembers about its panel (P15). */
@@ -86,7 +87,7 @@ export const useV5PanelMemory = create<V5PanelMemoryState>()(
     }),
     {
       name: "crewship-chat-v5-panel",
-      storage: createJSONStorage(() => localStorage),
+      storage: localPersistStorage(),
       partialize: (s) => ({ sessions: s.sessions }),
       merge: (persisted, current) => {
         const saved = (persisted as Partial<V5PanelMemoryState> | undefined)?.sessions

@@ -1,0 +1,1 @@
+- **A reload is less likely to start the same new chat twice when the tab is out of storage.** If the answer to the first message was lost, Send after a reload continues that chat. When the tab has no room for the whole message, its end is dropped and the page says so. With no room at all, a reload can still lose the message or start a second chat.

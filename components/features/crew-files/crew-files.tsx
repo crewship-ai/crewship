@@ -7,6 +7,7 @@ import { AlertCircle, ArrowDown, ArrowUp, Bot, Check, ChevronRight, Copy, Downlo
 import { Spinner } from "@/components/ui/spinner"
 import { Segmented } from "@/components/ui/segmented"
 import { cn } from "@/lib/utils"
+import { copyToFolder } from "./copy-to-folder"
 import { fileErrorMessage, FileRequestError } from "@/lib/crew-files/errors"
 import { crewContentPath } from "@/lib/crew-files/paths"
 import { uploadCrewFile, UploadConflict, type UploadOutcome } from "@/lib/crew-files/upload"
@@ -359,19 +360,10 @@ export function CrewFiles(props: CrewFilesProps) {
   }
 
   const copyTo = async (item: CrewFileItem, folderKey: string, label: string) => {
-    try {
-      const taken = new Set(folderKey === folder ? rows.map(r => r.name) : [])
-      let name = item.name
-      try {
-        await moveItem({ workspaceId, crewId, from: item.path, to: `${folderKey}/${name}`, copy: true })
-      } catch (error) {
-        if (!(error instanceof FileRequestError && error.status === 409)) throw error
-        name = keepBothName(item.name, taken.size ? taken : new Set([item.name]))
-        await moveItem({ workspaceId, crewId, from: item.path, to: `${folderKey}/${name}`, copy: true })
-      }
-      say(`${name} is copied to ${label}.${place.id === "chat" ? " The original stays in this chat." : ""}`)
-      refresh()
-    } catch (error) { fail(error, `${item.name} wasn’t copied: `) }
+    const result = await copyToFolder({ workspaceId, crewId, item, folderKey, label })
+    if (result.kind === "failed") return setStatus(result)
+    say(result.text + (place.id === "chat" ? " The original stays in this chat." : ""))
+    refresh()
   }
 
   const duplicate = (item: CrewFileItem) => {

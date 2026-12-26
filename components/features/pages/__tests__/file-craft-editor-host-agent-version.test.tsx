@@ -120,7 +120,28 @@ describe("an agent's version of an open FigCraft document", () => {
     await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "2", savedVersion: "2" }))
     expect(second.style.opacity).toBe("")
     expect(second.hasAttribute("inert")).toBe(false)
-    expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("Showing the agent's version 2")
+    // Said below the document: a row above it would push it down.
+    expect(screen.getByTestId("agent-line")).toHaveTextContent("Showing the agent's version 2")
+    expect(screen.queryByTestId("craft-agent-version-note")).toBeNull()
+  })
+
+  it("never moves the shown editor in the document, which would load it again", async () => {
+    const { send } = await viewing()
+    const [first] = all()
+    const taken: Node[] = []
+    const watch = new MutationObserver(changes => changes.forEach(change => taken.push(...change.removedNodes)))
+    watch.observe(first.parentElement!, { childList: true })
+    m.client.read.mockResolvedValue(v("2"))
+    act(() => publishAgentVersion({ pageId: "p", version: "2" }))
+    await waitFor(() => expect(all()).toHaveLength(2))
+    await Promise.resolve()
+    expect(all()[0]).toBe(first)
+    expect(taken).toEqual([])
+    act(() => windowMessage!({ source: all()[1].contentWindow, origin: "null", data: { type: "figcraft:hello" } }))
+    send({ type: "ready" })
+    send({ type: "opened", requestId: opens().at(-1)!.requestId })
+    await waitFor(() => expect(taken).toEqual([first]))
+    watch.disconnect()
   })
 
   it("never reports the agent's version if the replacement frame cannot mount", async () => {
@@ -157,8 +178,76 @@ describe("an agent's version of an open FigCraft document", () => {
     send({ type: "ready" })
     send({ type: "opened", requestId: opens().at(-1)!.requestId })
     await waitFor(() => expect(all()).toHaveLength(1))
-    // Then what it did, for a moment: a series of steps does not make the label blink.
+    // Then what it did, in the same place, for as long as nothing else happens here.
     expect(screen.getByTestId("agent-working")).toHaveTextContent(/^The agent created a component\.$/)
+    expect(screen.queryByTestId("craft-agent-version-note")).toBeNull()
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 4_300)) })
+    expect(screen.getByTestId("agent-working")).toHaveTextContent(/^The agent created a component\.$/)
+  }, 15_000)
+
+  const saved = (version: string, tool: string) => act(() => publishCraftAgentVersion({ type: "craft.agent_version", app: "figcraft", pageId: "p", version, baseVersion: String(Number(version) - 1), mode: "lease_handoff", tool, changes: [], agentId: "a", runId: "r" }))
+  const draw = async (send: (data: Record<string, unknown>) => void) => {
+    const before = opens().length
+    act(() => windowMessage!({ source: all().at(-1)!.contentWindow, origin: "null", data: { type: "figcraft:hello" } }))
+    send({ type: "ready" })
+    expect(opens()).toHaveLength(before + 1)
+    send({ type: "opened", requestId: opens().at(-1)!.requestId })
+    await waitFor(() => expect(all()).toHaveLength(1))
+  }
+
+  it("does not credit the agent with a version nobody said was its own", async () => {
+    const { send } = await viewing()
+    // Somebody else saved version 3 before the agent's version 2 was read.
+    m.client.read.mockResolvedValue(v("3"))
+    saved("2", "component.create")
+    await waitFor(() => expect(all()).toHaveLength(2))
+    await draw(send)
+    expect(screen.queryByText("Showing the agent's version 3")).toBeNull()
+    expect(screen.getByTestId("agent-line")).toHaveTextContent("Showing version 3")
+    expect(screen.getByTestId("agent-line")).not.toHaveTextContent(/The agent|earlier change/)
+  })
+
+  it("counts only the agent's own versions among the earlier ones", async () => {
+    const { send } = await viewing()
+    m.client.read.mockResolvedValue(v("4"))
+    // Nobody said who saved version 3.
+    saved("2", "node.create"); saved("4", "component.create")
+    await waitFor(() => expect(all()).toHaveLength(2))
+    await draw(send)
+    await waitFor(() => expect(screen.getByTestId("agent-working")).toHaveTextContent(/^The agent created a component\. 1 earlier change is shown too\.$/), { timeout: 6_000 })
+  }, 15_000)
+
+  it("counts the changes that came into view together with the newest one", async () => {
+    const { send } = await viewing()
+    m.client.read.mockResolvedValue(v("4"))
+    // An old result of a reloaded chat is no change of what is shown.
+    saved("1", "edit.delete")
+    saved("2", "node.create"); saved("3", "text.set"); saved("4", "component.create")
+    // The same version comes from the stream and from the chat.
+    saved("4", "component.create")
+    await waitFor(() => expect(all()).toHaveLength(2))
+    await draw(send)
+    await waitFor(() => expect(screen.getByTestId("agent-working")).toHaveTextContent(/^The agent created a component\. 2 earlier changes are shown too\.$/), { timeout: 6_000 })
+  }, 15_000)
+
+  it("waits for the person's unsaved work, then says what came, until they edit again", async () => {
+    const { send, statuses } = await mounted(true)
+    send({ type: "dirty", dirty: true })
+    m.client.read.mockResolvedValue(v("2"))
+    saved("2", "component.create")
+    expect(all()).toHaveLength(1)
+    expect(m.client.read).toHaveBeenCalledOnce()
+    expect(statuses.at(-1)).toMatchObject({ dirty: true, version: "1" })
+    expect(screen.queryByTestId("agent-working")).toBeNull()
+    expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("opens here after your changes are saved")
+    // Undone in the app: nothing of theirs is left to lose.
+    send({ type: "dirty", dirty: false })
+    await waitFor(() => expect(all()).toHaveLength(2))
+    await draw(send)
+    expect(screen.queryByTestId("craft-agent-version-note")).toBeNull()
+    expect(screen.getByTestId("agent-working")).toHaveTextContent("The agent created a component.")
+    send({ type: "dirty", dirty: true })
+    expect(screen.queryByTestId("agent-working")).toBeNull()
   })
 
   it("opens versions saved right after another once, as the newest one", async () => {

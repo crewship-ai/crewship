@@ -8,6 +8,7 @@ import { V5ComposerHostContext, type V5ComposerHost } from "./composer-host"
 import { V5ComposerTools } from "./v5-composer-tools"
 import { V5AttachmentRefusals, type RefusedFile } from "./v5-attachment-refusals"
 import { useComposerModes } from "./v5-modes"
+import { usePublishedHeight } from "./use-published-height"
 
 /** The button's name while a held run keeps a message waiting. */
 export const HELD_CANCEL_LABEL = "Cancel waiting message"
@@ -67,6 +68,7 @@ export function V5Composer({ agentName, modelLabel, isStreaming, queueing = fals
   const [refused, setRefused] = useState<RefusedFile[]>([])
   useEffect(() => { setRefused([]) }, [sessionId])
   const modesEnabled = useComposerModes()
+  const box = usePublishedHeight("--composer-h")
 
   const onRefused = useCallback((rejected: RejectedFile[]) => {
     setRefused((current) => [...current, ...rejected.map(({ file, reason }) => ({ id: `refused-${++refusalSeq}`, name: file.name || "File", reason }))])
@@ -90,7 +92,7 @@ export function V5Composer({ agentName, modelLabel, isStreaming, queueing = fals
     // ChatComposer centres itself at max-w-3xl (48rem, = --thread-max-width)
     // with p-3 md:px-6; the lines around it use the same inset so the box,
     // the footer and the reading column share one edge.
-    <div data-testid="v5-composer" className="mx-auto flex w-full max-w-[var(--thread-max-width)] shrink-0 flex-col pb-[max(0.25rem,env(safe-area-inset-bottom))]">
+    <div ref={box} data-testid="v5-composer" className="mx-auto flex w-full max-w-[var(--thread-max-width)] shrink-0 flex-col pb-[max(0.25rem,env(safe-area-inset-bottom))]">
       {above && <div className="flex flex-col gap-2 px-3 pt-2 md:px-6">{above}</div>}
       {refused.length > 0 && (
         <div className="px-3 pt-2 md:px-6">

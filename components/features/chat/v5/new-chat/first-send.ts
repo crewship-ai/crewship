@@ -107,13 +107,19 @@ export class FirstSend {
     this.done = null
   }
 
+  /** Takes the key the next send will carry, so that it can be stored before anything goes out. */
+  prepare(agentId: string): void {
+    if (this.done || this.inflight) return
+    if (this.agentId && this.agentId !== agentId) this.reset()
+    this.agentId = agentId
+    this.key ??= newChatStartKey()
+  }
+
   /** Send, or join the send already running. A second call while one runs returns the same promise. */
   send(input: FirstSendInput): Promise<FirstSendResult> {
     if (this.done) return Promise.resolve(this.done)
     if (this.inflight) return this.inflight
-    if (this.agentId && this.agentId !== input.agentId) this.reset()
-    this.agentId = input.agentId
-    this.key ??= newChatStartKey()
+    this.prepare(input.agentId)
     this.inflight = this.run(input).then(
       (result) => { this.done = result; this.inflight = null; return result },
       (error) => { this.inflight = null; throw error },

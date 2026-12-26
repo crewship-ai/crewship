@@ -62,6 +62,15 @@ type plan struct {
 	// index of each one's paragraph.
 	pictures []string
 	at       []int
+	// replacements and rewrite are what the call asks for, for verifyTracked.
+	replacements []replacement
+	rewrite      *rewritten
+}
+
+// rewritten is the new text of one block of the body.
+type rewritten struct {
+	block int
+	text  string
 }
 
 const paragraphNote = " Use read_document's index for paragraph or after. Match an ordinal such as 'second paragraph' to paragraph_number (headings count), unless the user specifies body text only. If unclear, confirm the opening words before editing."
@@ -97,9 +106,9 @@ var tools = map[string]toolSpec{
 		plan:        planStyle,
 	},
 	"format_text": {
-		engine:      []string{"select.range", "format.set"},
-		description: "Set character formatting (bold, italic, underline, strike, highlight) on a text inside one paragraph, or on the whole paragraph when `text` is left out. Each value is set as given, never toggled." + paragraphNote,
-		schema:      `{"type":"object","required":["paragraph"],"properties":{"paragraph":{"type":"integer","minimum":0},"text":{"type":"string","minLength":1},"occurrence":{"type":"integer","minimum":1},"bold":{"type":"boolean"},"italic":{"type":"boolean"},"underline":{"type":"boolean"},"strike":{"type":"boolean"},"highlight":{"enum":["none","yellow","brightGreen","turquoise","pink","blue","red","green","gray25"]}},"additionalProperties":false}`,
+		engine:      []string{"select.range", "format.set", "caret.set", "para.align"},
+		description: "Set the look of text that is there: bold, italic, underline, strike, highlight, font, size and colour, on a text inside one paragraph, or on the whole paragraph when `text` is left out. `align` puts the whole paragraph left, center, right or justify, also with `text`. Send all of it for one paragraph in one call. Each value is set as given, never toggled. A heading keeps its style: use set_paragraph_style to make one." + paragraphNote,
+		schema:      `{"type":"object","required":["paragraph"],"properties":{"paragraph":{"type":"integer","minimum":0},"text":{"type":"string","minLength":1},"occurrence":{"type":"integer","minimum":1},"bold":{"type":"boolean"},"italic":{"type":"boolean"},"underline":{"type":"boolean"},"strike":{"type":"boolean"},"highlight":{"enum":["none","yellow","brightGreen","turquoise","pink","blue","red","green","gray25"]},"font":{"type":"string","minLength":1,"maxLength":64,"description":"name, such as Arial"},"size":{"type":"number","minimum":1,"maximum":400,"description":"in points, whole or half"},"color":{"type":"string","description":"#RRGGBB, or auto for the default"},"align":{"enum":["left","center","right","justify"]}},"additionalProperties":false}`,
 		plan:        planFormat,
 	},
 	"set_list": {
@@ -235,6 +244,7 @@ func planReplace(m *model, raw json.RawMessage) (plan, error) {
 			}
 		}
 	}
+	out.replacements = list
 	return out, nil
 }
 
@@ -327,6 +337,7 @@ func planRewrite(m *model, raw json.RawMessage) (plan, error) {
 				cmd("text.insert", map[string]any{"text": *p.Text}),
 			},
 			changes: changes,
+			rewrite: &rewritten{i, *p.Text},
 		}, nil
 	}
 	// One new text per formatting run, as read_document listed them: each run
@@ -360,7 +371,7 @@ func planRewrite(m *model, raw json.RawMessage) (plan, error) {
 			cmd("select.range", map[string]any{"anchor": pos(i, start[k]), "focus": pos(i, start[k]+lens[k])}),
 			cmd("text.insert", map[string]any{"text": p.Runs[k]}))
 	}
-	return plan{commands: commands, changes: changes}, nil
+	return plan{commands: commands, changes: changes, rewrite: &rewritten{i, strings.Join(p.Runs, "")}}, nil
 }
 
 func styleOK(s string) bool {
@@ -418,82 +429,6 @@ func planStyle(m *model, raw json.RawMessage) (plan, error) {
 		commands: []command{cmd("caret.set", map[string]any{"pos": pos(i, 0)}), cmd("para.style", map[string]any{"style": name})},
 		styles:   []string{name},
 		changes:  []craftagent.Change{{Kind: "paragraph_style", Target: target(i), Count: 1}},
-	}, nil
-}
-
-func planFormat(m *model, raw json.RawMessage) (plan, error) {
-	var p struct {
-		Paragraph  *int    `json:"paragraph"`
-		Text       *string `json:"text"`
-		Occurrence int     `json:"occurrence"`
-		Bold       *bool   `json:"bold"`
-		Italic     *bool   `json:"italic"`
-		Underline  *bool   `json:"underline"`
-		Strike     *bool   `json:"strike"`
-		Highlight  *string `json:"highlight"`
-	}
-	if err := decodeParams(raw, &p); err != nil {
-		return plan{}, err
-	}
-	if p.Paragraph == nil {
-		return plan{}, invalid("paragraph is required")
-	}
-	props := map[string]any{}
-	if p.Bold != nil {
-		props["bold"] = *p.Bold
-	}
-	if p.Italic != nil {
-		props["italic"] = *p.Italic
-	}
-	if p.Underline != nil {
-		props["underline"] = map[bool]string{true: "single", false: "none"}[*p.Underline]
-	}
-	if p.Strike != nil {
-		props["strike"] = *p.Strike
-	}
-	if p.Highlight != nil {
-		switch *p.Highlight {
-		case "none", "yellow", "brightGreen", "turquoise", "pink", "blue", "red", "green", "gray25":
-			props["highlight"] = *p.Highlight
-		default:
-			return plan{}, invalid("unknown highlight")
-		}
-	}
-	if len(props) == 0 {
-		return plan{}, invalid("name at least one format")
-	}
-	b, err := m.paragraph(*p.Paragraph)
-	if err != nil {
-		return plan{}, err
-	}
-	i := *p.Paragraph
-	start, end := 0, len(b.Text)
-	if p.Text != nil {
-		if !textOK(*p.Text, false) || len(*p.Text) > maxFind {
-			return plan{}, invalid("text must be 1 to 1000 characters")
-		}
-		n := max(p.Occurrence, 1)
-		from := 0
-		start = -1
-		for k := 0; k < n; k++ {
-			at := strings.Index(b.Text[from:], *p.Text)
-			if at < 0 {
-				return plan{}, invalid("the paragraph does not contain that text that many times")
-			}
-			start = from + at
-			from = start + len(*p.Text)
-		}
-		end = start + len(*p.Text)
-	}
-	if start >= end {
-		return plan{}, invalid("nothing to format in an empty paragraph")
-	}
-	return plan{
-		commands: []command{
-			cmd("select.range", map[string]any{"anchor": pos(i, start), "focus": pos(i, end)}),
-			cmd("format.set", map[string]any{"props": props}),
-		},
-		changes: []craftagent.Change{{Kind: "text_format", Target: target(i), Count: 1}},
 	}, nil
 }
 
@@ -710,7 +645,7 @@ func readResult(inspected []byte, p readParams, dropped []mooring.WordDroppedMar
 		out["writable"] = false
 	}
 	if tracked {
-		out["track_changes"] = "on: an edit of the text would be recorded as a tracked change, which an agent can't save yet, and is refused. What saves, without being marked as a change: a table with insert_table, and page_header, page_footer and page_number of insert_blocks sent without blocks. For any other change tell the person first; they can turn Track Changes off on the Review tab and save."
+		out["track_changes"] = "on: replace_text and rewrite_paragraph save as tracked changes in your name, and the person accepts or rejects them. In runs, text with del is deleted and text with ins is new, neither decided yet. An edit that would overwrite a change in your name that is not decided yet is refused. What saves without being marked as a change: a table with insert_table, and page_header, page_footer and page_number of insert_blocks sent without blocks. Any other change is refused: tell the person first; they can turn Track Changes off on the Review tab and save."
 	}
 	return json.Marshal(out)
 }

@@ -307,10 +307,10 @@ func (a *Adapter) Read(ctx context.Context, doc craftagent.Document, call crafta
 }
 
 // tracksChangesRefusal is the answer when the engine recorded a change as a
-// tracked one, which verify cannot tell from a loss yet.
+// tracked one that cannot be told from a loss.
 func tracksChangesRefusal() error {
 	r := craftagent.Refuse(craftagent.ReasonNotSavable, map[string]string{"problem": "track_changes"})
-	r.Message = "Track Changes is on in this document, and an agent can't make tracked changes yet. Nothing was changed."
+	r.Message = "Track Changes is on in this document, and an agent can't make this change as a tracked one. Nothing was changed."
 	r.Hint = "Tell the person what you wanted to change. They can turn off Track Changes on the Review tab, save, and ask you again; your changes are then not marked. Do not make a copy."
 	r.Retry = craftagent.RetryAskPerson
 	return r
@@ -359,8 +359,12 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	if err != nil {
 		return craftagent.Candidate{}, err
 	}
+	author, marked := authorOf(craftagent.Author(ctx)), tracked[call.Tool] && model.tracksChanges()
 	_, result, err := a.run(ctx, e, base, func(input, output string) []string {
 		args := []string{"run", "--file", input}
+		if marked {
+			args = append(args, "--author", author)
+		}
 		if len(plan.commands) > 0 {
 			// AutoCorrect rewrites what is typed, and the end of the paragraph
 			// before a new one, which is the person's text.
@@ -396,15 +400,17 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	}
 	cand.Losses = losses
 	cand.Unchanged = same
-	if !same && model.tracksChanges() && !recordedChange(base, result) {
+	if !same && marked {
+		cand.Warnings = append(cand.Warnings, trackedNote(author))
+	} else if !same && model.tracksChanges() && !recordedChange(base, result) {
 		cand.Warnings = append(cand.Warnings, "Track Changes is on in this document, but this change is not marked as one. Tell the person.")
 	}
 	return cand, nil
 }
 
 // Verify is the host's own check of the engine's result for the tool, from
-// the two native documents (verify.go). start_on_new_page and insert_blocks
-// are also compared with what the call asks for.
+// the two native documents (verify.go). format_text, start_on_new_page and
+// insert_blocks are also compared with what the call asks for.
 //
 // A refusal of a tracked change says so: nothing is lost there, and the person
 // can turn Track Changes off. A result that lost something besides keeps its
@@ -418,10 +424,15 @@ func (a *Adapter) Verify(ctx context.Context, _ craftagent.Document, tool crafta
 }
 
 func verifyCall(ctx context.Context, tool craftagent.Tool, call craftagent.Call, base, candidate []byte) error {
+	if m, err := parseModel(base); err == nil && tracked[tool.Name] && m.tracksChanges() {
+		return verifyTracked(tool.Name, call.Params, authorOf(craftagent.Author(ctx)), base, candidate)
+	}
 	if err := verify(tool.Name, base, candidate); err != nil {
 		return err
 	}
 	switch tool.Name {
+	case "format_text":
+		return verifyFormat(call.Params, base, candidate)
 	case "start_on_new_page":
 		return verifyNewPage(call.Params, base, candidate)
 	case "edit_table":

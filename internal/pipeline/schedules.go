@@ -31,6 +31,7 @@ import (
 // version pins production schedules so an agent edit can't
 // accidentally change what the 8 AM run does.
 type Schedule struct {
+	CreateReplayed        bool   `json:"-"` // Set only on a matching create receipt, never stored.
 	ChatOriginID          string `json:"-"` // Server-owned inherited chat authority; never authored metadata.
 	ID                    string
 	WorkspaceID           string
@@ -365,6 +366,7 @@ func createSchedule(ctx context.Context, x sqlExecQuerier, in SaveScheduleInput)
 	if !prepared.matches(existing) {
 		return nil, ErrScheduleCreateConflict
 	}
+	existing.CreateReplayed = true
 	return existing, nil
 }
 

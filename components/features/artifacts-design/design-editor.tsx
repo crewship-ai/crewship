@@ -202,7 +202,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const viewport = useRef<HTMLDivElement | null>(null)
  const [viewportElement, setViewportElement] = useState<HTMLDivElement | null>(null)
  const attachViewport = useCallback((element: HTMLDivElement | null) => { viewport.current = element; setViewportElement(element) }, [])
- const [placed, setPlaced] = useState<{ fit: true } | { fit: false; view: DesignView }>(() => framed ? { fit: true } : { fit: false, view: { scale: 1, x: 0, y: 0 } })
+ const [placed, drawPlaced] = useState<{ fit: true } | { fit: false; view: DesignView }>(() => framed ? { fit: true } : { fit: false, view: { scale: 1, x: 0, y: 0 } })
  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 })
  const [focus, setFocus] = useState(0)
  const [layersOpen, setLayersOpen] = useState(false)
@@ -232,12 +232,16 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const view: DesignView = placed.fit ? fitted : placed.view
  const scale = view.scale
  const fittedNow = useRef(fitted); fittedNow.current = fitted
- const viewNow = useRef(view); viewNow.current = view
+ // What was last asked for. The browser can send several events before React draws the first, so whatever starts
+ // from the view starts from here, never from the one on the screen.
+ const placedNow = useRef(placed)
+ const setPlaced = useCallback((next: typeof placed) => { placedNow.current = next; drawPlaced(next) }, [])
+ const viewNow = useCallback((): DesignView => placedNow.current.fit ? fittedNow.current : placedNow.current.view, [])
  const setView = (next: DesignView) => setPlaced({ fit: false, view: next })
- /** Changes the view from whatever it is when React applies the change, so quick wheel events add up. */
- const changeView = useCallback((change: (view: DesignView) => DesignView) => setPlaced(previous => ({ fit: false, view: change(previous.fit ? fittedNow.current : previous.view) })), [])
+ const changeView = useCallback((change: (view: DesignView) => DesignView) => setPlaced({ fit: false, view: change(viewNow()) }), [setPlaced, viewNow])
  const center = (): Point => ({ x: viewportSize.width / 2, y: (viewportSize.height + fitOptions.top - fitOptions.bottom) / 2 })
  const step = (direction: 1 | -1) => {
+  const view = viewNow(), scale = view.scale
   const next = direction > 0 ? ZOOM_STEPS.find(value => value > scale + 0.001) : [...ZOOM_STEPS].reverse().find(value => value < scale - 0.001)
   setView(zoomAround(view, center(), next ?? (direction > 0 ? ZOOM_STEPS.at(-1)! : ZOOM_STEPS[0])))
  }
@@ -345,7 +349,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
     if ((started?.kind === "group" || started?.kind === "group-resize") && started.moved) restoreGroup(started)
     if (started?.kind === "marquee") { setMarquee(null); setSelectedIds(started.base) }
     const ids = [...touches.current.keys()].slice(-2) as [number, number]
-    gesture.current = { kind: "pinch", ids, view, from: pinchOf(touches.current.get(ids[0])!, touches.current.get(ids[1])!) }
+    gesture.current = { kind: "pinch", ids, view: viewNow(), from: pinchOf(touches.current.get(ids[0])!, touches.current.get(ids[1])!) }
     setPanning(true)
     return
    }
@@ -396,13 +400,14 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
   if (intent === "select") return
   if (intent === "move" && node) gesture.current = { kind: "move", pointerId: event.pointerId, start: at, id: node.id, x: Number(node.x) || 0, y: Number(node.y) || 0, moved: false, touch: event.pointerType === "touch" }
   else if (intent === "pan") {
-   gesture.current = { kind: "pan", pointerId: event.pointerId, start: at, view, moved: false, touch: event.pointerType === "touch", button: event.button, ...(node ? { tapNode: node.id } : {}) }
+   gesture.current = { kind: "pan", pointerId: event.pointerId, start: at, view: viewNow(), moved: false, touch: event.pointerType === "touch", button: event.button, ...(node ? { tapNode: node.id } : {}) }
    setPanning(true)
   }
   capture(event)
  }
  const pressMove = (event: PointerEvent<HTMLDivElement>) => {
   const at = local(event)
+  const view = viewNow(), scale = view.scale
   design.setCursor(toCanvas(view, at))
   if (event.pointerType === "touch" && touches.current.has(event.pointerId)) touches.current.set(event.pointerId, at)
   const current = gesture.current
@@ -415,7 +420,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
   if (current.pointerId !== event.pointerId) return
   const dx = at.x - current.start.x, dy = at.y - current.start.y
   if (!current.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
-  if (!current.moved && placed.fit) setView(view) // a drag holds the view still, even if the fitted area changes
+  if (!current.moved && placedNow.current.fit) setView(view) // a drag holds the view still, even if the fitted area changes
   current.moved = true
   if (current.kind === "pan") setView(panBy(current.view, dx, dy))
   else if (current.kind === "marquee") {
@@ -484,11 +489,11 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    if (event.key === "]" || event.key === "[") { const toEnd = (event.ctrlKey || event.metaKey) && !event.altKey; order(event.key === "]" ? (toEnd ? "front" : "forward") : (toEnd ? "back" : "backward")); event.preventDefault(); return }
   }
   const pan: Record<string, [number, number]> = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] }
-  if (pan[event.key]) { setView(panBy(view, ...pan[event.key])); event.preventDefault() }
+  if (pan[event.key]) { setView(panBy(viewNow(), ...pan[event.key])); event.preventDefault() }
   else if (event.key === "+" || event.key === "=") { step(1); event.preventDefault() }
   else if (event.key === "-") { step(-1); event.preventDefault() }
   else if (event.shiftKey && (event.key === "!" || event.code === "Digit1")) { setPlaced({ fit: true }); event.preventDefault() }
-  else if (event.shiftKey && (event.key === ")" || event.code === "Digit0")) { setView(zoomAround(view, center(), 1)); event.preventDefault() }
+  else if (event.shiftKey && (event.key === ")" || event.code === "Digit0")) { setView(zoomAround(viewNow(), center(), 1)); event.preventDefault() }
  }
  // Wheel and Safari's pinch need non-passive listeners to keep the page itself still.
  useEffect(() => {
@@ -507,7 +512,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
   // them as well as the touch pointers, which already pinch: ignore them there.
   let pinchStart: DesignView | null = null
   type SafariGesture = Event & { scale: number; clientX: number; clientY: number }
-  const gestureStart = (event: Event) => { event.preventDefault(); pinchStart = touches.current.size || gesture.current ? null : viewNow.current }
+  const gestureStart = (event: Event) => { event.preventDefault(); pinchStart = touches.current.size || gesture.current ? null : viewNow() }
   const gestureChange = (event: Event) => {
    event.preventDefault()
    const pinch = event as SafariGesture
@@ -524,7 +529,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    element.removeEventListener("gesturechange", gestureChange)
    element.removeEventListener("gestureend", gestureEnd)
   }
- }, [viewportElement, changeView])
+ }, [viewportElement, changeView, setPlaced, viewNow])
  // Space + drag pans with the canvas focused, or with the pointer over it while
  // nothing else has focus; a focused button, menu or text field keeps its Space.
  // Leaving the window (blur) ends any gesture where it started.
@@ -798,7 +803,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    const next = Math.max(0, Math.min(artboards.length - 1, index))
    setFocus(next)
    const target = artboards[next] && box([artboards[next]])
-   if (target && !(phone && placed.fit)) setView(focusView(view, target, fitOptions))
+   if (target && !(phone && placedNow.current.fit)) setView(focusView(viewNow(), target, fitOptions))
   }
   return <section aria-label="Design editor" className="relative flex min-h-0 flex-1 flex-col bg-muted/40 text-foreground" data-design-connection={design.connection} data-design-review={reviewOnly ? "phone" : undefined}>
    {hasBanners && <div className={cn("relative z-[11] shrink-0 bg-background", phone ? "mt-14" : "mt-16")}>{banners}</div>}

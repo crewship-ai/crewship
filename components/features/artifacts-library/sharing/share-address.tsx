@@ -1,5 +1,6 @@
 "use client"
 
+import { uncertainWrite } from "@/lib/uncertain-write"
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
@@ -23,6 +24,7 @@ export function ShareAddress({ workspaceId, slug }: { workspaceId: string; slug:
   const change = useMutation({
     mutationFn: ({ name, reassign }: { name: string | null; reassign?: boolean }) =>
       name === null ? removeAddress(workspaceId, slug) : saveAddress(workspaceId, slug, name, reassign === true),
+    onError: error => { if (uncertainWrite(error)) return client.invalidateQueries({ queryKey: key }) },
     onSuccess: next => { client.setQueryData(key, next); setTyped(null); setRemoving(false) },
   })
   if (!address) return null
@@ -51,7 +53,7 @@ export function ShareAddress({ workspaceId, slug }: { workspaceId: string; slug:
       <Button type="button" size="sm" variant="destructive" disabled={change.isPending} onClick={() => change.mutate({ name: null })}>Remove address</Button>
     </div>}
     {change.error && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
-      <p className="min-w-0 flex-1">{failed && failed.status < 500 ? failed.message : "The address was not saved. Try again."}</p>
+      <p className="min-w-0 flex-1">{uncertainWrite(change.error) ? "We couldn’t confirm the address. Check the current address before trying again." : failed?.message}</p>
       {failed?.suggestion && <Button type="button" size="sm" variant="secondary" onClick={() => save(failed.suggestion)}>Use {failed.suggestion}</Button>}
       {failed?.code === "artifact_address_reassign" && <Button type="button" size="sm" variant="secondary" onClick={() => save(name, true)}>Use it here</Button>}
     </div>}

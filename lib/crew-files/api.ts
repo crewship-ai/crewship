@@ -211,3 +211,36 @@ export function cliAddress(crewId: string, key: string, crewSlug?: string | null
   const [slug, ...inner] = rest.split("/")
   return `agent:${slug}${inner.length ? `/${inner.join("/")}` : "/"}`
 }
+
+// Compare streams without buffering two entire downloads. Chunk boundaries
+// need not match, and both streams must reach the listed length.
+export async function sameFile(workspaceId: string, crewId: string, source: CrewFileItem, target: CrewFileItem): Promise<boolean> {
+  if (target.pending) throw new Error("Cannot compare a pending copy")
+  if (source.is_dir || target.is_dir || source.size !== target.size) return false
+  const controller = new AbortController()
+  const read = async (path: string) => {
+    const response = await send(`${base(crewId)}/download?${q(workspaceId)}&path=${encodeURIComponent(contentPath(crewId, path))}`,
+      { cache: "no-store", redirect: "error", signal: controller.signal }, "read")
+    if (response.status !== 200 || !response.body) throw new Error("Incomplete download")
+    return response.body.getReader()
+  }
+  try {
+    const a = await read(target.path)
+    const b = await read(source.path)
+    let left = await a.read()
+    let right = await b.read()
+    let length = 0
+    while (!left.done && !right.done) {
+      const n = Math.min(left.value.length, right.value.length)
+      for (let i = 0; i < n; i++) if (left.value[i] !== right.value[i]) return false
+      length += n
+      left = n === left.value.length ? await a.read() : { done: false, value: left.value.subarray(n) }
+      right = n === right.value.length ? await b.read() : { done: false, value: right.value.subarray(n) }
+    }
+    if (!left.done || !right.done) throw new Error("Incomplete download")
+    if (length !== source.size || length !== target.size) throw new Error("File changed during comparison")
+    return true
+  } finally {
+    controller.abort()
+  }
+}

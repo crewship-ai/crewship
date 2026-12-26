@@ -1,3 +1,4 @@
+import { uncertainWrite } from "@/lib/uncertain-write"
 import type { ClientAppInfo, ClientData, ClientMessage } from "@/components/features/client-page/api"
 import { apiFetch } from "@/lib/api-fetch"
 import { randomUUIDv4 } from "@/lib/random-id"
@@ -96,6 +97,12 @@ export const turnOffPublicLink = (at: AppPlace) => ask<PublicLink>(at, "public-l
 export const messageKey = randomUUIDv4
 
 /** What went wrong, for the person who shares. `nothing` says what did not happen. */
+export function clientLinkMessage(error: unknown) {
+  return uncertainWrite(error)
+    ? "We couldn’t confirm whether a link was made. Check the client list. Issuing another link for the same client will invalidate the previous link."
+    : linksMessage(error, "No link was made.")
+}
+
 export function linksMessage(error: unknown, nothing: string): string {
   if (!(error instanceof ClientLinksError)) return `${nothing} Check your connection and try again.`
   switch (error.code) {

@@ -14,18 +14,18 @@ const DefaultSearchLimit = 12
 // MaxSearchLimit is the most a caller may ask for.
 const MaxSearchLimit = 50
 
-// Compact is one search hit as the agent sees it: no schema, one line.
+// Compact is one search hit as the agent sees it: no schema, one line. The
+// engine's own name of the tool is not in it: agents called that instead.
 type Compact struct {
-	Name     string `json:"name"`
-	Access   Access `json:"access"`
-	Class    Class  `json:"class"`
-	Summary  string `json:"summary,omitempty"`
-	Confirm  bool   `json:"confirm,omitempty"`
-	Upstream string `json:"upstream,omitempty"`
+	Name    string `json:"name"`
+	Access  Access `json:"access"`
+	Class   Class  `json:"class"`
+	Summary string `json:"summary,omitempty"`
+	Confirm bool   `json:"confirm,omitempty"`
 }
 
 func compactTool(t Tool) Compact {
-	return Compact{Name: t.Name, Access: t.Access, Class: t.Class, Summary: summary(t.Description), Confirm: t.Confirm, Upstream: t.Upstream}
+	return Compact{Name: t.Name, Access: t.Access, Class: t.Class, Summary: summary(t.Description), Confirm: t.Confirm}
 }
 
 // SearchResult is the answer of craft_tools.

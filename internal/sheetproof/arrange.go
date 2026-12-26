@@ -203,13 +203,14 @@ var (
 
 // sortable refuses what a sort of these rows would leave behind or change.
 func (b *book) sortable(s *sheet, a Area) error {
-	if why := b.unplain(); why != "" {
+	plain := b.withoutAside()
+	if why := plain.unplain(); why != "" {
 		if name := oddNames[why]; name != "" {
 			why = name
 		}
 		return errors.New("this workbook holds " + why + ", so its rows can't be sorted safely")
 	}
-	if err := b.known(); err != nil {
+	if err := plain.known(); err != nil {
 		return err
 	}
 	for _, n := range s.rest["mergeCells"] {
@@ -547,7 +548,7 @@ type sortValue struct {
 	text          string
 }
 
-func (c *cell) sortValue(localized bool) (sortValue, error) {
+func (c *cell) sortValue(localized, codes bool) (sortValue, error) {
 	switch {
 	case c == nil || c.value == "" && c.formula == nil:
 		return sortValue{blank: true}, nil
@@ -561,9 +562,12 @@ func (c *cell) sortValue(localized bool) (sortValue, error) {
 		return sortValue{}, errors.New("holds TRUE, FALSE or an error, which programs sort differently")
 	}
 	t := c.shows()
+	if codes {
+		return sortValue{text: t}, nil
+	}
 	switch _, err := strconv.ParseFloat(strings.NewReplacer(" ", "", ",", ".").Replace(t), 64); {
 	case err == nil:
-		return sortValue{}, fmt.Errorf("holds the number %s as text, which sorts differently from a number; write it as a number first", strconv.Quote(t))
+		return sortValue{}, fmt.Errorf("holds the number %s as text, and programs disagree where it goes; if it is an amount, write it as a number first, and if it is a code, sort by another column", strconv.Quote(t))
 	case t == "" || strings.TrimSpace(t) != t || strings.ContainsFunc(t, unicode.IsControl):
 		return sortValue{}, errors.New("holds an empty text, or one that begins or ends with a blank or has several lines")
 	}
@@ -581,18 +585,37 @@ func (c *cell) sortValue(localized bool) (sortValue, error) {
 	return sortValue{text: t}, nil
 }
 
+// codes: every text of the column is one of digits, all of one length, such as
+// 0071 and 0210. Read as numbers or as texts, they come in the same order.
+func (s *sheet) codes(col int, a Area) bool {
+	length := 0
+	for row := a.Row1; row <= a.Row2; row++ {
+		c := s.cells[ref{col, row}]
+		if c == nil || c.value == "" && c.formula == nil {
+			continue
+		}
+		t := c.shows()
+		if c.formula != nil || strings.HasPrefix(c.value, "n:") || strings.HasPrefix(c.value, "b:") || strings.HasPrefix(c.value, "e:") ||
+			t == "" || length > 0 && len(t) != length || strings.Trim(t, "0123456789") != "" {
+			return false
+		}
+		length = len(t)
+	}
+	return length > 0
+}
+
 // With no explicit language require agreement across all text orders.
 // A collator and its key buffer belong to a single sort, never shared.
 func (s *sheet) order(q Sort, a Area) ([]int, error) {
 	keys := make([][]sortValue, a.Row2-a.Row1+1)
 	for _, k := range q.Keys {
-		numbers, texts := "", ""
+		numbers, texts, codes := "", "", s.codes(k.Col, a)
 		for i := range keys {
 			r := ref{k.Col, a.Row1 + i}
 			if c := s.cells[r]; q.Language != "" && c != nil && c.formula != nil {
 				return nil, fmt.Errorf("%s holds a formula whose result can change. Choose a column with fixed values for a language sort", r)
 			}
-			v, err := s.cells[r].sortValue(q.Language != "")
+			v, err := s.cells[r].sortValue(q.Language != "", codes)
 			if err != nil {
 				return nil, fmt.Errorf("%s %w", r, err)
 			}
@@ -784,15 +807,7 @@ func (c *comparer) filtered(x, y *sheet, want Sheet) error {
 		}
 		x.rest["autoFilter"] = now
 	}
-	rows := map[int]bool{}
-	for i, a := range []Area{old, f.Area} {
-		if i == 0 && !picked || i == 1 && len(f.Show) == 0 {
-			continue // its rows stay as they are
-		}
-		for r := a.Row1; r <= a.Row2; r++ {
-			rows[r] = true
-		}
-	}
+	rows := f.settles(old, picked)
 	if !c.spend(len(rows)) {
 		return nil
 	}
@@ -819,6 +834,21 @@ func (c *comparer) filtered(x, y *sheet, want Sheet) error {
 		}
 	}
 	return nil
+}
+
+// settles are the rows the filter hides or shows, when the sheet had one over old
+// that picked rows or not.
+func (f Filter) settles(old Area, picked bool) map[int]bool {
+	rows := map[int]bool{}
+	for i, a := range []Area{old, f.Area} {
+		if i == 0 && !picked || i == 1 && len(f.Show) == 0 {
+			continue // its rows stay as they are
+		}
+		for r := a.Row1; r <= a.Row2; r++ {
+			rows[r] = true
+		}
+	}
+	return rows
 }
 
 // filter is the sheet's filter now, and whether it picks rows.
@@ -1117,6 +1147,67 @@ func (s SheetOutline) Filterable(f Filter, cells []Cell, formats []Format, busy 
 	b, x := s.source()
 	_, err := b.hidden(x, f, cells, formats, busy)
 	return err
+}
+
+// FilterRows are the rows the filter settles, true for each it hides. formats are
+// written by the same change.
+func (s SheetOutline) FilterRows(f Filter, formats []Format) (map[int]bool, error) {
+	b, x := s.source()
+	hidden, err := b.hidden(x, f, nil, formats, false)
+	if err != nil {
+		return nil, err
+	}
+	old, picked, _ := x.filter()
+	rows := f.settles(old, picked)
+	for r := range rows {
+		rows[r] = hidden[r]
+	}
+	return rows, nil
+}
+
+// FormulaIn is the first cell of the area that holds a formula, "" for none.
+func (s SheetOutline) FormulaIn(a Area) string {
+	_, x := s.source()
+	first := ref{}
+	for r, c := range x.cells {
+		if c.formula != nil && a.holds(r) && (first == ref{} || r.row < first.row || r.row == first.row && r.col < first.col) {
+			first = r
+		}
+	}
+	if first == (ref{}) {
+		return ""
+	}
+	return first.String()
+}
+
+// SortTouches says what else in the workbook shows or reads the rows of the sort,
+// which SortOrder found to mean the same afterwards: a chart keeps a copy of
+// them, and the result of a formula may round differently.
+func (s SheetOutline) SortTouches(q Sort) (chart, formula bool) {
+	b, x := s.source()
+	reads := func(text, own string) (hit bool) {
+		_, err := eachRef(text, own, func(sheet string, y *span) error {
+			hit = hit || strings.EqualFold(sheet, x.name) && y.tidy().meets(q.rows())
+			return nil
+		})
+		return hit || err != nil
+	}
+	for _, y := range b.sheets {
+		for _, c := range y.cells {
+			formula = formula || c.formula != nil && reads(c.formula.text, y.name)
+		}
+		p, objects, _ := b.drawing(y)
+		for _, o := range objects {
+			var list []*node
+			if one := b.chartOf(p, o); one != nil {
+				one.doc.find(nsChart, "f", &list)
+			}
+			for _, f := range list {
+				chart = chart || reads(f.text, "")
+			}
+		}
+	}
+	return chart, formula
 }
 
 // Filter is the area the sheet's filter has now, and whether it hides rows by

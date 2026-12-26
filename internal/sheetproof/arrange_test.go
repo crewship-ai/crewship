@@ -449,3 +449,72 @@ func TestSortLanguageKeepsRichText(t *testing.T) {
 		t.Fatal("accepted loss of rich text")
 	}
 }
+
+// Codes of one length come in the same order as numbers and as texts, so they can
+// be sorted by; codes of several lengths can't, nor can codes beside a number.
+func TestSortByCodes(t *testing.T) {
+	for what, c := range map[string]struct {
+		codes []any
+		order []int
+		why   string
+	}{
+		"of one length":   {[]any{"0310", "0021", "0104"}, []int{3, 4, 2}, ""},
+		"with a blank":    {[]any{nil, "0021", "0007"}, []int{4, 3, 2}, ""},
+		"of two lengths":  {[]any{"310", "0021", "0104"}, nil, "sort by another column"},
+		"beside a number": {[]any{310, "0021", "0104"}, nil, "as text"},
+		"with a letter":   {[]any{"0310", "0021", "010A"}, nil, "as text"},
+	} {
+		rows := [][]any{{"Code", "Sum"}}
+		for i, v := range c.codes {
+			rows = append(rows, []any{v, i})
+		}
+		o, err := Read(t.Context(), gridBook(t, gridRows(nil, rows...), ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		order, err := o.Sheets[0].SortOrder(Sort{Area: Area{1, 1, 2, 4}, Header: true, Keys: []SortKey{{Col: 1}}})
+		if c.why == "" && (err != nil || !slices.Equal(order, c.order)) || c.why != "" && (err == nil || !strings.Contains(err.Error(), c.why)) {
+			t.Errorf("%s: %v %v", what, order, err)
+		}
+	}
+}
+
+// What Excel writes into every file about the file itself stops no sort. The same
+// places with anything else in them still do.
+func TestSortBesideWhatDescribesTheFile(t *testing.T) {
+	const x15 = `xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"`
+	note := func(inside string) []string {
+		return []string{wb, `</workbook>`, `<extLst><ext uri="{140A7094-0E35-4892-8432-C4D2E57EDEB5}" ` + x15 + `>` + inside + `</ext></extLst></workbook>`}
+	}
+	// The sheet has a rule only a part read in full shows, and is named as a part
+	// that describes the file as well.
+	rule := []string{s1, `</sheetData>`, `</sheetData><conditionalFormatting sqref="C2:C5"><cfRule type="expression" priority="1"><formula>1</formula><extLst/></cfRule></conditionalFormatting>`}
+	leads := func(from, to string) []string {
+		return []string{from, `</Relationships>`, `<Relationship Id="rId8" Type="` + ro + `customXml" Target="` + to + `"/></Relationships>`}
+	}
+	item := append(leads("_rels/.rels", "customXml/item1.xml"), "customXml/item1.xml", "", `<data/>`)
+	for what, c := range map[string]struct {
+		does []string
+		why  string
+	}{
+		"a rule":                      {rule, "newer feature"},
+		"a rule, named twice":         {slices.Concat(rule, leads(wr, "worksheets/sheet1.xml")), "newer feature"},
+		"a rule, named by the file":   {slices.Concat(rule, leads("_rels/.rels", "xl/worksheets/sheet1.xml")), "newer feature"},
+		"a rule, named by a property": {slices.Concat(rule, item, []string{"customXml/_rels/item1.xml.rels", "", relsXML("rId1|customXmlProps|../xl/worksheets/sheet1.xml")}), "newer feature"},
+		"a property of a property": {slices.Concat(item, []string{"customXml/_rels/item1.xml.rels", "", relsXML("rId1|customXmlProps|itemProps1.xml"),
+			"customXml/itemProps1.xml", "", `<data><extLst/></data>`}), ""},
+		"features":         {note(`<x15:workbookPr chartTrackingRefBase="1"/>`), ""},
+		"something else":   {note(`<x15:timelineCacheRefs/>`), "newer feature"},
+		"a protected list": {[]string{wb, `<sheets>`, `<workbookProtection lockStructure="1"/><sheets>`}, ""},
+		"properties":       {[]string{"docProps/app.xml", "", `<Properties><TitlesOfParts>Sheet1!A2</TitlesOfParts></Properties>`, "_rels/.rels", `</Relationships>`, `<Relationship Id="rId8" Type="` + ro + `extended-properties" Target="docProps/app.xml"/></Relationships>`}, ""},
+	} {
+		o, err := Read(t.Context(), gridBook(t, gridRows(nil, cityRows...), "", c.does...))
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		err = o.Sheets[0].Sortable(Sort{Area: Area{1, 1, 3, 5}, Header: true, Keys: []SortKey{{Col: 3}}})
+		if c.why == "" && err != nil || c.why != "" && (err == nil || !strings.Contains(err.Error(), c.why)) {
+			t.Errorf("%s: %v, want %q", what, err, c.why)
+		}
+	}
+}

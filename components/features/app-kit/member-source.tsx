@@ -8,7 +8,9 @@ import { useArtifactDashboardData } from "@/components/features/chat/artifact-co
 import { useArtifactProposals } from "@/components/features/chat/artifact-context/projects/use-artifact-proposals"
 import { fileRefused, useFileViewer, type VersionFilesSource } from "@/components/features/chat/artifact-context/viewer/use-version-files"
 import { useSessionSafe } from "@/hooks/use-auth"
-import { WORDS, type AppLanguage } from "@/lib/pages/app-kit/language"
+import type { App } from "@/lib/pages/app-kit/check"
+import { memberPlace } from "@/lib/pages/app-kit/form"
+import { WORDS } from "@/lib/pages/app-kit/language"
 import { removeEntry, sendForm, setTask, type MemberPlace } from "@/lib/pages/app-kit/member-requests"
 import { PhotoQueue, photoSent } from "@/lib/pages/app-kit/photo-queue"
 import { bodyOf, shrinkPhoto } from "@/lib/pages/app-kit/shrink-photo"
@@ -36,10 +38,11 @@ async function upload(workspaceId: string, slug: string, change: Parameters<type
 /** 404: the row or its photo is gone, which the new rows show. */
 const decided = (status: number): "changed" | "denied" | "unknown" => status === 409 || status === 404 ? "changed" : status === 401 || status === 403 ? "denied" : "unknown"
 
-export const memberActions = (place: MemberPlace, slug: string, refresh: AppActions["refresh"], photos: PhotoQueue): AppActions => ({
-  send: (block, draft, lang) => sendForm(place, block, draft, lang),
+/** `takes` is the version that takes a change made in the block with this ID. */
+export const memberActions = (place: MemberPlace, slug: string, refresh: AppActions["refresh"], photos: PhotoQueue, takes: (block: string) => number = () => place.version): AppActions => ({
+  send: (block, draft, lang) => sendForm({ ...place, version: takes(block.id) }, block, draft, lang),
   removeEntry: (collection, entry) => removeEntry(place, collection, entry),
-  setTask: (block, task, done) => setTask(place, block, task, done),
+  setTask: (block, task, done) => setTask({ ...place, version: takes(block) }, block, task, done),
   replaceFile: (path, message, file, signal) => upload(place.workspaceId, slug, { base_version: place.version, path, message }, file, signal),
   addFile: ({ version, show }, message, file, signal) => upload(place.workspaceId, slug, { base_version: version, path: file.name || "file", message, show }, file, signal),
   showEntry: (collection, { id, version }, shown) => showEntryPhotos(place.workspaceId, slug, collection, id, { version, shown }).then(() => "saved" as const, error => decided(error instanceof ArtifactRequestError ? error.status : 0)),
@@ -50,23 +53,45 @@ export const memberActions = (place: MemberPlace, slug: string, refresh: AppActi
   refresh,
 })
 
+/** A newer version than the one on screen, which waits for what the person is typing. */
+export interface NextVersion { version: number; app: App | null; files?: AppSource["files"] }
+
+/** The block with this ID, as JSON; the same one in two versions means the same to the server. */
+function blockIn(app: App | null | undefined, id: string): string | undefined {
+  const open: unknown[] = app ? [app.screens] : []
+  while (open.length) {
+    const value = open.pop()
+    if (value === null || typeof value !== "object") continue
+    if ("type" in value && "id" in value && value.id === id) return JSON.stringify(value)
+    open.push(...Object.values(value))
+  }
+}
+
 /** The App read and changed with the session of the signed-in member. */
-export function useMemberSource(source: VersionFilesSource, pageId: string, files: ArtifactFile[], lang: AppLanguage, guest = false): AppSource {
-  const { workspaceId, slug, version, onRefused } = source
-  const { collections, pending } = useArtifactDashboardData({ workspaceId, pageId, codeVersion: version, files: guest ? NO_DASHBOARD : files })
-  const proposals = useArtifactProposals({ workspaceId, pageId, codeVersion: version, enabled: Boolean(collections?.length) })
+export function useMemberSource(source: VersionFilesSource, pageId: string, files: ArtifactFile[], app: App, guest = false, next?: NextVersion): AppSource {
+  const { workspaceId, slug, version, onRefused } = source, { lang } = app
+  // Rows and photos belong to the App, not to one version, and an editor may read only the newest.
+  const live = next?.version ?? version
+  const read = useArtifactDashboardData({ workspaceId, pageId, codeVersion: live, files: guest ? NO_DASHBOARD : files })
+  const { pending } = read
+  // The rows stay on screen while the same ones are read for another version.
+  const rows = useRef<{ of: string; collections: NonNullable<typeof read.collections> } | null>(null)
   const user = useSessionSafe()?.data?.user?.id ?? ""
+  const of = JSON.stringify([user, workspaceId, pageId, read.manifest?.collections])
+  const collections = read.collections ?? (pending && rows.current?.of === of ? rows.current.collections : undefined)
+  useEffect(() => { rows.current = collections ? { of, collections } : null }, [of, collections])
+  const proposals = useArtifactProposals({ workspaceId, pageId, codeVersion: live, enabled: Boolean(collections?.length) })
   const client = useQueryClient()
   const viewer = useFileViewer(source, { lang, words: WORDS[lang].file })
   const data = useMemo<AppData>(() => collections ? { state: "ready", collections: new Map(collections.map(item => [item.collection, item])) } : { state: pending ? "loading" : "unavailable" }, [collections, pending])
   const refresh = () => client.invalidateQueries({ queryKey: ["artifact-dashboard-data"] }).catch(() => {})
-  const place = JSON.stringify([user, workspaceId, pageId])
+  const place = memberPlace(user, workspaceId, pageId)
   const photos = useMemo(() => new PhotoQueue(shrinkPhoto), [place]) // eslint-disable-line react-hooks/exhaustive-deps -- photos chosen for one App never go to another
   useEffect(() => () => photos.stop(), [photos])
   // Photos go to the newest version seen: looking at an older one does not send them there.
-  const newest = useRef({ place, version })
+  const newest = useRef({ place, version: live })
   useEffect(() => {
-    if (newest.current.place !== place || version > newest.current.version) newest.current = { place, version }
+    if (newest.current.place !== place || live > newest.current.version) newest.current = { place, version: live }
     photos.port = {
       send: async ({ collection, id }, body, name, signal) => {
         const { status, code, after } = await addEntryPhoto(workspaceId, slug, newest.current.version, collection, id, body, name, signal)
@@ -84,8 +109,8 @@ export function useMemberSource(source: VersionFilesSource, pageId: string, file
   const attached = (path: string) => source.files?.find(file => file.path === path)
   return {
     place, version, edition: String(version), files: source.files ?? NO_FILES, data, proposals,
-    readFile: (file, signal) => fetchArtifactFile(workspaceId, slug, version, file.sha256, signal).catch(orRefused),
-    readPhoto: ({ collection, document, copy, proposal }, signal) => fetchArtifactBytes(proposal ? proposalPhotoUrl(workspaceId, slug, version, proposal, copy.sha256) : entryPhotoUrl(workspaceId, slug, version, collection, document, copy.sha256), signal).catch(error => {
+    readFile: (file, signal) => fetchArtifactFile(workspaceId, slug, next?.files?.some(item => item.sha256 === file.sha256) ? next.version : version, file.sha256, signal).catch(orRefused),
+    readPhoto: ({ collection, document, copy, proposal }, signal) => fetchArtifactBytes(proposal ? proposalPhotoUrl(workspaceId, slug, live, proposal, copy.sha256) : entryPhotoUrl(workspaceId, slug, live, collection, document, copy.sha256), signal).catch(error => {
       if (!(error instanceof ArtifactRequestError) || error.status !== 404) return orRefused(error)
       void refresh()
       throw new FileRefused()
@@ -94,7 +119,8 @@ export function useMemberSource(source: VersionFilesSource, pageId: string, file
     openDrawing: (path, title, pdf) => { const file = attached(path); if (file) viewer.open(file, undefined, title, pdf) },
     openFile: (file, title) => viewer.open(file, undefined, title), viewer: <>{viewer.viewer}<UnsentPhotos queue={photos} /></>,
     guest,
-    actions: guest ? null : memberActions({ user, workspaceId, pageId, version }, slug, refresh, photos),
+    actions: guest ? null : memberActions({ user, workspaceId, pageId, version }, slug, refresh, photos,
+      block => { const here = next && blockIn(app, block); return here && here === blockIn(next.app, block) ? next.version : version }),
     answers: null,
   }
 }

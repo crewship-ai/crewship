@@ -521,4 +521,26 @@ func TestEditWorkbookChangesAForeignWorkbookInPlace(t *testing.T) {
 	if undone.Refusal != nil || !bytes.Equal(s.stored(undone.Version), file) {
 		t.Errorf("%+v %+v", undone, undone.Refusal)
 	}
+	filter := json.RawMessage(`{"sheets":[{"sheet":"Data","filter":{"range":"A1:D7"}}]}`)
+	s, g, b, ctx = editScenario(t, file, engine)
+	filtered, err := g.Commit(ctx, b, editTool, craftagent.Call{Tool: gridCraftEditTool, BaseVersion: b.Document.Head, RequestID: "filter-1", Params: filter})
+	if err != nil || filtered.Status != craftagent.StatusSaved || filtered.Version != b.Document.Head+1 {
+		t.Fatalf("%+v %+v %v", filtered, filtered.Refusal, err)
+	}
+	if undone = g.undoStructural(ctx, b, filtered.Version, "undo-2"); undone.Refusal != nil || !bytes.Equal(s.stored(undone.Version), file) {
+		t.Errorf("%+v %+v", undone, undone.Refusal)
+	}
+	// A sort is one version as well, and undo brings the old order back.
+	if file, err = os.ReadFile("../sheetpatch/testdata/invoices-plain.xlsx"); err != nil {
+		t.Fatal(err)
+	}
+	s, g, b, ctx = editScenario(t, file, engine)
+	sorted, err := g.Commit(ctx, b, editTool, craftagent.Call{Tool: gridCraftEditTool, BaseVersion: b.Document.Head, RequestID: "sort-1",
+		Params: json.RawMessage(`{"sheets":[{"sheet":"Faktury","sort":{"range":"A1:D7","header":true,"by":[{"column":"C"}]}}]}`)})
+	if err != nil || sorted.Status != craftagent.StatusSaved || sorted.Version != b.Document.Head+1 || !strings.Contains(string(sorted.Stored), "order asked for") {
+		t.Fatalf("%+v %+v %v", sorted, sorted.Refusal, err)
+	}
+	if undone = g.undoStructural(ctx, b, sorted.Version, "undo-3"); undone.Refusal != nil || !bytes.Equal(s.stored(undone.Version), file) {
+		t.Errorf("%+v %+v", undone, undone.Refusal)
+	}
 }

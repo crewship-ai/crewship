@@ -154,14 +154,14 @@ function AgentChip({ agent, roster, onPick }: { agent: V5NewChatAgent | null; ro
   </Popover>
 }
 
-/** Whether the chat's saved message holds this text. False also when it could not be read. */
-async function savedAs(workspaceId: string, chatId: string, messageId: string, text: string): Promise<boolean> {
+/** Whether the chat's saved message holds this text, or begins with it when only its beginning was kept. False also when it could not be read. */
+async function savedAs(workspaceId: string, chatId: string, messageId: string, text: string, beginning: boolean): Promise<boolean> {
   const sessionSegment = encodeApiPathSegment(chatId)
   if (!messageId || !sessionSegment) return false
   const read = await loadChatHistory({ sessionSegment, workspaceId, sourceWasConfirmed: () => true, isCancelled: () => false, attempts: 1 })
   const saved = read?.kind === "ok" ? read.messages.find((m) => m.id === messageId)?.content : undefined
   // Attached files follow the text after a blank line.
-  return saved === text.trim() || !!saved?.startsWith(`${text.trim()}\n\n`)
+  return saved === text.trim() || !!saved?.startsWith(beginning ? text.trim() : `${text.trim()}\n\n`)
 }
 
 /**
@@ -219,6 +219,8 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   // What is written here survives a reload and a new sign-in (new-chat-draft.ts).
   const draftKey = me ? newChatDraftKey(me, workspaceId, wanted) : null
   const restoredKey = useRef<string | null>(null)
+  // The beginning of a text that did not fit the tab's storage, as it came back.
+  const keptBeginning = useRef<string | null>(null)
   useEffect(() => {
     if (!draftKey || restoredKey.current === draftKey) return
     restoredKey.current = draftKey
@@ -238,15 +240,20 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
       setChannelMembers(draft.room.channelMembers)
     }
     if (draft.roomAttempt) roomSend.current.resume(draft.roomAttempt)
-    if (draft.fileNames.length > 0) setError(`Your message was kept, but its files were not. Attach again: ${draft.fileNames.join(", ")}.`)
+    keptBeginning.current = draft.cut ? draft.text : null
+    const kept = draft.cut ? "This tab had no room for your whole message. Check it before you send it again." : ""
+    const attach = draft.fileNames.length > 0 ? `${kept ? "Its files were not kept." : "Your message was kept, but its files were not."} Attach again: ${draft.fileNames.join(", ")}.` : ""
+    if (kept || attach) setError([kept, attach].filter(Boolean).join(" "))
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per draft; `text` only says whether typing came first
   }, [draftKey])
   const started = useRef(false)
-  useEffect(() => {
+  const keepDraft = () => {
     if (!draftKey || restoredKey.current !== draftKey || started.current) return
     writeNewChatDraft(draftKey, { text, recipient, agentId: pickedAgent.current ? agentId : null, fileNames: files.map((f) => f.name), attempt: firstSend.current.attempt,
-      room: recipient === "agent" ? null : { personId, members, channelName, visibility, channelAgents, channelMembers }, roomAttempt: roomSend.current.attempt })
-  }, [draftKey, text, recipient, agentId, files, sending, personId, members, channelName, visibility, channelAgents, channelMembers])
+      room: recipient === "agent" ? null : { personId, members, channelName, visibility, channelAgents, channelMembers }, roomAttempt: roomSend.current.attempt,
+      ...(keptBeginning.current === text ? { cut: true } : {}) })
+  }
+  useEffect(keepDraft, [draftKey, text, recipient, agentId, files, sending, personId, members, channelName, visibility, channelAgents, channelMembers])
   const forgetDraft = () => {
     started.current = true
     if (draftKey) forgetNewChatDraft(draftKey)
@@ -338,9 +345,12 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
     setError(null)
     try {
       if (recipient === "agent" && agent) {
+        // The key is stored before the request leaves: its answer may be lost, and the page too.
+        firstSend.current.prepare(agent.id)
+        keepDraft()
         const { mayHoldEarlierText, ...result } = await firstSend.current.send({ workspaceId, agentId: agent.id, text, files, importWorkbook })
         // Changed after a try whose answer was lost: if that try is what arrived, the new words wait in the chat's box.
-        if (mayHoldEarlierText && me && !(await savedAs(workspaceId, result.chatId, result.messageId, text))) {
+        if (mayHoldEarlierText && me && !(await savedAs(workspaceId, result.chatId, result.messageId, text, keptBeginning.current === text))) {
           useComposerStore.getState().setDraft(composerDraftKey(me, result.chatId), text)
           toast.warning("Your first version of this message had already been sent. The new one is in the message box.")
         }

@@ -1,3 +1,4 @@
+import { toast } from "sonner"
 import * as React from "react"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react"
@@ -18,6 +19,7 @@ const h = vi.hoisted(() => ({
   webhooks: [] as Record<string, unknown>[],
   role: "ADMIN",
 }))
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "planner" } } }) }))
 vi.mock("@/hooks/use-pending-starts", () => ({ usePendingStarts: () => ({ starts: h.starts, loading: false, error: null, refresh: h.refreshStarts }) }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: h.fetcher, broadcastSessionExpired: vi.fn() }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -72,6 +74,7 @@ beforeEach(() => {
 
 describe("<RoutineTriggersTab>", () => {
   it("Add trigger › Schedule previews the next 5 starts and saves cron and time zone", async () => {
+    h.create.mockResolvedValueOnce({ replayed: true })
     renderTab()
     fireEvent.click(screen.getByRole("button", { name: "Add trigger" }))
     const dialog = screen.getByRole("dialog")
@@ -79,7 +82,7 @@ describe("<RoutineTriggersTab>", () => {
     await waitFor(() => expect(within(dialog).getByTestId("add-trigger-next").children).toHaveLength(5))
     expect(h.preview).toHaveBeenLastCalledWith("0 9 * * *", "Europe/Prague", 5)
     fireEvent.click(within(dialog).getByRole("button", { name: "Add schedule" }))
-    await waitFor(() => expect(h.create).toHaveBeenCalled())
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("This schedule was already created."))
     expect(h.create).toHaveBeenCalledWith({ name: "Every day at 09:00", target_pipeline_slug: "weekly", cron_expr: "0 9 * * *", timezone: "Europe/Prague", inputs: {}, enabled: true })
   })
 
@@ -228,4 +231,20 @@ it.each([
   const rows = routineTriggerRows({ slug: routine.slug, lifecycle: "disabled", schedules: h.schedules as never[], webhooks: [], automations: [] })
   render(<RoutineTriggersTab workspaceId="ws" routine={routine} lifecycle="disabled" depth="simple" rows={rows} onOpenRun={vi.fn()} onSettings={vi.fn()} />)
   expect(screen.getByTestId("routine-trigger-list")).toHaveTextContent(label)
+})
+
+it("One-time keeps the same start after losing the receipt", async () => {
+  h.fetcher.mockRejectedValueOnce(new TypeError("response lost")).mockResolvedValueOnce(json({ pending_id: "start-1" }))
+  renderTab()
+  fireEvent.click(screen.getByRole("button", { name: "Add trigger" }))
+  fireEvent.click(screen.getByText("One-time"))
+  fireEvent.click(screen.getByRole("button", { name: "Choose the time" }))
+  fireEvent.change(await screen.findByLabelText("Start at"), { target: { value: "2030-01-03T08:00" } })
+  fireEvent.click(screen.getByRole("button", { name: "Plan run" }))
+  await waitFor(() => expect(h.fetcher).toHaveBeenCalledTimes(1))
+  fireEvent.click(await screen.findByRole("button", { name: "Plan run" }))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  const keys = h.fetcher.mock.calls.map(([,init]) => new Headers(init.headers).get("Idempotency-Key"))
+  expect(keys[0]).toBeTruthy()
+  expect(keys).toEqual([keys[0], keys[0]])
 })

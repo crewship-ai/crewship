@@ -1,0 +1,1 @@
+- **When several unconfirmed chat messages come back at once, the reason is shown once,** not once for each message.

@@ -1,7 +1,7 @@
 ---
 kind: word
 title: Word (native Craft)
-version: 2.5.1
+version: 2.6.0
 modes: [ask, propose, edit]
 task_commands: [read.text, apply.caretDocStart, apply.caretDocEnd, apply.textInsert]
 application: wordcraft
@@ -38,7 +38,8 @@ paragraph" is the second body paragraph after the title or heading, as
 To rewrite a paragraph and keep its formatting, send `runs` with one new text
 per run, in order; `text` gives the whole paragraph the first run's
 formatting. Send `expect` with the paragraph's text as read. Give headings a
-heading style, not bold text. In a table align the columns of amounts to the
+heading style, not bold text. `format_text` changes the font, size, colour and
+alignment of a paragraph that is there. In a table align the columns of amounts to the
 right with `columns`. Change a table that is there with `edit_table`: its cells,
 new rows and deleted rows in one call, each with `first_cell`, the text of the
 first cell of its row as read; for a new row that is the row it goes below, not
@@ -61,8 +62,10 @@ can open the document, tell the person: only they may put it into Crew shared.
 Never carry an attachment of a private chat to people who can't open the chat,
 not through a file of your own either. A document whose original file had content the
 editor can't keep reads `writable: false`; say so and stop. When `read_document`
-returns `track_changes`, do not try an edit it says is refused: tell the person
-what it says.
+returns `track_changes`, `replace_text` and `rewrite_paragraph` save as tracked
+changes in your name: tell the person to accept or reject them. Until they do,
+you can't edit the same text again. Do not try an
+edit it says is refused: tell the person what it says.
 
 ## Limits
 

@@ -144,6 +144,7 @@ export interface BulkItemResult {
   slug: string
   ok: boolean
   reason?: string
+  unconfirmed?: boolean
   gains: AccessEntry[]
   loses: AccessEntry[]
   /** What the preview could not show, said plainly. */
@@ -550,7 +551,12 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
               if (!review?.pageId || !review.contentState || review.pagesVersion === undefined) return needsPreview(item.slug)
               await call(path(review.pageId), JSON_INIT("POST", { confirm: true, pages_version: review.pagesVersion, content_state: review.contentState }))
               return { slug: item.slug, ok: true, gains: [], loses: [] }
-            } catch (error) { return refuse(item.slug, reasonOf(error)) }
+            } catch (error) {
+              if (!request.dryRun && uncertainWrite(error)) {
+                return { ...refuse(item.slug, "Deletion not confirmed. Check Archive."), unconfirmed: true }
+              }
+              return refuse(item.slug, reasonOf(error))
+            }
           })
           return { dryRun: request.dryRun, items }
         }

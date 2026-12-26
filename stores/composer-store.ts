@@ -256,3 +256,18 @@ export const useComposerStore = create<ComposerState>()(
 )
 
 persistence.watchOtherTabs(PERSIST_KEY, useComposerStore.getState, useComposerStore.setState)
+
+/** Whether the unsent message of this chat would survive closing the tab. */
+export const isDraftSaved = (key: string): boolean => persistence.isDraftSaved(PERSIST_KEY, key, useComposerStore.getState().drafts[key])
+
+/** Keeps the stored copy of a sent message, which leaves its box on screen, until `releaseDraft`. */
+export function holdDraft(id: string, key: string, text: string): void {
+  persistence.hold(id, key, text)
+  // While it is still in the box, it is stored as it is.
+  if (!useComposerStore.getState().drafts[key]) useComposerStore.setState({})
+}
+
+/** The message is stored elsewhere, back in its box, or the server has it. */
+export function releaseDraft(id: string): void {
+  if (persistence.release(id)) useComposerStore.setState({})
+}

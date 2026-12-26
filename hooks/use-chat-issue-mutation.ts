@@ -31,7 +31,8 @@ export function useChatIssueMutation(onChanged: () => void, onUnauthorized: () =
         method: intent.method, headers: { "Content-Type": "application/json", "Idempotency-Key": intent.key }, body: intent.body,
       })
       intent.operationId = response.headers.get("Operation-ID") ?? undefined
-      persist(intent)
+      // The change is sent and answered; its record from before stays when this fuller one finds no room.
+      try { persist(intent) } catch { /* the receipt is asked for only while this page is open */ }
       if (response.ok) return "saved" as const
       const body = await response.json().catch(() => null)
       if ([401, 403, 404].includes(response.status)) return "rechecking" as const

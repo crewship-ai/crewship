@@ -80,7 +80,7 @@ export function RoutineCalendarSchedule({
     setError(null)
     try {
       const result = await startRoutine(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(slug)}/run`, { fire_at: at.toISOString(), inputs })
-      toast.success(result.kind === "run" ? "This routine has already started." : `Routine scheduled for ${formatRoutineTime(at)}`)
+      toast.success(result.kind === "run" ? "This routine has already started." : result.kind === "scheduled" && result.replayed ? "This start was already planned." : `Routine scheduled for ${formatRoutineTime(at)}`)
       onScheduled()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))

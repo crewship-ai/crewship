@@ -94,9 +94,9 @@ export function useCalendarItemActions({
       setRun(null)
       onDone()
       if (result.kind === "run") {
-        toast.success(`${item.title} started`)
+        toast.success(result.replayed ? `${item.title} already started` : `${item.title} started`)
         router.push(runHref(item.slug, result.id))
-      } else toast.success(`${item.title} is queued`)
+      } else toast.success(result.kind === "queued" && result.replayed ? `${item.title} is already queued` : `${item.title} is queued`)
     } catch (e) {
       setRun((r) => r && { ...r, busy: false, error: e instanceof Error ? e.message : String(e) })
     }

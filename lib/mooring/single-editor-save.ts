@@ -205,6 +205,12 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // server head (another holder may have committed meanwhile). Until a new
   // receipt, every capture is sent with the base-version fence (#4900 review).
   let baselineStale = false
+  // The server said a save never happened. Until everything is saved, unsaved work keeps being
+  // copied to this browser: the next try may be ten seconds away and may be refused as well.
+  let notStored = false
+  // The editor moved on to a merged version with work still unsaved. A copy made on the version before
+  // lacks the other author's change: it does not count as kept until one on the merged version replaces it.
+  let copyOutdated = false
   // One automatic retry per failed row retirement (#4852); reset by any
   // retirement that succeeds. A retry that fails again stays visible.
   let retirementRetried = false
@@ -216,6 +222,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   let largeDocument = false
   const emit = (phase: NativeSaveState["phase"], reason?: string) => {
     if (!active && phase !== "stopped" && phase !== "revoked") return
+    if (phase === "saved" && !dirty) notStored = copyOutdated = false
     lastState = { phase, dirty, ...(reason ? { reason } : {}), ...(reason === "fidelity_loss" && refusedParts ? { parts: refusedParts.map(p => ({ ...p })) } : {}) }
     try { options.onState({ ...lastState }) } catch { /* UI observers cannot alter persistence or privacy fences. */ }
     notifyStateWaiters()
@@ -223,7 +230,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   }
   // Called only when it changes: every edit is saved, or in a durable row of the journal.
   function reportKept() {
-    const kept = !dirty || keptEdits >= edits
+    const kept = !dirty || keptEdits >= edits && !copyOutdated
     if (kept === keptReported || !active) return
     keptReported = kept
     try { options.onKept?.(kept) } catch { /* A display observer cannot change persistence. */ }
@@ -235,9 +242,9 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     // Only publication waits for the preceding package checkpoint. Keep
     // the original ticket live while later edits get their own local copy.
     // Worker backoff already uses the idle timer for local capture.
-    const needsCopy = () => active && writable && !held && dirty && keptEdits < edits
-      && (!options.adoptMerged || offline || !pending?.waitingForWorker && (pending || unconfirmed || blocked === "merge_adoption" || blocked === "head_range_conflict"))
-    if (!offline && !pending && !unconfirmed && !(blocked && blocked !== "storage")) return
+    const needsCopy = () => active && writable && !held && dirty && (keptEdits < edits || copyOutdated)
+      && (!options.adoptMerged || offline || notStored || copyOutdated || !pending?.waitingForWorker && (pending || unconfirmed || blocked === "merge_adoption" || blocked === "head_range_conflict"))
+    if (!offline && !notStored && !copyOutdated && !pending && !unconfirmed && !(blocked && blocked !== "storage")) return
     if (!needsCopy()) return
     localTimer = setTimeout(() => {
       localTimer = undefined
@@ -328,6 +335,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         latest = undefined
         baselineStale = false
         rebases++
+        if (adopted.dirty || edits !== epoch) { copyOutdated = true; keepSoon(0) }
         // Retirement is scoped to the old submitted row; never erase a newer draft.
         await confirmRow(attempt.draft)
         if (!active || !writable) return
@@ -589,6 +597,9 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
           retrySlowSave = attempt.timedOut === true
           emit("dirty", "not_committed")
         }
+        // The copy an edit asked for while the outcome was unknown is still owed.
+        notStored = true
+        keepSoon(0)
       } else if (reconcile && error instanceof NativeSaveError && error.reason === "conflict") {
         // Reconcile proved nothing and recorded nothing (lease lost, retirement
         // limit, or no attempt id): the outcome stays unknown. Keep the attempt
@@ -701,7 +712,8 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         stage = "storage"
         if (trace) trace.trace.bytes = exported.byteLength
         await timed("localWriteMs", () => persistDraft(draft, sequence))
-        keptEdits = Math.max(keptEdits, proven)
+        // A write begun before the editor moved to another version proves nothing about that one.
+        if (rebasesAsked === rebases) { keptEdits = Math.max(keptEdits, proven); copyOutdated = false }
         reportKept()
         if (!active) return
         stage = "engine"
@@ -1016,7 +1028,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       clearTimeout(timer); clearTimeout(localTimer)
       if (!dirty) keptEdits = edits
       // In this turn, ahead of any key: save() refuses once the hold is on.
-      preReturn = keptEdits < edits ? save(undefined, ++nextAutosave, false, true).catch(() => {}) : Promise.resolve()
+      preReturn = keptEdits < edits || dirty && copyOutdated ? save(undefined, ++nextAutosave, false, true).catch(() => {}) : Promise.resolve()
       held = true; heldAt = edits; heldRevision = lastRevision; firstHeldRevision = undefined
     },
     release() {
@@ -1024,7 +1036,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       held = false
       // Local, whatever the transport is doing: the send fences stay where they are.
       if (typed && writable) void save(undefined, ++nextAutosave).catch(() => {})
-      else scheduleIfNeeded()
+      else { scheduleIfNeeded(); if (copyOutdated) keepSoon(0) }
     },
     save: (requestId?: string) => save(requestId),
     /** Bring a displayed chat Sheet up to an agent version through the same

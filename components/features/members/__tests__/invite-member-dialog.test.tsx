@@ -21,8 +21,8 @@ let writeText: ReturnType<typeof vi.fn>
 
 const SETUP_URL = "https://crewship.example.com/reset-password?token=abc123"
 
-async function submit(email = "new@example.com") {
-  render(<InviteMemberDialog workspaceId="ws1" onInvited={vi.fn()} />)
+async function submit(email = "new@example.com", onInvited = vi.fn()) {
+  render(<InviteMemberDialog workspaceId="ws1" onInvited={onInvited} />)
   fireEvent.click(screen.getByRole("button", { name: /add member|invite/i }))
   fireEvent.change(await screen.findByLabelText(/email/i), { target: { value: email } })
   fireEvent.click(screen.getByRole("button", { name: /^(add|create|send)/i }))
@@ -272,6 +272,12 @@ describe("InviteMemberDialog — abilities", () => {
     expect(apiFetch).toHaveBeenCalledTimes(1)
   })
 
+  it("keeps the setup link visible when the preset response is uncertain", async () => {
+    await addWith("Builder", 502)
+    expect(await screen.findByText(/couldn’t confirm the preset/i)).toBeTruthy()
+    expect(screen.getByDisplayValue(SETUP_URL)).toBeTruthy()
+  })
+
   it("says so when the preset could not be applied, and still shows the link", async () => {
     await addWith("Builder", 403)
     expect(await screen.findByText(/preset could not be applied/)).toBeTruthy()
@@ -341,4 +347,13 @@ describe("InviteMemberDialog — the page's words", () => {
     if (offered) expect(screen.queryByText("Only an Owner can add an Admin.")).toBeNull()
     else expect(screen.getByText("Only an Owner can add an Admin.")).toBeInTheDocument()
   })
+})
+
+it("leaves membership unconfirmed after losing the response", async () => {
+  apiFetch.mockRejectedValue(new TypeError("offline"))
+  const refresh = vi.fn()
+  await submit("new@example.com", refresh)
+  expect(await screen.findByText(/couldn’t confirm.*Members/i)).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+  expect(refresh).toHaveBeenCalledTimes(1)
 })

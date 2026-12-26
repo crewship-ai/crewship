@@ -3,6 +3,7 @@ package sheetproof
 import (
 	"bytes"
 	"cmp"
+	"slices"
 	"strings"
 )
 
@@ -81,6 +82,97 @@ func (b *book) unplain() string {
 		}
 	}
 	return ""
+}
+
+// aside are kinds of parts that describe a file and name no cell.
+var aside = map[string]bool{"extended-properties": true, "custom-properties": true, "customXml": true, "customXmlProps": true, "classificationlabels": true}
+
+// withoutAside is the workbook without what Excel and other programs write into
+// every file about the file itself: its properties, where it was saved, which
+// features it was made with, and a protection of its list of sheets. None of it
+// names a cell, so it stands in the way of no sort.
+func (b *book) withoutAside() *book {
+	out, files, main, doc := *b, *b.pkg, *b.main, *b.main.doc
+	doc.kids = nil
+	for _, k := range b.main.doc.kids {
+		if !k.aside() {
+			doc.kids = append(doc.kids, k)
+		}
+	}
+	main.doc = &doc
+	var left []relationship
+	keep := func(list []relationship) []relationship {
+		var kept []relationship
+		for _, r := range list {
+			if aside[r.kind[strings.LastIndexByte(r.kind, '/')+1:]] && !r.external {
+				left = append(left, r)
+			} else {
+				kept = append(kept, r)
+			}
+		}
+		return kept
+	}
+	files.root, main.rels = keep(b.root), keep(b.main.rels)
+	// What is left out leads to goes with it, unless what stays leads there too.
+	gone, stays := map[string]bool{}, map[string]bool{}
+	b.reach(left, gone)
+	b.reach(files.root, stays)
+	b.reach(main.rels, stays)
+	files.parts = map[string]*part{}
+	for name, p := range b.parts {
+		switch {
+		case p == b.main:
+			files.parts[name] = &main
+		case stays[name] || !gone[name]:
+			files.parts[name] = p
+		}
+	}
+	out.pkg, out.main = &files, &main
+	return &out
+}
+
+// reach adds to seen the parts these relationships lead to, and those lead to.
+// The workbook's own are for the caller to follow.
+func (b *book) reach(list []relationship, seen map[string]bool) {
+	for _, r := range list {
+		p := b.parts[r.target]
+		if r.external || p == b.main || seen[r.target] {
+			continue
+		}
+		seen[r.target] = true
+		b.reach(p.rels, seen)
+	}
+}
+
+// aside: this child of the workbook element names no cell, whatever is in it.
+func (n *node) aside() bool {
+	only := func(list []*node, names ...string) bool {
+		for _, k := range list {
+			if !slices.Contains(names, k.name) {
+				return false
+			}
+		}
+		return true
+	}
+	switch {
+	case n.is("workbookProtection"), n.name == "revisionPtr" && n.space != nsMain:
+		return true
+	case n.name == "AlternateContent" && n.space == nsMC: // the folder it was saved in
+		for _, k := range n.kids {
+			if !only(k.kids, "absPath") {
+				return false
+			}
+		}
+		return true
+	case n.is("extLst"):
+		for _, k := range n.kids {
+			if !only(k.kids, "workbookPr", "calcFeatures", "ArchID") {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func oddElement(n *node) string {

@@ -1,4 +1,4 @@
-import { craftActivityDid } from "@/lib/craft-agent-activity"
+import { craftActivityDid, craftActivityDone } from "@/lib/craft-agent-activity"
 import { craftSavedPlace } from "@/lib/craft-agent-place"
 import type { CraftAgentVersionEvent } from "@/lib/mooring/craft-agent-tools"
 
@@ -58,6 +58,15 @@ function wordPlace(event: CraftAgentVersionEvent, shown: CraftAgentDocument, bef
 
 export interface CraftAgentDocument { version: string; bytes?: Uint8Array }
 
+const earlierText = (earlier: number) => earlier === 0 ? "" : earlier === 1 ? " 1 earlier change is shown too." : ` ${earlier} earlier changes are shown too.`
+
+/** What the agent did in the version now on the screen, of those that came with it; undefined when its own is not among them. */
+export function craftAgentShownNote(events: readonly CraftAgentVersionEvent[], version: string): string | undefined {
+  const own = events.find(event => event.version === version)
+  const did = own && craftActivityDone(own)
+  return did && `${did}${earlierText(events.length - 1)}`
+}
+
 /** The note for the newest of the versions the editor has just shown; undefined when its place is not known. */
 export function craftAgentChangeNote(event: CraftAgentVersionEvent, shown: CraftAgentDocument, before?: CraftAgentDocument, earlier = 0): CraftAgentChangeNote | undefined {
   // An undo names the version it took back, not a place.
@@ -67,6 +76,6 @@ export function craftAgentChangeNote(event: CraftAgentVersionEvent, shown: Craft
   const lead = craftActivityDid(event)
   const place = event.app === "gridcraft" ? craftSavedPlace(event) : event.app === "wordcraft" ? wordPlace(event, shown, before) : undefined
   if (!lead || !place) return undefined
-  const more = earlier === 0 ? "" : earlier === 1 ? " 1 earlier change is shown too." : ` ${earlier} earlier changes are shown too.`
+  const more = earlierText(earlier)
   return { lead, text: `${lead}${place}${/[”)]$/.test(place) && !more ? "" : "."}${more}` }
 }

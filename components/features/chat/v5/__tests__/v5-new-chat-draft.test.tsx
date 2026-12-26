@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 vi.mock("@/lib/api-fetch", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api-fetch")>()), apiFetch: vi.fn() }))
 
 import { apiFetch } from "@/lib/api-fetch"
+import { newChatStartKey } from "@/lib/chat-v5-api"
 import { composerDraftKey, useComposerStore } from "@/stores/composer-store"
 import { roomDraftKey } from "@/components/features/conversations/room-draft"
 import { V5NewChatPage, type V5NewChatAgent, type V5NewChatPageProps } from "../new-chat/v5-new-chat-page"
@@ -102,6 +103,124 @@ describe("what is written on the New chat page", () => {
     send()
     await waitFor(() => expect(onStarted).toHaveBeenCalled())
     expect(boxOfChat()).toBeUndefined()
+  })
+})
+
+describe("a first message in a tab whose storage is full", () => {
+  const items = new Map<string, string>()
+  let capacity = Infinity
+  const size = (except?: string) => [...items].reduce((sum, [key, value]) => key === except ? sum : sum + key.length + value.length, 0)
+  /** What the tab holds now, and this much more. */
+  const leave = (room: number) => { capacity = size() + room }
+  /** The draft as it was stored before there was room for a key in it. */
+  const withoutRoom = () => { for (const [key, value] of items) items.set(key, value.trimEnd()) }
+  beforeEach(() => {
+    items.clear()
+    capacity = Infinity
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => items.get(key) ?? null,
+      removeItem: (key: string) => { items.delete(key) },
+      setItem: (key: string, value: string) => {
+        if (size(key) + key.length + value.length > capacity) throw new DOMException("full", "QuotaExceededError")
+        items.set(key, value)
+      },
+    })
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  const words = (length: number) => "Plan the offsite in May. ".repeat(40).slice(0, length - 1) + "."
+  /** Sends, loses the answer, and opens the page again. */
+  const loseAnswer = async (page: { unmount: () => void }) => {
+    vi.mocked(apiFetch).mockImplementationOnce(lost)
+    send()
+    await screen.findByRole("alert")
+    page.unmount()
+    return open()
+  }
+
+  it("keeps the text when there is room for it and nothing more", () => {
+    const page = open()
+    type("Plan")
+    page.unmount()
+    withoutRoom()
+    leave(50)
+    items.clear()
+    const again = open()
+    type("Plan the offsite")
+    again.unmount()
+    open()
+    expect(box()).toHaveValue("Plan the offsite")
+  })
+
+  it("continues the same send when the text grew into the room for its key", async () => {
+    const page = open()
+    type(words(300))
+    leave(0)
+    type(words(480))
+    const { onStarted } = await loseAnswer(page)
+    const kept = (box() as HTMLTextAreaElement).value
+    expect(kept.length).toBeGreaterThan(300)
+    expect(words(480).startsWith(kept)).toBe(true)
+    expect(screen.getByRole("alert")).toHaveTextContent("This tab had no room for your whole message.")
+
+    vi.mocked(apiFetch).mockResolvedValueOnce(sent()).mockResolvedValueOnce(history(words(480)))
+    send()
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ chatId: "c1" })))
+    expect(bodies()[1].client_request_id).toBe(bodies()[0].client_request_id)
+    // The chat has the whole message: its beginning is not left in the box.
+    expect(boxOfChat()).toBeUndefined()
+  })
+
+  it("continues the same send of a draft stored without room for its key", async () => {
+    const first = open()
+    type(words(300))
+    first.unmount()
+    withoutRoom()
+    leave(0)
+    const { onStarted } = await loseAnswer(open())
+    vi.mocked(apiFetch).mockResolvedValueOnce(sent()).mockResolvedValueOnce(history("Something else"))
+    type("Plan the offsite in June")
+    send()
+    await waitFor(() => expect(onStarted).toHaveBeenCalled())
+    expect(bodies()[1].client_request_id).toBe(bodies()[0].client_request_id)
+    expect(boxOfChat()).toBe("Plan the offsite in June")
+  })
+
+  it("keeps the key when none of the text fits beside it", async () => {
+    const page = open()
+    type("Plan the offsite")
+    withoutRoom()
+    // Exactly the key with its agent and the mark, in place of the text.
+    leave(JSON.stringify({ key: newChatStartKey(), agentId: atlas.id, text: null }).length - "null".length + ',"cut":true'.length - "Plan the offsite".length)
+    const again = await loseAnswer(page)
+    expect(box()).toHaveValue("")
+    expect(screen.getByRole("alert")).toHaveTextContent("This tab had no room for your whole message.")
+    again.unmount()
+    const { onStarted } = open()
+    vi.mocked(apiFetch).mockResolvedValueOnce(sent()).mockResolvedValueOnce(history("Plan the offsite"))
+    type("Plan the offsite")
+    send()
+    await waitFor(() => expect(onStarted).toHaveBeenCalled())
+    expect(bodies()[1].client_request_id).toBe(bodies()[0].client_request_id)
+  })
+
+  it("has the key stored when the request leaves", async () => {
+    let atRequest = ""
+    vi.mocked(apiFetch).mockImplementationOnce(() => { atRequest = [...items.values()].join(); return lost() })
+    open()
+    type("Plan the offsite")
+    send()
+    await screen.findByRole("alert")
+    expect(atRequest).toContain(bodies()[0].client_request_id)
+  })
+
+  it("still sends when not even the key fits", async () => {
+    capacity = 0
+    const { onStarted } = open()
+    type("Plan the offsite")
+    vi.mocked(apiFetch).mockResolvedValueOnce(sent())
+    send()
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ chatId: "c1" })))
   })
 })
 

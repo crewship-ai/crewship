@@ -77,3 +77,15 @@ it("hands back the server's refusal for an update", async () => {
   })
   expect(err).toBe("a folder cannot go inside itself or one of its subfolders")
 })
+
+it("reloads the routine folder name after a lost response", async () => {
+  fetch.mockResolvedValueOnce(json([{ id: "f", name: "Old" }]))
+    .mockRejectedValueOnce(new TypeError("offline"))
+    .mockResolvedValueOnce(json([{ id: "f", name: "New" }]))
+  const view = renderHook(() => useRoutineFolders("ws"))
+  await waitFor(() => expect(view.result.current.byId.get("f")?.name).toBe("Old"))
+  await act(async () => {
+    expect(await view.result.current.update("f", { name: "New" })).toMatch(/couldn’t confirm/i)
+  })
+  expect(view.result.current.byId.get("f")?.name).toBe("New")
+})

@@ -32,7 +32,7 @@ var gridCraftEditOffered = slices.ContainsFunc(craftagent.MustPolicy(craftapps.S
 // another program.
 const (
 	gridCraftEditNext    = "To change this workbook call edit_workbook once: it writes values, formulas and formats (bold, number formats, colours, widths) and makes charts and sheets in one saved version. Do not write values with another tool first."
-	gridCraftInPlaceNext = "To change formats, colours, borders, column widths or frozen rows of this workbook call edit_workbook once for all of them. For values use write_range or set_cell."
+	gridCraftInPlaceNext = "To change formats, colours, borders, column widths, frozen rows or the filter of this workbook call edit_workbook once for all of them; it sorts a list too, in a call of its own. For values use write_range or set_cell."
 )
 
 // craftDocumentsStartWait bounds the reading for craft_documents, which

@@ -58,11 +58,17 @@ class Server {
   async down() { const closed = new Promise((done) => this.http.close(done)); this.cut(); this.ws.close(); await closed }
   frame(socket, msg) {
     if (msg.type === "ping") return socket.send(JSON.stringify({ type: "pong", payload: this.oldVersion ? null : { client_message_id_dedupe: true } }))
+    if (msg.type === "subscribe") socket.chat = msg.channel
     if (msg.type !== "send_message") return
     const p = typeof msg.payload === "string" ? JSON.parse(msg.payload) : msg.payload
     const chat = p.session_id
     const say = (type, payload) => socket.send(JSON.stringify({ type, channel: `session:${chat}`, payload }))
     const event = (type, content, metadata = {}) => say("chat_event", { type, content, metadata })
+    // Like the real one: what is saved, and the reply, goes to every tab that has the chat open.
+    const toAll = (type, content, metadata = {}) => {
+      const data = JSON.stringify({ type: "chat_event", channel: `session:${chat}`, payload: { type, content, metadata } })
+      for (const s of this.ws.clients) if (s === socket || s.chat === `session:${chat}`) s.send(data)
+    }
     const step = this.next.shift() ?? "save"
     if (step === "cut") return this.cut()
     if (step === "hold") return
@@ -74,11 +80,11 @@ class Server {
     const message = { id: `m${Math.random()}`, role: "user", content: p.content, ts: new Date().toISOString(), author_user_id: "fixture-human", client: p.client_message_id }
     this.messages(chat).push(message)
     if (step === "save-then-cut") return this.cut()
-    event("user_message", p.content, { author_user_id: "fixture-human", message_id: message.id, client_message_id: message.client })
-    if (step === "save-then-reply-cut") { event("text", "Half an ans"); return setTimeout(() => this.cut(), 100) }
-    event("text", "Done.")
+    toAll("user_message", p.content, { author_user_id: "fixture-human", message_id: message.id, client_message_id: message.client })
+    if (step === "save-then-reply-cut") { toAll("text", "Half an ans"); return setTimeout(() => this.cut(), 100) }
+    toAll("text", "Done.")
     this.messages(chat).push({ id: `a${Math.random()}`, role: "assistant", content: "Done.", ts: new Date().toISOString() })
-    event("done", "")
+    toAll("done", "")
   }
   async serve(req, res) {
     const { pathname } = new URL(req.url, "http://host")
@@ -172,6 +178,9 @@ try {
     assert.equal(JSON.stringify(await state()), want)
   }
 
+  /** Leaves no room in the browser storage of this page. */
+  const fill = (page) => page.evaluate(() => { for (let size = 1 << 20; size >= 1; size = Math.floor(size / 2)) for (let i = 0; ; i++) try { localStorage.setItem(`fill-${size}-${i}`, "x".repeat(size)) } catch { break } })
+
   const scenarios = {
     "lost answer, tab stays open": async ({ server, open }) => {
       const page = await open("?chat=c1"); await online(page)
@@ -264,14 +273,59 @@ try {
       await send(a)
       await until("other tab is emptied", async () => await box(b).inputValue() === "" || await box(b).inputValue())
       await once(server, a)
+      // The other tab shows it too, once, and so does this one for a message sent there.
+      await once(server, b)
+      await write(b, "And invoice 43"); await send(b)
+      for (const page of [a, b]) await until("both in each tab", async () => JSON.stringify(await own(page)) === JSON.stringify([TEXT, "And invoice 43"]) || await own(page))
     },
     "browser storage full": async ({ server, open }) => {
       const page = await open("?chat=c1"); await online(page)
-      await page.evaluate(() => { for (let size = 1 << 20; size >= 1; size = Math.floor(size / 2)) for (let i = 0; ; i++) try { localStorage.setItem(`fill-${size}-${i}`, "x".repeat(size)) } catch { break } })
+      await fill(page)
       await write(page, TEXT)
       assert.equal(await box(page).inputValue(), TEXT)
       await send(page)
       await once(server, page)
+    },
+    "browser storage full after writing": async ({ server, open }) => {
+      const page = await open("?chat=c1"); await online(page)
+      const stored = () => page.evaluate(() => localStorage.getItem("crewship-composer") ?? "")
+      await write(page, TEXT)
+      await until("the box is stored", async () => (await stored()).includes(TEXT))
+      await fill(page)
+      server.next = ["hold"]
+      await send(page)
+      await until("handed over", () => server.next.length === 0)
+      await until("the box is empty", async () => await box(page).inputValue() === "" || await box(page).inputValue())
+      // The tab goes before the server confirms: the words are back in the box, and nothing goes out by itself.
+      await page.reload(); await online(page)
+      await until("back in the box", async () => await box(page).inputValue() === TEXT || await box(page).inputValue())
+      await new Promise((r) => setTimeout(r, 1500))
+      assert.deepEqual(server.saved("c1"), [])
+      await send(page)
+      await once(server, page)
+      await until("no longer stored", async () => !(await stored()).includes(TEXT))
+      await page.reload(); await online(page)
+      await once(server, page)
+    },
+    "browser storage full, longer text written while waiting": async ({ server, open }) => {
+      const page = await open("?chat=c1"); await online(page)
+      const stored = () => page.evaluate(() => localStorage.getItem("crewship-composer") ?? "")
+      const longer = "A longer message, written while the first one waits. ".repeat(3).trim()
+      await write(page, TEXT)
+      await until("the box is stored", async () => (await stored()).includes(TEXT))
+      await fill(page)
+      server.next = ["hold"]
+      await send(page)
+      await until("handed over", () => server.next.length === 0)
+      await write(page, longer)
+      // The connection ends, the message goes out again and is confirmed.
+      server.cut()
+      await until("saved", () => server.saved("c1").length === 1)
+      await until("no longer stored", async () => !(await stored()).includes(TEXT))
+      assert.equal(await box(page).inputValue(), longer)
+      await page.reload(); await online(page)
+      await new Promise((r) => setTimeout(r, 1000))
+      assert.deepEqual({ saved: server.saved("c1"), box: await box(page).inputValue() }, { saved: [TEXT], box: "" })
     },
     "server disk full": async ({ server, open }) => {
       const page = await open("?chat=c1"); await online(page)
@@ -302,6 +356,43 @@ try {
       server.expired = false
       await page.goto(server.url("?chat=c1"))
       await once(server, page)
+    },
+    "new chat: tab storage full, lost answer, reload": async ({ server, open }) => {
+      const page = await open("?")
+      const draft = () => page.evaluate(() => Object.entries(sessionStorage).find(([key]) => key.includes("newChatDraft"))?.[1] ?? "")
+      await write(page, TEXT)
+      await until("the draft is stored", async () => (await draft()).includes(TEXT))
+      await page.evaluate(() => { for (let size = 1 << 20; size >= 1; size = Math.floor(size / 2)) for (let i = 0; ; i++) try { sessionStorage.setItem(`fill-${size}-${i}`, "x".repeat(size)) } catch { break } })
+      server.startAnswersLost = true
+      await send(page)
+      await until("the first try is saved", () => server.chats.size === 1)
+      await until("its key is stored", async () => /"attempt":\{/.test(await draft()) || await draft())
+      await page.reload()
+      await until("back in the box", async () => await box(page).inputValue() === TEXT || await box(page).inputValue())
+      server.startAnswersLost = false
+      await send(page)
+      await until("the chat opens", async () => JSON.stringify(await own(page)) === JSON.stringify([TEXT]) || await own(page))
+      assert.deepEqual([...server.chats.keys()].map((chat) => server.saved(chat)), [[TEXT]])
+    },
+    "new chat: storage fills while writing, lost answer, reload": async ({ server, open }) => {
+      const page = await open("?")
+      const draft = () => page.evaluate(() => Object.entries(sessionStorage).find(([key]) => key.includes("newChatDraft"))?.[1] ?? "")
+      const long = `${TEXT} `.repeat(40).trim()
+      await write(page, long.slice(0, 300))
+      await until("the draft is stored", async () => (await draft()).includes(long.slice(0, 300)))
+      await page.evaluate(() => { for (let size = 1 << 20; size >= 1; size = Math.floor(size / 2)) for (let i = 0; ; i++) try { sessionStorage.setItem(`fill-${size}-${i}`, "x".repeat(size)) } catch { break } })
+      await write(page, long)
+      server.startAnswersLost = true
+      await send(page)
+      await until("the first try is saved", () => server.chats.size === 1)
+      await page.reload()
+      await until("its beginning is back", async () => { const kept = await box(page).inputValue(); return (kept.length > 200 && kept.length < long.length && long.startsWith(kept)) || kept })
+      await page.getByText("This tab had no room for your whole message.").waitFor()
+      server.startAnswersLost = false
+      await send(page)
+      await until("the chat opens", async () => JSON.stringify(await own(page)) === JSON.stringify([long]) || await own(page))
+      assert.deepEqual([...server.chats.keys()].map((chat) => server.saved(chat)), [[long]])
+      assert.equal(await box(page).inputValue(), "")
     },
     "new chat: lost answer, reload, changed words": async ({ server, open }) => {
       const page = await open("")

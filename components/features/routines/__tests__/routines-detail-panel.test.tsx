@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   serverRun: null as null | "conditional" | "denied",
 }))
 
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "planner" } } }) }))
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }))
@@ -445,6 +446,32 @@ describe("<RoutinesDetailPanel> — the input form and the selected routine", ()
         inputs: { obdobi: "2026-07" },
       })
     })
+  })
+
+  it("keeps a planned start and its key when the server response is lost", async () => {
+    const keys: (string | null)[] = []
+    vi.mocked(apiFetch).mockImplementation(async (_, init) => {
+      if (init?.method !== "POST") return okJSON(WITH_INPUTS)
+      keys.push(new Headers(init.headers).get("Idempotency-Key"))
+      if (keys.length === 1) throw new TypeError("response lost")
+      return Response.json({ pending_id: "pending-1" }, { headers: { "Idempotency-Replayed": "true" } })
+    })
+    render(<RoutinesDetailPanel {...defaultProps} slug="routine-a" />)
+    await screen.findByText("Routine A")
+    fireEvent.click(screen.getByRole("button", { name: /^Run$/ }))
+    const dialog = await screen.findByRole("dialog")
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Later" }))
+    fireEvent.change(within(dialog).getByLabelText(/obdobi/i), { target: { value: "2026-07" } })
+    fireEvent.change(within(dialog).getByLabelText("Start at"), { target: { value: "2030-01-02T09:00" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Plan run" }))
+    await waitFor(() => expect(keys).toHaveLength(1))
+    expect(keys[0]).toBeTruthy()
+    const retry = screen.getByRole("button", { name: "Plan run" })
+    await waitFor(() => expect(retry).toBeEnabled())
+    fireEvent.click(retry)
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(keys).toEqual([keys[0], keys[0]])
+    expect(toast.success).toHaveBeenCalledWith("This start was already planned.")
   })
 
   it("Later in the run dialog sends fire_at to …/run, a one-time start (R14)", async () => {
@@ -910,4 +937,3 @@ describe("proposed routine actions", () => {
     await waitFor(() => expect(vi.mocked(apiFetch).mock.calls.some(([u, init]) => String(u).endsWith("/reject") && init?.method === "POST")).toBe(true))
   })
 })
-

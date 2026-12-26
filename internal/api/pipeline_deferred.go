@@ -140,6 +140,7 @@ func (h *PipelineHandler) replayScheduledStart(w http.ResponseWriter, r *http.Re
 	case pr.Status == "fired" && pr.FiredRunID == "":
 		writeJSON(w, http.StatusAccepted, map[string]any{"pending_id": pr.ID, "status": "UNKNOWN", "reason": pr.ReasonCode})
 	case pr.Status == "pending":
+		w.Header().Set("Idempotency-Replayed", "true")
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"status": "SCHEDULED", "pending_id": pr.ID, "fire_at": pr.FireAt.Format(time.RFC3339Nano),
 			"coalesced": false, "pinned_version": pr.PinnedVersion, "priority": pr.Priority,
@@ -197,8 +198,10 @@ func (h *PipelineHandler) writeKeyedStartReceipt(w http.ResponseWriter, r *http.
 			replyError(w, http.StatusConflict, "Start unconfirmed. Please check the run history, then retry with the same key.")
 			return
 		}
+		w.Header().Set("Idempotency-Replayed", "true")
 		writeJSON(w, http.StatusOK, map[string]any{"status": "DEDUPED", "run_id": pr.FiredRunID, "pending_id": pr.ID})
 	case pr.Status == "pending" || pr.Status == "fired":
+		w.Header().Set("Idempotency-Replayed", "true")
 		writeQueuedReceipt(w, pr, false)
 	default:
 		msg := fmt.Sprintf("This Idempotency-Key already queued start %s, which ended %s", pr.ID, pr.Status)

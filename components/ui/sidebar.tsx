@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { rememberLocally } from "@/lib/browser-storage"
 import { PanelLeftIcon } from "lucide-react"
 
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -127,7 +128,7 @@ function SidebarProvider({
 
   const setSidebarMode = React.useCallback((mode: SidebarMode) => {
     _setSidebarMode(mode)
-    localStorage.setItem(SIDEBAR_MODE_KEY, mode)
+    rememberLocally(SIDEBAR_MODE_KEY, mode)
   }, [])
 
   // Two states the person picks between — the rail or the pinned panel — and
@@ -144,7 +145,7 @@ function SidebarProvider({
       setSidebarMode(railMode)
     } else {
       _setRailMode(sidebarMode)
-      localStorage.setItem(SIDEBAR_RAIL_MODE_KEY, sidebarMode)
+      rememberLocally(SIDEBAR_RAIL_MODE_KEY, sidebarMode)
       setSidebarMode("pinned")
     }
   }, [sidebarMode, railMode, setSidebarMode])
@@ -152,7 +153,7 @@ function SidebarProvider({
   const setPeekOnHover = React.useCallback((on: boolean) => {
     const next = on ? "hover" : "collapsed"
     _setRailMode(next)
-    localStorage.setItem(SIDEBAR_RAIL_MODE_KEY, next)
+    rememberLocally(SIDEBAR_RAIL_MODE_KEY, next)
     if (sidebarMode !== "pinned") setSidebarMode(next)
   }, [sidebarMode, setSidebarMode])
 

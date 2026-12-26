@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -209,8 +210,12 @@ func find(blocks []readBlock, prefix string) int {
 func (h *harness) docxParts(t *testing.T) map[string]string {
 	t.Helper()
 	_, b := h.head()
-	out := convert(t, h.e, b, "json", "docx")
-	z, err := zip.NewReader(bytes.NewReader(out), int64(len(out)))
+	return docxFiles(t, convert(t, h.e, b, "json", "docx"))
+}
+
+func docxFiles(t *testing.T, file []byte) map[string]string {
+	t.Helper()
+	z, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1019,6 +1024,8 @@ func TestTrackChangesRefusesOnlyWhatIsRecorded(t *testing.T) {
 		{"a row deleted", "edit_table", map[string]any{"table": 1, "delete_rows": []any{map[string]any{"row": 1, "first_cell": "a"}}}, false, "table"},
 		{"a paragraph deleted", "delete_blocks", map[string]any{"first": 1, "expect": "This sample Word document was attached to the chat to try WordCraft."}, false, "brief"},
 		{"a table deleted", "delete_blocks", map[string]any{"first": 1, "expect": "a"}, false, "table"},
+		{"a font size", "format_text", map[string]any{"paragraph": 1, "size": 14}, false, "brief"},
+		{"an alignment", "format_text", map[string]any{"paragraph": 1, "align": "center"}, false, "brief"},
 	} {
 		for name, document := range documents {
 			if name != c.in && (c.in != "" || name == "table") {
@@ -1045,6 +1052,93 @@ func TestTrackChangesRefusesOnlyWhatIsRecorded(t *testing.T) {
 			if err == nil || craftagent.AsRefusal(err).Reason != craftagent.ReasonNotSavable || !strings.Contains(craftagent.AsRefusal(err).Message, "Track Changes is on") || unmarked {
 				t.Errorf("%s, %s: warnings %q, %+v", name, c.what, cand.Warnings, craftagent.AsRefusal(err))
 			}
+		}
+	}
+
+	// An edit of the text is saved, marked as the agent's. The engine's own Reject
+	// All gives the document back, and Accept All the text asked for.
+	named := craftagent.EngineScoped{Adapter: h.a, Engine: h.e, Author: "Riley"}
+	plain := func(document []byte) string {
+		m, err := parseModel(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(slices.Sorted(slices.Values(m.texts())), "\n")
+	}
+	for _, c := range []struct {
+		tool, params, old, new, again string
+	}{
+		{"replace_text", `{"find":"Word","replace":"Writer","match_case":true,"whole_word":true}`, "This sample Word document", "This sample Writer document", "Writer"},
+		{"rewrite_paragraph", `{"paragraph":1,"text":"All new words."}`, "This sample Word document was attached to the chat to try WordCraft.", "All new words.", "new"},
+	} {
+		before := documents["brief"]
+		call := craftagent.Call{Tool: c.tool, Params: json.RawMessage(c.params)}
+		cand, err := named.Write(t.Context(), h.b.Document, call, before)
+		if err != nil {
+			t.Fatalf("%s: %+v", c.tool, craftagent.AsRefusal(err))
+		}
+		if err := named.Verify(t.Context(), h.b.Document, craftagent.Tool{Name: c.tool}, call, before, cand.Bytes); err != nil {
+			t.Errorf("%s: %+v", c.tool, craftagent.AsRefusal(err))
+		}
+		if !strings.Contains(string(cand.Bytes), `"Riley (agent)"`) || !strings.Contains(strings.Join(cand.Warnings, " "), "marked as one by Riley (agent)") {
+			t.Errorf("%s: warnings %q", c.tool, cand.Warnings)
+		}
+		decide := func(command string) string {
+			brief = cand.Bytes
+			return plain(run("--file", "DIR/in.json", "--cmd", command, "--save", "DIR/out.json"))
+		}
+		if got := decide("review.rejectAll={}"); got != plain(before) {
+			t.Errorf("%s, rejected: %s", c.tool, got)
+		}
+		if got := decide("review.acceptAll={}"); strings.Contains(got, c.old) || !strings.Contains(got, c.new) || strings.Count(got, "\n") != strings.Count(plain(before), "\n") {
+			t.Errorf("%s, accepted: %s", c.tool, got)
+		}
+		// The change is in the .docx a person downloads, still theirs to decide.
+		file := convert(t, h.e, cand.Bytes, "json", "docx")
+		text := docxFiles(t, file)["word/document.xml"]
+		for _, mark := range []string{`<w:ins `, `<w:del `} {
+			_, rest, ok := strings.Cut(text, mark)
+			if tag, _, _ := strings.Cut(rest, ">"); !ok || !strings.Contains(tag, `w:author="Riley (agent)"`) {
+				t.Errorf("%s: the .docx has %s%s", c.tool, mark, tag)
+			}
+		}
+		again := convert(t, h.e, file, "docx", "json")
+		brief = again
+		if back := string(brief); !strings.Contains(back, `"Riley (agent)"`) || plain(brief) != plain(cand.Bytes) {
+			t.Errorf("%s: another change after a download and an upload", c.tool)
+		}
+		if got := plain(run("--file", "DIR/in.json", "--cmd", "review.rejectAll={}", "--save", "DIR/out.json")); got != plain(before) {
+			t.Errorf("%s, rejected after a download: %s", c.tool, got)
+		}
+		if got := plain(run("--file", "DIR/in.json", "--cmd", "review.acceptAll={}", "--save", "DIR/out.json")); strings.Contains(got, c.old) || !strings.Contains(got, c.new) {
+			t.Errorf("%s, accepted after a download: %s", c.tool, got)
+		}
+		// An edit of the text it has just put in: the engine joins it with the
+		// change that waits, which would be gone. By another name both stay.
+		call = craftagent.Call{Tool: "replace_text", Params: json.RawMessage(`{"find":"` + c.again + `","replace":"Other"}`)}
+		for who, saved := range map[string]bool{"Riley": false, "Jane": true} {
+			by := craftagent.EngineScoped{Adapter: h.a, Engine: h.e, Author: who}
+			next, err := by.Write(t.Context(), h.b.Document, call, again)
+			if err != nil {
+				t.Fatalf("%s, again by %s: %+v", c.tool, who, craftagent.AsRefusal(err))
+			}
+			err = by.Verify(t.Context(), h.b.Document, craftagent.Tool{Name: call.Tool}, call, again, next.Bytes)
+			if saved != (err == nil) || !saved && !strings.Contains(craftagent.AsRefusal(err).Message, "earlier tracked change") {
+				t.Errorf("%s, again by %s: %+v", c.tool, who, craftagent.AsRefusal(err))
+			}
+		}
+		// The agent goes on in the file that came back, beside its earlier change.
+		call = craftagent.Call{Tool: "rewrite_paragraph", Params: json.RawMessage(`{"paragraph":0,"text":"Another title"}`)}
+		next, err := named.Write(t.Context(), h.b.Document, call, again)
+		if err != nil {
+			t.Fatalf("%s, another edit after a download: %+v", c.tool, craftagent.AsRefusal(err))
+		}
+		if err := named.Verify(t.Context(), h.b.Document, craftagent.Tool{Name: call.Tool}, call, again, next.Bytes); err != nil {
+			t.Errorf("%s, another edit after a download: %+v", c.tool, craftagent.AsRefusal(err))
+		}
+		brief = next.Bytes
+		if got := plain(run("--file", "DIR/in.json", "--cmd", "review.rejectAll={}", "--save", "DIR/out.json")); got != plain(before) {
+			t.Errorf("%s, both rejected: %s", c.tool, got)
 		}
 	}
 
@@ -1218,5 +1312,87 @@ func TestTheHostFindsWhatTheEngineReplaces(t *testing.T) {
 	mustSave(t, h.call("replace_text", map[string]any{"whole_word": true, "replacements": []any{pair("řád", "zákon"), pair("Ax", "Bx")}}))
 	if v, saved := h.head(); v != 3 || !bytes.Contains(saved, []byte("zákon řádek zákon, Bx")) {
 		t.Errorf("version %d without the whole words replaced", v)
+	}
+}
+
+// "14 days", then 30, then 60, before anybody decides: the second change would
+// have taken the first one's place, and 30 would be gone. The agent's name does
+// not matter, nor whether it is in a table.
+func TestAWaitingTrackedChangeIsNotOverwritten(t *testing.T) {
+	h := newHarness(t, "project-brief.docx")
+	run := func(document []byte, commands ...string) []byte {
+		t.Helper()
+		dir := t.TempDir()
+		root := h.e.Root(dir)
+		args := []string{"run"}
+		if document != nil {
+			if err := os.WriteFile(filepath.Join(dir, "in.json"), document, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args = append(args, "--file", root+"/in.json")
+		}
+		for _, c := range commands {
+			args = append(args, "--cmd", c)
+		}
+		var out, errOut bytes.Buffer
+		if err := h.e.Run(t.Context(), dir, append(args, "--save", root+"/out.json"), &out, &errOut); err != nil {
+			t.Fatal(err, errOut.String())
+		}
+		file, err := os.ReadFile(filepath.Join(dir, "out.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	const on = `review.trackChanges={"value":true}`
+	texts := func(document []byte) string {
+		m, err := parseModel(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(m.texts(), "\n")
+	}
+	for where, base := range map[string][]byte{
+		"a paragraph": run(nil, `text.insert={"text":"Žlutý za 14 dní"}`, on),
+		"a cell":      run(nil, `text.insert={"text":"Lhůty"}`, `insert.spreadsheet={"values":[["Žlutý za 14 dní","b"],["c","d"]]}`, on),
+	} {
+		for _, c := range []struct {
+			first, second string
+			saved         bool
+		}{{"Riley", "Riley", false}, {"", "", false}, {"Riley", "Jane", true}} {
+			edit := func(author, find, with string, base []byte) ([]byte, error) {
+				a := craftagent.EngineScoped{Adapter: h.a, Engine: h.e, Author: author}
+				call := craftagent.Call{Tool: "replace_text", Params: json.RawMessage(`{"find":"` + find + `","replace":"` + with + `"}`)}
+				cand, err := a.Write(t.Context(), h.b.Document, call, base)
+				if err != nil {
+					return nil, err
+				}
+				return cand.Bytes, a.Verify(t.Context(), h.b.Document, craftagent.Tool{Name: call.Tool}, call, base, cand.Bytes)
+			}
+			once, err := edit(c.first, "14", "30", base)
+			if err != nil {
+				t.Fatalf("%s, %q: %+v", where, c.first, craftagent.AsRefusal(err))
+			}
+			twice, err := edit(c.second, "30", "60", once)
+			if !c.saved {
+				if err == nil || !strings.Contains(craftagent.AsRefusal(err).Message, "earlier tracked change") {
+					t.Errorf("%s, %q again: %+v", where, c.first, err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s, %q after %q: %+v", where, c.second, c.first, craftagent.AsRefusal(err))
+				continue
+			}
+			if m, _ := parseModel(twice); len(m.list("revisions")) != 4 {
+				t.Errorf("%s: %v", where, m.list("revisions"))
+			}
+			if got := texts(run(twice, "review.rejectAll={}")); got != texts(base) {
+				t.Errorf("%s, rejected: %s", where, got)
+			}
+			if got := texts(run(twice, "review.acceptAll={}")); !strings.Contains(got, "Žlutý za 60 dní") {
+				t.Errorf("%s, accepted: %s", where, got)
+			}
+		}
 	}
 }

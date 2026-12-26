@@ -41,7 +41,11 @@ interface Move {
   finished?: boolean
 }
 
-type CloseRequest = { requestCloseRef?: Ref<(afterClose: () => void) => void> }
+type CloseRequest = {
+  requestCloseRef?: Ref<(afterClose: () => void) => void>
+  /** Asked whether to leave without saving, the person chose to stay: whatever was to open instead is off. */
+  onStayed?: () => void
+}
 
 type Props = CloseRequest & {
   att: ChatAttachment
@@ -81,7 +85,7 @@ export function sheetPanelFor(panel: SheetPanelValue | null, app: ChatCraftApp |
  * turned on; its line says that editing is what is off. The rest have no
  * Craft application.
  */
-export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHandedOver = onClose, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
+export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHandedOver = onClose, onStayed, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
   const app = chatCraftApp(att.filename)
   const availability = useDocumentsAvailability(workspaceId)
   const ready = app?.opens ? craftAppReady(app, availability) : false
@@ -134,7 +138,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
     <Button type="button" variant="ghost" size="icon" aria-label="Close document" onClick={onClose} className="size-8 shrink-0 coarse:size-[44px]"><ArrowLeft className="size-4" aria-hidden /></Button>
     <OpeningLabel label={app.label} className="text-sm text-muted-foreground" />
   </div>
-  return <ChatCraftDocument requestCloseRef={requestCloseRef} att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
+  return <ChatCraftDocument requestCloseRef={requestCloseRef} onStayed={onStayed} att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
     onPanelReady={target && openHere ? () => setHere(null) : undefined} expanded={expanded} onExpandedChange={onExpandedChange} navigate={navigate} />
 }
 
@@ -142,7 +146,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
  * A document the agent made or changed in this chat, beside the chat: the same editor and leave routine as a
  * chat file's document. It has no chat file behind it, so it links to its place in Artifacts instead.
  */
-export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose, requestCloseRef }: CloseRequest & { pageId: string; chatId: string; workspaceId: string; agentId: string; onClose: () => void }) {
+export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose, onStayed, requestCloseRef }: CloseRequest & { pageId: string; chatId: string; workspaceId: string; agentId: string; onClose: () => void }) {
   const { page, loading, notFound } = usePage(workspaceId, `@${pageId}`)
   const opening = loading && !notFound
   const showOpening = useLongWait(opening)
@@ -153,11 +157,11 @@ export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose
     </header>
     <p role="status" className={opening && !showOpening ? "sr-only" : "p-4 text-sm text-muted-foreground"}>{opening ? "Opening…" : "This document is not available."}</p>
   </div>
-  return <ChatCraftDocument requestCloseRef={requestCloseRef} name={page.name || page.slug || app.label} chatId={chatId} app={{ id: app.id, label: app.label }} workspaceId={workspaceId} agentId={agentId}
+  return <ChatCraftDocument requestCloseRef={requestCloseRef} onStayed={onStayed} name={page.name || page.slug || app.label} chatId={chatId} app={{ id: app.id, label: app.label }} workspaceId={workspaceId} agentId={agentId}
     pageId={pageId} onClose={onClose} expanded={false} navigate={href => window.location.assign(href)} />
 }
 
-function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageId, onClose, onPanelReady, requestCloseRef, expanded, onExpandedChange, navigate }: CloseRequest & {
+function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageId, onClose, onPanelReady, onStayed, requestCloseRef, expanded, onExpandedChange, navigate }: CloseRequest & {
   /** The chat file behind the document; absent for a document the agent made. */
   att?: ChatAttachment; name: string; chatId: string
   app: { id: string; label: string }; workspaceId: string; agentId: string; pageId?: string; onClose: () => void
@@ -222,7 +226,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     setKept(null)
     const leave = leaveRef.current
     if (!leave) {
-      if (dirty && !(await confirmLeaveUnsavedSheet(what))) return
+      if (dirty && !(await confirmLeaveUnsavedSheet(what))) { onStayed?.(); return }
       closed()
       return
     }
@@ -238,7 +242,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       : outcome.reason === "save-refused" ? "Not saved: the editor can’t save your last change, as its notice says. Leaving loses it. The document stays open."
       : outcome.reason === "not-saved-in-app" ? `Your changes are not saved yet. Save in ${app.label} to keep them, or leave without saving. The document stays open.`
       : "Some changes are only in this browser. The document stays open.")
-    if (await confirmLeaveUnsavedSheet(what)) { setKept(null); closed() }
+    if (await confirmLeaveUnsavedSheet(what)) { setKept(null); closed() } else onStayed?.()
   }
   // Nobody asked for this move, so it never asks and never costs anything: a workbook with unsaved changes, or one the
   // editor can't finish with, stays here until it is opened again.
@@ -268,6 +272,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     if (moving.current !== move) return
     if (leave) { moving.current = null; setKept(null); move.instead?.(); return }
     move.instead = undefined
+    onStayed?.()
     endMove(move)
   }
   useEffect(() => () => { clearTimeout(moving.current?.timer); moving.current = null }, [])

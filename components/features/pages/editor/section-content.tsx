@@ -346,6 +346,27 @@ function sameMetadata(a: Metadata, b: Metadata): boolean {
   return a.name === b.name && a.description === b.description && a.icon === b.icon && a.color === b.color
 }
 
+const METADATA_FIELDS = ["name", "description", "icon", "color"] as const
+
+/** One Save: the fields it sends, what was typed in them, and the accepted
+ *  values that was typed over. */
+interface MetadataSave {
+  fields: ReadonlyArray<keyof Metadata>
+  typed: Metadata
+  from: Metadata
+  /** The answer never came, so the server may or may not hold these values. */
+  unanswered?: boolean
+}
+
+/** `into`, with every field `keep` answers false for taken from `next`. */
+function takeFields(into: Metadata, next: Metadata, keep: (field: keyof Metadata) => boolean): Metadata {
+  const out = { ...into }
+  for (const field of METADATA_FIELDS) {
+    if (!keep(field)) Object.assign(out, { [field]: next[field] })
+  }
+  return sameMetadata(out, into) ? into : out
+}
+
 function PageIdentityCard({
   workspaceId,
   slug,
@@ -372,17 +393,42 @@ function PageIdentityCard({
   const [saved, setSaved] = React.useState(false)
   const [pickingIcon, setPickingIcon] = React.useState(false)
 
-  const dirty = !sameMetadata(form, baseline)
-  const dirtyRef = React.useRef(dirty)
-  dirtyRef.current = dirty
+  // The Save on its way, or the one whose answer was lost. A field belongs to
+  // the person when it differs from the last value the server got or is
+  // getting: putting the old text back while the new one is being saved is an
+  // edit too, although it equals `baseline`.
+  const [sent, setSentState] = React.useState<MetadataSave | null>(null)
+  const sentRef = React.useRef(sent)
+  const setSent = (next: MetadataSave | null) => {
+    sentRef.current = next
+    setSentState(next)
+  }
+  const changedFields = METADATA_FIELDS.filter(
+    (f) => form[f] !== baseline[f] || (sent?.fields.includes(f) && form[f] !== sent.typed[f]),
+  )
+  const dirty = changedFields.length > 0
 
   // A later read of the same Page (a realtime invalidation, somebody else's
-  // save) adopts the server's values only while nothing is typed here. Doing
-  // it unconditionally would delete an edit in progress.
+  // save) is adopted field by field: a field nobody typed in here shows the new
+  // value, a typed one keeps the edit in progress. Adopting nothing while one
+  // field was typed left the others at values the next Save would put back.
+  const formRef = React.useRef(form)
+  formRef.current = form
+  const baselineRef = React.useRef(baseline)
+  baselineRef.current = baseline
+  const readRef = React.useRef(server)
   React.useEffect(() => {
-    if (dirtyRef.current) return
-    setForm((cur) => (sameMetadata(cur, server) ? cur : server))
-    setBaseline((cur) => (sameMetadata(cur, server) ? cur : server))
+    const read = readRef.current
+    readRef.current = server
+    const typed = formRef.current
+    const accepted = baselineRef.current
+    const sending = sentRef.current
+    const unread = (field: keyof Metadata) => server[field] === read[field]
+    setForm((cur) =>
+      takeFields(cur, server, (f) => unread(f) || typed[f] !== accepted[f] || !!sending?.fields.includes(f)))
+    setBaseline((cur) => takeFields(cur, server, unread))
+    // This read says what became of a Save that was never answered.
+    if (sending?.unanswered) setSent({ ...sending, fields: sending.fields.filter(unread) })
     // The four values, not the object: `metadataOf` builds a fresh one each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server.name, server.description, server.icon, server.color])
@@ -395,41 +441,52 @@ function PageIdentityCard({
   }, [dirty, onDirtyChange])
   React.useEffect(() => () => onDirtyChange(false), [onDirtyChange])
 
-  const save = useApiMutation<Metadata>({
+  const save = useApiMutation<MetadataSave>({
     // PATCH /api/v1/pages/{slug} — `internal/api/pages_handler.go:776` (`Update`),
     // whose body is `pageWriteRequest` (:331). Every field is a pointer: an
     // omitted `panels` leaves the stored panel list, its gates and its
     // automations exactly as they are (:826), which is what makes renaming a
     // Page safe on a Page this viewer may not fully see.
     //
-    // The avatar (#2563) rides along ONLY when this form changed it. The
-    // header tile saves an icon on its own, on the spot, and a form that
-    // always sent what it last read would put the old icon back with the
-    // next rename. "" is the server's "clear", sent when Remove was pressed.
-    request: (v) => ({
+    // A field rides along ONLY when this form changed it. Another window, or
+    // the header tile for the icon, saves on its own, and a form that always
+    // sent what it last read would put the old value back with the next
+    // rename. "" is the server's "clear", sent when Remove was pressed.
+    request: ({ fields, typed }) => ({
       input: `/api/v1/pages/${encodeURIComponent(slug)}${pageQueryString(workspaceId)}`,
       init: {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: v.name,
-          description: v.description,
-          ...(v.icon !== baseline.icon ? { icon: v.icon ?? "" } : {}),
-          ...(v.color !== baseline.color ? { color: v.color ?? "" } : {}),
+          ...(fields.includes("name") ? { name: typed.name.trim() } : {}),
+          ...(fields.includes("description") ? { description: typed.description } : {}),
+          ...(fields.includes("icon") ? { icon: typed.icon ?? "" } : {}),
+          ...(fields.includes("color") ? { color: typed.color ?? "" } : {}),
         }),
       },
     }),
     invalidateKeys: [pagesKeys.detail(workspaceId, slug), pagesKeys.list(workspaceId)],
-    onOk: (data, v) => {
+    onOk: (data, { fields, typed, from }) => {
       const onHold = rulesStillOnHold(data)
       if (onHold) toast.info(onHold)
-      setBaseline(v)
-      setForm(v)
+      // Only what was sent is accepted, and only where it still stands: what
+      // was typed while the request ran is not saved yet, and a value read in
+      // the meantime is newer than the one this Save started from.
+      const accepted = { ...typed, name: typed.name.trim() }
+      setBaseline((cur) => takeFields(cur, accepted, (f) => !fields.includes(f) || cur[f] !== from[f]))
+      setForm((cur) => takeFields(cur, accepted, (f) => !fields.includes(f) || cur[f] !== typed[f]))
+      setSent(null)
       setRefusal(null)
       setSaved(true)
     },
-    onAlreadyRunning: (outcome) => setRefusal(outcome.message),
-    onError: (err) => {
+    onAlreadyRunning: (outcome) => {
+      setSent(null)
+      setRefusal(outcome.message)
+    },
+    onError: (err, v) => {
+      // Refused: the server kept what it had. No answer, or a 5xx: it may hold
+      // the sent values, so they still count as the last ones it got.
+      setSent(err instanceof ApiMutationError && err.status < 500 ? null : { ...v, unanswered: true })
       // Rule 2 and rule 4: the server's own sentence for a refusal, a
       // different one for a transport failure — and the typed values stay.
       setRefusal(
@@ -450,22 +507,25 @@ function PageIdentityCard({
   // values join the bar, its Save sends this card's one PATCH, a refusal
   // rejects into the bar's corner toast and keeps what was typed, and its
   // Discard puts the accepted values back. Alone, the card keeps its Save.
-  const changed =
-    (form.name !== baseline.name ? 1 : 0) +
-    (form.description !== baseline.description ? 1 : 0) +
-    (form.icon !== baseline.icon || form.color !== baseline.color ? 1 : 0)
+  const changed = changedFields.filter((f) => f !== "color" || !changedFields.includes("icon")).length
+  const start = (): MetadataSave => {
+    const next = { fields: changedFields, typed: form, from: baseline }
+    setSaved(false)
+    setSent(next)
+    return next
+  }
   const inPage = usePageSave({
     label: `Page ${server.name || slug}`,
     count: mayEdit ? changed : 0,
     canSave: mayEdit && !nameEmpty,
     saving: save.isPending,
     save: async () => {
-      setSaved(false)
-      const out = await save.mutateAsync({ ...form, name: form.name.trim() })
+      const out = await save.mutateAsync(start())
       if (out.kind === "already-running") throw new Error(out.message)
     },
     discard: () => {
       setForm(baseline)
+      setSent(null)
       setRefusal(null)
     },
   })
@@ -473,8 +533,7 @@ function PageIdentityCard({
   const submit = (event: React.FormEvent) => {
     event.preventDefault()
     if (!submittable) return
-    setSaved(false)
-    save.mutate({ ...form, name: form.name.trim() })
+    save.mutate(start())
   }
 
   const change = (next: Partial<Metadata>) => {

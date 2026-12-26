@@ -1,0 +1,1 @@
+- **Renaming a Page no longer puts back an older description.** Save sends only what you changed, so a description, icon or colour saved in another window stays, also after a failed refresh.

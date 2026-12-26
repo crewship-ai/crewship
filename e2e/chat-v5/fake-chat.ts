@@ -29,7 +29,7 @@ interface Message {
   parts?: Array<{ type: string; content: string }>
   superseded?: Superseded
 }
-interface QueueItem { id: string; content: string; state: "queued" | "paused" | "starting"; created_at: string }
+interface QueueItem { id: string; content: string; state: "queued" | "paused" | "starting"; created_at: string; sentAs?: unknown }
 interface CredentialWait { message_id: string; created_at: string }
 interface Run { id: string; question?: string }
 interface Approval { id: string; runId: string; triggerId: string; summary: string; audience: string; preview: string; status: "pending" | "approved" | "rejected"; answeredAt?: string }
@@ -227,7 +227,7 @@ export class FakeChat {
     const next = this.queue.find(item => item.state === "queued")
     if (next) {
       this.queue = this.queue.filter(item => item !== next)
-      this.startRun(next.content, { echo: true })
+      this.startRun(next.content, { echo: true, sentAs: next.sentAs, queueItem: next.id })
     }
     this.broadcastQueue()
   }
@@ -316,12 +316,20 @@ export class FakeChat {
     }
   }
 
-  private startRun(question: string | undefined, { echo }: { echo?: boolean }): Run {
+  /** The saved echo names the send and the queue item it came from, as the server's does (bridge.go broadcastUserMsgAs). */
+  private echo(content: string, id: string, sentAs?: unknown, queueItem?: string): void {
+    this.event("user_message", content, {
+      author_user_id: this.scope.humanId, message_id: id,
+      ...(queueItem ? { queue_item_id: queueItem } : {}), ...(sentAs ? { client_message_id: sentAs } : {}),
+    })
+  }
+
+  private startRun(question: string | undefined, { echo, sentAs, queueItem }: { echo?: boolean; sentAs?: unknown; queueItem?: string }): Run {
     const run: Run = { id: this.nextId("run"), question }
     if (question !== undefined) {
       const id = this.nextId("u")
       this.push({ id, role: "user", content: question, ts: at(), author_user_id: this.scope.humanId })
-      if (echo) this.event("user_message", question, { author_user_id: this.scope.humanId, message_id: id })
+      if (echo) this.echo(question, id, sentAs, queueItem)
     }
     this.run = run
     this.broadcast({ type: "run_state", channel: this.channel, payload: this.runState() })
@@ -537,7 +545,7 @@ export class FakeChat {
         this.sends.push(payload)
         const content = String(payload.content ?? "")
         if (this.run && payload.queue_if_busy === true) {
-          const item: QueueItem = { id: this.nextId("cq"), content, state: "queued", created_at: at() }
+          const item: QueueItem = { id: this.nextId("cq"), content, state: "queued", created_at: at(), sentAs: payload.client_message_id }
           this.queue.push(item)
           this.send(ws, { type: "message_queued", channel: this.channel, payload: { session_id: this.chatId, item_id: item.id, position: this.queue.length } })
           this.broadcastQueue()
@@ -551,14 +559,14 @@ export class FakeChat {
           const id = this.nextId("u")
           this.push({ id, role: "user", content, ts: at(), author_user_id: this.scope.humanId })
           const metadata = { reason: "model_credential_missing", code: "model_credential_missing", not_run_reason: "model_credential_missing", status: "not_run", message_id: id, waiting_for_credential: true, provider: "ANTHROPIC" }
-          this.event("user_message", content, { author_user_id: this.scope.humanId, message_id: id })
+          this.echo(content, id, payload.client_message_id)
           this.push({ id: `notrun-${id}`, role: "system", content: "This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after that.", ts: at(), metadata })
           this.event("error", "This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after that.", metadata)
           this.waits.push({ message_id: id, created_at: at() })
           this.broadcastQueue()
           return
         }
-        this.startRun(content, { echo: true })
+        this.startRun(content, { echo: true, sentAs: payload.client_message_id })
         return
       }
       case "cancel_message": {
@@ -593,7 +601,7 @@ export class FakeChat {
           this.queue = [item, ...this.queue.filter(i => i !== item)]
           if (!this.run) {
             this.queue = this.queue.filter(i => i !== item)
-            this.startRun(item.content, { echo: true })
+            this.startRun(item.content, { echo: true, sentAs: item.sentAs, queueItem: item.id })
             started = true
           } else item.state = "queued"
         }

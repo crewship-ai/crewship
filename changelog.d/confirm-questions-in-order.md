@@ -1,0 +1,1 @@
+- **A question on screen is never answered for you.** When a second question came up, for example after pressing Back while Crewship asked whether to save changes to an uploaded file, the first one counted as a no and the changes were not saved. Questions now come one after another, a double click answers only one, and a question goes away when the editor it is about is closed.

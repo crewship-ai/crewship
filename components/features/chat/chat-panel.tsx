@@ -455,7 +455,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // The panel's memory of this person in this chat; null while one of them is not known.
   const panelKey = v5PanelMemoryKey({ userId: currentUserId, workspaceId, agentId, sessionId })
   // Chat v5 · V15: a file the person sent, opened from its tile in the right panel's document host.
-  const { target: topDocument, opener: topOpener, bind: bindAttachment, show: showTopDocument, closed: topDocumentClosed, clear: clearTopDocument, current: topIsCurrent, pageOf: topPageOf } = useTopDocument(artifactScope)
+  const { target: topDocument, opener: topOpener, bind: bindAttachment, show: showTopDocument, closed: topDocumentClosed, stayed: topDocumentStayed, clear: clearTopDocument, current: topIsCurrent, pageOf: topPageOf } = useTopDocument(artifactScope)
   // The open document's own Close: it saves first, and stays with its reason when it can't.
   const requestTopClose = useRef<((closed: () => void) => void) | null>(null)
   const afterTop = useRef<(() => void) | null>(null)
@@ -597,8 +597,6 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       recheckSheetConsent.current?.()
       recheckSheetConsent.current = null
     } else if (reason !== ARTIFACT_CREW_NOT_ALLOWED && reason !== SEND_REFUSED_BUSY && reason !== SEND_REFUSED && reason !== SHEET_SEND_UNCONFIRMED) return
-    // The message is back unsent, and its Page with it.
-    pendingPageSendRef.current = null
     if (reason === ARTIFACT_CREW_NOT_ALLOWED) setCrewRefusedAgent(agentId)
     setSendRefusal(previous => ({ id: (previous?.id ?? 0) + 1, code: reason, ...(message ? { message } : {}), ...(returned ? { returned } : {}) }))
   }, [agentId])
@@ -672,7 +670,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     onOwnMessageSaved: handleOwnMessageSaved,
     onSendRefused: handleSendRefused,
     // Its Page waits for the next send again, also when the person leaves first.
-    onSendReturned: (content) => { if (pendingPageSendRef.current === content) pendingPageSendRef.current = null },
+    onSendReturned: (content) => { if (content === undefined || pendingPageSendRef.current === content.trim()) pendingPageSendRef.current = null },
     validateSheetConsent: (refs) => {
       const current = sheetMessageRef.current.metadata()?.artifact_refs
       const original = refs[0]
@@ -2520,7 +2518,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       : sheetShown && sheetTarget ? { kind: "sheet", pageId: sheetTarget.pageId } : undefined,
     content: <>
       {/* V15: the attachment lies on top; the viewers under it stay mounted in place (P14). */}
-      {v5AttachmentShown && <V5TopDocument target={v5AttachmentShown} workspaceId={workspaceId} agentId={agentId} requestCloseRef={requestTopClose} onClose={closeTopDocument} onHandedOver={topDocumentClosed}
+      {v5AttachmentShown && <V5TopDocument target={v5AttachmentShown} workspaceId={workspaceId} agentId={agentId} requestCloseRef={requestTopClose} onClose={closeTopDocument} onHandedOver={topDocumentClosed} onStayed={topDocumentStayed}
         expanded={topExpanded} onExpandedChange={setTopExpanded} />}
       <div className={v5AttachmentShown ? "hidden" : "flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1"}>
         {sheetShown || !viewerOpen ? null : viewerPanel}

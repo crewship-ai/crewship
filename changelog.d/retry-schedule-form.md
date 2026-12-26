@@ -1,0 +1,1 @@
+- **Retrying a recurring schedule after a lost response no longer adds a second schedule.** Use the same settings in the same browser tab.

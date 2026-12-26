@@ -226,9 +226,10 @@ function ImpactLines({ action, gains, loses, note }: { action: BulkAction; gains
 
 function Outcome({ action, result, nameOf }: { action: BulkAction; result: BulkResult; nameOf: (slug: string) => string }) {
   const failed = result.items.filter(r => !r.ok)
+  const uncertain = failed.filter(r => r.unconfirmed).length
   return <>
-    <p role="status" className="font-medium">{result.items.length - failed.length} {DID[action]}, {failed.length} not</p>
-    <ul aria-label="Not applied" className="flex flex-col divide-y divide-border/40 rounded-md border border-border/50">
+    <p role="status" className="font-medium">{result.items.length - failed.length} {DID[action]}, {failed.length - uncertain} not{uncertain ? `, ${uncertain} unconfirmed` : ""}</p>
+    <ul aria-label={uncertain ? "Refused or unconfirmed" : "Not applied"} className="flex flex-col divide-y divide-border/40 rounded-md border border-border/50">
       {failed.map(r => <li key={r.slug} className="flex items-center gap-2 px-2.5 py-1.5">
         <span className="min-w-0 flex-1 truncate">{nameOf(r.slug)}</span>
         <span className="text-muted-foreground">{r.reason ?? "Not allowed."}</span>

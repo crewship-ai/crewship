@@ -1,6 +1,7 @@
 "use client"
 
-import { useCallback, useLayoutEffect, useRef } from "react"
+import { useCallback, useId, useLayoutEffect, useRef } from "react"
+import { useLeaveQuestion } from "./use-leave-question"
 import { registerHistoryNavigationGuard } from "@/lib/navigation-history-guard"
 import { useNavigationGuard } from "@/hooks/use-navigation-guard"
 import { askConfirm, confirmHostMounted } from "@/components/ui/confirm-host"
@@ -28,6 +29,8 @@ export function useUnsavedNavigationGuard(enabled: boolean, message: string, pre
   const passNextTraversal = useRef(false)
   const preparing = useRef(false)
   const prepared = useRef(false)
+  const editor = useId()
+  const question = useLeaveQuestion(enabled && !prepareLeave)
 
   const ask = useCallback(
     (retry: () => void): boolean => {
@@ -45,6 +48,8 @@ export function useUnsavedNavigationGuard(enabled: boolean, message: string, pre
         return false
       }
       if (!confirmHostMounted()) return window.confirm(message)
+      const signal = question.current
+      if (!signal) return false
       const { title, description } = splitQuestion(message)
       void askConfirm({
         title,
@@ -52,12 +57,14 @@ export function useUnsavedNavigationGuard(enabled: boolean, message: string, pre
         confirmLabel: "Leave",
         cancelLabel: "Keep editing",
         destructive: true,
+        signal,
+        replaceKey: `leave-editor:${editor}`,
       }).then((ok) => {
-        if (ok) retry()
+        if (ok && !signal.aborted) retry()
       })
       return false
     },
-    [message, prepareLeave],
+    [message, prepareLeave, editor, question],
   )
   useNavigationGuard(ask, enabled)
 

@@ -779,6 +779,45 @@ func TestRealEngineRenamesTheSheetALimitNames(t *testing.T) {
 	}
 }
 
+// A list in a workbook another program made is sorted in its own file. The engine
+// opens it, reads the rows in the new order and calculates the same total.
+func TestRealEngineOpensAListSortedInPlace(t *testing.T) {
+	e := realSheetEditor(t)
+	base, err := os.ReadFile("../sheetpatch/testdata/invoices.xlsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for by, want := range map[string]string{
+		`{"column":"C"}`: "0215 0007 0310 0021 0104 0098",
+		`{"column":"B"},{"column":"D","order":"desc"}`: "0021 0098 0215 0104 0310 0007",
+	} {
+		r, err := sheetedit.Parse(json.RawMessage(`{"sheets":[{"sheet":"Faktury","sort":{"language":"cs","range":"A1:D7","header":true,"by":[`+by+`]}}]}`), goapi.CraftAgentFormulaRefusal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := r.ApplyInPlace(t.Context(), e, base)
+		if err != nil {
+			t.Errorf("%s: %v", by, err)
+			continue
+		}
+		made, err := e.Run(t.Context(), out.File, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		book, err := sheetproof.Read(t.Context(), made)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all []string
+		for row := 2; row <= 7; row++ {
+			all = append(all, book.Sheets[0].Shows(1, row))
+		}
+		if got := strings.Join(all, " "); got != want {
+			t.Errorf("%s: %s, want %s", by, got, want)
+		}
+	}
+}
+
 // A workbook another program made: the engine opens what was written into its
 // file, and every value and formula in it reads as before.
 func TestRealEngineOpensAWorkbookChangedInPlace(t *testing.T) {
@@ -788,7 +827,7 @@ func TestRealEngineOpensAWorkbookChangedInPlace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := sheetedit.Parse(json.RawMessage(`{"sheets":[{"sheet":"Data","freeze":"B2","widths":[{"columns":"A:C","chars":17}],"formats":[{"range":"A1:C1","bold":true,"fill":"#1F4E79","color":"#FFFFFF","border":"all"},{"range":"B2:B9","number":"#,##0.00 \"Kč\"","font":"Georgia","size":12},{"range":"J20:K22","fill":"#FFE699"}]}]}`), goapi.CraftAgentFormulaRefusal)
+		r, err := sheetedit.Parse(json.RawMessage(`{"sheets":[{"sheet":"Data","freeze":"B2","widths":[{"columns":"A:C","chars":17}],"formats":[{"range":"A1:C1","bold":true,"fill":"#1F4E79","color":"#FFFFFF","border":"all"},{"range":"B2:B9","number":"#,##0.00 \"Kč\"","font":"Georgia","size":12},{"range":"J20:K22","fill":"#FFE699"}],"filter":{"range":"A1:C7"}}]}`), goapi.CraftAgentFormulaRefusal)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -149,8 +149,8 @@ describe("member resource access", () => {
     fireEvent.click(await stop(/^Stop sharing .*: Chat with it$/))
     fireEvent.click(saveButton())
     await waitFor(() => expect(toastError).toHaveBeenCalled())
-    expect(toastError.mock.calls[0][0]).toBe("Couldn’t save Reach for Client One")
-    expect(toastError.mock.calls[0][1]).toMatchObject({ description: "Resource access was not saved Your edits are kept." })
+    expect(toastError.mock.calls[0][0]).toBe("Couldn’t confirm changes to Reach for Client One")
+    expect(toastError.mock.calls[0][1]).toMatchObject({ description: "Check the current access before trying again." })
     expect(bar()).toHaveTextContent("1 unsaved change")
   })
 

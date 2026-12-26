@@ -1,0 +1,1 @@
+- **A message in a restricted chat that was not confirmed says what to do.** "Check the chat before you send it again" is now written under the message, also on a phone, where it could not be read before. When the server did not answer, the chat says so instead of "denied or unavailable", and that line leaves together with the message you move back to the box.

@@ -283,7 +283,7 @@ it("offers .xlsx upload for a Sheet, asks for the file, and keeps the button off
 
 it("after a refused import it offers to delete the empty Sheet, and only then", async () => {
   m.wordCreate.mockRejectedValue(new Error("This file is not a readable .xlsx workbook."))
-  m.discard.mockResolvedValue(undefined)
+  m.discard.mockRejectedValueOnce(new Error("Deletion not confirmed. Check the library.")).mockResolvedValue(undefined)
   mount({ defaultKind: "sheet" })
   fireEvent.click(screen.getByRole("radio", { name: /Upload \.xlsx/ }))
   // Nothing was created yet: no offer.
@@ -296,7 +296,10 @@ it("after a refused import it offers to delete the empty Sheet, and only then", 
   await waitFor(() => expect(screen.getByText(/not a readable \.xlsx/)).toBeTruthy())
   const remove = await screen.findByRole("button", { name: "Delete the empty Sheet" })
   fireEvent.click(remove)
-  await waitFor(() => expect(m.discard).toHaveBeenCalledTimes(1))
+  expect(await screen.findByText("Deletion not confirmed. Check the library.")).toBeVisible()
+  expect(m.discard).toHaveBeenCalledTimes(1)
+  fireEvent.click(remove)
+  await waitFor(() => expect(m.discard).toHaveBeenCalledTimes(2))
   // A Sheet that was initialized is not empty: no offer.
   m.emptyPage = null
   cleanup()

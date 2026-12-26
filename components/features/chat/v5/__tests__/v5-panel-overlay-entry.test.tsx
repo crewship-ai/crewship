@@ -31,6 +31,28 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); setWidth(1024) })
 
+describe("a browser with no room left", () => {
+  const full = () => { throw new DOMException("full", "QuotaExceededError") }
+  afterEach(() => { vi.mocked(localStorage.setItem).mockReset() })
+
+  it("a chat opens on a phone, with the panel closed", () => {
+    setWidth(390)
+    useDrawerStore.setState({ open: true, activeTab: "artifacts" })
+    vi.mocked(localStorage.setItem).mockImplementation(full)
+    render(<Host />)
+    expect(useDrawerStore.getState().open).toBe(false)
+  })
+
+  it("the panel of a desktop still opens and changes, for as long as the page is open", () => {
+    setWidth(1440)
+    vi.mocked(localStorage.setItem).mockImplementation(full)
+    render(<Host />)
+    act(() => useDrawerStore.getState().setActiveTab("memory"))
+    expect(useDrawerStore.getState()).toMatchObject({ open: true, activeTab: "memory" })
+    expect(useV5PanelMemory.getState().sessions[S1].document).toBeNull()
+  })
+})
+
 describe("entering a chat with a remembered document", () => {
   it.each([390, 1024])("keeps the overlay closed from the first render at %s px", width => {
     setWidth(width)

@@ -1,5 +1,6 @@
 "use client"
 
+import { writeResponse } from "@/lib/uncertain-write"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 
@@ -94,11 +95,15 @@ export function useRoutineFolders(workspaceId: string, onMoved?: () => void): Ro
 
   const update = useCallback(
     async (id: string, patch: RoutineFolderPatch) => {
-      const res = await apiFetch(`${base}/${encodeURIComponent(id)}`, {
+      const res = await writeResponse(apiFetch(`${base}/${encodeURIComponent(id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
-      })
+      }))
+      if (!res) {
+        await refresh()
+        return "We couldn’t confirm the change. Check the folder list."
+      }
       if (!res.ok) return failure(res, "Could not save the folder")
       await refresh()
       return null

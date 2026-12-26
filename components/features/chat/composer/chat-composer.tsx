@@ -147,6 +147,11 @@ const NO_ATTACHMENTS: ComposerAttachment[] = []
  * so the form reaches it by its data-slot instead of drawing a second box.
  */
 /** At most two names, then a count: a long list would bury the instruction. */
+/** The server's reasons come with and without a full stop; more words follow. */
+function sentence(text: string): string {
+  return /[.!?…]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`
+}
+
 function summarizeNames(names: string[]): string {
   if (names.length <= 2) return names.join(", ")
   return `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`
@@ -271,7 +276,7 @@ export function ChatComposer({
     if (sendRefusal.code === SHEET_SEND_UNCONFIRMED) { setRefusalNotice(SHEET_SEND_UNCONFIRMED_MESSAGE); return }
     if (sendRefusal.code === SHEET_CONSENT_STALE) { setRefusalNotice(null); return }
     if (sendRefusal.code === SEND_REFUSED_BUSY) { setRefusalNotice(BUSY_NOT_SENT_MESSAGE); return }
-    if (sendRefusal.code === SEND_REFUSED) { setRefusalNotice(`Not sent: ${sendRefusal.message ?? "the server did not accept it."} Your message is back here.`); return }
+    if (sendRefusal.code === SEND_REFUSED) { setRefusalNotice(`Not sent: ${sentence(sendRefusal.message ?? "the server did not accept it")} Your message is back here.`); return }
     setCreationSelection(null)
     creationPacket.current = null
     setRefusalNotice(ARTIFACT_CREW_NOT_ALLOWED_MESSAGE)

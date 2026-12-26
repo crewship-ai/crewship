@@ -33,6 +33,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { deleteResult } from "@/lib/delete-result"
 import { apiFetch } from "@/lib/api-fetch"
 import { useAbilities } from "@/hooks/use-abilities"
 import { extractProblemDetail } from "@/lib/problem-details"
@@ -180,15 +181,21 @@ export function RoutineActionsMenu({
   }
 
   const remove = async () => {
-    const res = await apiFetch(
+    const result = await deleteResult(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(routine.slug)}`,
-      { method: "DELETE" },
     )
-    if (!res.ok) {
+    if (result.kind === "unknown") {
+      toast.info("Deletion not confirmed. Check the routine list.")
+      onChanged()
+      return
+    }
+    if (result.kind === "refused") {
+      const res = result.response
       toast.error("Could not delete the routine", { description: await problemMessage(res, `The server refused (${res.status}).`) })
       throw new Error("delete refused")
     }
-    toast.success(`${displayName} deleted`, { description: "Its run history stays readable in Activity." })
+    if (result.kind === "unavailable") toast.info("This routine is no longer available.")
+    else toast.success(`${displayName} deleted`, { description: "Its run history stays readable in Activity." })
     onChanged()
     onDeleted?.()
   }

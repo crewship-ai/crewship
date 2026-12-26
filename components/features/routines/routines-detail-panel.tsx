@@ -24,6 +24,7 @@ import {
 import type { StatusTone } from "@/lib/format-status"
 import { AgentlessBadge } from "./routine-agentless-badge"
 import { toast } from "@/lib/toast"
+import { useRoutineStart } from "@/hooks/use-routine-start"
 import { apiFetch } from "@/lib/api-fetch"
 import { encodeApiPathSegment } from "@/lib/api-path-segment"
 import { loadRoutineDraft, RoutineDraftError } from "@/lib/routine-drafts"
@@ -547,23 +548,21 @@ export function RoutinesDetailPanel({
 
   // Later: a one-time start. The server holds it until fire_at and lists it
   // with the routine's triggers, where it can be cancelled.
+  const startRoutine = useRoutineStart()
   const planStart = async (inputs: Record<string, unknown>, fireAt: string, pinnedVersion: number | null) => {
     if (!routine || routine.slug !== slug) return
     setBusyAction("later")
     try {
-      const res = await apiFetch(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(slug)}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ inputs, fire_at: fireAt, ...(pinnedVersion != null ? { pinned_version: pinnedVersion } : {}) }),
+      const outcome = await startRoutine(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(slug)}/run`, {
+        inputs, fire_at: fireAt, ...(pinnedVersion != null ? { pinned_version: pinnedVersion } : {}),
       })
-      if (!res.ok) {
-        const data = await res.json().catch(() => null)
-        throw new Error((data && (data.error || extractProblemDetail(data))) || `The start was refused (${res.status}).`)
-      }
-      toast.success("Start planned", { description: `${formatRoutineTime(fireAt)} · cancel it in Triggers` })
+      if (outcome.kind === "run") toast.success("This routine has already started.")
+      else if (outcome.kind === "scheduled" && outcome.replayed) toast.success("This start was already planned.")
+      else toast.success("Start planned", { description: `${formatRoutineTime(fireAt)} · cancel it in Triggers` })
+      setPendingRun(current => current === pendingRun ? null : current)
       onChanged()
     } catch (e) {
-      toast.error("Could not plan the start", { description: e instanceof Error ? e.message : String(e) })
+      toast.error("Start not confirmed", { description: e instanceof Error ? e.message : String(e) })
     } finally {
       setBusyAction(null)
     }
@@ -924,9 +923,9 @@ export function RoutinesDetailPanel({
             return
           }
           const mode = options?.mode ?? pendingRun.mode ?? "run"
+          if (mode === "later" && options?.fireAt) return void planStart(inputs, options.fireAt, options.pinnedVersion ?? null)
           setPendingRun(null)
           if (mode === "test") void runTest(inputs)
-          else if (mode === "later" && options?.fireAt) void planStart(inputs, options.fireAt, options.pinnedVersion ?? null)
           else void triggerAction("run", inputs)
         }}
       />

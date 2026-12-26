@@ -344,6 +344,7 @@ export function CrewMembers({ members, crewId, workspaceId, canEdit, canManage =
         crewId={crewId}
         workspaceId={workspaceId}
         existingMemberIds={members.map((m) => m.user_id)}
+        onMembersRead={onMembersChange}
         onMemberAdded={handleMemberAdded}
       />
     </div>

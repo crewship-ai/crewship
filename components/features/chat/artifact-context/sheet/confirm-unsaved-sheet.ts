@@ -2,6 +2,8 @@ import { askConfirm, confirmHostMounted } from "@/components/ui/confirm-host"
 import { keptVersionText, type VersionHistoryState } from "@/lib/mooring/version-history-text"
 
 /**
+ * Where a question takes a `signal`, it is withdrawn, as a no, when that aborts: its editor is gone.
+ *
  * `unconfirmed`: the server has not confirmed the last changes, and the editor may hold them as a draft in this browser.
  *
  * Asks, in the app's own dialog, whether to leave a Sheet (or another Craft
@@ -29,12 +31,13 @@ export function confirmLeaveUnsavedSheet(what = "Sheet", unconfirmed = false): P
  * edit access back and the editor shows the saved version again. Without the
  * shell's confirmation host editing goes on. Resolves true only on a clear yes.
  */
-export function confirmStopEditingUnsaved(): Promise<boolean> {
+export function confirmStopEditingUnsaved(signal?: AbortSignal): Promise<boolean> {
   if (confirmHostMounted()) {
     return askConfirm({
       title: "Stop editing without saving?",
       description: "Some changes are not saved in the app yet.",
       consequences: [{ tone: "lost", text: "Changes not saved yet are lost if you stop editing now." }],
+      signal,
       confirmLabel: "Stop editing without saving",
       cancelLabel: "Keep editing",
       destructive: true,
@@ -101,7 +104,7 @@ export function confirmRestoreOverNewer(draftVersion: string, currentVersion: st
  * rewrites it (`what` names the document, `description` and `lost` say what may not survive). Without the shell's
  * confirmation host nothing is saved. Resolves true only on a clear yes.
  */
-export function confirmFirstFileSave(what: string, { description, lost }: { description: string; lost: string }): Promise<boolean> {
+export function confirmFirstFileSave(what: string, { description, lost }: { description: string; lost: string }, signal?: AbortSignal): Promise<boolean> {
   if (confirmHostMounted()) {
     return askConfirm({
       title: `Save changes to this ${what.toLowerCase()}?`,
@@ -110,6 +113,7 @@ export function confirmFirstFileSave(what: string, { description, lost }: { desc
         { tone: "warn", text: lost },
         { tone: "kept", text: "The uploaded file stays unchanged as version 1. Your changes become version 2." },
       ],
+      signal,
       confirmLabel: "Save as version 2",
       cancelLabel: "Not now",
     })

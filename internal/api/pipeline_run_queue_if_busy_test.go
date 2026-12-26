@@ -209,6 +209,12 @@ func TestRunQueueRetryReportsWhatBecameOfTheStart(t *testing.T) {
 	}
 	_ = json.Unmarshal(first.Body.Bytes(), &queued)
 
+	again := postQueueIfBusyRun(t, h, user, ws, `{"inputs":{}}`, "outcome-key")
+	var waiting map[string]any
+	if first.Header().Get("Idempotency-Replayed") != "" || again.Code != 202 || again.Header().Get("Idempotency-Replayed") != "true" ||
+		json.Unmarshal(again.Body.Bytes(), &waiting) != nil || waiting["pending_id"] != queued.PendingID {
+		t.Errorf("queued replay: %d %v %s", again.Code, again.Header(), again.Body)
+	}
 	seedFiredReceipt(t, db, queued.PendingID, "run_done", user)
 	rr := postQueueIfBusyRun(t, h, user, ws, `{"inputs":{}}`, "outcome-key")
 	var deduped map[string]any

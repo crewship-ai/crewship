@@ -69,6 +69,7 @@ const { toastError, toastInfo, dismiss } = vi.hoisted(() => ({ toastError: vi.fn
 vi.mock("sonner", () => ({ toast: { error: toastError, success: vi.fn(), info: toastInfo, dismiss, warning: vi.fn(), message: vi.fn() } }))
 
 import { useComposerStore } from "@/stores/composer-store"
+import { HELD_NOTICE_MS } from "../held-sends"
 import { ChatPanel } from "../chat-panel"
 
 const panelProps = { agentId: "agent-1", sessionId: "draft-1", agentName: "Riley", agentSlug: "riley", agentRole: "Data Analyst", askForms: null }
@@ -521,11 +522,16 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
 
   it.each(["desktop", "phone", "v5"] as const)("shows a message that still waits where the person may not write: %s", async (where) => {
     access.restricted = true
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     held.sends = [{ id: "m", sessionId: "draft-1", content: "Pay invoice 42", onScreen: false }]
     try {
       render(<ChatPanel {...panelProps} {...(where === "phone" ? { mobilePanel: "chat" as const } : where === "v5" ? { design: "v5" as const } : {})} agentMeta={{id:"agent-1",slug:"riley",name:"Riley",current_user_can_chat:false}} />)
-      expect(await screen.findByTestId("held-sends")).toHaveTextContent("Pay invoice 42")
+      await screen.findByText(/Ask your administrator for chat access/)
+      expect(screen.queryByTestId("held-sends")).toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(HELD_NOTICE_MS) })
+      expect(screen.getByTestId("held-sends")).toHaveTextContent("Pay invoice 42")
     } finally {
+      vi.useRealTimers()
       held.sends = []
     }
   })

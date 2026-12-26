@@ -155,6 +155,13 @@ describe("a busy agent bounced a message the server did not save", () => {
     await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue("Doplň Loan ID"))
     expect(screen.getByRole("alert")).toHaveTextContent("Not sent: The Sheet changed after you allowed it. Allow it again. Your message is back here.")
   })
+  it("ends the server's short reason before saying where the message is", async () => {
+    const view = render(<ChatComposer {...props} />)
+    submit("Doplň Loan ID")
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+    view.rerender(<ChatComposer {...props} sendRefusal={{ id: 1, code: "refused", message: "access denied" }} />)
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not sent: access denied. Your message is back here.")
+  })
   it("does not give back the last message when an earlier one was refused and is already in the box", async () => {
     const view = render(<ChatComposer {...props} />)
     submit("The last one")

@@ -5,6 +5,7 @@ import { noteUnreleasedCreation } from "@/lib/mooring/creation-custody"
 import { confirmNativeInitialized } from "@/lib/craft-native-initialize"
 import { useRef, useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { deleteResult } from "@/lib/delete-result"
 import { apiFetch } from "@/lib/api-fetch"
 import { pagesKeys } from "@/hooks/use-pages"
 import { documentRequest } from "@/hooks/use-page-document"
@@ -187,8 +188,9 @@ export function useWordDocumentCreation(workspaceId: string) {
   const discardEmptyPage = async () => {
     const original = intent.current
     if (!original?.pageId || original.nativeAdmission) throw new Error("Only an empty Page just created here can be deleted from here.")
-    const response = await apiFetch(`/api/v1/pages/${encodeURIComponent("@" + original.pageId)}?workspace_id=${encodeURIComponent(workspaceId)}`, { method: "DELETE" })
-    if (!response.ok) throw new Error("The empty Page could not be deleted. Delete it from the library.")
+    const result = await deleteResult(`/api/v1/pages/${encodeURIComponent("@" + original.pageId)}?workspace_id=${encodeURIComponent(workspaceId)}`)
+    if (result.kind === "unknown") throw new Error("Deletion not confirmed. Check the library.")
+    if (result.kind === "refused") throw new Error("The empty Page could not be deleted. Delete it from the library.")
     intent.current = undefined
     setFrozen(false)
     await client.invalidateQueries({ queryKey: pagesKeys.all(workspaceId) })

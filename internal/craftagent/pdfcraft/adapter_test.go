@@ -30,6 +30,8 @@ type scripted struct {
 	out     []byte            // document.pdf after the run (nil: unchanged)
 	steps   []map[string]any
 	args    []string
+	// answer is the result of one step, in place of results.
+	answer func(tool string, args map[string]any) string
 }
 
 func (s *scripted) Application() string { return "pdfcraft" }
@@ -72,6 +74,12 @@ func (s *scripted) Run(_ context.Context, dir string, args []string, stdout, _ i
 			r.Status, r.Error, failed, report.OK = "error", s.fail[tool], true, false
 		default:
 			res := s.results[tool]
+			if s.answer != nil {
+				args, _ := st["args"].(map[string]any)
+				if own := s.answer(tool, args); own != "" {
+					res = own
+				}
+			}
 			if res == "" {
 				res = `{"doc":1,"path":"/work/document.pdf"}`
 			}

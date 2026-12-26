@@ -1020,6 +1020,23 @@ describe("a workbook of the chat open while the width of the window changes", ()
     expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_2")
   })
 
+  it("only leaves once when the panel comes back before the move finishes", async () => {
+    word.dirty = false
+    let finish!: () => void
+    word.leave.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ state: "released" }) }))
+    const { narrow } = await openNarrow()
+    await narrow(false)
+    await waitFor(() => expect(word.leave).toHaveBeenCalledOnce())
+    await narrow(true)
+    await narrow(false)
+    expect(screen.queryByTestId("sheet-editor")).toBeNull()
+    await act(async () => finish())
+    expect(word.leave).toHaveBeenCalledOnce()
+    // The one move ends in the Sheet panel, and the editor it came from is gone.
+    expect(await screen.findByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_2")
+    expect(screen.queryByText("Word is open")).toBeNull()
+  })
+
   it.each([["saves", { state: "released" }], ["can't save", { state: "unsaved", reason: "local-only" }]])("opens another file asked for while it is moving, when it %s", async (_, outcome) => {
     word.dirty = false
     word.confirm.mockResolvedValue(true)
@@ -1032,6 +1049,44 @@ describe("a workbook of the chat open while the width of the window changes", ()
     await act(async () => finish())
     expect(await screen.findByRole("region", { name: "Brief.docx in Word" })).toBeInTheDocument()
     expect(screen.queryByTestId("sheet-editor")).toBeNull()
+  })
+
+  it("drops the file asked for when the person stays after the wait, so the next Back only closes", async () => {
+    word.dirty = false
+    word.confirm.mockResolvedValue(false)
+    let finish!: () => void
+    word.leave.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ state: "released" }) }))
+    const { narrow } = await openNarrow()
+    await narrow(false)
+    await waitFor(() => expect(word.leave).toHaveBeenCalledOnce())
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(screen.getByText("Open attachment"))
+      await act(async () => { await vi.advanceTimersByTimeAsync(12_000) })
+    } finally { vi.useRealTimers() }
+    expect(word.confirm).toHaveBeenCalledOnce()
+    // The move ends in a narrow window, so a fresh editor opens here.
+    await narrow(true)
+    await act(async () => finish())
+    word.leave.mockResolvedValue({ state: "released" })
+    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+    await waitFor(() => expect(screen.queryByTestId("chat-attachment-craft")).toBeNull())
+    expect(screen.queryByRole("region", { name: "Brief.docx in Word" })).toBeNull()
+  })
+
+  it("drops the file asked for when the person keeps editing unsaved work", async () => {
+    word.confirm.mockResolvedValue(false)
+    word.leave.mockResolvedValueOnce({ state: "unsaved", reason: "local-only" })
+    const { narrow } = await openNarrow()
+    // Unsaved work, so it stays here in the wide window too.
+    await narrow(false)
+    fireEvent.click(await screen.findByText("Open attachment"))
+    await waitFor(() => expect(word.confirm).toHaveBeenCalledOnce())
+    word.leave.mockResolvedValue({ state: "released" })
+    await waitFor(() => expect(screen.getByRole("button", { name: "Back to files" })).toBeEnabled())
+    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Budget.xlsx in Sheet" })).toBeNull())
+    expect(screen.queryByRole("region", { name: "Brief.docx in Word" })).toBeNull()
   })
 
   it("keeps its unsaved changes when the right to write goes and comes back in a wide window", async () => {

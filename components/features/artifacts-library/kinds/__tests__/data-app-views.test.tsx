@@ -22,7 +22,7 @@ const snapshot = (over: Partial<ArtifactProjectSnapshot> = {}): ArtifactProjectS
 function parts(over: Partial<ArtifactViewerParts> = {}): ArtifactViewerParts {
   return {
     data: snapshot(), previewKind: "static", canWrite: true, canComment: true, maySend: false,
-    version: { latest: 4, shared: 3, shown: 4, viewingOld: false, pick: vi.fn() },
+    version: { latest: 4, shared: 3, shown: 4, kept: null, viewingOld: false, pick: vi.fn() },
     screens: ["index.html", "pricing.html"], screen: "pricing.html", labelOf: path => path, setScreen: vi.fn(),
     select: { on: false, available: true, toggle: vi.fn(), hint: null },
     preview: <iframe title="Preview of pricing.html" />, staticPreview: <div data-testid="static-preview" />, pinCard: null, canvasRef: { current: null },
@@ -99,13 +99,13 @@ describe("App view", () => {
   })
 
   it("calls a reader's version the shared one, never the latest", async () => {
-    inFrame(<AppProjectView workspaceId="w" parts={parts({ canWrite: false, version: { latest: 4, shared: 4, shown: 4, viewingOld: false, pick: vi.fn() } })} />)
+    inFrame(<AppProjectView workspaceId="w" parts={parts({ canWrite: false, version: { latest: 4, shared: 4, shown: 4, kept: null, viewingOld: false, pick: vi.fn() } })} />)
     expect(await screen.findByRole("button", { name: "Version: v4 · Shared version" })).toBeInTheDocument()
     expect(screen.queryByText(/latest/i)).toBeNull()
   })
 
   it("never calls a version shared for an administrator who only reads: they see every version", async () => {
-    inFrame(<AppProjectView workspaceId="w" parts={parts({ canWrite: false, version: { latest: 7, shared: 3, shown: 7, viewingOld: false, pick: vi.fn() } })} />)
+    inFrame(<AppProjectView workspaceId="w" parts={parts({ canWrite: false, version: { latest: 7, shared: 3, shown: 7, kept: null, viewingOld: false, pick: vi.fn() } })} />)
     const trigger = await screen.findByRole("button", { name: "Version: v7 · Latest" })
     await act(async () => { trigger.focus(); fireEvent.keyDown(trigger, { key: "Enter" }) })
     expect(await screen.findByRole("menuitem", { name: /Shared · v3/ })).toBeInTheDocument()
@@ -114,7 +114,7 @@ describe("App view", () => {
   it("says why an older version's own code does not run", async () => {
     const reports: (KindReport | null)[] = []
     const data = snapshot({ interactive: { runtime_url: "", development_same_origin: false, collections: ["quotes"] } })
-    inFrame(<AppProjectView workspaceId="w" parts={parts({ data, previewKind: "interactive", version: { latest: 4, shared: 2, shown: 2, viewingOld: true, pick: vi.fn() } })} onReport={report => reports.push(report)} />)
+    inFrame(<AppProjectView workspaceId="w" parts={parts({ data, previewKind: "interactive", version: { latest: 4, shared: 2, shown: 2, kept: null, viewingOld: true, pick: vi.fn() } })} onReport={report => reports.push(report)} />)
     await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ label: "Viewing v2", detail: expect.stringMatching(/older version.*own code can't run here/) }))
   })
 

@@ -515,6 +515,9 @@ func (h *PipelineHandler) CreateSchedule(w http.ResponseWriter, r *http.Request)
 		replyError(w, http.StatusInternalServerError, "failed to create schedule")
 		return
 	}
+	if saved.CreateReplayed {
+		w.Header().Set("Idempotency-Replayed", "true")
+	}
 	writeJSON(w, http.StatusCreated, h.withOneArtifactAccess(r, saved, h.withEffectiveVersion(r.Context(), h.toScheduleResponse(saved, slug, wakeSlug))))
 }
 
@@ -1335,6 +1338,7 @@ func (h *PipelineHandler) RunSchedule(w http.ResponseWriter, r *http.Request) {
 			replyError(w, http.StatusTooManyRequests, "Schedule start unconfirmed. Check the run history, then retry with the same key.")
 			return
 		}
+		w.Header().Set("Idempotency-Replayed", "true")
 	}
 	writeJSON(w, http.StatusOK, res)
 }

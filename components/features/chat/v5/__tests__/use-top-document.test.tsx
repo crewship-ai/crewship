@@ -44,6 +44,25 @@ it("brings a document that cannot close back in sight, and opens the waiting fil
   expect(shown()).toBeNull()
 })
 
+it("forgets a waiting file when the person chose to stay, but not for an answer given in an earlier opening", () => {
+  render(<Host />)
+  show("a.xlsx")
+  const earlier = api.stayed
+  canClose = false
+  show("b.docx")
+  act(() => api.stayed())
+  canClose = true
+  fireEvent.click(screen.getByRole("button"))
+  expect(shown()).toBeNull()
+  show("a.xlsx")
+  canClose = false
+  show("b.docx")
+  act(() => earlier())
+  canClose = true
+  fireEvent.click(screen.getByRole("button"))
+  expect(shown()).toBe("b.docx")
+})
+
 it("forgets a waiting file after a minute, and when the same file is asked for again", () => {
   vi.useFakeTimers()
   render(<Host />)
