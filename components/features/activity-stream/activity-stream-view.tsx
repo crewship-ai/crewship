@@ -1068,6 +1068,13 @@ export function ActivityStreamView({
                   />
                 ) : chainsQ.loading ? (
                   <PageLoading rows={5} />
+                ) : chainsQ.error ? (
+                  <PageError
+                    title="Could not load this run"
+                    description="Retry to load it again."
+                    detail={chainsQ.error}
+                    onRetry={() => void chainsQ.refresh()}
+                  />
                 ) : (
                   <PageNotFound
                     what="run"

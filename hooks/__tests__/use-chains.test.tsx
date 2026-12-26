@@ -12,7 +12,7 @@
  * chains" is not narrowing a claim, it is making a different one.
  */
 
-import { renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const apiFetch = vi.fn()
@@ -83,5 +83,50 @@ describe("useChains", () => {
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.error).not.toBeNull()
     expect(result.current.hasMore).toBe(true)
+  })
+})
+
+describe("useChains after a failed read", () => {
+  const status = (code: number) => Promise.resolve({ ok: code < 400, status: code, json: () => Promise.resolve({}) })
+  async function loaded() {
+    apiFetch.mockReturnValueOnce(reply({ chains: [{ origin: "run_a" }], has_more: false, has_unrecorded_runs: true }))
+    const { result } = renderHook(() => useChains("ws_1"))
+    await waitFor(() => expect(result.current.chains).toHaveLength(1))
+    return result
+  }
+
+  it("does not take an answer without a list for an empty workspace", async () => {
+    apiFetch.mockReturnValue(status(200))
+    const { result } = renderHook(() => useChains("ws_1"))
+    await waitFor(() => expect(result.current.error).not.toBeNull())
+  })
+
+  it.each([200, 500])("keeps the runs when a later answer is %s without a list", async (code) => {
+    const result = await loaded()
+    apiFetch.mockReturnValueOnce(status(code))
+    await act(async () => { await result.current.refresh() })
+    expect(result.current.chains).toHaveLength(1)
+    expect(result.current.error).not.toBeNull()
+  })
+
+  it.each([401, 403, 404])("drops the runs once they are refused (%s)", async (code) => {
+    const result = await loaded()
+    apiFetch.mockReturnValueOnce(status(code))
+    await act(async () => { await result.current.refresh() })
+    expect(result.current.chains).toEqual([])
+    expect(result.current.hasUnrecordedRuns).toBe(false)
+    expect(result.current.error).not.toBeNull()
+  })
+
+  it("keeps saying so while it reads again, and stops once it answers", async () => {
+    apiFetch.mockReturnValueOnce(status(500))
+    const { result } = renderHook(() => useChains("ws_1"))
+    await waitFor(() => expect(result.current.error).not.toBeNull())
+    let answer!: (v: unknown) => void
+    apiFetch.mockReturnValueOnce(new Promise((r) => { answer = r }))
+    act(() => { void result.current.refresh() })
+    expect(result.current).toMatchObject({ loading: true, error: "HTTP 500" })
+    await act(async () => { answer(await reply({ chains: [] })) })
+    expect(result.current).toMatchObject({ loading: false, error: null })
   })
 })

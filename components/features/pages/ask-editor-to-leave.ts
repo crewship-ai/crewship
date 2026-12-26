@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { toast } from "@/lib/toast"
 import type { NativeCraftHostStatus } from "./native-craft-editor-host"
 
 /** A key pressed just before leaving reaches the page as a message of the editor's frame, a moment later. */
 export const REPORT_MS = 50
 /**
- * How long the editor may leave the question open before the person is asked: with nothing reported, with a change
- * reported, and while a save is under way. An editor that broke down never keeps the person in. `retiring`: it is being
+ * How long the editor may leave the question open before the person is asked, and while a save is under way. An editor
+ * that broke down never keeps the person in. Leaving reads the document out twice, before the save and after the editor
+ * is locked, and the editor has 10 s for each: this comes after both, so a document that is only large is not asked
+ * about. An editor that does not answer fails its first read after those 10 s, and the person is asked then. One the
+ * browser does not draw has its reading time stopped, so there only this limit asks. `retiring`: it is being
  * locked and read out for the last time, which can't be taken back and ends by the editor's own deadlines.
  */
-export const ANSWER_MS = { clean: 3_000, dirty: 12_000, saving: 90_000, retiring: 25_000 }
+export const ANSWER_MS = { reading: 22_000, saving: 90_000, retiring: 25_000 }
+/** From here on the wait is shown, so the press was heard: with a change almost at once, otherwise only a long one. */
+export const NOTICE_MS = { changed: 150, unchanged: 1_000 }
+const NOTICE = { reading: "Checking for unsaved changes…", saving: "Saving your changes…" }
 /** Once the editor confirmed that nothing can be lost, it only gives its edit access back: no longer waited for. */
 export const KEPT_MS = 100
 const STEP_MS = 20
@@ -44,21 +51,25 @@ export async function askEditorToLeave<T>(leave: (kept: () => void, staying: Abo
   let kept = false
   const staying = new AbortController()
   const asked = (async () => leave(() => { kept = true }, staying.signal))().catch(() => null)
-  let state: keyof typeof ANSWER_MS | "kept" | undefined
+  const changed = unsaved(status())
+  let state: keyof typeof ANSWER_MS | "kept" | undefined, shown: string | number | undefined, said = "", total = 0
   // Counted from the last change of state: a save that begins has its own time.
-  for (let waited = 0; ; waited += STEP_MS) {
-    const answer = await Promise.race([asked, wait(STEP_MS)])
-    if (answer !== "late") {
-      if (answer === null || stays(answer as T | undefined)) back()
-      return answer as T | null | undefined
+  try {
+    for (let waited = 0; ; waited += STEP_MS, total += STEP_MS) {
+      const answer = await Promise.race([asked, wait(STEP_MS)])
+      if (answer !== "late") {
+        if (answer === null || stays(answer as T | undefined)) back()
+        return answer as T | null | undefined
+      }
+      // An editor that is locked and reports nothing unsaved may still be being read out: only its own word counts.
+      const next = kept ? "kept" : status()?.retiring ? "retiring" : status()?.phase === "saving" ? "saving" : "reading"
+      if (next !== state) { state = next; waited = 0 }
+      if (next === "kept") { if (waited >= KEPT_MS) return "kept"; continue }
+      if (waited >= ANSWER_MS[next]) { staying.abort(); back(); return null }
+      const says = NOTICE[changed || unsaved(status()) ? "saving" : "reading"]
+      if (total >= NOTICE_MS[changed ? "changed" : "unchanged"] && says !== said) { said = says; shown = toast.loading(says, shown === undefined ? undefined : { id: shown }) }
     }
-    // An editor that is locked and reports nothing unsaved may still be being read out: only its own word counts.
-    const now = status()
-    const next = kept ? "kept" : now?.retiring ? "retiring" : now?.phase === "saving" ? "saving" : now?.dirty ? "dirty" : "clean"
-    if (next !== state) { state = next; waited = 0 }
-    if (next === "kept") { if (waited >= KEPT_MS) return "kept" }
-    else if (waited >= ANSWER_MS[next]) { staying.abort(); back(); return null }
-  }
+  } finally { if (shown !== undefined) toast.dismiss(shown) }
 }
 
 /**

@@ -30,7 +30,7 @@ export interface RoutinePanelIndex {
   nextRun: ReadonlyMap<string, string>
   /** Slug → spend this month in USD. */
   spend: ReadonlyMap<string, number>
-  /** Schedules or webhooks could not be read, so the triggers are not all; reads them again. */
+  /** Schedules, webhooks or chat commands could not be read, so the triggers are not all; reads them again. */
   retryTriggers?: () => void
 }
 

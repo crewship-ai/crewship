@@ -79,6 +79,18 @@ func (h *PageHandler) craftSharedDocuments(ctx context.Context, workspace, human
 	return out, nil
 }
 
+// craftShareOpensEdits: giving the agent Edit in Share would let it change
+// human's own document. Not so for a document of a crew, which takes proposals
+// only, or for a private one in a folder.
+func (h *PageHandler) craftShareOpensEdits(ctx context.Context, workspace, human string, rec *pageRecord) (bool, error) {
+	if rec == nil || rec.OwnerUserID != human || rec.OwnerCrewID != "" || rec.PrivateAudience && rec.FolderID != "" {
+		return false, nil
+	}
+	var crew bool
+	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM crew_shared_documents WHERE page_id=? AND workspace_id=?)`, rec.ID, workspace).Scan(&crew)
+	return err == nil && !crew, err
+}
+
 func (h *PageHandler) craftSharedOfRun(ctx context.Context, a *artifactRunAuthority, page string) ([]craftSharedDocument, error) {
 	if !h.ownerChatRun(ctx, a) {
 		return nil, nil

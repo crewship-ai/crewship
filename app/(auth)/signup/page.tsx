@@ -128,6 +128,8 @@ export default function SignupPage() {
           invitationToken ? (
             <CreateSurfaceNotice tone="info" icon={Info}>
               You&apos;re accepting an invitation. Use the address it was sent to.
+              {/* This page can't tell a Guest invitation from another, and signing up accepts it. */}
+              <span className="block">If it is a Guest invitation, your whole account reaches only what people share with you.</span>
             </CreateSurfaceNotice>
           ) : undefined
         }

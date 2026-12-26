@@ -20,6 +20,7 @@ crewship craft versions <page>
 crewship craft version <page> <version> [--output FILE]
 crewship craft original-workbook <page> [--output FILE]
 crewship craft export-workbook <page> --output FILE [--version N]
+crewship craft export-word <page> --output FILE [--version N]
 crewship craft operations <page> --from N
 crewship craft undo-receipt <page> <operation-id>
 crewship craft calculation <page> [--retry | --calculate-signed]
@@ -79,6 +80,22 @@ A successful download atomically replaces the destination with a private file.
 The command prints the version, format, byte count and calculation state.
 Download does not wait for recalculation. Check that `calculation` is
 `current` before relying on formula results.
+
+To download a Word document, use `export-word` with a `.docx` output file:
+
+```bash
+crewship craft export-word handbook --output handbook.docx --version 7
+```
+
+It has the same access rules, audit and `--version` as `export-workbook`, and
+also replaces the destination only after a complete download. The file is the
+last saved version: text that is not saved yet is not in it. The command prints
+the version, format, byte count and `import_loss`: what was left out when the
+original file was imported, so this file lacks it too. `table-changes` are
+tracked changes to table rows and cells, `extension` is markup of Word
+extensions, `unchecked` are table changes nobody could check, and `unknown`
+means that the server could not tell. An empty list means that nothing is known
+to be missing.
 
 `operations` opens a read-only session and lists workbook versions after
 `--from` through the latest version. If you are more than 50 versions behind,

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 
 /**
  * One row of GET /api/v1/chains — a single run of a workflow.
@@ -192,20 +193,29 @@ export function useChains(workspaceId: string | null, limit = 25): UseChainsResu
       return
     }
     const reqId = ++reqIdRef.current
+    // The last failure stays on screen until this read answers.
     setLoading(true)
-    setError(null)
     try {
       const res = await apiFetch(
         `/api/v1/chains?workspace_id=${encodeURIComponent(workspaceId)}&limit=${limit}`,
       )
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      if (reqId !== reqIdRef.current) return
+      if (!res.ok) {
+        // Refused: what was read before is no longer this person's to see.
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          setChains([])
+          setHasUnrecordedRuns(false)
+        }
+        throw new Error(`HTTP ${res.status}`)
+      }
       const body = (await res.json()) as {
         chains?: ChainSummary[]
         has_more?: boolean
         has_unrecorded_runs?: boolean
       }
       if (reqId !== reqIdRef.current) return
-      setChains(body.chains ?? [])
+      setChains(listAnswer<ChainSummary>(body, "workflows", "chains"))
+      setError(null)
       setHasUnrecordedRuns(body.has_unrecorded_runs === true)
       // Only an explicit false earns dropping the window caveat; an older
       // server that omits the field has not said the page is complete.
@@ -222,6 +232,7 @@ export function useChains(workspaceId: string | null, limit = 25): UseChainsResu
   useEffect(() => {
     scopeRef.current = { workspaceId, limit }
     setChains([])
+    setError(null)
     setHasMore(true)
     setHasUnrecordedRuns(false)
     void refresh()

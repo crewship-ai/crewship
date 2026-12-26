@@ -59,7 +59,10 @@ export class WordProfileUnavailableError extends Error {
 export class LegacyWorkbookError extends Error {
  constructor(readonly code?: string) { super("legacy_workbook_unavailable") }
 }
-export type NativeDocumentAdmission = {sessionId:string;applicationId:string;realtime?:{canWrite:boolean;generation?:string}}
+/** Why a Sheet beside its chat opened only to view. `results` and `unconfirmed` can pass by the next opening. */
+export type SheetReadOnlyReason="results"|"unconfirmed"|"preview_only"|"app_off"|"no_access"
+const sheetReadOnlyReason=(v:unknown):v is SheetReadOnlyReason=>v==="results"||v==="unconfirmed"||v==="preview_only"||v==="app_off"||v==="no_access"
+export type NativeDocumentAdmission = {sessionId:string;applicationId:string;realtime?:{canWrite:boolean;generation?:string;readOnlyReason?:SheetReadOnlyReason}}
 export type NativeDocumentEvent = "lease" | "session_retired" | "sheet_agent_presence" | "sheet_agent_presence_snapshot" | "presence_disconnected" | "agent_version" | "agent_waiting_for_lease"
 
 export interface NativeDocumentClient {
@@ -311,7 +314,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
     lastAdmissions.set(client,token);confirm(sent)
     realtime=Boolean(options.chatId)&&v.realtime_sheet===true&&applicationId==="gridcraft"
     const generation=validNativeVersion(v.generation)&&v.generation!=="0"?v.generation:undefined
-    return {sessionId,applicationId,...(realtime?{realtime:{canWrite:v.can_write===true&&Boolean(generation),generation}}:{})}
+    return {sessionId,applicationId,...(realtime?{realtime:{canWrite:v.can_write===true&&Boolean(generation),generation,...(sheetReadOnlyReason(v.read_only_reason)?{readOnlyReason:v.read_only_reason}:{})}}:{})}
    })()
    return opening
   },

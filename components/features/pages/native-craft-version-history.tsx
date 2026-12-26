@@ -22,6 +22,8 @@ export interface NativeCraftVersionHistoryProps {
   Preview?: React.ComponentType<NativeCraftVersionPreviewProps>
   /** Identity and scope of the default preview frame. */
   scope?: { humanId: string; workspaceId: string; pageId: string }
+  /** Off in a browser that cannot run the preview frame: neither a preview nor a workbook's comparison, which sends the person to it, is offered. */
+  canPreview?: boolean
   /** A change reloads the listing, e.g. after a save or a restore. */
   refreshKey?: string | number
   /** True only for a person with Edit rights who holds the lease in this editor. */
@@ -34,6 +36,8 @@ export interface NativeCraftVersionHistoryProps {
   onRestore?(version: string): void
   /** Gives one saved version to the person as a file. For the file applications, which have no preview of an old version. */
   onDownload?(version: string): void
+  /** The right to read the history could not be confirmed in time: nothing of it is on screen, and what is loaded waits for the next answer. */
+  withheld?: boolean
   /** Inside a drawer tab (the Artifacts frame): always open, no toggle row, entries in plain language. */
   embedded?: boolean
   /** Puts the history in its place, e.g. a drawer tab. Called only while there is something to show, so the tab is not offered before. */
@@ -74,7 +78,7 @@ type Panel = { kind: "preview" | "compare"; version: string; opener: HTMLElement
  * ever removed. Preview and comparison are read-only and disappear with the
  * list when a reload fails (for example after access is revoked).
  */
-export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, refreshKey, canRestore, restoreHint, pending = false, covered = false, onRestore, onDownload, embedded = false, place = asIs }: NativeCraftVersionHistoryProps) {
+export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, canPreview = true, refreshKey, canRestore, restoreHint, pending = false, covered = false, onRestore, onDownload, withheld = false, embedded = false, place = asIs }: NativeCraftVersionHistoryProps) {
   const [list, setList] = React.useState<NativeVersionList | null>()
   const [failed, setFailed] = React.useState(false)
   const [off, setOff] = React.useState(false)
@@ -145,6 +149,7 @@ export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, r
   if (off) return place(<section aria-label="Version history" className={embedded ? "p-3.5 text-sm" : "border-b px-3 py-2 text-sm"}>
     <p role="status" className="text-muted-foreground">Version history is turned off in this workspace. Every save is still kept as a version on the server; to see and restore them here, ask a workspace owner or admin to turn it on. An instance administrator may have to make it available first.</p>
   </section>)
+  if (withheld && list) return place(<p role="status" className="p-3.5 text-sm text-muted-foreground">The version history is hidden until the server confirms your access again.</p>)
   if (list === null) return null
   if (list === undefined && !failed) return null
   const count = list?.versions.length ?? 0
@@ -176,8 +181,8 @@ export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, r
             <span className="block text-muted-foreground">{when(version.createdAt)} · {author(version)}{version.restoredFrom ? ` · restored from version ${version.restoredFrom}` : ""}</span>
             {version.calculationWarning && <small className="block text-xs text-warn">{version.calculationWarning}</small>}
           </span>}
-          {loadVersion && <Button type="button" size="sm" variant="ghost" aria-label={`Preview of version ${version.version}`} aria-pressed={panel?.kind === "preview" && panel.version === version.version} onClick={event => show("preview", version.version, event)}>Preview</Button>}
-          {loadVersion && version.format !== "native" && !version.current && <Button type="button" size="sm" variant="ghost" aria-label={`Compare version ${version.version} with the current one`} aria-pressed={panel?.kind === "compare" && panel.version === version.version} onClick={event => show("compare", version.version, event)}>Compare</Button>}
+          {loadVersion && canPreview && <Button type="button" size="sm" variant="ghost" aria-label={`Preview of version ${version.version}`} aria-pressed={panel?.kind === "preview" && panel.version === version.version} onClick={event => show("preview", version.version, event)}>Preview</Button>}
+          {loadVersion && (canPreview || !version.format) && version.format !== "native" && !version.current && <Button type="button" size="sm" variant="ghost" aria-label={`Compare version ${version.version} with the current one`} aria-pressed={panel?.kind === "compare" && panel.version === version.version} onClick={event => show("compare", version.version, event)}>Compare</Button>}
           {onDownload && <Button type="button" size="sm" variant="ghost" aria-label={`Download version ${version.version}`} onClick={() => onDownload(version.version)}>Download</Button>}
           {version.format !== "native" && !version.current && confirm !== version.version && <Button type="button" size="sm" variant="outline" disabled={!canRestore || pending} onClick={() => setConfirm(version.version)}>Restore</Button>}
           {version.format !== "native" && !version.current && confirm === version.version && <span role="group" aria-label={`Restore version ${version.version}`} className="flex flex-wrap items-center gap-2">

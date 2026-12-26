@@ -20,7 +20,7 @@ import {
 import { ShareClients, useClientPeople } from "./clients/share-clients"
 import { usePublicLink } from "./clients/public-link"
 import { shownLabel } from "./share-controls"
-import { editOnlyReason, opensOnlyWithEdit, publishedNote, unopenedNote } from "./craft-readers"
+import { editOnlyReason, opensOnlyWithEdit, privateReason, publishedNote, refusesPeople, unopenedNote } from "./craft-readers"
 import { useShareFiles } from "./share-files"
 import { ShareAddress } from "./share-address"
 import { ShareContentAccess } from "./share-content-access"
@@ -52,10 +52,11 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
   const anyone = usePublicLink(workspaceId, slug, open && app).data?.state === "on"
   // Slides and Designs are read in their shared version too.
   const pinned = item.projectBacked && !app && !versions
-  const published = publishedNote(item, latest)
+  const published = privateReason(item) ?? publishedNote(item, latest)
+  const closed = refusesPeople(item)
   const close = () => onOpenChange(false)
   return <CreateSurface open={open} onOpenChange={onOpenChange} size="md" restoreOpenerFocus>
-    <CreateSurfaceHeader icon={Share2} title={`Share “${item.name}”`} description="Choose who in this workspace can open it, and how." onClose={close} />
+    <CreateSurfaceHeader icon={Share2} title={`Share “${item.name}”`} description={closed ? (item.ownedByMe && item.native ? "Choose which agents can work with it." : "See who has access.") : "Choose who in this workspace can open it, and how."} onClose={close} />
     <CreateSurfaceBody>
       {open && versions && <ShareVersion workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} versions={versions} />}
       {open && app && <ShareAddress key={item.pageId ?? item.slug} workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} />}
@@ -72,7 +73,7 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
       {open && app && <ShareClients key={`clients:${slug}`} workspaceId={workspaceId} slug={slug} shared={item.sharedVersion ?? 0} privateApp={item.private} mine={item.ownerLabel === "You"} />}
       {open && app && <ShareContentAccess key={`content:${item.pageId ?? item.slug}`} workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} />}
     </CreateSurfaceBody>
-    <CreateSurfaceFooter hint={null} lead={<p className="mr-auto text-micro text-muted-foreground-soft">{anyone ? "Public. Anyone with the link can see this App." : clients ? "People in this workspace, and clients with their own link." : app ? "Workspace only. A link alone doesn’t grant access." : "Only people in this workspace. No public links."}</p>} onCancel={close} cancelLabel="Done" />
+    <CreateSurfaceFooter hint={null} lead={<p className="mr-auto text-micro text-muted-foreground-soft">{anyone ? "Public. Anyone with the link can see this App." : clients ? "People in this workspace, and clients with their own link." : app ? "Workspace only. A link alone doesn’t grant access." : closed ? "Private. No public links." : "Only people in this workspace. No public links."}</p>} onCancel={close} cancelLabel="Done" />
   </CreateSurface>
 }
 
@@ -83,14 +84,15 @@ type StillEdits = CreatorAgent & { label: string }
 function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryItem }) {
   const { humanId } = useSharingHuman()
   const [attempt, setAttempt] = useState(0)
-  const members = useIssuePeople(workspaceId, true, attempt)
+  const noPeople = refusesPeople(item)
+  const members = useIssuePeople(workspaceId, !noPeople, attempt)
   const people = members.people.filter(p => p.id !== humanId)
   // Only the owner adds an agent. A private artifact takes one only when it is a Craft document.
   const mayAddAgents = item.ownedByMe === true && (!item.private || item.native)
   const directory = useWorkspaceAgentDirectory(mayAddAgents ? workspaceId : undefined, attempt)
   const agents = mayAddAgents ? directory.agents : null
-  const failed = members.error || (mayAddAgents && directory.error)
-  const loading = members.loading || (mayAddAgents && directory.loading)
+  const failed = (!noPeople && members.error) || (mayAddAgents && directory.error)
+  const loading = (!noPeople && members.loading) || (mayAddAgents && directory.loading)
   const access = useAccess(workspaceId, item)
   const [expectedLevels, setExpectedLevels] = useState<AccessLevel[]>([])
   const [subject, setSubject] = useState("")
@@ -155,18 +157,19 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
     })
   }
 
+  const whom = noPeople ? "agents" : mayAddAgents ? "people and agents" : "people"
   return <div className="flex min-w-0 flex-col gap-4">
-    {failed ? <div role="alert" className="text-xs">
-      We couldn’t load {mayAddAgents ? "people and agents" : "people"}. Try again before sharing.{" "}
+    {noPeople && !mayAddAgents ? null : failed ? <div role="alert" className="text-xs">
+      We couldn’t load {whom}. Try again before sharing.{" "}
       <Button type="button" size="sm" variant="outline" onClick={() => setAttempt(n => n + 1)}>Retry</Button>
-    </div> : loading ? <p role="status" className="text-xs">Loading {mayAddAgents ? "people and agents" : "people"}…</p>
+    </div> : loading ? <p role="status" className="text-xs">Loading {whom}…</p>
     : <form className="flex flex-col gap-1.5" onSubmit={e => { e.preventDefault(); submit() }}>
-      {!people.length && !agents?.length && <p className="text-xs text-muted-foreground">No individual people{mayAddAgents ? " or agents" : ""} to add.</p>}
+      {!people.length && !agents?.length && <p className="text-xs text-muted-foreground">{noPeople ? "No agents to add." : `No individual people${mayAddAgents ? " or agents" : ""} to add.`}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <select aria-label="Share with" className={`${SELECT} min-w-0 flex-1`} value={subject} disabled={!canChoose} onChange={e => choose(e.target.value)}>
-          <option value="">{mayAddAgents ? "Add a person or an agent…" : "Add a person…"}</option>
-          <option value={EVERYONE}>Everyone in this workspace</option>
-          {people.map(p => <option key={p.id} value={`user:${p.id}`}>{p.name}</option>)}
+          <option value="">{noPeople ? "Add an agent…" : mayAddAgents ? "Add a person or an agent…" : "Add a person…"}</option>
+          {!noPeople && <option value={EVERYONE}>Everyone in this workspace</option>}
+          {!noPeople && people.map(p => <option key={p.id} value={`user:${p.id}`}>{p.name}</option>)}
           {mayAddAgents && !!agents?.length && <optgroup label="Agents">
             {agents.map(a => <option key={a.id} value={`agent:${a.id}`}>{a.name}</option>)}
           </optgroup>}

@@ -2,7 +2,9 @@ package chatbridge
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -100,6 +102,13 @@ func queueChatInfo() *ChatInfo {
 
 func queueBridge(t *testing.T, info *ChatInfo) (*Bridge, *chatqueue.Store, *queueResolver, *countingFailContainer, *conversation.Store) {
 	t.Helper()
+	b, store, resolver, ctr, conv, _ := queueBridgeDB(t, info)
+	return b, store, resolver, ctr, conv
+}
+
+// queueBridgeDB is queueBridge that also returns its database.
+func queueBridgeDB(t *testing.T, info *ChatInfo) (*Bridge, *chatqueue.Store, *queueResolver, *countingFailContainer, *conversation.Store, *sql.DB) {
+	t.Helper()
 	d := testutil.MigratedDB(t)
 	for _, statement := range []string{
 		`INSERT INTO users(id,email) VALUES ('user-1','u1@t.test'),('user-2','u2@t.test')`,
@@ -121,7 +130,7 @@ func queueBridge(t *testing.T, info *ChatInfo) (*Bridge, *chatqueue.Store, *queu
 	b := New(orchestrator.New(ctr, &memState{data: make(map[string]map[string][]byte)}, logger), ctr, conv, logcollector.NewWriter(dir, logger), resolver, BridgeConfig{}, logger)
 	store := chatqueue.NewStore(d.DB)
 	b.SetChatQueue(store, nil)
-	return b, store, resolver, ctr, conv
+	return b, store, resolver, ctr, conv, d.DB
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {
@@ -246,13 +255,274 @@ func TestQueue_AutoStartOnCompletionKeepsAuthor(t *testing.T) {
 	waitFor(t, "send now to run", func() bool { return userTurns(t, conv, "queued by user 1") == 1 })
 }
 
+// "Send now" right after a failed run keeps its message going even when the
+// message has to wait for the agent: the failed run paused the queue before it
+// freed the chat and must not pause it again (merge queue,
+// TestQueue_AutoStartOnCompletionKeepsAuthor).
+func TestQueue_SendNowOutlivesTheEndOfAFailedRun(t *testing.T) {
+	b, store, _, _, conv := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	released, goOn := make(chan struct{}), make(chan struct{})
+	var once, goOnOnce sync.Once
+	proceed := func() { goOnOnce.Do(func() { close(goOn) }) }
+	t.Cleanup(proceed)
+	b.turnReleasedHook = func(string) {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(released)
+			<-goOn
+		}
+	}
+	b.tryMarkRunStart(queueChat)
+	for _, text := range []string{"fails", "sent now"} {
+		if _, err := b.EnqueueIfBusy(ctx, "user-1", queueChat, text, ws.ChatMessageOption{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.markRunEnd(queueChat)
+	b.afterQueuedTurn(queueChat, "agent-1", nil)
+	<-released // the first message failed and freed the chat; its run has not returned yet
+
+	items, _ := store.List(ctx, queueChat)
+	if len(items) != 1 || items[0].State != chatqueue.StatePaused {
+		t.Fatalf("after the failed run: %+v, want the next message paused", items)
+	}
+	// The agent's mailbox, busy with the failed run, has the agent reserved, so
+	// the message sent now is queued again to wait for it.
+	if started, err := b.SendQueuedNow(ctx, queueChat, items[0].ID, "user-1"); err != nil || !started {
+		t.Fatalf("send now: %v %v", started, err)
+	}
+	queued := func() bool {
+		it, err := store.Get(ctx, queueChat, items[0].ID)
+		return err == nil && it.State == chatqueue.StateQueued
+	}
+	waitFor(t, "the message to wait for the agent", queued)
+	proceed()
+	waitFor(t, "send now to run", func() bool { return userTurns(t, conv, "sent now") == 1 })
+}
+
+// "Send now" given after a run failed, while that run still holds the chat,
+// is never undone by the run's last pause. Messages nobody sent stay paused.
+func TestQueue_SendNowAfterAFailureStaysSent(t *testing.T) {
+	for name, pausing := range map[string]bool{"before the last pause": false, "during the last pause": true} {
+		t.Run(name, func(t *testing.T) {
+			b, store, _, _, conv := queueBridge(t, queueChatInfo())
+			ctx := context.Background()
+			enqueue := func(text string) string {
+				t.Helper()
+				q, err := b.EnqueueIfBusy(ctx, "user-1", queueChat, text, ws.ChatMessageOption{})
+				if err != nil || q == nil {
+					t.Fatalf("enqueue %s: %+v %v", text, q, err)
+				}
+				return q.ItemID
+			}
+			state := func(id string) string {
+				it, err := store.Get(ctx, queueChat, id)
+				if err != nil {
+					return err.Error()
+				}
+				return it.State
+			}
+			b.tryMarkRunStart(queueChat)
+			waiting, sent := enqueue("waiting"), enqueue("sent now")
+			b.settleQueueBeforeRelease(queueChat, "agent-1", ws.ErrRunCancelled)
+			if state(waiting) != chatqueue.StatePaused || state(sent) != chatqueue.StatePaused {
+				t.Fatal("the failed run did not pause the queue")
+			}
+			if !b.agentRunLock.TryStart("agent-1") { // other work, so that the states can be read
+				t.Fatal("the agent is not free")
+			}
+			if pausing {
+				b.activeRunsMu.Lock()
+				b.queueClaims[queueChat] = true // releaseTurn is pausing
+				b.activeRunsMu.Unlock()
+			}
+			if _, err := b.SendQueuedNow(ctx, queueChat, sent, "user-1"); err != nil {
+				t.Fatal(err)
+			}
+			added := enqueue("added after the failure")
+			b.releaseTurn(queueChat, &chatTurn{claimed: true, agentID: "agent-1"}, ws.ErrRunCancelled)
+			if got := state(sent); got == chatqueue.StatePaused {
+				t.Fatal("the end of the failed run paused the message sent now")
+			}
+			if state(waiting) != chatqueue.StatePaused || state(added) != chatqueue.StatePaused {
+				t.Fatalf("waiting is %s and added is %s, want both paused", state(waiting), state(added))
+			}
+			b.agentRunLock.End("agent-1")
+			waitFor(t, "send now to run", func() bool { return userTurns(t, conv, "sent now") == 1 && !b.runInFlight(queueChat) })
+			if n := userTurns(t, conv, ""); n != 1 {
+				t.Fatalf("%d messages ran, want only the one sent now", n)
+			}
+		})
+	}
+}
+
+// A queued message that fails before it is saved goes back to the queue only
+// after its turn freed the chat. A message sent now or queued in between
+// cannot start then, because one of the chat still counts as starting. It
+// starts once that one is back, and what the failure paused stays paused.
+func TestQueue_MessageSentWhileAFailedOneReturnsStarts(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		sendNow, mailbox bool
+	}{
+		{"send now, the failed one started by send now", true, false},
+		{"send now, the failed one started by the mailbox", true, true},
+		{"queued, the failed one started by send now", false, false},
+		{"queued, the failed one started by the mailbox", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b, store, _, _, conv, db := queueBridgeDB(t, queueChatInfo())
+			ctx := context.Background()
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := db.Exec(query, args...); err != nil {
+					t.Error(err)
+				}
+			}
+			enqueue := func(text string) string {
+				t.Helper()
+				authority := b.currentAuthority(ctx, "user-1", queueChat, nil)
+				q, err := b.enqueueMessage(ctx, "user-1", queueChat, "agent-1", text, ws.ChatMessageOption{HumanAuthority: authority}, false)
+				if err != nil {
+					t.Errorf("enqueue %s: %v", text, err)
+					return ""
+				}
+				return q.ItemID
+			}
+			b.tryMarkRunStart(queueChat)
+			failing, waiting, next := enqueue("fails"), enqueue("waiting"), ""
+			if tc.sendNow {
+				next = enqueue("next")
+			}
+			b.markRunEnd(queueChat)
+
+			// The turn fails when it ends its mailbox wait, before the save.
+			exec(`CREATE TRIGGER fail_clear BEFORE UPDATE OF agent_id ON chat_queued_messages WHEN NEW.agent_id = '' BEGIN SELECT RAISE(FAIL, 'disk'); END`)
+			var once sync.Once
+			b.turnReleasedHook = func(string) {
+				once.Do(func() {
+					exec(`DROP TRIGGER fail_clear`)
+					if it, err := store.Get(ctx, queueChat, failing); err != nil || it.State != chatqueue.StateStarting {
+						t.Errorf("the failed message is %+v (%v), want starting", it, err)
+					}
+					if !tc.sendNow {
+						next = enqueue("next")
+					} else if _, err := b.SendQueuedNow(ctx, queueChat, next, "user-1"); err != nil {
+						t.Error(err)
+					}
+					// Every start tried meanwhile finds the failed one starting.
+					time.Sleep(200 * time.Millisecond)
+				})
+			}
+			if tc.mailbox {
+				b.afterQueuedTurn(queueChat, "agent-1", nil)
+			} else {
+				exec(`UPDATE chat_queued_messages SET agent_id = 'agent-1' WHERE id = ?`, failing)
+				if started, err := b.SendQueuedNow(ctx, queueChat, failing, "user-1"); err != nil || !started {
+					t.Fatalf("start = %v, %v", started, err)
+				}
+			}
+			waitFor(t, "the next message to run", func() bool { return userTurns(t, conv, "next") == 1 && !b.runInFlight(queueChat) })
+			for _, id := range []string{failing, waiting} {
+				if it, err := store.Get(ctx, queueChat, id); err != nil || it.State != chatqueue.StatePaused {
+					t.Errorf("%q is %s (%v), want paused", it.Content, it.State, err)
+				}
+			}
+			if n := userTurns(t, conv, ""); n != 1 {
+				t.Errorf("%d messages ran, want only the next one", n)
+			}
+		})
+	}
+}
+
+// The sweep starts a queued message that every other start missed, but not
+// one of a chat whose run is live, a paused one, or one that just changed.
+func TestQueue_SweepStartsAStrandedMessage(t *testing.T) {
+	b, store, _, _, conv := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	authority := encodeAuthority(b.currentAuthority(ctx, "user-1", queueChat, nil))
+	paused, err := store.EnqueueWithAuthority(ctx, queueChat, "user-1", "paused", nil, 0, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PauseChat(ctx, queueChat); err != nil {
+		t.Fatal(err)
+	}
+	stranded, err := store.EnqueueWithAuthority(ctx, queueChat, "user-1", "stranded", nil, 0, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	still := func(when string) {
+		t.Helper()
+		if it, err := store.Get(ctx, queueChat, stranded.ID); err != nil || it.State != chatqueue.StateQueued {
+			t.Fatalf("%s: %+v, %v, want it still queued", when, it, err)
+		}
+	}
+	b.drainStrandedChats(ctx, strandedAfter)
+	still("just queued")
+	b.tryMarkRunStart(queueChat)
+	b.drainStrandedChats(ctx, 0)
+	still("the chat's run is live")
+	b.markRunEnd(queueChat)
+
+	b.drainStrandedChats(ctx, 0)
+	waitFor(t, "the stranded message to run", func() bool { return userTurns(t, conv, "stranded") == 1 && !b.runInFlight(queueChat) })
+	if it, err := store.Get(ctx, queueChat, paused.ID); err != nil || it.State != chatqueue.StatePaused || userTurns(t, conv, "") != 1 {
+		t.Fatalf("the paused message is %+v (%v), want it still paused", it, err)
+	}
+}
+
+// The same with "Send now" at any moment of the failed run's end.
+func TestQueue_SendNowRacesTheEndOfAFailedRun(t *testing.T) {
+	b, _, _, _, conv := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	for i := range 15 {
+		if !b.tryMarkRunStart(queueChat) {
+			t.Fatal("the chat is busy")
+		}
+		text := fmt.Sprintf("sent now %d", i)
+		q, err := b.EnqueueIfBusy(ctx, "user-1", queueChat, text, ws.ChatMessageOption{})
+		if err != nil || q == nil {
+			t.Fatalf("enqueue: %+v %v", q, err)
+		}
+		b.settleQueueBeforeRelease(queueChat, "agent-1", ws.ErrRunCancelled)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			b.releaseTurn(queueChat, &chatTurn{claimed: true, agentID: "agent-1"}, ws.ErrRunCancelled)
+		}()
+		if _, err := b.SendQueuedNow(ctx, queueChat, q.ItemID, "user-1"); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		waitFor(t, text+" to run", func() bool { return userTurns(t, conv, text) == 1 && !b.runInFlight(queueChat) })
+	}
+}
+
+// A message queued while a failed turn pauses the queue is paused as well.
+func TestQueue_MessageQueuedDuringThePauseIsPausedToo(t *testing.T) {
+	b, _, _, _, _ := queueBridge(t, queueChatInfo())
+	b.tryMarkRunStart(queueChat)
+	b.queueClaims[queueChat] = true // releaseTurn is pausing
+	owed := b.runInFlightOrDrainOwed(queueChat)
+	if freed, _ := b.endPausedTurn(queueChat); !owed || freed || !b.runInFlight(queueChat) {
+		t.Fatal("the slot was freed although a message was queued during the pause")
+	}
+	if freed, sent := b.endPausedTurn(queueChat); !freed || sent || b.runInFlight(queueChat) || len(b.queueClaims)+len(b.owedDrains) != 0 {
+		t.Fatal("the slot was not freed after the second pause")
+	}
+}
+
 // A Stop (cancelled run) pauses the queue: nothing starts until Send now.
 func TestQueue_StopPausesQueue(t *testing.T) {
 	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
 	b.tryMarkRunStart(queueChat)
 	q, _ := b.EnqueueIfBusy(ctx, "user-1", queueChat, "after stop", ws.ChatMessageOption{})
-	b.markRunEnd(queueChat)
+	b.releaseTurn(queueChat, &chatTurn{claimed: true, agentID: "agent-1"}, ws.ErrRunCancelled)
 	b.afterQueuedTurn(queueChat, "agent-1", ws.ErrRunCancelled)
 	time.Sleep(100 * time.Millisecond)
 	it, err := store.Get(ctx, queueChat, q.ItemID)

@@ -1,0 +1,1 @@
+- **Keep editing shows the document again.** When Crewship asks whether to leave with unsaved changes and you choose **Keep editing**, the document the question was about comes back, also on a phone or behind Work and Memory.

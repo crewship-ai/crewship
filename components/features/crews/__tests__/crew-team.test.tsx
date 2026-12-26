@@ -98,3 +98,21 @@ describe("CrewTeam", () => {
     expect(hireState(agents[3])).toBe("expired")
   })
 })
+
+it("offers New agent only to a reader who may add one", () => {
+  renderTeam()
+  expect(screen.getByRole("button", { name: /New agent/ })).toBeInTheDocument()
+  cleanup()
+  renderTeam({ onNewAgent: undefined })
+  expect(screen.queryByRole("button", { name: /New agent/ })).toBeNull()
+})
+
+it("shows the hires without Hire, Approve and Rehire to a reader who may not hire", () => {
+  renderTeam({ onHire: undefined, onApprove: undefined, onRehire: undefined })
+  expect(screen.getByText(/Waiting for approval/)).toBeInTheDocument()
+  expect(screen.getByText(/Expired · runs and notes stay/)).toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: /Hire a temporary agent|Approve|Rehire/ })).toBeNull()
+  cleanup()
+  renderTeam({ agents: [], onHire: undefined, onApprove: undefined, onRehire: undefined })
+  expect(screen.getByText(/an owner, admin or manager approves each hire/)).toBeInTheDocument()
+})

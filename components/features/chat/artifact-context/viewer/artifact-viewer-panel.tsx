@@ -15,6 +15,7 @@ import { Textarea } from "@/components/ui/textarea"
 import type { StatusTone } from "@/lib/format-status"
 import { fmtSize } from "@/lib/file-format"
 import { ShareVersionConfirm } from "@/components/features/artifacts-library/sharing/share-files"
+import { WhilePrivate } from "@/components/features/artifacts-library/sharing/private-artifact"
 import { timeAgo } from "@/lib/time"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { artifactDraftKey } from "@/lib/artifact-drafts"
@@ -585,7 +586,6 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
   </>
   // Only what is on screen, never a version that still waits behind it.
   const shareTarget = kept ?? shown
-  const canShare = mayShare && shareTarget !== sharedVersion
 
   const askToShare = (version: number, trigger: React.ReactNode) => <Popover open={confirmShare} onOpenChange={setConfirmShare}>
     <PopoverTrigger asChild>{trigger}</PopoverTrigger>
@@ -593,7 +593,9 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
       <ShareVersionConfirm key={version} workspaceId={workspaceId} slug={target.slug} version={version} pending={share.isPending} onShare={() => doShare(version)} onCancel={() => setConfirmShare(false)} />
     </PopoverContent>
   </Popover>
-  const shareControl = canShare && askToShare(shareTarget, <Button type="button" variant="ghost" size="sm" className="h-7 gap-1.5"><Link2 className="size-3.5" aria-hidden />Share</Button>)
+  const canShare = mayShare && shareTarget !== sharedVersion
+  const shareButton = mayShare && askToShare(shareTarget, <Button type="button" variant="ghost" size="sm" className="h-7 gap-1.5"><Link2 className="size-3.5" aria-hidden />Share</Button>)
+  const shareControl = shareButton && shareTarget === sharedVersion ? <WhilePrivate workspaceId={workspaceId} slug={`@${data.page_id}`}>{shareButton}</WhilePrivate> : shareButton
   // The App source editor opens inside the artifact's own frame, /artifacts/<id>?edit=1 (never Pages).
   const editSourceHref = artifactsEditHref(workspaceId, data.page_id)
   const toolbar = <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-3 py-2">

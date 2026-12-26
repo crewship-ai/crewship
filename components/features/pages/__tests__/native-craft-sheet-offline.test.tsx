@@ -342,7 +342,7 @@ describe('a Sheet through a lost network',()=>{
   m.confirmNewer.mockResolvedValue(true);leaseNow=mineLease
   fireEvent.click(screen.getByRole('button',{name:'Restore'}))
   await settle(()=>sent.length>0&&journal.discardRecovered.mock.calls.length>0)
-  expect(m.confirmNewer).toHaveBeenCalledWith('1','2','unknown')
+  expect(m.confirmNewer).toHaveBeenCalledWith('1','2','unknown',false)
   expect(sent).toEqual([{base:'2',touched:["'L'!B2"],touchedBase:'1'}])
   expect(journal.discardRecovered).toHaveBeenCalledWith(row)
  })

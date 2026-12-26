@@ -235,7 +235,7 @@ const acquireRefusals = [
   /^The workbook exceeds the editor’s size limit\./,
   /^This (?:workbook|document) is larger than the 32 MiB (?:a Sheet|a document) can hold once opened, so it cannot be opened in the editor\./,
   /^An administrator turned (?:Word|Sheet|WordCraft|GridCraft) off on this server\./,
-  /^(?:Couldn’t confirm changes|Editor access was not confirmed|Access to the Sheet could not be confirmed)\./,
+  /^(?:Couldn’t confirm changes|Editor access was not confirmed|Access to the (?:Sheet|document) could not be confirmed)\./,
 ]
 const refusedEditing = new RegExp(acquireRefusals.map(pattern => pattern.source).join("|"))
 

@@ -528,7 +528,16 @@ func (s *Store) Refuse(ctx context.Context, chatID, id, reason string) error {
 
 // PauseChat sets every queued item of a chat to paused (Stop, failed run).
 func (s *Store) PauseChat(ctx context.Context, chatID string) (int, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state = 'paused', updated_at = ? WHERE chat_id = ? AND state = 'queued'`, formatTime(s.now()), chatID)
+	return s.PauseChatExcept(ctx, chatID, nil)
+}
+
+// PauseChatExcept is PauseChat that leaves the items in keep as they are.
+func (s *Store) PauseChatExcept(ctx context.Context, chatID string, keep []string) (int, error) {
+	args := []any{formatTime(s.now()), chatID}
+	for _, id := range keep {
+		args = append(args, id)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state = 'paused', updated_at = ? WHERE chat_id = ? AND state = 'queued' AND id NOT IN (`+strings.TrimSuffix(strings.Repeat("?,", len(keep)), ",")+`)`, args...)
 	if err != nil {
 		return 0, fmt.Errorf("pause chat queue: %w", err)
 	}
@@ -751,6 +760,29 @@ func (s *Store) MailboxAgents(ctx context.Context) ([]string, error) {
 		agents = append(agents, agent)
 	}
 	return agents, rows.Err()
+}
+
+// UnmarkedQueuedChats lists chats that could start a queued item which waits
+// for no agent (MailboxAgents does not see it) and where no such item changed
+// for at least after, oldest first, at most limit. Network continuations have a
+// sweep of their own.
+func (s *Store) UnmarkedQueuedChats(ctx context.Context, after time.Duration, limit int) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT chat_id FROM chat_queued_messages
+		WHERE agent_id = '' AND state = 'queued' AND NOT `+isNetworkContinuation+` AND `+chatMayStart+`
+		GROUP BY chat_id HAVING MAX(updated_at) <= ? ORDER BY MIN(updated_at), chat_id LIMIT ?`, formatTime(s.now().Add(-after)), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list unmarked queued chats: %w", err)
+	}
+	defer rows.Close()
+	chats := []string{}
+	for rows.Next() {
+		var chat string
+		if err := rows.Scan(&chat); err != nil {
+			return nil, fmt.Errorf("list unmarked queued chats: %w", err)
+		}
+		chats = append(chats, chat)
+	}
+	return chats, rows.Err()
 }
 
 // HeldByCredentialWait reports whether a chat has a saved message waiting

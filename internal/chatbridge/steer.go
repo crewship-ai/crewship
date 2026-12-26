@@ -50,8 +50,14 @@ func (b *Bridge) markRunStart(chatID string) {
 func (b *Bridge) markRunEnd(chatID string) {
 	b.activeRunsMu.Lock()
 	defer b.activeRunsMu.Unlock()
+	b.freeSlotLocked(chatID)
+}
+
+// freeSlotLocked ends one hold of the chat's run slot. activeRunsMu is held.
+func (b *Bridge) freeSlotLocked(chatID string) {
 	if b.activeRuns[chatID] <= 1 {
 		delete(b.activeRuns, chatID)
+		delete(b.sentNow, chatID)
 		return
 	}
 	b.activeRuns[chatID]--

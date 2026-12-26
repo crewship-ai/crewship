@@ -6,7 +6,7 @@ const REFUSAL: Record<string, string> = {
   agent_access_off: "Agents can't read this artifact from chat: agent access to it is turned off in this workspace. A workspace admin can turn it on.",
   agent_policy: "The workspace policy doesn't let any of your agents' crews use artifacts. A workspace admin can change it.",
   unsupported: "Agents can read this page only when it is shared with them. Share it with an agent to ask about it.",
-  personal_only: "Agents can open this document only while it is in its owner's Personal space.",
+  personal_only: "None of your agents has access to this document. Its owner can give one access in Share.",
   role_only: "You see this artifact only as a workspace admin. That access is not passed to an agent. Ask its owner to share it with you.",
   no_agents: "You have no agent to ask yet.",
 }

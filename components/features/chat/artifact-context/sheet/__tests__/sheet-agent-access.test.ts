@@ -61,6 +61,13 @@ describe("who may let the agent change a Sheet, by the server's answer for each 
   })
 })
 
+it("offers Share only where the server says Edit there would do", () => {
+  const refused = (detail: string) => agentAccessAdvice({ allowed: false, reason: "not_attached", detail, message: "No.", max_sheets: 1 }, false)
+  expect(refused("needs_edit_in_share")).toEqual({ refusal: "No.", handOver: false, shareLifts: true })
+  expect(refused("not_owner").shareLifts).toBeUndefined()
+  expect(agentAccessAdvice({ allowed: true, detail: "needs_edit_in_share", max_sheets: 1 }, false).shareLifts).toBeUndefined()
+})
+
 describe("the version the server names for leave without an editor open", () => {
   it("reads the head version, when and by whom it was saved", () => {
     expect(seenVersion({ allowed: true, max_sheets: 1, head_version: "12", saved_at: "2026-11-25T09:30:00Z", saved_by_name: "Dana" })).toEqual({ version: "12", savedAt: "2026-11-25T09:30:00Z", savedBy: "Dana" })

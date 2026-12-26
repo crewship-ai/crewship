@@ -76,7 +76,8 @@ export function SkillsLayout() {
   // shows only to the roles whose buttons work.
   const canReview = canManageSkills(role)
   const crewIds = useMemo(() => (canReview ? crews.map((c) => c.id) : []), [crews, canReview])
-  const { proposed } = useProposedSkills(workspaceId, crewIds)
+  const proposals = useProposedSkills(workspaceId, crewIds)
+  const { proposed } = proposals
   const review = useReviewProposedSkill(workspaceId)
   const lifecycle = useSetSkillLifecycle(workspaceId)
 
@@ -292,7 +293,17 @@ export function SkillsLayout() {
       />
     )
   else if (view === "attention") content = <AttentionView skills={rows} onOpen={openSkill} />
-  else if (view === "proposed") content = <ProposedView proposed={proposed} crews={crews} busy={review.isPending} onReview={onReview} />
+  else if (view === "proposed") content = (
+    <ProposedView
+      proposed={proposed}
+      crews={crews}
+      busy={review.isPending}
+      onReview={onReview}
+      loading={crewsQ.isLoading || proposals.loading}
+      // Without the crews nobody was asked for proposals.
+      onRetry={crewsQ.isError || proposals.failed ? () => { if (crewsQ.isError) void crewsQ.refetch(); proposals.retry() } : undefined}
+    />
+  )
   else
     content = (
       <div className="flex flex-col gap-3">

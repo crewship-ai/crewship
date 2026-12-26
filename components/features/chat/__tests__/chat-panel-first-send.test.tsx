@@ -615,7 +615,7 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
     expect(toastError).not.toHaveBeenCalled()
   })
 
-  it("keeps Send disabled while the profile probe is still in flight", async () => {
+  it("sends nothing while the profile probe is still in flight, and the message once after it", async () => {
     let releaseProbe!: () => void
     const probe = new Promise<void>((resolve) => { releaseProbe = resolve })
     const base = global.fetch
@@ -626,10 +626,15 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
     render(<ChatPanel {...panelProps} />)
     const input = await screen.findByRole("textbox")
     fireEvent.change(input, { target: { value: "too early" } })
-    expect(screen.getByRole("button", { name: /submit/i })).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: /submit/i }))
+    expect(await screen.findByTestId("composer-unsent")).toHaveTextContent("Connecting…")
+    await new Promise((r) => setTimeout(r, 100))
+    expect(creates).toHaveLength(0)
+    expect(sendMessage).not.toHaveBeenCalled()
 
     await act(async () => { releaseProbe() })
-    await waitFor(() => expect(screen.getByRole("button", { name: /submit/i })).not.toBeDisabled())
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1))
+    expect(sendMessage.mock.calls[0][0]).toBe("too early")
   })
 
   it("verifies a trusted draft at its first send so linked issues load without a reload", async () => {

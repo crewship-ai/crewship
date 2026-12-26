@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,6 +153,9 @@ func ImportWordDocument(ctx context.Context, engine craftengine.Engine, source [
 // It never carries the engine's own output.
 var ErrWordExport = errors.New("the Word document could not be exported")
 
+// ErrWordExportTooLarge is the ErrWordExport of a .docx over MaxWordExportBytes.
+var ErrWordExportTooLarge = fmt.Errorf("%w: larger than the export limit", ErrWordExport)
+
 // MaxWordExportBytes bounds the .docx ExportWordDocument hands back.
 const MaxWordExportBytes = 64 << 20
 
@@ -202,8 +206,11 @@ func exportWordDocument(ctx context.Context, engine craftengine.Engine, native [
 	}
 	output := filepath.Join(dir, "document.docx")
 	info, err := os.Lstat(output)
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > MaxWordExportBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return nil, ErrWordExport
+	}
+	if info.Size() > MaxWordExportBytes {
+		return nil, ErrWordExportTooLarge
 	}
 	out, err := os.ReadFile(output)
 	if err != nil || !bytes.HasPrefix(out, []byte(wordImportMagic["docx"])) {

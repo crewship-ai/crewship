@@ -184,3 +184,21 @@ func TestExportWordDocumentRunsTheEnginesConvert(t *testing.T) {
 		}
 	}
 }
+
+// largeExportEngine writes a .docx one byte over the export limit.
+type largeExportEngine struct{ wordImportEngine }
+
+func (e *largeExportEngine) Run(ctx context.Context, dir string, args []string, stdout, stderr io.Writer) error {
+	if err := e.wordImportEngine.Run(ctx, dir, args, stdout, stderr); err != nil {
+		return err
+	}
+	return os.Truncate(filepath.Join(dir, "document.docx"), MaxWordExportBytes+1)
+}
+
+func TestExportWordDocumentSaysItIsTooLarge(t *testing.T) {
+	engine := &largeExportEngine{wordImportEngine{app: "wordcraft", output: "PK\x03\x04"}}
+	out, err := ExportWordDocument(t.Context(), engine, []byte(`{"body":[]}`))
+	if !errors.Is(err, ErrWordExportTooLarge) || !errors.Is(err, ErrWordExport) || out != nil {
+		t.Fatalf("%v, %d bytes", err, len(out))
+	}
+}

@@ -50,14 +50,14 @@ const opened = { ready: true, dirty: false, canEdit: true, editing: false, holde
 vi.mock("../artifact-context/sheet/sheet-side-panel", async () => {
   const { useEffect } = await import("react")
   const { useReportOpenDocument } = await import("../artifact-context/open-document")
-  return { SheetSidePanel: ({ pageId, hidden, drawn, realtimeChatId, onClose, dirtyRef, prepareLeaveRef, handBackRef, onStatus }: { pageId: string; hidden: boolean; drawn?: boolean; realtimeChatId?: string; onClose: () => void; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
+  return { SheetSidePanel: ({ pageId, hidden, drawn, realtimeChatId, onClose, dirtyRef, prepareLeaveRef, handBackRef, onStatus, onStayed }: { onStayed?: () => void; pageId: string; hidden: boolean; drawn?: boolean; realtimeChatId?: string; onClose: () => void; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
     useReportOpenDocument(realtimeChatId, hidden || !editor.report ? null : { page_id: pageId, format: "xlsx", version: 3, view: "viewing" }, "Quarterly plan")
     if (dirtyRef) dirtyRef.current = editor.dirty
     if (prepareLeaveRef) prepareLeaveRef.current = editor.prepareLeave
     if (handBackRef) handBackRef.current = editor.handBack
     editor.status = onStatus
     useEffect(() => { if (!editor.silent) onStatus?.({ ready: true, dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, version: "3" }) }, []) // eslint-disable-line react-hooks/exhaustive-deps -- once, as the editor opens
-    return <div data-testid="sheet-editor" data-page-id={pageId} data-drawn={!hidden || Boolean(drawn)}><button onClick={onClose}>Close test Sheet</button><span data-testid="sheet-panel-state" data-dirty={editor.dirty} /></div>
+    return <div data-testid="sheet-editor" data-page-id={pageId} data-drawn={!hidden || Boolean(drawn)}><button onClick={onClose}>Close test Sheet</button><button onClick={onStayed}>Stay in the Sheet</button><span data-testid="sheet-panel-state" data-dirty={editor.dirty} /></div>
   } }
 })
 vi.mock("../turn-renderer", async () => {
@@ -113,12 +113,12 @@ vi.mock("../artifact-context/sheet/confirm-unsaved-sheet", async original => ({
 vi.mock("@/components/features/crew-files/readable-document", () => ({ hasReadableView: () => false }))
 vi.mock("@/components/features/artifacts-library/native-editor", async () => {
   const { useEffect } = await import("react")
-  return { ArtifactNativeEditor: ({ leaveRef, onStatus }: { leaveRef: { current: unknown }; onStatus: (value: unknown) => void }) => {
+  return { ArtifactNativeEditor: ({ leaveRef, onStatus, onStayed }: { onStayed?: () => void; leaveRef: { current: unknown }; onStatus: (value: unknown) => void }) => {
     useEffect(() => {
       leaveRef.current = word.leave
       onStatus({ ...opened, version: "5", dirty: word.dirty })
     }, []) // eslint-disable-line react-hooks/exhaustive-deps -- one opening
-    return <p>Word is open</p>
+    return <p>Word is open<button onClick={onStayed}>Stay in Word</button></p>
   } }
 })
 vi.mock("sonner", () => ({ toast }))
@@ -408,6 +408,38 @@ it("recognizes an attachment by its resolved page even after manual close", asyn
   await waitFor(() => expect(editor).not.toBeInTheDocument())
   fireEvent.click(update)
   expect(screen.queryByRole("button", { name: "Close document" })).toBeNull()
+})
+
+describe("Keep editing, after leaving the chat was asked about", () => {
+  const start = async () => {
+    render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+    fireEvent.click(await screen.findByRole("button", { name: "Open Sheet" }))
+    await screen.findByTestId("sheet-editor")
+  }
+  it.each(["closed panel", "Work", "Memory"])("shows the Sheet again from behind: %s", async where => {
+    await start()
+    act(() => useDrawerStore.setState(where === "closed panel" ? { open: false } : { activeTab: where === "Work" ? "work" : "memory" }))
+    fireEvent.click(screen.getByRole("button", { name: "Stay in the Sheet" }))
+    expect(useDrawerStore.getState()).toMatchObject({ open: true, activeTab: "artifacts" })
+  })
+  it("shows the Sheet the question was about, not the document lying over it", async () => {
+    word.dirty = false
+    await start()
+    fireEvent.click(screen.getByRole("button", { name: "Open Word" }))
+    await screen.findByText("Word is open")
+    fireEvent.click(screen.getByRole("button", { name: "Stay in the Sheet" }))
+    await waitFor(() => expect(screen.queryByText("Word is open")).toBeNull())
+    expect(screen.getByTestId("sheet-editor")).toBeInTheDocument()
+  })
+  it("shows the Word document over the Sheet when the question was about it", async () => {
+    await start()
+    fireEvent.click(screen.getByRole("button", { name: "Open Word" }))
+    await screen.findByText("Word is open")
+    act(() => useDrawerStore.setState({ open: false }))
+    fireEvent.click(screen.getByRole("button", { name: "Stay in Word" }))
+    expect(useDrawerStore.getState()).toMatchObject({ open: true, activeTab: "artifacts" })
+    expect(screen.getByText("Word is open")).toBeInTheDocument()
+  })
 })
 
 it.each([["a document", ["Open Word"], "Word is open"], ["a document card", ["Open document card"], "Saved document"], ["an App", ["Agent made an App", "Open App result"], "App is open"]] as const)("keeps a Sheet covered by %s drawn, so its editor can still save", async (_, press, shown) => {

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { ConfirmHost } from "@/components/ui/confirm-host"
 import { navigationAllowed } from "@/hooks/use-navigation-guard"
+import { toast } from "@/lib/toast"
 import { DocumentLeaveGuard, type LeaveRoutine } from "../document-leave-guard"
 import type { NativeCraftHostStatus } from "../native-craft-editor-host"
 
@@ -14,8 +15,8 @@ let report: (status: NativeCraftHostStatus) => void
 beforeEach(() => { router.push.mockReset(); window.__crewshipHistoryGuards = new Set(); window.history.replaceState({}, "", "/artifacts/a1") })
 afterEach(() => { cleanup(); delete window.__crewshipHistoryGuards; window.history.replaceState({}, "", "/") })
 
-function opened(leave: LeaveRoutine, off = false) {
-  render(<><ConfirmHost /><a href="/chat">Chat</a><DocumentLeaveGuard off={off}>{guard => {
+function opened(leave: LeaveRoutine, off = false, onStayed?: () => void) {
+  render(<><ConfirmHost /><a href="/chat">Chat</a><DocumentLeaveGuard off={off} onStayed={onStayed}>{guard => {
     guard.leaveRef.current = leave
     report = guard.onStatus
     return <p>editor</p>
@@ -55,7 +56,7 @@ it("asks the person when an editor that can be typed in does not answer, and giv
     link.focus()
     const retry = vi.fn()
     expect(navigationAllowed(retry)).toBe(false)
-    await act(async () => { await vi.advanceTimersByTimeAsync(3100) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(22_200) })
     fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
     await act(async () => { await vi.advanceTimersByTimeAsync(400) })
     expect(retry).not.toHaveBeenCalled()
@@ -113,7 +114,7 @@ it("does not take a locked editor for a saved one: it waits for the read-out, as
   expect(second).not.toHaveBeenCalled()
 })
 
-it.each([["nothing reported", clean, 3_100], ["a change", { ...clean, dirty: true }, 12_100], ["a save on its way", { ...clean, dirty: true, phase: "saving" }, 90_100]])("tells the routine to stop once it is no longer waited for (%s)", async (_name, status, ms) => {
+it.each([["nothing reported", clean, 22_100], ["a change", { ...clean, dirty: true }, 22_100], ["a save on its way", { ...clean, dirty: true, phase: "saving" }, 90_100]])("tells the routine to stop once it is no longer waited for (%s)", async (_name, status, ms) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
   try {
     const routine = vi.fn<LeaveRoutine>(() => new Promise(() => {}))
@@ -127,6 +128,47 @@ it.each([["nothing reported", clean, 3_100], ["a change", { ...clean, dirty: tru
   } finally { vi.useRealTimers() }
 })
 
+it("says that it is saving almost at once when Back is pressed with a change", async () => {
+  const loading = vi.spyOn(toast, "loading").mockReturnValue("t1"), dismiss = vi.spyOn(toast, "dismiss").mockReturnValue("t1")
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    let finish!: (outcome: Awaited<ReturnType<LeaveRoutine>>) => void
+    opened(vi.fn<LeaveRoutine>(() => new Promise(resolve => { finish = resolve })))
+    act(() => report({ ...clean, dirty: true }))
+    const retry = vi.fn()
+    act(() => { navigationAllowed(retry) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+    expect(loading).toHaveBeenCalledExactlyOnceWith("Saving your changes…", undefined)
+    await act(async () => { finish({ state: "released" }); await vi.advanceTimersByTimeAsync(50) })
+    expect(retry).toHaveBeenCalledOnce()
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith("t1")
+  } finally { vi.useRealTimers(); loading.mockRestore(); dismiss.mockRestore() }
+})
+
+it("shows that it is waiting once a large document takes a second to read, and leaves without a question", async () => {
+  const loading = vi.spyOn(toast, "loading").mockReturnValue("t1"), dismiss = vi.spyOn(toast, "dismiss").mockReturnValue("t1")
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    let finish!: (outcome: Awaited<ReturnType<LeaveRoutine>>) => void
+    opened(vi.fn<LeaveRoutine>(() => new Promise(resolve => { finish = resolve })))
+    act(() => report(clean))
+    const retry = vi.fn()
+    act(() => { navigationAllowed(retry) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(800) })
+    expect(loading).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(8200) })
+    expect(loading).toHaveBeenCalledExactlyOnceWith("Checking for unsaved changes…", undefined)
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    act(() => report({ ...clean, dirty: true, phase: "saving" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(loading).toHaveBeenLastCalledWith("Saving your changes…", { id: "t1" })
+    expect(dismiss).not.toHaveBeenCalled()
+    await act(async () => { finish({ state: "released" }); await vi.advanceTimersByTimeAsync(50) })
+    expect(retry).toHaveBeenCalledOnce()
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith("t1")
+  } finally { vi.useRealTimers(); loading.mockRestore(); dismiss.mockRestore() }
+})
+
 it("asks nothing any more once the editor is gone", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
   try {
@@ -135,7 +177,7 @@ it("asks nothing any more once the editor is gone", async () => {
     act(() => { navigationAllowed(vi.fn()) })
     cleanup()
     render(<ConfirmHost />)
-    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(23_000) })
     expect(screen.queryByRole("alertdialog")).toBeNull()
   } finally { vi.useRealTimers() }
 })
@@ -158,17 +200,21 @@ it.each([["a change not saved yet", { ...clean, dirty: true }], ["a save on its 
 })
 
 it("holds Back and asks when the app cannot be asked to save; Keep editing stays", async () => {
-  opened(async () => ({ state: "unsaved", reason: "not-saved-in-app" }))
+  const stayed = vi.fn()
+  opened(async () => ({ state: "unsaved", reason: "not-saved-in-app" }), false, stayed)
   act(() => report({ ...clean, dirty: true }))
   const go = vi.spyOn(window.history, "back").mockImplementation(() => {})
   expect(back()).toBe(false)
   fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }))
   await waitFor(() => expect(screen.queryByRole("button", { name: "Keep editing" })).toBeNull())
   expect(go).not.toHaveBeenCalled()
+  // What covers the document can make room for it.
+  expect(stayed).toHaveBeenCalledOnce()
   // Asked again the next time, and Leave without saving goes.
   expect(back()).toBe(false)
   fireEvent.click(await screen.findByRole("button", { name: "Leave without saving" }))
   await waitFor(() => expect(go).toHaveBeenCalledOnce())
+  expect(stayed).toHaveBeenCalledOnce()
   expect(back()).toBe(true)
 })
 
@@ -188,7 +234,7 @@ it("stays out of the way where the surface around the editor guards leaving", ()
 })
 
 // Last: the confirmation host remembers when it was answered, and this clock runs ahead.
-it.each([["with an unsaved change", { ...clean, dirty: true }, 13_000], ["in the middle of a save", { ...clean, dirty: true, phase: "saving" }, 91_000]])("never keeps the person in an editor that broke down %s: they are asked and can leave", async (_name, status, ms) => {
+it.each([["with an unsaved change", { ...clean, dirty: true }, 23_000], ["in the middle of a save", { ...clean, dirty: true, phase: "saving" }, 91_000]])("never keeps the person in an editor that broke down %s: they are asked and can leave", async (_name, status, ms) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] })
   try {
     opened(vi.fn<LeaveRoutine>(() => new Promise(() => {})))

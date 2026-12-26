@@ -1,0 +1,1 @@
+- **Messages over an open Word document call it a document.** A version conflict, the save limit, a lost connection and someone else's editing were described as if a Sheet was open.

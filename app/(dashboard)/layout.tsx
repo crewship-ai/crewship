@@ -24,8 +24,8 @@ import { ActiveRoutineRunsProvider } from "@/hooks/use-active-routine-runs"
 import { WorkspaceAvailabilityBoundary } from "@/components/layout/workspace-availability-boundary"
 import { bindWorkspaceSession, useWorkspace } from "@/hooks/use-workspace"
 import { useAccessMode, useAccessModeWatcher, useRestrictedSurfaces, useTrustedWorkspaceId } from "@/hooks/use-access-mode"
-import { restrictedHome, restrictedLegacyPath, restrictedPathAllowed } from "@/lib/restricted-surfaces"
-import { RestrictedUnavailable } from "@/components/layout/restricted-unavailable"
+import { nothingToOpen, restrictedHome, restrictedLegacyPath, restrictedPathAllowed } from "@/lib/restricted-surfaces"
+import { RestrictedEmpty, RestrictedUnavailable } from "@/components/layout/restricted-unavailable"
 import { RealtimeToasts } from "@/components/layout/realtime-toasts"
 import { RealtimeStatusBanner } from "@/components/layout/realtime-status-banner"
 import { NotificationSoundEvents } from "@/components/layout/notification-sound-events"
@@ -86,7 +86,9 @@ export default function DashboardLayout({
   const knownProjectManagement = pathname === "/issues/manage"
   // An old /pages address of a granted surface mounts only to move to /artifacts (#5132).
   const restrictedBlocked = !unknownPath && surfaces !== null && !knownProjectManagement && !restrictedPathAllowed(pathname, surfaces) && !restrictedLegacyPath(pathname, surfaces)
-  const restrictedLanding = restrictedBlocked && pathname === "/" ? restrictedHome(surfaces) : null
+  // A Guest who has nothing to open yet stays at the root and reads that, instead of landing in Settings.
+  const guestWaits = restrictedBlocked && pathname === "/" && nothingToOpen(surfaces)
+  const restrictedLanding = restrictedBlocked && pathname === "/" && !guestWaits ? restrictedHome(surfaces) : null
   useEffect(() => {
     if (restrictedLanding) router.replace(restrictedLanding)
   }, [restrictedLanding, router])
@@ -172,6 +174,8 @@ export default function DashboardLayout({
                 : restrictedBlocked && !workspaceUnavailable
                 ? restrictedLanding
                   ? <PageLoading />
+                  : guestWaits
+                  ? <RestrictedEmpty />
                   : <RestrictedUnavailable home={surfaces ? restrictedHome(surfaces) : null} pathname={pathname} />
                 : children}
               </WorkspaceAvailabilityBoundary>

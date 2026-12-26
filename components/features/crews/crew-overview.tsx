@@ -51,8 +51,10 @@ export interface CrewOverviewProps {
   agents: AgentSummary[]
   needs: CrewNeed[]
   busyNeedId?: string | null
-  onBuild: () => void
-  onInstall: (need: CrewNeed & { action: { kind: "install" } }) => void
+  /** Absent for a reader who may not build the image: the row says whom to ask. */
+  onBuild?: () => void
+  /** Absent for a reader who may not change this crew and build its image. */
+  onInstall?: (need: CrewNeed & { action: { kind: "install" } }) => void
   /** GET /crews/{id}/containers; null while it loads or when it failed. */
   containers: ContainerStatus[] | null
   provisioning?: ProvisioningState
@@ -61,7 +63,8 @@ export interface CrewOverviewProps {
   integrations: CrewIntegration[] | null
   onSelectAgent: (slug: string) => void
   onTab: (tab: CrewTab) => void
-  onNewAgent: () => void
+  /** Absent for a reader who may not add an agent to this crew: no button. */
+  onNewAgent?: () => void
   onHire?: () => void
   /** Last 30 days of this crew; null = unknown or not for this reader, so the row is left out. */
   spend?: CrewSpend | null
@@ -138,8 +141,12 @@ export function CrewOverview({
                 right={
                   n.action.kind === "link" ? (
                     <Button asChild size="sm"><Link href={n.action.href}>{n.action.label}</Link></Button>
+                  ) : n.action.kind === "build" && !onBuild ? (
+                    <span className="text-label text-muted-foreground">Ask an owner, admin or manager</span>
                   ) : n.action.kind === "build" ? (
                     <Button size="sm" disabled={busy} onClick={onBuild}>{busy ? "Starting…" : n.action.label}</Button>
+                  ) : !onInstall ? (
+                    <span className="text-label text-muted-foreground">Ask an owner or admin</span>
                   ) : (
                     <Button size="sm" disabled={busy} onClick={() => onInstall(n as CrewNeed & { action: { kind: "install" } })}>{busy ? "Installing…" : n.action.label}</Button>
                   )
@@ -209,10 +216,10 @@ export function CrewOverview({
               })}
             </div>
           )}
-          <div className="flex flex-wrap gap-2 border-t border-border px-4 py-2.5">
-            <Button variant="outline" size="sm" onClick={onNewAgent}><Plus className="size-3.5" aria-hidden /> New agent</Button>
+          {(onNewAgent || onHire) && <div className="flex flex-wrap gap-2 border-t border-border px-4 py-2.5">
+            {onNewAgent && <Button variant="outline" size="sm" onClick={onNewAgent}><Plus className="size-3.5" aria-hidden /> New agent</Button>}
             {onHire && <Button variant="ghost" size="sm" onClick={onHire}><Clock className="size-3.5" aria-hidden /> Hire a temporary agent</Button>}
-          </div>
+          </div>}
         </CrCard>
 
         <WorksOn workspaceId={workspaceId} crew={crew} />

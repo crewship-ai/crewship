@@ -37,12 +37,11 @@ const imageReferenceNamePrefix = "crewship-image-ref-"
 // dockerutil.CreateContainer also inspects the image within this limit.
 const imageReferenceStepTimeout = 30 * time.Second
 
-// imageReferencePreserveTimeout bounds one whole Preserve, however many images
-// and queries it has, because it holds the gate other crews wait for. It fits
-// one creation that used up its limit and a query that got no answer in any
-// attempt (62 seconds). It starts once the gate is taken, so a caller that
-// waited still has all of it.
-const imageReferencePreserveTimeout = 95 * time.Second
+// ImageReferencePreserveTimeout bounds the work on one image, because it holds
+// the gate other crews wait for. It fits one creation that used up its limit
+// and a query that got no answer in any attempt (62 seconds). It starts once
+// the gate is taken, so a caller that waited still has all of it.
+const ImageReferencePreserveTimeout = 95 * time.Second
 
 type ImageReferenceClient interface {
 	ImageInspect(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error)
@@ -103,24 +102,22 @@ func imageReferenceName(owner, id string) string {
 	return fmt.Sprintf("%s%x", imageReferenceNamePrefix, sha256.Sum256([]byte(owner+"\x00"+id)))
 }
 
+// Preserve secures refs one after another and lets waiting crews in between.
+//
+// The gate only keeps a retention and the release of a reference container
+// apart; it never guarded the images. A release or an image collection needs
+// ImageUse exclusively and the image's names unused, so what keeps them from
+// an image of this call, secured already or not, is what the caller holds
+// before the call and until its selection is recorded: ImageUse.Use or Restore,
+// or UseImages. That covers the time between two images as well.
 func (p *ImageReferences) Preserve(ctx context.Context, refs []resourcelifecycle.ImageReference) (map[string]string, error) {
 	resolved := map[string]string{}
-	refs = slices.DeleteFunc(slices.Clone(refs), func(ref resourcelifecycle.ImageReference) bool { return !needsDaemon(ref) })
-	if len(refs) == 0 {
-		return resolved, nil
-	}
-	if err := p.lock(ctx); err != nil {
-		return nil, err
-	}
-	defer p.unlock()
-	budget, cancel := context.WithTimeout(ctx, imageReferencePreserveTimeout)
-	defer cancel()
 	for _, ref := range refs {
-		id, err := p.preserve(budget, ref)
+		if !needsDaemon(ref) {
+			continue
+		}
+		id, err := p.preserveGated(ctx, ref)
 		if err != nil {
-			if budget.Err() != nil && ctx.Err() == nil {
-				err = fmt.Errorf("the container engine was too slow to secure the environment within %s: %w", imageReferencePreserveTimeout, err)
-			}
 			if id != "" {
 				return nil, &referenceValidationError{id, err}
 			}
@@ -131,6 +128,21 @@ func (p *ImageReferences) Preserve(ctx context.Context, refs []resourcelifecycle
 		}
 	}
 	return resolved, nil
+}
+
+// preserveGated secures one image under the gate and within its own limit.
+func (p *ImageReferences) preserveGated(ctx context.Context, ref resourcelifecycle.ImageReference) (string, error) {
+	if err := p.lock(ctx); err != nil {
+		return "", err
+	}
+	defer p.unlock()
+	budget, cancel := context.WithTimeout(ctx, ImageReferencePreserveTimeout)
+	defer cancel()
+	id, err := p.preserve(budget, ref)
+	if err != nil && budget.Err() != nil && ctx.Err() == nil {
+		err = fmt.Errorf("the container engine was too slow to secure the environment within %s: %w", ImageReferencePreserveTimeout, err)
+	}
+	return id, err
 }
 
 func (p *ImageReferences) preserve(ctx context.Context, ref resourcelifecycle.ImageReference) (string, error) {

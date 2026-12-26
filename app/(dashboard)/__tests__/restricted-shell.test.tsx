@@ -123,6 +123,19 @@ afterEach(() => {
 })
 
 describe("dashboard shell for a restricted account (#2861)", () => {
+  it("tells a Guest with nothing to open so at the root, instead of opening Settings", async () => {
+    workspacesPayload = [{ ...RESTRICTED_A, restricted_surfaces: ["account_security"] }]
+    nav.pathname = "/"
+    mount()
+    expect(await screen.findByRole("heading", { name: "There is nothing for you to open yet" })).toBeInTheDocument()
+    // The same answer comes for a Guest who was given only a crew.
+    expect(screen.queryByText(/nothing is shared/i)).toBeNull()
+    expect(screen.getByRole("link", { name: "Account settings" })).toHaveAttribute("href", "/settings")
+    expect(screen.queryByTestId("page")).toBeNull()
+    expect(nav.replace).not.toHaveBeenCalled()
+    expect(forbidden()).toEqual([])
+  })
+
   it("sends no request outside the restricted allowlist, opens no socket and shows no reconnect banner", async () => {
     mount()
     expect(await screen.findByTestId("page")).toBeInTheDocument()

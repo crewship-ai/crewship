@@ -3,6 +3,7 @@ package chatqueue
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -495,4 +496,82 @@ func TestMailboxSameMillisecondPreservesEnqueueOrder(t *testing.T) {
 	if older, err := s.OlderChatWaits(ctx, "agent", "chat"); err != nil || older {
 		t.Fatalf("already released chat still ahead: %v %v", older, err)
 	}
+}
+
+// The minute is the queue's, not one message's: a message put back just now
+// keeps the chat out, however long the ones behind it have waited.
+func TestUnmarkedQueuedChats_CountsFromTheLastChangeOfTheQueue(t *testing.T) {
+	ctx := context.Background()
+	s := NewStore(queueTestDB(t))
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	for _, text := range []string{"first", "second"} {
+		if _, err := s.Enqueue(ctx, "chat", "alice", text, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = now.Add(2 * time.Minute)
+	first, ok, err := s.ClaimNext(ctx, "chat")
+	if err != nil || !ok {
+		t.Fatalf("claim first: %v %v", ok, err)
+	}
+	if err := s.Release(ctx, "chat", first.ID, StateQueued); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.UnmarkedQueuedChats(ctx, time.Minute, 10); err != nil || len(got) != 0 {
+		t.Fatalf("just put back: %v, %v, want none", got, err)
+	}
+	now = now.Add(2 * time.Minute)
+	if got, err := s.UnmarkedQueuedChats(ctx, time.Minute, 10); err != nil || !slices.Equal(got, []string{"chat"}) {
+		t.Fatalf("left behind: %v, %v, want [chat]", got, err)
+	}
+}
+
+// UnmarkedQueuedChats names chats MailboxAgents cannot see, but none whose
+// queue is held, paused, marked for an agent or has just changed.
+func TestUnmarkedQueuedChats(t *testing.T) {
+	ctx := context.Background()
+	s := NewStore(queueTestDB(t))
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	check := func(when string, want ...string) {
+		t.Helper()
+		got, err := s.UnmarkedQueuedChats(ctx, time.Minute, 10)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("%s: %v, %v, want %v", when, got, err, want)
+		}
+	}
+	for _, chat := range []string{"chat", "chat", "other"} {
+		if _, err := s.Enqueue(ctx, chat, "alice", "hi", nil, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("just queued")
+	now = now.Add(2 * time.Minute)
+	check("left behind", "chat", "other")
+	if _, err := s.MarkQueuedForAgent(ctx, "other", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Minute)
+	check("other waits for its agent", "chat")
+	it, ok, err := s.ClaimNext(ctx, "chat")
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	check("an item is starting")
+	if err := s.Release(ctx, "chat", it.ID, StatePaused); err != nil {
+		t.Fatal(err)
+	}
+	check("one is paused, one is left", "chat")
+	if err := s.AddWait(ctx, Wait{ChatID: "chat", MessageID: "m1", UserID: "alice", AgentID: "agent"}); err != nil {
+		t.Fatal(err)
+	}
+	check("a credential wait holds the queue")
+	if err := s.DeleteWait(ctx, "chat", "m1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PauseChat(ctx, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	check("paused")
 }

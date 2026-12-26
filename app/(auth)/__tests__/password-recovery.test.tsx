@@ -126,7 +126,8 @@ describe("reset password", () => {
     expect(screen.getByRole("button", { name: "Updating…" })).toBeDisabled()
     expect(serverFetch).toHaveBeenCalledWith("/api/v1/auth/reset", expect.objectContaining({ method: "POST", body: JSON.stringify({ token: "synthetic-reset", new_password: "new-passphrase" }) }))
     await act(async () => { finish(Response.json({ ok: true })) })
-    expect(screen.getByRole("status")).toHaveTextContent("All existing sessions have been signed out")
+    // Also read by a new person, who has never had a session.
+    expect(screen.getByRole("status")).toHaveTextContent("You can sign in with your new password. Any other sessions were signed out.")
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login")
     if (unmountBeforeRedirect) view.unmount()
     act(() => { vi.advanceTimersByTime(4999) })

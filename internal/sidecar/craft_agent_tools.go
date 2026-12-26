@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/craftagent"
 )
 
 // Native tools of every Craft application through one compact surface
@@ -21,7 +23,7 @@ const craftAgentToolsBodyLimit = 272 << 10
 var craftAgentMCPTools = []memoryMCPToolDescriptor{
 	{
 		Name:        "craft_documents",
-		Description: "List the Craft documents (Sheet .xlsx, Word .docx, CAD .dxf, FigCraft, PDF, presentation .pptx) of this chat that you may use: the one the person attached or has open beside the chat, those you created here, and those the person shared with you. Each line says the app, version, whether you may write, and whether the app's agent tools are on. When a line has start (content, tool names, schemas), make your change from it without looking things up, all of it in one call. Never work on a copy of such a file with another tool.",
+		Description: "List the Craft documents (Sheet .xlsx, Word .docx, CAD .dxf, FigCraft, PDF, presentation .pptx) of this chat that you may use: the one the person attached or has open beside the chat, those you created here, and those the person shared with you. Each line says the app, version, whether you may write, and whether the app's agent tools are on. When a line has start (content, tool names, schemas), make your change from it without looking things up, all of it in one call. If the document the person means is not listed, tell them to open it in Artifacts, choose Share and give you Edit. Never work on a copy of such a file with another tool.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
 	},
 	{
@@ -146,7 +148,7 @@ func (s *Server) respondCraftAgentMCPToolCall(w http.ResponseWriter, r *http.Req
 		return true
 	}
 	if !ok {
-		s.writeRoutinesMCPToolResult(w, req, http.StatusNotFound, mustJSON(map[string]any{"status": "refused", "refusal": map[string]string{"reason": "not_bound", "message": "No such document is available to this run.", "retry": "never"}}))
+		s.writeRoutinesMCPToolResult(w, req, http.StatusNotFound, mustJSON(map[string]any{"status": "refused", "refusal": map[string]string{"reason": "not_bound", "message": "No such document is available to this run.", "hint": craftagent.NotBoundHint, "retry": "never"}}))
 		return true
 	}
 	packet, ok := craftAgentPacket(op, args)
@@ -174,7 +176,7 @@ func (s *Server) handleCraftAgentTools(w http.ResponseWriter, r *http.Request) {
 	}
 	slug, ok := s.craftAgentRun(r)
 	if !ok {
-		writeJSONResponse(w, http.StatusNotFound, map[string]any{"status": "refused", "refusal": map[string]string{"reason": "not_bound", "message": "No such document is available to this run.", "retry": "never"}})
+		writeJSONResponse(w, http.StatusNotFound, map[string]any{"status": "refused", "refusal": map[string]string{"reason": "not_bound", "message": "No such document is available to this run.", "hint": craftagent.NotBoundHint, "retry": "never"}})
 		return
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, craftAgentToolsBodyLimit))

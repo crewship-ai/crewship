@@ -9,6 +9,8 @@ import type {SheetCalculation,SheetCalculationAction} from "@/lib/mooring/sheet-
 const POLL_MS=3000
 /** The pauses before it asks again without an answer: a busy server gets more time each round. */
 const UNANSWERED_MS=[3000,3000,6000,12_000,24_000]
+/** Up to a quarter longer, at random: Sheets that lost the server together do not all ask again together. */
+const spread=(ms:number)=>ms+Math.random()*ms/4
 export interface SheetCalculationSource {
  read(signal:AbortSignal):Promise<SheetCalculation>
  decide(action:SheetCalculationAction,version:string,signal:AbortSignal):Promise<SheetCalculation>
@@ -66,7 +68,7 @@ export function useSheetCalculation({source,active,refreshKey,refused,onReady}:{
     if(abort.signal.aborted)return
     // Without any answer nobody knows whether the Sheet waits for its results, and one that does would stay read-only.
     again=Boolean(blocked.current)||tries<UNANSWERED_MS.length
-    pause=UNANSWERED_MS[Math.min(tries++,UNANSWERED_MS.length-1)]
+    pause=spread(UNANSWERED_MS[Math.min(tries++,UNANSWERED_MS.length-1)])
     if(!again)setUnanswered(true)
    }
    if(again&&!abort.signal.aborted)timer=setTimeout(()=>{void ask()},pause)

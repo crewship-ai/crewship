@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -513,16 +514,37 @@ func (b *Bridge) SendQueuedNow(ctx context.Context, chatID, itemID, userID strin
 	// "Send now" is a fresh action of the author: their current authority
 	// replaces the one the item was queued with.
 	authority := encodeAuthority(b.currentAuthority(ctx, userID, chatID, auth.OriginalCredentialFromContext(ctx)))
-	if _, err := b.queue.PromoteWithAuthority(ctx, chatID, itemID, userID, authority); err != nil {
+	if err := b.promoteSentNow(ctx, chatID, itemID, userID, authority); err != nil {
 		return false, asQueueActionError(err)
 	}
 	b.broadcastQueue(chatID)
-	item, ok, _, err := b.claimWhileIdle(ctx, chatID)
+	item, ok, busy, err := b.claimWhileIdle(ctx, chatID)
 	if err != nil || !ok {
+		if busy {
+			// The holder may have settled the queue before the promotion.
+			b.drainUnlessBusy(chatID)
+		}
 		return false, err
 	}
 	go b.runQueuedItem(item)
 	return true, nil
+}
+
+// promoteSentNow promotes an item for "Send now". When the chat's slot is
+// held, the turn that holds it may have failed and shown the queue as paused
+// already: it is told not to pause this item again.
+func (b *Bridge) promoteSentNow(ctx context.Context, chatID, itemID, userID, authority string) error {
+	b.sendNowMu.Lock()
+	defer b.sendNowMu.Unlock()
+	if _, err := b.queue.PromoteWithAuthority(ctx, chatID, itemID, userID, authority); err != nil {
+		return err
+	}
+	b.activeRunsMu.Lock()
+	defer b.activeRunsMu.Unlock()
+	if b.activeRuns[chatID] > 0 {
+		b.sentNow[chatID] = append(b.sentNow[chatID], itemID)
+	}
+	return nil
 }
 
 // settleQueueBeforeRelease settles the queue of a chat whose turn owned its
@@ -546,25 +568,74 @@ func (b *Bridge) settleQueueBeforeRelease(chatID, agentID string, runErr error) 
 	b.markQueuedForAgent(ctx, chatID, agentID)
 }
 
+// releaseTurn frees the chat's run slot at the end of a turn. A turn that
+// owned its agent and failed (or was stopped) pauses the chat's queue first,
+// including messages queued since settleQueueBeforeRelease. The pause must not
+// come after the release: a "Send now" may have started by then, and when it
+// has to wait for the agent its message is queued again, so a late pause would
+// stop the message the person has just sent.
+//
+// A "Send now" may also come between the two pauses. What was promoted before
+// the failure has been paused by settleQueueBeforeRelease, so whatever in
+// sentNow is still queued was sent after it: it stays queued and starts once
+// the slot is free.
+func (b *Bridge) releaseTurn(chatID string, turn *chatTurn, runErr error) {
+	if b.queue == nil || !turn.claimed || runErr == nil ||
+		errors.Is(runErr, chatqueue.ErrNetworkContinuationUnavailable) || errors.Is(runErr, ErrChatCapacityUnavailable) {
+		b.markRunEnd(chatID)
+		return
+	}
+	for {
+		b.activeRunsMu.Lock()
+		b.queueClaims[chatID] = true
+		b.activeRunsMu.Unlock()
+		b.sendNowMu.Lock()
+		b.activeRunsMu.Lock()
+		keep := slices.Clone(b.sentNow[chatID])
+		b.activeRunsMu.Unlock()
+		b.pauseQueue(chatID, keep...)
+		b.sendNowMu.Unlock()
+		if freed, sent := b.endPausedTurn(chatID); freed {
+			if sent {
+				go b.drainQueueFor(chatID, turn.agentID)
+			}
+			return
+		}
+	}
+}
+
+// endPausedTurn frees the slot unless a message was queued during the pause,
+// which may have missed it: the turn then pauses again. sent reports that
+// "Send now" left an item for the freed chat to start.
+func (b *Bridge) endPausedTurn(chatID string) (freed, sent bool) {
+	b.activeRunsMu.Lock()
+	defer b.activeRunsMu.Unlock()
+	owed := b.owedDrains[chatID]
+	delete(b.owedDrains, chatID)
+	if owed {
+		return false, false
+	}
+	delete(b.queueClaims, chatID)
+	sent = len(b.sentNow[chatID]) > 0
+	b.freeSlotLocked(chatID)
+	return true, sent
+}
+
 // afterQueuedTurn is called once a turn that owned the run slot returned
 // and released the chat. Success continues the queue through the agent's
 // mailbox (drainQueueFor), which also covers a message queued after the
-// turn settled its queue; a Stop or any failure pauses it.
+// turn settled its queue. A Stop or any failure has paused it (releaseTurn).
 func (b *Bridge) afterQueuedTurn(chatID, agentID string, runErr error) {
-	if b.queue == nil || errors.Is(runErr, chatqueue.ErrNetworkContinuationUnavailable) || errors.Is(runErr, ErrChatCapacityUnavailable) {
-		return
-	}
-	if runErr != nil {
-		b.pauseQueue(chatID)
+	if b.queue == nil || runErr != nil {
 		return
 	}
 	go b.drainQueueFor(chatID, agentID)
 }
 
-func (b *Bridge) pauseQueue(chatID string) {
+func (b *Bridge) pauseQueue(chatID string, keep ...string) {
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 	defer cancel()
-	if n, err := b.queue.PauseChat(ctx, chatID); err != nil {
+	if n, err := b.queue.PauseChatExcept(ctx, chatID, keep); err != nil {
 		b.logger.Warn("cannot pause chat queue", "chat_id", chatID, "error", err)
 	} else if n > 0 {
 		b.broadcastQueue(chatID)
@@ -684,11 +755,7 @@ func (b *Bridge) endQueueClaim(chatID string) (owed bool) {
 	owed = b.owedDrains[chatID]
 	delete(b.owedDrains, chatID)
 	delete(b.queueClaims, chatID)
-	if b.activeRuns[chatID] <= 1 {
-		delete(b.activeRuns, chatID)
-	} else {
-		b.activeRuns[chatID]--
-	}
+	b.freeSlotLocked(chatID)
 	return owed
 }
 
@@ -754,7 +821,8 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 	opt.ClientMessageID = item.ClientMessageID
 	opt.NetworkContinuation = item.NetworkContinuation
 	opt.HumanAuthority = authority
-	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, opt)
+	turn := &chatTurn{}
+	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, opt, turn)
 	if !item.NetworkContinuation && errors.Is(err, errQueuedAppendUnsettled) {
 		// Leave the claim in starting until its durable transcript is reconciled.
 		b.logger.Warn("queued transcript write requires recovery", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
@@ -789,6 +857,11 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 					b.broadcastQueue(item.ChatID)
 					return
 				}
+			}
+			// A turn that owned the slot paused the queue before it freed
+			// it (releaseTurn); by now "Send now" may have resumed it.
+			if turn.claimed {
+				return
 			}
 			if n, _ := b.queue.PauseChat(ctx, item.ChatID); n > 0 {
 				b.broadcastQueue(item.ChatID)
@@ -837,7 +910,14 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 		b.logger.Warn("cannot return a queued message to the queue", "chat_id", item.ChatID, "item_id", item.ID, "error", relErr)
 	}
 	if next == chatqueue.StatePaused {
-		_, _ = b.queue.PauseChat(ctx, item.ChatID)
+		if !turn.claimed {
+			_, _ = b.queue.PauseChat(ctx, item.ChatID)
+		} else {
+			// The turn paused the queue and freed the chat (releaseTurn)
+			// while this item was still starting, which kept a message
+			// sent or queued since then from starting.
+			go b.drainQueueFor(item.ChatID, turn.agentID)
+		}
 		b.logger.Info("queued message did not start; queue paused", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
 	} else {
 		b.drainUnlessBusy(item.ChatID)
@@ -967,7 +1047,7 @@ func (nopSessionRun) End()              {}
 // runServerTurn runs one turn on a person's behalf through the ordinary
 // HandleChatMessage path, streaming on the chat's session channel and
 // registered so that person's Stop cancels it like a run they started.
-func (b *Bridge) runServerTurn(userID, chatID, content string, opt ws.ChatMessageOption) error {
+func (b *Bridge) runServerTurn(userID, chatID, content string, opt ws.ChatMessageOption, turn *chatTurn) error {
 	host := b.queueHost
 	base := context.Background()
 	if host != nil {
@@ -1014,7 +1094,7 @@ func (b *Bridge) runServerTurn(userID, chatID, content string, opt ws.ChatMessag
 		}
 		run.Emit(ev)
 	}
-	err := b.HandleChatMessage(ctx, userID, chatID, content, emit, opt)
+	err := b.handleTurn(ctx, userID, chatID, content, emit, turn, opt)
 	release(errors.Is(err, ws.ErrRunCancelled))
 	if run != nil {
 		switch {
@@ -1178,10 +1258,34 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 				b.broadcastQueue(chat)
 				b.drainUnlessBusy(chat)
 			}
-			// Backstop for a mailbox wake that never came.
+			// Backstops for a mailbox wake and for a drain that never came.
 			b.wakeWaitingMailboxes(ctx)
+			b.drainStrandedChats(ctx, strandedAfter)
 		}
 	}()
+}
+
+// strandedAfter is how long a queued message may wait unchanged before the
+// sweep looks after it. It is longer than every delayed retry of a queued
+// item (keyRetryBase, resolverRetryDelay).
+const strandedAfter = time.Minute
+
+// drainStrandedChats drains idle chats whose queued messages wait for no
+// agent, so no mailbox wake finds them. The end of the chat's run starts or
+// pauses them; this is the backstop for one that did neither. A chat whose
+// run is live is left to that run.
+func (b *Bridge) drainStrandedChats(ctx context.Context, after time.Duration) {
+	chats, err := b.queue.UnmarkedQueuedChats(ctx, after, 50)
+	if err != nil {
+		b.logger.Warn("cannot list chats with stranded messages", "error", err)
+		return
+	}
+	for _, chatID := range chats {
+		if !b.runInFlight(chatID) {
+			b.logger.Warn("a queued message was left behind; starting it", "chat_id", chatID)
+			b.drainUnlessBusy(chatID)
+		}
+	}
 }
 
 // SweepCredentialWaits starts every waiting message whose agent's model
@@ -1384,7 +1488,7 @@ func (b *Bridge) runCredentialWait(w chatqueue.Wait) {
 		return
 	}
 	cancel()
-	err := b.runServerTurn(w.UserID, w.ChatID, "", opt)
+	err := b.runServerTurn(w.UserID, w.ChatID, "", opt, &chatTurn{})
 	// The run can take far longer than a ledger write: settle the row with a
 	// fresh deadline, or it stays "starting" (held in the chat list, and put
 	// back to waiting by the next restart, which would send it again).

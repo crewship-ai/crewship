@@ -13,7 +13,9 @@ const ownSchema=z.object({
   decisions:z.array(z.object({kind:z.string(),id:z.string(),operation:z.string(),state:z.string()})),
 })
 
-/** An affordance hint only: every mutation rechecks authority on the server. */
+/** An affordance hint only: every mutation rechecks authority on the server.
+ *  The last answer holds while it is read again; any failed read, and an answer
+ *  without the grant, ends it. `loading` is true only until there is an answer. */
 export function useCrewManagement(workspaceId:string,crewId:string){
  const {session,status}=useAuth()
  const {role,loading}=useAbilities()
@@ -29,6 +31,6 @@ export function useCrewManagement(workspaceId:string,crewId:string){
    return ownSchema.parse(await response.json())
   },
  })
- const canManage=enabled && query.isSuccess && !query.isFetching && !query.isError && query.data.mode === "trusted" && !query.data.account_restricted && query.data.decisions.some(d=>d.kind === "crew" && d.id === crewId && d.operation === "manage" && d.state === "allowed")
- return {trusted,actorID:session?.user.id,canManage,loading:enabled && query.isFetching,error:enabled && query.isError,refresh:query.refetch}
+ const canManage=enabled && query.isSuccess && query.data.mode === "trusted" && !query.data.account_restricted && query.data.decisions.some(d=>d.kind === "crew" && d.id === crewId && d.operation === "manage" && d.state === "allowed")
+ return {trusted,actorID:session?.user.id,canManage,loading:enabled && query.isFetching && !query.isSuccess,error:enabled && query.isError,refresh:query.refetch}
 }

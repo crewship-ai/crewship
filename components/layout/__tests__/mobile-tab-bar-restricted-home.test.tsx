@@ -50,6 +50,12 @@ describe("phone Home tab for a restricted session", () => {
     expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("aria-current", "page")
   })
 
+  it("restricted with nothing shared yet: Home leads to the screen that says so", () => {
+    surfaces.value = ["account_security"]
+    render(<MobileTabBar />)
+    expect(tabs()).toEqual([["Home", "/"]])
+  })
+
   it("restricted with nothing allowed: no Home tab, only More", () => {
     surfaces.value = []
     render(<MobileTabBar />)

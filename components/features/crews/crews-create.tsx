@@ -16,6 +16,8 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { CreateCrewDialog, type CrewStart } from "./create-crew-dialog"
 import { CreateAgentDialog } from "./create-agent"
+import type { CrewCreationAccess } from "@/hooks/use-crew-creation-access"
+import { toast } from "@/lib/toast"
 
 export interface CreateCrewLite {
   id: string
@@ -31,13 +33,17 @@ export interface CrewsCreateApi {
   newCrew: (start?: CrewStart) => void
   /** Opens New agent, the given crew picked (the open one by default). */
   newAgent: (crewSlug?: string | null) => void
+  /** What the server would accept from this person; nothing else is offered. */
+  canCreateCrew: boolean
+  /** In the open crew. */
+  canCreateAgent: boolean
 }
 
 const CrewsCreateContext = React.createContext<CrewsCreateApi | null>(null)
 
 export function useCrewsCreate(): CrewsCreateApi {
   const api = React.useContext(CrewsCreateContext)
-  return api ?? { newCrew: () => {}, newAgent: () => {} }
+  return api ?? { newCrew: () => {}, newAgent: () => {}, canCreateCrew: false, canCreateAgent: false }
 }
 
 function typing(t: EventTarget | null): boolean {
@@ -49,11 +55,13 @@ function typing(t: EventTarget | null): boolean {
  * Hosts New crew and New agent for /crews. Opened from the New menu, the
  * panel's +, the keys C and A, and ?new=crew | ?new=agent (the command
  * palette's deep link; the param is consumed so a reload does not reopen).
+ * A person the server would refuse gets none of them; the link says why.
  */
 export function CrewsCreateProvider({
   workspaceId,
   crews,
   currentCrewSlug = null,
+  access,
   onCrewCreated,
   onAgentCreated,
   children,
@@ -62,6 +70,8 @@ export function CrewsCreateProvider({
   crews: CreateCrewLite[]
   /** The open crew; New agent and the A key put the agent there. */
   currentCrewSlug?: string | null
+  /** For the open crew (useCrewCreationAccess). */
+  access: CrewCreationAccess
   /** The new crew's slug; the host refreshes and opens it. */
   onCrewCreated: (slug: string) => void
   onAgentCreated: (slug: string) => void
@@ -77,21 +87,27 @@ export function CrewsCreateProvider({
   const currentRef = React.useRef(currentCrewSlug)
   currentRef.current = currentCrewSlug
 
+  const { canCreateCrew, canCreateAgent, loading: accessLoading } = access
   const api = React.useMemo<CrewsCreateApi>(() => ({
+    canCreateCrew,
+    canCreateAgent,
     newCrew: (start = "suggest") => { setCrewStart(start); setCrewOpen(true) },
     newAgent: (crewSlug) => { setAgentCrew(crewSlug === undefined ? currentRef.current : crewSlug); setAgentOpen(true) },
-  }), [])
+  }), [canCreateCrew, canCreateAgent])
 
   const newParam = params.get("new")
   const crewParam = params.get("crew")
   React.useEffect(() => {
     if (newParam !== "crew" && newParam !== "agent") return
-    if (newParam === "crew") api.newCrew("suggest")
+    if (accessLoading) return
+    if (!(newParam === "crew" ? canCreateCrew : canCreateAgent)) {
+      toast.error(`You can’t create ${newParam === "crew" ? "a crew" : "an agent"} here`, { description: "Ask a workspace owner, admin or manager." })
+    } else if (newParam === "crew") api.newCrew("suggest")
     else api.newAgent(crewParam)
     const url = new URL(window.location.href)
     url.searchParams.delete("new")
     router.replace(`${url.pathname}${url.search}`, { scroll: false })
-  }, [newParam, crewParam, router, api])
+  }, [newParam, crewParam, router, api, accessLoading, canCreateCrew, canCreateAgent])
 
   // C = New crew, A = New agent in the open crew (Harbor 2 New menu).
   React.useEffect(() => {
@@ -99,12 +115,12 @@ export function CrewsCreateProvider({
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || typing(e.target)) return
       if (document.querySelector("[role=dialog],[role=alertdialog]")) return
       const k = e.key.toLowerCase()
-      if (k === "c") { e.preventDefault(); api.newCrew("suggest") }
-      else if (k === "a") { e.preventDefault(); api.newAgent() }
+      if (k === "c" && canCreateCrew) { e.preventDefault(); api.newCrew("suggest") }
+      else if (k === "a" && canCreateAgent) { e.preventDefault(); api.newAgent() }
     }
     document.addEventListener("keydown", onKey)
     return () => document.removeEventListener("keydown", onKey)
-  }, [api])
+  }, [api, canCreateCrew, canCreateAgent])
 
   return (
     <CrewsCreateContext.Provider value={api}>
@@ -128,7 +144,7 @@ export function CrewsCreateProvider({
   )
 }
 
-/** The page's one primary action: New ▾ (Harbor 2). */
+/** The page's one primary action: New ▾ (Harbor 2). Absent when there is nothing in it. */
 export function CrewsNewMenu({ crewName, crewSlug, onHire, compact = false }: {
   crewName?: string | null
   crewSlug?: string | null
@@ -136,7 +152,9 @@ export function CrewsNewMenu({ crewName, crewSlug, onHire, compact = false }: {
   onHire?: () => void
   compact?: boolean
 }) {
-  const { newCrew, newAgent } = useCrewsCreate()
+  const { newCrew, newAgent, canCreateCrew, canCreateAgent } = useCrewsCreate()
+  const inCrew = !!crewSlug && (canCreateAgent || !!onHire)
+  if (!canCreateCrew && !inCrew) return null
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -147,15 +165,17 @@ export function CrewsNewMenu({ crewName, crewSlug, onHire, compact = false }: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72">
+        {canCreateCrew && <>
         <DropdownMenuLabel>Create</DropdownMenuLabel>
         <MenuRow icon={Plus} title="New crew" sub="Describe it; the lead proposes the team" shortcut="C" onSelect={() => newCrew("suggest")} />
         <MenuRow icon={Layers} title="Crew from a template" sub="Tested teams with their tools" onSelect={() => newCrew("template")} />
         <MenuRow icon={Upload} title="Import crewship.yaml" sub="A crew you exported or wrote" onSelect={() => newCrew("yaml")} />
-        {crewSlug && (
+        </>}
+        {inCrew && (
           <>
-            <DropdownMenuSeparator />
+            {canCreateCrew && <DropdownMenuSeparator />}
             <DropdownMenuLabel>In {crewName ?? crewSlug}</DropdownMenuLabel>
-            <MenuRow icon={Bot} title="New agent" sub={`Joins ${crewName ?? crewSlug} for good`} shortcut="A" onSelect={() => newAgent(crewSlug)} />
+            {canCreateAgent && <MenuRow icon={Bot} title="New agent" sub={`Joins ${crewName ?? crewSlug} for good`} shortcut="A" onSelect={() => newAgent(crewSlug)} />}
             {onHire && <MenuRow icon={Clock} title="Hire a temporary agent" sub="30 minutes to 24 hours" onSelect={onHire} />}
           </>
         )}

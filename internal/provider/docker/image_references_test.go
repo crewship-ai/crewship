@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -931,4 +932,103 @@ func TestImageReferenceCreatedLateIsAdopted(t *testing.T) {
 			t.Fatalf("resolved %v, creation sent %d times, %d containers, err=%v", got, late.sent, len(f.containers), err)
 		}
 	})
+}
+
+// steadyFake answers everything, only slowly.
+type steadyFake struct {
+	*referenceFake
+	create time.Duration
+}
+
+func (f *steadyFake) ContainerCreate(ctx context.Context, o client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+	select {
+	case <-time.After(f.create):
+		return f.referenceFake.ContainerCreate(ctx, o)
+	case <-ctx.Done():
+		return client.ContainerCreateResult{}, ctx.Err()
+	}
+}
+
+func severalReferences(f *referenceFake, id string, n int) (refs []resourcelifecycle.ImageReference) {
+	for i := range n {
+		img := f.images[id]
+		img.ID = fmt.Sprintf("sha256:%064x", i+1)
+		f.images[img.ID] = img
+		refs = append(refs, resourcelifecycle.ImageReference{Ref: img.ID, Required: true})
+	}
+	return refs
+}
+
+// A restore secures the images of all its crews in one call. Each has its own
+// limit, and a crew that starts meanwhile waits for one image, not for all.
+func TestImageReferenceLimitIsPerImage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, id := referenceFixture(t)
+		refs := severalReferences(f, id, 12)
+		p := NewImageReferences(&steadyFake{referenceFake: f, create: 10 * time.Second}, referenceBorrower)
+		restored := make(chan error, 1)
+		go func() {
+			got, err := p.Preserve(t.Context(), refs)
+			if err == nil && len(got) != len(refs) {
+				err = fmt.Errorf("%d of %d images resolved", len(got), len(refs))
+			}
+			restored <- err
+		}()
+		synctest.Wait() // the restore holds the gate
+		started := time.Now()
+		if _, err := p.Preserve(t.Context(), []resourcelifecycle.ImageReference{{Ref: id, Required: true}}); err != nil {
+			t.Fatalf("the starting crew: %v", err)
+		}
+		if waited := time.Since(started); waited > 20*time.Second {
+			t.Errorf("the starting crew took %s", waited)
+		}
+		if err := <-restored; err != nil {
+			t.Fatalf("the restore: %v", err)
+		}
+	})
+}
+
+// A cancelled caller stops between two images as well as within one.
+func TestImageReferencePreserveStopsWhenCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, id := referenceFixture(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+		defer cancel()
+		_, err := NewImageReferences(&steadyFake{referenceFake: f, create: 10 * time.Second}, referenceBorrower).Preserve(ctx, severalReferences(f, id, 12))
+		if !errors.Is(err, context.DeadlineExceeded) || len(f.creates) != 2 {
+			t.Fatalf("%d containers created, err=%v", len(f.creates), err)
+		}
+	})
+}
+
+// While the gate is free between two images nothing selects the first one yet.
+// What the caller holds keeps its reference from being released.
+func TestImageReferenceIsKeptBetweenTwoImages(t *testing.T) {
+	unselected := func(context.Context) ([]resourcelifecycle.ImageReference, error) { return nil, nil }
+	for name, hold := range map[string]func(*resourcelifecycle.ImageUse, string) (func(), error){
+		"start, edit":  func(g *resourcelifecycle.ImageUse, _ string) (func(), error) { return g.Use(), nil },
+		"restore":      func(g *resourcelifecycle.ImageUse, _ string) (func(), error) { return g.Restore(), nil },
+		"build":        func(g *resourcelifecycle.ImageUse, id string) (func(), error) { return g.UseImages(t.Context(), id) },
+		"nobody holds": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, id := referenceFixture(t)
+			p, gate := NewImageReferences(f, referenceBorrower), &resourcelifecycle.ImageUse{}
+			if hold != nil {
+				release, err := hold(gate, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			}
+			// The state between two images: the first is secured, the gate is free.
+			if _, err := p.Preserve(t.Context(), []resourcelifecycle.ImageReference{{Ref: id, Required: true}}); err != nil {
+				t.Fatal(err)
+			}
+			_ = p.Reconcile(t.Context(), gate, unselected) // a busy gate is reported as an incomplete sweep
+			if released := len(f.removed) != 0; released != (hold == nil) {
+				t.Fatalf("released=%v", f.removed)
+			}
+		})
+	}
 }

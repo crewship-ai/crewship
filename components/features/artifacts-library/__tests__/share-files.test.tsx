@@ -85,3 +85,22 @@ it("names a picture that is none, and still lets it be shared", async () => {
   expect(screen.queryByText(/live data/)).toBeNull()
   expect(share()).toBeEnabled()
 })
+
+it.each([[true, "This artifact stops being private. Everyone with access"], [null, "If this artifact is private, it stops being private. Everyone with access"], [false, null]])("says that sharing ends the privacy (private: %s)", async (audience, text) => {
+  const files = answer([])
+  request.mockImplementation((url: string) => String(url).includes("/artifact?") ? files() : Promise.resolve(Response.json(audience === null ? {} : { private_audience: audience })))
+  ask()
+  await vi.waitFor(() => expect(share()).toBeEnabled())
+  const said = document.querySelector("[data-share-ends-private]")
+  if (text) expect(said).toHaveTextContent(text)
+  else expect(said).toBeNull()
+})
+it("waits until it is known whether the artifact is private", async () => {
+  const files = answer([]); let say!: (value: Response) => void
+  request.mockImplementation((url: string) => String(url).includes("/artifact?") ? files() : new Promise<Response>(resolve => { say = resolve }))
+  ask()
+  await vi.waitFor(() => expect(screen.queryByText(/Checking for attached files/)).toBeNull())
+  expect(share()).toBeDisabled()
+  say(Response.json({ private_audience: false }))
+  await vi.waitFor(() => expect(share()).toBeEnabled())
+})
