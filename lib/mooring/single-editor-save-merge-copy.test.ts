@@ -3,7 +3,7 @@
 // meanwhile was just being copied to this browser. That copy was made on the version before, without the
 // agent's work, and it counted as the person's kept work although the editor had moved on.
 // The real draft journal, so persist and confirm wait for each other; only the storage under it is faked.
-import { webcrypto } from "node:crypto"
+import { createHash, webcrypto } from "node:crypto"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { openNativeDraftJournal } from "./native-draft"
 import { createSingleEditorSave, LOCAL_CAPTURE_MS, NativeSaveError, type NativeSaveRequest, type NativeSaveState } from "./single-editor-save"
@@ -26,10 +26,15 @@ vi.mock("../protected-document-drafts", () => ({ openProtectedDocumentDrafts: vi
 const IDLE_MS = 10_000
 // A workbook file starts as a ZIP does.
 const enc = (text: string) => new TextEncoder().encode("PK\u0003\u0004" + text), dec = (bytes: Uint8Array) => new TextDecoder().decode(bytes).slice(4)
-const sha = async (text: string) => "sha256:" + Buffer.from(await webcrypto.subtle.digest("SHA-256", enc(text))).toString("hex")
-beforeEach(() => { vi.stubGlobal("crypto", webcrypto); store.rows.clear(); store.hold = undefined; store.held = 0; vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }) })
+const sha = async (text: string) => "sha256:" + createHash("sha256").update(enc(text)).digest("hex")
+// WebCrypto's digest finishes on Node's thread pool, outside the fake clock, so a slow runner could check
+// before a capture was hashed. The same SHA-256, answered in a microtask, keeps every step on the fake
+// clock (as in single-editor-save-deadline.test.ts).
+const digest = async (_algorithm: string, data: Uint8Array) => { const hash = createHash("sha256").update(data).digest(); return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.byteLength) }
+const testCrypto = () => ({ getRandomValues: webcrypto.getRandomValues.bind(webcrypto), randomUUID: webcrypto.randomUUID.bind(webcrypto), subtle: { digest } })
+beforeEach(() => { vi.stubGlobal("crypto", testCrypto()); store.rows.clear(); store.hold = undefined; store.held = 0; vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }) })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
-/** Time passes, and what it started (hashing runs outside the fake clock) ends. */
+/** Time passes, and what it started ends. */
 async function wait(ms: number) {
   await vi.advanceTimersByTimeAsync(ms)
   for (let i = 0; i < 20; i++) { await new Promise(resolve => setImmediate(resolve)); await vi.advanceTimersByTimeAsync(1) }
