@@ -8,7 +8,8 @@ import { usePage } from "@/hooks/use-pages"
 import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
 import { useLongWait } from "@/components/features/artifacts-library/opening-surface"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
-import type { NativeCraftHandBack, NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
+import { askEditorToLeave, mayHoldWork, useLeaving } from "@/components/features/pages/ask-editor-to-leave"
+import type { NativeLeave, NativeCraftHandBack, NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { editorFrameSupported } from "@/components/features/pages/workbook-editor-host"
 import { secureAddressMissing } from "@/lib/secure-address"
 import { artifactsItemHref } from "../artifacts-href"
@@ -70,11 +71,11 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   expanded: boolean
   onExpandedChange: (expanded: boolean) => void
   onClose: () => void
-  /** Kept current for the chat, which asks before it replaces this Sheet with another. */
+  /** Whether this Sheet may hold unsaved work, also while it can be typed in. Kept current for the chat, which asks before it replaces this Sheet with another. */
   dirtyRef?: MutableRefObject<boolean>
   /** Filled with the way to give the person's edit access back before a message lets the agent change the Sheet. */
   handBackRef?: MutableRefObject<(() => Promise<NativeCraftHandBack>) | null>
-  prepareLeaveRef?: MutableRefObject<(() => Promise<boolean>) | null>
+  prepareLeaveRef?: MutableRefObject<NativeLeave<boolean> | null>
   onStatus?: (status: NativeCraftHostStatus | undefined) => void
   /** A message let the agent change this Sheet and the agent has not taken it yet. */
   agentPending?: boolean
@@ -83,14 +84,22 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
 }) {
   const { page } = usePage(workspaceId, `@${pageId}`)
   const [status, setStatus] = useState<NativeCraftHostStatus>()
-  const localPrepareLeaveRef = useRef<(() => Promise<boolean>) | null>(null)
+  const localPrepareLeaveRef = useRef<NativeLeave<boolean> | null>(null)
   const prepareLeaveRef = suppliedPrepareLeaveRef ?? localPrepareLeaveRef
-  const prepareLeave = useCallback(() => prepareLeaveRef.current?.() ?? Promise.resolve(!realtimeChatId), [prepareLeaveRef, realtimeChatId])
+  const prepareLeave = useCallback((kept?: () => void) => prepareLeaveRef.current?.(kept) ?? Promise.resolve(!realtimeChatId), [prepareLeaveRef, realtimeChatId])
+  // Asked whenever the Sheet can be typed in: the last key, or the cell still being typed in, may not have been
+  // reported as a change yet. With nothing new nothing is saved and the person is asked nothing.
+  const latestStatus = useRef(status)
+  latestStatus.current = status
+  const askEditor = useCallback(async () => {
+    const left = await askEditorToLeave(prepareLeave, () => latestStatus.current, answer => !answer)
+    return left === "kept" || left === true
+  }, [prepareLeave])
   // Leaving the chat with a change not saved yet saves it first and waits for the server; only when it can't
   // be saved is the person asked (Leave without saving or Keep editing), never left behind as a silent draft.
-  const saveOrAsk = useCallback(async () => (await prepareLeave().catch(() => false)) || confirmLeaveUnsavedSheet(), [prepareLeave])
-  useUnsavedNavigationGuard(Boolean(status?.holderIsMe || status?.dirty), "", realtimeChatId ? saveOrAsk : prepareLeave)
-  useEffect(() => { if (dirtyRef) dirtyRef.current = Boolean(status?.dirty) }, [dirtyRef, status?.dirty])
+  const [saveOrAsk, leaving] = useLeaving(useCallback(async () => ({ leaves: await askEditor(), ask: () => confirmLeaveUnsavedSheet() }), [askEditor]))
+  useUnsavedNavigationGuard(leaving || Boolean(status?.holderIsMe) || mayHoldWork(status), "", saveOrAsk)
+  useEffect(() => { if (dirtyRef) dirtyRef.current = mayHoldWork(status) }, [dirtyRef, status])
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
   // P1b: while shown and open, this Sheet is the document beside the chat a message tells the agent about.
   // A chat file of this chat also names its attachment; the server maps either to the same document.
@@ -107,15 +116,16 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   const [closing, setClosing] = useState(false)
   const close = useCallback(async () => {
     if (closing) return
-    if (realtimeChatId && status?.dirty && prepareLeaveRef.current) {
+    const asks = mayHoldWork(status)
+    if (asks && prepareLeaveRef.current && (realtimeChatId || !status?.dirty)) {
       setClosing(true)
       let saved = false
-      try { saved = await prepareLeave() } catch { saved = false } finally { setClosing(false) }
+      try { saved = await askEditor() } finally { setClosing(false) }
       if (saved) { onClose(); return }
-    }
-    if (status?.dirty && !(await confirmLeaveUnsavedSheet())) return
+      if (!(await confirmLeaveUnsavedSheet())) return
+    } else if (status?.dirty && !(await confirmLeaveUnsavedSheet())) return
     onClose()
-  }, [closing, status?.dirty, onClose, prepareLeave, prepareLeaveRef, realtimeChatId])
+  }, [closing, status, onClose, askEditor, prepareLeaveRef, realtimeChatId])
   // A large Sheet takes long to open: say so once it has, and keep the panel alive.
   const ready = Boolean(status?.ready)
   // In a browser that can't run the editor nothing is on its way.

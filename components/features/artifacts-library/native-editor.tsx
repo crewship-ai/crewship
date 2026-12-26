@@ -9,7 +9,7 @@ import { prepareDocumentEditorCode } from "@/hooks/use-editor-code-ahead"
 import { apiFetch } from "@/lib/api-fetch"
 import { verifyNativeReadLoss } from "@/lib/mooring/native-read-loss"
 import { appOffText, nativeAppOff } from "@/lib/mooring/native-app-off"
-import { NativeCraftEditorHost, type NativeCraftHandBack, type NativeCraftHostStatus, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
+import { NativeCraftEditorHost, type NativeCraftHandBack, type NativeCraftHostStatus, type NativeLeave } from "@/components/features/pages/native-craft-editor-host"
 import type { PlaceLease } from "@/components/features/pages/native-craft-lease-bar"
 import { NativeCraftPreview } from "@/components/features/pages/native-craft-preview"
 import { FileCraftEditorHost } from "@/components/features/pages/file-craft-editor-host"
@@ -87,9 +87,9 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   onSaved?: (version: string) => void
   /** Filled by the host with the way to give the edit access back. */
   handBackRef?: MutableRefObject<(() => Promise<NativeCraftHandBack>) | null>
-  prepareLeaveRef?: MutableRefObject<(() => Promise<boolean>) | null>
+  prepareLeaveRef?: MutableRefObject<NativeLeave<boolean> | null>
   /** Filled by the host with its leave routine, answering what leaving came to (saved, released, kept). */
-  leaveRef?: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>
+  leaveRef?: MutableRefObject<NativeLeave | null>
   /** The server's availability answer (editor, preview, read-only…), and why its editor can't open yet. */
   onAvailability?: (state: NativeAvailability, wait?: CraftEditorWaitState) => void }) {
   const session = useSessionSafe()

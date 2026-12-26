@@ -1,0 +1,72 @@
+import { useCallback, useEffect, useRef, useState } from "react"
+import type { NativeCraftHostStatus } from "./native-craft-editor-host"
+
+/** A key pressed just before leaving reaches the page as a message of the editor's frame, a moment later. */
+export const REPORT_MS = 50
+/** How long the editor may leave the question open before the person is asked: with nothing reported, with a change
+ * reported, and while a save is under way. An editor that broke down never keeps the person in. */
+export const ANSWER_MS = { clean: 3_000, dirty: 12_000, saving: 90_000 }
+/** Once the editor confirmed that nothing can be lost, it only gives its edit access back: no longer waited for. */
+export const KEPT_MS = 100
+const STEP_MS = 20
+
+type Status = Pick<NativeCraftHostStatus, "dirty" | "phase" | "editing" | "retiring"> | undefined
+
+const unsaved = (status: Status) => Boolean(status && (status.dirty || status.phase === "saving"))
+
+/**
+ * Whether leaving has to ask the editor first. While it can be typed in, always: "nothing unsaved" is only what its
+ * frame said last, and the last key or the cell still being typed in may not have been reported yet. The same while the
+ * editor is read out after it lost its edit access.
+ */
+export const mayHoldWork = (status: Status) => unsaved(status) || Boolean(status?.editing || status?.retiring)
+
+const wait = (ms: number) => new Promise<"late">(resolve => setTimeout(() => resolve("late"), ms))
+
+/**
+ * Runs the editor's leave routine, which reads the document out of the editor itself and saves what is new. Resolves
+ * its answer; `null` when it failed or did not answer in time, so the person has to be asked; and "kept" when the
+ * routine confirmed that nothing can be lost any more, and only giving back the edit access takes longer.
+ *
+ * When the person may have to stay, the focus is back where it was before the routine took it.
+ */
+export async function askEditorToLeave<T>(leave: (kept: () => void) => Promise<T> | undefined, status: () => Status, stays: (answer: T | undefined) => boolean): Promise<T | "kept" | null | undefined> {
+  const from = document.activeElement
+  const back = () => { if (from instanceof HTMLElement && from.isConnected) from.focus({ preventScroll: true }) }
+  if (!unsaved(status())) await wait(REPORT_MS)
+  let kept = false
+  const asked = (async () => leave(() => { kept = true }))().catch(() => null)
+  let state: keyof typeof ANSWER_MS | "kept" | undefined
+  // Counted from the last change of state: a save that begins has its own time.
+  for (let waited = 0; ; waited += STEP_MS) {
+    const answer = await Promise.race([asked, wait(STEP_MS)])
+    if (answer !== "late") {
+      if (answer === null || stays(answer as T | undefined)) back()
+      return answer as T | null | undefined
+    }
+    // An editor that is locked and reports nothing unsaved may still be being read out: only its own word counts.
+    const now = status()
+    const next = kept ? "kept" : now?.phase === "saving" ? "saving" : now?.dirty ? "dirty" : "clean"
+    if (next !== state) { state = next; waited = 0 }
+    if (next === "kept") { if (waited >= KEPT_MS) return "kept" }
+    else if (waited >= ANSWER_MS[next]) { back(); return null }
+  }
+}
+
+/**
+ * Asks the editor, and the person when that did not settle it. `leaving` meanwhile: the guard stays up for that long,
+ * whatever the editor reports, so a second press does not leave past the question. An editor that is gone by then
+ * asks nobody.
+ */
+export function useLeaving(askEditor: () => Promise<{ leaves: boolean; ask: () => Promise<boolean> }>): [leave: () => Promise<boolean>, leaving: boolean] {
+  const [leaving, setLeaving] = useState(false)
+  const mounted = useRef(false)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  return [useCallback(async () => {
+    setLeaving(true)
+    try {
+      const { leaves, ask } = await askEditor()
+      return leaves || mounted.current && await ask()
+    } finally { setLeaving(false) }
+  }, [askEditor]), leaving]
+}

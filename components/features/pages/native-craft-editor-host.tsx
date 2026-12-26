@@ -238,7 +238,9 @@ export interface NativeCraftHostStatus {ready:boolean;/** The first opening is s
  /** A Sheet whose formulas have no usable results: being calculated, not calculated, or edited anyway. */
  calculation?:{state:'calculating'|'blocked'|'confirmed';message?:string}
  /** A realtime Sheet the person may edit is read, and its editing is still being started: not yet "Read only". */
- starting?:boolean}
+ starting?:boolean
+ /** Writing ended and what the editor holds is being read out of it: not known yet whether something is unsaved. */
+ retiring?:boolean}
 /** What became of the person's edit access when a message asked to pass it on. */
 export type NativeCraftHandBack={state:'returned'}|{state:'not_held'}|{state:'kept';reason:'unsaved'|'busy'|'unconfirmed'}
 /** How long a save already on its way may still finish before the access is kept instead. */
@@ -257,6 +259,11 @@ function offlineFor(offline:'kept'|'clean'|undefined,networkDown:boolean,editing
  if(!offline&&!(networkDown&&(editing||retired)))return undefined
  return dirty&&!localKept?'Offline · not saved yet':offline==='kept'||dirty||uncertain||drafts?'Offline · your changes are kept in this browser':'Offline · reconnecting when the network is back'
 }
+/**
+ * The way to leave the editor. It calls `kept` once nothing in the editor can be lost any more (the server confirmed
+ * the save, or there was nothing new): what is left then is only giving the edit access back.
+ */
+export type NativeLeave<T=NativeLeaveOutcome>=(kept?:()=>void)=>Promise<T>
 /** Whether the editor may close after this outcome: everything confirmed saved, released or left to lapse. */
 export const nativeLeaveCloses=(outcome:NativeLeaveOutcome)=>outcome.state==='left'||outcome.state==='released'||outcome.state==='release-unconfirmed'
 /** How long leaving waits for an acquire or another access change to finish: a whole save and one status poll. */
@@ -278,9 +285,9 @@ interface Props {workspaceId:string;pageId:string;humanId:string;enabled?:boolea
  /** Filled with the way to give the edit access back; it answers once the server confirmed it, or says why it was kept. */
  handBackRef?:React.MutableRefObject<(()=>Promise<NativeCraftHandBack>)|null>
  /** Captures the open editor before the chat removes it; true when it may close. */
- prepareLeaveRef?:React.MutableRefObject<(()=>Promise<boolean>)|null>
+ prepareLeaveRef?:React.MutableRefObject<NativeLeave<boolean>|null>
  /** The same leave routine, answering what it came to. */
- leaveRef?:React.MutableRefObject<(()=>Promise<NativeLeaveOutcome>)|null>
+ leaveRef?:React.MutableRefObject<NativeLeave|null>
  /** Where the lock controls render (who edits since when, take over, request, hand back); inline by default. The Artifacts frame puts them in its status chip, and Edit in its header. */
  placeLease?:PlaceLease
  /** Hides only the editor surface, never its notices, while the body shows a reflowed read-only view instead (Word on a phone). */
@@ -396,7 +403,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  // The first refused save pauses editing until the person decides; `asked` until a save goes through again.
  const refusalHold=React.useRef({held:false,quietUntil:0}),[refusalAsk,setRefusalAsk]=React.useState(false),goBackToUndo=React.useRef<()=>void>(()=>{})
  const mount=React.useRef<HTMLDivElement>(null),control=React.useRef<(action:NativeCraftLeaseAction,body:{generation?:string;request_id?:string},settled?:(released:boolean)=>void)=>void>(()=>{}),handBack=React.useRef<()=>Promise<NativeCraftHandBack>>(async()=>({state:'not_held'}))
- const prepareLeave=React.useRef<(options?:{keepLocal?:boolean})=>Promise<NativeLeaveOutcome>>(async()=>({state:'left'}))
+ const prepareLeave=React.useRef<(options?:{keepLocal?:boolean;kept?:()=>void})=>Promise<NativeLeaveOutcome>>(async()=>({state:'left'}))
  const [view,setView]=React.useState<Lease>(vacant),[busy,setBusy]=React.useState(false),[label,setLabel]=React.useState('Connecting…'),[savedVersion,setSavedVersion]=React.useState<string>(),[error,setError]=React.useState<string>(),[mismatch,setMismatch]=React.useState<{message:string;address:string}>(),[dirty,setDirty]=React.useState(false),[recoveries,setRecoveries]=React.useState<NativeRecovery[]>([]),[comparison,setComparison]=React.useState<Comparison>(),[ownsEditor,setOwnsEditor]=React.useState(false),[connectionRetired,setConnectionRetired]=React.useState(false),[quota,setQuota]=React.useState<NativeDocumentSnapshot['quota']>()
  // An administrator turned this application off or it is draining (#5381): the label, once the server said so.
  const [appOff,setAppOff]=React.useState<string>()
@@ -430,8 +437,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const shownVersion=React.useRef<string|undefined>(undefined)
  shownVersion.current=savedVersion??openedVersion
  React.useEffect(()=>{if(!handBackRef)return;const ask=()=>handBack.current();handBackRef.current=ask;return()=>{if(handBackRef.current===ask)handBackRef.current=null}},[handBackRef])
- React.useEffect(()=>{if(!prepareLeaveRef)return;const ask=()=>prepareLeave.current().then(nativeLeaveCloses);prepareLeaveRef.current=ask;return()=>{if(prepareLeaveRef.current===ask)prepareLeaveRef.current=null}},[prepareLeaveRef])
- React.useEffect(()=>{if(!leaveRef)return;const ask=()=>prepareLeave.current();leaveRef.current=ask;return()=>{if(leaveRef.current===ask)leaveRef.current=null}},[leaveRef])
+ React.useEffect(()=>{if(!prepareLeaveRef)return;const ask=(kept?:()=>void)=>prepareLeave.current({kept}).then(nativeLeaveCloses);prepareLeaveRef.current=ask;return()=>{if(prepareLeaveRef.current===ask)prepareLeaveRef.current=null}},[prepareLeaveRef])
+ React.useEffect(()=>{if(!leaveRef)return;const ask=(kept?:()=>void)=>prepareLeave.current({kept});leaveRef.current=ask;return()=>{if(leaveRef.current===ask)leaveRef.current=null}},[leaveRef])
  React.useEffect(()=>{if(ownsEditor)setResuming(false)},[ownsEditor])
  React.useEffect(()=>{if(takeNotice!=='taken'&&takeNotice!=='viewer'&&takeNotice!=='dropped')return;const timer=setTimeout(()=>setTakeNotice(undefined),takeNotice==='taken'?4000:8000);return()=>clearTimeout(timer)},[takeNotice])
  // Who holds it is said from the current lock; once it is free there is nothing to say.
@@ -448,7 +455,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const conflictShown=saveTrace?.phase==='draft'&&(saveTrace.mergeBlocked||saveTrace.reason==='conflict'||saveTrace.reason==='merge_adoption'||saveTrace.reason==='head_range_conflict'||saveTrace.reason==='too_many_ranges'||saveTrace.reason==='moved'&&movedGaveUp&&rebaseNote?.kind!=='layout')&&!connectionRetired
  const resumingShown=resuming&&!ownsEditor&&!connectionRetired&&!offlineText
  const starting=realtimeSheet&&readVerified&&!connectionRetired&&!ownsEditor&&view.can_edit===true&&realtimeDetail===undefined&&error===undefined&&!offlineText&&!hostBlocked
- React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,...(!readVerified&&!connectionRetired&&!browserUnsupported&&error===undefined?{opening:largeOpen?'noted' as const:true}:{}),phase:fidelityLoss?'draft':saveTrace?.phase,savedVersion,dirty:dirty||!!fidelityLoss,canEdit:view.can_edit===true,editing:ownsEditor,holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{}),...(notKept?{notKept:true}:{}),...(noCopyText?{noCopy:true}:{}),...(resumingShown?{resuming:true}:{}),...(starting?{starting}:{}),...(accessCheck||offerWithdrawn?{accessAsked:true}:{}),...(calculationStatus?{calculation:calculationStatus}:{})})},[calculationStatus,readVerified,connectionRetired,fidelityLoss,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText,notKept,noCopyText,resumingShown,starting,accessCheck,offerWithdrawn,browserUnsupported,error,largeOpen])
+ React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,...(!readVerified&&!connectionRetired&&!browserUnsupported&&error===undefined?{opening:largeOpen?'noted' as const:true}:{}),phase:fidelityLoss?'draft':saveTrace?.phase,savedVersion,dirty:dirty||!!fidelityLoss,canEdit:view.can_edit===true,editing:ownsEditor,...(hostRetiring?{retiring:true}:{}),holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{}),...(notKept?{notKept:true}:{}),...(noCopyText?{noCopy:true}:{}),...(resumingShown?{resuming:true}:{}),...(starting?{starting}:{}),...(accessCheck||offerWithdrawn?{accessAsked:true}:{}),...(calculationStatus?{calculation:calculationStatus}:{})})},[calculationStatus,readVerified,connectionRetired,fidelityLoss,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,hostRetiring,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText,notKept,noCopyText,resumingShown,starting,accessCheck,offerWithdrawn,browserUnsupported,error,largeOpen])
  React.useEffect(()=>{
   if(!enabled||!humanId||!workspaceId||!pageId)return
   setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);setArrayFormulas(null);if(entrySheet.current!==identityKey){entrySheet.current=identityKey;setEntries(null);entryDates.current=datesTold()}fidelity.current={warnings:0,accepted:false};refusedSave.current=false;refusalHold.current={held:false,quietUntil:0};setRefusalAsk(false)
@@ -1561,6 +1568,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(r.blocked)return {state:'unsaved',reason:'local-only'}
    if(!r.coordinator&&!r.retiring)return r.capture?{state:'unsaved',reason:'local-only'}:{state:'left'}
    transition=true
+   let flushed=false
    try{
     // Leaving inside Crewship finishes the save first: the lease goes back only after the server confirmed it.
     // A save that fails keeps the lease, the editor and its local draft, and the save state says why.
@@ -1573,10 +1581,14 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
       // The editor itself refused the change (its banner says why): nothing went to the server to confirm.
       return {state:'unsaved',reason:refusedSave.current?'save-refused':'save-unconfirmed'}
      }
+     flushed=true
     }
     if(!await retireWrite(r))return dead?{state:'left'}:{state:'unsaved',reason:'local-only'}
     if(!live(r))return dead?{state:'left'}:{state:'unsaved',reason:'local-only'}
+    // Writing had ended before this could save (the edit access was lost): what was typed last is only a local draft.
+    if(r.capture&&!leaveOptions.keepLocal)return {state:'unsaved',reason:'local-only'}
     if(realtimeSheet||!holds(viewNow,r.generation))return {state:'left'}
+    if(flushed)leaveOptions.kept?.()
     if(await releaseConfirmed(r.generation))return {state:'released'}
     // Saved, but the release was not confirmed: ask once more as the editor goes (keepalive), and otherwise
     // the lease lapses at its expiry. Opening the document again then takes it at the next generation.

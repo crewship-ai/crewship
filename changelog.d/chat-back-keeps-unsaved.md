@@ -1,0 +1,1 @@
+- **Leaving an open document saves what you typed a moment ago.** Going back to the conversation list, following a link or opening another document could drop the last words typed in Word or Sheet when the editor had not reported them yet. The editor is now asked first and saves them; you are asked only when they cannot be saved. With nothing new you leave at once.

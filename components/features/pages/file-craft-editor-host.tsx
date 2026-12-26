@@ -18,7 +18,7 @@ import { craftActivitySaved, useCraftAgentLabel } from "@/lib/craft-agent-activi
 import { craftAgentShownNote } from "@/lib/craft-agent-change"
 import type { CraftAgentVersionEvent } from "@/lib/mooring/craft-agent-tools"
 import { createEditorFrame, editorFrameSupported } from "./workbook-editor-host"
-import { nativeCraftFrameURL, type NativeCraftHostStatus, type NativeLeaveOutcome } from "./native-craft-editor-host"
+import { nativeCraftFrameURL, type NativeCraftHostStatus, type NativeLeave, type NativeLeaveOutcome } from "./native-craft-editor-host"
 import { STORAGE_HEADROOM_MESSAGE } from "@/lib/api-error"
 import { useLeaveGuard } from "@/lib/editor-lifecycle/use-leave-guard"
 import { confirmFirstFileSave, confirmStopEditingUnsaved, confirmTakeOverUnsaved } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
@@ -188,7 +188,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
   /** The save and lock state, in the shape Sheet and Word report it. */
   onStatus?: (status: NativeCraftHostStatus) => void
   /** Filled with the leave routine, answering what leaving came to (released, kept…). */
-  leaveRef?: React.MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>
+  leaveRef?: React.MutableRefObject<NativeLeave | null>
   /** Puts the version history in its place, e.g. a drawer tab. Without it the history opens above the editor. */
   placeHistory?: (history: React.ReactNode) => React.ReactNode }) {
   const app = craftApp(applicationId)
@@ -255,10 +255,10 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
   const agentLabel = useCraftAgentLabel(pageId, applicationId, agentSaved, workspaceId, agentChanged)
   const control = React.useRef<{ take: () => void; release: () => void; download: () => void; original: () => void; mine: (file: Uint8Array) => void; present: () => void; endShow: () => void; handOver: () => void; keepEditing: () => void
     versions: (signal: AbortSignal) => ReturnType<NativeDocumentClient["versions"]>; restore: (version: string) => void; downloadVersion: (version: string) => void } | null>(null)
-  const leave = React.useRef<() => Promise<NativeLeaveOutcome>>(async () => ({ state: "left" }))
+  const leave = React.useRef<NativeLeave>(async () => ({ state: "left" }))
   React.useEffect(() => {
     if (!leaveRef) return
-    const ask = () => leave.current()
+    const ask: NativeLeave = kept => leave.current(kept)
     leaveRef.current = ask
     return () => { if (leaveRef.current === ask) leaveRef.current = null }
   }, [leaveRef])
@@ -1129,7 +1129,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     // Back inside Crewship: a save on its way finishes first. Changes the app has not saved keep the editor open,
     // since the app can't be asked to save from here; leaving anyway is the person's choice, and the lease then
     // goes back as the editor unmounts. A clean editor gives the lease back and closes once the server confirmed it.
-    leave.current = async () => {
+    leave.current = async kept => {
       const done = await settled()
       if (cutOff) return { state: "unsaved", reason: "not-saved-in-app" }
       if (dead) return { state: "left" }
@@ -1137,6 +1137,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       if (unsaved) return { state: "unsaved", reason: "not-saved-in-app" }
       const generation = lease?.mine ? lease.generation : null
       if (!generation) return { state: "left" }
+      kept?.()
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const view = leaseView(await client.leaseAction("release", { generation }, signal))

@@ -128,9 +128,20 @@ export function ConfirmHost() {
       queueMicrotask(dropIfNobody)
     }
   }, [])
+  // No trigger opened this dialog, so nothing would get the keyboard back: a person who chose to keep editing
+  // goes on where they were. Whatever took the focus meanwhile keeps it.
+  const open = pending != null
+  const before = React.useRef<Element | null>(null)
+  React.useLayoutEffect(() => { if (open) before.current = document.activeElement }, [open])
+  const returnFocus = React.useCallback(() => {
+    const from = before.current
+    before.current = null
+    if (from instanceof HTMLElement && from.isConnected && (!document.activeElement || document.activeElement === document.body)) from.focus({ preventScroll: true })
+  }, [])
   return (
     <ConfirmDialog
-      open={pending != null}
+      open={open}
+      onCloseAutoFocus={returnFocus}
       onOpenChange={(open) => {
         // The dialog also reports its close after a confirm: by then another
         // question may be up, and this is not its answer.

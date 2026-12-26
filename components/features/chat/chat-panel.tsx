@@ -1658,8 +1658,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }), [])
   const verifiedSheetSession = Boolean(workspaceId && sessionId && currentUserId) && verifiedChatReadScope
   const sheetSession = verifiedSheetSession && !isMobile
-  // The parent changes the compact layout only after the open Sheet finishes
-  // capturing, even if the phone media query has already changed.
+  // An open Sheet stays when the window gets narrow, also below the phone
+  // breakpoint: the conversation around it is not mounted again.
   const sheetTarget = verifiedSheetSession && mobilePanel === undefined && sheet?.scope === artifactScope ? sheet : null
   // A phone opens no Sheet beside the chat: a Sheet of this conversation is picked for the next message instead.
   const phoneSheetSession = Boolean(workspaceId && sessionId && currentUserId) && verifiedChatReadScope && isMobile
