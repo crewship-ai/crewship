@@ -5,7 +5,7 @@ import { persist } from "zustand/middleware"
 
 import type { Attachment } from "@/components/ai-elements/attachments"
 import type { AttachmentOwner } from "@/lib/attachment-message"
-import { createComposerPersistence } from "@/stores/composer-persistence"
+import { createComposerPersistence, storedDraftId } from "@/stores/composer-persistence"
 
 export type { AttachmentOwner }
 
@@ -259,6 +259,14 @@ persistence.watchOtherTabs(PERSIST_KEY, useComposerStore.getState, useComposerSt
 
 /** Whether the unsent message of this chat would survive closing the tab. */
 export const isDraftSaved = (key: string): boolean => persistence.isDraftSaved(PERSIST_KEY, key, useComposerStore.getState().drafts[key])
+
+export function draftSendId(userId: string | undefined, chatId: string, text: string) {
+  if (!userId) return
+  const draft = storedDraftId(PERSIST_KEY, composerDraftKey(userId, chatId), text)
+  if (draft !== null) return draft
+  // An older draft or one that barely fit has no id to protect a second send.
+  if (!window.confirm("This browser could not verify whether this draft was already sent. Send it anyway?")) return false
+}
 
 /** Keeps the stored copy of a sent message, which leaves its box on screen, until `releaseDraft`. */
 export function holdDraft(id: string, key: string, text: string): void {

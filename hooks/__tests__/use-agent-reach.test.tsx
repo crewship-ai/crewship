@@ -30,11 +30,11 @@ describe("agent tool and notification reach", () => {
       "/api/v1/agents/agent%20%2F/notification-channels?workspace_id=ws%20%26%2F",
     ])
   })
-  it("defaults omitted lists to empty", async () => {
+  it("reports omitted lists as an error, not as no tools", async () => {
     fetchMock.mockImplementation(async () => reply({}))
     const { result } = renderHook(() => useAgentReach("ws", "agent"))
     await waitFor(() => expect(result.current.loading).toBe(false))
-    expect(result.current).toMatchObject({ toolkits: [], channels: [], error: null })
+    expect(result.current).toMatchObject({ toolkits: [], channels: [], error: "Some tools or channels could not be loaded." })
   })
   it.each(["bindings", "channels", "both"])("preserves successful data when %s fail", async failed => {
     fetchMock.mockImplementation(async url => {
@@ -57,10 +57,49 @@ describe("agent tool and notification reach", () => {
     expect(second.result.current).toMatchObject({ toolkits: [binding], channels: [channel], loading: false })
     await act(async () => {})
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    fetchMock.mockImplementation(async () => reply({}))
+    fetchMock.mockImplementation(async () => reply({ bindings: [], channels: [] }))
     await act(async () => { await second.result.current.refresh() })
     expect(fetchMock).toHaveBeenCalledTimes(4)
     expect(second.result.current).toMatchObject({ toolkits: [], channels: [], error: null })
+  })
+  it.each([
+    ["an answer without lists", async () => reply({})],
+    ["a refused read", async () => reply({}, 500)],
+  ])("a refresh met by %s keeps the lists, and a later visit still has them", async (_what, answer) => {
+    success()
+    const first = renderHook(() => useAgentReach("ws", "agent"))
+    await waitFor(() => expect(first.result.current.loading).toBe(false))
+    fetchMock.mockImplementation(answer)
+    let refreshed!: Promise<void>
+    act(() => { refreshed = first.result.current.refresh() })
+    expect(first.result.current).toMatchObject({ toolkits: [binding], channels: [channel] })
+    await act(async () => { await refreshed })
+    expect(first.result.current).toMatchObject({ toolkits: [binding], channels: [channel], loading: false, error: "Some tools or channels could not be loaded." })
+    first.unmount()
+    const later = renderHook(() => useAgentReach("ws", "agent"))
+    expect(later.result.current).toMatchObject({ toolkits: [binding], channels: [channel] })
+    await act(async () => {})
+  })
+  it.each([401, 403, 404])("a refresh refused with %i takes the lists away, also for a later visit", async (status) => {
+    success()
+    const first = renderHook(() => useAgentReach("ws", "agent"))
+    await waitFor(() => expect(first.result.current.loading).toBe(false))
+    fetchMock.mockImplementation(async () => reply({}, status))
+    await act(async () => { await first.result.current.refresh() })
+    expect(first.result.current).toMatchObject({ toolkits: [], channels: [], toolkitsKnown: false, channelsKnown: false, error: "Some tools or channels could not be loaded." })
+    first.unmount()
+    const later = renderHook(() => useAgentReach("ws", "agent"))
+    expect(later.result.current).toMatchObject({ toolkits: [], channels: [], channelsKnown: false })
+    await act(async () => {})
+  })
+  it("another agent never starts with the lists of the one before", async () => {
+    success()
+    const { result, rerender } = renderHook(({ id }) => useAgentReach("ws", id), { initialProps: { id: "agent" } })
+    await waitFor(() => expect(result.current.toolkits).toEqual([binding]))
+    fetchMock.mockImplementation(async () => reply({}, 500))
+    rerender({ id: "other" })
+    await waitFor(() => expect(result.current.error).not.toBeNull())
+    expect(result.current).toMatchObject({ toolkits: [], channels: [] })
   })
   it("retains stale values when background refresh fails", async () => {
     success()

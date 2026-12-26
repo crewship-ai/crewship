@@ -68,7 +68,7 @@ adopt the same bar, never a Save of their own:
 | An issue's fields (title, description, status, priority, assignee, dates, project, milestone, routine, labels) | the same bar, one PATCH for all of them; a status of Done, Cancelled, Duplicate or Review, or a new assignee, asks first and names the automations it starts. Start, Stop, review verbs, comments and links stay instant actions |
 | Delete and other irreversible actions | its own button in the Danger zone and an `AlertDialog` |
 
-Leaving with edits pending (section nav, a link, reload) asks "Leave with N
+Leaving with edits pending (section nav, a link, the browser's Back, reload) asks "Leave with N
 unsaved changes?" — Stay / Discard / Save and leave. A failed save is a toast
 in the bottom-right corner that stays until dismissed, offers Retry and keeps
 the edits; errors never sit inside a card. Success is quiet: the bar says

@@ -34,7 +34,7 @@ import {
   type RoutineTab,
 } from "@/lib/routine-page"
 import { RoutineDraftBar, RoutinePageHeader, RoutineTabRow } from "./routine-page-header"
-import { RoutineOverviewTab } from "./routine-overview-tab"
+import { RoutineOverviewTab, type RoutineRecordsState } from "./routine-overview-tab"
 import { RoutineStepsTab } from "./routine-steps-tab"
 import { RoutineTriggersTab, useRoutineTriggers } from "./routine-triggers-tab"
 import { RoutineSettingsTab } from "./routine-settings-tab"
@@ -51,17 +51,25 @@ export interface RoutinePageActionContext {
   testingDraft: boolean
 }
 
+export interface RoutineDepthControl {
+  value: DetailDepth
+  onChange: (next: DetailDepth) => void
+}
+
 export interface RoutinePageProps {
   saveGuardRef?: PageSaveGuardRef
   /** The page actions (Test, Run, ⋯ …), rendered into the top bar. */
   actions?: (ctx: RoutinePageActionContext) => React.ReactNode
   /** Put the actions in the page's SubBar (SubBarActions); inline without one. */
   actionsInBar?: boolean
+  /** Simple or Full detail when the host owns it; on its own the page keeps the preference itself. */
+  depthControl?: RoutineDepthControl
   routine: RoutineDetail
   workspaceId: string
   crewName?: string
   routines?: Pipeline[]
   records: PipelineRunRecord[]
+  recordsState?: RoutineRecordsState
   lifecycle: "active" | "proposed" | "disabled"
   /** Manager and above: edit steps and settings, publish, test. */
   canEdit: boolean
@@ -85,7 +93,8 @@ export function RoutinePage(props: RoutinePageProps) {
   // The bar names what its Save does: a name or a purpose alone goes live at once.
   const [savesDraft, setSavesDraft] = React.useState(true)
   return (
-    <PageSaveProvider>
+    // `routine` is the older name of `slug` in a link.
+    <PageSaveProvider placeKeys={["slug", "routine", "run"]}>
       <PageSaveGuardBridge guardRef={props.saveGuardRef} />
       <div className="relative flex h-full flex-col">
         <div className="flex-1 overflow-auto pb-24">
@@ -138,7 +147,9 @@ function RoutinePageBody({
   workspaceId,
   crewName,
   routines = [],
+  depthControl,
   records,
+  recordsState,
   lifecycle,
   canEdit,
   canManage,
@@ -159,7 +170,8 @@ function RoutinePageBody({
   const router = useRouter()
   const [tabParam, setTabParam] = useUrlSelection("tab")
   const [viewParam, setViewParam] = useUrlSelection("view")
-  const [storedDepth, setStoredDepth] = useUserPreference<DetailDepth>(DETAIL_DEPTH_PREF, "simple")
+  const own = useUserPreference<DetailDepth>(DETAIL_DEPTH_PREF, "simple")
+  const [storedDepth, setStoredDepth] = depthControl ? [depthControl.value, depthControl.onChange] : own
   const [visitFull, setVisitFull] = React.useState(false)
   const depth: DetailDepth = visitFull ? "full" : storedDepth === "full" ? "full" : "simple"
   const tab = parseTab(tabParam)
@@ -253,6 +265,7 @@ function RoutinePageBody({
             workspaceId={workspaceId}
             depth={depth}
             records={records}
+            recordsState={recordsState}
             triggers={triggers}
             files={files}
             canRun={canRun && !draftOnly && lifecycle === "active"}

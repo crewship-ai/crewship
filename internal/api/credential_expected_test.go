@@ -164,6 +164,33 @@ func TestCredentialUpdate_Expected(t *testing.T) {
 		}
 	})
 
+	t.Run("the day of an expiry is the one its own text shows", func(t *testing.T) {
+		// In UTC this is still the 26th; the form shows the 27th.
+		seedCredentialEnc(t, db, wsID, userID, "offset", "offset", "v")
+		if rr := patch(t, "OWNER", "offset", map[string]any{"token_expires_at": "2026-12-27T00:30:00+01:00"}); rr.Code != http.StatusOK {
+			t.Fatalf("%d %s", rr.Code, rr.Body)
+		}
+		// Somebody who still sees the 26th started from another value.
+		current(t, patch(t, "OWNER", "offset", map[string]any{
+			"token_expires_at": "2026-12-29T00:00:00Z", "expected": map[string]any{"token_expires_at": "2026-12-26"},
+		}))
+		if rr := patch(t, "OWNER", "offset", map[string]any{
+			"token_expires_at": "2026-12-29T00:00:00Z", "expected": map[string]any{"token_expires_at": "2026-12-27"},
+		}); rr.Code != http.StatusOK {
+			t.Errorf("%d %s, want 200", rr.Code, rr.Body)
+		}
+	})
+
+	t.Run("compares every stored tag, over the limit too", func(t *testing.T) {
+		seedCredentialEnc(t, db, wsID, userID, "many", "many", "v")
+		// Stored before the limit; somebody has just removed "i".
+		execOrFatal(t, db, `UPDATE credentials SET tags = '["a","b","c","d","e","f","g","h"]' WHERE id = 'many'`)
+		current(t, patch(t, "OWNER", "many", map[string]any{
+			"tags":     []string{"b", "c", "d", "e", "f", "g", "h", "i"},
+			"expected": map[string]any{"tags": []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}},
+		}))
+	})
+
 	t.Run("without expected the update is unconditional", func(t *testing.T) {
 		seedCredentialEnc(t, db, wsID, userID, "plain", "plain", "v")
 		for _, name := range []string{"theirs-plain", "mine-plain"} {

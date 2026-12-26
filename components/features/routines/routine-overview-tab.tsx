@@ -35,11 +35,19 @@ export function whatItDoes(routine: Pick<RoutineDetail, "description" | "definit
   return `${steps.slice(0, -1).join(", ")}, then ${steps[steps.length - 1]}.`
 }
 
+/** Where reading the runs stands: an empty list is "no runs" only after an answer. */
+export interface RoutineRecordsState {
+  loading: boolean
+  error: string | null
+  onRetry: () => void
+}
+
 export function RoutineOverviewTab({
   routine,
   workspaceId,
   depth,
   records,
+  recordsState,
   triggers,
   files,
   canRun,
@@ -52,6 +60,7 @@ export function RoutineOverviewTab({
   workspaceId: string
   depth: DetailDepth
   records: PipelineRunRecord[]
+  recordsState?: RoutineRecordsState
   triggers: TriggerRow[]
   files: { path: string; language: string }[]
   canRun: boolean
@@ -164,8 +173,15 @@ export function RoutineOverviewTab({
                 <ChevronRight className="h-3 w-3" aria-hidden />
               </Link>
             </div>
-            {records.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No runs yet.</p>
+            {records.length === 0 && recordsState?.error ? (
+              <p role="alert" className="text-xs text-destructive">
+                The runs could not load.{" "}
+                <button type="button" className="underline coarse:min-h-[44px]" onClick={recordsState.onRetry}>
+                  Retry
+                </button>
+              </p>
+            ) : records.length === 0 ? (
+              <p className="text-xs text-muted-foreground">{recordsState?.loading ? "Loading runs…" : "No runs yet."}</p>
             ) : (
               <RoutineRunsQuietList runs={records} showRoutine={false} label="Runs" limit={8} onOpenRun={(_slug, id) => onOpenRun(id)} />
             )}

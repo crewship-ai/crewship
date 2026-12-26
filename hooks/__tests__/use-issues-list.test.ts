@@ -195,6 +195,20 @@ describe("useIssuesList", () => {
     expect(retryUrl).toContain("offset=1")
   })
 
+  it("a refresh answered without a list keeps the rows; another question does not", async () => {
+    vi.mocked(apiFetch)
+      .mockResolvedValueOnce(jsonResponse(200, [issue("i1")], { "X-Total-Count": "1", "X-Has-More": "false" }))
+      .mockResolvedValue(jsonResponse(200, {}))
+    const { result, rerender } = renderHook(({ search }) => useIssuesList("ws-1", { search }), { initialProps: { search: "" } })
+    await waitFor(() => expect(result.current.issues).toHaveLength(1))
+    await act(async () => { await result.current.refetch() })
+    expect(result.current.error?.kind).toBe("unknown")
+    expect(result.current.issues.map((i) => i.id)).toEqual(["i1"])
+    rerender({ search: "other" })
+    await waitFor(() => expect(result.current.issues).toEqual([]))
+    expect(result.current.error?.kind).toBe("unknown")
+  })
+
   it("refetch clears a previous error once the request succeeds", async () => {
     vi.mocked(apiFetch)
       .mockResolvedValueOnce(jsonResponse(403, { error: "unrecognized agent token" }))

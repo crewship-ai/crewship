@@ -23,6 +23,7 @@
 
 import * as React from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 
 /** How many crews we will interrogate. The API is one call per crew and the
  *  instance runs a 120/min limiter, so a very large workspace reports on its
@@ -151,7 +152,9 @@ export function useCredentialReadiness(workspaceId: string | null): CredentialRe
                 `?workspace_id=${encodeURIComponent(workspaceId)}`,
             )
             if (!res.ok) return null
-            return { crew, body: (await res.json()) as ReadinessBody }
+            const body = (await res.json()) as ReadinessBody
+            listAnswer(body, "credential readiness", "gaps") // any other shape: this crew was not checked
+            return { crew, body }
           } catch {
             return null
           }

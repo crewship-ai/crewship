@@ -1,7 +1,8 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { useRouter, useSearchParams } from "next/navigation"
+import { useSearchParams } from "next/navigation"
+import { guardNavigation, useGuardedRouter as useRouter } from "@/hooks/use-navigation-guard"
 import { CircleDot, FolderKanban, Plus, X } from "lucide-react"
 
 import { apiFetch } from "@/lib/api-fetch"
@@ -182,9 +183,8 @@ export function OrchestrationLayout({ crews, workspaceId, onRefresh, loadError =
       ? { kind: "saved", id: savedViewId }
       : { kind: "quick", id: quick }
 
-  const select = useCallback(
+  const show = useCallback(
     (s: IssuesPanelSelection) => {
-      closePanelSheet()
       if (s.kind === "project") {
         setSelectedProjectId(s.id)
         return
@@ -210,7 +210,16 @@ export function OrchestrationLayout({ crews, workspaceId, onRefresh, loadError =
       setSearch(applied.search)
       if (view.view_type === "board" || view.view_type === "list") setViewMode(view.view_type)
     },
-    [closePanelSheet, setSelectedProjectId, selectedProjectId, handleProjectClose, savedViewId, savedViews, setFilters, setViewMode],
+    [setSelectedProjectId, selectedProjectId, handleProjectClose, savedViewId, savedViews, setFilters, setViewMode],
+  )
+  // The open project's unsaved edits go with it, so another choice asks first.
+  const select = useCallback(
+    (s: IssuesPanelSelection) => {
+      closePanelSheet()
+      if (selectedProjectId && !(s.kind === "project" && s.id === selectedProjectId)) guardNavigation(() => show(s))
+      else show(s)
+    },
+    [closePanelSheet, selectedProjectId, show],
   )
 
   /* -------------------------------------------------------------- data */
@@ -398,7 +407,7 @@ export function OrchestrationLayout({ crews, workspaceId, onRefresh, loadError =
   ) : selectedProjectId ? (
     <>
       <SubBarPrimary icon={Plus} title="C" aria-keyshortcuts="c" onClick={() => setShowCreateIssue(true)}>New issue</SubBarPrimary>
-      <SubBarIconButton icon={X} aria-label="Close project" onClick={handleProjectClose} />
+      <SubBarIconButton icon={X} aria-label="Close project" onClick={() => guardNavigation(handleProjectClose)} />
     </>
   ) : (
     <>

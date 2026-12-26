@@ -1,4 +1,6 @@
 import type { PersistStorage, StorageValue } from "zustand/middleware"
+import { CLIENT_MESSAGE_ID_REUSE_MS } from "@/lib/chat-v5-api"
+import { randomUUIDv4 } from "@/lib/random-id"
 import { toast } from "@/lib/toast"
 import type { DraftPageContext } from "@/stores/composer-store"
 
@@ -26,15 +28,58 @@ export interface PersistedComposer {
 
 const EMPTY: PersistedComposer = { modelId: null, drafts: {}, pageContexts: {} }
 
-function read(name: string): { value: PersistedComposer; version?: number } | null {
+type DraftIds = Record<string, [string, number]>
+
+function read(name: string): { value: PersistedComposer; version?: number; ids?: DraftIds } | null {
   try {
     const raw = localStorage.getItem(name)
-    const parsed = raw ? JSON.parse(raw) as StorageValue<Partial<PersistedComposer>> : null
+    const parsed = raw ? JSON.parse(raw) as StorageValue<Partial<PersistedComposer>> & { ids?: DraftIds } : null
     if (!parsed?.state) return null
-    return { value: { modelId: parsed.state.modelId ?? null, drafts: parsed.state.drafts ?? {}, pageContexts: parsed.state.pageContexts ?? {} }, version: parsed.version }
+    return { value: { modelId: parsed.state.modelId ?? null, drafts: parsed.state.drafts ?? {}, pageContexts: parsed.state.pageContexts ?? {} }, version: parsed.version, ids: parsed.ids }
   } catch {
     return null
   }
+}
+
+// Reserve the send id with the words, while they still fit. Only a change to
+// this draft starts a new attempt. Holding its text after Send keeps the id.
+function write(name: string, state: PersistedComposer, prior: ReturnType<typeof read>, version?: number) {
+  const kept: DraftIds = {}, ids: DraftIds = {}
+  for (const [key, text] of Object.entries(state.drafts)) {
+    if (!text || !key.startsWith('["user",')) continue
+    const id = prior?.ids?.[key]
+    if (id && prior?.value.drafts[key]?.trim() === text.trim()) kept[key] = ids[key] = id
+    else ids[key] = [randomUUIDv4(), Date.now()]
+  }
+  const save = (attempts: DraftIds) => localStorage.setItem(name, JSON.stringify({
+    state, version, ids: Object.keys(attempts).length ? attempts : undefined,
+  }))
+  try { save(ids) } catch (error) {
+    // Never trade an existing id for extra space in a longer draft.
+    if (Object.keys(ids).some((key) => prior?.ids?.[key] && !kept[key])) throw error
+    // At the quota boundary the text itself may still fit.
+    save(kept)
+  }
+}
+
+export function storedDraftId(name: string, key: string, text: string) {
+  const stored = read(name)
+  if (!stored) return undefined
+  const saved = stored.value.drafts[key]
+  if (typeof saved !== "string" || saved.trim() !== text.trim()) return undefined
+  const attempt = stored.ids?.[key]
+  const now = Date.now()
+  if (Array.isArray(attempt) && typeof attempt[0] === "string" && attempt[0] &&
+      Number.isFinite(attempt[1]) && now - attempt[1] <= CLIENT_MESSAGE_ID_REUSE_MS) return attempt[0]
+
+  // Renew in the shared record so the next tab sends under the same id.
+  // Replacing an expired id usually fits even when storage is full.
+  const id = randomUUIDv4()
+  const ids = Object.fromEntries([...Object.entries(stored.ids ?? {}), [key, [id, now]]])
+  try {
+    localStorage.setItem(name, JSON.stringify({ state: stored.value, version: stored.version, ids }))
+    return id
+  } catch { return null }
 }
 
 /** `onto` with every key that differs between `from` and `to` set as in `to`. */
@@ -79,8 +124,7 @@ export function createComposerPersistence() {
     return { drafts: next, added }
   }
   /** The stored record as the boxes show it. */
-  const readBoxes = (name: string) => {
-    const stored = read(name)
+  const readBoxes = (name: string, stored = read(name)) => {
     if (!stored || !written.size) return stored
     const drafts = { ...stored.value.drafts }
     for (const [key, front] of written) {
@@ -96,7 +140,7 @@ export function createComposerPersistence() {
    * the ones that are stored already, which always fits.
    */
   const writeWithoutBoxes = (name: string, state: PersistedComposer): void => {
-    const raw = read(name), boxes = readBoxes(name)
+    const raw = read(name), boxes = readBoxes(name, raw)
     if (!raw || !boxes) return
     const drafts = { ...boxes.value.drafts }
     for (const { key, text } of released) {
@@ -107,7 +151,7 @@ export function createComposerPersistence() {
     for (const may of [() => true, (h: { key: string; text: string }) => !!raw.value.drafts[h.key]?.includes(h.text)]) {
       const next = withHeld(drafts, may)
       try {
-        localStorage.setItem(name, JSON.stringify({ state: { ...raw.value, drafts: next.drafts }, version: raw.version }))
+        write(name, { ...raw.value, drafts: next.drafts }, raw, raw.version)
         written = next.added
         released = []
         return
@@ -124,11 +168,12 @@ export function createComposerPersistence() {
     },
     setItem: (name, { state, version }) => {
       try {
-        const stored = readBoxes(name)?.value
+        const raw = read(name)
+        const stored = readBoxes(name, raw)?.value
         // No record (cleared, or unreadable): this tab's copy is all there is.
         const boxes = stored ? rebase(base, state, stored) : state
         const { drafts, added } = withHeld(boxes.drafts)
-        localStorage.setItem(name, JSON.stringify({ state: { ...boxes, drafts }, version }))
+        write(name, { ...boxes, drafts }, raw, version)
         base = state
         written = added
         released = []

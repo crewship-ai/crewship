@@ -2,7 +2,7 @@
 
 import { useMemo } from "react"
 import { AlertTriangle, Bot, CheckCircle2, Copy, ExternalLink, Inbox, Layers, MessageSquare, MoreHorizontal, Plus, Repeat, Star, User, UserRound } from "lucide-react"
-import { useRouter } from "next/navigation"
+import { useGuardedRouter as useRouter } from "@/hooks/use-navigation-guard"
 
 import { cn } from "@/lib/utils"
 import { toast } from "@/lib/toast"

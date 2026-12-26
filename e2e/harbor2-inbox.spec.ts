@@ -1,10 +1,11 @@
-import { test, expect, request as plwRequest, type Page } from "@playwright/test"
+import { test, expect, request as plwRequest, type APIResponse, type Page, type Response } from "@playwright/test"
 
 // Harbor 2 Inbox acceptance (#3385): the panel beside the detail on desktop
 // and tablet, list → detail → back on a phone, the Overview when nothing is
 // open, the keys, and the Dashboard's ?attention= links. Runs against seeded
 // demo data (crew reset); a check that needs a kind the seed lacks skips with
-// a reason instead of passing vacuously.
+// a reason instead of passing vacuously, and only once the server confirmed
+// the lack (openRows).
 
 const PINNED = { crewship_sidebar_mode: "pinned", "crewship-appearance-sync": "0" }
 
@@ -17,6 +18,47 @@ async function seed(page: Page) {
 const panel = (page: Page) => page.locator("[data-slot=secondary-panel][data-panel-id=inbox]")
 const rows = (page: Page) => panel(page).getByTestId("inbox-row")
 
+interface ServerRow { id: string; kind: string; blocking?: boolean }
+
+/**
+ * Open an Inbox list and wait until it is read. Returns how many rows it shows
+ * and what the server holds for the same `query`. When the list is shorter than
+ * the check needs, the server must have no more than that either: a failed
+ * source, an answer that is no list, or rows the page lost fail the test
+ * instead of skipping it.
+ */
+async function openRows(page: Page, path: string, query: string, need = 1) {
+  const answers = new Map<string, Response>()
+  const read = (r: Response) => {
+    const source = /^\/api\/v1\/(inbox|approvals|missions)$/.exec(new URL(r.url()).pathname)?.[1]
+    if (source && !answers.has(source)) answers.set(source, r)
+  }
+  page.on("response", read)
+  await page.goto(path)
+  await expect.poll(() => [...answers.keys()].sort(), "every source of the inbox answers").toEqual(["approvals", "inbox", "missions"])
+  page.off("response", read)
+  const list = async (r: Response | APIResponse, what: string) => {
+    expect(r.status(), `reading ${what}`).toBe(200)
+    const body = await r.json()
+    const found = what === "missions" ? body : body?.rows
+    expect(found === null || Array.isArray(found), `${what}: the answer carries a list, or null`).toBe(true)
+    const items = (found ?? []) as ServerRow[]
+    // Only the inbox rows are read below; the other sources are asked for a list and nothing more.
+    if (what === "inbox") expect(items.every((r) => typeof r?.id === "string" && typeof r.kind === "string"), "every inbox row has an id and a kind").toBe(true)
+    return items
+  }
+  for (const [source, answer] of answers) await list(answer, source)
+
+  const none = panel(page).getByText(/^(Nothing waits for you|No updates|Nothing matches these filters)\./)
+  await expect(rows(page).first().or(none)).toBeVisible()
+  await expect(page.getByText("This inbox may be incomplete")).toHaveCount(0)
+  const workspace = new URL(answers.get("inbox")!.url()).searchParams.get("workspace_id")!
+  const server = await list(await page.request.get(`/api/v1/inbox?workspace_id=${encodeURIComponent(workspace)}&${query}`), "inbox")
+  const shown = await rows(page).count()
+  if (shown < need) expect(server.length, "rows the server has and the page does not show").toBeLessThanOrEqual(shown)
+  return { shown, server }
+}
+
 test.describe("desktop 1440", () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
@@ -28,10 +70,10 @@ test.describe("desktop 1440", () => {
     await expect(page.getByRole("main", { name: "Inbox detail" })).toBeVisible()
   })
 
-  test("/inbox on 1440 shows Your inbox, at a glance", async ({ page }) => {
+  test("/inbox on 1440 opens nothing by itself and says so", async ({ page }) => {
     await seed(page)
     await page.goto("/inbox")
-    await expect(page.getByRole("heading", { level: 1, name: "Your inbox, at a glance" }).or(page.getByRole("heading", { name: "Nothing waits for you" }))).toBeVisible()
+    await expect(page.getByTestId("inbox-nothing-open").or(page.getByRole("heading", { name: "Nothing waits for you" }))).toBeVisible()
     // Nothing was opened for the reader: no decision block in the pane.
     await expect(page.getByTestId("decision-card")).toHaveCount(0)
   })
@@ -39,20 +81,20 @@ test.describe("desktop 1440", () => {
   test("key 1 opens To handle", async ({ page }) => {
     await seed(page)
     await page.goto("/inbox?view=updates")
-    await expect(panel(page).getByRole("tab", { name: /Updates/ })).toHaveAttribute("aria-selected", "true")
+    // A space opens as the panel's list; its name is the list's heading.
+    await expect(panel(page).getByRole("heading", { name: "Updates" })).toBeVisible()
     // A key pressed before the page has hydrated goes nowhere; press again
     // until the handler is there (1 is idempotent).
     await expect(async () => {
       await page.locator("body").press("1")
       await expect(page).toHaveURL(/view=action/, { timeout: 1000 })
     }).toPass()
-    await expect(panel(page).getByRole("tab", { name: /To handle/ })).toHaveAttribute("aria-selected", "true")
+    await expect(panel(page).getByRole("heading", { name: "To handle" })).toBeVisible()
   })
 
   test("J/K moves selection and updates 4 / 16", async ({ page }) => {
     await seed(page)
-    await page.goto("/inbox")
-    const count = await rows(page).count()
+    const { shown: count } = await openRows(page, "/inbox?view=action", "space=action", 2)
     test.skip(count < 2, "needs at least two rows in To handle")
     await page.locator("body").press("j")
     await expect(page.getByText(new RegExp(`^1 / ${count}$`))).toBeVisible()
@@ -64,20 +106,21 @@ test.describe("desktop 1440", () => {
 
   test("E archives a read update", async ({ page }) => {
     await seed(page)
-    await page.goto("/inbox?view=updates")
-    const before = await rows(page).count()
-    test.skip(before === 0, "needs an update to archive")
-    await rows(page).first().click()
-    const archive = page.getByRole("button", { name: "Archive (E)" })
-    test.skip(await archive.isDisabled(), "first update is source-managed")
+    const { shown, server } = await openRows(page, "/inbox?view=updates", "space=updates")
+    test.skip(shown === 0, "needs an update to archive")
+    // An escalation, a waitpoint or a blocking row leaves only through its source.
+    const own = server.find((r) => r.kind !== "escalation" && r.kind !== "waitpoint" && !r.blocking)
+    test.skip(!own, "every update is source-managed")
+    await page.goto(`/inbox?item=${encodeURIComponent(own!.id)}`)
+    await expect(page.getByRole("button", { name: "Archive (E)" })).toBeEnabled()
     await page.locator("body").press("e")
     await expect(page.getByTestId("inbox-receipt")).toContainText("Archived")
   })
 
   test("⌘↵ sends answer for run_needs_human", async ({ page }) => {
     await seed(page)
-    await page.goto("/inbox?kind=run_needs_human")
-    test.skip((await rows(page).count()) === 0, "seed has no run_needs_human card")
+    const { shown } = await openRows(page, "/inbox?kind=run_needs_human", "kind=run_needs_human&state=active")
+    test.skip(shown === 0, "seed has no run_needs_human card")
     await rows(page).first().click()
     await page.getByRole("button", { name: "Answer" }).click()
     await page.getByRole("textbox", { name: "Your answer" }).fill("Keep the 3-seat limit vague until legal approves.")
@@ -119,8 +162,8 @@ test.describe("wide 1600", () => {
 
   test("wide 1600 shows ib-rail with Earlier from", async ({ page }) => {
     await seed(page)
-    await page.goto("/inbox")
-    test.skip((await rows(page).count()) === 0, "needs a row to open")
+    const { shown } = await openRows(page, "/inbox", "state=active")
+    test.skip(shown === 0, "needs a row to open")
     await rows(page).first().click()
     await expect(page.getByTestId("inbox-rail")).toBeVisible()
   })
@@ -150,12 +193,12 @@ test.describe("phone 390", () => {
 
   test("phone 390 list → detail → back", async ({ page }) => {
     await seed(page)
-    await page.goto("/inbox")
+    const { shown } = await openRows(page, "/inbox", "state=active")
     const list = page.locator("[data-slot=secondary-panel][data-phone=inline]")
     await expect(list).toBeVisible()
     await expect(page.getByRole("main", { name: "Inbox detail" })).toHaveCount(0)
     const first = list.getByTestId("inbox-row").first()
-    test.skip((await first.count()) === 0, "needs a row to open")
+    test.skip(shown === 0, "needs a row to open")
     await first.click()
     await expect(page.getByRole("main", { name: "Inbox detail" })).toBeVisible()
     await page.getByRole("button", { name: "Back to inbox" }).click()
@@ -406,26 +449,32 @@ test.describe("v67 parity", () => {
       await expect(panel(page).getByRole("group", { name: "Filter inbox" }).getByRole("button", { name: /^Sort/ })).toBeVisible()
     })
 
-    test("Overview: 13 px semibold tile titles, hints not clipped, 28 px card tiles", async ({ page }) => {
+    test("nothing open: the list says what waits, and the pane how to go on", async ({ page }) => {
       await seed(page)
-      // The Overview needs something to handle; an empty inbox shows its
-      // empty state instead (the nightly seed has none).
+      // An empty inbox shows its empty state instead (the nightly seed has none).
       await serveFeed(page, { inbox: [WAITING] })
       await page.goto("/inbox")
-      const overview = page.getByTestId("inbox-overview")
-      await expect(overview).toBeVisible()
-      const tile = overview.getByRole("button", { name: /^Decision: / })
-      const title = await tile.locator("b").evaluate((el) => getComputedStyle(el).fontSize + "/" + getComputedStyle(el).fontWeight)
-      expect(title).toBe("13px/600")
-      const clipped = await tile.locator("small").evaluate((el) => el.scrollWidth > el.clientWidth)
-      expect(clipped).toBe(false)
-      expect(Math.round((await overview.locator("section .icon-tile").first().boundingBox())!.width)).toBe(28)
+      const pane = page.getByTestId("inbox-nothing-open")
+      await expect(pane).toBeVisible()
+      // Both lines are read whole, not clipped.
+      for (const line of await pane.locator("p").all()) expect(await line.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(false)
+      await expect(panel(page).getByText("Decision required")).toBeVisible()
+      await expect(rows(page)).toHaveCount(1)
+      await expect(rows(page).first()).toContainText("Scout needs a Linear token")
+      await rows(page).first().click()
+      await expect(pane).toHaveCount(0)
+      // One level up, the spaces and the same decision under "Needs you first".
+      await panel(page).getByRole("button", { name: "Back to Inbox" }).click()
+      await expect(panel(page).getByText("Needs you first")).toBeVisible()
+      await expect(rows(page).first()).toContainText("Scout needs a Linear token")
     })
 
     test("counts in the space switcher are sans tabular", async ({ page }) => {
       await seed(page)
-      await page.goto("/inbox")
-      const count = panel(page).getByRole("tab", { name: /To handle/ }).locator("span").last()
+      // A space with nothing in it shows no count.
+      await serveFeed(page, { inbox: [WAITING] })
+      await page.goto("/inbox?view=root")
+      const count = panel(page).getByRole("tab", { name: /To handle/ }).getByText("1 open", { exact: true })
       const font = await count.evaluate((el) => getComputedStyle(el).fontFamily + "|" + getComputedStyle(el).fontVariantNumeric)
       expect(font).not.toMatch(/mono/i)
       expect(font).toContain("tabular-nums")
@@ -455,8 +504,10 @@ test.describe("v67 parity", () => {
       await seed(page)
       await page.goto("/")
       await page.getByTestId("activity-trigger").click()
-      const box = (await page.getByTestId("activity-popover").boundingBox())!
-      expect(Math.round(box.width)).toBe(480)
+      const popover = page.getByTestId("activity-popover")
+      // It grows into place: measure it once it stands.
+      await expect.poll(async () => Math.round((await popover.boundingBox())!.width)).toBe(480)
+      const box = (await popover.boundingBox())!
       expect(box.x).toBeGreaterThanOrEqual(0)
       expect(box.x + box.width).toBeLessThanOrEqual(1024)
     })

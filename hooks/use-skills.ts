@@ -3,6 +3,7 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import { createdUnseen, readAnswer, savedUnseen, UnconfirmedWrite } from "@/lib/uncertain-write"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import type {
@@ -56,7 +57,7 @@ export function useSkillsList(workspaceId: string | null | undefined) {
   return useQuery({
     queryKey: skillsKeys.list(workspaceId ?? ""),
     enabled: !!workspaceId,
-    queryFn: ({ signal }) => getJSON<SkillRow[]>(`/api/v1/skills?${ws(workspaceId!)}`, signal).then((r) => r ?? []),
+    queryFn: ({ signal }) => getJSON<unknown>(`/api/v1/skills?${ws(workspaceId!)}`, signal).then((r) => listAnswer<SkillRow>(r, "skills")),
   })
 }
 
@@ -76,7 +77,7 @@ export function useSkillsAgents(workspaceId: string | null | undefined) {
   return useQuery({
     queryKey: skillsKeys.agents(workspaceId ?? ""),
     enabled: !!workspaceId,
-    queryFn: ({ signal }) => getJSON<SkillsAgent[]>(`/api/v1/agents?${ws(workspaceId!)}`, signal).then((r) => r ?? []),
+    queryFn: ({ signal }) => getJSON<unknown>(`/api/v1/agents?${ws(workspaceId!)}`, signal).then((r) => listAnswer<SkillsAgent>(r, "agents")),
   })
 }
 
@@ -84,7 +85,7 @@ export function useSkillsCrews(workspaceId: string | null | undefined) {
   return useQuery({
     queryKey: skillsKeys.crews(workspaceId ?? ""),
     enabled: !!workspaceId,
-    queryFn: ({ signal }) => getJSON<SkillsCrew[]>(`/api/v1/crews?${ws(workspaceId!)}`, signal).then((r) => r ?? []),
+    queryFn: ({ signal }) => getJSON<unknown>(`/api/v1/crews?${ws(workspaceId!)}`, signal).then((r) => listAnswer<SkillsCrew>(r, "crews")),
   })
 }
 

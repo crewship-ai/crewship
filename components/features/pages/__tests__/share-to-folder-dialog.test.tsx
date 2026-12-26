@@ -29,7 +29,7 @@ beforeEach(() => {
       return failing[id] ? Response.json({ error: "nope" }, { status: failing[id] }) : Response.json({ page: { id } })
     }
     if (/\/acl/.test(url)) return typeof acl === "function" ? acl() : acl
-    return Response.json([folder])
+    return Response.json({ folders: [folder] })
   })
 })
 afterEach(cleanup)

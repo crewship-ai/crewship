@@ -61,3 +61,49 @@ export function registerHistoryNavigationGuard(guard: HistoryGuard): () => void 
   window.addEventListener("popstate", onPop, true)
   return () => window.removeEventListener("popstate", onPop, true)
 }
+
+const HISTORY_INDEX_KEY = "__crewshipHistoryIndex"
+
+/**
+ * Put `ask` in front of Back and Forward, for as long as it is registered.
+ *
+ * `ask(retry)` answers true to let the traversal go, or false to hold it and
+ * call `retry` later, once the person agreed. `pass` lives with the caller, so
+ * a repeated traversal is let through even when the guard was registered anew.
+ *
+ * `placeKeys` are the query parameters that name what is being edited: moving
+ * between addresses of this path that agree on all of them keeps the edits, so
+ * nothing is asked. Without it the whole query has to be the same. A fragment
+ * or an overlay's own entry at the same address always goes.
+ */
+export function guardTraversal(
+  ask: (retry: () => void) => boolean,
+  pass: { current: boolean },
+  placeKeys?: readonly string[],
+): () => void {
+  let from = new URL(window.location.href)
+  return registerHistoryNavigationGuard((event) => {
+    const to = new URL(window.location.href)
+    const same = to.pathname === from.pathname && (placeKeys
+      ? placeKeys.every((key) => to.searchParams.get(key) === from.searchParams.get(key))
+      : to.search === from.search)
+    if (same) {
+      from = to
+      return true
+    }
+    if (pass.current) {
+      pass.current = false
+      return true
+    }
+    const target = (event.state as Record<string, unknown> | null)?.[HISTORY_INDEX_KEY]
+    // The early dispatcher returns to this existing history entry and
+    // suppresses the compensating popstate, preserving Forward history.
+    // The retry then repeats the same traversal from wherever the editor is.
+    return ask(() => {
+      const now = (window.history.state as Record<string, unknown> | null)?.[HISTORY_INDEX_KEY]
+      pass.current = true
+      if (Number.isInteger(target) && Number.isInteger(now)) window.history.go((target as number) - (now as number))
+      else window.history.back()
+    })
+  })
+}

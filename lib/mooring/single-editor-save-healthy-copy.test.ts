@@ -4,7 +4,7 @@
 import { webcrypto } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { NativeDraft } from "./native-draft"
-import { createSingleEditorSave, LOCAL_CAPTURE_MS, MAX_UNCOPIED_MS, NativeSaveError, SLOWER_CAPTURE_MS, SLOWER_MAX_UNCOPIED_MS, STORAGE_RETRY_MS, COPY_WAIT_MS, type NativeSaveRequest, type NativeSaveState } from "./single-editor-save"
+import { createSingleEditorSave, LOCAL_CAPTURE_MS, MAX_UNCOPIED_MS, NativeSaveError, SLOWER_CAPTURE_MS, SLOWER_MAX_UNCOPIED_MS, SLOW_MAX_UNCOPIED_MS, STORAGE_RETRY_MS, COPY_WAIT_MS, type NativeSaveRequest, type NativeSaveState } from "./single-editor-save"
 
 const SHEET_IDLE_MS = 10_000, WORD_IDLE_MS = 300
 // A workbook file starts as a ZIP does.
@@ -211,7 +211,7 @@ describe("how often, by how long the editor stands still for an export", () => {
     await s.controller.close()
   })
 
-  it("more than a second: not at all while saving works", async () => {
+  it("more than a second: the save carries it, when there is a pause for one", async () => {
     const s = open({ exportMs: 1500 })
     s.type("A2")
     await wait(LOCAL_CAPTURE_MS + 1500)
@@ -226,6 +226,60 @@ describe("how often, by how long the editor stands still for an export", () => {
     s.type("A4")
     await wait(LOCAL_CAPTURE_MS + 20)
     expect(s.left()).toBe("A1,A2,A3,A4")
+    await s.controller.close()
+  })
+
+  it("more than a second, without a pause for a save: at the limit, again and again, and the save still waits", async () => {
+    const s = open({ exportMs: 1500 })
+    s.type("A2")
+    await wait(SHEET_IDLE_MS + 1500)
+    expect([s.sent.length, s.captures()]).toEqual([1, 2])
+    /** Another cell every two seconds. */
+    const edit = async (ms: number) => { for (let passed = 0; passed < ms; passed += 2000) { s.type(`B${passed}`); await wait(2000) } }
+    await edit(SLOW_MAX_UNCOPIED_MS - 2000)
+    expect([s.left(), s.captures()], "not yet").toEqual([undefined, 2])
+    await edit(6000)
+    const first = s.left()!
+    expect(first.split(",").length, "a crash now takes only the last edits").toBeGreaterThan(14)
+    await edit(SLOW_MAX_UNCOPIED_MS + 2000)
+    expect(s.left()!.length).toBeGreaterThan(first.length + 14 * 4)
+    expect([s.sent.length, s.captures()], "a copy for each limit, no save").toEqual([1, 4])
+    await wait(SHEET_IDLE_MS + 1500)
+    expect(dec(s.sent.at(-1)!.bytes)).toBe(s.text())
+    expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+    expect(s.left()).toBeUndefined()
+    await s.controller.close()
+  })
+
+  it("the limit grows with the export: copying takes a twentieth of the time at most", async () => {
+    const s = open({ exportMs: 5000 })
+    s.type("A2")
+    await wait(SHEET_IDLE_MS + 5000)
+    expect([s.sent.length, s.captures()]).toEqual([1, 2])
+    await s.keepTyping(99_000)
+    expect(s.captures()).toBe(2)
+    await s.keepTyping(7000)
+    expect(s.captures()).toBe(3)
+    expect(s.left()?.length).toBeGreaterThan(400)
+    await s.controller.close()
+  })
+
+  it("a slow document typed in without a pause is copied within the limit offline too", async () => {
+    const s = open({ size: 9 << 20, exportMs: 1500 })
+    s.controller.setOffline(true)
+    await s.keepTyping(SLOW_MAX_UNCOPIED_MS + 2000)
+    expect(s.left()?.length).toBeGreaterThan(100)
+    await s.controller.close()
+  })
+
+  it("when saving stops working, a slow document does not wait for that limit", async () => {
+    const s = open({ size: 9 << 20, exportMs: 1500 })
+    s.type("A2")
+    await wait(2000)
+    expect(s.captures()).toBe(0)
+    s.controller.setOffline(true)
+    await wait(1500)
+    expect(s.left()).toBe("A1,A2")
     await s.controller.close()
   })
 

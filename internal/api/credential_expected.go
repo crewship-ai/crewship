@@ -85,7 +85,7 @@ func comparableCredentialField(field string, value any) (string, bool) {
 			return "", false
 		}
 		if field == "tags" {
-			items = normaliseTags(items)
+			items = distinctTags(items)
 		}
 		slices.Sort(items)
 		// JSON, not a joined text: a tag may contain any separator.
@@ -147,8 +147,9 @@ func (e credentialExpected) changedElsewhere(ctx context.Context, tx *sql.Tx, cr
 	current := map[string]any{}
 	for field, from := range e {
 		now, _ := comparableCredentialField(field, stored[field])
-		// A date picker knows only the day.
-		if field == "token_expires_at" && len(from) == len(time.DateOnly) && strings.HasPrefix(now, from) {
+		// A date picker knows only the day, and takes it from the stored text:
+		// with an offset that can be another day than in UTC.
+		if field == "token_expires_at" && len(from) == len(time.DateOnly) && strings.HasPrefix(expires.String, from) {
 			continue
 		}
 		if now != from && now != writes[field] {

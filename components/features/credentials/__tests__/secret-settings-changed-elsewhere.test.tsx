@@ -67,6 +67,48 @@ describe("a secret changed elsewhere right before the save", () => {
     expect(sent(1)).toEqual({ tags: ["ops", "theirs", "mine"], expected: { tags: ["ops", "theirs"] } })
   })
 
+  const seven = ["t1", "t2", "t3", "t4", "t5", "t6", "t7"]
+  const over = "Remove 1 tag to save. A secret can have up to 8."
+  const saveButton = () => within(screen.getByRole("region", { name: "Unsaved changes" })).getByRole("button", { name: "Save" })
+
+  it.each([["still in the field", false], ["added", true]])("keeps all nine tags when both people added the eighth (%s), and saves after one is removed", async (_, added) => {
+    h.fetcher.mockResolvedValueOnce(conflict({ tags: [...seven, "theirs"] }))
+    render(ui({ tags: seven }))
+    type("Tags", "mine")
+    if (added) fireEvent.click(screen.getByRole("button", { name: "Add tag" }))
+    await save()
+    expect(screen.getByText(over)).toBeInTheDocument()
+    expect(saveButton()).toBeDisabled()
+    for (const t of [...seven, "theirs"]) expect(screen.getByText(t)).toBeInTheDocument()
+    if (added) expect(screen.getByText("mine")).toBeInTheDocument()
+    else expect(screen.getByLabelText("Tags")).toHaveValue("mine")
+    fireEvent.click(screen.getByRole("button", { name: "Remove tag t1" }))
+    expect(screen.queryByText(over)).toBeNull()
+    await save()
+    expect(sent(1)).toEqual({ tags: [...seven.slice(1), "theirs", "mine"], expected: { tags: [...seven, "theirs"] } })
+  })
+
+  it("keeps all nine tags after a refresh too", () => {
+    const view = render(ui({ tags: seven }))
+    type("Tags", "mine")
+    fireEvent.click(screen.getByRole("button", { name: "Add tag" }))
+    view.rerender(ui({ tags: [...seven, "theirs"] }))
+    for (const t of [...seven, "theirs", "mine"]) expect(screen.getByText(t)).toBeInTheDocument()
+    expect(screen.getByText(over)).toBeInTheDocument()
+    expect(saveButton()).toBeDisabled()
+  })
+
+  it("does not clear a tag that is too long, and says why it cannot be saved", () => {
+    show()
+    type("Tags", "x".repeat(33))
+    fireEvent.click(screen.getByRole("button", { name: "Add tag" }))
+    expect(screen.getByLabelText("Tags")).toHaveValue("x".repeat(33))
+    expect(screen.getByText(/A tag can have up to 32 characters/)).toBeInTheDocument()
+    expect(saveButton()).toBeDisabled()
+    type("Tags", "ž".repeat(32))
+    expect(saveButton()).toBeEnabled()
+  })
+
   it("does not take its own trimmed name for somebody else's", async () => {
     show()
     type("Name", "Mine ")

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
-import { useRouter } from "next/navigation"
+import { useGuardedRouter as useRouter } from "@/hooks/use-navigation-guard"
 import { toast } from "@/lib/toast"
 import { Brain, ChevronLeft, Clock, Lock, RotateCcw, Trash2 } from "lucide-react"
 

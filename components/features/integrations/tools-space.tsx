@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { PageEmpty, PageError, PageLoading, PageNoResults, PageNotFound } from "@/components/layout/page-state"
 import { SettingsCard, SettingsDangerCard, SettingsRow, SettingsSaveBar, SettingsSegmented } from "@/components/features/settings/shared"
+import { confirmAgentTools } from "@/hooks/use-agent-reach"
 import { apiFetch } from "@/lib/api-fetch"
 import { cn } from "@/lib/utils"
 import type { ComposioStatus } from "./composio-integrations"
@@ -465,6 +466,7 @@ export function AppAccountPage({
         const url = `/api/v1/integrations/composio/agents/${encodeURIComponent(agentId)}/bind?${q}`
         if (change.kind === "unbind") await send(`${url}&toolkit=${encodeURIComponent(change.toolkit)}`, { method: "DELETE" })
         else await send(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change.payload) })
+        confirmAgentTools(workspaceId, agentId, null)
         setApplied((m) => ({ ...m, [agentId]: level }))
         setDraft((d) => {
           const next = { ...d }

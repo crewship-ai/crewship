@@ -478,7 +478,7 @@ export function queuedSendFrame(sessionId: string, content: string, receiptId?: 
  * A different text, chat, or a confirmed send starts a new id.
  */
 export interface ClientMessageIds {
-  idFor(sessionId: string, content: string): string
+  idFor(sessionId: string, content: string, draftId?: string): string
   settle(id: string | undefined): void
   /** An unconfirmed message went back to the box: the same words keep its id. */
   adopt(sessionId: string, content: string, id: string, since?: number): void
@@ -488,13 +488,15 @@ export interface ClientMessageIds {
 
 /** An id is not given out again after this: the server remembers one for 30
  *  days, and a send may still be repeated for a day after it was made. */
-const CLIENT_MESSAGE_ID_REUSE_MS = 28 * 24 * 60 * 60 * 1000
+export const CLIENT_MESSAGE_ID_REUSE_MS = 28 * 24 * 60 * 60 * 1000
 
 export function createClientMessageIds(newId: () => string): ClientMessageIds {
   let current: { sessionId: string; content: string; id: string; since: number } | null = null
   return {
-    idFor(sessionId, content) {
-      if (!current || current.sessionId !== sessionId || current.content !== content || Date.now() - current.since > CLIENT_MESSAGE_ID_REUSE_MS) current = { sessionId, content, id: newId(), since: Date.now() }
+    idFor(sessionId, content, draftId) {
+      if (!current || current.sessionId !== sessionId || current.content !== content || Date.now() - current.since > CLIENT_MESSAGE_ID_REUSE_MS) {
+        current = { sessionId, content, id: draftId ?? newId(), since: Date.now() }
+      }
       return current.id
     },
     settle(id) {

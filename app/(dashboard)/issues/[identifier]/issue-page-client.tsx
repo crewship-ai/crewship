@@ -53,7 +53,7 @@ export function IssuePageClient() {
   // The issue's edits wait for one Save bar; Back asks while any wait. Another
   // issue starts afresh: what was loaded for the last one never answers for it.
   return (
-    <PageSaveProvider key={identifier ?? ""}>
+    <PageSaveProvider key={identifier ?? ""} placeKeys={[]}>
       <IssuePage />
     </PageSaveProvider>
   )
@@ -172,7 +172,7 @@ function IssuePage() {
                 workspaceId={workspaceId}
                 onChanged={() => setReloadKey((n) => n + 1)}
                 onDeleted={() => router.push(origin?.href.startsWith("/issues") ? origin.href : "/issues")}
-                onDuplicated={(next) => router.push(`/issues/${encodeURIComponent(next)}`)}
+                onDuplicated={(next) => go(`/issues/${encodeURIComponent(next)}`)}
               />
             )}
             {!isMobile && <SubBarIconButton icon={X} onClick={toList} aria-label="Back to list" title="Back to list" />}

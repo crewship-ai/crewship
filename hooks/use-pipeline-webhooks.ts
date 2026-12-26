@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import { toApiError } from "@/lib/api-error"
 import { createdUnseen, readAnswer, savedUnseen } from "@/lib/uncertain-write"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
@@ -104,9 +105,9 @@ export function usePipelineWebhooks(workspaceId: string | null | undefined) {
         setLoading(false)
         return
       }
-      const data: PipelineWebhook[] = await res.json()
+      const data: unknown = await res.json()
       if (ctrl.signal.aborted) return
-      setWebhooks(Array.isArray(data) ? data : [])
+      setWebhooks(listAnswer<PipelineWebhook>(data, "pipeline webhooks"))
     } catch (e) {
       if (ctrl.signal.aborted) return
       setError(e instanceof Error ? e.message : String(e))

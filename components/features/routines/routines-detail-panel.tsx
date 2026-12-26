@@ -58,7 +58,7 @@ import { RoutineApprovalBanner } from "@/components/features/routines/routine-ap
 import { RoutineActionsMenu } from "./routine-actions-menu"
 import { RoutineProposalAsk, type RoutineAskDefinition } from "./routine-proposal-ask"
 import type { PageSaveGuardRef } from "@/components/ui/page-save-bar"
-import { RoutinePage, type RoutinePageActionContext } from "./routine-page"
+import { RoutinePage, type RoutineDepthControl, type RoutinePageActionContext } from "./routine-page"
 import { RoutineLiveRunBanner } from "./routine-live-run-banner"
 import { RoutineDryRunReport, type DryRunResult } from "./routine-dry-run-report"
 import { isAgentless, type RoutineManifest } from "@/lib/routine-flow"
@@ -153,6 +153,8 @@ interface Props {
   /** The top bar's action slot; the page actions render there. */
   /** Put the page actions in the SubBar above (SubBarActions). */
   actionsInBar?: boolean
+  /** Simple or Full detail, owned by the layout whose panel lists the sections. */
+  depth?: RoutineDepthControl
   /** Opens another routine (a duplicate saved as a draft). */
   onOpenRoutine?: (slug: string) => void
 }
@@ -168,6 +170,7 @@ export function RoutinesDetailPanel({
   crewName,
   routines,
   actionsInBar,
+  depth,
   saveGuardRef,
   onRefreshFailed,
   onOpenRoutine,
@@ -221,7 +224,7 @@ export function RoutinesDetailPanel({
   // Live run records for THIS routine power the live-run banner under the
   // header. The hook already refreshes on pipeline.run.* WS events, so the
   // banner tracks run starts/finishes without polling.
-  const { records: runRecords, refresh: refreshRunRecords } = usePipelineRunRecords(
+  const { records: runRecords, loading: runRecordsLoading, error: runRecordsError, refresh: refreshRunRecords } = usePipelineRunRecords(
     workspaceSegment && routineSegment ? workspaceId : null,
     workspaceSegment && routineSegment ? slug : null,
   )
@@ -806,12 +809,14 @@ export function RoutinesDetailPanel({
             crewName={crewName}
             routines={routines}
             records={runRecords}
+            recordsState={{ loading: runRecordsLoading, error: runRecordsError, onRetry: () => void refreshRunRecords() }}
             lifecycle={lifecycle}
             canEdit={canEdit}
             canManage={permissions.manage}
             canRun={mayRun && !runGuard}
             actions={pageActions}
             actionsInBar={actionsInBar}
+            depthControl={depth}
             onChanged={() => {
               void fetchRoutine()
               onChanged()

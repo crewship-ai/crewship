@@ -22,6 +22,7 @@ import { formatDate } from "@/lib/time"
 import { toast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
 import { CHANGED_ELSEWHERE, changedElsewhereText, noticeAfterRefresh, readChangedElsewhere, visibleNotice } from "@/lib/changed-elsewhere"
+import { MAX_TAGS, tagsProblem, tagTooLong, withTypedTag } from "@/lib/credential-tags"
 import { uncertainWrite } from "@/lib/uncertain-write"
 import { rebase } from "@/hooks/use-late-edits"
 import type { CredentialCrewRef } from "@/hooks/use-credential-readiness"
@@ -192,13 +193,16 @@ function DetailsCard({
 
   // A tag still in the field counts as typed: Save keeps it (#2428).
   const pending = tagDraft.trim().toLowerCase()
-  const withPending = pending && !draft.tags.includes(pending) && draft.tags.length < 8 ? { ...draft, tags: [...draft.tags, pending] } : draft
+  const allTags = withTypedTag(draft.tags, tagDraft)
+  const withPending = allTags === draft.tags ? draft : { ...draft, tags: allTags }
   // Read here and not when saving: a newer value must not become the starting
   // one before its notice is shown.
   const base = settled.current.draft
   const patch = settingsPatch(credential, withPending, { isLogin, base })
   const count = Object.keys(patch).filter((k) => k !== "crew_ids").length
-  const valid = draft.name.trim().length > 0 && (draft.scope === "WORKSPACE" || draft.crewIds.length > 0)
+  // Two people can each add the last free tag: the merged list stays whole and the person picks what goes.
+  const tagsNote = patch.tags ? tagsProblem(allTags) : null
+  const valid = !tagsNote && draft.name.trim().length > 0 && (draft.scope === "WORKSPACE" || draft.crewIds.length > 0)
   const set = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }))
 
   const save = async () => {
@@ -257,9 +261,9 @@ function DetailsCard({
   usePageSave({ label: "Settings", count, canSave: valid, saving, save, discard: () => { setDraft(settled.current.draft); setTagDraft(""); setElsewhere({}) } })
 
   const addTag = () => {
-    const t = tagDraft.trim().toLowerCase()
-    if (!t || draft.tags.includes(t) || draft.tags.length >= 8) { setTagDraft(""); return }
-    set({ tags: [...draft.tags, t] })
+    // Too long: it stays in the field, where it can be shortened.
+    if (tagTooLong(tagDraft)) return
+    set({ tags: allTags })
     setTagDraft("")
   }
   const crews = Object.values(crewsById)
@@ -289,7 +293,7 @@ function DetailsCard({
           <Input id="secret-username" value={draft.username} disabled={ro} onChange={(e) => set({ username: e.target.value })} className="h-8 font-mono text-control" autoComplete="off" />
         </Row>
       )}
-      <Row label="Tags" hint={`${draft.tags.length} of 8`} htmlFor="secret-tag">
+      <Row label="Tags" hint={`${allTags.length} of ${MAX_TAGS}`} htmlFor="secret-tag" note={tagsNote}>
         <div className="flex flex-wrap items-center gap-1.5">
           {draft.tags.map((t) => (
             <span key={t} className="inline-flex items-center gap-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-label">
@@ -301,9 +305,9 @@ function DetailsCard({
               )}
             </span>
           ))}
-          {!ro && draft.tags.length < 8 && (
+          {!ro && (draft.tags.length < MAX_TAGS || tagDraft !== "") && (
             <span className="inline-flex items-center gap-1">
-              <Input id="secret-tag" list="secret-known-tags" value={tagDraft} placeholder="Add a tag" className="h-7 w-32 text-label"
+              <Input id="secret-tag" aria-invalid={tagsNote !== null || undefined} list="secret-known-tags" value={tagDraft} placeholder="Add a tag" className="h-7 w-32 text-label"
                 onChange={(e) => setTagDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addTag() } }} onBlur={() => { if (tagDraft.trim()) addTag() }} />
               <datalist id="secret-known-tags">{knownTags.map((t) => <option key={t} value={t} />)}</datalist>
               <Button type="button" size="icon-xs" variant="ghost" aria-label="Add tag" onClick={addTag}><Plus className="size-3.5" /></Button>

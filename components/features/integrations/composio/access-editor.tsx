@@ -4,7 +4,7 @@ import * as React from "react"
 import { Plug, Plus, Search, X } from "lucide-react"
 
 import { useWorkspace } from "@/hooks/use-workspace"
-import { useAgentFetch } from "@/hooks/use-agent-fetch"
+import { confirmAgentTools, useAgentReach } from "@/hooks/use-agent-reach"
 import { Button } from "@/components/ui/button"
 import {
   CreateSurface,
@@ -227,6 +227,13 @@ export function AccessEditor({
         const body = await r.json().catch(() => null)
         throw new Error(body?.detail || `Failed (${r.status})`)
       }
+      // Before the guard below: the change holds even when this editor has moved on.
+      const saved = (await r.json().catch(() => null)) as { apps?: Pick<AgentBinding, "toolkit" | "mode" | "endpoint">[] } | null
+      confirmAgentTools(
+        workspaceId,
+        agentId,
+        Array.isArray(saved?.apps) ? saved.apps.map((a) => ({ ...a, user_id: uid })) : null,
+      )
       if (generation === scopeGeneration.current) onSaved()
     } catch (e) {
       if (generation === scopeGeneration.current) {
@@ -633,21 +640,7 @@ export function AgentConnectorsCard({
   const ws = useWorkspace()
   const workspaceId = workspaceIdProp ?? ws.workspaceId
   const [editing, setEditing] = React.useState(false)
-  const [revision, setRevision] = React.useState(0)
-  const { data, loading } = useAgentFetch<AgentBinding[]>(
-    async (signal) => {
-      const r = await apiFetch(
-        agentBindingURL(workspaceId ?? "", agentId),
-        { signal },
-      )
-      if (!r.ok) throw new Error(`Access failed (${r.status})`)
-      const j = (await r.json()) as { bindings?: AgentBinding[] }
-      return j.bindings ?? []
-    },
-    [workspaceId, agentId, revision],
-    { enabled: !!workspaceId },
-  )
-  const bindings = data ?? []
+  const { toolkits: bindings, toolkitsKnown, toolkitsError, loading, refresh } = useAgentReach(workspaceId, agentId)
 
   const actsAs = bindings[0]?.user_id
 
@@ -670,8 +663,11 @@ export function AgentConnectorsCard({
       </div>
 
       <div className="mt-3">
-        {loading ? (
-          <TableSkeleton rows={1} />
+        {toolkitsError && (
+          <p role="alert" className="mb-2 text-sm text-destructive">{toolkitsError} <button type="button" className="underline" onClick={() => void refresh()}>Retry</button></p>
+        )}
+        {!toolkitsKnown && (loading || toolkitsError) ? (
+          loading && <TableSkeleton rows={1} />
         ) : bindings.length === 0 ? (
           <div className="text-[12px] text-muted-foreground">— no connector access —</div>
         ) : (
@@ -702,7 +698,6 @@ export function AgentConnectorsCard({
           onClose={() => setEditing(false)}
           onSaved={() => {
             setEditing(false)
-            setRevision((value) => value + 1)
           }}
         />
       )}

@@ -21,7 +21,7 @@ import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } f
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { ANSWER_WAIT_MS, answers, createUnconfirmedSends, MAX_RESEND_AGE_MS, RESEND_WINDOW_MS, type OtherCopy, type UnconfirmedSend, type UnconfirmedSends } from "@/lib/unconfirmed-sends"
-import { composerDraftKey, holdDraft, isDraftSaved, releaseDraft, useComposerStore } from "@/stores/composer-store"
+import { composerDraftKey, draftSendId, holdDraft, isDraftSaved, releaseDraft, useComposerStore } from "@/stores/composer-store"
 import { isNewerRevision, isStaleRevision, parseChatRunState, stopRestrictedRun, type ChatRunState, type ChatRunStatus } from "@/lib/chat-run-state"
 import { parseMessageQueued, parseMessageAccepted, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, CHAT_V5_SEND_OPT_INS, type ChatQueueState, type ModelRetry, CONTEXT_REPORT_EVENT, parseContextReport, type ContextReport, answerAgain, editLastMessage, newIdempotencyKey, createClientMessageIds, type ClientMessageIds, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
 
@@ -2785,7 +2785,9 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       // Forms and attached Sheets have their own confirmation and go back to
       // the person instead; everything else is retried under this id.
       const retried = !receiptId && !submissionId && !Array.isArray(metadata?.artifact_refs) && !!sendOptIns?.queue_if_busy
-      const clientMessageId = retried ? clientMessageIdsRef.current?.idFor(sessionId, sendKey(content.trim(), metadata)) : attempt?.clientId
+      const draft = retried && !hasSendMetadata(metadata) ? draftSendId(currentUserIdRef.current, sessionId, content) : undefined
+      if (draft === false) return false
+      const clientMessageId = retried ? clientMessageIdsRef.current?.idFor(sessionId, sendKey(content.trim(), metadata), draft) : attempt?.clientId
       let confirmation: Promise<boolean> | undefined
       if (submissionId) {
         confirmation = new Promise<boolean>((resolve, reject) => {
@@ -3564,7 +3566,9 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
   clientMessageIds.current ??= createClientMessageIds(uuid)
   const enqueue = useCallback((content: string) => {
     if (!content.trim()) return false
-    const id = clientMessageIds.current!.idFor(sessionRef.current, content)
+    const draft = draftSendId(unconfirmedRef.current?.userId, sessionRef.current, content)
+    if (draft === false) return false
+    const id = clientMessageIds.current!.idFor(sessionRef.current, content, draft)
     const frame = queuedSendFrame(sessionRef.current, content, id, id)
     const kept = unconfirmedRef.current
     if (!kept) return sendFrame(frame)

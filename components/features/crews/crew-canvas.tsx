@@ -5,6 +5,7 @@ import { toast } from "@/lib/toast"
 
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { PageSaveBar, PageSaveGuardBridge, PageSaveProvider, type PageSaveGuardRef } from "@/components/ui/page-save-bar"
+import { guardNavigation } from "@/hooks/use-navigation-guard"
 import { PageError, PageNotFound } from "@/components/layout/page-state"
 import { CrewIconPickerDialog } from "@/components/features/crews/crew-icon-picker-dialog"
 import { useAbilities } from "@/hooks/use-abilities"
@@ -307,7 +308,7 @@ export function CrewCanvas({
         onViewYaml={yaml.view}
         onDownloadYaml={() => void yaml.download()}
         onDelete={isAdmin ? () => setConfirmDelete(true) : undefined}
-        onCrew={tab !== "overview" ? () => onTabChange("overview") : undefined}
+        onCrew={tab !== "overview" ? () => guardNavigation(() => onTabChange("overview")) : undefined}
       />
       {yaml.dialog}
       <CanvasShell loading={false} error={null} notLoadedLabel="">
@@ -393,7 +394,7 @@ export function CrewCanvas({
               onOpenFiles={onOpenFiles}
               onContainersChanged={() => setTick((n) => n + 1)}
               patch={patch}
-              onSaved={() => { void fetchCrew(); onCrewChanged() }}
+              onSaved={() => { onCrewChanged(); return fetchCrew() }}
             />
           )}
           {tab === "memory" && (

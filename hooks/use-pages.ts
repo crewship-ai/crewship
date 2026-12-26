@@ -31,6 +31,7 @@ import { useCallback, useMemo, useRef } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { bareOrKeyedListAnswer } from "@/lib/list-answer"
 import { useSessionSafe } from "@/hooks/use-auth"
 import {
   useRealtimeChannelSafe,
@@ -1211,7 +1212,7 @@ export function usePageCatalogWindow(workspaceId: string | null | undefined, par
       let total = 0
       const body = await fetchJSON(`/api/v1/pages?${request.toString()}`, signal, "pages", () => qc.setQueryData(queryKey, { rows: [], total: 0 }),
         headers => { total = Math.max(0, Number.parseInt(headers.get("X-Total-Count") ?? "", 10) || 0) })
-      return { rows: normalizePageList(body), total }
+      return { rows: bareOrKeyedListAnswer<WirePage>(body, "pages", "pages", "rows", "items", "data"), total }
     },
     enabled: Boolean(workspaceId && humanId && params),
     gcTime: 0,
@@ -1251,7 +1252,7 @@ export function usePages(workspaceId: string | null | undefined, audience?: "per
       if (audience) params.set("audience", audience)
       for (const [key, value] of catalogParams(catalog)) params.set(key, value)
       const body = await fetchJSON(`/api/v1/pages?${params.toString()}`, signal, "pages", () => qc.setQueryData(queryKey, []))
-      return normalizePageList(body)
+      return bareOrKeyedListAnswer<WirePage>(body, "pages", "pages", "rows", "items", "data")
     },
     enabled: Boolean(workspaceId && humanId),
     gcTime: 0,

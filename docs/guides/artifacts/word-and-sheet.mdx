@@ -442,8 +442,10 @@ bytes without touching the document; see
 
 ## When the connection drops or the browser crashes
 
-Before every save, the editor keeps a copy of your draft in this browser. That
-copy is never uploaded or restored by itself, because the server version may
+Before every save, and while you keep typing, the editor keeps a copy of your
+draft in this browser. A crash then takes at most the last few seconds of work,
+or about half a minute in a large Sheet. In a very large one it can be longer,
+because making the copy pauses the editor. That copy is never uploaded or restored by itself, because the server version may
 have moved on.
 
 **While the editor is open.** If the connection drops, the server restarts, or

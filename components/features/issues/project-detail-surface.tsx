@@ -59,7 +59,7 @@ export function ProjectDetailSurface(props: Props) {
   const detail = <ProjectDetailDraft key={JSON.stringify([props.workspaceId, props.project.id])} {...props} />
   if (inPage) return detail
   return (
-    <PageSaveProvider>
+    <PageSaveProvider placeKeys={["project"]}>
       {detail}
       <PageSaveBar className="sticky left-auto mx-auto mb-4 w-fit translate-x-0" />
     </PageSaveProvider>

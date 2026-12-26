@@ -1,0 +1,1 @@
+- **An expiry stored with a time zone can be changed in the Vault again.** When its day differed from the day in UTC, every save was refused as changed elsewhere.

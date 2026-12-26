@@ -62,6 +62,7 @@ import {
 } from "@/lib/credentials/item-types"
 import { cn } from "@/lib/utils"
 import { ACCENT, type Accent } from "@/lib/concept-accents"
+import { tagsProblem, tagTooLong, withTypedTag } from "@/lib/credential-tags"
 import { BrandPicker } from "./brand-picker"
 import { ProviderKeyTest } from "./provider-key-test"
 import { CREDENTIAL_TIERS } from "./credential-form"
@@ -257,6 +258,7 @@ export function AddCredentialWizard({
   const [accountLabel, setAccountLabel] = React.useState("")
   const [tags, setTags] = React.useState<string[]>([])
   const [tagDraft, setTagDraft] = React.useState("")
+  const tagsNote = tagsProblem(withTypedTag(tags, tagDraft))
   const [provider, setProvider] = React.useState(initial?.provider ?? "NONE")
   const providerTouched = React.useRef(Boolean(initial?.provider))
   const [scope, setScope] = React.useState<"WORKSPACE" | "CREW" | "AGENT">("WORKSPACE")
@@ -476,6 +478,7 @@ export function AddCredentialWizard({
       setError("Give the credential a name — it identifies the account, not the env var.")
       return
     }
+    if (tagsNote) { setError(tagsNote); return }
     if (assignNow && scope === "AGENT" && agentIds.length === 0) { setError("Choose at least one agent."); return }
     if (assignNow && !isValidEnvVarName(slot.trim())) { setError("Use a valid variable name, for example GH_TOKEN."); return }
     if (assignNow && scope === "CREW" && crewIds.length === 0) {
@@ -522,7 +525,7 @@ export function AddCredentialWizard({
             {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ name: name.trim(), description: description.trim(), account_label: accountLabel.trim(), tags: Array.from(new Set([...tags, ...(tagDraft.trim() ? [tagDraft.trim().toLowerCase()] : [])])).slice(0, 8), scope: "WORKSPACE" }),
+              body: JSON.stringify({ name: name.trim(), description: description.trim(), account_label: accountLabel.trim(), tags: withTypedTag(tags, tagDraft), scope: "WORKSPACE" }),
             },
           )
           if (!pr.ok) problems.push(`account details and access (HTTP ${pr.status})`)
@@ -537,7 +540,7 @@ export function AddCredentialWizard({
           type: login ? providerLoginCredentialType(loginMode) : itemType.credentialType,
           provider,
           scope: "WORKSPACE",
-          tags: Array.from(new Set([...tags, ...(tagDraft.trim() ? [tagDraft.trim().toLowerCase()] : [])])).slice(0, 8),
+          tags: withTypedTag(tags, tagDraft),
         }
         if (login) {
           // Contract §10.2: PROVIDER_LOGIN with the mode as its own field and
@@ -705,6 +708,8 @@ export function AddCredentialWizard({
       document.getElementById(id)?.focus()
       return
     }
+    // Here, not at the last step: after a sign-in there is no way back to this field.
+    if (tagsNote) { document.getElementById("cred-tags")?.focus(); return }
     if (custom.some((field) => Boolean(field.key.trim()) !== Boolean(field.value.trim()))) { setError("Complete the name and value of each extra field, or remove the unused field."); return }
     const keys = [...itemType.extra.map((field) => field.key), ...custom.filter((field) => field.key.trim()).map((field) => field.key.trim())]
     if (new Set(keys).size !== keys.length) { setError("Each extra field needs a unique name."); return }
@@ -924,7 +929,7 @@ export function AddCredentialWizard({
                 {/* Tags stay on the create path: they drive the rail's Tag facet,
                     and a credential that can only be tagged after the fact tends
                     never to be. */}
-                <CreateSurfaceField label="Tags" hint="optional" htmlFor="cred-tags">
+                <CreateSurfaceField label="Tags" hint="optional" htmlFor="cred-tags" error={tagsNote ?? undefined}>
                   <div className="flex min-h-[44px] flex-wrap items-center gap-1.5 rounded-md border border-border/60 bg-background px-2 py-1.5 sm:min-h-9 coarse:min-h-[44px]">
                     {tags.map((t) => (
                       <Badge key={t} variant="outline" className={cn("gap-1 type-meta font-mono", credentialTagClassName(t))}>
@@ -941,14 +946,17 @@ export function AddCredentialWizard({
                     ))}
                     <input
                       id="cred-tags"
+                      aria-invalid={tagsNote !== null || undefined}
+                      aria-describedby={tagsNote ? "cred-tags-error" : undefined}
                       list="cred-wizard-tags"
                       value={tagDraft}
                       onChange={(e) => setTagDraft(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key !== "Enter" && e.key !== ",") return
                         e.preventDefault()
-                        const t = tagDraft.trim().toLowerCase()
-                        if (t && !tags.includes(t) && tags.length < 8) setTags([...tags, t])
+                        // Too long: it stays in the field, where it can be shortened.
+                        if (tagTooLong(tagDraft)) return
+                        setTags(withTypedTag(tags, tagDraft))
                         setTagDraft("")
                       }}
                       placeholder={tags.length === 0 ? "prod, billing…" : ""}

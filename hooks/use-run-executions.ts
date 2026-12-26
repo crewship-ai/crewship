@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 
 // use-run-executions — the recorded execution rows of one run, grouped by the
 // step they belong to.
@@ -102,7 +103,7 @@ export function useRunExecutions(workspaceId: string, runId: string | null, acti
           )
           if (!res.ok) throw new Error("executions")
           const data: { rows?: RunExecution[]; next_cursor?: string | null } = await res.json()
-          collected.push(...(data.rows ?? []))
+          collected.push(...listAnswer<RunExecution>(data, "executions", "rows"))
           cursor = data.next_cursor ?? null
           if (!cursor) break
           more = page === pages - 1

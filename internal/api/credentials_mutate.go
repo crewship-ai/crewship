@@ -242,6 +242,10 @@ func (h *CredentialHandler) Create(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "name is required")
 		return
 	}
+	if msg := credentialTagsProblem(req.Tags); msg != "" {
+		replyError(w, http.StatusBadRequest, msg)
+		return
+	}
 	// Pending credentials (manifest slot path) bypass the value check —
 	// the whole point is "create the row now, fill the value later". The
 	// sentinel mirrors the OAuth-pending pattern so the resolver path
@@ -901,6 +905,10 @@ func (h *CredentialHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, msg)
 		return
 	}
+	if msg := credentialTagsProblem(credentialTagsIn(body["tags"])); msg != "" {
+		replyError(w, http.StatusBadRequest, msg)
+		return
+	}
 
 	// Note: "status" is intentionally excluded to prevent users from
 	// re-activating revoked/expired credentials. Status changes are
@@ -1032,15 +1040,7 @@ func (h *CredentialHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// Tags: accept either a JSON array or null. Empty/missing arrays
 	// clear the column so the row goes back to NULL rather than "[]".
 	if raw, ok := body["tags"]; ok {
-		var tags []string
-		if arr, ok := raw.([]interface{}); ok {
-			for _, v := range arr {
-				if s, ok := v.(string); ok {
-					tags = append(tags, s)
-				}
-			}
-		}
-		if encoded, ok := encodeTagsJSON(tags); ok {
+		if encoded, ok := encodeTagsJSON(credentialTagsIn(raw)); ok {
 			ub.Set("tags", encoded)
 		} else {
 			ub.SetNull("tags")

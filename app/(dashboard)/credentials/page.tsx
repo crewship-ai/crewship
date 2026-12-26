@@ -67,6 +67,7 @@ import { poolKeys, poolRequest, useProviderPools, type ProviderPool } from "@/ho
 import { useUserPreference } from "@/hooks/use-user-preference"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { Capability } from "@/lib/capabilities"
+import { guardNavigation } from "@/hooks/use-navigation-guard"
 import { useTypedText } from "@/hooks/use-typed-text"
 import { useAbilities } from "@/hooks/use-abilities"
 import { BindingApprovalHint } from "@/components/features/integrations/workspace-binding-approvals"
@@ -163,6 +164,11 @@ const normalise = (c: Credential): Credential => ({
   agent_names: Array.isArray(c.agent_names) ? c.agent_names : [],
 })
 
+/** What is open beside the list: a secret or an account group, and its section. */
+function openPlace({ id, tab, providers }: VaultUrlState): string {
+  return JSON.stringify([id, tab, providers.pool, providers.poolTab])
+}
+
 export default function CredentialsPage() {
   const { abilities, hasCapability, loading: abilitiesLoading } = useAbilities()
   const session = useSessionSafe()
@@ -194,10 +200,16 @@ export default function CredentialsPage() {
   const urlRef = React.useRef(url)
   urlRef.current = url
   const go = React.useCallback(
-    (patch: Partial<VaultUrlState>, mode: "push" | "replace" = "replace") => {
-      const next = { ...urlRef.current, ...patch }
-      writeSearch(vaultSearch(next), buildVaultQuery(withVaultSearch(next, "")))
-      router[mode](`/credentials${buildVaultQuery(next)}`, { scroll: false })
+    (patch: Partial<VaultUrlState>, mode: "push" | "replace" = "replace", ask = true) => {
+      const move = () => {
+        const next = { ...urlRef.current, ...patch }
+        writeSearch(vaultSearch(next), buildVaultQuery(withVaultSearch(next, "")))
+        router[mode](`/credentials${buildVaultQuery(next)}`, { scroll: false })
+      }
+      // Another secret, account group or section takes the open one's unsaved
+      // edits with it, so it asks first. A filter of the list does not.
+      if (ask && openPlace({ ...urlRef.current, ...patch }) !== openPlace(urlRef.current)) guardNavigation(move)
+      else move()
     },
     [router, writeSearch],
   )
@@ -533,8 +545,8 @@ export default function CredentialsPage() {
     setSelectedIds(new Set())
     go({ space: s, id: null, tab: null, filters: EMPTY_CREDENTIAL_FILTERS, group: "none", providers: DEFAULT_PROVIDERS_STATE }, "push")
   }, [go])
-  const openPool = (id: string | null, poolTab: ProvidersUrlState["poolTab"] = null) => {
-    go({ providers: { ...pv, pool: id, poolTab }, id: null, tab: null }, "push")
+  const openPool = (id: string | null, poolTab: ProvidersUrlState["poolTab"] = null, ask = true) => {
+    go({ providers: { ...pv, pool: id, poolTab }, id: null, tab: null }, "push", ask)
     closePanelSheet()
   }
 
@@ -754,7 +766,8 @@ export default function CredentialsPage() {
         open
         tab={url.tab}
         onTabChange={(t: SecretTab) => go({ tab: t === "overview" ? null : t })}
-        onOpenChange={(o) => { if (!o) closeSecret() }}
+        // Closed by its deletion: nothing is left to save.
+        onOpenChange={(o) => { if (!o) go({ id: null, tab: null }, "push", false) }}
         onBack={closeSecret}
         backLabel={hasLogin(detail) ? "AI providers" : "Secrets"}
         onRefresh={handleRefresh}
@@ -778,7 +791,7 @@ export default function CredentialsPage() {
         canManage={canBind}
         onBack={() => openPool(null)}
         onOpenAccount={openSecret}
-        onDeleted={() => openPool(null)}
+        onDeleted={() => openPool(null, null, false)}
       />
     )
   } else if (space === "providers") {

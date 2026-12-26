@@ -1,0 +1,1 @@
+- **On a phone, full-height forms no longer shrink when a field is tapped.** New routine and the other full-height sheets dropped to 92% of the screen as soon as a field had focus. They stay full height, above the on-screen keyboard.
