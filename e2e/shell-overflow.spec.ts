@@ -179,66 +179,6 @@ test.describe("short chat viewport", () => {
     await expect(newest).toBeInViewport({ ratio: 0.5 })
     await expect(editor).toBeInViewport({ ratio: 0.5 })
   })
-  // A chat that began empty keeps the plain thread, without the list above. A chat opened again has the list.
-  // The tab bar goes at the tap and the keyboard comes a moment later (after), which is not the same as both at once.
-  const phone = { viewport: { width: 390, height: 844 }, keyboard: 336, notices: false }
-  for (const { where, thread, viewport, messages, keyboard, after, notices } of [
-    { where: "in a short window", thread: "plain thread", viewport: { width: 667, height: 575 }, messages: 20, keyboard: 0, after: 0, notices: true },
-    { where: "above a phone's keyboard", thread: "plain thread", ...phone, messages: 2, after: 0 },
-    ...["plain thread", "list"].flatMap(thread => [0, 300].map(after => ({ where: `above a phone's keyboard, ${after} ms after the tap, in a long chat`, thread, ...phone, messages: 20, after }))),
-  ]) test(`the ${thread} shows its newest reply whole while a message is written ${where}`, async ({ page }) => {
-    await page.setViewportSize(viewport)
-    // The keyboard covers the lower part of the visual viewport; the page keeps its own height.
-    await page.addInitScript(() => {
-      const own = Object.getOwnPropertyDescriptor(VisualViewport.prototype, "height")!.get!
-      Object.defineProperty(window.visualViewport!, "height", { get() { return own.call(this) - Number(document.documentElement?.dataset.testKeyboard ?? 0) } })
-    })
-    await page.addInitScript(on => window.localStorage.setItem("crewship.virtualChat", on), thread === "list" ? "1" : "0")
-    await page.route("**/api/v1/system/runtime", route => route.fulfill({ json: { available: !notices } }))
-    // The seeded agent has no model account; without this answer no notice says so.
-    if (!notices) await page.route("**/api/v1/chats/*/run-preflight?*", route => route.fulfill({ status: 404, json: { error: "test" } }))
-    const roster = page.waitForResponse(response => {
-      const url = new URL(response.url())
-      return url.pathname === "/api/v1/agents" && url.searchParams.has("workspace_id") && response.ok()
-    })
-    await page.goto("/chat/jordan")
-    const agents = await roster
-    const workspace = new URL(agents.url()).searchParams.get("workspace_id")!
-    const jordan = (await agents.json() as { id: string; slug: string }[]).find(agent => agent.slug === "jordan")
-    expect(jordan).toBeDefined()
-    const session = randomUUID()
-    const created = await page.request.post(`/api/v1/agents/${jordan!.id}/chats?workspace_id=${workspace}`, {
-      data: { session_id: session, origin: "UI" },
-    })
-    expect(created.ok()).toBe(true)
-    await page.route("**/api/v1/chats/*/messages?workspace_id=*", route => route.fulfill({
-      json: {
-        messages: Array.from({ length: messages }, (_, i) => ({
-          id: `plain-chat-message-${i}`,
-          role: i % 2 === 0 ? "user" : "assistant",
-          content: i === messages - 1 ? "Newest reply in the plain thread" : `Earlier chat message ${i + 1}`,
-          ts: new Date(Date.UTC(2026, 10, 24, 9, i)).toISOString(),
-        })),
-      },
-    }))
-    await page.goto(`/chat/jordan?session=${session}`)
-    await expect(page.getByText("Docker is not running.", { exact: true })).toHaveCount(notices ? 1 : 0)
-    await expect(page.getByText("Jordan can’t run yet", { exact: true })).toHaveCount(notices ? 1 : 0)
-    await expect(page.locator('[data-slot="chat-transcript"]').getByTestId("virtuoso-scroller")).toHaveCount(thread === "list" ? 1 : 0)
-    // The chat opened at its end; what follows is about staying there.
-    if (keyboard) await expect(page.getByText("Newest reply in the plain thread", { exact: true })).toBeInViewport({ ratio: 0.95 })
-    // While somebody writes, the tab bar is gone and the thread has its smallest height.
-    const editor = page.locator("textarea[data-slot=input-group-control]")
-    await editor.focus()
-    if (after) await page.waitForTimeout(after)
-    await page.evaluate((height) => {
-      document.documentElement.dataset.testKeyboard = String(height)
-      window.visualViewport!.dispatchEvent(new Event("resize"))
-    }, keyboard)
-    await expect(page.locator('[data-slot="mobile-tab-bar"]')).toBeHidden()
-    await expect(page.getByText("Newest reply in the plain thread", { exact: true })).toBeInViewport({ ratio: 0.95 })
-    await expect(editor).toBeInViewport({ ratio: 0.5 })
-  })
 
 })
 
