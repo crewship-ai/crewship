@@ -13,10 +13,12 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -37,6 +40,11 @@ var (
 	instKeyV1 = strings.Repeat("a1", 32)
 	instKeyV2 = strings.Repeat("b2", 32)
 )
+
+// The chat seedChatAttachment creates for att_chat, and what was said in it.
+const instChat = "chat_att_chat"
+
+var instChatMessages = []string{"why does the import fail?", "the third column is empty", "thanks, fixed"}
 
 type instanceFixture struct {
 	db        *sql.DB
@@ -105,6 +113,16 @@ func newInstanceFixture(t *testing.T) *instanceFixture {
 	// output store at storage_key and travel with the crew's /output section
 	// (#5588). Backup and drill must look for it there.
 	seedChatAttachment(t, db, f.paths.Output, ws1, "att_chat", "a screenshot of the error")
+	// The same chat's messages, written the way the server writes them.
+	store := conversation.NewStore(f.paths.Output, slog.New(slog.NewTextHandler(io.Discard, nil)), conversation.WithDB(db))
+	for i, text := range instChatMessages {
+		if err := store.Append(ctx, instChat, conversation.Message{
+			ID: fmt.Sprintf("inst-msg-%d", i), AgentID: "a_alice", Role: conversation.RoleUser, Content: text, Timestamp: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.Close()
 
 	// A memory version and its content-addressed blob.
 	content := []byte("# what the crew learned\n")
@@ -250,6 +268,24 @@ func TestInstanceBackupRecoverRoundTrip(t *testing.T) {
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("not restored: %s", p)
 		}
+	}
+
+	// The chat reads back whole, and so does the file sent in it.
+	recoveredChats := conversation.NewStore(filepath.Join(dataDir, "output"), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	messages, err := recoveredChats.ReadTranscriptForRecovery(ctx, instChat)
+	if err != nil {
+		t.Fatalf("recovered chat: %v", err)
+	}
+	var texts []string
+	for _, msg := range messages {
+		texts = append(texts, msg.Content)
+	}
+	if strings.Join(texts, "|") != strings.Join(instChatMessages, "|") {
+		t.Errorf("recovered chat says %q, want %q", texts, instChatMessages)
+	}
+	attachment := filepath.Join(dataDir, "output", "c_alpha", "alice", "attachments", instChat, "att_chat", "shot.txt")
+	if got, err := os.ReadFile(attachment); err != nil || string(got) != "a screenshot of the error" {
+		t.Errorf("recovered chat attachment = %q, %v", got, err)
 	}
 
 	restored, err := database.Open("file:" + rep.DatabasePath)
@@ -458,6 +494,9 @@ func TestInstanceDrillAndContentsCheck(t *testing.T) {
 	if c := byName[backup.DrillCheckAttachments]; c.Checked != 2 || c.Failed != 0 {
 		t.Fatalf("attachments check = %+v", c)
 	}
+	if c := byName[backup.DrillCheckChats]; c.Status != backup.DrillStatusOK || c.Checked != 1 {
+		t.Fatalf("chats check = %+v", c)
+	}
 	if c := byName[backup.DrillCheckJournal]; c.Status != backup.DrillStatusOK || c.Checked != 3 || !strings.Contains(c.Detail, "3 entries") {
 		t.Fatalf("journal check = %+v", c)
 	}
@@ -480,6 +519,139 @@ func TestInstanceDrillAndContentsCheck(t *testing.T) {
 		if c.Name == backup.DrillCheckCredentials && (c.Status != backup.DrillStatusOK || c.Checked != 2) {
 			t.Fatalf("env-key credentials check = %+v", c)
 		}
+	}
+}
+
+// A bundle whose chat history is gone or damaged must not pass its drill:
+// the database alone lists the chat, and it would open empty or cut short.
+func TestInstanceDrillReportsDamagedChats(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		damage func(t *testing.T, transcript string)
+	}{
+		{"missing", func(t *testing.T, p string) {
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"last message lost", func(t *testing.T, p string) {
+			rewriteTranscript(t, p, func(lines []string) string { return strings.Join(lines[:len(lines)-1], "") })
+		}},
+		{"cut mid-message", func(t *testing.T, p string) {
+			rewriteTranscript(t, p, func(lines []string) string {
+				all := strings.Join(lines, "")
+				return all[:len(all)-10]
+			})
+		}},
+		{"no line end", func(t *testing.T, p string) {
+			rewriteTranscript(t, p, func(lines []string) string { return strings.TrimSuffix(strings.Join(lines, ""), "\n") })
+		}},
+		{"unreadable line", func(t *testing.T, p string) {
+			rewriteTranscript(t, p, func(lines []string) string { return strings.Join(lines, "") + "{broken\n" })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newInstanceFixture(t)
+			tc.damage(t, filepath.Join(f.paths.Output, "conversations", instChat+".jsonl"))
+			created := f.create(t, true)
+			drill, err := backup.DrillInstance(context.Background(), backup.DrillOptions{BundlePath: created.Path, Identities: []age.Identity{f.identity}, TempRoot: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if drill.Result != backup.RestoreResultPartial {
+				t.Errorf("drill = %s, want partial", drill.Result)
+			}
+			failures := strings.Join(drill.Failures(), "\n")
+			if !strings.Contains(failures, "chats_open") || !strings.Contains(failures, instChat) {
+				t.Errorf("failures = %q, want chats_open naming %s", failures, instChat)
+			}
+		})
+	}
+}
+
+// Editing a message adds a control row to the transcript. It must not stand in
+// for a message that is gone, and the replaced original still has to be there.
+func TestInstanceDrillChecksChatsByMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		drop string // the message whose line is lost
+	}{
+		{"whole after an edit", ""},
+		{"last message lost after an edit", "inst-after-edit"},
+		{"replaced original lost", "inst-msg-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newInstanceFixture(t)
+			ctx := context.Background()
+			store := conversation.NewStore(f.paths.Output, slog.New(slog.NewTextHandler(io.Discard, nil)), conversation.WithDB(f.db))
+			if _, err := store.Supersede(ctx, instChat, conversation.SupersedeRecord{MessageIDs: []string{"inst-msg-1"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Append(ctx, instChat, conversation.Message{ID: "inst-after-edit", AgentID: "a_alice", Role: conversation.RoleUser, Content: "the fourth column", Timestamp: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			store.Close()
+			if tc.drop != "" {
+				rewriteTranscript(t, filepath.Join(f.paths.Output, "conversations", instChat+".jsonl"), func(lines []string) string {
+					kept := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return strings.Contains(l, `"id":"`+tc.drop+`"`) })
+					if len(kept) != len(lines)-1 {
+						t.Fatalf("dropped %d lines, want 1", len(lines)-len(kept))
+					}
+					return strings.Join(kept, "")
+				})
+			}
+			c := f.drillChats(t)
+			if want := tc.drop == ""; (c.Status == backup.DrillStatusOK) != want {
+				t.Errorf("chats check = %+v, want ok %v", c, want)
+			}
+		})
+	}
+}
+
+// A chat the search index does not know can lose messages without a trace, so
+// the check must not claim it is complete.
+func TestInstanceDrillSaysWhichChatsItCannotCount(t *testing.T) {
+	f := newInstanceFixture(t)
+	for _, q := range []string{
+		`DELETE FROM conversation_messages WHERE session_id = '` + instChat + `'`,
+		`UPDATE chats SET message_count = 3 WHERE id = '` + instChat + `'`,
+	} {
+		if _, err := f.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := f.drillChats(t)
+	if c.Status != backup.DrillStatusOK || c.Checked != 1 || !strings.Contains(c.Detail, "1 not in the search index") {
+		t.Errorf("chats check = %+v, want ok that names one unindexed chat", c)
+	}
+}
+
+func (f *instanceFixture) drillChats(t *testing.T) backup.DrillCheck {
+	t.Helper()
+	created := f.create(t, true)
+	drill, err := backup.DrillInstance(context.Background(), backup.DrillOptions{BundlePath: created.Path, Identities: []age.Identity{f.identity}, TempRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range drill.Checks {
+		if c.Name == backup.DrillCheckChats {
+			return c
+		}
+	}
+	t.Fatal("no chats check")
+	return backup.DrillCheck{}
+}
+
+func rewriteTranscript(t *testing.T, path string, change func(lines []string) string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(strings.TrimSuffix(string(raw), "\n"), "\n")
+	lines[len(lines)-1] += "\n"
+	if err := os.WriteFile(path, []byte(change(lines)), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -22,7 +22,8 @@ vi.mock("@/hooks/use-chat", () => ({ useChat: (options: { onSendRefused: (reason
   chat.onSendRefused = options.onSendRefused
   return chat
 } }))
-vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "user-1" } } }), useSession: () => ({ data: { user: { id: "user-1" } } }) }))
+const viewer = vi.hoisted(() => ({ id: "user-1" }))
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: viewer.id } } }), useSession: () => ({ data: { user: { id: viewer.id } } }) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-test" }) }))
 vi.mock("@/hooks/use-pages", async () => ({ ...await vi.importActual("@/hooks/use-pages"), usePage: (_ws: string, slug: string) => ({ page: slug === "@word_2" ? { id: "word_2", name: "Brief", nativeCraftApplication: "wordcraft" } : { id: "pg_1", name: "Quarterly plan", artifactKind: "sheet" }, loading: false, notFound: false }) }))
 vi.mock("../right-rail", () => ({ RightRail: () => null }))
@@ -63,7 +64,7 @@ vi.mock("../turn-renderer", async () => {
 })
 vi.mock("../v5/v5-chat-panel-surface", async () => {
   const { useSheetPanel } = await import("../artifact-context/sheet/sheet-panel-context")
-  return { V5ChatPanelSurface: ({ composer, aboveComposer, rightPanel, onOpenDocument, sendAgain }: { sendAgain?: { label?: string; run: () => void }; onOpenDocument: (att: ChatAttachment) => void; composer: ReactNode; aboveComposer: ReactNode; rightPanel: ReactNode }) => {
+  return { V5ChatPanelSurface: ({ composer, aboveComposer, rightPanel, onOpenDocument, sendAgain, cards }: { cards?: { onOpenDocument?: (target: unknown, opener: HTMLElement) => void }; sendAgain?: { label?: string; run: () => void }; onOpenDocument: (att: ChatAttachment) => void; composer: ReactNode; aboveComposer: ReactNode; rightPanel: ReactNode }) => {
     const panel = useSheetPanel()
     return <>{panel?.openDocument && <>
       <button onClick={() => panel.open("pg_1")}>Open Sheet</button>
@@ -71,21 +72,28 @@ vi.mock("../v5/v5-chat-panel-surface", async () => {
       <button onClick={() => onOpenDocument({ id: "att-3", chatId: "sess-1", filename: "Brief.docx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", createdAt: "", storage: "output", path: "attachments/att-3" })}>Open attachment</button>
       <button onClick={() => panel.noteDocument?.("pg_2")}>Agent saved Brief</button>
       <button onClick={() => panel.openDocument?.("word_2")}>Open Word</button>
+      <button onClick={event => cards?.onOpenDocument?.({ workspaceId: "ws-test", pageId: "doc_9", type: "document", mode: "latest" }, event.currentTarget)}>Open document card</button>
+      <button onClick={() => panel.noteProject?.("app-1")}>Agent made an App</button>
     </>}{sendAgain && <button onClick={sendAgain.run}>{sendAgain.label || "Send again"}</button>}{aboveComposer}{composer}{rightPanel}</>
   } }
 })
 vi.mock("../v5/panel/chat-panel-region", async original => {
   const { useV5SessionMemory } = await original<typeof import("../v5/panel/chat-panel-region")>()
+  const { v5PanelMemoryKey } = await import("../v5/panel/panel-store")
   return { V5ChatPanelRegion: (props: import("../v5/panel/chat-panel-region").V5ChatPanelRegionProps) => {
-    useV5SessionMemory({ sessionId: props.sessionId, document: props.openDocument, canRestore: props.canRestoreDocument, restoreDocument: props.restoreDocument })
+    const { workspaceId, agentId, sessionId } = props
+    useV5SessionMemory({ sessionKey: v5PanelMemoryKey({ userId: props.viewerId, workspaceId, agentId, sessionId }), document: props.openDocument, canRestore: props.canRestoreDocument, restoreDocument: props.restoreDocument })
     return <div data-v5-document-host="">{props.openDocument?.content}</div>
   } }
 })
-vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ gridcraftWorkbook: true, wordcraftNative: true }) }))
+vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ gridcraftWorkbook: true, wordcraftNative: true, ...(saved.on ? { data: true } : {}) }) }))
+const saved = vi.hoisted(() => ({ on: false }))
+vi.mock("../artifacts/saved-document-panel", () => ({ SavedDocumentPanel: ({ target }: { target: unknown }) => target ? <p data-testid="saved-document">Saved document</p> : null }))
+vi.mock("@/components/features/artifacts-library/kinds/chat-artifact-panel", () => ({ ChatArtifactPanel: () => <p>App is open</p> }))
 vi.mock("@/lib/crew-files/chat-document", async original => ({
   ...await original<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: async () => ({ pageId: "pg_2" }),
 }))
-const word = vi.hoisted(() => ({ leave: vi.fn(), confirm: vi.fn() }))
+const word = vi.hoisted(() => ({ leave: vi.fn(), confirm: vi.fn(), dirty: true }))
 vi.mock("../artifact-context/sheet/confirm-unsaved-sheet", async original => ({
   ...await original<typeof import("../artifact-context/sheet/confirm-unsaved-sheet")>(), confirmLeaveUnsavedSheet: word.confirm,
 }))
@@ -95,22 +103,29 @@ vi.mock("@/components/features/artifacts-library/native-editor", async () => {
   return { ArtifactNativeEditor: ({ leaveRef, onStatus }: { leaveRef: { current: unknown }; onStatus: (value: unknown) => void }) => {
     useEffect(() => {
       leaveRef.current = word.leave
-      onStatus({ ...opened, version: "5", dirty: true })
+      onStatus({ ...opened, version: "5", dirty: word.dirty })
     }, []) // eslint-disable-line react-hooks/exhaustive-deps -- one opening
     return <p>Word is open</p>
   } }
 })
 vi.mock("sonner", () => ({ toast }))
 
-import { useV5PanelMemory } from "../v5/panel/panel-store"
+import { useV5PanelMemory, v5PanelMemoryKey } from "../v5/panel/panel-store"
 import { useDrawerStore } from "@/stores/drawer-store"
+import { useArtifactStore } from "@/stores/artifact-store"
 import { ChatPanel } from "../chat-panel"
 import { installMemoryStorage } from "../artifact-context/sheet/__tests__/memory-storage"
 
 installMemoryStorage()
 
+const memoryOf = (userId: string) => v5PanelMemoryKey({ userId, workspaceId: "ws-test", agentId: "agent-1", sessionId: "sess-1" })!
+const KEY = memoryOf("user-1")
+
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } })
 beforeEach(() => {
+  viewer.id = "user-1"
+  word.dirty = true
+  saved.on = false
   word.leave.mockReset().mockResolvedValue({ state: "released" })
   word.confirm.mockReset().mockResolvedValue(false)
   useV5PanelMemory.setState({ sessions: {} })
@@ -154,7 +169,7 @@ it.each(["visible", "close", "memory", "work"] as const)("restores only visible 
   const first = mount()
   fireEvent.click(await screen.findByText("Open Sheet"))
   await waitFor(() => expect(screen.getByRole("switch")).toBeChecked())
-  expect(useV5PanelMemory.getState().sessions["sess-1"].document?.pageId).toBe("pg_1")
+  expect(useV5PanelMemory.getState().sessions[KEY].document).toEqual({ kind: "sheet", pageId: "pg_1" })
   if (action !== "visible") act(() => useDrawerStore.setState(action === "close" ? { open: false } : { activeTab: action }))
   first.unmount()
   useDrawerStore.setState({ open: true, activeTab: "artifacts" })
@@ -176,17 +191,17 @@ it.each(["visible", "close", "memory", "work"] as const)("restores only visible 
 })
 
 it("forgets a restored Sheet when the person closes its editor", async () => {
-  useV5PanelMemory.getState().remember("sess-1", { tab: "artifacts", document: { kind: "sheet", pageId: "pg_1" } })
+  useV5PanelMemory.getState().remember(KEY, { tab: "artifacts", document: { kind: "sheet", pageId: "pg_1" } })
   render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
   fireEvent.click(await screen.findByText("Close test Sheet"))
-  expect(useV5PanelMemory.getState().sessions["sess-1"].document).toBeNull()
+  expect(useV5PanelMemory.getState().sessions[KEY].document).toBeNull()
   send()
   expect(chat.sendMessage).toHaveBeenCalledWith("Update it")
 })
 
 it.each([403, 404])("sends no document when the restored Sheet cannot be opened (%s)", async status => {
   editor.silent = true
-  useV5PanelMemory.getState().remember("sess-1", { tab: "artifacts", document: { kind: "sheet", pageId: "pg_1" } })
+  useV5PanelMemory.getState().remember(KEY, { tab: "artifacts", document: { kind: "sheet", pageId: "pg_1" } })
   const fetch = global.fetch
   global.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).includes("/craft/agent-access")
     ? Promise.resolve(new Response(null, { status })) : fetch(input, init)) as typeof fetch
@@ -198,7 +213,7 @@ it.each([403, 404])("sends no document when the restored Sheet cannot be opened 
 
 it("waits for the restored editor to display a version before sending it", async () => {
   editor.silent = true
-  useV5PanelMemory.getState().remember("sess-1", { tab: "artifacts", document: { kind: "sheet", pageId: "pg_1" } })
+  useV5PanelMemory.getState().remember(KEY, { tab: "artifacts", document: { kind: "sheet", pageId: "pg_1" } })
   render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
   await screen.findByRole("switch")
   send()
@@ -228,6 +243,131 @@ it.each(["close", "memory"] as const)("leaves a hidden Sheet mounted and offers 
   send()
   await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(4))
   expect(chat.sendMessage.mock.calls[3][1]).toBeUndefined()
+})
+
+describe("a document that is not a Sheet, after the chat was left and entered again", () => {
+  const mount = () => render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  const files = [{ id: "att-3", filename: "Brief.docx", size_bytes: 10, content_type: "", created_at: "", storage: "output", path: "attachments/att-3" }]
+  const listed = (rows: unknown[]) => {
+    const fetch = global.fetch
+    global.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).includes("/chats/sess-1/attachments?") ? Promise.resolve(json(rows)) : fetch(input, init)) as typeof fetch
+  }
+  const kinds = [["Open Word", "Close document"], ["Open attachment", "Back to files"]] as const
+
+  it.each(kinds)("%s: opens again", async open => {
+    listed(files)
+    const first = mount()
+    fireEvent.click(await screen.findByText(open))
+    await screen.findByText("Word is open")
+    first.unmount()
+    mount()
+    expect(await screen.findByText("Word is open")).toBeInTheDocument()
+  })
+
+  it.each(kinds)("%s: closed by the person, it stays closed and is not offered, even when the agent changes it", async (open, close) => {
+    listed(files)
+    const first = mount()
+    fireEvent.click(await screen.findByText(open))
+    await screen.findByText("Word is open")
+    fireEvent.click(screen.getByRole("button", { name: close }))
+    await waitFor(() => expect(screen.queryByText("Word is open")).toBeNull())
+    expect(screen.queryByRole("button", { name: /^Attach (Brief|Document)/ })).toBeNull()
+    first.unmount()
+    mount()
+    // The attachment's page is pg_2, the one the agent saves here.
+    if (open === "Open attachment") fireEvent.click(await screen.findByText("Agent saved Brief"))
+    await screen.findByText("Open Word")
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+    expect(screen.queryByText("Word is open")).toBeNull()
+    expect(screen.queryByText("Open document result")).toBeNull()
+  })
+
+  it.each(kinds)("%s: another person in the same browser gets neither what was open nor what was closed", async (open, close) => {
+    listed(files)
+    const first = mount()
+    fireEvent.click(await screen.findByText(open))
+    await screen.findByText("Word is open")
+    first.unmount()
+
+    viewer.id = "user-2"
+    const second = mount()
+    await screen.findByText("Open Word")
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+    expect(screen.queryByText("Word is open")).toBeNull()
+    fireEvent.click(screen.getByText(open))
+    await screen.findByText("Word is open")
+    fireEvent.click(screen.getByRole("button", { name: close }))
+    await waitFor(() => expect(screen.queryByText("Word is open")).toBeNull())
+    second.unmount()
+
+    // What the second person closed is still open for the first one.
+    viewer.id = "user-1"
+    mount()
+    expect(await screen.findByText("Word is open")).toBeInTheDocument()
+  })
+
+  /** The list of chat files answers only when told to. */
+  const held = () => {
+    const fetch = global.fetch
+    const answers: (() => void)[] = []
+    global.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).includes("/chats/sess-1/attachments?")
+      ? new Promise<Response>(resolve => { answers.push(() => resolve(json(files))) }) : fetch(input, init)) as typeof fetch
+    return answers
+  }
+  const panel = () => <ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />
+
+  it("drops an answer asked for by the person before, and leaves the next one's document alone", async () => {
+    const answers = held()
+    useV5PanelMemory.getState().remember(KEY, { tab: "artifacts", document: { kind: "attachment", attachmentId: "att-3" } })
+    const view = render(panel())
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0))
+    const asked = answers.length
+    viewer.id = "user-2"
+    view.rerender(panel())
+    fireEvent.click(await screen.findByText("Open Word"))
+    const editor = await screen.findByText("Word is open")
+    await act(async () => { answers.slice(0, asked).forEach(answer => answer()); await new Promise(resolve => setTimeout(resolve, 20)) })
+    expect(editor).toBeInTheDocument()
+    expect(useV5PanelMemory.getState().sessions[memoryOf("user-2")].document).toEqual({ kind: "page", pageId: "word_2" })
+  })
+
+  it("takes only the answer of the present visit when the person before comes back", async () => {
+    const answers = held()
+    useV5PanelMemory.getState().remember(KEY, { tab: "artifacts", document: { kind: "attachment", attachmentId: "att-3" } })
+    const view = render(panel())
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0))
+    const asked = answers.length
+    viewer.id = "user-2"
+    view.rerender(panel())
+    viewer.id = "user-1"
+    view.rerender(panel())
+    await waitFor(() => expect(answers.length).toBeGreaterThan(asked))
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+    await act(async () => { answers.slice(0, asked).forEach(answer => answer()); await settle() })
+    expect(screen.queryByText("Word is open")).toBeNull()
+    await act(async () => { answers.slice(asked).forEach(answer => answer()); await settle() })
+    expect(await screen.findByText("Word is open")).toBeInTheDocument()
+  })
+
+  it("stays closed when the person closes the panel while the document is being brought back", async () => {
+    const answers = held()
+    useV5PanelMemory.getState().remember(KEY, { tab: "artifacts", document: { kind: "attachment", attachmentId: "att-3" } })
+    render(panel())
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0))
+    act(() => useDrawerStore.getState().setOpen(false))
+    await act(async () => { answers.forEach(answer => answer()); await new Promise(resolve => setTimeout(resolve, 20)) })
+    expect(screen.queryByText("Word is open")).toBeNull()
+    expect(useDrawerStore.getState().open).toBe(false)
+  })
+
+  it("does not open a chat file that is no longer there", async () => {
+    listed([])
+    useV5PanelMemory.getState().remember(KEY, { tab: "artifacts", document: { kind: "attachment", attachmentId: "att-3" } })
+    mount()
+    await waitFor(() => expect(vi.mocked(global.fetch).mock.calls.some(([url]) => String(url).includes("/attachments?"))).toBe(true))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+    expect(screen.queryByText("Word is open")).toBeNull()
+  })
 })
 
 it("recognizes an attachment by its resolved page even after manual close", async () => {
@@ -740,4 +880,78 @@ it("opens the drawer when the person opens the same Sheet again", async () => {
   act(() => useDrawerStore.setState({ open: false, activeTab: "work" }))
   fireEvent.click(screen.getByText("Open Sheet"))
   await waitFor(() => expect(useDrawerStore.getState()).toMatchObject({ open: true, activeTab: "artifacts" }))
+})
+
+describe("something else opened over a document with unsaved changes", () => {
+  const openWord = async () => {
+    saved.on = true
+    render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+    fireEvent.click(await screen.findByText("Open Word"))
+    await screen.findByText("Word is open")
+  }
+  const ways = [
+    ["a document's card", async () => { fireEvent.click(screen.getByText("Open document card")) }, () => screen.queryByTestId("saved-document")],
+    ["Open App result", async () => { fireEvent.click(screen.getByText("Agent made an App")); fireEvent.click(await screen.findByText("Open App result")) }, () => screen.queryByText("App is open")],
+  ] as const
+
+  it.each(ways)("%s: opens only after the changes are saved", async (_, press, shown) => {
+    await openWord()
+    let finish!: () => void
+    word.leave.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ state: "released" }) }))
+    act(() => useDrawerStore.setState({ open: false }))
+    await press()
+    expect(word.leave).toHaveBeenCalledOnce()
+    expect(screen.getByText("Word is open")).toBeInTheDocument()
+    expect(shown()).toBeNull()
+    expect(useDrawerStore.getState().open).toBe(true)
+    await act(async () => finish())
+    expect(screen.queryByText("Word is open")).toBeNull()
+    expect(shown()).toBeInTheDocument()
+  })
+
+  it.each(ways)("%s: the document stays with the reason when they can't be saved", async (_, press, shown) => {
+    await openWord()
+    word.leave.mockResolvedValue({ state: "unsaved", reason: "local-only" })
+    await press()
+    expect(await screen.findByTestId("chat-attachment-kept")).toHaveTextContent("Some changes are only in this browser. The document stays open.")
+    expect(screen.getByText("Word is open")).toBeVisible()
+    // Closed later by the person, it is just closed: what was refused does not open by itself.
+    word.leave.mockResolvedValue({ state: "released" })
+    fireEvent.click(screen.getByRole("button", { name: "Close document" }))
+    await waitFor(() => expect(screen.queryByText("Word is open")).toBeNull())
+    expect(shown()).toBeNull()
+  })
+
+  it.each(ways)("%s: replaces a document without unsaved changes at once", async (_, press, shown) => {
+    word.dirty = false
+    word.leave.mockImplementation(() => new Promise(() => {}))
+    await openWord()
+    await press()
+    expect(shown()).toBeInTheDocument()
+    expect(screen.queryByText("Word is open")).toBeNull()
+    expect(word.leave).not.toHaveBeenCalled()
+  })
+
+  it("a file of the agent opened from anywhere: waits for the save too, and never unmounts what can't be saved", async () => {
+    await openWord()
+    word.leave.mockResolvedValueOnce({ state: "unsaved", reason: "save-unconfirmed" })
+    const file = (id: string) => act(async () => useArtifactStore.getState().openFile({ id, agentId: "agent-1", path: id, title: id }))
+    await file("a.txt")
+    expect(await screen.findByTestId("chat-attachment-kept")).toHaveTextContent("not confirmed as saved")
+    expect(screen.getByText("Word is open")).toBeVisible()
+    act(() => useArtifactStore.setState({ open: false }))
+    await waitFor(() => expect(screen.queryByText("Word is open")).toBeNull())
+    expect(word.leave).toHaveBeenCalledTimes(2)
+  })
+
+  it("opens the last of two things asked for while the save runs", async () => {
+    await openWord()
+    let finish!: () => void
+    word.leave.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ state: "released" }) }))
+    await ways[0][1]()
+    await ways[1][1]()
+    await act(async () => finish())
+    expect(ways[1][2]()).toBeInTheDocument()
+    expect(ways[0][2]()).toBeNull()
+  })
 })

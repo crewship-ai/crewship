@@ -12,6 +12,7 @@ import type { NativeCraftHandBack, NativeCraftHostStatus } from "@/components/fe
 import { artifactsItemHref } from "../artifacts-href"
 import { confirmLeaveUnsavedSheet, confirmShareUncalculated } from "./confirm-unsaved-sheet"
 import type { SheetChatFile } from "./sheet-panel-context"
+import { useCraftAgentActivity } from "@/lib/craft-agent-activity"
 import { announceChatAttachments } from "@/lib/crew-files/live-events"
 import { shareChatDocument } from "@/lib/crew-files/chat-document"
 import { useReportOpenDocument, versionNumber } from "../open-document"
@@ -55,7 +56,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   chatFile?: SheetChatFile
   /** The agent of the chat, as the conflict notice names it. */
   agentName?: string
-  /** A realtime Sheet: the agent runs a turn that was given this Sheet ("Riley is editing…" until it ends). */
+  /** A realtime Sheet: the agent runs a turn that was given this Sheet (its progress line stays active until that ends). */
   agentRunning?: boolean
   /** Where "Share as artifact" goes once the document is in Artifacts. */
   navigate?: (href: string) => void
@@ -158,6 +159,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
     } finally { setSharing(false) }
   }
   const realtime=Boolean(realtimeChatId)
+  // The names and cells of a step are content: only a person whom the server lets edit this Sheet is told.
+  const agentStep = useCraftAgentActivity(pageId, status?.ready && status.canEdit && !status.accessAsked ? "gridcraft" : undefined, workspaceId)
   const agentHolds = !realtime && status?.holder?.kind === "agent" && !status.holderIsMe
   // The host's bar (who edits, the saved-values badge, the menu) renders into this element.
   const [bar, setBar] = useState<HTMLDivElement | null>(null)
@@ -181,7 +184,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
     : saving ? "Saving…"
     : status?.dirty ? "Not saved yet"
     : status?.editing ? "Saved" : starting && !startingTooLong ? "Opening…" : "Read only"
-  const state = realtime ? liveState : agentHolds ? "The agent is changing the Sheet…" : agentPending && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
+  const state = realtime ? liveState : agentHolds && agentStep ? agentStep : agentPending && !agentHolds && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
   const hint = realtime ? undefined : stateHint(status, state)
   const tone = realtime && status?.offlineText ? "warn" : !ready || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
   return <section aria-label="Sheet editor" hidden={hidden} data-testid="sheet-side-panel" data-expanded={expanded} data-version={status?.ready ? status.version ?? "" : ""}
@@ -218,7 +221,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
       <div className="h-full w-full bg-primary opacity-0 transition-opacity [[data-active=true]>&]:opacity-60 motion-safe:[[data-active=true]>&]:animate-pulse" />
     </div>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
-      <ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} agentActive={realtime && agentRunning} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
+      <ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
         toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} openingText={false} />
     </div>
   </section>

@@ -1,0 +1,1 @@
+- **An agent that can't replace a text in a PDF now says why.** Replacing "48 400 Kc" with "52 000 Kč" changed nothing when the PDF's font has no "č", and the agent was only told "unchanged". It now gets the reason and the number of matches left alone, also when only some were replaced, and is pointed to rewriting the paragraph, which can use another font.

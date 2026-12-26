@@ -16,6 +16,8 @@
     {"name": "objects_near_text", "access": "read", "class": "read",
      "note": "host read on top of the engine's texts and entities: the objects (doors, walls) within a radius of a label such as a room name"},
 
+    {"name": "draw_objects", "access": "write", "class": "content", "formats": ["dxf"], "host": true,
+     "note": "host write on top of the engine's drawing commands, layer.new and layer.current: several objects, each on its layer, in one version"},
     {"name": "move", "access": "write", "class": "content", "formats": ["dxf"]},
     {"name": "copy", "access": "write", "class": "structure", "formats": ["dxf"]},
     {"name": "rotate", "access": "write", "class": "content", "formats": ["dxf"]},

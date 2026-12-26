@@ -140,10 +140,10 @@ import { v5PaletteShortcuts } from "./v5/v5-slots"
 import { skillDraftHref } from "@/components/features/skills/skill-draft-handoff"
 import { artifactDraftsOf } from "./v5/panel/artifact-drafts"
 import { useHeldOpen } from "./v5/panel/use-held-open"
-import { closePanelDocument, panelHasUnsavedWork, useTopDocument } from "./v5/panel/use-top-document"
-import { chatAttachmentHref, type ChatAttachment } from "@/lib/crew-files/origins"
-import { ChatAttachmentOpen, ChatPageDocument } from "@/components/features/crew-files/chat-attachment-open"
-import { findAttachmentTarget, V5AttachmentPreview } from "./v5/panel/attachment-preview"
+import { closePanelDocument, panelHasUnsavedWork, topDocumentUnsaved, useTopDocument } from "./v5/panel/use-top-document"
+import { chatAttachmentHref, listChatAttachments, type ChatAttachment } from "@/lib/crew-files/origins"
+import { V5TopDocument } from "./v5/panel/top-document"
+import { findAttachmentTarget } from "./v5/panel/attachment-preview"
 import { V5Queue } from "./v5/composer/v5-queue"
 import { useRunState } from "@/hooks/use-run-state"
 import { CHAT_V5_SEND_OPT_INS, MEMORY_REVIEW_TEXT, MODEL_CREDENTIAL_MISSING, memoryReviewOf, waitsForCredential, type MemoryReviewScope } from "@/lib/chat-v5-api"
@@ -166,11 +166,11 @@ import { copyToClipboard } from "@/lib/clipboard"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { proposalIntent, proposalRequestParam, type ProposalRequestTarget } from "@/lib/documents/proposal-request"
 import { V5ChatPanelRegion } from "./v5/panel/chat-panel-region"
-import { useV5PanelMemory } from "./v5/panel/panel-store"
+import { useV5PanelMemory, v5PanelMemoryKey } from "./v5/panel/panel-store"
 import { V5PlanCard, latestMemoryProposalPartId, sessionAttention, useRememberStore, type SessionAttention, type V5CardContext } from "./v5/cards"
 import { isPlanPart, planFromPart } from "./v5/cards/plan-model"
 import { useDocumentChatResults } from "@/hooks/use-document-chat-results"
-import type { V5PanelDocument } from "./v5/panel/types"
+import { sameRemembered, type V5PanelDocument, type V5RememberedDocument } from "./v5/panel/types"
 
 // The issue detail (the issue editor, lowlight with every highlight.js
 // grammar) renders only once an issue card is opened: load it then, not with
@@ -448,8 +448,37 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [sessionId])
 
   const executionProfileRef = useRef<"trusted" | "restricted" | "pending">("pending")
+  const session = useSession()
+  const currentUserId = session.data?.user?.id ?? null
+  const artifactScope = JSON.stringify([currentUserId, workspaceId, agentId, sessionId])
+  // The panel's memory of this person in this chat; null while one of them is not known.
+  const panelKey = v5PanelMemoryKey({ userId: currentUserId, workspaceId, agentId, sessionId })
   // Chat v5 · V15: a file the person sent, opened from its tile in the right panel's document host.
-  const { target: topDocument, bind: bindAttachment, show: showTopDocument, closed: topDocumentClosed, clear: clearTopDocument } = useTopDocument(sessionId)
+  const { target: topDocument, opener: topOpener, bind: bindAttachment, show: showTopDocument, closed: topDocumentClosed, clear: clearTopDocument, current: topIsCurrent, pageOf: topPageOf } = useTopDocument(artifactScope)
+  // The open document's own Close: it saves first, and stays with its reason when it can't.
+  const requestTopClose = useRef<((closed: () => void) => void) | null>(null)
+  const afterTop = useRef<(() => void) | null>(null)
+  /**
+   * What takes the place of the document on top opens at once, unless that has unsaved changes: then it opens after
+   * they are saved, and not at all when they can't be. Asked for twice meanwhile, the last one opens.
+   */
+  const replaceTop = useCallback((open: () => void) => {
+    if (!topDocument || !requestTopClose.current || !topDocumentUnsaved()) { open(); return }
+    afterTop.current = open
+    if (design === "v5") {
+      // A reason to stay has to be seen, also when the panel had been closed over the document.
+      const drawer = useDrawerStore.getState()
+      if (drawer.activeTab === "memory" || drawer.activeTab === "work") drawer.setActiveTab("artifacts")
+      drawer.setOpen(true)
+    }
+    requestTopClose.current(() => {
+      if (!topIsCurrent()) return
+      const next = afterTop.current
+      afterTop.current = null
+      clearTopDocument()
+      next?.()
+    })
+  }, [design, topDocument, topIsCurrent, clearTopDocument])
   const openFilePreview = useCallback((path: string) => {
     if (executionProfileRef.current !== "trusted") {
       toast.info("Use Output files to download files from this conversation.")
@@ -509,13 +538,10 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
   }, [])
 
-  const session = useSession()
-  const currentUserId = session.data?.user?.id ?? null
   const documentsAvailability = useDocumentsAvailability(currentUserId ? workspaceId ?? "" : "")
   // The server admits a chat-created document only for a role or page.create (#4534).
   const mayCreatePages = usePageCreationAccess(workspaceId ?? "")
   const artifactProjectAvailable = useArtifactProjectAvailability(currentUserId ? workspaceId ?? "" : "", agentId)
-  const artifactScope = JSON.stringify([currentUserId, workspaceId, agentId, sessionId])
   const artifactContextNonce = useRef(0)
   const [artifactContext, setArtifactContext] = useState<{ id: number; text: string; scope: string } | null>(null)
   const askArtifactSelection = useCallback((text: string) => {
@@ -1559,11 +1585,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   useEffect(() => { setDocumentPreview(null); setLinked(null) }, [artifactScope, mobilePanel])
   const openSavedDocument = useCallback((target: ViewerTarget, opener: HTMLAnchorElement) => {
     if (!documentPreviewEnabled || target.workspaceId !== workspaceId) return
-    documentOpener.current = opener
-    setDocumentExpanded(false)
-    setLinked(null)
-    setDocumentPreview({ target, scope: artifactScope, activation: ++documentActivation.current })
-  }, [documentPreviewEnabled, workspaceId, artifactScope])
+    replaceTop(() => {
+      documentOpener.current = opener
+      setDocumentExpanded(false)
+      setLinked(null)
+      setDocumentPreview({ target, scope: artifactScope, activation: ++documentActivation.current })
+    })
+  }, [documentPreviewEnabled, workspaceId, artifactScope, replaceTop])
   useEffect(() => {
     const clear = () => { ++documentActivation.current; setDocumentPreview(null); setLinked(null) }
     window.addEventListener(AUTH_EVENT, clear)
@@ -1583,19 +1611,30 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const conversationLinks = useConversationLinks({ workspaceId: workspaceId ?? "", chatId: sessionId ?? "", currentUserId: linkedTarget ? currentUserId : null })
   const openLinked = useCallback<OpenLinked>((target, title, opener) => {
     if (!artifactContextOn || target.workspaceId !== workspaceId) return
-    documentOpener.current = opener
-    setDocumentPreview(null)
-    setDocumentExpanded(false)
-    setLinked({ target, title, scope: artifactScope, activation: ++documentActivation.current })
-  }, [artifactContextOn, workspaceId, artifactScope])
+    replaceTop(() => {
+      documentOpener.current = opener
+      setDocumentPreview(null)
+      setDocumentExpanded(false)
+      setLinked({ target, title, scope: artifactScope, activation: ++documentActivation.current })
+    })
+  }, [artifactContextOn, workspaceId, artifactScope, replaceTop])
   // Artifact project cards and their side viewer (the server says whether the workspace has them).
   const artifactProjectsOn = verifiedChatReadScope && Boolean(workspaceId && currentUserId)
   const [project, setProject] = useState<{ target: ArtifactViewerTarget; scope: string } | null>(null)
   const projectTarget = artifactProjectsOn && project?.scope === artifactScope ? project.target : null
+  const projectSlug = projectTarget?.slug
   const changeProject = useCallback((target: ArtifactViewerTarget | null) => {
-    if (target) { setDocumentPreview(null); setLinked(null) }
-    setProject(target ? { target, scope: artifactScope } : null)
-  }, [artifactScope])
+    if (!target) {
+      setProject(null)
+      if (panelKey && projectSlug) useV5PanelMemory.getState().close(panelKey, `app:${projectSlug}`)
+      return
+    }
+    replaceTop(() => {
+      setDocumentPreview(null); setLinked(null)
+      setProject({ target, scope: artifactScope })
+      if (panelKey) useV5PanelMemory.getState().reopen(panelKey, `app:${target.slug}`)
+    })
+  }, [artifactScope, panelKey, projectSlug, replaceTop])
   // Opening a saved document or linked item replaces the project in the one side pane.
   useEffect(() => { if (documentPreview || linked) setProject(null) }, [documentPreview, linked])
   // A native Sheet beside the chat. It stays mounted (opening a large one is slow)
@@ -1736,7 +1775,6 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [artifactScope, sheetIntakeOn, ensureSessionForSend, documentsAvailability.gridcraftWorkbook])
   const sheetDirty = useRef(false)
   const prepareSheetLeave = useRef<(() => Promise<boolean>) | null>(null)
-  const requestTopClose = useRef<((closed: () => void) => void) | null>(null)
   const currentTop = useRef(v5AttachmentShown)
   currentTop.current = v5AttachmentShown
   const sheetCurrent = useRef<string | null>(null)
@@ -1749,11 +1787,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       return
     }
     const reveal = () => {
-      if (currentTop.current !== v5AttachmentShown) return
+      // Also not for a save that ends after the person left this chat and came back.
+      if (currentTop.current !== v5AttachmentShown || !topIsCurrent()) return
       if (v5AttachmentShown) clearTopDocument()
       // Opened by the agent's change, the panel never takes the keyboard.
       sheetOpener.current = byPerson ? document.activeElement : null
       sheetKnown.current.add(pageId)
+      if (panelKey) useV5PanelMemory.getState().reopen(panelKey, pageId)
       setDocumentPreview(null); setLinked(null); setProject(null)
       // The same Sheet opened again (from a card, from Files) keeps its one editor and what it knows of its chat file.
       setSheet(previous => ({ pageId, scope: artifactScope, shown: true, file: file ?? (previous?.pageId === pageId && previous.scope === artifactScope ? previous.file : undefined) }))
@@ -1790,7 +1830,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
     // The Sheet takes the place of an open App, which may still be sending photos.
     if (navigationAllowed(show)) show()
-  }, [design, sheetSession, phoneSheetSession, artifactScope, currentUserId, workspaceId, sessionId, v5AttachmentShown, clearTopDocument])
+  }, [design, sheetSession, phoneSheetSession, artifactScope, currentUserId, workspaceId, sessionId, panelKey, v5AttachmentShown, clearTopDocument, topIsCurrent])
   const sendAgain = (() => {
     if (!canChat || isStreaming || !notRunId) return undefined
     const turnId = `notrun-${notRunId}`
@@ -1903,13 +1943,15 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const documentPanel = design === "v5" && sheetSession && executionProfile === "trusted"
   const rememberAttachment = useCallback((attachmentId: string, pageId: string) => {
     documentKnown.current.add(pageId)
+    if (panelKey) useV5PanelMemory.getState().reopen(panelKey, pageId)
     bindAttachment(attachmentId, pageId)
-  }, [bindAttachment])
+  }, [bindAttachment, panelKey])
   const openPageDocument = useCallback((pageId: string) => {
     if (!sessionId) return
     documentKnown.current.add(pageId)
+    if (panelKey) useV5PanelMemory.getState().reopen(panelKey, pageId)
     showTopDocument({ page: { id: pageId, chatId: sessionId }, path: `page:${pageId}`, name: "Document", contentType: "", src: "" })
-  }, [sessionId, showTopDocument])
+  }, [sessionId, panelKey, showTopDocument])
   // The same guard is read again after copying a run file, when the panel may have changed.
   const occupied = useRef(false)
   occupied.current = Boolean(topDocument || documentTarget || linkedTarget || projectTarget || sheetTarget || artifactOpen)
@@ -1922,15 +1964,17 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     documentKnown.current.add(`app:${file.app}`)
     changeProject({ slug: file.app, ...(file.source === undefined ? {} : { source: file.source }) })
   })
+  // Closed by the person in this chat, also before it was left and entered again.
+  const wasClosed = useCallback((key: string) => Boolean(panelKey && useV5PanelMemory.getState().sessions[panelKey]?.closed?.includes(key)), [panelKey])
   const noteSheetChanged = useCallback((pageId: string) => {
-    if (!sheetKnown.current.has(pageId)) openByItself({ sheet: pageId })
-  }, [openByItself])
+    if (!wasClosed(pageId) && !sheetKnown.current.has(pageId)) openByItself({ sheet: pageId })
+  }, [openByItself, wasClosed])
   const notePageDocument = useCallback((pageId: string) => {
-    if (!documentKnown.current.has(pageId)) openByItself({ page: pageId })
-  }, [openByItself])
+    if (!wasClosed(pageId) && !documentKnown.current.has(pageId)) openByItself({ page: pageId })
+  }, [openByItself, wasClosed])
   const noteProject = useCallback((slug: string, source?: string) => {
-    if (!documentKnown.current.has(`app:${slug}`)) openByItself({ app: slug, source })
-  }, [openByItself])
+    if (!wasClosed(`app:${slug}`) && !documentKnown.current.has(`app:${slug}`)) openByItself({ app: slug, source })
+  }, [openByItself, wasClosed])
   useEffect(() => { documentKnown.current.clear() }, [artifactScope])
   // A comment saved for the agent starts its run here, in the chat that holds the project.
   const sendCommentToAgent = useCallback(async ({ pageId, comment }: ArtifactAgentRequest) => {
@@ -2360,11 +2404,12 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     drawer.setOpen(true)
   }, [sessionId, workspaceId, turns, sessionKind, showTopDocument])
   // A file the agent made, opened from its card: the chat's own copy, in the same place as an attachment.
-  const openV5Document = useCallback((att: ChatAttachment) => {
-    if (att.chatId !== sessionId) return
+  // Files opens its attachments there too, also those of the agent's other chats.
+  const openV5Attached = useCallback((att: ChatAttachment, opener: Element | null = null) => {
     showTopDocument({ craft: att, path: att.path, name: att.filename, contentType: att.contentType,
-      src: chatAttachmentHref(workspaceId ?? "", agentId, att.chatId, att.id) })
-  }, [sessionId, workspaceId, agentId, showTopDocument])
+      src: chatAttachmentHref(workspaceId ?? "", agentId, att.chatId, att.id) }, opener)
+  }, [workspaceId, agentId, showTopDocument])
+  const openV5Document = useCallback((att: ChatAttachment) => { if (att.chatId === sessionId) openV5Attached(att) }, [sessionId, openV5Attached])
   const v5ArtifactDrafts = useMemo(() => (design === "v5" ? artifactDraftsOf(turns, v5RunActive) : []), [design, turns, v5RunActive])
   // The list row's "Working…" follows this chat's run while it is open.
   const reportedRunning = useRef<{ sessionId: string; running: boolean } | null>(null)
@@ -2411,27 +2456,62 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // which keeps them mounted while hidden (P14) and returns focus to the opener without moving the thread (P15).
   const v5SheetPanel = design === "v5" && sheetTarget && workspaceId ? <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown || !panelVisible} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)} chatFile={sheetTarget.file} agentName={chatAgent?.name || agentName || undefined} agentRunning={isStreaming && sheetRunPage === sheetTarget.pageId}
     expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClose={() => {
-      if (sessionId) useV5PanelMemory.getState().remember(sessionId, { document: null })
+      if (panelKey) useV5PanelMemory.getState().close(panelKey, sheetTarget.pageId)
+      offer.forget()
       setSheet(null)
     }} opener={sheetOpener.current} /> : null
   // Opening a document, Sheet or artifact from the thread replaces the attachment on top.
-  useEffect(() => { clearTopDocument() }, [clearTopDocument, documentTarget, linkedTarget, projectTarget, sheetTarget?.pageId, artifactOpen])
+  // Whatever opened it, unsaved work there is saved first; until then, and when it can't be, it stays on top.
+  const replaceTopNow = useRef(replaceTop)
+  replaceTopNow.current = replaceTop
+  useEffect(() => { replaceTopNow.current(clearTopDocument) }, [clearTopDocument, documentTarget, linkedTarget, projectTarget, sheetTarget?.pageId, artifactOpen])
+  const closeTopDocument = () => {
+    const end = topDocumentClosed()
+    if (end === "superseded") return
+    if (panelKey) useV5PanelMemory.getState().close(panelKey, topPageOf(v5AttachmentShown))
+    if (end === "closed") offer.forget()
+  }
+  const restoring = useRef<AbortController | null>(null)
+  // Before the panel's own effects, which may ask for the document in the same commit.
+  useLayoutEffect(() => { const visit = restoring.current = new AbortController(); return () => visit.abort() }, [artifactScope])
+  // Opened again on return to the chat (P15), unless something else took the panel meanwhile.
+  const restoreV5Document = (doc: V5RememberedDocument) => {
+    if (doc.kind === "sheet") { openSheet(doc.pageId, false); return }
+    if (!sessionId || !workspaceId) return
+    if (doc.kind !== "attachment") {
+      documentKnown.current.add(doc.pageId)
+      showTopDocument({ page: { id: doc.pageId, chatId: sessionId }, path: `page:${doc.pageId}`, name: "Document", contentType: "", src: "" }, null, true)
+      return
+    }
+    const { attachmentId } = doc
+    // The visit this was asked for. By the time the list comes, `restoring` may belong to somebody else's.
+    const visit = restoring.current
+    if (!visit || !panelKey) return
+    void listChatAttachments({ workspaceId, agentId, chatId: sessionId, signal: visit.signal }).then(files => {
+      const file = files.find(item => item.id === attachmentId)
+      const still = useV5PanelMemory.getState().sessions[panelKey]?.document
+      if (file && !visit.signal.aborted && !occupied.current && sameRemembered(still, doc)) showTopDocument({ craft: file, path: file.path, name: file.filename, contentType: file.contentType,
+        src: chatAttachmentHref(workspaceId, agentId, file.chatId, file.id) }, null, true)
+    }).catch(() => {})
+  }
+  const [topExpanded, setTopExpanded] = useState(false)
+  useEffect(() => { setTopExpanded(false) }, [topDocument])
   const v5DocumentVisible = !!v5AttachmentShown || viewerOpen || (executionProfile === "trusted" && artifactOpen)
   const v5Document: V5PanelDocument | null = design === "v5" && executionProfile === "trusted" && (v5DocumentVisible || v5SheetPanel) ? {
     id: v5AttachmentShown ? `attachment:${v5AttachmentShown.path}` : projectTarget ? "project" : linkedTarget ? `linked:${linked?.activation}` : documentTarget ? `document:${documentPreview?.activation}` : sheetShown && sheetTarget ? `sheet:${sheetTarget.pageId}` : artifactOpen ? "artifact" : "kept",
     title: v5AttachmentShown ? v5AttachmentShown.name : projectTarget ? "Artifact viewer" : sheetShown ? "Sheet panel" : viewerOpen ? "Saved document panel" : "Artifact",
     visible: v5DocumentVisible,
-    maximized: v5AttachmentShown ? false : viewerOpen ? documentExpanded : artifactFocus,
-    onMaximizedChange: v5AttachmentShown ? undefined : viewerOpen ? setDocumentExpanded : (value: boolean) => useArtifactStore.getState().setFocus(value),
-    opener: v5AttachmentShown ? null : sheetShown ? sheetOpener.current : viewerOpen ? documentOpener.current : null,
-    memory: !v5AttachmentShown && sheetShown && sheetTarget ? { kind: "sheet", pageId: sheetTarget.pageId } : undefined,
+    maximized: v5AttachmentShown ? topExpanded : viewerOpen ? documentExpanded : artifactFocus,
+    onMaximizedChange: v5AttachmentShown ? setTopExpanded : viewerOpen ? setDocumentExpanded : (value: boolean) => useArtifactStore.getState().setFocus(value),
+    opener: v5AttachmentShown ? topOpener : sheetShown ? sheetOpener.current : viewerOpen ? documentOpener.current : null,
+    memory: v5AttachmentShown
+      ? v5AttachmentShown.page ? { kind: "page", pageId: v5AttachmentShown.page.id }
+        : v5AttachmentShown.craft?.chatId === sessionId && v5AttachmentShown.craft ? { kind: "attachment", attachmentId: v5AttachmentShown.craft.id } : undefined
+      : sheetShown && sheetTarget ? { kind: "sheet", pageId: sheetTarget.pageId } : undefined,
     content: <>
       {/* V15: the attachment lies on top; the viewers under it stay mounted in place (P14). */}
-      {v5AttachmentShown && (v5AttachmentShown.craft && workspaceId && agentId
-        ? <ChatAttachmentOpen requestCloseRef={requestTopClose} key={v5AttachmentShown.craft.id} att={v5AttachmentShown.craft} workspaceId={workspaceId} agentId={agentId} onClose={topDocumentClosed} />
-        : v5AttachmentShown.page && workspaceId && agentId
-        ? <ChatPageDocument requestCloseRef={requestTopClose} key={v5AttachmentShown.page.id} pageId={v5AttachmentShown.page.id} chatId={v5AttachmentShown.page.chatId} workspaceId={workspaceId} agentId={agentId} onClose={topDocumentClosed} />
-        : <V5AttachmentPreview target={v5AttachmentShown} onClose={topDocumentClosed} />)}
+      {v5AttachmentShown && <V5TopDocument target={v5AttachmentShown} workspaceId={workspaceId} agentId={agentId} requestCloseRef={requestTopClose} onClose={closeTopDocument} onHandedOver={topDocumentClosed}
+        expanded={topExpanded} onExpandedChange={setTopExpanded} />}
       <div className={v5AttachmentShown ? "hidden" : "flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1"}>
         {sheetShown || !viewerOpen ? null : viewerPanel}
         {v5SheetPanel}
@@ -2444,7 +2524,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const v5Region = design === "v5" ? <V5ChatPanelRegion sessionId={sessionId} agentId={agentId} agentName={chatAgent?.name || agentName || "the agent"} crewName={agentMeta?.crew?.name ?? undefined}
     executionProfile={executionProfile} workspaceId={workspaceId ?? null} viewerId={currentUserId ?? null} runActive={v5RunActive}
     artifactDrafts={v5ArtifactDrafts}
-    openDocument={v5Document} onCloseDocument={closePanelDocument} restoreDocument={doc => openSheet(doc.pageId, false)} canRestoreDocument={sheetSession}
+    openDocument={v5Document} onCloseDocument={closePanelDocument} onOpenAttachment={openV5Attached} restoreDocument={restoreV5Document} canRestoreDocument={sheetSession}
     ensureSessionForUpload={ensureSessionForUpload} workHeader={v5WorkHeader} workTakeover={decisionPanel ?? proposalPanel ?? issuePanel ?? undefined} /> : null
   // Chat v5 (PRD V1–V16): one surface for every width; the right panel takes
   // the place of the mobile panels. The flag-off render below is unchanged.

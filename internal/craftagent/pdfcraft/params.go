@@ -154,6 +154,43 @@ func warnings(result json.RawMessage) []string {
 	return out
 }
 
+// skipReasons are text_replace's reasons for leaving a match alone, with what
+// the agent can do about each.
+var skipReasons = []struct{ key, text string }{
+	{"missing_glyphs", "the text's own font has no such characters in the PDF. text_edit can write them: it rewrites a whole paragraph (its number is in text_paragraphs) and may use another font"},
+	{"spans_paragraphs", "the match runs over two paragraphs. Replace each part on its own"},
+	{"scanned_text", "it is a scanned picture of text, which can't be replaced"},
+	{"not_editable", "it is outside the page's own paragraphs, such as in a form field or a comment. Use form_fill or comment_edit there"},
+	{"refused", "the paragraph can't be rewritten"},
+}
+
+// leftAlone says why text_replace changed nothing, or not every match.
+func leftAlone(result json.RawMessage) []string {
+	var r struct {
+		Replaced  *int           `json:"replaced"`
+		Skipped   int            `json:"skipped"`
+		SkippedBy map[string]int `json:"skipped_by"`
+	}
+	if json.Unmarshal(result, &r) != nil || r.Replaced == nil {
+		return nil
+	}
+	if *r.Replaced == 0 && r.Skipped == 0 {
+		return []string{"No text on these pages matches `find`. text_find or text_extract shows the text as the PDF holds it."}
+	}
+	var out []string
+	named := 0
+	for _, reason := range skipReasons {
+		if n := r.SkippedBy[reason.key]; n > 0 {
+			out = append(out, fmt.Sprintf("Not replaced (%d): %s.", n, reason.text))
+			named += n
+		}
+	}
+	if n := r.Skipped - named; n > 0 {
+		out = append(out, fmt.Sprintf("Not replaced (%d): PdfCraft gave no reason.", n))
+	}
+	return out
+}
+
 type signature struct {
 	Field        string `json:"field"`
 	Signed       bool   `json:"signed"`

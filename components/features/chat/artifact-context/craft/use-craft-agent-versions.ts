@@ -6,18 +6,23 @@
 import { useEffect, useMemo, useRef } from "react"
 import { useSheetPanel } from "../sheet/sheet-panel-context"
 import type { TurnPart } from "@/hooks/use-chat"
-import { craftAgentVersionOfToolResult, publishCraftAgentVersion } from "@/lib/mooring/craft-agent-tools"
+import { craftAgentSavedOf, publishCraftAgentVersion } from "@/lib/mooring/craft-agent-tools"
+import { craftPlaceParams } from "@/lib/craft-agent-place"
 import { noteCraftAgentBetween, noteCraftAgentCall } from "@/lib/craft-agent-activity"
-import { isTool, toolInputOf, toolOutcomeOf, toolResultJSON } from "../../v5/cards/tool-part"
+import { isTool, toolInputOf, toolOutcomeOf } from "../../v5/cards/tool-part"
 
 const toolName = (p: TurnPart): string => p.activity?.name || (typeof p.metadata?.tool_name === "string" ? p.metadata.tool_name : "") || p.content || ""
 const published = new Set<string>()
 
+/** What a finished craft_call saved; undefined while it runs, and when the runtime or the result says it failed. */
+function savedBy(call: TurnPart, result?: TurnPart) {
+  const outcome = isTool(toolName(call), "craft_call") && call.activity?.state !== "failed" ? toolOutcomeOf(call, result) : null
+  return outcome && !outcome.isError ? craftAgentSavedOf(outcome.content) : undefined
+}
+
 export function craftAgentVersionsOfTools(tools: readonly { call: TurnPart; result?: TurnPart }[]) {
   return tools.flatMap(({ call, result }) => {
-    if (!isTool(toolName(call), "craft_call")) return []
-    const content = result ? result.content : call.activity?.output
-    const event = content === undefined ? undefined : craftAgentVersionOfToolResult(content)
+    const event = savedBy(call, result)?.event
     return event ? [event] : []
   })
 }
@@ -39,8 +44,7 @@ export function useRunningCraftCall(tools: readonly { call: TurnPart; result?: T
     if (!isTool(toolName(call), "craft_call") || toolOutcomeOf(call, result) || (call.activity && call.activity.state !== "running")) return []
     const { doc, tool, params, copy_as } = toolInputOf(call)
     if (typeof doc !== "string" || !doc || typeof tool !== "string" || copy_as) return []
-    const { page, slide, paragraph, after } = (params ?? {}) as Record<string, unknown>
-    return [{ id: call.id, doc, tool, params: { page, slide, paragraph, after } }]
+    return [{ id: call.id, doc, tool, params: craftPlaceParams(params) }]
   }) : [], [live, tools])
   // Keep the insertion order of calls which are still running. In particular,
   // finishing a step in another document must not promote this turn's older call.
@@ -60,13 +64,13 @@ export function useRunningCraftCall(tools: readonly { call: TurnPart; result?: T
     }
   }, [steps, agentName, workspaceId])
   const pair = live && !steps.length ? tools.findLast(({ call }) => call.type === "tool_call") : undefined
-  const outcome = pair && toolOutcomeOf(pair.call, pair.result)
-  const last = outcome && !outcome.isError && toolResultJSON(outcome)?.status === "saved" ? pair?.call : undefined
-  const at = last && isTool(toolName(last), "craft_call") ? toolInputOf(last) : undefined
-  const doc = at && typeof at.doc === "string" && typeof at.tool === "string" && !at.copy_as ? at.doc : undefined
+  const saved = pair && savedBy(pair.call, pair.result), event = saved?.event
+  const at = saved ? toolInputOf(pair.call) : undefined
+  // The version saved is of the document the call named, or nothing is said about either.
+  const doc = at && typeof at.doc === "string" && typeof at.tool === "string" && !at.copy_as && (!event || event.pageId === at.doc) ? at.doc : undefined
   useEffect(() => {
-    if (doc) return noteCraftAgentBetween(doc, agentName, workspaceId)
-  }, [doc, last?.id, agentName, workspaceId])
+    if (doc) return noteCraftAgentBetween(doc, agentName, workspaceId, { tool: at!.tool as string, saved: event })
+  }, [doc, saved && pair.call.id, event?.version, agentName, workspaceId]) // eslint-disable-line react-hooks/exhaustive-deps -- once per finished step
 }
 
 export function useCraftAgentVersions(tools: readonly { call: TurnPart; result?: TurnPart }[]) {

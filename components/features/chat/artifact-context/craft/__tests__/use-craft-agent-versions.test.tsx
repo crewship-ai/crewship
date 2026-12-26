@@ -45,10 +45,10 @@ it("one label stays from the first step to the end of the turn; only its words c
     rerender({ tools: [first], live: true, opening: "Alex added a paragraph. Opening the new version…" })
     expect(shown.current).toBe("Alex added a paragraph. Opening the new version…")
     rerender({ tools: [first], live: true })
-    expect(shown.current).toBe("Alex is working on this document…")
+    expect(shown.current).toBe("Alex added a paragraph and is still working…")
     rerender({ tools: [first, { call: text }], live: true })
     act(() => { vi.advanceTimersByTime(10_000) })
-    expect(shown.current).toBe("Alex is working on this document…")
+    expect(shown.current).toBe("Alex added a paragraph and is still working…")
     rerender({ tools: [first, { call: text }, { call: step("c2", "pg1", "insert_table") }], live: true })
     expect(shown.current).toBe("Alex is adding a table…")
     // The turn ends: nothing is claimed any more.
@@ -56,7 +56,7 @@ it("one label stays from the first step to the end of the turn; only its words c
     expect(shown.current).toBeUndefined()
     // A step elsewhere ends it too, and so does a long silence.
     rerender({ tools: [first], live: true })
-    expect(shown.current).toBe("Alex is working on this document…")
+    expect(shown.current).toBe("Alex added a paragraph and is still working…")
     rerender({ tools: [first, { call: step("b1", "", "", "Bash") }], live: true })
     expect(shown.current).toBeUndefined()
     rerender({ tools: [first], live: true })
@@ -122,4 +122,47 @@ it("finishing Y does not promote an older call on X over another agent", () => {
   expect(label.current).toMatch(/^Alex /)
   first.unmount()
   expect(label.current).toBeUndefined()
+})
+
+it("the cells of a call are said while it runs and until the agent's next step, never its values", () => {
+  const step = { id: "c1", type: "tool_call", content: "craft_call", metadata: { input: { doc: "pg1", tool: "write_range", params: { range: "'Q1 plan'!B2:C3", values: [["secret"]], text: "secret" } } } } as unknown as TurnPart
+  type Props = { tools: { call: TurnPart; result?: TurnPart }[] }
+  const { result: shown, rerender } = renderHook(({ tools }: Props) => {
+    useRunningCraftCall(tools, true, "Alex")
+    return useCraftAgentLabel("pg1", "gridcraft", undefined)
+  }, { initialProps: { tools: [{ call: step }] } as Props })
+  expect(shown.current).toBe("Alex is writing cells Q1 plan!B2:C3…")
+  // The server saved other cells than the call asked for: what it says counts, and without it no place is claimed.
+  const sheet = (change: object) => ({ ...editor, app: "gridcraft", tool: "write_range", changes: [{ kind: "cells", ...change }] })
+  rerender({ tools: [{ call: step, result: result({ status: "saved", editor: sheet({ target: "'Q1 plan'!B2:C9", count: 16 }) }) }] })
+  expect(shown.current).toBe("Alex wrote cells in Q1 plan!B2:C9 and is still working…")
+  rerender({ tools: [{ call: step, result: result({ status: "saved" }) }] })
+  expect(shown.current).toBe("Alex wrote cells and is still working…")
+  // A version of another document says nothing about this one.
+  rerender({ tools: [{ call: step, result: result({ status: "saved", editor: { ...sheet({ target: "A1" }), page_id: "pg2" } }) }] })
+  expect(shown.current).toBeUndefined()
+})
+
+const body = { status: "saved", editor }
+const text = JSON.stringify(body)
+it.each([
+  ["the runtime marks the step", { ...result(body), metadata: { is_error: true } }, undefined],
+  ["the envelope is marked", { ...result(body), content: JSON.stringify({ isError: true, content: [{ type: "text", text }] }) }, undefined],
+  ["the envelope is marked the other way", { ...result(body), content: JSON.stringify({ is_error: true, content: [{ type: "text", text }] }) }, undefined],
+  ["the result itself is marked", { ...result(body), content: JSON.stringify({ ...body, isError: true }) }, undefined],
+  ["the step failed though it has an output", undefined, { name: "craft_call", state: "failed", output: text }],
+  ["the step still runs though it has an output", undefined, { name: "craft_call", state: "running", output: text }],
+])("a step is not said to be done, and publishes nothing, when %s", (_, failed, activity) => {
+  const step = { id: "e1", type: "tool_call", content: "craft_call", metadata: { input: { doc: "pg1", tool: "rewrite_paragraph", params: { paragraph: 0 } } }, ...(activity && { activity }) } as unknown as TurnPart
+  const tools = [{ call: step, ...(failed && { result: failed as unknown as TurnPart }) }]
+  expect(craftAgentVersionsOfTools(tools)).toEqual([])
+  const { result: shown } = renderHook(() => { useRunningCraftCall(tools, true, "Alex"); return useCraftAgentLabel("pg1", "wordcraft", undefined) })
+  expect(shown.current ?? "").not.toMatch(/rewrote|still working/)
+})
+
+it("takes the same result as saved in each shape without an error", () => {
+  const step = { id: "s1", type: "tool_call", content: "craft_call" } as unknown as TurnPart
+  for (const content of [text, JSON.stringify({ isError: false, content: [{ type: "text", text }] }), JSON.stringify([{ type: "text", text }])]) {
+    expect(craftAgentVersionsOfTools([{ call: step, result: { ...result(body), content } as TurnPart }])).toMatchObject([{ version: "3" }])
+  }
 })

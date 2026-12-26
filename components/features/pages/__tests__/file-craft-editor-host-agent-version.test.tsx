@@ -198,6 +198,72 @@ describe("an agent that asks for the open document", () => {
   })
   const asks = (action: string) => m.client.leaseAction.mock.calls.filter(c => c[0] === action).length
 
+  it("keeps the dirty file if the transfer reply is incomplete and the lease is still mine", async () => {
+    const { send, statuses } = await mounted()
+    send({ type: "dirty", dirty: true })
+    m.confirmStop.mockResolvedValue(true)
+    m.client.leaseAction.mockResolvedValueOnce({})
+    const before = opens().length
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }))
+    await screen.findByText("Stopping editing could not be confirmed. Your changes are still here.")
+    expect(statuses.at(-1)).toMatchObject({ editing: true, dirty: true })
+    expect(opens()).toHaveLength(before)
+    expect(asks("release")).toBe(1)
+  })
+
+  it("does not count a new generation as a transfer to the agent", async () => {
+    const { statuses } = await mounted()
+    m.client.leaseAction.mockResolvedValueOnce(held("7"))
+    waits("5")
+    await screen.findByText("You have editing access again.")
+    expect(statuses.at(-1)).toMatchObject({ editing: true, holderIsMe: true })
+    m.client.lease.mockResolvedValue(free)
+    await leaseEvent()
+    await act(async () => { publishAgentVersion({ pageId: "p", version: "2" }) })
+    expect(asks("acquire")).toBe(0)
+  })
+
+  it("explains when custody changes during transfer confirmation", async () => {
+    const { statuses } = await mounted()
+    let finish!: (value: unknown) => void
+    const pending = new Promise(resolve => { finish = resolve })
+    m.client.leaseAction.mockRejectedValueOnce(new TypeError("network"))
+    m.client.lease.mockClear().mockReturnValueOnce(pending).mockResolvedValue({ ...byAgent, can_edit: false })
+    waits("5")
+    await waitFor(() => expect(m.client.lease).toHaveBeenCalledOnce())
+    await leaseEvent()
+    await act(async () => finish(held("5")))
+    await screen.findByText("Editing access changed while the handover was being checked.")
+    expect(statuses.at(-1)).toMatchObject({ editing: false, holderIsMe: false })
+    expect(asks("release")).toBe(1)
+  })
+
+  it.each(["handoff", "release"])("checks custody after a lost file transfer reply (%s)", async action => {
+    const { statuses } = await mounted()
+    m.client.leaseAction.mockImplementationOnce(async () => {
+      m.client.lease.mockResolvedValue(byAgent)
+      throw new TypeError("network")
+    })
+    if (action === "handoff") {
+      m.client.lease.mockResolvedValue(held("5", "run1"))
+      await leaseEvent()
+    } else {
+      fireEvent.click(await screen.findByRole("button", { name: "Stop editing" }))
+    }
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ editing: false, holderIsMe: false }))
+    expect(asks(action)).toBe(1)
+    expect(m.client.save).not.toHaveBeenCalled()
+  })
+
+  it("does not repeat a failed automatic handover while the same editor still holds the lease", async () => {
+    await mounted()
+    m.client.leaseAction.mockRejectedValueOnce(new TypeError("network"))
+    waits("5")
+    await screen.findByRole("button", { name: "Keep editing" })
+    expect(asks("release")).toBe(1)
+    expect(screen.getByRole("button", { name: "Keep editing" })).toBeEnabled()
+  })
+
   it("is answered once with Keep editing, although the request comes from two places", async () => {
     m.client.lease = vi.fn(async () => held("5"))
     const { send } = await mounted()

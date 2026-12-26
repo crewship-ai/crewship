@@ -289,14 +289,31 @@ func (a *Adapter) Read(ctx context.Context, doc craftagent.Document, call crafta
 		return nil, err
 	}
 	runs := map[int][]map[string]any{}
+	tables := map[int]*readTable{}
 	for i := range m.body {
+		if i < p.Start || i-p.Start >= p.Limit {
+			continue // not in the answer
+		}
+		if m.body[i].Kind == "table" {
+			tables[i] = m.body[i].readTable()
+		}
 		if m.body[i].Kind == "para" {
 			if r := m.body[i].runFormats(); r != nil {
 				runs[i] = r
 			}
 		}
 	}
-	return readResult(out, p, dropped, runs)
+	return readResult(out, p, dropped, runs, tables, m.tracksChanges())
+}
+
+// tracksChangesRefusal is the answer when the engine recorded a change as a
+// tracked one, which verify cannot tell from a loss yet.
+func tracksChangesRefusal() error {
+	r := craftagent.Refuse(craftagent.ReasonNotSavable, map[string]string{"problem": "track_changes"})
+	r.Message = "Track Changes is on in this document, and an agent can't make tracked changes yet. Nothing was changed."
+	r.Hint = "Tell the person what you wanted to change. They can turn off Track Changes on the Review tab, save, and ask you again; your changes are then not marked. Do not make a copy."
+	r.Retry = craftagent.RetryAskPerson
+	return r
 }
 
 // importDroppedDetail tells the agent why it may not write: which parts of the
@@ -327,6 +344,12 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	plan, err := spec.plan(model, call.Params)
 	if err != nil {
 		return craftagent.Candidate{}, err
+	}
+	if size := plan.size(); size > maxCommandBytes {
+		r := craftagent.Refuse(craftagent.ReasonTooLarge, map[string]int{"bytes": size, "max_bytes": maxCommandBytes})
+		r.Message = "This edit is too large for one call. Nothing was changed."
+		r.Hint = "Split it into several calls, for example half of the rows, blocks or replacements in each, and read the document again between them."
+		return craftagent.Candidate{}, r
 	}
 	pictures, files, err := plan.readPictures(ctx, len(base))
 	if err != nil {
@@ -373,23 +396,55 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	}
 	cand.Losses = losses
 	cand.Unchanged = same
+	if !same && model.tracksChanges() && !recordedChange(base, result) {
+		cand.Warnings = append(cand.Warnings, "Track Changes is on in this document, but this change is not marked as one. Tell the person.")
+	}
 	return cand, nil
 }
 
 // Verify is the host's own check of the engine's result for the tool, from
 // the two native documents (verify.go). start_on_new_page and insert_blocks
 // are also compared with what the call asks for.
+//
+// A refusal of a tracked change says so: nothing is lost there, and the person
+// can turn Track Changes off. A result that lost something besides keeps its
+// reason: turning it off would not bring that back.
 func (a *Adapter) Verify(ctx context.Context, _ craftagent.Document, tool craftagent.Tool, call craftagent.Call, base, candidate []byte) error {
+	err := verifyCall(ctx, tool, call, base, candidate)
+	if err != nil && craftagent.AsRefusal(err).Reason == craftagent.ReasonLostFidelity && onlyRecorded(tool.Name, base, candidate) {
+		return tracksChangesRefusal()
+	}
+	return err
+}
+
+func verifyCall(ctx context.Context, tool craftagent.Tool, call craftagent.Call, base, candidate []byte) error {
 	if err := verify(tool.Name, base, candidate); err != nil {
 		return err
 	}
 	switch tool.Name {
 	case "start_on_new_page":
 		return verifyNewPage(call.Params, base, candidate)
+	case "edit_table":
+		return verifyTable(call.Params, base, candidate)
+	case "delete_blocks":
+		return verifyDelete(call.Params, base, candidate)
 	case "insert_blocks":
 		return verifyBlocks(ctx, call.Params, base, candidate)
 	}
 	return nil
+}
+
+// maxCommandBytes bounds the commands of one engine run. The bounds of each
+// tool allow far more than an edit needs: 200 cells of 64 KiB are 12 MiB.
+const maxCommandBytes = 1 << 20
+
+// size is how much the engine is sent.
+func (p plan) size() int {
+	n := 0
+	for _, c := range p.commands {
+		n += len(c.name) + len(c.params) + len(c.alt) + len("--cmd=")
+	}
+	return n
 }
 
 // autoCorrectOff precedes the commands of every write.

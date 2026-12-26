@@ -261,12 +261,12 @@ func TestTheAgentDoesNotWriteADocumentWhoseImportLeftMarkupOut(t *testing.T) {
 	if !strings.Contains(string(detail), `"part":"word/document.xml"`) || !strings.Contains(string(detail), "urn:x-zz") {
 		t.Fatalf("detail %s", detail)
 	}
-	out, err := readResult([]byte(`{"blocks":[{"index":0,"type":"para","text":"Project brief"}],"pages":1,"comments":0}`), readParams{Limit: 10}, []mooring.WordDroppedMarkup{{Part: "word/document.xml", Namespaces: []string{"urn:x-zz"}}}, nil)
+	out, err := readResult([]byte(`{"blocks":[{"index":0,"type":"para","text":"Project brief"}],"pages":1,"comments":0}`), readParams{Limit: 10}, []mooring.WordDroppedMarkup{{Part: "word/document.xml", Namespaces: []string{"urn:x-zz"}}}, nil, nil, false)
 	if err != nil || !strings.Contains(string(out), `"writable":false`) || !strings.Contains(string(out), "urn:x-zz") {
 		t.Fatalf("read %s %v", out, err)
 	}
 	// A whole import reads as before.
-	out, _ = readResult([]byte(`{"blocks":[],"pages":1,"comments":0}`), readParams{Limit: 10}, nil, nil)
+	out, _ = readResult([]byte(`{"blocks":[],"pages":1,"comments":0}`), readParams{Limit: 10}, nil, nil, nil, false)
 	if strings.Contains(string(out), "writable") {
 		t.Fatalf("read %s", out)
 	}
@@ -323,7 +323,7 @@ func TestRewriteByRunsKeepsEachRunsPlace(t *testing.T) {
 }
 
 func TestParagraphNumberIncludesHeadingAndSkipsTableAcrossPages(t *testing.T) {
-	out, err := readResult([]byte(`{"blocks":[{"index":0,"type":"paragraph","style":"Heading1","text":"Title"},{"index":1,"type":"table"},{"index":2,"type":"paragraph","text":"Body"}]}`), readParams{Start: 1, Limit: 2}, nil, nil)
+	out, err := readResult([]byte(`{"blocks":[{"index":0,"type":"paragraph","style":"Heading1","text":"Title"},{"index":1,"type":"table"},{"index":2,"type":"paragraph","text":"Body"}]}`), readParams{Start: 1, Limit: 2}, nil, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

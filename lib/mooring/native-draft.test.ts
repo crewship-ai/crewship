@@ -294,6 +294,23 @@ it("keeps a workbook draft's touched cells through the journal, and retires the 
   await again.close()
 })
 
+it("reads a v0.1.0-rc.5 Word draft and keeps its inline bytes readable after rollback", async () => {
+  mock.open.mockResolvedValue(storage())
+  const snapshot = {
+    kind: "native-whole-document-v1", applicationId: "wordcraft", enginePin: "engine-1",
+    sessionId: "tab-a", generation: "1", baseVersion: "1", editorRevision: "doc:1:0", nativeBase64: "AQL/",
+  }
+  rows.set("old", { id: "old", schema: 1, epoch: "native-v1", attempted: true, update: "", snapshot: JSON.stringify(snapshot) })
+  const journal = await openNativeDraftJournal(scope)
+  const [recovered] = await journal.recovery()
+  expect(recovered.draft).toEqual(draft())
+  await journal.persist(recovered.draft)
+  await journal.close()
+  const written = [...rows.values()].find(row => row.id !== "old")!
+  expect(written).toMatchObject({ schema: 1, epoch: "native-v1" })
+  expect(JSON.parse(written.snapshot)).toMatchObject(snapshot)
+})
+
 it("reads legacy workbook rows and preserves the previous row after a failed replacement", async () => {
   const sheet = { ...scope, applicationId: "gridcraft" }
   const store = storage()

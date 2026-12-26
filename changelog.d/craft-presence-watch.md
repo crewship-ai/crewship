@@ -1,0 +1,1 @@
+- Use `crewship craft presence <page> --watch` to follow who has a Word document or Sheet open and who is editing it. To leave a specific tab, pass its ID with `--leave --client ID`.

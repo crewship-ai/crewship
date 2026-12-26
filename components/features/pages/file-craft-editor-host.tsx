@@ -1,5 +1,6 @@
 "use client"
 
+import { transferProof } from "@/lib/mooring/transfer-proof"
 import { AgentActivityLine } from "./agent-activity-line"
 import * as React from "react"
 import type { EarlyOpen } from "./native-early-open"
@@ -92,6 +93,15 @@ function leaseView(raw: unknown): LeaseView {
   const agentAsks = asks.flatMap((r): AgentAsk[] => object(r) && r.kind === "agent" && typeof r.request_id === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(r.request_id)
     ? [{ requestId: r.request_id, name: (typeof r.display_name === "string" ? r.display_name.trim().slice(0, 128) : "") || "The agent" }] : [])
   return { canEdit: raw.can_edit === true, mine: raw.mine === true, canWrite: raw.can_write === true, generation, holder, agentAsks }
+}
+// A display fallback (for example an empty object) is not evidence that
+// the server released the file. Apply the same checks to both responses.
+function transferView(raw: unknown): LeaseView | undefined {
+  if (!object(raw) || typeof raw.mine !== "boolean" || typeof raw.can_edit !== "boolean" || typeof raw.can_write !== "boolean") return
+  const view = leaseView(raw)
+  if (raw.generation !== view.generation || raw.holder !== null && !view.holder) return
+  if (view.mine && (!view.generation || !view.holder) || !view.mine && view.canWrite) return
+  return view
 }
 async function contentHash(bytes: Uint8Array): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice()))
@@ -232,6 +242,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
   // and a line about an agent's version: waiting for the person's save, or now shown. A show or a
   // download that failed says so there too: the document's own state did not change.
   const [shownVersion, setShownVersion] = React.useState<string>()
+  const [transferNote, setTransferNote] = React.useState<string>()
   const [agentNote, setAgentNote] = React.useState<string>()
   // What the agent changed in the version that is on its way here.
   const [agentSaved, setAgentSaved] = React.useState<string>()
@@ -252,6 +263,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     if (!app || app.format !== "file" || !host.current) { setFatal("This application cannot be opened here."); return }
     // Without such a frame the server refuses the editor and the page would connect forever.
     if (!editorFrameSupported()) { setFatal(`${app.label} documents open in Chrome or Edge on a computer. Open this page there.`); return }
+    setTransferNote(undefined)
     const lifetime = new AbortController()
     const signal = lifetime.signal
     const started = earlyOpen?.take({ workspaceId, pageId }, signal)
@@ -422,17 +434,34 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       if (ask && !asked.has(ask.key)) { asked.add(ask.key); tellKept(unsaved ? "unsaved" : "saving") }
       setHandover(ask ? { name: ask.name, waiting: handingOver === ask.key } : undefined)
     }
+    const transfer = (generation: string, requestId?: string) => {
+      const active = () => !dead && !signal.aborted && lease?.generation === generation && lease.mine
+      return transferProof(
+        () => requestId ? client.leaseAction("handoff", { generation, request_id: requestId }, signal) : client.leaseAction("release", { generation }, signal),
+        async () => {
+          const view = transferView(await client.lease(signal))
+          if (!view) throw Error("invalid_lease")
+          return view
+        }, active, generation, transferView,
+      )
+    }
     const handOverNow = (ask: Ask) => {
       const generation = lease?.mine ? lease.generation : null
       if (dead || !generation || unsaved || saving) return
       handingOver = undefined
+      setTransferNote(undefined)
       kept.add(ask.key) // answered: not asked again for this request
       const requestId = ask.requestId ?? lease?.agentAsks[0]?.requestId
-      const action = requestId ? client.leaseAction("handoff", { generation, request_id: requestId }, signal) : client.leaseAction("release", { generation }, signal)
       setHandover(undefined)
-      void action.then(raw => {
+      void transfer(generation, requestId).then(({ kind, view }) => {
         if (dead) return
-        showLease(leaseView(raw))
+        showLease(view)
+        if (kind === "reacquired") {
+          retakeWanted = false
+          clearTimeout(retakeTimer)
+          setAgentNote("You have editing access again.")
+          return
+        }
         // The person typed while the hand-over was on its way: those changes are not saved, and the editor is now
         // read-only. Take the lease back at once if the agent has not yet; otherwise say so, nothing is dropped.
         if (unsaved) {
@@ -444,7 +473,17 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         retakeDue = false
         clearTimeout(retakeTimer)
         retakeTimer = setTimeout(() => { retakeDue = true; retake() }, AGENT_LEASE_HOLD_OFF_MS)
-      }).catch(() => { if (!dead) { kept.delete(ask.key); setError("Handing over did not finish. Try again."); showAsk() } })
+      }).catch(() => {
+        if (dead) return
+        if (!lease?.mine || lease.generation !== generation) {
+          setTransferNote("Editing access changed while the handover was being checked.")
+          return
+        }
+        asked.add(ask.key)
+        kept.delete(ask.key)
+        setError("Handing over did not finish. Try again.")
+        showAsk()
+      })
     }
     // After a hand-over the person keeps editing here: the lease comes back once it is free, with the newest version.
     // While the agent still holds it the wish stays, and the lease's next change tries again.
@@ -961,11 +1000,16 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
           const generation = lease?.mine ? lease.generation : null
           if (dead || !generation) return
           const discarded = unsaved
-          const view = leaseView(await client.leaseAction("release", { generation }, signal))
+          const { kind, view } = await transfer(generation)
           if (dead) return
+          if (kind === "reacquired") {
+            showLease(view)
+            setAgentNote("You have editing access again.")
+            return
+          }
           if (discarded) { markDirty(false); lease = view; sendOpen() }
           showLease(view)
-        })().catch(() => { if (!dead) setError("Stopping editing did not finish.") }).finally(() => { stoppingNow = false; if (!dead) setStopping(false) })
+        })().catch(() => { if (!dead) setAgentNote(unsaved ? "Stopping editing could not be confirmed. Your changes are still here." : "Stopping editing did not finish.") }).finally(() => { stoppingNow = false; if (!dead) setStopping(false) })
       },
       // Save and hand over: a file app saves only from its own menu, so with unsaved changes the hand-over waits
       // for that save; the person's work is never given up for the agent.
@@ -1140,6 +1184,10 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     {phase === "connecting" && slow && <div role="status" aria-live="polite" data-testid="file-craft-slow" className="relative z-20 bg-background flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-sm text-muted-foreground">
       <span>{slow === "slow" ? `Downloading ${app?.label}. This is needed only the first time.` : `${app?.label} is still loading. Check your connection, or try again.`}</span>
       {slow === "stuck" && <Button size="sm" variant="outline" className="ml-auto" onClick={() => window.location.reload()}>Reload</Button>}
+    </div>}
+    {transferNote && !cut && <div role="status" className="flex items-center justify-between border-b px-3 py-1.5 text-sm">
+      <span>{transferNote}</span>
+      <Button size="sm" variant="ghost" onClick={() => setTransferNote(undefined)}>Dismiss</Button>
     </div>}
     {canEdit && agentNote && !handover && <p role="status" aria-live="polite" data-testid="craft-agent-version-note" className="border-b px-3 py-1.5 text-sm text-muted-foreground">{agentNote}</p>}
     <CraftStatusBar tone={statusTone(phase, holder)} text={openingShown && phase === "connecting" ? "" : cut ? checkingAccess ? accessCheckText(ended) : connectionEndedText(ended, unsavedFile !== undefined, error) : checking && phase === "saving" ? "Checking the save…" : statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole

@@ -366,6 +366,9 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const uncalculated=await sheetNotCalculatedFrom(response);ready();if(uncalculated)throw uncalculated
    if(response.status===409)throw new NativeSaveError("conflict")
    if(response.status===401||response.status===403)throw new NativeSaveError("write_revoked")
+   // An intermediary may have lost the upstream reply after the commit.
+   // Preserve explicit application refusals above, including a draining app.
+   if((action==="release"||action==="handoff")&&[502,503,504].includes(response.status))throw new TypeError("native_lease_unconfirmed")
    if(!response.ok)throw new Error("native_lease_unconfirmed")
    const value:unknown=await response.json();ready();return value
   },

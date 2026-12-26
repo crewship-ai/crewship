@@ -4,6 +4,8 @@ import { noteCraftAgentCall } from "@/lib/craft-agent-activity"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 
 const m = vi.hoisted(() => ({ reading: false, onVersion: undefined as ((v?: string) => void) | undefined, status: undefined as ((status: NativeCraftHostStatus) => void) | undefined }))
+// A reader: the server does not let this person edit the document.
+vi.mock("@/lib/api-fetch", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api-fetch")>(), apiFetch: vi.fn(async () => new Response(JSON.stringify({ enabled: true, can_edit: false }))) }))
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ isLoading: false, isError: false, gridcraftWorkbook: true, wordcraftNative: true, craftFiles: { cadcraft: true, figcraft: true, pdfcraft: true } }) }))
 vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: vi.fn(async () => ({ pageId: "page-1" })) }))
 vi.mock("@/components/features/chat/files/authenticated-download", () => ({ AuthenticatedDownload: (p: { children: React.ReactNode }) => <a>{p.children}</a> }))

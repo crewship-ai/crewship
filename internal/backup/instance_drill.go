@@ -31,6 +31,9 @@ import (
 // Drill check names and statuses.
 const (
 	DrillCheckAttachments = "attachments_open"
+	// DrillCheckChats: every chat that has messages has a readable transcript
+	// that holds every message the search index knows.
+	DrillCheckChats       = "chats_open"
 	DrillCheckMemory      = "memory_loads"
 	DrillCheckCredentials = "credentials_unlock"
 	DrillCheckJournal     = "journal_verifies"
@@ -159,6 +162,7 @@ func DrillInstance(ctx context.Context, opts DrillOptions) (*DrillReport, error)
 	rep.Checks = append(rep.Checks,
 		dbCheck,
 		drillAttachments(ctx, db.DB, RecoveredStoreDir(dataDir, StoreOutput)),
+		drillChats(ctx, db.DB, RecoveredStoreDir(dataDir, StoreOutput)),
 		drillMemory(ctx, db.DB),
 		drillCredentials(ctx, db.DB, keys, source),
 		drillJournal(ctx, db.DB, chainSeed, restore.Kit()),

@@ -264,7 +264,10 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	if err != nil {
 		return craftagent.Candidate{}, err
 	}
-	cand := craftagent.Candidate{Bytes: res.document}
+	cand := craftagent.Candidate{Bytes: res.document, Warnings: warnings(res.result(3))}
+	if call.Tool == "text_replace" {
+		cand.Warnings = append(cand.Warnings, leftAlone(res.result(3))...)
+	}
 	if bytes.Equal(res.document, base) {
 		cand.Unchanged = true
 		return cand, nil
@@ -277,7 +280,7 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	}
 	cand.Losses = append(cand.Losses, signatureLosses(res.result(2), res.result(5))...)
 	cand.Changes = changes(call.Tool, params)
-	cand.Warnings = append(warnings(res.result(3)), stillHolding(res.result(3))...)
+	cand.Warnings = append(cand.Warnings, stillHolding(res.result(3))...)
 	if call.Tool == "form_fill" && len(cand.Losses) == 0 {
 		if cand.Stored, err = a.checkForm(ctx, doc, params, res.document); err != nil {
 			return craftagent.Candidate{}, err

@@ -18,10 +18,14 @@ import { useSheetPanel, type SheetPanelValue } from "@/components/features/chat/
 import { chatAttachmentHref, type ChatAttachment } from "@/lib/crew-files/origins"
 import { announceChatAttachments } from "@/lib/crew-files/live-events"
 import { chatCraftApp, craftAppReady, chatCraftFallbackReason, openChatDocument, shareChatDocument, type ChatCraftApp } from "@/lib/crew-files/chat-document"
+import { craftActivitySaved, useCraftAgentLabel } from "@/lib/craft-agent-activity"
 import { craftApp, isCraftFileApp } from "@/lib/mooring/craft-apps"
+import { subscribeAgentVersions } from "@/lib/mooring/native-agent-version"
 import { ChatAttachmentPreview } from "./attachment-preview"
 import { fileKindIcon } from "./file-kind"
 import { hasReadableView, ReadableDocument } from "./readable-document"
+import { useMayEdit } from "./use-may-edit"
+import { CoverNotice, coverText, useReadCover } from "./use-read-cover"
 
 type CloseRequest = { requestCloseRef?: Ref<(afterClose: () => void) => void> }
 
@@ -30,6 +34,8 @@ type Props = CloseRequest & {
   workspaceId: string
   agentId: string
   onClose: () => void
+  /** The Sheet panel took the workbook over; the person did not close it. Default `onClose`. */
+  onHandedOver?: () => void
   /** The editor wants the room of the whole row. */
   expanded?: boolean
   onExpandedChange?: (expanded: boolean) => void
@@ -61,7 +67,7 @@ export function sheetPanelFor(panel: SheetPanelValue | null, app: ChatCraftApp |
  * turned on; its line says that editing is what is off. The rest have no
  * Craft application.
  */
-export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
+export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHandedOver = onClose, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
   const app = chatCraftApp(att.filename)
   const availability = useDocumentsAvailability(workspaceId)
   const ready = app?.opens ? craftAppReady(app, availability) : false
@@ -88,8 +94,8 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, request
     if (!handTo?.openFile || !current?.pageId || handed.current === key) return
     handed.current = key
     const pending = handTo.openFile(current.pageId, { chatId: att.chatId, attachmentId: att.id, filename: att.filename, agentId, edited: Boolean(att.modifiedAt) })
-    if (pending) void pending.then(result => { if (result === "close") onClose() })
-    else onClose()
+    if (pending) void pending.then(result => { if (result === "close") onHandedOver() })
+    else onHandedOver()
   }, [handTo, current?.pageId, key]) // eslint-disable-line react-hooks/exhaustive-deps -- once per file
 
   if (!app) return <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} />
@@ -139,12 +145,25 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
   // The document to read, until the person asks for the editor or there is nothing to read.
   const [reading, setReading] = useState(() => hasReadableView(app.id))
   const [readVersion, setReadVersion] = useState<string>()
+  // After Edit the document that was read stays over the editor until that has drawn it.
+  const cover = useReadCover(status, readVersion)
+  const { covering } = cover
+  const coverNotice = covering && (cover.waits !== undefined || cover.stuck)
+  const readerShown = reading || covering
+  // A person who may edit sees what the agent does while reading too; a reader sees only the version. An open editor says it itself.
+  const [agentSaved, setAgentSaved] = useState<{ version: string; text?: string }>()
+  useEffect(() => pageId && reading ? subscribeAgentVersions(pageId, event => setAgentSaved({ version: event.version, text: event.craft && craftActivitySaved(event.craft) })) : undefined, [pageId, reading])
+  const onItsWay = agentSaved && (versionNumber(readVersion) ?? 0) < Number(agentSaved.version) ? agentSaved.text : undefined
+  const agentWorks = useCraftAgentLabel(pageId ?? "", pageId && reading ? app.id : undefined, reading ? onItsWay : undefined, workspaceId)
+  const mayEdit = useMayEdit(workspaceId, pageId, Boolean(agentWorks))
+  const agentLabel = mayEdit ? agentWorks : undefined
+  const stopReading = () => { setReading(false); cover.end() }
   const [sharing, setSharing] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const dirty = Boolean(status?.dirty)
   // P1b: the document this chat's next message is sent beside — the file at once, its page and version once the
   // editor shows them. A claim the server checks; it never lets the agent change the document.
-  useReportOpenDocument(chatId, { attachment_id: att?.id, page_id: pageId, version: reading ? versionNumber(readVersion) : status?.ready ? versionNumber(status.version) : undefined,
+  useReportOpenDocument(chatId, { attachment_id: att?.id, page_id: pageId, version: readerShown ? versionNumber(readVersion) : status?.ready ? versionNumber(status.version) : undefined,
     format, view: status?.ready && status.editing ? "editing" : "viewing" }, name)
   // What the leave question calls it: "Leave this Sheet?", otherwise "Leave this document?".
   const what = app.id === "gridcraft" ? "Sheet" : "document"
@@ -197,7 +216,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     } finally { setSharing(false) }
   }
   return <section aria-label={`${name} in ${app.label}`} data-testid="chat-attachment-craft" data-dirty={dirty ? "true" : "false"} data-app={app.id} data-page={pageId ?? ""}
-    data-view={reading ? "reading" : "editor"} data-version={reading ? readVersion ?? "" : status?.ready ? status.version ?? "" : ""} data-editing={status?.ready && status.editing ? "true" : "false"}
+    data-view={reading ? "reading" : "editor"} data-version={readerShown ? readVersion ?? "" : status?.ready ? status.version ?? "" : ""} data-editing={status?.ready && status.editing ? "true" : "false"}
     className="flex min-h-0 flex-1 flex-col bg-background">
     <header className="flex h-12 shrink-0 items-center gap-1.5 border-b px-2">
       <Button type="button" variant="ghost" size="icon" aria-label={att ? "Back to files" : "Close document"} aria-busy={leaving} disabled={leaving} onClick={() => void back()} className="size-8 shrink-0 coarse:size-[44px]">
@@ -206,7 +225,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={name}>{name}</h2>
       <span data-testid="chat-attachment-app" className="shrink-0 rounded-full border px-2 py-0.5 text-xs text-muted-foreground">{app.label}</span>
-      {reading && pageId && <Button type="button" size="sm" variant="outline" onClick={() => setReading(false)} className="coarse:min-h-[44px]"><Pencil className="size-3.5" aria-hidden />Edit</Button>}
+      {reading && pageId && <Button type="button" size="sm" variant="outline" onClick={() => { setReading(false); if (readVersion) cover.start() }} className="coarse:min-h-[44px]"><Pencil className="size-3.5" aria-hidden />Edit</Button>}
       {!att && pageId && <Button asChild size="sm" variant="ghost" className="coarse:min-h-[44px]"><a href={artifactsItemHref(workspaceId, pageId)}><ExternalLink className="size-3.5" aria-hidden />Open in Artifacts</a></Button>}
       {att && <Button type="button" size="sm" variant="ghost" disabled={!pageId || sharing} onClick={() => void share()} className="coarse:min-h-[44px]"
         title="Puts this document into Artifacts, where it can be shared with the crew. Until then it stays in this chat.">
@@ -233,16 +252,22 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       <span className="min-w-0 flex-1">{kept}</span>
       <Button type="button" size="xs" variant="outline" disabled={leaving} onClick={() => void back()} className="coarse:min-h-[44px]">Try again</Button>
     </div>}
-    {reading && pageId && <div role="group" aria-label="Document activity" className="h-7 shrink-0 truncate px-3 py-1">
-      <AgentActivityLine key={pageId} text={versionNumber(readVersion) ? `Showing version ${readVersion}` : undefined} />
+    {readerShown && pageId && <div role="group" aria-label="Document activity" className={coverNotice ? "min-h-7 shrink-0 px-3 py-1" : "h-7 shrink-0 truncate px-3 py-1"}>
+      {coverNotice ? <CoverNotice cover={cover} application={app.id} label={app.label} /> : <AgentActivityLine key={pageId} text={covering ? coverText(cover, app.label, status)
+        : agentLabel ?? (versionNumber(readVersion) ? `Showing version ${readVersion}` : undefined)} />}
     </div>}
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
-      {pageId && reading
-        ? <ReadableDocument key={pageId} workspaceId={workspaceId} pageId={pageId} applicationId={app.id} name={name} onVersion={setReadVersion} onUnavailable={() => setReading(false)} />
-        : pageId
-        ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fileName={att && isCraftFileApp(app.id) ? att.filename : undefined} fallback={null} onStatus={setStatus} leaveRef={leaveRef}
-            onSaved={version => { if (version !== "1") setSavedHere(true); if (att) announceChatAttachments(chatId) }} />
-        : <OpeningLabel label={app.label} className="p-4 text-sm text-muted-foreground" />}
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      {pageId && readerShown && <div className={covering ? "absolute inset-0 z-20 flex flex-col overflow-auto bg-background" : "flex min-h-0 flex-1 flex-col overflow-auto"}>
+        <ReadableDocument key={pageId} workspaceId={workspaceId} pageId={pageId} applicationId={app.id} name={name} onVersion={setReadVersion} onUnavailable={stopReading} />
+      </div>}
+      {/* Under the cover nothing of the editor is seen, so the keyboard and a screen reader don't reach it either. */}
+      {!(pageId && reading) && <div inert={covering} aria-hidden={covering || undefined} data-testid="chat-attachment-editor" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
+        {pageId
+          ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fileName={att && isCraftFileApp(app.id) ? att.filename : undefined} fallback={null} onStatus={setStatus} leaveRef={leaveRef}
+              onAvailability={cover.onAvailability}
+              onSaved={version => { if (version !== "1") setSavedHere(true); cover.onSaved(version); if (att) announceChatAttachments(chatId) }} />
+          : <OpeningLabel label={app.label} className="p-4 text-sm text-muted-foreground" />}
+      </div>}
     </div>
   </section>
 }

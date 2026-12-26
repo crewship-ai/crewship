@@ -2,6 +2,7 @@ package cadcraft
 
 import (
 	"encoding/json"
+	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,23 +57,73 @@ func hatchRefusal(left []string) error {
 	})
 }
 
-// stretchArea is the window or polygon of a stretch call.
-func stretchArea(params json.RawMessage) func(x, y float64) bool {
-	var p struct {
-		Window  [][]float64 `json:"window"`
-		Polygon [][]float64 `json:"polygon"`
+// stretchCall is the area of a stretch as the engine reads it: a fence before
+// a polygon before a window.
+type stretchCall struct {
+	Fence   []callPoint `json:"fence"`
+	Polygon []callPoint `json:"polygon"`
+	Window  []callPoint `json:"window"`
+}
+
+// callPoint is a point of a call: [x, y], {"x", "y"} or "x,y" (cmd.rs,
+// point_value).
+type callPoint [2]float64
+
+func (p *callPoint) UnmarshalJSON(raw []byte) error {
+	var list []float64
+	var named struct{ X, Y *float64 }
+	var text string
+	switch {
+	case json.Unmarshal(raw, &list) == nil && len(list) >= 2:
+		*p = callPoint{list[0], list[1]}
+		return nil
+	case json.Unmarshal(raw, &named) == nil && named.X != nil && named.Y != nil:
+		*p = callPoint{*named.X, *named.Y}
+		return nil
+	case json.Unmarshal(raw, &text) == nil:
+		if x, y, ok := strings.Cut(text, ","); ok {
+			a, errA := strconv.ParseFloat(strings.TrimSpace(x), 64)
+			b, errB := strconv.ParseFloat(strings.TrimSpace(y), 64)
+			if errA == nil && errB == nil {
+				*p = callPoint{a, b}
+				return nil
+			}
+		}
 	}
+	return errors.New("not a point")
+}
+
+// stretchPoints are the points that bound the area of a stretch call.
+func stretchPoints(params json.RawMessage) [][2]float64 {
+	var p stretchCall
 	if json.Unmarshal(params, &p) != nil {
 		return nil
 	}
-	if len(p.Polygon) >= 3 {
-		poly := p.Polygon
+	points := p.Fence
+	if len(points) == 0 {
+		points = p.Polygon
+	}
+	if len(points) == 0 && len(p.Window) >= 2 {
+		points = p.Window[:2]
+	}
+	out := make([][2]float64, 0, len(points))
+	for _, q := range points {
+		out = append(out, q)
+	}
+	return out
+}
+
+// stretchArea is the window or polygon of a stretch call. A fence has no
+// inside: what it crosses moves whole.
+func stretchArea(params json.RawMessage) func(x, y float64) bool {
+	var p stretchCall
+	if json.Unmarshal(params, &p) != nil || len(p.Fence) > 0 {
+		return nil
+	}
+	if poly := p.Polygon; len(poly) >= 3 {
 		return func(x, y float64) bool {
 			in := false
 			for i, j := 0, len(poly)-1; i < len(poly); j, i = i, i+1 {
-				if len(poly[i]) < 2 || len(poly[j]) < 2 {
-					return false
-				}
 				xi, yi, xj, yj := poly[i][0], poly[i][1], poly[j][0], poly[j][1]
 				if (yi > y) != (yj > y) && x < (xj-xi)*(y-yi)/(yj-yi)+xi {
 					in = !in
@@ -81,10 +132,11 @@ func stretchArea(params json.RawMessage) func(x, y float64) bool {
 			return in
 		}
 	}
-	if len(p.Window) == 2 && len(p.Window[0]) >= 2 && len(p.Window[1]) >= 2 {
-		x0, x1 := min(p.Window[0][0], p.Window[1][0]), max(p.Window[0][0], p.Window[1][0])
-		y0, y1 := min(p.Window[0][1], p.Window[1][1]), max(p.Window[0][1], p.Window[1][1])
-		return func(x, y float64) bool { return x >= x0 && x <= x1 && y >= y0 && y <= y1 }
+	if len(p.Window) >= 2 {
+		in := emptyBox()
+		in.add(p.Window[0][0], p.Window[0][1])
+		in.add(p.Window[1][0], p.Window[1][1])
+		return func(x, y float64) bool { return x >= in.x0 && x <= in.x1 && y >= in.y0 && y <= in.y1 }
 	}
 	return nil
 }

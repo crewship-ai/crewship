@@ -106,6 +106,10 @@ func (*drawer) Runtime() string     { return craftengine.RuntimeWASM }
 func (*drawer) SHA256() string      { return strings.Repeat("c", 64) }
 func (*drawer) Root(string) string  { return craftengine.GuestRoot }
 func (d *drawer) Run(_ context.Context, _ string, args []string, stdout, _ io.Writer) error {
+	if args[0] == "commands" {
+		_, err := io.WriteString(stdout, `[{"id":"line","params":"{points}"}]`)
+		return err
+	}
 	saved := d.before
 	if strings.Contains(strings.Join(args, "\n"), "\nline {") {
 		saved = d.after

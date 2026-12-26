@@ -965,3 +965,258 @@ func equalAny(a, b any) bool {
 	y, _ := json.Marshal(b)
 	return string(x) == string(y)
 }
+
+// With Track Changes on, what the engine does not record as a tracked change
+// is saved and said to be unmarked; the rest is refused for that reason and
+// leaves the document as it was.
+func TestTrackChangesRefusesOnlyWhatIsRecorded(t *testing.T) {
+	h := newHarness(t, "project-brief.docx")
+	_, brief := h.head()
+	run := func(args ...string) []byte {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "in.json"), brief, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		args = append([]string{"run"}, args...)
+		for i := range args {
+			args[i] = strings.ReplaceAll(args[i], "DIR", h.e.Root(dir))
+		}
+		if err := h.e.Run(t.Context(), dir, args, &out, &errOut); err != nil {
+			t.Fatal(err, errOut.String())
+		}
+		file, err := os.ReadFile(filepath.Join(dir, "out.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	const on = `review.trackChanges={"value":true}`
+	documents := map[string][]byte{
+		"brief": run("--file", "DIR/in.json", "--cmd", on, "--save", "DIR/out.json"),
+		"empty": run("--cmd", on, "--save", "DIR/out.json"),
+		"table": run("--cmd", `text.insert={"text":"Prices"}`, "--cmd", `insert.spreadsheet={"values":[["a","b"],["c","d"]]}`, "--cmd", on, "--save", "DIR/out.json"),
+	}
+	blocks := func(b ...map[string]any) map[string]any { return map[string]any{"blocks": b} }
+	pictures := pictureFiles(t, map[string][]byte{"attachment:a1": testPicture(t, 20, 10)})
+	for _, c := range []struct {
+		what, tool string
+		params     map[string]any
+		saved      bool
+		in         string // the document; without one, brief and empty
+	}{
+		{"a header", "insert_blocks", map[string]any{"blocks": []any{}, "page_header": "Harbor 4"}, true, ""},
+		{"a footer", "insert_blocks", map[string]any{"blocks": []any{}, "page_footer": "Harbor 4"}, true, ""},
+		{"a page number", "insert_blocks", map[string]any{"blocks": []any{}, "page_number": "center"}, true, ""},
+		{"a table", "insert_table", map[string]any{"rows": [][]string{{"a", "b"}}}, true, ""},
+		{"a table as a block", "insert_blocks", blocks(map[string]any{"rows": [][]string{{"a", "b"}}}), false, ""},
+		{"a picture", "insert_blocks", blocks(map[string]any{"picture": "attachment:a1", "alt": "Logo"}), false, ""},
+		{"a paragraph as a block", "insert_blocks", blocks(map[string]any{"text": "New."}), false, ""},
+		{"a paragraph", "insert_paragraph", map[string]any{"text": "New."}, false, ""},
+		{"a cell", "edit_table", map[string]any{"table": 1, "cells": []any{map[string]any{"row": 1, "first_cell": "a", "column": 1, "text": "x"}}}, false, "table"},
+		{"a new row", "edit_table", map[string]any{"table": 1, "add_rows": []any{map[string]any{"after": 1, "first_cell": "a", "cells": []string{"x"}}}}, false, "table"},
+		{"a row deleted", "edit_table", map[string]any{"table": 1, "delete_rows": []any{map[string]any{"row": 1, "first_cell": "a"}}}, false, "table"},
+		{"a paragraph deleted", "delete_blocks", map[string]any{"first": 1, "expect": "This sample Word document was attached to the chat to try WordCraft."}, false, "brief"},
+		{"a table deleted", "delete_blocks", map[string]any{"first": 1, "expect": "a"}, false, "table"},
+	} {
+		for name, document := range documents {
+			if name != c.in && (c.in != "" || name == "table") {
+				continue
+			}
+			if c.in == "" {
+				c.params["after"] = 0
+			}
+			params, _ := json.Marshal(c.params)
+			call := craftagent.Call{Tool: c.tool, Params: params}
+			cand, err := h.a.Write(pictures, h.b.Document, call, document)
+			if err != nil {
+				t.Errorf("%s, %s: %+v", name, c.what, craftagent.AsRefusal(err))
+				continue
+			}
+			unmarked := strings.Contains(strings.Join(cand.Warnings, " "), "not marked as one")
+			err = h.a.Verify(t.Context(), h.b.Document, craftagent.Tool{Name: c.tool}, call, document, cand.Bytes)
+			if c.saved {
+				if err != nil || !unmarked {
+					t.Errorf("%s, %s: warnings %q, %+v", name, c.what, cand.Warnings, craftagent.AsRefusal(err))
+				}
+				continue
+			}
+			if err == nil || craftagent.AsRefusal(err).Reason != craftagent.ReasonNotSavable || !strings.Contains(craftagent.AsRefusal(err).Message, "Track Changes is on") || unmarked {
+				t.Errorf("%s, %s: warnings %q, %+v", name, c.what, cand.Warnings, craftagent.AsRefusal(err))
+			}
+		}
+	}
+
+	// The same through the service, as the agent sees it.
+	h.b.ConsentVersion = h.store.HumanSave(documents["brief"])
+	before, _ := h.head()
+	out := h.call("insert_blocks", map[string]any{"after": 0, "blocks": []map[string]any{{"text": "New."}}})
+	if now, _ := h.head(); out.Refusal == nil || out.Refusal.Retry != craftagent.RetryAskPerson || now != before {
+		t.Errorf("a paragraph: %+v, version %d after %d", out.Refusal, now, before)
+	}
+	out = h.call("insert_blocks", map[string]any{"after": 0, "blocks": []any{}, "page_header": "Harbor 4"})
+	mustSave(t, out)
+	if !strings.Contains(strings.Join(out.Warnings, " "), "not marked as one") {
+		t.Errorf("a header: warnings %q", out.Warnings)
+	}
+}
+
+// "Přidej do ceníku školení a oprav součet": cells, a new row and a deleted
+// one in one call and one version, on a table with a header and amounts
+// aligned to the right.
+func TestAnExistingTableIsEdited(t *testing.T) {
+	h := newHarness(t, "project-brief.docx")
+	mustSave(t, h.call("insert_blocks", map[string]any{"after": 1, "blocks": []any{map[string]any{
+		"rows": [][]string{{"Item", "Price"}, {"Advice", "100"}, {"Work", "200"}, {"Total", "300"}}, "header": true, "columns": []string{"left", "right"}}}}))
+	at := -1
+	for _, b := range h.read(t) {
+		if b.Type == "table" {
+			at = b.Index
+			break
+		}
+	}
+	if at < 0 {
+		t.Fatal("no table")
+	}
+	mustSave(t, h.call("edit_table", map[string]any{"table": at,
+		"cells":       []any{map[string]any{"row": 4, "first_cell": "Total", "column": 2, "text": "350 Kč"}},
+		"add_rows":    []any{map[string]any{"after": 3, "first_cell": "Work", "cells": []string{"Školení", "50"}}, map[string]any{"after": 1, "first_cell": "Item", "cells": []string{"First"}}},
+		"delete_rows": []any{map[string]any{"row": 2, "first_cell": "Advice"}}}))
+	out := h.svc.Call(context.Background(), h.a, h.b, craftagent.Call{Tool: "read_document"})
+	if want := `"rows":[["Item","Price"],["First",""],["Work","200"],["Školení","50"],["Total","350 Kč"]]`; !strings.Contains(string(out.Result), want) {
+		t.Fatalf("read %s", out.Result)
+	}
+	_, saved := h.head()
+	m, err := parseModel(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range m.body[at].Rows {
+		if r.Cells[1].Blocks[0].Props.Align != "right" {
+			t.Errorf("row %d: the amount is not aligned right", i+1)
+		}
+	}
+	if out := h.call("edit_table", map[string]any{"table": at, "delete_rows": []any{map[string]any{"row": 2, "first_cell": "Advice"}}}); out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonVersionMoved {
+		t.Errorf("a row by its old number: %s %+v", out.Status, out.Refusal)
+	}
+	// Rows with the same after, one of them deleted, a row like the bold
+	// total, a cell emptied and one filled again.
+	mustSave(t, h.call("edit_table", map[string]any{"table": at,
+		"cells": []any{map[string]any{"row": 3, "first_cell": "Work", "column": 2, "text": ""}, map[string]any{"row": 2, "first_cell": "First", "column": 2, "text": "7"}},
+		"add_rows": []any{map[string]any{"after": 4, "first_cell": "Školení", "cells": []string{"A"}}, map[string]any{"after": 4, "first_cell": "Školení", "cells": []string{"B", "2"}},
+			map[string]any{"after": 5, "first_cell": "Total", "cells": []string{"C", "3"}}},
+		"delete_rows": []any{map[string]any{"row": 4, "first_cell": "Školení"}}}))
+	mustSave(t, h.call("edit_table", map[string]any{"table": at, "cells": []any{map[string]any{"row": 3, "first_cell": "Work", "column": 2, "text": "210"}}}))
+	// A total in bold is replaced, emptied and filled again, and stays bold.
+	_, saved = h.head()
+	d := map[string]any{}
+	dec := json.NewDecoder(bytes.NewReader(saved))
+	dec.UseNumber()
+	if err := dec.Decode(&d); err != nil {
+		t.Fatal(err)
+	}
+	total := d["body"].([]any)[at].(map[string]any)["rows"].([]any)[5].(map[string]any)["cells"].([]any)[1].(map[string]any)["blocks"].([]any)[0].(map[string]any)
+	total["runs"].([]any)[0].(map[string]any)["props"] = map[string]any{"bold": true}
+	saved, _ = json.Marshal(d)
+	h.b.ConsentVersion = h.store.HumanSave(saved)
+	for _, text := range []string{"360 Kč", "", "350 Kč"} {
+		mustSave(t, h.call("edit_table", map[string]any{"table": at, "cells": []any{map[string]any{"row": 6, "first_cell": "Total", "column": 2, "text": text}}}))
+	}
+	_, saved = h.head()
+	if m, err = parseModel(saved); err != nil {
+		t.Fatal(err)
+	}
+	if look, _ := m.body[at].Rows[5].Cells[1].Blocks[0].formatSequence(); len(look) != 1 || look[0]["bold"] != true {
+		t.Errorf("the total is not bold: %v", look)
+	}
+	out = h.svc.Call(context.Background(), h.a, h.b, craftagent.Call{Tool: "read_document"})
+	if want := `"rows":[["Item","Price"],["First","7"],["Work","210"],["A",""],["B","2"],["Total","350 Kč"],["C","3"]]`; !strings.Contains(string(out.Result), want) {
+		t.Fatalf("read %s", out.Result)
+	}
+}
+
+// "Smaž ten odstavec": every block of a rich document that may go goes, alone
+// and with the one after it, and the rest is what it was (verifyDelete).
+func TestBlocksAreDeletedAndTheRestStays(t *testing.T) {
+	h := newHarness(t, "rich.docx")
+	_, first := h.head()
+	m, err := parseModel(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, pictures := 0, 0
+	for i := range m.body {
+		if i%3 != 0 && len(m.body[i].Objects) == 0 && m.body[i].Kind == "para" {
+			continue // plain paragraphs: every third is enough
+		}
+		lead, _ := m.body[i].lead()
+		params, _ := json.Marshal(map[string]any{"first": i, "expect": lead, "with_objects": true})
+		if _, err := deleteRange(m, params); err != nil {
+			continue
+		}
+		call := craftagent.Call{Tool: "delete_blocks", Params: params}
+		cand, err := h.a.Write(t.Context(), h.b.Document, call, first)
+		if err == nil && len(cand.Losses) == 0 {
+			err = h.a.Verify(t.Context(), h.b.Document, craftagent.Tool{Name: "delete_blocks"}, call, first, cand.Bytes)
+		}
+		if err != nil || len(cand.Losses) != 0 {
+			t.Errorf("block %d (%s %q): %+v %+v", i, m.body[i].Kind, m.body[i].Text, craftagent.AsRefusal(err), cand.Losses)
+			continue
+		}
+		saved++
+		if len(m.body[i].Objects) > 0 {
+			pictures++
+		}
+	}
+	if saved < 3 {
+		t.Errorf("%d blocks deleted", saved)
+	}
+	t.Logf("%d of %d blocks deleted one by one, %d with an object", saved, len(m.body), pictures)
+	mustSave(t, h.call("delete_blocks", map[string]any{"first": 1, "expect": h.read(t)[1].Text}))
+	if v, _ := h.head(); v != 2 {
+		t.Errorf("version %d", v)
+	}
+}
+
+// "Vyplň smlouvu": every field in one version, in the body, a table and the
+// page header, and a word about the one that is not there.
+func TestATemplateIsFilledInOneVersion(t *testing.T) {
+	h := newHarness(t, "project-brief.docx")
+	mustSave(t, h.call("insert_blocks", map[string]any{"after": 1, "page_header": "[FIRM]", "blocks": []any{
+		map[string]any{"text": "Contract [NO]"}, map[string]any{"rows": [][]string{{"Price", "[PRICE]"}}}}}))
+	out := h.call("replace_text", map[string]any{"replacements": []any{
+		map[string]any{"find": "[FIRM]", "replace": "Dílna"}, map[string]any{"find": "[NO]", "replace": "7/2027"},
+		map[string]any{"find": "[PRICE]", "replace": "84 000 Kč"}, map[string]any{"find": "[DATE]", "replace": "1. 1."}}})
+	mustSave(t, out)
+	v, saved := h.head()
+	if v != 3 || len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], "[DATE]") {
+		t.Errorf("version %d, %q", v, out.Warnings)
+	}
+	for _, want := range []string{"Dílna", "Contract 7/2027", "84 000 Kč"} {
+		if !bytes.Contains(saved, []byte(want)) {
+			t.Errorf("no %q", want)
+		}
+	}
+	for _, gone := range []string{"[FIRM]", "[NO]", "[PRICE]"} {
+		if bytes.Contains(saved, []byte(gone)) {
+			t.Errorf("%q is still there", gone)
+		}
+	}
+}
+
+// The host reads the document by the engine's rules before the call: what is a
+// whole word in Czech, and which pairs would meet.
+func TestTheHostFindsWhatTheEngineReplaces(t *testing.T) {
+	h := newHarness(t, "project-brief.docx")
+	mustSave(t, h.call("insert_blocks", map[string]any{"after": 1, "blocks": []any{map[string]any{"text": "řád řádek ŘÁD, Ax"}}}))
+	pair := func(find, with string) any { return map[string]any{"find": find, "replace": with} }
+	out := h.call("replace_text", map[string]any{"replacements": []any{pair("Ax", "By"), pair("Bx", "C"), pair("By", "D")}})
+	if out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonInvalid {
+		t.Errorf("pairs that meet: %s %+v", out.Status, out.Refusal)
+	}
+	mustSave(t, h.call("replace_text", map[string]any{"whole_word": true, "replacements": []any{pair("řád", "zákon"), pair("Ax", "Bx")}}))
+	if v, saved := h.head(); v != 3 || !bytes.Contains(saved, []byte("zákon řádek zákon, Bx")) {
+		t.Errorf("version %d without the whole words replaced", v)
+	}
+}

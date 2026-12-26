@@ -87,6 +87,24 @@ it("keeps the original crew file scope, closes on Escape and clears the preview 
   expect(screen.queryByTestId("v5-document-host")).not.toBeInTheDocument()
 })
 
+it("keeps a previewed crew file mounted under another tab and under a document of the chat", () => {
+  const panel = props({ activeTab: "files", workspaceId: "ws-1", viewerId: "user-1" })
+  const view = render(<V5RightPanel {...panel} />)
+  fireEvent.click(screen.getByRole("button", { name: "Preview notes.txt" }))
+  const file = screen.getByText(/c1\/notes\.txt/)
+  view.rerender(<V5RightPanel {...panel} activeTab="work" />)
+  expect(file).toBeInTheDocument()
+  expect(file).not.toBeVisible()
+  // Hidden, it is no document of the panel: a result of the agent may open by itself.
+  expect(document.querySelector("[data-v5-document-host]")).toBeNull()
+  view.rerender(<V5RightPanel {...panel} openDocument={{ id: "sheet:1", title: "Sheet", content: <p>the sheet</p> }} />)
+  expect(file).not.toBeVisible()
+  expect(screen.getByText("the sheet")).toBeVisible()
+  view.rerender(<V5RightPanel {...panel} />)
+  expect(screen.getByText(/c1\/notes\.txt/)).toBe(file)
+  expect(file).toBeVisible()
+})
+
 describe("V5RightPanel rail (P1, P2, P3)", () => {
   it("shows four icon buttons on the right, with the shortcut, and only the tab title and Close in the header", () => {
     render(<V5RightPanel {...props()} />)

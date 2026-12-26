@@ -4,9 +4,7 @@ import { DocumentOnScreen } from "../../artifact-context/open-document"
 import { FileWorkspace } from "../../files/file-workspace"
 import { useSheetPanel } from "../../artifact-context/sheet/sheet-panel-context"
 import { isWorkbookName } from "../../artifact-context/sheet/workbook-file"
-import { ChatAttachmentOpen } from "@/components/features/crew-files/chat-attachment-open"
 import { opensAsChatDocument } from "@/lib/crew-files/chat-document"
-import type { ChatAttachment } from "@/lib/crew-files/origins"
 import dynamic from "next/dynamic"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react"
 import { Activity, Brain, Folder, LayoutGrid, X, type LucideIcon } from "lucide-react"
@@ -53,7 +51,7 @@ function useV5PanelWidth(): [number, (width: number) => void] {
   return [Number.isFinite(saved) ? saved : V5_PANEL_DEFAULT, save]
 }
 
-function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpenChange, activeTab, onTabChange, openDocument, onCloseDocument, onAddFileToMessage, runActive,
+function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpenChange, activeTab, onTabChange, openDocument, onCloseDocument, onAddFileToMessage, onOpenAttachment, runActive,
   workspaceId, viewerId, workHeader, workTakeover, artifactDrafts, artifactAudienceConfirmed }: V5RightPanelProps) {
   const layout = useV5PanelLayout()
   const sheetPanel = useSheetPanel()
@@ -64,22 +62,12 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   const [drag, setDrag] = useState<{ pointerId: number; width: number } | null>(null)
 
   const [filePreview, setFilePreview] = useState<{ file: V5PanelFile; opener: HTMLButtonElement } | null>(null)
-  // A chat attachment opened in its Craft application as the chat's own document, or previewed: in the chat only.
-  const [attPreview, setAttPreview] = useState<{ att: ChatAttachment; crewId: string; opener: HTMLElement } | null>(null)
-  const [attExpanded, setAttExpanded] = useState(false)
   const file = filePreview?.file
-  const filesFree = !!workspaceId && activeTab === "files" && (!openDocument || openDocument.visible === false)
-  const showsFile = !!file && filesFree
+  const documentVisible = Boolean(openDocument && openDocument.visible !== false)
+  const showsFile = !!file && !!workspaceId && activeTab === "files" && !documentVisible
   const closeFile = () => setFilePreview(null)
-  const doc: V5PanelDocument | null = attPreview && filesFree && workspaceId ? {
-    id: JSON.stringify(["attachment", attPreview.att.chatId, attPreview.att.id]),
-    title: attPreview.att.filename,
-    opener: attPreview.opener,
-    maximized: attExpanded,
-    onMaximizedChange: setAttExpanded,
-    content: <ChatAttachmentOpen key={attPreview.att.id} att={attPreview.att} workspaceId={workspaceId} agentId={agentId}
-      onClose={() => { setAttExpanded(false); setAttPreview(null) }} expanded={attExpanded} onExpandedChange={setAttExpanded} />,
-  } : showsFile && file && workspaceId ? {
+  // The previewed file keeps its own host, so another tab or a document over it only hides it.
+  const fileDoc: V5PanelDocument | null = file && workspaceId ? {
     id: JSON.stringify(["file", file.crewId, file.path]),
     title: file.name,
     opener: filePreview?.opener,
@@ -87,10 +75,12 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
       agentId={agentId} workspaceId={workspaceId} readOnly={!file.canEdit} canEdit={file.canEdit} subtitle={file.where} onClose={closeFile}
       viewer={isWorkbookName(file.name) ? (download, preview) => <WorkbookOpener key={download} workspaceId={workspaceId} chatId={sheetPanel?.chatId ?? undefined}
         download={download} name={file.name} onOpen={sheetPanel ? pageId => { closeFile(); sheetPanel.open(pageId) } : undefined} fallback={preview} />
-        : opensAsChatDocument(file.name) ? (download, preview) => <ChatDocumentOpener key={download} workspaceId={workspaceId} agentId={agentId} chatId={sessionId ?? undefined}
-          download={download} name={file.name} fallback={preview} onAttached={att => { setAttPreview({ att, crewId: file.crewId, opener: filePreview.opener }); closeFile() }} />
+        : opensAsChatDocument(file.name) && onOpenAttachment ? (download, preview) => <ChatDocumentOpener key={download} workspaceId={workspaceId} agentId={agentId} chatId={sessionId ?? undefined}
+          download={download} name={file.name} fallback={preview} onAttached={att => { onOpenAttachment(att, filePreview.opener); closeFile() }} />
         : undefined} />,
-  } : openDocument ?? null
+  } : null
+  // The document of the panel now: the one the keyboard, the title and Escape are about.
+  const doc: V5PanelDocument | null = showsFile ? fileDoc : openDocument ?? null
   const docShown = Boolean(doc && doc.visible !== false && DOCUMENT_TABS.includes(activeTab))
   const docOnScreen = open && docShown
   const maximized = Boolean(doc?.maximized) && docOnScreen && layout === "desktop"
@@ -152,7 +142,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   // into the reader so Escape and the download link are reachable immediately.
   useLayoutEffect(() => {
     if (!showsFile || !open) return
-    asideRef.current?.querySelector<HTMLButtonElement>('[data-v5-document-host] button[aria-label="Back to chat"]')?.focus({ preventScroll: true })
+    asideRef.current?.querySelector<HTMLButtonElement>('[data-v5-file-host] button[aria-label="Back to chat"]')?.focus({ preventScroll: true })
   }, [showsFile, open, file])
 
   // P15: when the document goes, the keyboard goes back to the thread card that opened it, and the thread stays put.
@@ -249,13 +239,16 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
             : activeTab === "work" ? <V5WorkTab agentId={agentId} workspaceId={workspaceId ?? null} header={workHeader} takeover={workTakeover} />
             : activeTab === "memory" ? <V5MemoryTab agentId={agentId} workspaceId={workspaceId ?? null} />
             : <V5FilesTab agentId={agentId} workspaceId={workspaceId ?? null} chatId={sessionId ?? null} onAddFileToMessage={onAddFileToMessage}
-              onPreviewFile={(selected, opener) => { setAttPreview(null); setFilePreview({ file: selected, opener }) }}
-              onPreviewAttachment={(att, crewId, opener) => { setFilePreview(null); setAttPreview({ att, crewId, opener }) }} />}
+              onPreviewFile={(selected, opener) => setFilePreview({ file: selected, opener })}
+              onPreviewAttachment={(att, _crewId, opener) => { setFilePreview(null); onOpenAttachment?.(att, opener) }} />}
         </div>}
-        {doc && <section data-v5-document-host="" data-testid="v5-document-host" aria-label={doc.title} hidden={!docShown}
-          className="flex min-h-0 flex-1 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1">
-          <DocumentOnScreen.Provider value={docOnScreen}>{doc.content}</DocumentOnScreen.Provider>
-        </section>}
+        {/* A hidden file is no document of the panel: it holds nothing back and closes only by its own button. */}
+        {[{ slot: "document", shown: openDocument, current: !showsFile }, { slot: "file", shown: fileDoc, current: showsFile }].map(({ slot, shown, current }) => shown &&
+          <section key={slot} data-v5-document-host={slot === "document" || current ? "" : undefined} data-v5-file-host={slot === "file" ? "" : undefined} data-testid={current ? "v5-document-host" : `v5-kept-${slot}`}
+            aria-label={shown.title} hidden={!current || !docShown}
+            className="flex min-h-0 flex-1 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1">
+            <DocumentOnScreen.Provider value={current && docOnScreen}>{shown.content}</DocumentOnScreen.Provider>
+          </section>)}
       </div>
     </aside>
     <nav data-v5-panel-part="" data-testid="v5-rail" aria-label="Side panel" hidden={!railShown}

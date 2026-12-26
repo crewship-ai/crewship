@@ -591,8 +591,8 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     afterEach(() => act(() => end()))
     const agent = () => screen.queryByTestId("agent-working")
     const works = () => {
-      act(() => { end = noteCraftAgentBetween("p", "Alex", "w") })
-      expect(agent()).toHaveTextContent("Alex is working on this document…")
+      act(() => { end = noteCraftAgentBetween("p", "Alex", "w", { tool: "layer.new", saved: { type: "craft.agent_version", app: "cadcraft", pageId: "p", version: "2", baseVersion: "1", mode: "reload", tool: "layer.new", changes: [{ kind: "table_record", target: "LAYER/A-DOOR" }], agentId: "a", runId: "r" } }) })
+      expect(agent()).toHaveTextContent("Alex added layer A-DOOR and is still working…")
     }
 
     it.each(ENDS)("says no more about it: %s", async (_, cut) => {

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react"
+import type { ChatAttachment } from "@/lib/crew-files/origins"
 
 /** The four panels on the right rail, in rail order (⌥1–⌥4). */
 export type V5PanelTab = "artifacts" | "work" | "memory" | "files"
@@ -9,8 +10,14 @@ export function isV5PanelTab(value: unknown): value is V5PanelTab {
   return typeof value === "string" && (V5_PANEL_TABS as readonly string[]).includes(value)
 }
 
-/** What a session may remember about its open document (P15): only what can be opened again without the thread. */
-export type V5RememberedDocument = { kind: "sheet"; pageId: string }
+/**
+ * What a session may remember about its open document (P15): only what can be opened again without the thread, and
+ * only ids. A chat file is looked up again among the chat's files.
+ */
+export type V5RememberedDocument = { kind: "sheet" | "page"; pageId: string } | { kind: "attachment"; attachmentId: string }
+
+export const sameRemembered = (a: V5RememberedDocument | null | undefined, b: V5RememberedDocument | null | undefined) =>
+  Boolean(a && b && a.kind === b.kind && (a.kind === "attachment" ? a.attachmentId === (b as typeof a).attachmentId : a.pageId === (b as typeof a).pageId))
 
 /**
  * The document or Sheet opened from the thread. The panel hosts `content` (today's viewer components) and keeps
@@ -63,6 +70,8 @@ export interface V5RightPanelProps {
   /** Closes the document through today's unsaved-changes check. */
   onCloseDocument: () => void
   onAddFileToMessage: (file: V5PanelFile) => void
+  /** A chat attachment picked in Files: it opens as the panel's document, so one editor of it exists and stays mounted. */
+  onOpenAttachment?: (att: ChatAttachment, opener: Element | null) => void
   /** A run is going: Work shows a dot. */
   runActive: boolean
 

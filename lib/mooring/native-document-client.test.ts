@@ -162,6 +162,17 @@ describe("native authorized metadata stream",()=>{
 })
 
 describe('native lease actions',()=>{
+ it.each([401,403,409,429,502,503,504])('classifies uncertain transfer responses (%i)',async status=>{
+  const send=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({session_token:'b'.repeat(64),session_id:'public-session',application_id:'wordcraft',page_id:'page'})))
+  const client=createNativeDocumentClient({workspaceId:'ws',pageId:'page',fetch:send});await client.open(signal())
+  for(const action of ['release','handoff'] as const){
+   send.mockResolvedValueOnce(new Response('gateway',{status}))
+   const result=await client.leaseAction(action,{generation:'5',request_id:'public-request'},signal()).catch((e:unknown)=>e)
+   expect(result).toBeInstanceOf(Error)
+   expect(result instanceof TypeError).toBe(status>=500)
+  }
+  expect(send).toHaveBeenCalledTimes(3)
+ })
  it('binds every action to the current admission and keeps generations as strings',async()=>{
   const send=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({session_token:'b'.repeat(64),session_id:'public-session',application_id:'wordcraft',page_id:'page'}))).mockResolvedValue(new Response('{"mine":true,"generation":"9007199254740995"}'))
   const client=createNativeDocumentClient({workspaceId:'ws',pageId:'page',fetch:send});await client.open(signal())

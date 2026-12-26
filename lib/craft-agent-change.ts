@@ -1,4 +1,5 @@
-import { craftActivitySaved } from "@/lib/craft-agent-activity"
+import { craftActivityDid } from "@/lib/craft-agent-activity"
+import { craftSavedPlace } from "@/lib/craft-agent-place"
 import type { CraftAgentVersionEvent } from "@/lib/mooring/craft-agent-tools"
 
 /**
@@ -13,39 +14,6 @@ export const AGENT_CHANGE_NOTE_MS = 12_000
 /** A larger Word document is not read a second time only to quote it. */
 const QUOTE_MAX_BYTES = 2 * 1024 * 1024
 const QUOTE_MAX = 60
-const RANGES_NAMED = 2
-
-const OPENING = " Opening the new version…"
-const CELLS = /^\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6}(?::\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6})?$/
-const LINES = /^(?:[A-Z]{1,3}:[A-Z]{1,3}|[1-9][0-9]{0,6}:[1-9][0-9]{0,6})$/
-// 'It''s, a name'!A1:B2 or A1:B2; a comma inside the quotes belongs to the name.
-const ADDRESS = /(?:'((?:[^']|'')+)'!)?([^,'!]+)(?:,|$)/y
-
-function addresses(target: string): { sheet?: string; area: string }[] | undefined {
-  const out: { sheet?: string; area: string }[] = []
-  ADDRESS.lastIndex = 0
-  while (ADDRESS.lastIndex < target.length) {
-    const found = ADDRESS.exec(target)
-    if (!found || /[\x00-\x1f\x7f]/.test(found[0])) return undefined
-    out.push({ ...(found[1] ? { sheet: found[1].replaceAll("''", "'") } : {}), area: found[2] })
-  }
-  return out.length ? out : undefined
-}
-
-function sheetPlace(event: CraftAgentVersionEvent): string | undefined {
-  const change = event.changes.length === 1 ? event.changes[0] : undefined
-  const found = change?.target ? addresses(change.target) : undefined
-  if (!change || !found) return undefined
-  const cells = change.kind === "cells"
-  if (cells ? !found.every(a => CELLS.test(a.area)) : !found[0].sheet) return undefined
-  const name = (a: { sheet?: string; area: string }) => a.sheet ? `${a.sheet}!${a.area}` : a.area
-  // A chart or a new sheet is reported with a cell that is not its place: only its sheet is named.
-  if (!cells) return change.kind === "lines" && LINES.test(found[0].area) ? ` in ${name(found[0])}` : ` on ${found[0].sheet}`
-  const more = found.length - RANGES_NAMED
-  // The server names a bounded number of ranges; the count of cells is the whole change.
-  const count = more > 0 && change.count ? ` (${change.count} cells in all)` : ""
-  return ` in ${found.slice(0, RANGES_NAMED).map(name).join(", ")}${more > 0 ? " and more" : ""}${count}`
-}
 
 type Block = { kind?: unknown; text?: unknown }
 function bodyOf(bytes: Uint8Array | undefined): Block[] | undefined {
@@ -96,8 +64,8 @@ export function craftAgentChangeNote(event: CraftAgentVersionEvent, shown: Craft
   if (event.undo) return undefined
   // Another version is on the screen: a sheet may have another name there, a paragraph another number.
   if (event.version !== shown.version) return undefined
-  const lead = craftActivitySaved(event)?.slice(0, -OPENING.length - 1) ?? (event.app === "gridcraft" && event.changes[0]?.kind === "cells" ? "The agent changed cells" : undefined)
-  const place = event.app === "gridcraft" ? sheetPlace(event) : event.app === "wordcraft" ? wordPlace(event, shown, before) : undefined
+  const lead = craftActivityDid(event)
+  const place = event.app === "gridcraft" ? craftSavedPlace(event) : event.app === "wordcraft" ? wordPlace(event, shown, before) : undefined
   if (!lead || !place) return undefined
   const more = earlier === 0 ? "" : earlier === 1 ? " 1 earlier change is shown too." : ` ${earlier} earlier changes are shown too.`
   return { lead, text: `${lead}${place}${/[”)]$/.test(place) && !more ? "" : "."}${more}` }

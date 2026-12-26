@@ -1,7 +1,7 @@
 ---
 kind: word
 title: Word (native Craft)
-version: 2.2.1
+version: 2.5.0
 modes: [ask, propose, edit]
 task_commands: [read.text, apply.caretDocStart, apply.caretDocEnd, apply.textInsert]
 application: wordcraft
@@ -39,7 +39,13 @@ To rewrite a paragraph and keep its formatting, send `runs` with one new text
 per run, in order; `text` gives the whole paragraph the first run's
 formatting. Send `expect` with the paragraph's text as read. Give headings a
 heading style, not bold text. In a table align the columns of amounts to the
-right with `columns`. An invoice, offer or letter gets its page header, footer
+right with `columns`. Change a table that is there with `edit_table`: its cells,
+new rows and deleted rows in one call, each with `first_cell`, the text of the
+first cell of its row as read. Nothing recalculates, so change the
+totals in the same call. Fill in a template with one `replace_text` call and
+all its `replacements`. Remove whole paragraphs, sections or tables with
+`delete_blocks`, with the text of the first and last one as read (`expect`,
+`expect_last`); never leave an emptied paragraph behind instead. An invoice, offer or letter gets its page header, footer
 and page number in the same `insert_blocks` call (`page_header`, `page_footer`,
 `page_number`). A logo or a photo is a `picture` block there: `attachment:<id>`
 of a file the person attached to this chat, or a file in your output folder or

@@ -272,6 +272,7 @@ It then checks what a real recovery is judged on:
 |-------|-------------|
 | `database_integrity` | SQLite's integrity and foreign-key checks find nothing in the restored database |
 | `attachments_open` | every attachment row's file exists with the right content, in the attachment store or, for older chat attachments, in the output store |
+| `chats_open` | every chat with messages has its transcript, every line of it is readable, and every message in the search index is there, including ones later replaced by an edit. Chats older than the search index are only checked for being there and readable; the detail says how many |
 | `memory_loads` | every memory version's content is readable (agent persona history references, which have no stored content, do not fail it) |
 | `credentials_unlock` | every sealed value decrypts with the recovery kit's keys (or, with `--env-keys`, this machine's `ENCRYPTION_KEY` / `ENCRYPTION_KEY_V2`…) |
 | `journal_verifies` | every workspace's journal hash chain verifies |
@@ -282,7 +283,8 @@ It then checks what a real recovery is judged on:
 When `attachments_open` fails, its detail names the affected attachment ids,
 and `-f json` adds `missing_attachments` (up to 20 `{id, workspace_id,
 chat_id}`) and `missing_attachments_more` (how many more). File names are
-never included.
+never included. When `chats_open` fails, its detail names up to five affected
+chat ids.
 
 The result is `ok`, `partial` (every check that did not pass is listed; a
 bundle without a recovery kit is partial unless `--env-keys` unlocks it, and

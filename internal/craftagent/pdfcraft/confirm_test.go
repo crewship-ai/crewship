@@ -177,3 +177,39 @@ func TestPageDeletionWaitsForThePersonsConfirmation(t *testing.T) {
 		t.Fatal("a declined change ran")
 	}
 }
+
+// A replacement the engine left alone came back as "unchanged" and nothing
+// else, so the agent could only guess why.
+func TestReplaceSaysWhatItLeftAlone(t *testing.T) {
+	base := fixture(t, "invoice.pdf")
+	for name, c := range map[string]struct {
+		result string
+		saved  bool
+		want   []string
+	}{
+		"no such characters": {`{"replaced":0,"skipped":1,"skipped_by":{"missing_glyphs":1}}`, false, []string{"text_edit can write them"}},
+		"not on the page":    {`{"replaced":0,"skipped":0,"skipped_by":{}}`, false, []string{"No text on these pages matches"}},
+		"the same text":      {`{"replaced":1,"skipped":0,"skipped_by":{}}`, false, nil},
+		"some of them":       {`{"replaced":2,"skipped":4,"skipped_by":{"not_editable":3,"new_reason":1}}`, true, []string{"Not replaced (3): it is outside", "Not replaced (1): PdfCraft gave no reason"}},
+		"all of them":        {`{"replaced":2,"skipped":0,"skipped_by":{}}`, true, nil},
+	} {
+		_, st, _, _, _ := craftagenttest.Service("pdfcraft", base)
+		out := base
+		if c.saved {
+			out = fixture(t, "invoice-page-deleted.pdf")
+		}
+		e := &scripted{tools: engineTools(), out: out, results: map[string]string{
+			"doc_save": `{"incremental":false}`, "sign_list": `{"signatures":[]}`, "text_replace": c.result,
+		}}
+		cand, err := adapterOver(e, st).Write(t.Context(), pdfBinding(true, 1).Document, craftagent.Call{Tool: "text_replace", Params: json.RawMessage(`{"find":"Kc","replace":"Kč"}`)}, base)
+		if err != nil || cand.Unchanged == c.saved || len(cand.Warnings) != len(c.want) {
+			t.Errorf("%s: unchanged %v %q %v", name, cand.Unchanged, cand.Warnings, err)
+			continue
+		}
+		for i, w := range c.want {
+			if !strings.Contains(cand.Warnings[i], w) {
+				t.Errorf("%s: %q", name, cand.Warnings[i])
+			}
+		}
+	}
+}

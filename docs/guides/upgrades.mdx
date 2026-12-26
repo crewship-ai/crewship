@@ -375,6 +375,12 @@ a service you'd chosen to keep stopped.
 
 ## Rollback / downgrade
 
+Before rolling back, ask everyone to save any spreadsheets they are editing.
+After the rollback, reload all open Crewship pages. Version `v0.1.0-rc.5`
+doesn’t offer to recover spreadsheet drafts stored by the newer web app.
+It leaves them in the browser. Upgrading again makes them available in
+the same browser profile if the site data is still there.
+
 <Warning>
 Invitation proof handling changed in #3075. New invitations store a versioned
 SHA-256 digest rather than a reusable raw link token. Migration

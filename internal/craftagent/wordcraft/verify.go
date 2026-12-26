@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"sort"
 	"unicode/utf8"
 
@@ -26,6 +27,9 @@ type block struct {
 	Text    string            `json:"text"`
 	Runs    []json.RawMessage `json:"runs"`
 	Objects []json.RawMessage `json:"objects"`
+	Rows    []tableRow        `json:"rows"` // a table's
+	// Section is the page setup of the section the paragraph ends.
+	Section json.RawMessage `json:"section"`
 }
 
 // runLens is the byte length of each of the paragraph's runs, or nil when
@@ -147,6 +151,101 @@ func (b *block) hasRevisions() bool {
 	return false
 }
 
+// tracksChanges: the person has Track Changes on.
+func (m *model) tracksChanges() bool {
+	var settings struct {
+		TrackChanges bool `json:"trackChanges"`
+	}
+	return json.Unmarshal(m.top["settings"], &settings) == nil && settings.TrackChanges
+}
+
+// recordedChange: Track Changes is on in base and the engine recorded what it
+// did as a tracked change, next to every one that was there. Headers, footers,
+// page numbers and tables of insert_table it does not record.
+func recordedChange(base, result []byte) bool {
+	a, errA := parseModel(base)
+	b, errB := parseModel(result)
+	if errA != nil || errB != nil || !a.tracksChanges() {
+		return false
+	}
+	was, now := a.list("revisions"), b.list("revisions")
+	return len(now) > len(was) && keepsList(was, now, func(x, y any) bool { return reflect.DeepEqual(x, y) })
+}
+
+// onlyRecorded: a tracked change is all that keeps the result from being
+// saved, as far as the parts besides the body's text show. Every field is as it
+// was; one the tool may change can have gained entries (a picture, a list's
+// numbering), and replace_text can have changed the text of headers and notes.
+// It looks at all of them: verify stops at the first difference it meets.
+func onlyRecorded(tool string, base, result []byte) bool {
+	if !recordedChange(base, result) {
+		return false
+	}
+	a, errA := parseModel(base)
+	b, errB := parseModel(result)
+	if errA != nil || errB != nil {
+		return false
+	}
+	for key := range union(a.top, b.top) {
+		if key == "core" || key == "body" || key == "revisions" || equalJSON(a.top[key], b.top[key]) {
+			continue
+		}
+		if !slices.Contains(mayChange[tool], key) {
+			return false
+		}
+		if len(a.top[key]) == 0 {
+			continue
+		}
+		x, errX := semantic(a.top[key])
+		y, errY := semantic(b.top[key])
+		if errX != nil || errY != nil || !keeps(x, y, tool == "replace_text") {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *model) list(key string) []any {
+	v, _ := semantic(m.top[key])
+	list, _ := v.([]any)
+	return list
+}
+
+// keeps reports whether everything in a is still in b, which may hold more.
+// With text, the texts and runs of paragraphs may differ.
+func keeps(a, b any, text bool) bool {
+	switch x := a.(type) {
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		if !ok {
+			return false
+		}
+		for k, v := range x {
+			if text && (k == "text" || k == "runs") {
+				continue
+			}
+			if w, ok := y[k]; !ok || !keeps(v, w, text) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		y, ok := b.([]any)
+		return ok && keepsList(x, y, func(v, w any) bool { return keeps(v, w, text) })
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+// keepsList reports whether the entries of a are in b, in the same order.
+func keepsList(a, b []any, same func(x, y any) bool) bool {
+	for _, y := range b {
+		if len(a) > 0 && same(a[0], y) {
+			a = a[1:]
+		}
+	}
+	return len(a) == 0
+}
+
 func (m *model) hasStyle(id string) bool { return m.styles[id] }
 
 func parseModel(raw []byte) (*model, error) {
@@ -191,7 +290,9 @@ var mayChange = map[string][]string{
 	"set_list":            {"numbering", "styles"},
 	"start_on_new_page":   nil,
 	"insert_blocks":       {"numbering", "styles", "parts", "lastSection", "media"}, // new entries and the page asked for only (verifyBlocks)
-	"insert_table":        {"styles"},                                               // a built-in table style the file lacked
+	"edit_table":          nil,
+	"delete_blocks":       nil,
+	"insert_table":        {"styles"}, // a built-in table style the file lacked
 }
 
 func semantic(raw json.RawMessage) (any, error) {
@@ -351,6 +452,9 @@ func verify(tool string, base, candidate []byte) error {
 		if !free[key] && !equalJSON(a.top[key], b.top[key]) {
 			return lostFidelity("the engine changed " + key)
 		}
+	}
+	if tool == "delete_blocks" {
+		return nil // verifyDelete compares the whole body with the request
 	}
 	before, err1 := objectsOf(a.top["body"])
 	after, err2 := objectsOf(b.top["body"])
