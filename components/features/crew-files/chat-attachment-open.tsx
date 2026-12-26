@@ -20,6 +20,8 @@ import { announceChatAttachments } from "@/lib/crew-files/live-events"
 import { chatCraftApp, craftAppReady, chatCraftFallbackReason, openChatDocument, shareChatDocument, type ChatCraftApp } from "@/lib/crew-files/chat-document"
 import { craftActivitySaved, useCraftAgentLabel } from "@/lib/craft-agent-activity"
 import { craftApp, isCraftFileApp } from "@/lib/mooring/craft-apps"
+import { editorBrowserPreviewNotice } from "@/lib/mooring/editor-browser"
+import { editorFrameSupported } from "@/components/features/pages/workbook-editor-host"
 import { subscribeAgentVersions } from "@/lib/mooring/native-agent-version"
 import { ChatAttachmentPreview } from "./attachment-preview"
 import { fileKindIcon } from "./file-kind"
@@ -88,7 +90,9 @@ export function sheetPanelFor(panel: SheetPanelValue | null, app: ChatCraftApp |
 export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHandedOver = onClose, onStayed, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
   const app = chatCraftApp(att.filename)
   const availability = useDocumentsAvailability(workspaceId)
-  const ready = app?.opens ? craftAppReady(app, availability) : false
+  // Without the frame the Word and Sheet editors run in, nothing is opened: the preview and the download come at once.
+  const noEditor = Boolean(app?.opens) && (app?.id === "wordcraft" || app?.id === "gridcraft") && !editorFrameSupported()
+  const ready = app?.opens && !noEditor ? craftAppReady(app, availability) : false
   const [result, setResult] = useState<{ key: string; pageId?: string; reason?: string } | null>(null)
   const key = JSON.stringify([workspaceId, att.chatId, att.id])
   useEffect(() => {
@@ -123,8 +127,9 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
   }, [handTo, current?.pageId, key]) // eslint-disable-line react-hooks/exhaustive-deps -- once per file
 
   if (!app) return <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} />
-  const fallback = (reason: string) => <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} notice={reason} />
+  const fallback = (reason: string) => <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} notice={reason} expanded={expanded} onExpandedChange={onExpandedChange} />
   if (!app.opens) return fallback(chatCraftFallbackReason(app, att.filename))
+  if (noEditor) return fallback(editorBrowserPreviewNotice(app.label))
   // Availability decides what a file opens in. It never takes away a document that is already open, with what is
   // unsaved in it: a check that failed says nothing, and an open editor asks about its own access.
   if (!current?.pageId) {
@@ -146,7 +151,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
  * A document the agent made or changed in this chat, beside the chat: the same editor and leave routine as a
  * chat file's document. It has no chat file behind it, so it links to its place in Artifacts instead.
  */
-export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose, onStayed, requestCloseRef }: CloseRequest & { pageId: string; chatId: string; workspaceId: string; agentId: string; onClose: () => void }) {
+export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose, onStayed, requestCloseRef, expanded = false, onExpandedChange }: CloseRequest & Pick<Props, "expanded" | "onExpandedChange"> & { pageId: string; chatId: string; workspaceId: string; agentId: string; onClose: () => void }) {
   const { page, loading, notFound } = usePage(workspaceId, `@${pageId}`)
   const opening = loading && !notFound
   const showOpening = useLongWait(opening)
@@ -158,7 +163,7 @@ export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose
     <p role="status" className={opening && !showOpening ? "sr-only" : "p-4 text-sm text-muted-foreground"}>{opening ? "Opening…" : "This document is not available."}</p>
   </div>
   return <ChatCraftDocument requestCloseRef={requestCloseRef} onStayed={onStayed} name={page.name || page.slug || app.label} chatId={chatId} app={{ id: app.id, label: app.label }} workspaceId={workspaceId} agentId={agentId}
-    pageId={pageId} onClose={onClose} expanded={false} navigate={href => window.location.assign(href)} />
+    pageId={pageId} onClose={onClose} expanded={expanded} onExpandedChange={onExpandedChange} navigate={href => window.location.assign(href)} />
 }
 
 function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageId, onClose, onPanelReady, onStayed, requestCloseRef, expanded, onExpandedChange, navigate }: CloseRequest & {

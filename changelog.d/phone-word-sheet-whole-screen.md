@@ -1,0 +1,1 @@
+- **Word and Sheet open over the whole screen of a phone.** They opened in the lower part of it, where the editor's own toolbars left little of the document; the button in the header still makes them smaller. A document the agent made has that button now too.

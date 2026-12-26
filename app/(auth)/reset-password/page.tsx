@@ -11,6 +11,12 @@ import { Spinner } from "@/components/ui/spinner"
 import { serverFetch } from "@/lib/server-base"
 
 const REDIRECT_SECONDS = 5
+// The server's one answer for a link that ran out, was used or was replaced. It says "token", which
+// tells the person nothing, and most often they already chose a password with this link.
+const DEAD_LINK = "Invalid or expired token"
+// A new link comes by email only where the server has a mailer and its public address. It tells nobody
+// signed out whether it has, so the sentence holds either way.
+const DEAD_LINK_HELP = "This link was already used or has expired. If you have a password, sign in. Otherwise request a new link. If no email arrives, ask your administrator."
 
 export default function ResetPasswordPage() {
   return (
@@ -66,7 +72,7 @@ function ResetForm() {
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setError(data?.error ?? "Reset failed. The link may have expired.")
+        setError(data?.error === DEAD_LINK ? DEAD_LINK_HELP : data?.error ?? "Reset failed. The link may have expired.")
         setLoading(false)
         return
       }
@@ -101,8 +107,8 @@ function ResetForm() {
         >
           <PageEmpty
             icon={Link2Off}
-            title="This reset link is incomplete"
-            description="Open the link from the email again, or ask for a new one."
+            title="This link is incomplete"
+            description="Open the link you were sent again, or ask for a new one."
             className="p-0"
           />
         </AuthCard>
@@ -123,10 +129,13 @@ function ResetForm() {
         refusal={done ? null : error}
         links={
           done ? undefined : (
-            <AuthLink href="/login" className="gap-1.5">
-              <ArrowLeft aria-hidden className="size-3.5" />
-              Back to sign in
-            </AuthLink>
+            <>
+              <AuthLink href="/login" className="gap-1.5">
+                <ArrowLeft aria-hidden className="size-3.5" />
+                Back to sign in
+              </AuthLink>
+              {error === DEAD_LINK_HELP && <AuthLink href="/forgot-password">Request a new link</AuthLink>}
+            </>
           )
         }
         actions={

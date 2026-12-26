@@ -18,6 +18,7 @@ export function V5TopDocument({ target, workspaceId, agentId, onClose, onHandedO
 }) {
   if (target.craft && workspaceId && agentId) return <ChatAttachmentOpen requestCloseRef={requestCloseRef} key={target.craft.id} att={target.craft} workspaceId={workspaceId} agentId={agentId} onClose={onClose} onHandedOver={onHandedOver} onStayed={onStayed}
     expanded={expanded} onExpandedChange={onExpandedChange} />
-  if (target.page && workspaceId && agentId) return <ChatPageDocument requestCloseRef={requestCloseRef} key={target.page.id} pageId={target.page.id} chatId={target.page.chatId} workspaceId={workspaceId} agentId={agentId} onClose={onClose} onStayed={onStayed} />
+  if (target.page && workspaceId && agentId) return <ChatPageDocument requestCloseRef={requestCloseRef} key={target.page.id} pageId={target.page.id} chatId={target.page.chatId} workspaceId={workspaceId} agentId={agentId} onClose={onClose} onStayed={onStayed}
+    expanded={expanded} onExpandedChange={onExpandedChange} />
   return <V5AttachmentPreview target={target} onClose={onClose} />
 }

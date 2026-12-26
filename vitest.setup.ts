@@ -10,6 +10,13 @@ configure({ asyncUtilTimeout: 3000 })
 // Extend Vitest's expect with jest-dom matchers
 expect.extend(matchers)
 
+// The suite runs as Chromium, where the Craft editors open. happy-dom has no
+// credentialless frames, and without them the app shows its "open this in
+// Chrome or Edge" preview instead. A test of that browser deletes the property.
+if (typeof HTMLIFrameElement !== 'undefined' && !('credentialless' in HTMLIFrameElement.prototype)) {
+  Object.defineProperty(HTMLIFrameElement.prototype, 'credentialless', { configurable: true, writable: true, value: false })
+}
+
 // Mock localStorage
 const localStorageMock = {
   getItem: vi.fn(() => null),

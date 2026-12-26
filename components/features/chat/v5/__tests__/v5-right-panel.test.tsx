@@ -259,6 +259,25 @@ describe("V5RightPanel on a tablet and a phone (P11, P12)", () => {
   })
 })
 
+describe("V5RightPanel expanded on a tablet", () => {
+  it("covers the whole row, rail included, and stays so until the person makes it smaller", () => {
+    setWidth(900)
+    const onMaximizedChange = vi.fn()
+    const doc = { id: "doc-1", title: "Budget", content: <p>Document</p>, onMaximizedChange }
+    const { rerender } = render(<V5RightPanel {...props({ openDocument: { ...doc, maximized: true } })} />)
+    const panel = screen.getByTestId("v5-right-panel")
+    expect(panel.getAttribute("data-layout")).toBe("tablet")
+    expect(panel.getAttribute("data-maximized")).toBe("true")
+    expect(panel.className).toContain("inset-0")
+    expect(panel.className).not.toContain("640px")
+    expect(screen.getByTestId("v5-rail").hidden).toBe(true)
+    expect(onMaximizedChange).not.toHaveBeenCalled()
+    rerender(<V5RightPanel {...props({ openDocument: { ...doc, maximized: false } })} />)
+    expect(panel.className).toContain("640px")
+    expect(screen.getByTestId("v5-rail").hidden).toBe(false)
+  })
+})
+
 describe("V5RightPanel profiles (P13)", () => {
   it("renders nothing for a restricted or pending chat", () => {
     const { container, rerender } = render(<V5RightPanel {...props({ executionProfile: "restricted" })} />)

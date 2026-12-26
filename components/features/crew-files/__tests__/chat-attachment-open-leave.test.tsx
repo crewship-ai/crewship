@@ -71,6 +71,17 @@ describe("the back arrow of a chat-opened Craft document", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
   })
 
+  it("lets a document the agent made take the whole width and give it back", () => {
+    const onExpandedChange = vi.fn()
+    const page = (expanded: boolean) => <ChatPageDocument pageId="page-1" chatId="chat-1" workspaceId="w" agentId="a" onClose={() => {}} expanded={expanded} onExpandedChange={onExpandedChange} />
+    const { rerender } = render(page(true))
+    fireEvent.click(screen.getByRole("button", { name: "Show chat alongside" }))
+    expect(onExpandedChange).toHaveBeenLastCalledWith(false)
+    rerender(page(false))
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }))
+    expect(onExpandedChange).toHaveBeenLastCalledWith(true)
+  })
+
   it("names a file application's downloads after the chat file, and leaves a Sheet its own name", async () => {
     await opened(vi.fn(), { ...att, filename: "Floor plan.dxf", contentType: "image/vnd.dxf" })
     expect(m.fileName).toBe("Floor plan.dxf")

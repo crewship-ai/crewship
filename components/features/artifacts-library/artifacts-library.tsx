@@ -551,10 +551,11 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   } else if (!inView(items, "all", personal).length && !VIEW_NOTE[filters.view]) {
     // Blank items are only hidden, never gone: say where they are.
     const blank = inView(items, "empty", personal).length
+    const start = `Ask an agent in Chat to make an app or a document${newEntries.length ? ", or start a document here" : ""}.`
     content = <PageEmpty icon={Library} title="No artifacts yet"
       description={blank
-        ? `${blank === 1 ? "1 blank item is" : `${blank} blank items are`} in Empty. Ask an agent in Chat to make an app or a document, or start a document here.`
-        : "Ask an agent in Chat to make an app or a document, or start a document here."}
+        ? `${blank === 1 ? "1 blank item is" : `${blank} blank items are`} in Empty. ${start}`
+        : start}
       primary={newEntries.length ? { label: "New artifact", icon: Plus, onClick: () => setNewKind(null) } : undefined}
       secondary={blank ? { label: `Show empty (${blank})`, onClick: () => setFilters({ ...EMPTY_FILTERS, view: "empty" }) } : undefined} />
   } else if (serverParams && catalogWindow.loading) {

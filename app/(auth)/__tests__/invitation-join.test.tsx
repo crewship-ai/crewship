@@ -26,11 +26,24 @@ it("preserves the invitation through sign in and signup without retrying",async(
  expect(screen.getByRole("link",{name:"Create an account"})).toHaveAttribute("href","/signup")
  expect(serverFetch).toHaveBeenCalledTimes(1);expect(router.replace).not.toHaveBeenCalled()
 })
-it("shows an unavailable invitation without claiming membership",async()=>{
- vi.mocked(serverFetch).mockResolvedValue(new Response('{}',{status:404}))
+it.each(['{}','{"error":"Invitation unavailable"}'])("shows an unavailable invitation without claiming membership (%s)",async(body)=>{
+ vi.mocked(serverFetch).mockResolvedValue(new Response(body,{status:404}))
  render(<JoinPage/>);await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Accept invitation"}))})
- expect(screen.getByRole("alert")).toHaveTextContent("This invitation is unavailable")
+ expect(screen.getByRole("alert")).toHaveTextContent("It may have expired, been withdrawn, or been sent to another address")
  expect(router.replace).not.toHaveBeenCalled()
+})
+it.each([
+ ["the network fails",()=>Promise.reject(new TypeError("Failed to fetch"))],
+ ["a proxy answers for the server",()=>Promise.resolve(new Response("<html>Bad gateway</html>",{status:502}))],
+])("does not call the invitation unavailable when %s, also after a real refusal",async(_,answer)=>{
+ vi.mocked(serverFetch).mockResolvedValueOnce(new Response('{}',{status:404})).mockImplementationOnce(answer)
+ render(<JoinPage/>);const accept=screen.getByRole("button",{name:"Accept invitation"})
+ await act(async()=>{fireEvent.click(accept)})
+ expect(screen.getByRole("alert")).toHaveTextContent("This invitation is unavailable")
+ await act(async()=>{fireEvent.click(accept)})
+ expect(screen.getByRole("alert")).toHaveTextContent("We couldn’t confirm the invitation. Check your connection and try again.")
+ expect(screen.getByRole("alert")).not.toHaveTextContent("unavailable")
+ expect(window.sessionStorage.getItem("crewship.pending-invitation")).toBe("synthetic-proof");expect(router.replace).not.toHaveBeenCalled()
 })
 it("does not send a request without a token and says the link is incomplete",()=>{
  window.history.replaceState({},"","/join");render(<JoinPage/>)

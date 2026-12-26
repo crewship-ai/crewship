@@ -372,6 +372,7 @@ it("does not offer New artifact to a member who cannot create Pages, whatever th
   renderLibrary()
   expect(screen.getByText("No artifacts yet")).toBeTruthy()
   expect(screen.queryByRole("button", { name: "New artifact" })).toBeNull()
+  expect(screen.getByText("Ask an agent in Chat to make an app or a document.")).toBeTruthy()
 })
 
 it("offers New artifact in the bar, on Home and in the empty state to a member who can create", () => {

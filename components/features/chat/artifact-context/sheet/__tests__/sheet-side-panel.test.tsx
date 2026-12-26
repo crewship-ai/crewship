@@ -4,9 +4,9 @@ import { createRef } from "react"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 
 let reportStatus: (status: NativeCraftHostStatus) => void = () => {}
-let editorProps: { toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown } = {}
+let editorProps: { toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown; onAvailability?: (state: string) => void } = {}
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({
-  ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void; toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown }) => { reportStatus = props.onStatus ?? (() => {}); editorProps = props; return <div data-testid="editor" /> },
+  ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void; toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown; onAvailability?: (state: string) => void }) => { reportStatus = props.onStatus ?? (() => {}); editorProps = props; return <div data-testid="editor" /> },
 }))
 vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: { id: "pg_1", name: "Quarterly plan" } }) }))
 const confirmLeave = vi.fn()
@@ -52,6 +52,25 @@ describe("SheetSidePanel", () => {
     act(() => reportStatus(status({ editing: true, dirty: true, phase: "draft", conflict: true })))
     expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Conflict$/)
     expect(screen.getByTestId("sheet-panel-state")).toHaveAttribute("data-tone", "warn")
+  })
+  // Firefox and Safari: it said "Opening the Sheet…" for as long as the panel stood there.
+  it("does not say it is opening in a browser that can't run the editor", () => {
+    const kept = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "credentialless")!
+    delete (HTMLIFrameElement.prototype as { credentialless?: unknown }).credentialless
+    try {
+      renderPanel()
+      act(() => reportStatus(status({ ready: false, editing: false })))
+      expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Can’t open in this browser$/)
+      expect(screen.getByTestId("sheet-panel-state")).toHaveAttribute("data-quiet", "false")
+      expect(screen.getByTestId("sheet-panel-progress")).toHaveAttribute("data-active", "false")
+      // The body then asks for a retry or for https; another browser would not help.
+      act(() => editorProps.onAvailability?.("error"))
+      expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Access not confirmed$/)
+      act(() => editorProps.onAvailability?.("enabled"))
+      vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) })
+      act(() => reportStatus(status({ ready: false, editing: false })))
+      expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Needs https$/)
+    } finally { vi.unstubAllGlobals(); Object.defineProperty(HTMLIFrameElement.prototype, "credentialless", kept) }
   })
   // The state says in one sentence what it means, on hover and on keyboard focus.
   it("explains Viewing · version N in one sentence, on keyboard focus", () => {
