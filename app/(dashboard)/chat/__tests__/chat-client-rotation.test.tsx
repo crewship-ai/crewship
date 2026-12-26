@@ -313,7 +313,7 @@ describe("leaving a narrow conversation with a document open", () => {
         press(back)
         fireEvent.click(await screen.findByRole("button", { name: "Leave without saving" }))
         await waitFor(() => expect(list()).toBeInTheDocument())
-        expect(life.unmounts).toBe(1)
+        await waitFor(() => expect(life.unmounts).toBe(1))
       })
     })
   })

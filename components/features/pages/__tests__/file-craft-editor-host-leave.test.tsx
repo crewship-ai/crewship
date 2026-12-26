@@ -78,7 +78,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 async function mounted(editing = true, onSaved?: (version: string) => void) {
   const statuses: NativeCraftHostStatus[] = []
-  const leaveRef: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null> = { current: null }
+  const leaveRef: MutableRefObject<((kept?: () => void, staying?: AbortSignal) => Promise<NativeLeaveOutcome>) | null> = { current: null }
   const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="cadcraft" onSaved={onSaved} onStatus={s => statuses.push(s)} leaveRef={leaveRef} />)
   const frame = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
   act(() => windowMessage!({ source: frame.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
@@ -145,6 +145,22 @@ describe("the editor of a Craft file application", () => {
     await expect(leaving).resolves.toEqual({ state: "released" })
     expect(m.client.leaseAction).toHaveBeenCalledWith("release", { generation: "5" }, expect.anything())
     await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: false, editing: false, dirty: false }))
+  })
+
+  it("keeps the lease when the person stayed before a slow save landed, and gives it back the next time", async () => {
+    const { leaveRef, statuses, send } = await mounted()
+    let finish!: (value: unknown) => void
+    m.client.save.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    send({ type: "dirty", dirty: true })
+    send({ type: "save", bytes: new Uint8Array([48]).buffer })
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    const staying = new AbortController(), leaving = leaveRef.current!(undefined, staying.signal)
+    staying.abort()
+    await act(async () => finish({ version: "2" }))
+    await expect(leaving).resolves.toMatchObject({ state: "unsaved" })
+    expect(m.client.leaseAction).not.toHaveBeenCalledWith("release", expect.anything(), expect.anything())
+    expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, editing: true })
+    await expect(leaveRef.current!()).resolves.toEqual({ state: "released" })
   })
 
   it("closes with the release left to a keepalive when the server did not confirm it", async () => {

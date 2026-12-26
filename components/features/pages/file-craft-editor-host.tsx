@@ -258,7 +258,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
   const leave = React.useRef<NativeLeave>(async () => ({ state: "left" }))
   React.useEffect(() => {
     if (!leaveRef) return
-    const ask: NativeLeave = kept => leave.current(kept)
+    const ask: NativeLeave = (kept, staying) => leave.current(kept, staying)
     leaveRef.current = ask
     return () => { if (leaveRef.current === ask) leaveRef.current = null }
   }, [leaveRef])
@@ -287,9 +287,9 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     const markDirty = (value: boolean) => { unsaved = value; if (!value) { refused = false; setUnsavedFile(undefined) } setDirty(value) }
     const keepUnsaved = () => { refused = true; markDirty(true) }
     // A save or a take-over already on its way finishes before leaving or stopping decides; false when it did not in time.
-    const settled = async () => {
+    const settled = async (staying?: AbortSignal) => {
       const settleBy = Date.now() + LEAVE_SETTLE_MS
-      while (!dead && (saving || taking) && Date.now() < settleBy) await new Promise(resolve => setTimeout(resolve, 100))
+      while (!dead && !staying?.aborted && (saving || taking) && Date.now() < settleBy) await new Promise(resolve => setTimeout(resolve, 100))
       return !saving && !taking
     }
     let stoppingNow = false
@@ -1129,10 +1129,12 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     // Back inside Crewship: a save on its way finishes first. Changes the app has not saved keep the editor open,
     // since the app can't be asked to save from here; leaving anyway is the person's choice, and the lease then
     // goes back as the editor unmounts. A clean editor gives the lease back and closes once the server confirmed it.
-    leave.current = async kept => {
-      const done = await settled()
+    leave.current = async (kept, staying) => {
+      const done = await settled(staying)
       if (cutOff) return { state: "unsaved", reason: "not-saved-in-app" }
       if (dead) return { state: "left" }
+      // Leaving was given up on while the save went on: the person keeps editing, and the lease.
+      if (staying?.aborted) return { state: "unsaved", reason: "save-unconfirmed" }
       if (!done) return { state: "busy" }
       if (unsaved) return { state: "unsaved", reason: "not-saved-in-app" }
       const generation = lease?.mine ? lease.generation : null

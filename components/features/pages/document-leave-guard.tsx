@@ -35,7 +35,7 @@ export function DocumentLeaveGuard({ leaveRef, off = false, children }: {
     setGuarded(mayHoldWork(status))
   }, [])
   const [saveOrAsk, leaving] = useLeaving(useCallback(async () => {
-    const outcome = await askEditorToLeave(kept => routine.current?.(kept), () => latest.current, answer => !answer || !nativeLeaveCloses(answer))
+    const outcome = await askEditorToLeave((kept, staying) => routine.current?.(kept, staying), () => latest.current, answer => !answer || !nativeLeaveCloses(answer))
     if (outcome === "kept") return { leaves: true, ask: async () => true }
     return { leaves: Boolean(outcome && nativeLeaveCloses(outcome)),
       ask: () => confirmLeaveUnsavedSheet("document", outcome?.state === "unsaved" && outcome.reason === "save-unconfirmed") }

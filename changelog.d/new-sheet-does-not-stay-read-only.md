@@ -1,0 +1,1 @@
+- **A new Sheet beside a chat no longer stays read-only.** While its formulas were calculated for the first time, one unanswered request could leave the Sheet on its first version until you opened it again. Crewship now asks again and opens the calculated version by itself. If it still can't be edited, the Sheet says so and offers to try again.

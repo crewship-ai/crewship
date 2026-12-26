@@ -1,0 +1,1 @@
+- **Typing into a Sheet right after it opened is no longer lost when you leave at once.** The Sheet beside a chat takes keys before editing has started. Crewship now waits for them and saves them before it leaves, asks when it can't, and says so when they were not entered.

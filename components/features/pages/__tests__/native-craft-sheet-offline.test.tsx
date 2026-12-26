@@ -11,11 +11,13 @@ import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
 import {useState} from 'react'
 import {ArtifactFrame,craftFrameStatus,NO_FRAME_CAPABILITIES} from '@/components/features/artifacts-library/frame'
 import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-editor-host'
+import {DocumentLeaveGuard} from '../document-leave-guard'
+import {navigationAllowed} from '@/hooks/use-navigation-guard'
 
 /** What each save sent: its base, the X-Craft-Touched list and X-Craft-Touched-Base. */
 let sent:Array<{base:string;touched:unknown;touchedBase:string|null}>=[]
 type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'reconcile'|'sheet-offer'|'action-result'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
-const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn()}))
+const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn(),confirmLeave:vi.fn()}))
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
 vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
 vi.mock('@/lib/mooring/native-editor-port',async()=>({
@@ -24,7 +26,7 @@ vi.mock('@/lib/mooring/native-editor-port',async()=>({
 }))
 vi.mock('@/lib/mooring/gridcraft-native-port',()=>({createGridcraftNativePort:m.port}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:m.journal,peekNativeRecovery:m.peek}))
-vi.mock('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet',async()=>({...await vi.importActual('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet'),confirmRestoreOverNewer:m.confirmNewer}))
+vi.mock('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet',async()=>({...await vi.importActual('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet'),confirmRestoreOverNewer:m.confirmNewer,confirmLeaveUnsavedSheet:m.confirmLeave}))
 vi.mock('@/lib/artifact-drafts',async()=>({...await vi.importActual('@/lib/artifact-drafts'),captureLocalDraftPage:m.capture,purgeLocalDraftPage:m.purge}))
 vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
 vi.mock('../native-craft-agent-task-status',()=>({NativeCraftAgentTaskStatus:()=>null}))
@@ -361,5 +363,27 @@ describe('a Sheet through a lost network',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Restore'}))
   await settle(()=>sent.length>0)
   expect(sent).toEqual([{base:'1',touched:'unknown',touchedBase:null}])
+ })
+})
+
+describe('leaving outside a chat',()=>{
+ type Keys={onEditAttempt(kind:'pointer'|'key'):void;onHeldInputDropped(reason:string):void}
+ const sheet=()=>options.at(-1)! as unknown as NativeEditorPortOptions&Keys
+ const seen:NativeCraftHostStatus[]=[]
+ const last=()=>seen.at(-1)
+ async function open(answer:()=>unknown){
+  leaseNow=answer;seen.length=0;m.confirmLeave.mockReset().mockResolvedValue(false)
+  render(<DocumentLeaveGuard>{guard=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={guard.leaveRef} onStatus={status=>{seen.push(status);guard.onStatus(status)}}/>}</DocumentLeaveGuard>)
+  await settle(()=>Boolean(m.port.mock.results.length)&&contentVisible()&&last()?.ready===true);await advance(300)
+ }
+ const back=()=>{const retry=vi.fn();let now=false;act(()=>{now=navigationAllowed(retry)});return {left:()=>now||retry.mock.calls.length>0}}
+ it('my earlier session is ending and a key is held: does not leave silently',async()=>{
+  await open(()=>({can_edit:true,holder:{...holder,live:false},mine:false,generation:'6',can_write:false,acquired_at:new Date().toISOString(),expires_at:new Date(Date.now()+30_000).toISOString(),handoff_requested_by:[]}))
+  const real=m.server
+  m.server=async(input,init)=>String(input).includes('craft/lease/')?new Response(JSON.stringify({error:'held'}),{status:409}):real(input,init)
+  act(()=>sheet().onEditAttempt('key'));await advance(300)
+  const press=back();await advance(4_000)
+  expect(press.left()).toBe(false)
+  expect(m.confirmLeave).toHaveBeenCalledOnce()
  })
 })

@@ -2876,3 +2876,36 @@ describe('the lease held by the person\'s own editor that ended',()=>{
   expect(acquires()).toBe(0)
  })
 })
+
+describe.each(['wordcraft','gridcraft'] as const)('the person stays because leaving took too long (%s)',applicationId=>{
+ async function opened(){
+  client.open.mockResolvedValue({sessionId:'private-session',applicationId});const base=await client.read();client.read.mockResolvedValue({...base,applicationId})
+  client.leaseAction.mockImplementation(async(action:string)=>{const next=action==='acquire'?ownedLease:emptyLease;client.lease.mockResolvedValue(next);return next})
+  const ref:{current:null|((kept?:()=>void,staying?:AbortSignal)=>Promise<NativeLeaveOutcome>)}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref}/>);await ready();await acquire()
+  return ref
+ }
+ const locked=()=>ports.at(-1)!.setReadOnly.mock.calls.at(-1)?.[0]===true
+ const inert=()=>document.querySelector('iframe')!.hasAttribute('inert')
+ it('a slow save: typing goes on at once, the save that lands later locks nothing, and leaving again works',async()=>{
+  const ref=await opened(),slow=deferred<ReturnType<typeof receipt>>(),staying=new AbortController()
+  client.save.mockImplementationOnce(()=>slow.promise)
+  act(()=>portOptions.at(-1)!.onChanged('r2','doc'))
+  let outcome:NativeLeaveOutcome|undefined
+  const leaving=ref.current!(undefined,staying.signal).then(o=>{outcome=o})
+  await waitFor(()=>expect(client.save).toHaveBeenCalledOnce());expect(inert()).toBe(true)
+  act(()=>staying.abort());expect(inert()).toBe(false)
+  await act(async()=>{slow.resolve(receipt(client.save.mock.calls[0][0]));await leaving})
+  expect(outcome).toMatchObject({state:'unsaved'});expect(locked()).toBe(false);expect(inert()).toBe(false)
+  expect(client.leaseAction).not.toHaveBeenCalledWith('release',expect.anything(),expect.anything())
+  expect(await act(async()=>ref.current!())).toEqual({state:'released'});expect(locked()).toBe(true)
+ })
+ it('a slow read of a document without a change: it can still be edited',async()=>{
+  const ref=await opened(),staying=new AbortController(),port=ports.at(-1)!,gate=deferred<void>(),answer=port.snapshot.getMockImplementation()!
+  port.snapshot.mockImplementationOnce(async(...args:unknown[])=>{await gate.promise;return (answer as (...a:unknown[])=>unknown)(...args) as never})
+  const leaving=ref.current!(undefined,staying.signal);await waitFor(()=>expect(inert()).toBe(true))
+  act(()=>staying.abort());expect(inert()).toBe(false)
+  await act(async()=>{gate.resolve();await leaving})
+  expect(locked()).toBe(false);expect(inert()).toBe(false)
+ })
+})

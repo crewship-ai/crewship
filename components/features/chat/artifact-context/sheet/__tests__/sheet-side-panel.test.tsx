@@ -12,6 +12,7 @@ vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: { id: "pg_1", name
 const confirmLeave = vi.fn()
 vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: () => confirmLeave() }))
 
+import { navigationAllowed } from "@/hooks/use-navigation-guard"
 import { noteCraftAgentCall } from "@/lib/craft-agent-activity"
 import { SheetSidePanel } from "../sheet-side-panel"
 
@@ -95,6 +96,27 @@ describe("SheetSidePanel", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close Sheet" })) })
     expect(confirmLeave).not.toHaveBeenCalled()
     expect(onClose).toHaveBeenCalled()
+  })
+
+  // The Sheet keeps what is typed before editing has started: every way out asks the editor first.
+  it.each([true, false])("before editing has started, Close, a link and another document ask the editor first (it can leave: %s)", async leaves => {
+    confirmLeave.mockResolvedValue(false)
+    const prepare = vi.fn(async () => leaves), onClose = vi.fn(), dirtyRef = { current: false }, retry = vi.fn()
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={onClose} dirtyRef={dirtyRef} prepareLeaveRef={{ current: prepare }} realtimeChatId="chat-1" />)
+    act(() => reportStatus(status({ editing: false, starting: true, takesKeys: true })))
+    // Another document: the chat asks this Sheet's leave routine when the ref says so.
+    expect(dirtyRef.current).toBe(true)
+    let left = true
+    act(() => { left = navigationAllowed(retry) })
+    expect(left).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(retry).toHaveBeenCalledTimes(leaves ? 1 : 0)
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(prepare).toHaveBeenCalledTimes(2)
+    expect(onClose).toHaveBeenCalledTimes(leaves ? 1 : 0)
+    expect(confirmLeave).toHaveBeenCalledTimes(leaves ? 0 : 2)
   })
 
   it("asks first when something is unsaved, and keeps the Sheet on a no", async () => {

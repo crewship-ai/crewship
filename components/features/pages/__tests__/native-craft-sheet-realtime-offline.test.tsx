@@ -4,17 +4,19 @@
 // version it was made on. The real document client runs against a scripted realtime server; the journal and
 // the Sheet editor port are scripted.
 import {webcrypto} from 'node:crypto'
-import {act,cleanup,render,screen} from '@testing-library/react'
+import {act,cleanup,fireEvent,render,screen} from '@testing-library/react'
 import {afterEach,beforeEach,describe,expect,it,vi,type Mock} from 'vitest'
 import type {NativeDraftJournal,NativeRecovery} from '@/lib/mooring/native-draft'
 import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
 import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-editor-host'
+import {DocumentLeaveGuard} from '../document-leave-guard'
+import {navigationAllowed} from '@/hooks/use-navigation-guard'
 import {SHEET_REALTIME_CAPABILITIES} from '@/lib/mooring/sheet-realtime'
 
 /** What each save sent: its base, the X-Craft-Touched list and X-Craft-Touched-Base. */
 let sent:Array<{base:string;touched:unknown;touchedBase:string|null}>=[]
 type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'sheet-offer'|'action-result'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
-const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn()}))
+const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn(),confirmLeave:vi.fn()}))
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
 vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
 vi.mock('@/lib/mooring/native-editor-port',async()=>({
@@ -23,7 +25,7 @@ vi.mock('@/lib/mooring/native-editor-port',async()=>({
 }))
 vi.mock('@/lib/mooring/gridcraft-native-port',()=>({createGridcraftNativePort:m.port}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:m.journal,peekNativeRecovery:m.peek}))
-vi.mock('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet',async()=>({...await vi.importActual('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet'),confirmRestoreOverNewer:m.confirmNewer}))
+vi.mock('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet',async()=>({...await vi.importActual('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet'),confirmRestoreOverNewer:m.confirmNewer,confirmLeaveUnsavedSheet:m.confirmLeave}))
 vi.mock('@/lib/artifact-drafts',async()=>({...await vi.importActual('@/lib/artifact-drafts'),captureLocalDraftPage:m.capture,purgeLocalDraftPage:m.purge}))
 vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
 vi.mock('../native-craft-agent-task-status',()=>({NativeCraftAgentTaskStatus:()=>null}))
@@ -35,6 +37,7 @@ let docVersion='1'
 /** A realtime Sheet has no holder: whoever may write does so under the chat's generation. */
 const mineLease=()=>({realtime_sheet:true,can_edit:true,can_write:true,holder:null,generation:'1'})
 const leaseNow:()=>unknown=mineLease
+const readingLease=()=>({...mineLease(),can_edit:false,can_write:false,mine:false,generation:null})
 const lease=mineLease
 const bundle='b'.repeat(64)
 const workbook=new Uint8Array([0x50,0x4b,3,4,1,2,3])
@@ -275,5 +278,158 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   expect(sent).toEqual([])
   expect(writing()).toBe(true)
   expect(screen.getByRole('button',{name:'Restore my changes'})).toBeEnabled()
+ })
+})
+
+// The Sheet is on screen before it can be edited, and GridCraft keeps what is typed until then (10 s at most).
+describe('leaving a realtime Sheet before editing has started',()=>{
+ type Keys={onEditAttempt(kind:'pointer'|'key'):void;onHeldInputDropped(reason:string):void}
+ const sheet=()=>options.at(-1)! as unknown as NativeEditorPortOptions&Keys
+ /** Shown and readable, with editing still being turned on until `start` is called. */
+ async function starting(){
+  let start!:()=>void
+  m.journal.mockReturnValue(new Promise(resolve=>{start=()=>resolve(journal)}))
+  m.confirmLeave.mockResolvedValue(false)
+  render(<DocumentLeaveGuard>{guard=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" leaveRef={guard.leaveRef} onStatus={status=>{statuses.push(status);guard.onStatus(status)}}/>}</DocumentLeaveGuard>)
+  await settle(()=>Boolean(m.port.mock.results.length)&&contentVisible()&&statuses.at(-1)?.starting===true&&m.journal.mock.calls.length>0)
+  expect(frame()!.hasAttribute('inert')).toBe(false)
+  expect(statuses.at(-1)).toMatchObject({editing:false,dirty:false})
+  return start
+ }
+ const back=()=>{const retry=vi.fn();let now=false;act(()=>{now=navigationAllowed(retry)});return {left:()=>now||retry.mock.calls.length>0}}
+ it('waits for a key typed just before Back to go in, saves it, and only then leaves',async()=>{
+  const start=await starting(),press=back()
+  // The frame reports the key a moment after it was pressed.
+  await advance(20);act(()=>sheet().onEditAttempt('key'))
+  await advance(600);expect(press.left()).toBe(false)
+  start();await settle(writing)
+  editorTouched=["'L'!B2"]
+  await advance(60);act(()=>sheet().onChanged('doc:2','doc'))
+  await settle(press.left,400)
+  expect(press.left()).toBe(true)
+  expect(sent).toMatchObject([{base:'1',touched:["'L'!B2"]}])
+  expect(m.confirmLeave).not.toHaveBeenCalled()
+ })
+ it('leaves at once when nothing was typed, without a question and without waiting for editing',async()=>{
+  await starting();const press=back()
+  await advance(250)
+  expect(press.left()).toBe(true);expect(m.confirmLeave).not.toHaveBeenCalled();expect(writing()).toBe(false)
+ })
+ it('asks and stays when something was typed and editing does not start',async()=>{
+  await starting();act(()=>sheet().onEditAttempt('key'));const press=back()
+  await advance(15_000)
+  expect(m.confirmLeave).toHaveBeenCalledOnce();expect(press.left()).toBe(false);expect(frame()).not.toBeNull()
+ })
+ it('asks when the Sheet threw the keys away because it was locked before they went in',async()=>{
+  const start=await starting();act(()=>sheet().onEditAttempt('key'))
+  const lock=port().setReadOnly;lock.mockImplementation(async(v:boolean)=>{if(v)setTimeout(()=>sheet().onHeldInputDropped('refused'),5);return v})
+  const press=back();start()
+  await settle(()=>m.confirmLeave.mock.calls.length>0,400)
+  expect(m.confirmLeave).toHaveBeenCalledOnce();expect(press.left()).toBe(false)
+ })
+ it('the person chose to stay, then editing starts: they can go on editing and the key is kept',async()=>{
+  const start=await starting();act(()=>sheet().onEditAttempt('key'));const press=back()
+  await advance(5_000)
+  expect(m.confirmLeave).toHaveBeenCalledOnce();expect(press.left()).toBe(false)
+  start();await settle(writing);await advance(60)
+  editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'))
+  await advance(90_000)
+  expect(writing()).toBe(true);expect(statuses.at(-1)?.editing).toBe(true)
+  // Pressed again it leaves as usual: one routine runs, with nothing left over from the first.
+  const again=back();await settle(again.left,400)
+  expect(again.left()).toBe(true);expect(m.confirmLeave).toHaveBeenCalledOnce()
+ })
+ it('waits longer for the keys of somebody who had been typing for a while',async()=>{
+  const start=await starting();act(()=>sheet().onEditAttempt('key'))
+  await advance(6_000);start();await settle(writing)
+  const press=back()
+  // Six seconds of typing take over two to go in; nothing is saved or locked before that.
+  await advance(1_500);expect(port().setReadOnly.mock.calls.at(-1)?.[0]).toBe(false);expect(press.left()).toBe(false)
+  await settle(press.left,400);expect(press.left()).toBe(true)
+ })
+ /** Opened while the server still calculates version 1: only to read, until the results are saved as version 2. */
+ async function calculating(answers:'pending'|'unanswered'|'unchecked'='pending'){
+  const real=m.server,now={pending:true}
+  m.server=async(input,init)=>{
+   const name=route(String(input),init.method)
+   if(now.pending&&name==='sessions')return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p',realtime_sheet:true,can_write:false},201)
+   if(now.pending&&name==='lease')return json(readingLease())
+   if(now.pending&&name==='calculation')return answers==='unanswered'?json({error:'Sheet calculation state unavailable'},503):json({state:answers,version:docVersion,canEdit:false,message:'Calculating.'})
+   return real(input,init)
+  }
+  m.confirmLeave.mockResolvedValue(false)
+  render(<DocumentLeaveGuard>{guard=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" leaveRef={guard.leaveRef} onStatus={status=>{statuses.push(status);guard.onStatus(status)}}/>}</DocumentLeaveGuard>)
+  await settle(()=>Boolean(m.port.mock.results.length)&&contentVisible()&&statuses.at(-1)?.ready===true);await advance(300)
+  expect(statuses.at(-1)).toMatchObject({editing:false,dirty:false,version:'1'})
+  return {done(version='2'){now.pending=false;docVersion=version}}
+ }
+ it('a key typed while the Sheet is still being calculated: asks, and never leaves silently',async()=>{
+  await calculating();act(()=>sheet().onEditAttempt('key'));const press=back()
+  await advance(600)
+  expect(press.left()).toBe(false);expect(m.confirmLeave).toHaveBeenCalledOnce()
+ })
+ it('a key reported only after Back was pressed counts too',async()=>{
+  await calculating();const press=back();await advance(20);act(()=>sheet().onEditAttempt('key'))
+  await advance(600)
+  expect(press.left()).toBe(false);expect(m.confirmLeave).toHaveBeenCalledOnce()
+ })
+ it('leaves a Sheet that is still being calculated at once when nothing was typed',async()=>{
+  await calculating();const press=back();await advance(250)
+  expect(press.left()).toBe(true);expect(m.confirmLeave).not.toHaveBeenCalled()
+ })
+ it('opens the calculated version by itself, can be edited then, and says that what was typed before was not entered',async()=>{
+  const server=await calculating();act(()=>sheet().onEditAttempt('key'))
+  server.done();await settle(()=>statuses.at(-1)?.version==='2'&&statuses.at(-1)?.editing===true,900)
+  expect(statuses.at(-1)).toMatchObject({version:'2',editing:true})
+  expect(document.querySelector('[data-take-over-notice="dropped"]')).not.toBeNull()
+ })
+ it('opens the calculated version also when the first question about the results got no answer',async()=>{
+  const now=await calculating('unanswered');now.done()
+  await settle(()=>statuses.at(-1)?.version==='2'&&statuses.at(-1)?.editing===true,900)
+  expect(statuses.at(-1)).toMatchObject({version:'2',editing:true})
+ })
+ it('can be edited when the first question got no answer and the server then only checked the version on screen',async()=>{
+  const now=await calculating('unanswered');now.done('1')
+  await settle(()=>statuses.at(-1)?.editing===true,900)
+  expect(statuses.at(-1)).toMatchObject({version:'1',editing:true})
+ })
+ it('opens a Sheet that stays refused once more, not again and again, and says so',async()=>{
+  const real=m.server;let opened=0
+  m.server=async(input,init)=>{const name=route(String(input),init.method);if(name==='sessions'){opened++;return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p',realtime_sheet:true,can_write:false},201)}return name==='lease'?json(readingLease()):real(input,init)}
+  show();await settle(()=>barText().includes('opened this Sheet only to view'),900)
+  expect(barText()).toContain('opened this Sheet only to view');expect(opened).toBe(2)
+  await advance(120_000);expect(opened).toBe(2);expect(statuses.at(-1)).toMatchObject({ready:true,editing:false})
+  // The person can ask for it; what was in the way may be gone by then.
+  m.server=real;fireEvent.click(screen.getByRole('button',{name:'Try again'}))
+  await settle(()=>statuses.at(-1)?.editing===true,900)
+  expect(statuses.at(-1)?.editing).toBe(true);expect(barText()).not.toContain('only to view')
+ })
+ it('says what to do when nobody answers, and Try again opens the calculated version',async()=>{
+  const now=await calculating('unanswered');await advance(60_000)
+  expect(server.count('calculation')).toBe(0)
+  expect(barText()).toContain('Try again in a moment')
+  now.done();fireEvent.click(screen.getByRole('button',{name:'Try again'}))
+  await settle(()=>statuses.at(-1)?.version==='2'&&statuses.at(-1)?.editing===true,900)
+  expect(statuses.at(-1)).toMatchObject({version:'2',editing:true})
+  expect(screen.queryByRole('button',{name:'Try again'})).toBeNull()
+ })
+ it('can be edited once the server only checked the version on screen',async()=>{
+  const now=await calculating('unchecked');now.done('1')
+  await settle(()=>statuses.at(-1)?.editing===true,900)
+  expect(statuses.at(-1)).toMatchObject({version:'1',editing:true})
+ })
+ it('somebody who may only view the Sheet leaves without a question, even after typing',async()=>{
+  const real=m.server
+  m.server=async(input,init)=>{const name=route(String(input),init.method);return name==='sessions'?json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p',realtime_sheet:true,can_write:false},201):name==='lease'?json(readingLease()):real(input,init)}
+  render(<DocumentLeaveGuard>{guard=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" leaveRef={guard.leaveRef} onStatus={status=>{statuses.push(status);guard.onStatus(status)}}/>}</DocumentLeaveGuard>)
+  await settle(()=>Boolean(m.port.mock.results.length)&&contentVisible()&&statuses.at(-1)?.ready===true);await advance(300)
+  act(()=>sheet().onEditAttempt('key'));const press=back();await advance(250)
+  expect(press.left()).toBe(true);expect(m.confirmLeave).not.toHaveBeenCalled()
+ })
+ it('says that what was typed was not entered when editing took too long to start',async()=>{
+  await starting();act(()=>sheet().onEditAttempt('key'));act(()=>sheet().onHeldInputDropped('timeout'))
+  expect(screen.getByText(/What you typed was not entered/)).toBeInTheDocument()
+  // Nothing waits any more: leaving is quick again.
+  const press=back();await advance(250);expect(press.left()).toBe(true)
  })
 })

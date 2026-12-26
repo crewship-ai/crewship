@@ -3,23 +3,27 @@ import type { NativeCraftHostStatus } from "./native-craft-editor-host"
 
 /** A key pressed just before leaving reaches the page as a message of the editor's frame, a moment later. */
 export const REPORT_MS = 50
-/** How long the editor may leave the question open before the person is asked: with nothing reported, with a change
- * reported, and while a save is under way. An editor that broke down never keeps the person in. */
-export const ANSWER_MS = { clean: 3_000, dirty: 12_000, saving: 90_000 }
+/**
+ * How long the editor may leave the question open before the person is asked: with nothing reported, with a change
+ * reported, and while a save is under way. An editor that broke down never keeps the person in. `retiring`: it is being
+ * locked and read out for the last time, which can't be taken back and ends by the editor's own deadlines.
+ */
+export const ANSWER_MS = { clean: 3_000, dirty: 12_000, saving: 90_000, retiring: 25_000 }
 /** Once the editor confirmed that nothing can be lost, it only gives its edit access back: no longer waited for. */
 export const KEPT_MS = 100
 const STEP_MS = 20
 
-type Status = Pick<NativeCraftHostStatus, "dirty" | "phase" | "editing" | "retiring"> | undefined
+type Status = Pick<NativeCraftHostStatus, "dirty" | "phase" | "editing" | "retiring" | "takesKeys"> | undefined
 
 const unsaved = (status: Status) => Boolean(status && (status.dirty || status.phase === "saving"))
 
 /**
  * Whether leaving has to ask the editor first. While it can be typed in, always: "nothing unsaved" is only what its
  * frame said last, and the last key or the cell still being typed in may not have been reported yet. The same while the
- * editor is read out after it lost its edit access.
+ * editor is read out after it lost its edit access, and before editing has started in a Sheet, which already keeps
+ * what is typed.
  */
-export const mayHoldWork = (status: Status) => unsaved(status) || Boolean(status?.editing || status?.retiring)
+export const mayHoldWork = (status: Status) => unsaved(status) || Boolean(status?.editing || status?.retiring || status?.takesKeys)
 
 const wait = (ms: number) => new Promise<"late">(resolve => setTimeout(() => resolve("late"), ms))
 
@@ -28,14 +32,18 @@ const wait = (ms: number) => new Promise<"late">(resolve => setTimeout(() => res
  * its answer; `null` when it failed or did not answer in time, so the person has to be asked; and "kept" when the
  * routine confirmed that nothing can be lost any more, and only giving back the edit access takes longer.
  *
+ * A routine that is no longer waited for is told so (`staying`): it must not save and lock the editor behind the back
+ * of a person who chose to stay.
+ *
  * When the person may have to stay, the focus is back where it was before the routine took it.
  */
-export async function askEditorToLeave<T>(leave: (kept: () => void) => Promise<T> | undefined, status: () => Status, stays: (answer: T | undefined) => boolean): Promise<T | "kept" | null | undefined> {
+export async function askEditorToLeave<T>(leave: (kept: () => void, staying: AbortSignal) => Promise<T> | undefined, status: () => Status, stays: (answer: T | undefined) => boolean): Promise<T | "kept" | null | undefined> {
   const from = document.activeElement
   const back = () => { if (from instanceof HTMLElement && from.isConnected) from.focus({ preventScroll: true }) }
   if (!unsaved(status())) await wait(REPORT_MS)
   let kept = false
-  const asked = (async () => leave(() => { kept = true }))().catch(() => null)
+  const staying = new AbortController()
+  const asked = (async () => leave(() => { kept = true }, staying.signal))().catch(() => null)
   let state: keyof typeof ANSWER_MS | "kept" | undefined
   // Counted from the last change of state: a save that begins has its own time.
   for (let waited = 0; ; waited += STEP_MS) {
@@ -46,10 +54,10 @@ export async function askEditorToLeave<T>(leave: (kept: () => void) => Promise<T
     }
     // An editor that is locked and reports nothing unsaved may still be being read out: only its own word counts.
     const now = status()
-    const next = kept ? "kept" : now?.phase === "saving" ? "saving" : now?.dirty ? "dirty" : "clean"
+    const next = kept ? "kept" : now?.retiring ? "retiring" : now?.phase === "saving" ? "saving" : now?.dirty ? "dirty" : "clean"
     if (next !== state) { state = next; waited = 0 }
     if (next === "kept") { if (waited >= KEPT_MS) return "kept" }
-    else if (waited >= ANSWER_MS[next]) { back(); return null }
+    else if (waited >= ANSWER_MS[next]) { staying.abort(); back(); return null }
   }
 }
 

@@ -86,7 +86,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   const [status, setStatus] = useState<NativeCraftHostStatus>()
   const localPrepareLeaveRef = useRef<NativeLeave<boolean> | null>(null)
   const prepareLeaveRef = suppliedPrepareLeaveRef ?? localPrepareLeaveRef
-  const prepareLeave = useCallback((kept?: () => void) => prepareLeaveRef.current?.(kept) ?? Promise.resolve(!realtimeChatId), [prepareLeaveRef, realtimeChatId])
+  const prepareLeave = useCallback((kept?: () => void, staying?: AbortSignal) => prepareLeaveRef.current?.(kept, staying) ?? Promise.resolve(!realtimeChatId), [prepareLeaveRef, realtimeChatId])
   // Asked whenever the Sheet can be typed in: the last key, or the cell still being typed in, may not have been
   // reported as a change yet. With nothing new nothing is saved and the person is asked nothing.
   const latestStatus = useRef(status)

@@ -113,6 +113,20 @@ it("does not take a locked editor for a saved one: it waits for the read-out, as
   expect(second).not.toHaveBeenCalled()
 })
 
+it.each([["nothing reported", clean, 3_100], ["a change", { ...clean, dirty: true }, 12_100], ["a save on its way", { ...clean, dirty: true, phase: "saving" }, 90_100]])("tells the routine to stop once it is no longer waited for (%s)", async (_name, status, ms) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    const routine = vi.fn<LeaveRoutine>(() => new Promise(() => {}))
+    opened(routine)
+    act(() => report(status as NativeCraftHostStatus))
+    act(() => { navigationAllowed(vi.fn()) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms - 1_000) })
+    expect(routine.mock.calls[0][1]!.aborted).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_100) })
+    expect(routine.mock.calls[0][1]!.aborted).toBe(true)
+  } finally { vi.useRealTimers() }
+})
+
 it("asks nothing any more once the editor is gone", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
   try {

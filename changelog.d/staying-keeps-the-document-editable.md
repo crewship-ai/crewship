@@ -1,0 +1,1 @@
+- **Choosing to stay in a document keeps it editable.** When saving took too long and you chose to keep editing, a Sheet or a Word document could turn read-only a moment later. The save now finishes in the background and you go on typing.
