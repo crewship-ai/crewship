@@ -76,6 +76,8 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
+/** The file as the server gives it now. */
+const readFile = () => (m.client.read as unknown as () => Promise<Record<string, unknown>>)()
 async function mounted(editing = true, onSaved?: (version: string) => void, version = "1") {
   const statuses: NativeCraftHostStatus[] = []
   const leaveRef: MutableRefObject<((kept?: () => void, staying?: AbortSignal) => Promise<NativeLeaveOutcome>) | null> = { current: null }
@@ -700,7 +702,7 @@ describe("the connection of a Craft file ends while the app holds unsaved change
 
     it("counts from the request also when the file took 20 s to arrive, and hides it while the renewal hangs", timed(async () => {
       const began = Date.now()
-      const file = await m.client.read()
+      const file = await readFile()
       m.client.confirmedAt = vi.fn(() => began)
       m.client.read.mockImplementation(async () => { vi.setSystemTime(began + 20_000); return file })
       m.client.reauthorize.mockImplementation(() => new Promise(() => {}))
@@ -717,7 +719,7 @@ describe("the connection of a Craft file ends while the app holds unsaved change
 
     it("asks while the file is still on its way, so a 55 s opening is shown and stays", timed(async () => {
       let sent = Date.now(), arrive!: () => void
-      const file = await m.client.read()
+      const file = await readFile()
       m.client.confirmedAt = vi.fn(() => sent)
       m.client.read.mockImplementation(() => new Promise(resolve => { arrive = () => resolve(file) }))
       m.client.reauthorize.mockImplementation(async () => { sent = Date.now(); return false })
@@ -731,7 +733,7 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     }))
 
     it.each(["original", "history"])("does not give out a file (%s) whose answer was held up while the computer slept, and hides the history", timed2(async (which: string) => {
-      const file = await m.client.read()
+      const file = await readFile()
       m.firstSave = { description: "", lost: "", blank: "" }
       m.client.read.mockResolvedValue({ ...file, version: "2" })
       const entry = (version: string, current = false) => ({ version, createdAt: "2026-12-26T10:00:00Z", author: { kind: "human", displayName: "Me" }, current })
