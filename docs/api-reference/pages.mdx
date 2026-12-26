@@ -345,6 +345,13 @@ client deciding whether to offer the review reads `has_project`. A withdrawn
 application leaves `has_project` true and `has_application` false as well.
 Neither field is omitted when false.
 
+Every page object also carries the read-only boolean `private_audience`: whether
+the page is private now. It is never omitted. A page that was
+[returned to private](#return-a-shared-artifact-to-private) has `private_audience: true`
+even while `artifact_shared_version` still names a version; other members cannot
+open it until a version is shared again, apart from the audited access of a
+workspace OWNER or ADMIN. A reader of a shared page gets `false`.
+
 A panel owned by a crew the caller does not belong to arrives as a **sealed
 placeholder**: it keeps its id, schema and span so the page has the same shape
 for everyone, and carries no data and no provenance. This is decided server-side
@@ -3118,7 +3125,7 @@ Saved Document chat previews clear their displayed content and result titles on 
 
 When Documents are enabled, **My space** in Artifacts shows the current user's private Documents within the existing workspace. It does not create another workspace. Custody access to another user's private output belongs to the workspace OWNER and remains a separate audited access path.
 
-Authorized Page index rows include the read-only boolean `private_audience`. A personal view requires both `private_audience: true` and the current user's `owner` reference; an unfiled Page or an ownership reference alone does not establish privacy. Existing `crewship page list --format json` output exposes this classification. Missing audience information is unknown, rather than permission to infer that a Page is public.
+Authorized Page index rows and the page object include the read-only boolean `private_audience`. A personal view requires both `private_audience: true` and the current user's `owner` reference; an unfiled Page or an ownership reference alone does not establish privacy. `crewship page list --format json` and `crewship page get --format json` output exposes this classification. Missing audience information is unknown, rather than permission to infer that a Page is public.
 
 The index accepts `audience=personal` for explicitly private Pages owned by the current human, or `audience=all` for the existing authorized catalog. OWNER custody of other people’s private Pages is excluded from the personal view. Unknown audience values return 400. `X-Total-Count` counts only authorized rows matching the audience. Catalog responses use `Cache-Control: no-store`; foreign private metadata requires the existing OWNER audit before its release, and an unavailable audit refuses the response.
 

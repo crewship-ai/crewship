@@ -71,6 +71,7 @@ vi.mock("sonner", () => ({ toast: { error: toastError, success: vi.fn(), info: t
 import { useComposerStore } from "@/stores/composer-store"
 import { HELD_NOTICE_MS } from "../held-sends"
 import { ChatPanel } from "../chat-panel"
+import { typeFast } from "./type-fast"
 
 const panelProps = { agentId: "agent-1", sessionId: "draft-1", agentName: "Riley", agentSlug: "riley", agentRole: "Data Analyst", askForms: null }
 
@@ -230,6 +231,18 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
       fireEvent.keyDown(input, { key: "Enter" })
       await waitFor(() => expect(run.enqueue).toHaveBeenCalledOnce())
       expect(run.enqueue).toHaveBeenCalledWith(expect.stringContaining(name))
+    })
+
+    it("keeps every character typed without a gap while V5 is running next to an open Sheet", async () => {
+      const view = await attach(false, undefined, "v5")
+      open()
+      await screen.findByTestId("opened-sheet")
+      run.active = true
+      view.rerender(<ChatPanel {...props} design="v5" />)
+      const box = () => screen.getByRole<HTMLTextAreaElement>("textbox")
+      const text = "Compare the totals with the last quarter. ".repeat(5).slice(0, 200)
+      expect(await typeFast(box, text)).toEqual([])
+      expect(box()).toHaveValue(text)
     })
 
     it("does not queue an interrupted import after returning to a running V5 chat", async () => {

@@ -157161,6 +157161,11 @@
                       },
                       "type": "array"
                     },
+                    "private_audience": {
+                      "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                      "readOnly": true,
+                      "type": "boolean"
+                    },
                     "publication_version": {
                       "type": "integer"
                     },
@@ -157501,6 +157506,11 @@
                         ]
                       },
                       "type": "array"
+                    },
+                    "private_audience": {
+                      "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                      "readOnly": true,
+                      "type": "boolean"
                     },
                     "publication_version": {
                       "type": "integer"
@@ -158944,6 +158954,11 @@
                       },
                       "type": "array"
                     },
+                    "private_audience": {
+                      "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                      "readOnly": true,
+                      "type": "boolean"
+                    },
                     "publication_version": {
                       "type": "integer"
                     },
@@ -159284,6 +159299,11 @@
                         ]
                       },
                       "type": "array"
+                    },
+                    "private_audience": {
+                      "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                      "readOnly": true,
+                      "type": "boolean"
                     },
                     "publication_version": {
                       "type": "integer"
@@ -160070,6 +160090,11 @@
                       },
                       "type": "array"
                     },
+                    "private_audience": {
+                      "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                      "readOnly": true,
+                      "type": "boolean"
+                    },
                     "publication_version": {
                       "type": "integer"
                     },
@@ -160701,6 +160726,11 @@
                         ]
                       },
                       "type": "array"
+                    },
+                    "private_audience": {
+                      "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                      "readOnly": true,
+                      "type": "boolean"
                     },
                     "publication_version": {
                       "type": "integer"
@@ -198726,6 +198756,11 @@
                             ]
                           },
                           "type": "array"
+                        },
+                        "private_audience": {
+                          "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                          "readOnly": true,
+                          "type": "boolean"
                         },
                         "publication_version": {
                           "type": "integer"

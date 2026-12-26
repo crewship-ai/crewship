@@ -112,3 +112,12 @@ it("offers the version already marked as shared again while the artifact is priv
   expect(await screen.findByRole("button", { name: "Share v5…" })).toBeInTheDocument()
   expect(screen.getByText("v5 is marked as shared, but the artifact is private, so readers can’t open it.")).toBeInTheDocument()
 })
+
+it("offers nothing for the shared version once the server says that the artifact is not private", async () => {
+  api.fetch.mockImplementation(async () => Response.json({ private_audience: false }))
+  const client = new QueryClient()
+  mount({ latest: 5, shared: 5, shown: 5 }, client)
+  await waitFor(() => expect(client.getQueryData(["pages", "w", "private-audience", "me", "@p1"])).toBe(false))
+  expect(screen.getByText("Readers see v5, the latest version.")).toBeInTheDocument()
+  expect(screen.queryByRole("button")).toBeNull()
+})

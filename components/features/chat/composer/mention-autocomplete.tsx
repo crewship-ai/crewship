@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useId, useMemo, useState } from "react"
+import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { motion, AnimatePresence } from "motion/react"
 import { Bot, AtSign, User } from "lucide-react"
 
@@ -68,13 +68,16 @@ export function MentionAutocomplete({ text, textareaRef, members, onPick }: Ment
   // Controlled updates (send clears, prefill, restored drafts) do not emit
   // native input events. Reconcile an existing picker, never reopen one that
   // Escape or a successful selection already dismissed.
+  // No state update when nothing changed: this runs for every typed character
+  // (see the unsent attempt in chat-composer.tsx).
+  const shown = useRef(trigger)
+  shown.current = trigger
   useEffect(() => {
-    setTrigger((current) => {
-      if (!current) return null
-      const next = detectMention(text, textareaRef.current?.selectionStart ?? text.length)
-      if (!next || next.start !== current.start) return null
-      return next.query === current.query ? current : next
-    })
+    const current = shown.current
+    if (!current) return
+    const next = detectMention(text, textareaRef.current?.selectionStart ?? text.length)
+    if (!next || next.start !== current.start) setTrigger(null)
+    else if (next.query !== current.query) setTrigger(next)
   }, [text, textareaRef])
 
   const matches = useMemo(() => {

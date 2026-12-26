@@ -469,7 +469,12 @@ export function ChatComposer({
   const [unsent, setUnsent] = useState<UnsentAttempt | null>(null)
   // Which files go with it, not how far each one is: an upload may finish, or a workbook open as a Sheet, meanwhile.
   const attachedIds = sessionAttachments.map((a) => a.id).join(" ")
-  useEffect(() => { setUnsent(null) }, [input, inputScope, attachedIds, createDocument, createArtifact])
+  // Only when there is one to drop. This runs for every typed character, and a state update from here, even to the
+  // same value, renders once more: typed without a gap, those renders pile up until React stops with an error (#185)
+  // and the character it stopped at is lost.
+  const hasUnsent = useRef(false)
+  hasUnsent.current = unsent !== null
+  useEffect(() => { if (hasUnsent.current) setUnsent(null) }, [input, inputScope, attachedIds, createDocument, createArtifact])
   const goesByItself = unsent?.auto === true
   const uploading = hasPendingUploads(sessionAttachments)
   useEffect(() => {
