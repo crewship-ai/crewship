@@ -59,9 +59,28 @@ export function readNewChatDraft(key: string): NewChatDraft | null {
   }
 }
 
+const RECIPIENTS = ["agent", "person", "group", "channel"]
+
+/** Only the fields and choices the page can read back, nothing else a caller passes. */
+function stored(draft: NewChatDraft): NewChatDraft {
+  const r = draft.room
+  return {
+    text: draft.text,
+    recipient: RECIPIENTS.find((known) => known === draft.recipient) ?? "agent",
+    agentId: draft.agentId,
+    fileNames: draft.fileNames,
+    attempt: draft.attempt,
+    room: r && {
+      personId: r.personId, members: r.members, channelName: r.channelName, visibility: r.visibility === "private" ? "private" : "public",
+      channelAgents: r.channelAgents, channelMembers: r.channelMembers,
+    },
+    roomAttempt: draft.roomAttempt,
+  }
+}
+
 export function writeNewChatDraft(key: string, draft: NewChatDraft): void {
   try {
-    if (draft.text.trim() || draft.roomAttempt) sessionStorage.setItem(key, JSON.stringify(draft))
+    if (draft.text.trim() || draft.roomAttempt) sessionStorage.setItem(key, JSON.stringify(stored(draft)))
     else sessionStorage.removeItem(key)
   } catch { /* storage unavailable: the page still holds it */ }
 }
