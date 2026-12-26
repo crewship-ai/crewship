@@ -339,6 +339,79 @@ describe('leaving a realtime Sheet before editing has started',()=>{
   const again=back();await settle(again.left,400)
   expect(again.left()).toBe(true);expect(m.confirmLeave).toHaveBeenCalledOnce()
  })
+ it('opens the Sheet for editing again when locking it took longer than the person waited, once everything is saved',async()=>{
+  const start=await starting();act(()=>sheet().onEditAttempt('key'));start();await settle(writing);await advance(1_000)
+  editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'))
+  const first=port(),answer=first.setReadOnly.getMockImplementation()!
+  first.setReadOnly.mockImplementation(async(v:boolean,...rest:unknown[])=>{if(v)await new Promise(resolve=>setTimeout(resolve,28_000));return answer(v,...rest)})
+  const press=back();await advance(27_000)
+  // Saved before it is locked, and not opened anew while the lock is still under way.
+  expect(m.confirmLeave).toHaveBeenCalledOnce();expect(sent).toMatchObject([{base:'1',touched:["'L'!B2"]}]);expect(m.port).toHaveBeenCalledOnce()
+  docVersion='2';await advance(20_000);await settle(writing)
+  expect(m.port).toHaveBeenCalledTimes(2);expect(statuses.at(-1)).toMatchObject({editing:true,dirty:false,version:'2'})
+  expect(press.left()).toBe(false);expect(sent).toHaveLength(1)
+ })
+ it('keeps the Sheet and the question when locking took too long and the last change is only in this browser',async()=>{
+  const start=await starting();act(()=>sheet().onEditAttempt('key'));start();await settle(writing);await advance(1_000)
+  editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'))
+  const first=port() as unknown as {setReadOnly:Mock,snapshot:Mock},answer=first.setReadOnly.getMockImplementation()!
+  first.setReadOnly.mockImplementation(async(v:boolean,...rest:unknown[])=>{if(v)await new Promise(resolve=>setTimeout(resolve,28_000));return answer(v,...rest)})
+  // What the editor holds when it is locked is not what the server confirmed.
+  const read=first.snapshot.getMockImplementation()!
+  first.snapshot.mockImplementation(async()=>sent.length?{...await read(),bytes:new Uint8Array([0x50,0x4b,3,4,9]),editorRevision:'doc:3'}:read())
+  const press=back();await advance(47_000)
+  expect(m.confirmLeave).toHaveBeenCalledOnce();expect(press.left()).toBe(false);expect(sent).toHaveLength(1)
+  expect(m.port).toHaveBeenCalledOnce();expect(frame()).not.toBeNull()
+  expect(new Uint8Array(journal.persist.mock.calls.at(-1)![0].bytes as Uint8Array)[4]).toBe(9)
+  const again=back();await advance(27_000)
+  expect(m.confirmLeave).toHaveBeenCalledTimes(2);expect(again.left()).toBe(false);expect(m.port).toHaveBeenCalledOnce()
+ })
+ it('says that what was typed was not entered when the Sheet threw keys away and the person stayed',async()=>{
+  const start=await starting();act(()=>sheet().onEditAttempt('key'))
+  const first=port(),keys=sheet(),answer=first.setReadOnly.getMockImplementation()!
+  first.setReadOnly.mockImplementation(async(v:boolean,...rest:unknown[])=>{if(v)setTimeout(()=>keys.onHeldInputDropped('refused'),5);return answer(v,...rest)})
+  const press=back();start();await settle(writing);await advance(40)
+  editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'))
+  await settle(()=>m.confirmLeave.mock.calls.length>0,400)
+  m.journal.mockReturnValue(journal)
+  await advance(1_000);await settle(writing,100)
+  expect(press.left()).toBe(false);expect(statuses.at(-1)?.editing).toBe(true)
+  expect(sent).toMatchObject([{base:'1',touched:["'L'!B2"]}])
+  expect(document.body.textContent).toMatch(/What you typed was not entered/)
+ })
+ it.each([['after the person stayed',true],['without leaving',false]])('went offline: saves the change by itself soon after the connection is back, %s',async(_,leaves)=>{
+  const start=await starting();start();await settle(writing);await advance(1_000)
+  journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
+  editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'));await goOffline()
+  await advance(100);const press=leaves?back():undefined;await advance(30_000)
+  expect(m.confirmLeave).toHaveBeenCalledTimes(leaves?1:0);expect(press?.left()??false).toBe(false);expect(sent).toHaveLength(0)
+  editorTouched=[];online=true;server.reachable=true;act(()=>{window.dispatchEvent(new Event('online'))})
+  await advance(3_000);await settle(()=>statuses.at(-1)?.phase==='saved',50)
+  expect(sent).toMatchObject([{base:'1',touched:["'L'!B2"]}]);expect(statuses.at(-1)).toMatchObject({phase:'saved',dirty:false,editing:true})
+ })
+ describe('typing on after staying',()=>{
+  const note=()=>document.querySelector('[data-craft-banner="click-to-type"]')
+  const TEXT='Click or tap in the Sheet to continue typing.'
+  async function stays(focus:()=>void){
+   const start=await starting();start();await settle(writing);await advance(1_000);act(focus)
+   expect(note()).toHaveTextContent('')
+   editorTouched=["'L'!B2"];server.stall.add('save');act(()=>sheet().onChanged('doc:2','doc'));await advance(100)
+   // The server does not confirm the save, so the person is asked and stays.
+   const press=back();for(let i=0;i<60&&!m.confirmLeave.mock.calls.length;i++)await advance(2_000)
+   expect(m.confirmLeave).toHaveBeenCalledOnce();expect(press.left()).toBe(false);expect(statuses.at(-1)?.editing).toBe(true)
+  }
+  it('says to click in the Sheet, which holds the focus but gets no key, until the editor reports a change',async()=>{
+   await stays(()=>frame()!.focus())
+   expect(document.activeElement).toBe(frame());expect(note()).toHaveAttribute('role','status');expect(note()).toHaveTextContent(TEXT)
+   await advance(120_000);expect(note()).toHaveTextContent(TEXT);expect(document.activeElement).toBe(frame())
+   act(()=>sheet().onChanged('doc:3','doc'));expect(note()).toHaveTextContent('')
+  })
+  it('says nothing to somebody who was not in the Sheet',async()=>{
+   await stays(()=>{const field=document.body.appendChild(document.createElement('input'));field.focus()})
+   expect(document.activeElement).not.toBe(frame());expect(note()).toHaveTextContent('')
+   document.activeElement?.remove()
+  })
+ })
  it('waits longer for the keys of somebody who had been typing for a while',async()=>{
   const start=await starting();act(()=>sheet().onEditAttempt('key'))
   await advance(6_000);start();await settle(writing)
@@ -425,6 +498,32 @@ describe('leaving a realtime Sheet before editing has started',()=>{
   await settle(()=>Boolean(m.port.mock.results.length)&&contentVisible()&&statuses.at(-1)?.ready===true);await advance(300)
   act(()=>sheet().onEditAttempt('key'));const press=back();await advance(250)
   expect(press.left()).toBe(true);expect(m.confirmLeave).not.toHaveBeenCalled()
+ })
+ /** Somebody who may only view the Sheet; the server still answers that its results are ready to be edited. */
+ async function readerOpens(pending=true){
+  const real=m.server,now={pending}
+  m.server=async(input,init)=>{
+   const name=route(String(input),init.method)
+   if(name==='sessions'){server.calls.push(name);return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p',realtime_sheet:true,can_write:false},201)}
+   if(name==='lease')return json(readingLease())
+   if(name==='calculation'&&now.pending){server.calls.push(name);return json({state:'pending',version:docVersion,canEdit:false,message:'Calculating.'})}
+   return real(input,init)
+  }
+  m.confirmLeave.mockResolvedValue(false)
+  render(<DocumentLeaveGuard>{guard=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" leaveRef={guard.leaveRef} onStatus={status=>{statuses.push(status);guard.onStatus(status)}}/>}</DocumentLeaveGuard>)
+  await settle(()=>Boolean(m.port.mock.results.length)&&contentVisible()&&statuses.at(-1)?.ready===true);await advance(300)
+  return {done(version='2'){now.pending=false;docVersion=version}}
+ }
+ it('a reader who pressed a key is not told to type it again when the Sheet opens anew',async()=>{
+  const opened=await readerOpens();act(()=>sheet().onEditAttempt('key'));opened.done()
+  let told=false;await settle(()=>{told||=Boolean(document.querySelector('[data-take-over-notice="dropped"]'));return false},250)
+  expect(statuses.at(-1)?.version).toBe('2');expect(told).toBe(false)
+ })
+ it('versions saved by others do not open a reader’s Sheet anew each time',async()=>{
+  await readerOpens(false);await settle(()=>barText().includes('only to view'),400);await advance(5_000)
+  const before=server.count('sessions')
+  for(const version of ['2','3','4','5']){docVersion=version;server.push('lease',readingLease());await advance(20_000);await settle(()=>false,40)}
+  expect(statuses.at(-1)?.version).toBe('5');expect(server.count('sessions')).toBe(before)
  })
  it('says that what was typed was not entered when editing took too long to start',async()=>{
   await starting();act(()=>sheet().onEditAttempt('key'));act(()=>sheet().onHeldInputDropped('timeout'))

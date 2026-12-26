@@ -766,6 +766,16 @@ describe('native Word host authority and persistence',()=>{
  })
 
  it('is default-off and never admits or mounts an editor',()=>{render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human"/>);expect(m.createClient).not.toHaveBeenCalled();expect(document.querySelector('iframe')).toBeNull()})
+ it('says to click in the text when the focus came back to Word from the page, and never on the way in',async()=>{
+  mount();await ready();await acquire()
+  const note=()=>document.querySelector('[data-craft-banner="click-to-type"]'),frame=document.querySelector('iframe')!
+  act(()=>frame.focus());expect(note()).toHaveTextContent('')
+  act(()=>screen.getByRole('button',{name:/^Stop editing$/}).focus());expect(note()).toHaveTextContent('')
+  act(()=>frame.focus());expect(note()).toHaveTextContent('Click or tap in the text to continue typing.');expect(document.activeElement).toBe(frame)
+  // Leaving the frame again, and coming back, says it again.
+  act(()=>screen.getByRole('button',{name:/^Stop editing$/}).focus());expect(note()).toHaveTextContent('')
+  act(()=>frame.focus());fireEvent.click(screen.getByRole('button',{name:'Dismiss'}));expect(note()).toHaveTextContent('')
+ })
  it('opens one shared human session, boots an isolated read-only Word frame and never auto-acquires',async()=>{mount();await ready();expect(client.open).toHaveBeenCalledOnce();expect(m.createClient).toHaveBeenCalledOnce();expect(client.leaseAction).not.toHaveBeenCalled();expect(portOptions[0].requireAccessProtocol).toBe(true);expect(portOptions[0].applicationId).toBe('wordcraft');expect(document.querySelector('iframe')).toHaveAttribute('sandbox','allow-scripts');expect(document.querySelector('iframe')).toHaveAttribute('credentialless');expect(document.querySelector('iframe')?.src).toContain('readonly=1');expect(journal.persist).not.toHaveBeenCalled();expect(client.save).not.toHaveBeenCalled()})
  it('delegates only clipboard writes to the opaque native frame',async()=>{mount();await ready();const frame=document.querySelector('iframe');expect(frame).toHaveAttribute('allow','clipboard-write *');expect(frame).toHaveAttribute('sandbox','allow-scripts');expect(frame).toHaveAttribute('credentialless');expect(frame).toHaveAttribute('referrerpolicy','no-referrer')})
  it('downloads an editor export as a copy without confirming a server save',async()=>{
