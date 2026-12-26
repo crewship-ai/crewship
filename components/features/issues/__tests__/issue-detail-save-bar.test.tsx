@@ -13,9 +13,11 @@ import { render, screen, fireEvent, waitFor, act, cleanup } from "@testing-libra
 
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEvent: () => {} }))
 vi.mock("@/hooks/use-pipelines", () => ({ usePipelines: () => ({ pipelines: [], loading: false }) }))
+const auto = vi.hoisted(() => ({ failed: false }))
 vi.mock("@/hooks/use-automations", () => ({
   useAutomations: () => ({
-    automations: [{
+    failed: auto.failed,
+    automations: auto.failed ? [] : [{
       id: "au1", workspace_id: "ws1", name: "Send the invoice reminder", enabled: true,
       event_type: "mission.status_change", matcher: {}, action_kind: "pipeline", action: {},
       debounce_seconds: 0, max_per_hour: 0, created_at: "", updated_at: "",
@@ -54,6 +56,7 @@ let patches: Record<string, unknown>[] = []
 
 beforeEach(() => {
   patches = []
+  auto.failed = false
   global.fetch = vi.fn((url: string, init?: RequestInit) => {
     const u = String(url)
     if (init?.method === "PATCH") {
@@ -146,6 +149,14 @@ describe("issue edits on the page Save bar", () => {
     expect(patches).toEqual([])
     fireEvent.click(screen.getByRole("button", { name: /Mark done/ }))
     await waitFor(() => expect(patches).toEqual([{ status: "DONE" }]))
+  })
+
+  it("warns that automations may start when their list could not be read", async () => {
+    auto.failed = true
+    await show()
+    pick("Change status", "Done")
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Automations could not be loaded; this change may start some")
   })
 
   it("cancelling the question keeps the draft", async () => {

@@ -11,7 +11,6 @@ package main
 // when you need the per-step timeline.
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -143,9 +142,10 @@ Examples:
 			return err
 		}
 		var rows []runRecordRow
-		if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
-			return fmt.Errorf("decode response: %w", err)
+		if err := readListJSON(resp, &rows); err != nil {
+			return err
 		}
+		warnHistoryLimit(len(rows), limit, 500)
 		// Machine formats pass the API rows through with full IDs.
 		f := resolvedFormatter(cmd)
 		if rows == nil {

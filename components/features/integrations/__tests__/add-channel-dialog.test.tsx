@@ -44,6 +44,16 @@ describe("AddChannelDialog", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
   })
 
+  it("says when the services could not be loaded, and still offers Email and Webhook", () => {
+    const onRetryProviders = vi.fn()
+    renderDialog({ providers: [], providersError: "load providers: 500", onRetryProviders })
+    expect(screen.getByRole("alert")).toHaveTextContent("Chat, push and incident services could not be loaded.")
+    expect(screen.getByRole("radio", { name: /Email/ })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Webhook" })).toBeInTheDocument()
+    click("Retry")
+    expect(onRetryProviders).toHaveBeenCalledOnce()
+  })
+
   it("disabled provider not offered", () => {
     renderDialog()
     expect(screen.getByRole("radio", { name: /Slack/ })).toBeInTheDocument()

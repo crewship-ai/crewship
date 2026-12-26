@@ -141,11 +141,13 @@ Examples:
 				Metadata  *string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
 				CreatedAt string  `json:"created_at" yaml:"created_at"`
 			} `json:"data" yaml:"data"`
+			Pagination *historyPage `json:"pagination" yaml:"pagination"`
 		}
-		if err := cli.ReadJSON(resp, &result); err != nil {
+		if err := readListJSON(resp, &result, "data"); err != nil {
 			return err
 		}
 
+		result.Pagination.hint(page)
 		f := newFormatter()
 		headers := []string{"TIME", "ACTION", "ENTITY", "NAME", "USER"}
 		var rows [][]string

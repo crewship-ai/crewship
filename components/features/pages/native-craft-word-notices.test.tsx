@@ -31,4 +31,6 @@ it("tells the person what the import left out, and nothing when it left out noth
   rerender(<WordImportDroppedNotice dropped={[{ part: "word/document.xml", namespaces: ["urn:x-zz"] }]} />)
   expect(screen.getByRole("status").textContent).toContain("can't keep")
   expect(screen.getByRole("status").textContent).toContain("word/document.xml: urn:x-zz")
+  rerender(<WordImportDroppedNotice dropped={[{ part: "word/document.xml", namespaces: ["http://schemas.openxmlformats.org/wordprocessingml/2006/main#trPr/ins", "http://schemas.openxmlformats.org/wordprocessingml/2006/main#tcPr/cellDel"] }]} />)
+  expect(screen.getByRole("status").textContent).toContain("word/document.xml: inserted table rows, deleted table cells")
 })

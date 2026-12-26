@@ -7,7 +7,7 @@
 // behaviour under test — not the happy path, which is three lines.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: vi.fn() }))
 
@@ -55,6 +55,7 @@ describe("useAutomations", () => {
     const { result } = renderHook(() => useAutomations("ws1"))
     await waitFor(() => expect(result.current.error).toBe("automations: 403"))
     expect(result.current.automations).toEqual([])
+    expect(result.current.failed).toBe(false)
   })
 
   it("survives a body that is not the shape the API promises", async () => {
@@ -64,12 +65,28 @@ describe("useAutomations", () => {
     const { result } = renderHook(() => useAutomations("ws1"))
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.automations).toEqual([])
+    expect(result.current.failed).toBe(true)
   })
 
-  it("reports a transport failure without leaving stale rules on screen", async () => {
+  it("reports a transport failure as a failed read", async () => {
     mockFetch.mockRejectedValue(new Error("offline"))
     const { result } = renderHook(() => useAutomations("ws1"))
     await waitFor(() => expect(result.current.error).toBe("offline"))
-    expect(result.current.automations).toEqual([])
+    expect(result.current).toMatchObject({ automations: [], failed: true })
+  })
+
+  it("keeps the rules it has on 500 and drops them once they are refused", async () => {
+    mockFetch.mockResolvedValueOnce(ok({ automations: [{ id: "a1" }] }))
+    const { result } = renderHook(() => useAutomations("ws1"))
+    await waitFor(() => expect(result.current.automations).toHaveLength(1))
+
+    mockFetch.mockResolvedValueOnce(status(500))
+    await act(async () => { await result.current.refresh() })
+    expect(result.current.automations).toHaveLength(1)
+    expect(result.current.failed).toBe(true)
+
+    mockFetch.mockResolvedValueOnce(status(403))
+    await act(async () => { await result.current.refresh() })
+    expect(result.current).toMatchObject({ automations: [], failed: false })
   })
 })

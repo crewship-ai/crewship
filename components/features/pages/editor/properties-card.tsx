@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import { Box, Clock, Copy, FolderOpen, Link2, UserCircle2, type LucideIcon } from "lucide-react"
 
@@ -133,7 +134,7 @@ function AddressRow({ slug, pageId }: { slug: string; pageId?: string | null }) 
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(address)
+      await writeClipboard(address)
       setCopied("done")
     } catch {
       setCopied("refused")

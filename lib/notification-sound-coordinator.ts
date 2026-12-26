@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "@/lib/random-id"
 import { isNotificationAudioReady, playNotificationSound, readSoundPreferences, type SoundId } from "@/lib/notification-sounds"
 
 export type AutomaticSoundCapability = "available" | "unsupported-locks" | "unavailable-storage"
@@ -6,7 +7,7 @@ export function getAutomaticSoundCapability(): AutomaticSoundCapability {
   if (typeof navigator === "undefined" || typeof navigator.locks?.request !== "function") return "unsupported-locks"
   let key: string | undefined
   try {
-    key = "crewship:sound-capability:" + crypto.randomUUID()
+    key = "crewship:sound-capability:" + randomUUIDv4()
     localStorage.setItem(key, key)
     return localStorage.getItem(key) === key ? "available" : "unavailable-storage"
   } catch {
@@ -28,7 +29,7 @@ export function setSoundReadingConversation(scope: string, id: string, active: b
 }
 
 export function registerSoundPresence(scope: string): () => void {
-  const key = PREFIX + encodeURIComponent(scope) + ":" + crypto.randomUUID()
+  const key = PREFIX + encodeURIComponent(scope) + ":" + randomUUIDv4()
   const update = () => {
     try {
       localStorage.setItem(key, JSON.stringify({

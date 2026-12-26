@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useCallback, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 import type { Mission } from "@/lib/types/mission"
@@ -73,7 +74,7 @@ export function useIssueWork({
     (action: string, targetId = "", note = "") =>
       guarded(async () => {
         const body = JSON.stringify({ action, target_id: targetId, note, revision: issue.work_revision ?? 0 })
-        if (operation.current?.body !== body) operation.current = { body, id: crypto.randomUUID() }
+        if (operation.current?.body !== body) operation.current = { body, id: randomUUIDv4() }
         const res = await apiFetch(`${base}/work?${qs}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },

@@ -101,6 +101,9 @@ Examples:
 		if err != nil {
 			return err
 		}
+		if _, err := listValue(raw); err != nil {
+			return err
+		}
 		docs, err := serverRows(raw)
 		if err != nil {
 			return err

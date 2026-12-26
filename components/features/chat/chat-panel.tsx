@@ -163,7 +163,7 @@ import { getSuggestions } from "@/lib/agent-suggestions"
 import { apiFetch, AUTH_EVENT } from "@/lib/api-fetch"
 import { resolveWsBase } from "@/lib/server-base"
 import { emitChatEvent } from "@/lib/telemetry"
-import { copyToClipboard } from "@/lib/clipboard"
+import { copyToClipboard, writeClipboard } from "@/lib/clipboard"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { proposalIntent, proposalRequestParam, type ProposalRequestTarget } from "@/lib/documents/proposal-request"
 import { V5ChatPanelRegion } from "./v5/panel/chat-panel-region"
@@ -1767,7 +1767,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     const attach = sheetIntakeOn ? split.attach : files
     if (offers.length) {
       const additions = offers.map(offer => {
-        const id = crypto.randomUUID()
+        const id = randomUUIDv4()
         if (offer.attached) identify?.(offer.file, id)
         return { ...offer, id, scope: artifactScope }
       })
@@ -3018,10 +3018,10 @@ function CopyLinkButton() {
     <button
       type="button"
       onClick={() => {
-        navigator.clipboard?.writeText(window.location.href).then(() => {
+        writeClipboard(window.location.href).then(() => {
           setCopied(true)
           window.setTimeout(() => setCopied(false), 1500)
-        }).catch(() => {})
+        }).catch(() => { toast.error("Couldn’t copy the link") })
       }}
       aria-label="Copy link to this conversation"
       title="Copy link to this conversation"

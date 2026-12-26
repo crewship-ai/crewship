@@ -12,6 +12,7 @@ package main
 // the web board shipped with.
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -89,6 +90,12 @@ func (s *pagedListStub) lastQuery(t *testing.T) url.Values {
 
 func runPagedListCLI(t *testing.T, serverURL string, args ...string) (string, error) {
 	t.Helper()
+	out, err := pagedListCommand(t, serverURL, args...).CombinedOutput()
+	return string(out), err
+}
+
+func pagedListCommand(t *testing.T, serverURL string, args ...string) *exec.Cmd {
+	t.Helper()
 	cfgPath := filepath.Join(t.TempDir(), "cli-config.yaml")
 	cfg := "server: " + serverURL + "\nworkspace: ws_test\ntoken: fake-token\nformat: table\n"
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
@@ -99,8 +106,7 @@ func runPagedListCLI(t *testing.T, serverURL string, args ...string) (string, er
 		"CREWSHIP_CONFIG="+cfgPath,
 		"NO_COLOR=1",
 		"CREWSHIP_SERVER=", "CREWSHIP_PROFILE=", "CREWSHIP_TOKEN=", "CREWSHIP_WORKSPACE=")
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return cmd
 }
 
 func TestAcceptance_IssueList_PagingReachesServerAndFooterReadsTotal(t *testing.T) {
@@ -138,12 +144,18 @@ func TestAcceptance_IssueList_JSONHasNoFooter(t *testing.T) {
 	stub := &pagedListStub{}
 	srv := stub.start(t)
 
-	out, err := runPagedListCLI(t, srv.URL, "issue", "list", "--limit", "3", "-f", "json")
+	cmd := pagedListCommand(t, srv.URL, "issue", "list", "--limit", "3", "-f", "json")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("issue list -f json: %v\n%s", err, out)
+		t.Fatalf("issue list -f json: %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "more results: --offset 3 (7 total)") {
+		t.Fatalf("missing next page hint on stderr: %q", stderr.String())
 	}
 	var rows []map[string]any
-	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+	if err := json.Unmarshal(out, &rows); err != nil {
 		t.Fatalf("-f json output is not a bare JSON array (footer leaked?): %v\n%s", err, out)
 	}
 	if len(rows) != 3 {

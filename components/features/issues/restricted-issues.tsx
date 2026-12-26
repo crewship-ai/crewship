@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { ArrowLeft, CircleDot, RefreshCw } from "lucide-react"
@@ -53,7 +54,7 @@ function useIssueRequest() {
   return {
     send: (path: string, method: string, body: unknown) => {
       const fingerprint = JSON.stringify([path, method, body])
-      if (pending.current?.fingerprint !== fingerprint) pending.current = { fingerprint, key: crypto.randomUUID() }
+      if (pending.current?.fingerprint !== fingerprint) pending.current = { fingerprint, key: randomUUIDv4() }
       return issueRequest(path, method, body, pending.current.key)
     },
     clear: () => { pending.current = null },

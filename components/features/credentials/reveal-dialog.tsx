@@ -24,6 +24,7 @@
  *    wins — this copy of the rule is not the one that enforces anything.
  */
 
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import { Check, Copy, Eye, RefreshCw, ShieldAlert } from "lucide-react"
 
@@ -86,13 +87,13 @@ function RevealDialogSession({
   async function copyValue(revealedValue: string) {
     const attempt = ++copyAttempt.current
     setCopying(true)
+    setCopied(false)
     setError(null)
     try {
-      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable")
-      await navigator.clipboard.writeText(revealedValue)
+      await writeClipboard(revealedValue)
       if (attempt === copyAttempt.current) setCopied(true)
     } catch {
-      if (attempt === copyAttempt.current) setError("Could not copy the value. Check your browser’s clipboard permissions.")
+      if (attempt === copyAttempt.current) setError("Could not copy the value. Select it and copy it by hand.")
     } finally {
       if (attempt === copyAttempt.current) setCopying(false)
     }

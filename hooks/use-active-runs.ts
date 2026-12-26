@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 
 // useActiveRuns — the agent runs (chats, issue "Start", assignments) in flight
 // across the workspace, for the toolbar bell and the phone More sheet. Routine
@@ -16,6 +17,9 @@ import { apiFetch } from "@/lib/api-fetch"
 // `assignment.updated` (not a workspace `run.started`), runs can finish before
 // a delta is processed, and a dropped frame would otherwise leave the bar
 // wrong until reload. Polling + WS-as-accelerator can't drift.
+//
+// A failed read is not "nothing runs": it sets `error` and leaves the runs
+// already known, unless the server says they are not ours to see.
 
 export interface ActiveRunItem {
   id: string
@@ -65,54 +69,59 @@ function str(o: Record<string, unknown> | undefined, ...keys: string[]): string 
 export function useActiveRuns(workspaceId: string | null | undefined) {
   const [runs, setRuns] = useState<ActiveRunItem[]>([])
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  // The newest request. A switch of workspace takes a number too, so whatever
+  // was on its way neither paints its runs nor frees the guard of a newer one.
+  const req = useRef(0)
   const inFlight = useRef(false)
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // The workspace a result must still be for to be applied. Guards against an
-  // in-flight fetch for workspace A resolving after the user switched to B and
-  // briefly painting A's runs into B's bar.
-  const activeWs = useRef(workspaceId)
 
   const fetchActive = useCallback(async () => {
     if (!workspaceId || inFlight.current) return
+    const id = ++req.current
     inFlight.current = true
     setLoading(true)
     try {
       const res = await apiFetch(
         `/api/v1/runs?workspace_id=${encodeURIComponent(workspaceId)}&view=running_agents&limit=50`,
-      ).catch(() => null)
-
+      )
+      if (id !== req.current) return
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403 || res.status === 404) setRuns([])
+        throw new Error(`active runs: ${res.status}`)
+      }
+      const rows = listAnswer<unknown>(await res.json(), "active runs", "data")
       const next: ActiveRunItem[] = []
-
-      if (res?.ok) {
-        const json = await res.json().catch(() => null)
-        const rows: unknown[] = Array.isArray(json?.data) ? json.data : []
-        for (const raw of rows) {
-          const row = raw as Record<string, unknown>
-          // Defensive: only keep genuinely-running agent rows even if the
-          // server ignored the view.
-          const status = (str(row, "status") ?? "").toUpperCase()
-          if (status && status !== "RUNNING" && status !== "QUEUED") continue
-          if (str(row, "kind") === "pipeline") continue
-          const id = str(row, "id")
-          if (!id) continue
-          next.push({
-            id,
-            kind: "agent",
-            label: str(row, "agent_name", "agent_slug", "agent_id") ?? "Agent run",
-            sublabel: str(row, "trigger_type"),
-            startedAt: str(row, "started_at", "created_at"),
-            href: agentChatHref(str(row, "agent_slug")),
-          })
-        }
+      for (const raw of rows) {
+        const row = raw as Record<string, unknown>
+        // Defensive: only keep genuinely-running agent rows even if the
+        // server ignored the view.
+        const status = (str(row, "status") ?? "").toUpperCase()
+        if (status && status !== "RUNNING" && status !== "QUEUED") continue
+        if (str(row, "kind") === "pipeline") continue
+        const id = str(row, "id")
+        if (!id) continue
+        next.push({
+          id,
+          kind: "agent",
+          label: str(row, "agent_name", "agent_slug", "agent_id") ?? "Agent run",
+          sublabel: str(row, "trigger_type"),
+          startedAt: str(row, "started_at", "created_at"),
+          href: agentChatHref(str(row, "agent_slug")),
+        })
       }
 
       next.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))
-      // Drop the result if the workspace changed while we were fetching.
-      if (activeWs.current !== workspaceId) return
+      if (id !== req.current) return
       setRuns(next)
+      setError(null)
+    } catch (e) {
+      if (id === req.current) setError(e instanceof Error ? e.message : String(e))
     } finally {
-      inFlight.current = false
-      setLoading(false)
+      if (id === req.current) {
+        inFlight.current = false
+        setLoading(false)
+      }
     }
   }, [workspaceId])
 
@@ -126,16 +135,14 @@ export function useActiveRuns(workspaceId: string | null | undefined) {
 
   // Initial load + steady safety poll.
   useEffect(() => {
-    if (!workspaceId) {
-      activeWs.current = null
-      setRuns([])
-      return
-    }
-    // Re-scope to this workspace and clear any prior run list + in-flight
-    // guard so the new workspace's first fetch isn't blocked or polluted.
-    activeWs.current = workspaceId
+    // Clear any prior run list + in-flight guard so the new workspace's first
+    // fetch isn't blocked or polluted.
+    req.current++
     inFlight.current = false
     setRuns([])
+    setError(null)
+    setLoading(false)
+    if (!workspaceId) return
     void fetchActive()
     const t = setInterval(() => void fetchActive(), POLL_MS)
     return () => {
@@ -152,5 +159,5 @@ export function useActiveRuns(workspaceId: string | null | undefined) {
   useRealtimeEvent("run.failed", invalidate)
   useRealtimeEvent("mission.updated", invalidate)
 
-  return { runs, count: runs.length, loading }
+  return { runs, count: runs.length, loading, error, refresh: fetchActive }
 }

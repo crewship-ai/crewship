@@ -16,6 +16,7 @@
  * The caller owns the key: create it once per user action with
  * `newMutationId()` and send the SAME key on every retry of that action.
  */
+import { randomUUIDv4 } from "@/lib/random-id"
 import { apiFetch } from "@/lib/api-fetch"
 
 export interface DuplicateResult {
@@ -33,7 +34,7 @@ export interface DuplicateRequest {
 }
 
 export function newMutationId(): string {
-  return globalThis.crypto.randomUUID()
+  return randomUUIDv4()
 }
 
 export class DuplicateError extends Error {

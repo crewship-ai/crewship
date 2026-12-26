@@ -188,6 +188,22 @@ describe("the result", () => {
     expect(screen.getByText(/hidden automatically after 30 seconds/i)).toBeInTheDocument()
   })
 
+  it("takes Copied back when a second copy fails", async () => {
+    const execCommand = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined })
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true })
+    try {
+      renderDialog()
+      fireEvent.change(screen.getByLabelText(/reason/i), { target: { value: GOOD_REASON } })
+      fireEvent.click(screen.getByRole("button", { name: /reveal for 30 s/i }))
+      fireEvent.click(await screen.findByRole("button", { name: "Copy" }))
+      fireEvent.click(await screen.findByRole("button", { name: "Copied" }))
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not copy the value.")
+      expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Copied" })).not.toBeInTheDocument()
+    } finally { vi.unstubAllGlobals(); Reflect.deleteProperty(document, "execCommand") }
+  })
+
   it("forgets the value when the dialog closes", async () => {
     const { rerender } = renderDialog()
     fireEvent.change(screen.getByLabelText(/reason/i), { target: { value: GOOD_REASON } })

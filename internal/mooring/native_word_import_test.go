@@ -57,7 +57,7 @@ const wordImportPretty = "{\n  \"body\": [\n    {\n      \"kind\": \"para\",\n  
 // The engine's own convert turns the .docx into the native model, which comes
 // back compact; the engine saw the file byte for byte under its own root.
 func TestImportWordDocumentRunsTheEnginesConvert(t *testing.T) {
-	docx := []byte("PK\x03\x04 a word document")
+	docx := docxOf(t, map[string]string{"word/document.xml": keptBody})
 	e := &wordImportEngine{app: "wordcraft", output: wordImportPretty}
 	native, err := ImportWordDocument(t.Context(), e, docx, "DOCX")
 	if err != nil {

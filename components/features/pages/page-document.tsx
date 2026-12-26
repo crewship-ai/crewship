@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Extension } from "@tiptap/core"
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react"
@@ -45,7 +46,7 @@ const StableIDs = Extension.create({
     state.doc.descendants((node, pos) => {
       if (!node.isBlock || !("id" in node.attrs)) return
       let id = node.attrs.id
-      if (!id || seen.has(id)) { id = crypto.randomUUID(); tr.setNodeMarkup(pos, undefined, { ...node.attrs, id }) }
+      if (!id || seen.has(id)) { id = randomUUIDv4(); tr.setNodeMarkup(pos, undefined, { ...node.attrs, id }) }
       seen.add(id)
     })
     return tr.docChanged ? tr : null

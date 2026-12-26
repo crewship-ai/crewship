@@ -203,7 +203,7 @@ function IssueDetailDraft({
   const { people } = useIssuePeople(workspaceId, editable && !write)
   // The workspace's rules, narrowed to this issue inside the card — the
   // predicate belongs next to the type it reads, not here.
-  const { automations } = useAutomations(workspaceId)
+  const { automations, failed: automationsFailed } = useAutomations(workspaceId)
   // Recent runs of the routine bound to this issue, purely so the card can say
   // HOW they started. Null slug short-circuits inside the hook, so an issue
   // with nothing bound makes no request.
@@ -1175,7 +1175,7 @@ function IssueDetailDraft({
         }}
         title={confirmTitle(confirm.body, issue)}
         description="This change is sent the moment you confirm."
-        consequences={consequencesOf(confirm.body, automationsForIssue(automations, { missionId: issue.id, crewId: issue.crew_id }), subIssues, roster.agents)}
+        consequences={consequencesOf(confirm.body, automationsForIssue(automations, { missionId: issue.id, crewId: issue.crew_id }), subIssues, roster.agents, automationsFailed)}
         confirmLabel={confirm.body.status ? `Mark ${(statusLabel[String(confirm.body.status)] ?? String(confirm.body.status)).toLowerCase()}` : "Save"}
         onConfirm={async () => {
           const run = confirmRun.current
@@ -1300,8 +1300,12 @@ function consequencesOf(
   automations: { name: string; enabled: boolean; event_type: string }[],
   subIssues: Mission[],
   agents: { id: string; name: string }[],
+  automationsUnread = false,
 ): Consequence[] {
   const out: Consequence[] = []
+  if (automationsUnread && (typeof body.status === "string" || "assignee_id" in body)) {
+    out.push({ tone: "warn", text: "Automations could not be loaded; this change may start some" })
+  }
   if (typeof body.status === "string") {
     for (const a of automations.filter((x) => x.enabled && x.event_type === "mission.status_change")) {
       out.push({ tone: "warn", text: `Starts “${a.name}”, which reacts to a status change` })

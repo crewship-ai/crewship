@@ -47,6 +47,11 @@ describe("run images", () => {
     expect(await screen.findByRole("img", { name: "chart.png" })).toHaveAttribute("src", "blob:authorized-image")
     expect(screen.getByText(/Current run output · version [a-f0-9]{12}/)).toBeInTheDocument()
   })
+  it("shows the image over plain http, where the browser has no crypto.subtle", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) })
+    mount()
+    expect(await screen.findByRole("img", { name: "chart.png" })).toBeInTheDocument()
+  })
   it("never leaves \"Checking run images…\" under a reply whose lookup is not running", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     // A run id the lookup refuses: the query never runs, so nothing may say it is checking.

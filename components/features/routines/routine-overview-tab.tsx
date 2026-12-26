@@ -49,6 +49,8 @@ export function RoutineOverviewTab({
   records,
   recordsState,
   triggers,
+  triggersUnread = false,
+  onRetryTriggers,
   files,
   canRun,
   onRun,
@@ -62,6 +64,9 @@ export function RoutineOverviewTab({
   records: PipelineRunRecord[]
   recordsState?: RoutineRecordsState
   triggers: TriggerRow[]
+  /** Some triggers could not be read, so the ones listed are not all. */
+  triggersUnread?: boolean
+  onRetryTriggers?: () => void
   files: { path: string; language: string }[]
   canRun: boolean
   onRun: () => void
@@ -108,7 +113,7 @@ export function RoutineOverviewTab({
           <CheckCircle2 className="hidden h-4 w-4 shrink-0 text-success sm:block" aria-hidden />
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium">Live · no runs yet</p>
-            <p className="text-xs text-muted-foreground">{nextRun ? `First run ${nextRun}. Run it now to see a real result before then.` : "It runs when someone presses Run."}</p>
+            {(nextRun || !triggersUnread) && <p className="text-xs text-muted-foreground">{nextRun ? `First run ${nextRun}. Run it now to see a real result before then.` : "It runs when someone presses Run."}</p>}
           </div>
           {canRun && (
             <Button type="button" variant="outline" size="sm" onClick={onRun} className="gap-1.5 coarse:h-[44px]">
@@ -200,9 +205,10 @@ export function RoutineOverviewTab({
                     {t.kind === "manual" ? "By hand" : t.kind === "chat" ? t.title : t.kindLabel}
                   </button>
                 ))}
+                {triggersUnread && <p role="alert" className="w-full text-destructive">Some could not be loaded. <button type="button" className="underline" onClick={onRetryTriggers}>Retry</button></p>}
               </dd>
               <dt className="text-muted-foreground">Next run</dt>
-              <dd className="font-mono">{nextRun ?? "—"}</dd>
+              <dd className="font-mono">{nextRun ?? (triggersUnread ? "unknown" : "—")}</dd>
               <dt className="text-muted-foreground">Runs as</dt>
               <dd>{agent ? `${agent} · the crew's credentials` : "the crew's agents and credentials"}</dd>
               <dt className="text-muted-foreground">Limits</dt>

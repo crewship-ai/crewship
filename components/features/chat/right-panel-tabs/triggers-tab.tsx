@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useState } from "react"
 import {
   Clock,
@@ -193,7 +194,7 @@ export function TriggersTab({ agentId, workspaceId }: TriggersTabProps) {
                   // the permission is denied — surface a toast instead of
                   // leaving an unhandled promise rejection.
                   try {
-                    await navigator.clipboard.writeText(webhookUrl)
+                    await writeClipboard(webhookUrl)
                     setCopied(true)
                     setTimeout(() => setCopied(false), 2000)
                   } catch {
@@ -264,7 +265,7 @@ export function TriggersTab({ agentId, workspaceId }: TriggersTabProps) {
                         aria-label={secretCopied ? "Secret copied" : "Copy webhook secret"}
                         onClick={async () => {
                           try {
-                            await navigator.clipboard.writeText(newSecret)
+                            await writeClipboard(newSecret)
                             setSecretCopied(true)
                             setTimeout(() => setSecretCopied(false), 2000)
                           } catch {

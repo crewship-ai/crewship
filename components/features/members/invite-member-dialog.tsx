@@ -9,6 +9,7 @@ import { requireApiPathSegment } from "@/lib/api-path-segment"
 import { inviteMemberSchema } from "@/lib/validations"
 import { useLateEdits } from "@/hooks/use-late-edits"
 import { apiFetch } from "@/lib/api-fetch"
+import { copyToClipboard } from "@/lib/clipboard"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -86,6 +87,8 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<ProvisionResult | null>(null)
   const [copied, setCopied] = useState(false)
+  const [copyFailed, setCopyFailed] = useState(false)
+  const linkRef = useRef<HTMLInputElement>(null)
   // The next person may be typed while this one is being added.
   const { sending, settled, edited } = useLateEdits({ email, fullName, role, guest, rights, access })
   const sent = useRef<{ email: string; fullName: string } | null>(null)
@@ -108,6 +111,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       if (fullName === sent.current?.fullName) setFullName("")
       setResult(null)
       setCopied(false)
+      setCopyFailed(false)
       settled()
       return
     }
@@ -131,6 +135,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
     setError(null)
     setResult(null)
     setCopied(false)
+    setCopyFailed(false)
     settled()
   }
 
@@ -218,7 +223,14 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
 
   async function copyLink() {
     if (!result) return
-    await navigator.clipboard.writeText(result.setup_url)
+    const done = await copyToClipboard(result.setup_url)
+    setCopyFailed(!done)
+    if (!done) {
+      // The link is shown only once: leave it selected, ready for the keyboard.
+      linkRef.current?.focus()
+      linkRef.current?.select()
+      return
+    }
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }
@@ -296,11 +308,12 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
             <div className="space-y-2">
               <Label htmlFor="setup-link">{result.invitation ? "Invitation link" : "Setup link"}</Label>
               <div className="flex gap-2">
-                <Input id="setup-link" readOnly value={result.setup_url} className="font-mono text-xs" />
+                <Input ref={linkRef} id="setup-link" readOnly value={result.setup_url} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
                 <Button type="button" variant="outline" onClick={copyLink} aria-label="Copy setup link">
                   {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                 </Button>
               </div>
+              {copyFailed && <p role="alert" className="text-label text-destructive">Couldn’t copy the link. Select it and copy it by hand.</p>}
             </div>
             ) : null}
             <div className="flex justify-end gap-2">

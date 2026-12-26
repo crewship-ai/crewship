@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { LayoutDashboard } from "lucide-react"
 
 import { SubBar } from "@/components/layout/sub-bar"
-import { OfflineBanner, PageLoading, StaleData } from "@/components/layout/page-state"
+import { OfflineBanner, PageError, PageLoading, StaleData } from "@/components/layout/page-state"
 import { Button } from "@/components/ui/button"
 import {
   AttentionTiles,
@@ -319,6 +319,22 @@ export default function DashboardPage() {
     )
   }
 
+  // No answer is not an empty workspace.
+  if (crewsQ.isError && !crewsQ.data) {
+    return (
+      <>
+        {bar}
+        <main className={BODY}>
+          <PageError
+            title="The dashboard could not load"
+            description="Your crews did not load. Try again in a moment."
+            onRetry={() => { void agentsQ.refetch(); void crewsQ.refetch() }}
+          />
+        </main>
+      </>
+    )
+  }
+
   if (crews.length === 0) {
     return (
       <>
@@ -355,8 +371,17 @@ export default function DashboardPage() {
           <div className="grid min-w-0 grid-cols-1 items-start gap-4 xl:grid-cols-3">
             <DashboardResults key={workspaceId} review={reviewQ.data ?? []} inProgress={inProgressQ.data ?? []} completed={completedQ.data ?? []} activeAgentRuns={agentRunsQ.data ?? []} activeRoutineRuns={activeRuns.runs} recentRoutineRuns={activeRuns.recentDashboardRuns} agents={agents} crews={crews} loading={reviewQ.isPending || inProgressQ.isPending || completedQ.isPending || agentRunsQ.isPending} error={reviewQ.isError || inProgressQ.isError || completedQ.isError || agentRunsQ.isError} routineError={activeRuns.error} routineLoading={activeRuns.loading} onRetry={() => { void reviewQ.refetch(); void inProgressQ.refetch(); void completedQ.refetch(); void agentRunsQ.refetch(); activeRuns.refresh() }} />
             <div className="grid min-w-0 gap-4">
-              <DashboardUpNext schedules={schedules.schedules} />
-              <FleetBoard cards={fleetCards} />
+              <DashboardUpNext schedules={schedules.schedules} error={schedules.error} onRetry={() => { void schedules.refresh() }} />
+              {agentsQ.isError && !agentsQ.data ? (
+                // Crews without their agents would read as crews with nobody in them.
+                <DashCard title="Your crews" concept="crews" link={{ label: "Crews", href: "/crews" }}>
+                  <DashNote tone="error" action={<Button size="xs" variant="outline" onClick={() => { void agentsQ.refetch() }} className="coarse:min-h-[44px]">Retry</Button>}>
+                    Could not load the agents
+                  </DashNote>
+                </DashCard>
+              ) : (
+                <FleetBoard cards={fleetCards} />
+              )}
             </div>
           </div>
 

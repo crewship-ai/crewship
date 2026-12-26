@@ -3,22 +3,12 @@
 import { useCallback, useState } from "react"
 import { motion, AnimatePresence } from "motion/react"
 import { Check, Copy } from "lucide-react"
-import { legacyCopy } from "@/lib/clipboard"
+import { copyToClipboard } from "@/lib/clipboard"
 
 /** Copies `text`, preferring the async clipboard API where the page is a
  *  secure context and falling back to execCommand otherwise. */
 export function copyText(text: string, onSuccess: () => void) {
-  const modernAvailable =
-    typeof navigator !== "undefined" &&
-    navigator.clipboard &&
-    typeof navigator.clipboard.writeText === "function" &&
-    typeof window !== "undefined" &&
-    window.isSecureContext
-  if (modernAvailable) {
-    navigator.clipboard.writeText(text).then(onSuccess).catch(() => { if (legacyCopy(text)) onSuccess() })
-    return
-  }
-  if (legacyCopy(text)) onSuccess()
+  void copyToClipboard(text).then((copied) => { if (copied) onSuccess() })
 }
 
 interface CommandSnippetProps {

@@ -30,6 +30,8 @@ export interface RoutinePanelIndex {
   nextRun: ReadonlyMap<string, string>
   /** Slug → spend this month in USD. */
   spend: ReadonlyMap<string, number>
+  /** Schedules or webhooks could not be read, so the triggers are not all; reads them again. */
+  retryTriggers?: () => void
 }
 
 export const EMPTY_PANEL_INDEX: RoutinePanelIndex = { triggers: new Map(), nextRun: new Map(), spend: new Map() }

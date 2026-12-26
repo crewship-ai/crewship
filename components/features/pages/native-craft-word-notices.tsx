@@ -4,7 +4,7 @@
 import * as React from "react"
 import { Bot, TriangleAlert, UserRound } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { WORD_HANDOVER, wordImportDroppedText, type WordDroppedMarkup } from "@/lib/mooring/craft-agent-word"
+import { WORD_HANDOVER, wordDroppedName, wordImportDroppedText, type WordDroppedMarkup } from "@/lib/mooring/craft-agent-word"
 
 export function HandoverBar({ name, kind = "agent", pending, onHandOver, onKeepEditing }: { name: string; kind?: "human" | "agent"; pending: boolean; onHandOver: () => void; onKeepEditing: () => void }) {
   const Icon = kind === "agent" ? Bot : UserRound
@@ -27,7 +27,7 @@ export function WordImportDroppedNotice({ dropped }: { dropped: readonly WordDro
       <span className="min-w-0 flex-1"><b>{text.title}</b>
         <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">What was left out</summary>
           <p>{text.detail}</p>
-          <ul className="list-disc pl-4">{dropped.map(d => <li key={d.part}>{d.part}: {d.namespaces.join(", ")}</li>)}</ul>
+          <ul className="list-disc pl-4">{dropped.map(d => <li key={d.part}>{d.part}: {d.namespaces.map(wordDroppedName).join(", ")}</li>)}</ul>
         </details>
       </span>
     </div>

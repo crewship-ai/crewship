@@ -1,4 +1,5 @@
 "use client"
+import { writeClipboard } from "@/lib/clipboard"
 import { useEffect, useState } from "react"
 import { Layers, RefreshCw, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -41,7 +42,7 @@ export function LocalDraftBanner({ userId, workspaceId, slug, holderName, onComp
 
   const copyDraft = async () => {
     try {
-      await navigator.clipboard.writeText(draft.content)
+      await writeClipboard(draft.content)
       setCopied("copied")
     } catch {
       setCopied("failed")

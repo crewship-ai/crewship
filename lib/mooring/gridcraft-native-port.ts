@@ -179,6 +179,7 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
       files.delete(requestId)
       return sent
     },
+    get writeAccessMs() { return inner.writeAccessMs },
     setReadOnly: (readOnly, signal) => inner.setReadOnly(readOnly, signal),
     rebind(next) {
       if (!opened || dirty || !next || next.sessionId !== scope.sessionId) return false

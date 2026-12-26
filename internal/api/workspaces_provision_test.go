@@ -22,9 +22,7 @@ import (
 	"time"
 )
 
-// provisionRig sets the public origin every setup link is built from. A
-// handler that cannot build a link refuses the whole call (see
-// TestProvision_RefusesWithoutAPublicURL), so every other case needs it.
+// provisionRig pins the public origin for tests that do not exercise request fallback.
 func provisionRig(t *testing.T) (*WorkspaceHandler, string, string) {
 	t.Helper()
 	t.Setenv("CREWSHIP_PUBLIC_URL", "https://crewship.example.com")
@@ -173,6 +171,54 @@ func TestProvision_RejectsAMissingEmail(t *testing.T) {
 	}
 }
 
+func TestSetupLinkOrigin(t *testing.T) {
+	t.Setenv("CREWSHIP_PUBLIC_URL", "")
+	withTrustedProxyCIDRs(t, parseTrustedProxies("10.0.0.5/32"))
+	for _, tc := range []struct {
+		name, target, header, value, want string
+	}{
+		{"local HTTP", "http://localhost:8080/", "", "", "http://localhost:8080"},
+		{"private without origin", "http://192.168.1.9/", "", "", "https://192.168.1.9"},
+		{"private mismatched origin", "http://192.168.1.9/", "Origin", "http://192.168.1.8", "https://192.168.1.9"},
+		{"private", "http://192.168.1.9/", "Origin", "http://192.168.1.9", "http://192.168.1.9"},
+		{"loopback", "http://[::1]:8080/", "", "", "http://[::1]:8080"},
+		{"public", "http://app.example/", "", "", "https://app.example"},
+		{"link local", "http://169.254.1.2/", "", "", "https://169.254.1.2"},
+		{"direct TLS", "https://localhost/", "", "", "https://localhost"},
+		{"trusted proxy", "http://localhost/", "X-Forwarded-Proto", "https", "https://localhost"},
+		{"untrusted proxy", "http://localhost/", "X-Forwarded-Proto", "http", "https://localhost"},
+		{"forwarded host", "http://localhost/", "X-Forwarded-Host", "forged.example", "https://localhost"},
+		{"forwarded", "http://localhost/", "Forwarded", "proto=http", "https://localhost"},
+		{"other proxy header", "http://localhost/", "X-Forwarded-Port", "", "https://localhost"},
+		{"real IP", "http://localhost/", "X-Real-IP", "10.0.0.1", "https://localhost"},
+		{"via", "http://localhost/", "Via", "1.1 proxy", "https://localhost"},
+		{"HTTPS origin", "http://localhost/", "Origin", "https://app.example", "https://localhost"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tc.target, nil)
+			if tc.name == "trusted proxy" {
+				req.RemoteAddr = "10.0.0.5:1234"
+			}
+			if tc.header != "" {
+				req.Header.Set(tc.header, tc.value)
+			}
+			if got := setupLinkOrigin(req); got != tc.want {
+				t.Errorf("setup origin = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSetupLinkOriginRequiresHost(t *testing.T) {
+	t.Setenv("CREWSHIP_PUBLIC_URL", "")
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Host = ""
+	req.Header.Set("X-Forwarded-Host", "forged.example")
+	if got := setupLinkOrigin(req); got != "" {
+		t.Errorf("missing Host produced origin %q", got)
+	}
+}
+
 func TestProvision_WorksWithNoConfiguredPublicURL(t *testing.T) {
 	t.Setenv("CREWSHIP_PUBLIC_URL", "")
 	h, userID, wsID := membershipRig(t)
@@ -186,21 +232,21 @@ func TestProvision_WorksWithNoConfiguredPublicURL(t *testing.T) {
 		t.Fatalf("status = %d, want 201; body %s", rr.Code, rr.Body.String())
 	}
 	out := decodeProvision(t, rr)
-	if !strings.Contains(out.SetupURL, "example.com") {
-		t.Errorf("setup_url %q was not derived from the request host", out.SetupURL)
+	if !strings.HasPrefix(out.SetupURL, "https://example.com/reset-password?token=") {
+		t.Error("setup_url must keep HTTPS for a public hostname")
 	}
 }
 
 func TestProvision_ConfiguredPublicURLWins(t *testing.T) {
-	t.Setenv("CREWSHIP_PUBLIC_URL", "https://crewship.example.com")
+	t.Setenv("CREWSHIP_PUBLIC_URL", " https://crewship.example.com/ ")
 	h, userID, wsID := membershipRig(t)
 
 	rr := provisionReq(t, h, userID, wsID, "OWNER", `{"email":"new@example.com","role":"MEMBER"}`)
 	out := decodeProvision(t, rr)
 	// An operator behind a proxy whose Host differs from the public name
 	// must be able to pin it; config beats derivation, never the reverse.
-	if !strings.HasPrefix(out.SetupURL, "https://crewship.example.com/") {
-		t.Errorf("setup_url = %q, want the configured origin", out.SetupURL)
+	if !strings.HasPrefix(out.SetupURL, "https://crewship.example.com/reset-password?token=") {
+		t.Error("setup_url must use the configured origin")
 	}
 }
 

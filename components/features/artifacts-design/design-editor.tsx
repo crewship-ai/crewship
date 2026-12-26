@@ -1,5 +1,7 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react"
 import dynamic from "next/dynamic"
 import { ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronLeft, ChevronRight, Download, Eye, EyeOff, Frame, ImagePlus, Info, Layers, Lock, LockOpen, MessageSquare, MousePointer2, Play, Plus, Redo2, Save, Scan, SlidersHorizontal, Square, Trash2, Type, Undo2, ZoomIn, ZoomOut, X } from "lucide-react"
@@ -178,7 +180,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const order = (move: DesignOrderMove) => { if (selected && design.doc && canEditSelected && currentEditableIds().has(selected.id)) reorderDesignNode(design.doc, selected.id, move) }
  const add = (type: DesignNodeType) => {
   if (!design.doc || !canChange) return
-  const id = crypto.randomUUID()
+  const id = randomUUIDv4()
   const frame = type !== "frame" ? selectedFrame ?? frames[0]?.id : undefined
   const count = design.nodes.filter(node => node.parentId === frame && node.type !== "frame").length
   const node: DesignNode = {
@@ -643,7 +645,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const statusText = version ? `Version ${version}` : data.read_only ? design.unsynced ? "Read only · Design editing is turned off · unsent changes stay in this browser" : "Read only · Design editing is turned off" : historyFull ? "History full · changes kept in this browser" : design.unsynced && data.can_edit === false ? "Read only · unsent changes stay in this browser and come back when you can edit again" : design.connection === "connected" ? design.unsynced ? "Live · sending changes…" : !design.editable ? "Connected · read only" : design.dirty ? "Live · changes saved as you work" : "Live · up to date" : design.connection === "denied" ? "Access changed · reopen to continue" : design.connection === "rejected" ? "The server refused changes made in this browser (too large or invalid) · they will not sync" : design.connection === "connecting" ? "Connecting…" : "Offline · changes kept in this browser"
  const sendsToAgent = Boolean(data.origin && data.can_edit)
  const banners = <>
-  {historyFull && <div role="alert" className="space-y-2 border-b px-4 py-3 text-sm"><p><b>History capacity is full.</b> Another version could not be saved. Existing versions are retained and your pending work stays in this browser.</p><p>Download your local canvas and unsent feedback as a draft file to keep a copy. History is not deleted automatically.</p>{version && <Button variant="outline" onClick={() => setVersion(undefined)}>Return to live canvas</Button>}<Button variant="outline" disabled={!design.doc || Boolean(version)} onClick={downloadDraft}><Download className="size-4" />Download draft</Button><Button variant="outline" disabled={!design.doc||Boolean(version)||!human||continuing} onClick={()=>{setContinueName(`${slug} (continued)`);setContinueSlug(`design-${crypto.randomUUID().replaceAll("-","").slice(0,24)}`);setContinueError("");setContinueOpen(true)}}>Continue in a new Design</Button>{downloadError && <p className="text-destructive">{downloadError}</p>}</div>}
+  {historyFull && <div role="alert" className="space-y-2 border-b px-4 py-3 text-sm"><p><b>History capacity is full.</b> Another version could not be saved. Existing versions are retained and your pending work stays in this browser.</p><p>Download your local canvas and unsent feedback as a draft file to keep a copy. History is not deleted automatically.</p>{version && <Button variant="outline" onClick={() => setVersion(undefined)}>Return to live canvas</Button>}<Button variant="outline" disabled={!design.doc || Boolean(version)} onClick={downloadDraft}><Download className="size-4" />Download draft</Button><Button variant="outline" disabled={!design.doc||Boolean(version)||!human||continuing} onClick={()=>{setContinueName(`${slug} (continued)`);setContinueSlug(`design-${randomUUIDv4().replaceAll("-","").slice(0,24)}`);setContinueError("");setContinueOpen(true)}}>Continue in a new Design</Button>{downloadError && <p className="text-destructive">{downloadError}</p>}</div>}
   {continued?.scope===continueScope&&<div role="status" className="border-b px-4 py-3 text-sm"><p>A new Design contains the copied canvas. This original canvas, its history and your unsent feedback remain here.</p><a className="underline" href={`/artifacts/${encodeURIComponent(continued.page)}?workspace_id=${encodeURIComponent(workspaceId)}`} target="_blank" rel="noopener noreferrer">Open new Design</a></div>}
   {failure && !historyFull && <p role="alert" className="border-b px-4 py-2 text-sm text-destructive">{failure.message}</p>}
   {design.connection==="quota"&&!historyFull&&<p role="alert" className="border-b px-4 py-2 text-sm">Storage capacity is full. Your changes are kept in this browser and nothing was deleted. Save a version to open the recovery choices.</p>}
@@ -985,7 +987,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 function DesignConflictNotice({ conflict, canRestore, onRestore, onDismiss }: { conflict: DesignConflict; canRestore: boolean; onRestore: () => void; onDismiss: () => void }) {
  const [copy, setCopy] = useState<"" | "copied" | "failed">("")
  const lost = conflict.kept === "mine" ? conflict.theirs : conflict.mine
- const copyText = () => { void navigator.clipboard.writeText(lost).then(() => setCopy("copied"), () => setCopy("failed")) }
+ const copyText = () => { void writeClipboard(lost).then(() => setCopy("copied"), () => setCopy("failed")) }
  return <div role="alert" className="space-y-2 border-b px-4 py-3 text-sm">
   <p><b>Edit conflict: two people changed the text of “{conflict.name}”.</b></p>
   <p>{conflict.left === undefined ? "The layer was deleted meanwhile. Its text exists only here in this browser:" : conflict.kept === "mine" ? "Your text stayed on the canvas. The other person’s text was overwritten and stays in History only if it was saved in a version. Here it is:" : "The other person’s text stayed on the canvas. Your text was not saved and exists only here in this browser:"}</p>

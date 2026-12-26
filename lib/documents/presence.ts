@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "@/lib/random-id"
 import * as Y from "yjs"
 
 /**
@@ -41,8 +42,7 @@ export interface PresencePeer {
 
 /** One open tab's id for its heartbeats. */
 export function presenceTabId(): string {
-  const random = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
-  return `tab-${random}`.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64)
+  return `tab-${randomUUIDv4()}`.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64)
 }
 
 /** The server's bounds: the surface's coordinate limit and at most 8 selected cards with surface IDs. */

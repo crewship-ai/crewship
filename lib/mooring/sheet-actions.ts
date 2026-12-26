@@ -1,3 +1,5 @@
+import { randomUUIDv4 } from "../random-id";
+
 export const lineActions = {
   insert_rows: "Insert rows",
   delete_rows: "Delete rows",
@@ -36,7 +38,7 @@ export async function submitSheetAction(
   send: (request: Record<string,unknown>|string)=>Promise<Response>,
   action: SheetAction, baseVersion: string, enginePin: string,
 ): Promise<SheetActionReceipt> {
-  const attemptId=crypto.randomUUID()
+  const attemptId=randomUUIDv4()
   try {
     const response=await send({...action,attemptId,baseVersion,enginePin})
     if(response.status===409)throw new ActionRefused("The Sheet changed. Check the latest version and select the range again.")

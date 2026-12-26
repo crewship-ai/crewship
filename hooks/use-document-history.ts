@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 import { documentSchema } from "@/lib/documents/schema"
@@ -199,7 +200,7 @@ export function useDocumentHistoryRestore(input: RestoreScope) {
   }, [workspaceId])
   const onConfirm = () => {
     if (!allowed || request.current?.key === key || status === "pending" || status === "uncertain" || status === "denied" || !head || snapshot.status !== "ready") return
-    const captured = { key, packet: { page_id: pageId, id: crypto.randomUUID(), schema: head.schema, epoch: head.epoch, ifRev: head.rev, checkpoint: snapshot.data.id }, busy: false }
+    const captured = { key, packet: { page_id: pageId, id: randomUUIDv4(), schema: head.schema, epoch: head.epoch, ifRev: head.rev, checkpoint: snapshot.data.id }, busy: false }
     request.current = captured
     void run(captured)
   }

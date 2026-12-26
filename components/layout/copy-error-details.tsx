@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 
 /**
@@ -29,7 +30,7 @@ export function CopyErrorDetails({ digest }: { digest?: string }) {
       type="button"
       className="page-link-btn"
       onClick={() => {
-        void navigator.clipboard?.writeText(errorDetails(digest)).then(() => setCopied(true), () => {})
+        void writeClipboard(errorDetails(digest)).then(() => setCopied(true), () => {})
       }}
     >
       {copied ? "Copied" : "Copy details"}

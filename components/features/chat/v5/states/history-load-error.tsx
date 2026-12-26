@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useState } from "react"
 import { CloudOff } from "lucide-react"
 
@@ -40,7 +41,7 @@ export function HistoryLoadError({ onRetry, requestId, at, readError = true, ret
   const [copied, setCopied] = useState(false)
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(historyLoadErrorDetails(requestId, at))
+      await writeClipboard(historyLoadErrorDetails(requestId, at))
       setCopied(true)
     } catch {
       setCopied(false)

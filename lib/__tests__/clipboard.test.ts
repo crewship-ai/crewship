@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest"
-import { copyToClipboard } from "../clipboard"
+import { copyToClipboard, writeClipboard } from "../clipboard"
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); delete (document as unknown as Record<string, unknown>).execCommand })
 const exec = (result: boolean | "throws") => {
@@ -31,10 +31,44 @@ it("falls back to the legacy copy when the clipboard refuses, and reports its re
   expect(document.querySelector("textarea")).toBeNull()
 })
 it("uses the legacy copy outside a secure context", async () => {
-  vi.stubGlobal("isSecureContext", false)
-  const write = vi.spyOn(navigator.clipboard, "writeText")
+  vi.stubGlobal("navigator", { ...navigator, clipboard: undefined })
   const fn = exec(true)
   expect(await copyToClipboard("hello")).toBe(true)
   expect(fn).toHaveBeenCalledWith("copy")
-  expect(write).not.toHaveBeenCalled()
+})
+
+// The shared dialog returns focus to itself the moment it leaves. The browser then copied an empty
+// selection and answered true: "Copied" over a clipboard that still held the old value.
+it("copies from inside an open dialog that keeps focus to itself", async () => {
+  vi.stubGlobal("navigator", { ...navigator, clipboard: undefined })
+  document.body.innerHTML = '<div role="dialog"><button>Copy</button></div>'
+  const dialog = document.querySelector("[role=dialog]")!, button = document.querySelector("button")!
+  const trap = (event: Event) => { if (!dialog.contains(event.target as Node)) button.focus() }
+  document.addEventListener("focusin", trap)
+  let copied = ""
+  Object.defineProperty(document, "execCommand", { configurable: true, value: () => {
+    copied = (document.activeElement as HTMLTextAreaElement).value; return true
+  } })
+  try {
+    button.focus()
+    expect(await copyToClipboard("hello")).toBe(true)
+    expect(copied).toBe("hello")
+    expect(document.activeElement).toBe(button)
+    expect(document.querySelector("textarea")).toBeNull()
+  } finally { document.removeEventListener("focusin", trap); document.body.innerHTML = "" }
+})
+it("does not claim a copy when the field could not keep focus", async () => {
+  vi.stubGlobal("navigator", { ...navigator, clipboard: undefined })
+  document.body.innerHTML = "<button>Copy</button>"
+  const button = document.querySelector("button")!, steal = () => button.focus()
+  exec(true)
+  const focus = vi.spyOn(HTMLTextAreaElement.prototype, "focus").mockImplementation(steal)
+  try { expect(await copyToClipboard("hello")).toBe(false) } finally { focus.mockRestore(); document.body.innerHTML = "" }
+})
+it("rejects a write that copied nothing, so no caller says Copied", async () => {
+  vi.stubGlobal("navigator", { ...navigator, clipboard: undefined })
+  exec(true)
+  await expect(writeClipboard("hello")).resolves.toBeUndefined()
+  exec(false)
+  await expect(writeClipboard("hello")).rejects.toThrow("clipboard_unavailable")
 })

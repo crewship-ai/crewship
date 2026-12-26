@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import { Check, Copy, Download, KeyRound, Loader2, ShieldCheck, Sparkles } from "lucide-react"
 import { toast } from "@/lib/toast"
@@ -17,6 +18,7 @@ import { runNow } from "./use-backup-runs"
 import { addRecipient } from "./use-backup-settings"
 import { perform } from "./use-backups-data"
 import type { BackupPlan, BackupRecipient } from "./backups-model"
+import { secureAddressMissing } from "@/lib/secure-address"
 
 /**
  * What a first backup needs, and whether it is there: a backup key (every
@@ -194,7 +196,7 @@ function KeyStep({ demo, onSaved }: { demo: boolean; onSaved: (id: string) => vo
         Every backup is encrypted to a key. The server keeps only its public half; the private half — which reads the backups — stays with you. Lose it and no backup can be restored.
       </p>
       <div role="radiogroup" aria-label="Backup key" className="flex flex-col gap-2 sm:flex-row">
-        {choice("make", "Make one here", "In this browser; the private half never reaches the server", !canGenerateAgeKey())}
+        {choice("make", "Make one here", secureAddressMissing() ? "Needs a secure address (https)" : "In this browser; the private half never reaches the server", !canGenerateAgeKey())}
         {choice("paste", "I have one", "Paste a public key from age-keygen (age1… or age1pq1…)")}
       </div>
       {mode === "make" && !key && (
@@ -207,7 +209,7 @@ function KeyStep({ demo, onSaved }: { demo: boolean; onSaved: (id: string) => vo
           <div className="flex flex-wrap gap-1.5">
             <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={download}><Download />Download key file</Button>
             <Button type="button" size="sm" variant="outline" className="h-7 text-xs"
-              onClick={() => { void navigator.clipboard?.writeText(key.identity).then(() => toast.success("Private key copied")) }}><Copy />Copy</Button>
+              onClick={() => { void writeClipboard(key.identity).then(() => toast.success("Private key copied"), () => toast.error("Couldn’t copy the key. Download the key file instead.")) }}><Copy />Copy</Button>
           </div>
           <span className="text-label text-muted-foreground">Public key, which the server keeps: <span className="break-all font-mono">{key.recipient}</span></span>
           <label className="flex items-start gap-2 text-label">

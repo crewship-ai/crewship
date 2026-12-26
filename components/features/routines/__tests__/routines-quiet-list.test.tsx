@@ -102,6 +102,16 @@ describe("routineNeed", () => {
 })
 
 describe("<RoutinesQuietList>", () => {
+  it("a row whose triggers could not be read says so with Retry, not that it runs only by hand", () => {
+    const retryTriggers = vi.fn()
+    renderList({ routines: [pipeline({ slug: "solo", name: "Solo" })], runs: [], active: [], index: { ...EMPTY_PANEL_INDEX, retryTriggers } })
+    fireEvent.click(screen.getByRole("button", { name: /^Solo/ }))
+    expect(screen.getByRole("alert")).toHaveTextContent("Some could not be loaded.")
+    expect(screen.queryByText("Only when someone presses Run")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(retryTriggers).toHaveBeenCalledOnce()
+  })
+
   it("says the summary once and groups the one list: Needs you, Running now", () => {
     renderList()
     expect(screen.getByTestId("routines-summary")).toHaveTextContent("4 routines · 3 need you · 1 running · next run")

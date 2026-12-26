@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { AgentActivityLine } from "./agent-activity-line"
 import { SheetLineActions } from "./sheet-line-actions"
 import { ActionRefused, offeredActions, submitSheetAction, type SheetActions, type SheetAction, type SheetActionReceipt } from "@/lib/mooring/sheet-actions"
@@ -37,7 +38,7 @@ import {createAgentVersionPace} from "./agent-version-pace"
 import {AGENT_CHANGE_NOTE_MS,craftAgentChangeNote,type CraftAgentChangeNote,type CraftAgentDocument} from "@/lib/craft-agent-change"
 import {craftCellsPlace,nameOf} from "@/lib/craft-agent-place"
 import {craftActivitySaved,useCraftAgentActivity,useCraftAgentLabel} from "@/lib/craft-agent-activity"
-import {EDITOR_BROWSER_REQUIREMENT,EditorBrowserUnsupportedError} from "@/lib/mooring/editor-browser"
+import {EditorBrowserUnsupportedError,requireEditorBrowser} from "@/lib/mooring/editor-browser"
 import {downloadNativeExport} from "@/lib/mooring/native-export-download"
 import type {EarlyOpen} from "./native-early-open"
 import {createAgentVersionQueue,KEEP_VIEW_MAX_BYTES,nextPaint,subscribeAgentVersions,type AgentVersionHost} from "@/lib/mooring/native-agent-version"
@@ -352,7 +353,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  // The client of this editor, handed on when it opens again; and the version its owner is asked about before sharing.
  const lastClient=React.useRef<ReturnType<typeof createNativeDocumentClient>|null>(null),[shareAsk,setShareAsk]=React.useState<{version:string;message:string}>()
  const uncalculated=React.useRef<SheetCalculation|undefined>(undefined)
- const calculationSource=React.useRef<SheetCalculationSource|null>(null),[calculationAsked,setCalculationAsked]=React.useState(0),[calculationStatus,setCalculationStatus]=React.useState<NativeCraftHostStatus['calculation']>(),editAfterOpen=React.useRef(false)
+ const calculationSource=React.useRef<SheetCalculationSource|null>(null),[calculationAsked,setCalculationAsked]=React.useState(0),[calculationStatus,setCalculationStatus]=React.useState<NativeCraftHostStatus['calculation']>(),editAfterOpen=React.useRef(false),caughtUp=React.useRef<string>(undefined)
  const history=React.useRef<{load:(signal:AbortSignal)=>Promise<NativeVersionList|typeof NATIVE_HISTORY_OFF|null>;loadVersion:(version:string,signal:AbortSignal)=>Promise<NativeVersionDocument>;restore:(version:string)=>void}>({load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}}),[historyKey,setHistoryKey]=React.useState(0),[openedVersion,setOpenedVersion]=React.useState<string>()
  const [sheetHistoryOpen,setSheetHistoryOpen]=React.useState(false)
  const readHistory=React.useCallback((signal:AbortSignal)=>readHistoryState(s=>history.current.load(s),signal),[])
@@ -809,7 +810,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // before that it says that it is busy. undefined: it answered something else.
   async function cellOpen(r:Runtime):Promise<boolean|undefined>{
    if(r.savedRevision===undefined)return undefined
-   try{await r.port.execute([{command:'cell.set',params:{cell:`'${crypto.randomUUID().slice(0,30)}'!A1`,input:''}}],{baseRevision:r.savedRevision,keep:'human',label:'Agent'},r.abort.signal);return undefined}
+   try{await r.port.execute([{command:'cell.set',params:{cell:`'${randomUUIDv4().slice(0,30)}'!A1`,input:''}}],{baseRevision:r.savedRevision,keep:'human',label:'Agent'},r.abort.signal);return undefined}
    catch(error){const code=error instanceof Error?error.message:'';return code==='busy'?true:code==='not_replayable'?false:undefined}
   }
   // The open editor for putBack: it types cells in as the person's own change, and says what they hold afterwards.
@@ -1232,7 +1233,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(snapshot.applicationId!==sessionApplication)throw Error('native_application_changed')
    const src=nativeCraftFrameURL(snapshot,window.location.origin)
    if(!src)throw Error('unsafe_native_editor url')
-   if(!editorFrameSupported())throw new EditorBrowserUnsupportedError()
+   requireEditorBrowser(editorFrameSupported())
    const previous=current
    if(previous){if(previous.writable||previous.blocked||!previous.nativeReadOnly)throw Error('unsaved_editor_replacement');replaced=sessionApplication==='wordcraft'?{version:previous.version,bytes:previous.loadedBytes}:undefined;await previous.coordinator?.close();if(!previous.coordinator)await previous.journal?.close()
     // Two editors at once only for a document of ordinary size: each holds the whole of it.
@@ -2149,6 +2150,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(!kept)freezeInput(r)
    // A runtime already retiring (a custody transfer began) never becomes writable.
    if(r.retiring)throw Error('runtime_retiring')
+   // The deadline of the whole take-over must not end an editor that still has its own time to turn writable.
+   stretchAdmissionDeadline((r.port.writeAccessMs??0)+10000)
    if(await r.port.setReadOnly(false,r.abort.signal)!==false)throw Error('native_write_unconfirmed')
    if(!live(r))return
    r.nativeReadOnly=false
@@ -2288,7 +2291,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
       try{
        const proof=await currentLease(own,lifetime.signal)
        if(!live(r)||!r.writable||!owns(proof,r.generation)||await r.port.setReadOnly(false,r.abort.signal)!==false)throw Error('read_only')
-       r.nativeReadOnly=false
+       if(live(r)){
+        r.nativeReadOnly=false
+        // Turning writable takes a while on a slow computer: the lease may have ended or moved meanwhile.
+        if(r.retiring||!r.writable||!owns(viewNow,r.generation))await retireWrite(r)
+       }
       }catch{if(live(r))failNative(r,'Editing access could not be confirmed. Refresh the Sheet.')}
      }
      if(live(r)){resumeViewing(r);void refreshLineOffer(r)}
@@ -2644,7 +2651,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    void loadProposals();proposalWatch=setInterval(()=>{if(viewNow.can_edit===true)void loadProposals()},5000)
   })().catch(cause=>{
    if(dead)return
-   if(cause instanceof EditorBrowserUnsupportedError){setBrowserUnsupported(sessionApplication??'wordcraft');stop(EDITOR_BROWSER_REQUIREMENT);return}
+   if(cause instanceof EditorBrowserUnsupportedError){setBrowserUnsupported(sessionApplication??'wordcraft');stop(cause.says);return}
    if(cause instanceof WordProfileUnavailableError){
     stop('This Word document requires a WordCraft package that is unavailable on this server.')
     return
@@ -2730,7 +2737,13 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const compareResolves=realtimeSheet&&agentConflicts>0&&!compareFailed&&saveTrace?.reason==='head_range_conflict'
  const mayPublish=!connectionRetired&&view.can_edit===true&&view.can_share===true&&ownsEditor
  // The Sheet opens again once it can be edited: the calculated results are a newer version.
- const calculation=useSheetCalculation({source:calculationSource,active:applicationId==='gridcraft'&&readVerified&&!connectionRetired,refreshKey:`${reopened}:${calculationAsked}:${savedVersion??''}`,onReady:edit=>{editAfterOpen.current=edit&&!realtimeSheet;setReopened(n=>n+1)}})
+ const calculation=useSheetCalculation({source:calculationSource,active:applicationId==='gridcraft'&&readVerified&&!connectionRetired,refreshKey:`${reopened}:${calculationAsked}:${savedVersion??''}`,onReady:edit=>{caughtUp.current='awaited';editAfterOpen.current=edit&&!realtimeSheet;setReopened(n=>n+1)}})
+ // A calculation can end before anyone asks about it: the Sheet then opened on the version before it, only to
+ // read. It opens again on the calculated one, once, and never over somebody's editing.
+ // One that was waited for ('awaited') opened it already.
+ const calculated=calculation.state?.canEdit?calculation.state.version:undefined,readsVersion=savedVersion??openedVersion
+ const behindCalculation=calculated!==undefined&&readsVersion!==undefined&&BigInt(calculated)>BigInt(readsVersion)&&opening===reopened&&readVerified&&!connectionRetired&&!ownsEditor&&!busy&&!dirty&&!hostBlocked&&!hostRetiring&&!retainedBuffer
+ React.useEffect(()=>{const key=`${pageId}:${calculated}`;if(caughtUp.current==='awaited'&&calculated!==undefined)caughtUp.current=key;if(!behindCalculation||caughtUp.current===key)return;caughtUp.current=key;setReopened(n=>n+1)},[behindCalculation,calculated,pageId])
  const calculationKind=!calculation.state?undefined:calculation.state.confirmed?'confirmed' as const:calculation.state.canEdit?undefined:calculation.state.state==='pending'||calculation.state.state==='unchecked'?'calculating' as const:'blocked' as const,calculationText=calculation.state?.message
  React.useEffect(()=>setCalculationStatus(calculationKind?{state:calculationKind,...(calculationText?{message:calculationText}:{})}:undefined),[calculationKind,calculationText])
  const notCalculated=calculation.state&&!calculation.state.canEdit?calculation.state:undefined

@@ -1,5 +1,6 @@
 "use client";
 
+import { writeClipboard } from "@/lib/clipboard";
 import type { ComponentProps, CSSProperties, HTMLAttributes } from "react";
 import type {
   BundledLanguage,
@@ -465,14 +466,9 @@ export const CodeBlockCopyButton = ({
   const { code } = useContext(CodeBlockContext);
 
   const copyToClipboard = useCallback(async () => {
-    if (typeof window === "undefined" || !navigator?.clipboard?.writeText) {
-      onError?.(new Error("Clipboard API not available"));
-      return;
-    }
-
     try {
       if (!isCopied) {
-        await navigator.clipboard.writeText(code);
+        await writeClipboard(code);
         setIsCopied(true);
         onCopy?.();
         timeoutRef.current = window.setTimeout(

@@ -27,6 +27,15 @@ describe("opening a Craft file", () => {
     expect(m.created).not.toHaveBeenCalled()
   })
 
+  it("over plain http says that the file needs https instead of connecting forever", () => {
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) })
+    try {
+      show()
+      expect(screen.getByRole("alert")).toHaveTextContent("FigCraft documents need a secure address (https). Ask your administrator to turn on https for this server.")
+      expect(m.created).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it("says what a slow opening waits for, then offers a reload", () => {
     show()
     expect(screen.queryByTestId("file-craft-slow")).toBeNull()

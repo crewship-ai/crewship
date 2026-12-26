@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "../random-id"
 import type { MergedSheetSave, SheetPresence, SheetRealtimeCapability } from "./sheet-realtime"
 import { verifyEditorHello, transferEditorPort, record, type CapabilityWindow, type WindowEnvelope } from "./channel"
 import { validNativeDraft, validNativeVersion, type NativeDraft } from "./native-draft"
@@ -49,7 +50,10 @@ export interface NativeEditorPort {
   setPresence?(actors: SheetPresence[], reducedMotion: boolean, truncated?: boolean): void
   ack(receipt: NativeSaveReceipt, captureId?: string): Promise<boolean>
   saveFailed(requestId: string, error: string): boolean
+  /** Locking keeps the port's deadline. Unlocking has `writeAccessMs`: see `nativeWriteAccessMs`. */
   setReadOnly(readOnly: boolean, signal: AbortSignal): Promise<boolean>
+  /** How long the editor has to turn writable before it counts as dead; set once the document is open. */
+  readonly writeAccessMs?: number
   /** Binds a clean, read-only editor to the lease generation the server just granted to this same session, so
    * its later saves are acknowledged without opening a new frame. It unlocks nothing: only `setReadOnly(false)`
    * does. False, with nothing changed, unless the editor is bound, idle, confirmed read-only and clean, the
@@ -98,6 +102,13 @@ interface PendingRPC { kind: "snapshot" | "validate" | "open" | "access" | "exec
 // The server's limit for one native document (craftsession, 32 MiB): a larger export could not be saved.
 const MAX_NATIVE_BYTES = 32 * 1024 * 1024
 const MAX_BOOTSTRAP_DEADLINE_MS = 120_000
+const MAX_WRITE_ACCESS_MS = 180_000
+/** The editor turns writable right after its document is first drawn, and on a slow computer it is then still busy.
+ * It gets what opening the document may take, and more where opening took long. An editor that answers nothing in
+ * that time is dead: the port closes, nothing was unlocked and the document stays protected. */
+export function nativeWriteAccessMs(openingMs: number, openedInMs: number): number {
+  return Math.min(MAX_WRITE_ACCESS_MS, Math.max(openingMs, 3 * openedInMs))
+}
 const text = (value: unknown, limit = 256): value is string => typeof value === "string" && value.length > 0 && value.length <= limit && !value.includes("\0")
 const requestID = (value: unknown): value is string => text(value, 128) && new TextEncoder().encode(value).length <= 128
 const exact = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).length === keys.length && keys.every(key => key in value)
@@ -122,7 +133,7 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
   let port: NativeStructuredPort | undefined, closed = false, loads = 0, latestWord: SnapshotProof | undefined
   let observedDocument: string | undefined, boundDocument: string | undefined, bootstrapTarget: string | undefined, bootstrapping = false, observedClosed = false
   let lastAcknowledged = BigInt(options.scope.baseVersion)
-  let accessReady = false
+  let accessReady = false, writeAccessMs = timeoutMs
   // A private-port editor boots read-only; afterwards only an applied access reply changes this.
   let confirmedReadOnly = true, observedDirty = false, acknowledging = 0
   const observe = (callback: () => void) => { try { callback() } catch { /* Observers cannot become persistence authority. */ } }
@@ -139,7 +150,7 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
     if (closed || !port) return false
     try { port.postMessage(value, transfer); return true } catch { close("native_port_send"); return false }
   }
-  function rpc(kind: PendingRPC["kind"], signal: AbortSignal, id: string = crypto.randomUUID(), bytes?: Uint8Array, readOnly?: boolean, execute?: Record<string, unknown>, deadline = timeoutMs): Promise<unknown> {
+  function rpc(kind: PendingRPC["kind"], signal: AbortSignal, id: string = randomUUIDv4(), bytes?: Uint8Array, readOnly?: boolean, execute?: Record<string, unknown>, deadline = timeoutMs): Promise<unknown> {
     if (closed || !port || signal.aborted || !requestID(id) || pending.has(id) || finished.has(id) || pending.size >= 8 || app === "wordcraft" && [...pending.values()].some(value => value.kind === "snapshot")) return Promise.reject(new Error("native_port_unavailable"))
     return new Promise((resolve, reject) => {
       const abort = () => { if (kind === "access") close("native_access_unconfirmed"); else { request.finish(); reject(new Error("native_request_aborted")) } }
@@ -293,6 +304,7 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
     close("native_port_protocol")
   }
   return {
+    get writeAccessMs() { return writeAccessMs },
     loaded() { if (++loads > 1) close("native_editor_reloaded") },
     handleWindowMessage(event) {
       if (closed) return false
@@ -312,6 +324,7 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
       if (options.requireAccessProtocol && !accessReady) throw new Error("native_access_not_ready")
       const copy = nativeBytes(bytes); if (!copy) throw new Error("invalid_native_bootstrap")
       bootstrapping = true
+      const started = Date.now()
       try {
         let before = observedDocument
         if (before === undefined && !observedClosed) before = (await rpc("snapshot", signal, undefined, undefined, undefined, undefined, deadline) as NativeEditorSnapshot).documentId
@@ -322,6 +335,8 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
         const result = await rpc("snapshot", signal, undefined, undefined, undefined, undefined, deadline) as NativeEditorSnapshot
         if (closed || signal.aborted || result.documentId !== document) throw new Error("native_bootstrap_identity")
         boundDocument = document; observedDocument = document; bootstrapTarget = undefined
+        // Opening is three requests, each with this deadline.
+        writeAccessMs = nativeWriteAccessMs(3 * deadline, Date.now() - started)
         for (const [id, proof] of proofs) if (proof.document !== document) proofs.delete(id)
         return result
       } finally { bootstrapping = false }
@@ -376,7 +391,7 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
     async setReadOnly(readOnly, signal) {
       if (closed || !port || !accessReady || signal.aborted || typeof readOnly !== "boolean" || [...pending.values()].some(request => request.kind === "access")) throw new Error("native_access_unavailable")
       if (!readOnly && boundDocument === undefined) throw new Error("native_bootstrap_required")
-      const applied = await rpc("access", signal, undefined, undefined, readOnly) as boolean
+      const applied = await rpc("access", signal, undefined, undefined, readOnly, undefined, readOnly ? timeoutMs : writeAccessMs) as boolean
       confirmedReadOnly = applied
       return applied
     },

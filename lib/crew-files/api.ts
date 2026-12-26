@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "@/lib/random-id"
 import { apiFetch } from "@/lib/api-fetch"
 
 import { fileRequestError, FileRequestError, networkFileError } from "./errors"
@@ -94,7 +95,7 @@ function jsonInit(body: unknown, extra?: Record<string, string>): RequestInit {
 
 /** A fresh key per user action: a retry after a lost answer reuses it. */
 export function idempotencyKey(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return randomUUIDv4()
 }
 
 const base = (crewId: string) => `/api/v1/crews/${encodeURIComponent(crewId)}/files`

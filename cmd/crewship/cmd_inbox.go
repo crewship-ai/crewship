@@ -113,7 +113,7 @@ var inboxListCmd = &cobra.Command{
 		// (SourceID -> "sourceid" rather than "source_id"). Without the
 		// yaml tag, --format yaml and --format json return the same data
 		// under different key casing (#1211).
-		var body struct {
+		type inboxPage struct {
 			Rows []struct {
 				ID             string                 `json:"id" yaml:"id"`
 				Kind           string                 `json:"kind" yaml:"kind"`
@@ -163,11 +163,19 @@ var inboxListCmd = &cobra.Command{
 		// The walk is keyset-paged: each request resumes from the previous
 		// page's next_cursor, so a row that is added or resolved mid-walk
 		// cannot shift the window. --offset still works for a single page.
+		var body inboxPage
 		acc := body.Rows[:0]
-		unread := 0
-		nextCursor := ""
-		for {
+		seen := map[string]bool{}
+		for page := 0; ; page++ {
+			if page >= maxListPages {
+				return fmt.Errorf("inbox stopped after %d pages with more items remaining; no results printed", maxListPages)
+			}
+			if cursor != "" && seen[cursor] {
+				return fmt.Errorf("inbox returned a repeated cursor")
+			}
 			if cursor != "" {
+				seen[cursor] = true
+				q.Del("offset")
 				q.Set("cursor", cursor)
 			} else if offset > 0 {
 				q.Set("offset", fmt.Sprintf("%d", offset))
@@ -179,14 +187,24 @@ var inboxListCmd = &cobra.Command{
 			if err := cli.CheckError(resp); err != nil {
 				return err
 			}
-			body.Rows = nil
-			if err := cli.ReadJSON(resp, &body); err != nil {
+			body = inboxPage{}
+			if err := readListJSON(resp, &body, "rows"); err != nil {
 				return err
 			}
 			acc = append(acc, body.Rows...)
-			unread = body.UnreadCount
-			nextCursor = body.NextCursor
-			if !fetchAll || !body.HasMore || len(body.Rows) == 0 {
+			nextCursor := body.NextCursor
+			if !body.HasMore && nextCursor == "" {
+				break
+			}
+			if nextCursor == "" && (len(body.Rows) == 0 || cursor != "") {
+				return fmt.Errorf("inbox reports more items without a usable continuation")
+			}
+			if !fetchAll {
+				if nextCursor != "" {
+					fmt.Fprintf(os.Stderr, "more items: resume with --cursor %s\n", nextCursor)
+				} else {
+					fmt.Fprintf(os.Stderr, "more items: resume with --offset %d\n", offset+len(body.Rows))
+				}
 				break
 			}
 			if body.NextCursor == "" {
@@ -199,7 +217,6 @@ var inboxListCmd = &cobra.Command{
 		}
 		body.Rows = acc
 		body.Count = len(acc)
-		body.UnreadCount = unread
 
 		f := newFormatter()
 		// "quiet" suppresses table output entirely so a script can
@@ -207,11 +224,6 @@ var inboxListCmd = &cobra.Command{
 		// + journal's behavior so cross-command UX stays consistent.
 		if f.Format == "quiet" {
 			return nil
-		}
-		// A single page says where to resume; on stderr so --format json
-		// stays the rows alone.
-		if !fetchAll && nextCursor != "" {
-			defer fmt.Fprintf(os.Stderr, "more items: resume with --cursor %s\n", nextCursor)
 		}
 		return f.AutoHuman(body.Rows, func() {
 			// Table output — color the STATE column so an unread waitpoint
@@ -1091,7 +1103,7 @@ func runInboxBulk(cmd *cobra.Command, state, action string) error {
 				ID string `json:"id" yaml:"id"`
 			} `json:"rows" yaml:"rows"`
 		}
-		if err := cli.ReadJSON(resp, &body); err != nil {
+		if err := readListJSON(resp, &body, "rows"); err != nil {
 			return err
 		}
 		for _, r := range body.Rows {

@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { STORAGE_HEADROOM_MESSAGE } from "@/lib/api-error"
 import { noteUnreleasedCreation } from "@/lib/mooring/creation-custody"
 import { confirmNativeInitialized } from "@/lib/craft-native-initialize"
@@ -171,7 +172,7 @@ export function useWordDocumentCreation(workspaceId: string) {
       await openWordCraftSession(workspaceId, pageId, true, new AbortController().signal, original.checkpoint)
       return done
     }
-    const input2 = original.initialize ??= { id: crypto.randomUUID(), schema: CREATE_SCHEMA, page_id: pageId, body: { type: "doc", content: [{ type: "paragraph", attrs: { id: crypto.randomUUID() } }] } }
+    const input2 = original.initialize ??= { id: randomUUIDv4(), schema: CREATE_SCHEMA, page_id: pageId, body: { type: "doc", content: [{ type: "paragraph", attrs: { id: randomUUIDv4() } }] } }
     const acknowledged = await documentRequest(workspaceId, original.slug, "/initialize", input2)
     verifyInitialization(acknowledged, input2.id)
     // A numeric initialization fence is not an editor state. Opening the Page

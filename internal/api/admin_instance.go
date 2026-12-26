@@ -8,7 +8,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/keeper/governance"
 	"log/slog"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -158,7 +157,7 @@ func (h *InstanceAdminHandler) CreatePerson(w http.ResponseWriter, r *http.Reque
 		}
 		seen[m.WorkspaceID] = true
 	}
-	origin := InstanceURLFromRequest(r, strings.TrimSpace(os.Getenv("CREWSHIP_PUBLIC_URL")))
+	origin := setupLinkOrigin(r)
 	if origin == "" {
 		replyError(w, http.StatusServiceUnavailable, "cannot determine this instance's URL; set CREWSHIP_PUBLIC_URL")
 		return
@@ -409,7 +408,7 @@ func (h *InstanceAdminHandler) IssueSetupLink(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	origin := InstanceURLFromRequest(r, strings.TrimSpace(os.Getenv("CREWSHIP_PUBLIC_URL")))
+	origin := setupLinkOrigin(r)
 	if origin == "" {
 		replyError(w, http.StatusServiceUnavailable, "cannot determine this instance's URL; set CREWSHIP_PUBLIC_URL")
 		return

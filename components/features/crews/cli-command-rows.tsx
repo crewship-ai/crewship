@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { Copy } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -14,7 +15,7 @@ export interface CliCommandRow {
 
 /** Copies text and says so; a refusal says that instead. */
 export function copyText(text: string, done: string) {
-  void navigator.clipboard.writeText(text).then(() => toast.success(done), () => toast.error("Could not copy"))
+  void writeClipboard(text).then(() => toast.success(done), () => toast.error("Could not copy"))
 }
 
 /**

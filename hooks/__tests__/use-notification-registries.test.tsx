@@ -116,3 +116,23 @@ it("does not fetch absent channels and invalidates a changed channel", async () 
     rerender({ channel: null });
     expect(result.current).toMatchObject({ agents: [], loading: false, error: null });
 });
+
+describe("useNotificationProviders after a failed read", () => {
+    it.each([["500", {}, 500], ["a body without a list", {}, 200]])("keeps the services on %s", async (_name, body, status) => {
+        fetch.mockResolvedValueOnce(reply({ providers: [{ id: "one" }] }));
+        const { result } = renderHook(() => useNotificationProviders("ws"));
+        await waitFor(() => expect(result.current.providers).toHaveLength(1));
+        fetch.mockResolvedValueOnce(reply(body, status));
+        await act(async () => { await result.current.refresh(); });
+        expect(result.current.providers).toHaveLength(1);
+        expect(result.current.error).toBeTruthy();
+    });
+    it("drops them once they are refused", async () => {
+        fetch.mockResolvedValueOnce(reply({ providers: [{ id: "one" }] }));
+        const { result } = renderHook(() => useNotificationProviders("ws"));
+        await waitFor(() => expect(result.current.providers).toHaveLength(1));
+        fetch.mockResolvedValueOnce(reply({}, 403));
+        await act(async () => { await result.current.refresh(); });
+        expect(result.current.providers).toEqual([]);
+    });
+});

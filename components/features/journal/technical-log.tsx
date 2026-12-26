@@ -8,6 +8,8 @@
 // The data and every filter are JournalLedger's (the URL contract of the old
 // /journal Timeline); this file only draws them.
 
+import { toast } from "@/lib/toast"
+import { writeClipboard } from "@/lib/clipboard"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { ChevronLeft, ChevronRight, Copy, Download, Filter, Pause, Play, ScrollText, Search, Users, X } from "lucide-react"
@@ -587,7 +589,7 @@ function TechLogDetail({
           size="sm"
           variant="ghost"
           onClick={() => {
-            void navigator.clipboard?.writeText(JSON.stringify(entry, null, 2)).then(() => setCopied(true), () => {})
+            void writeClipboard(JSON.stringify(entry, null, 2)).then(() => setCopied(true), () => toast.error("Couldn’t copy"))
           }}
         >
           <Copy className="size-3.5" aria-hidden />

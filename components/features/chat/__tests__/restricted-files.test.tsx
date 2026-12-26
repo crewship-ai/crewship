@@ -24,6 +24,19 @@ describe("classified output files", () => {
     await screen.findByRole("alert")
     expect(screen.queryByText("PRIVATE_CANARY")).not.toBeInTheDocument()
   })
+  it("downloads over plain http, where the browser has no crypto.subtle", async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) })
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => "blob:file"), revokeObjectURL: vi.fn() }))
+    try {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ files: [{ id: "v1", name: "result.txt", size_bytes: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", created_at: "now" }] })))
+      fetchMock.mockResolvedValueOnce({ ok: true, blob: async () => ({ size: 3, arrayBuffer: async () => new TextEncoder().encode("abc").buffer }) })
+      render(<RestrictedFiles chatId="c1" workspaceId="w1" refreshKey={0} />)
+      fireEvent.click(await screen.findByRole("button", { name: "Download result.txt" }))
+      await waitFor(() => expect(click).toHaveBeenCalledOnce())
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    } finally { vi.unstubAllGlobals(); click.mockRestore() }
+  })
   it("does not turn a denied download into a cached or legacy filesystem request", async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ files: [{ id: "v1", name: "PRIVATE_CANARY", size_bytes: 4, sha256: "hash", created_at: "now" }] })))
     fetchMock.mockResolvedValueOnce(new Response("{}", { status: 404 }))

@@ -240,17 +240,9 @@ var routineSchedulesListCmd = &cobra.Command{
 		client := newAPIClient()
 		ws := client.GetWorkspaceID()
 		slugFilter, _ := cmd.Flags().GetString("slug")
-		resp, err := client.Get(fmt.Sprintf("/api/v1/workspaces/%s/pipeline-schedules", ws))
+		rows, truncated, err := fetchListPages[scheduleRow](client, fmt.Sprintf("/api/v1/workspaces/%s/pipeline-schedules", ws))
 		if err != nil {
 			return err
-		}
-		defer resp.Body.Close()
-		if err := cli.CheckError(resp); err != nil {
-			return err
-		}
-		var rows []scheduleRow
-		if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
-			return fmt.Errorf("decode response: %w", err)
 		}
 		if slugFilter != "" {
 			out := rows[:0]
@@ -270,15 +262,18 @@ var routineSchedulesListCmd = &cobra.Command{
 			rows = []scheduleRow{} // "[]", never "null"
 		}
 		if f.Format == "json" {
-			return f.JSON(rows)
+			return finishList(truncated, f.JSON(rows))
 		}
 		switch f.Format {
 		case "yaml":
-			return f.YAML(rows)
+			return finishList(truncated, f.YAML(rows))
 		case "ndjson":
-			return f.NDJSON(rows)
+			return finishList(truncated, f.NDJSON(rows))
 		}
 		if len(rows) == 0 {
+			if truncated {
+				return finishList(true, nil)
+			}
 			if slugFilter != "" {
 				fmt.Printf("No schedules for routine %q.\n", slugFilter)
 			} else {
@@ -305,7 +300,7 @@ var routineSchedulesListCmd = &cobra.Command{
 				shortID(s.ID), s.Name, routineCell(s.TargetPipelineSlug, s.TargetPipelineVersion), s.CronExpr, s.Timezone,
 				enabledCell(s), failsCell(s), wakeCell(s), next, scheduleLastStatusCell(s), missed, creatorCell(s), artifactsCell(s))
 		}
-		return w.Flush()
+		return finishList(truncated, w.Flush())
 	},
 }
 

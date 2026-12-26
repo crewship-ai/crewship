@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import * as React from "react"
 import { parseRevisionPush } from "@/lib/mooring/revision"
 import { Button } from "@/components/ui/button"
@@ -420,7 +421,7 @@ export function WorkbookEditorHost({ client, pageId, name, onEnd, onDirtyChange 
         frame: () => (frame?.contentWindow ?? null) as FrameWindow | null,
         pageLabel: nameRef.current ?? "Workbook",
         // Display and correlation only, never a credential.
-        clientId: typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Math.random().toString(36).slice(2),
+        clientId: randomUUIDv4(),
         onSaveEvent: event => {
           if (disposed) return
           dispatch(event)

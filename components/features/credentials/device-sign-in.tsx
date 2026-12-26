@@ -17,6 +17,8 @@
  * a test can run the whole flow in milliseconds with real timers.
  */
 
+import { toast } from "@/lib/toast"
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import { Check, Copy, ExternalLink, RefreshCw } from "lucide-react"
 
@@ -182,11 +184,11 @@ export function DeviceSignIn({ workspaceId, provider, mode, onComplete, onStateC
   async function copy() {
     if (!start) return
     try {
-      await navigator.clipboard.writeText(start.user_code)
+      await writeClipboard(start.user_code)
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     } catch {
-      // No clipboard (insecure context, a test) — the code is on screen and selectable.
+      toast.error("Couldn’t copy the code. Select it and copy it by hand.")
     }
   }
 

@@ -25,7 +25,7 @@ type sharedCrewCLI struct {
 
 func printSharedCrewList(resp *http.Response) error {
 	var items []sharedCrewCLI
-	if err := cli.ReadJSON(resp, &items); err != nil {
+	if err := readListJSON(resp, &items); err != nil {
 		return err
 	}
 	rows := [][]string{}

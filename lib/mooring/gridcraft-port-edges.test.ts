@@ -252,7 +252,12 @@ describe("access", () => {
     vi.useFakeTimers()
     const a = rig({ timeoutMs: 500 }); await open(a)
     void a.adapter.setReadOnly(false, signal()).catch(() => {})
-    await vi.advanceTimersByTimeAsync(501); closedWith(a, "native_access_unconfirmed")
+    // Turning writable has the 30 s this workbook had to open; locking has the port's own deadline.
+    await vi.advanceTimersByTimeAsync(29_000); expect(a.options.onError).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1_001); closedWith(a, "native_access_unconfirmed")
+    const locked = rig({ timeoutMs: 500 }); await open(locked)
+    void locked.adapter.setReadOnly(true, signal()).catch(() => {})
+    await vi.advanceTimersByTimeAsync(501); closedWith(locked, "native_access_unconfirmed")
     vi.useRealTimers()
     const b = rig(); await open(b)
     const ac = new AbortController(); const changing = b.adapter.setReadOnly(false, ac.signal).catch(e => e); ac.abort()

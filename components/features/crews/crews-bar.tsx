@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import Link from "next/link"
 import { Activity, ChevronRight, Code, Copy, Download, Link2, MessageSquare, MoreHorizontal, RotateCcw, Square, SquareTerminal, Trash2 } from "lucide-react"
 import { toast } from "@/lib/toast"
@@ -26,7 +27,7 @@ export function activityHrefFor(kind: "crew" | "agent", id: string, label: strin
 
 async function copy(text: string, what: string) {
   try {
-    await navigator.clipboard.writeText(text)
+    await writeClipboard(text)
     toast.success(`${what} copied`)
   } catch {
     toast.error(`Could not copy the ${what.toLowerCase()}`)

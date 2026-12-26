@@ -12,6 +12,7 @@
 // issue, the ⋯ menu and ✕ (v67 I-FULL, issues.js:182-187). The issue itself
 // is IssueDetailSurface, the same component the peek's full page renders.
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useAccessMode } from "@/hooks/use-access-mode"
 import { RestrictedIssues } from "@/components/features/issues/restricted-issues"
 import { useCallback, useMemo, useState } from "react"
@@ -134,8 +135,7 @@ function IssuePage() {
   const outside = origin && !origin.href.startsWith("/issues") ? origin : null
 
   const copyLink = useCallback(() => {
-    navigator.clipboard
-      .writeText(window.location.href)
+    writeClipboard(window.location.href)
       .then(() => toast.success("Link copied"))
       .catch(() => toast.error("Could not copy the link"))
   }, [])

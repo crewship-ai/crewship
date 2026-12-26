@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { Streamdown } from "streamdown"
@@ -324,7 +325,7 @@ function MdTab({ skill, canEdit, onEdit }: { skill: SkillDetail; canEdit: boolea
   const full = skillFile(skill)
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(full)
+      await writeClipboard(full)
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     } catch {

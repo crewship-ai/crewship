@@ -1,4 +1,5 @@
 /** Isolated WordApp child. No fetch, credential, WebSocket or host authority. */
+import { randomUUIDv4 } from "../random-id"
 import { bundleDigest, decodeMessage, record } from "./channel"
 
 const FRAME_BYTES = 262144
@@ -57,7 +58,7 @@ function parsed(raw: string): Record<string, unknown> {
   if (!record(value)) throw new Error("invalid_data")
   return value
 }
-const id = () => `human_${crypto.randomUUID()}`
+const id = () => `human_${randomUUIDv4()}`
 const emptyHash = `sha256:${"0".repeat(64)}`
 
 /** Exact immutable bundle routes emitted by the host, never a module URL. */

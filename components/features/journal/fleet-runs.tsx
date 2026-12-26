@@ -13,6 +13,8 @@
 // is the one the old RunsView read (/api/v1/runs, /api/v1/runs/insights); the
 // hook is shared by the panel and the page so both count the same thing.
 
+import { toast } from "@/lib/toast"
+import { writeClipboard } from "@/lib/clipboard"
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { Activity, ChevronLeft, ChevronRight, Play, ScrollText, Link2 } from "lucide-react"
@@ -550,7 +552,7 @@ function FleetRunDetail({ run, onTechnicalLog }: { run: FleetRun; onTechnicalLog
           size="sm"
           variant="ghost"
           onClick={() => {
-            void navigator.clipboard?.writeText(fullLink(`/activity?section=log&trace_id=${encodeURIComponent(run.id)}`)).then(() => setCopied(true), () => {})
+            void writeClipboard(fullLink(`/activity?section=log&trace_id=${encodeURIComponent(run.id)}`)).then(() => setCopied(true), () => toast.error("Couldn’t copy"))
           }}
         >
           <Link2 className="size-3.5" aria-hidden />

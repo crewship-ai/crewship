@@ -6,6 +6,7 @@ import { TableGrid } from "./table-preview"
 import { columnLabel } from "./table-data"
 import { SHEET_NOT_SHOWN, XLSX_LIMITS } from "./xlsx-limits"
 import type { WorkbookData, WorkbookSheet } from "./xlsx-data"
+import { contentHash } from "@/lib/content-hash"
 
 export const XLSX_PREVIEW_TIMEOUT_MS = 15_000
 const NOT_READ_IN_TIME = "Not read in time — download to see it."
@@ -58,8 +59,7 @@ export function XlsxPreview({ bytes, path, onAskSelection, offer }: { bytes: Uin
     const finish = () => { listening = false; clearTimeout(timer); worker.terminate() }
     const show = async (workbook: WorkbookData) => {
       try {
-        const digest = await crypto.subtle.digest("SHA-256", bytes)
-        const version = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("")
+        const version = await contentHash(bytes)
         if (mounted) setResult({ source: bytes, path, workbook, version, final: true })
       } catch { if (mounted) setResult({ source: bytes, path, workbook, final: true }) }
     }
