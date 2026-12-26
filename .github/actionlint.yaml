@@ -1,0 +1,4 @@
+# Runner labels that the pinned actionlint does not know yet.
+self-hosted-runner:
+  labels:
+    - ubuntu-slim
