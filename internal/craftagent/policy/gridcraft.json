@@ -22,7 +22,7 @@
      "note": "The structural worker (Allow::STRUCTURAL lines) and the host's craftWorkbookLinesLost"},
     {"name": "insert_sheet", "upstream": "home.insertSheet", "access": "write", "class": "structure", "formats": ["xlsx"]},
     {"name": "edit_workbook", "access": "write", "class": "structure", "formats": ["xlsx"], "host": true,
-     "note": "Host tool: one run of the engine in a process of its own, compared with the request and the workbook before (sheetproof) and calculated anew. In a workbook another program made it only changes formats, widths and frozen rows, in the file itself (sheetpatch)."},
+     "note": "Host tool: one run of the engine in a process of its own, compared with the request and the workbook before (sheetproof) and calculated anew. In a workbook another program made it only changes formats, widths, frozen rows, filters and the order of a list, in the file itself (sheetpatch)."},
     {"name": "format_range", "access": "write", "class": "format", "formats": ["xlsx"],
      "blocked": "the preserving package writer has no styles class yet", "instead": "edit_workbook",
      "note": "Requires a preserving writer for styles."}

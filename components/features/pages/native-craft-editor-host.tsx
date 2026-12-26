@@ -2526,7 +2526,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
        // The editor refused to save these changes: stopping gives them up, so only after the person said so.
        // The editor then reopens on the saved version.
        if(action!=='release'||realtimeSheet||!refusedSave.current)throw Error('final_save_unconfirmed')
-       if(!await confirmStopEditingUnsaved())throw new KeepEditing()
+       if(!await confirmStopEditingUnsaved(lifetime.signal))throw new KeepEditing()
        if(dead||current!==r||!owns(viewNow,r.generation))return
        freezeInput(r)
        if(!await transfer()||dead)return

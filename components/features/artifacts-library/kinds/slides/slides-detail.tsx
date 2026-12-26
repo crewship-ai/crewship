@@ -17,10 +17,11 @@ import { artifactSlidesMode, artifactSlideThumbnail, type ArtifactSlidesProjecti
 import type { Slide } from "@/lib/slides/model"
 import { cn } from "@/lib/utils"
 import { SlideCanvas } from "@/components/features/slides/slide-canvas"
-import { SlidePresent, type PresentFollow } from "@/components/features/slides/slide-present"
+import { SlidePresent, useSameSlide, type PresentFollow } from "@/components/features/slides/slide-present"
 import { newPresenterSession, presenterSessionOf, SlidePresenterView, usePresenterChannel } from "@/components/features/slides/slide-presenter"
 import { useArtifactProjectMutations, useArtifactProjectSnapshot } from "@/components/features/chat/artifact-context/projects/use-artifact-project-data"
 import { useArtifactSlides } from "@/components/features/chat/artifact-context/projects/use-artifact-slides"
+import { useKeptVersion } from "@/components/features/chat/artifact-context/viewer/use-kept-version"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "@/components/features/chat/artifact-context/projects/types"
 import { commentQueueChip } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
 import "@/components/features/chat/artifact-context/viewer/artifact-slides-preview.css"
@@ -52,7 +53,9 @@ export function SlidesBody({ workspaceId, slug, version, kind, onFrame }: { work
   const data = snapshot.data
   const status = data ? slidesFrameStatus({ ready: true, canWrite: data.can_write === true, shown: data.manifest.version, latest: data.latest_version, refreshFailed: Boolean(snapshot.error) }) : null
   const canEdit = Boolean(data && !snapshot.error && data.can_write === true)
-  const share = data && canEdit && data.can_share === true ? { latest: data.latest_version, shared: data.shared_version, shown: data.manifest.version } : undefined
+  // Only the version on screen is offered to readers, never one still loading behind it.
+  const [kept, setKept] = React.useState<number | null>(null)
+  const share = data && canEdit && data.can_share === true ? { latest: data.latest_version, shared: data.shared_version, shown: kept ?? data.manifest.version, ...(kept !== null && { waiting: true }) } : undefined
   const key = JSON.stringify([status, canEdit, data?.manifest.version, data?.shared_version, share])
   const report = React.useRef(onFrame); report.current = onFrame
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the key holds everything reported
@@ -65,7 +68,7 @@ export function SlidesBody({ workspaceId, slug, version, kind, onFrame }: { work
   }
   const mode = artifactSlidesMode(data.artifact_kind, data.manifest.files)
   if (mode !== "slides") return <SlidesMessage alert={mode === "unsupported"} text={mode === "unsupported" ? "This Slides format is unsupported." : "Slides preview is unavailable."} />
-  return <SlidesDeckView key={data.page_id} workspaceId={workspaceId} slug={slug} data={data} canWrite={canEdit} setViewing={setViewing} />
+  return <SlidesDeckView key={data.page_id} workspaceId={workspaceId} slug={slug} data={data} canWrite={canEdit} setViewing={setViewing} onKept={setKept} />
 }
 
 function SlidesMessage({ text, alert, action }: { text: string; alert?: boolean; action?: React.ReactNode }) {
@@ -86,15 +89,16 @@ function useGoFont(enabled: boolean): "loading" | "ready" | "error" {
   return font
 }
 
-function SlidesDeckView({ workspaceId, slug, data, canWrite, setViewing }: { workspaceId: string; slug: string; data: ArtifactProjectSnapshot; canWrite: boolean; setViewing: (version: number | undefined) => void }) {
+function SlidesDeckView({ workspaceId, slug, data, canWrite, setViewing, onKept }: { workspaceId: string; slug: string; data: ArtifactProjectSnapshot; canWrite: boolean; setViewing: (version: number | undefined) => void; onKept: (version: number | null) => void }) {
   const slides = useArtifactSlides({ workspaceId, pageId: data.page_id, codeVersion: data.manifest.version, artifactKind: data.artifact_kind })
+  useKeptVersion(slides.held, onKept)
   const font = useGoFont(slides.enabled)
   const ready = slides.projection && font === "ready" ? slides.projection : null
   const message = !slides.enabled ? "Slides preview is unavailable."
     : slides.error ? (slides.error instanceof Error && slides.error.message === "Slides response exceeds the data limit" ? "Slides exceeds the preview data limit." : slides.error instanceof Error && slides.error.message === "This Slides format is unsupported." ? slides.error.message : "Slides preview is unavailable. Reload to check access.")
       : slides.projection && font === "error" ? "Slides font is unavailable." : null
   return <>
-    {ready ? <SlidesStage projection={ready} codeVersion={data.manifest.version} download={slides.downloadPDF} data={data} workspaceId={workspaceId} slug={slug} canWrite={canWrite} setViewing={setViewing} />
+    {ready ? <SlidesStage projection={ready} held={slides.held !== null} codeVersion={data.manifest.version} download={slides.downloadPDF} data={data} workspaceId={workspaceId} slug={slug} canWrite={canWrite} setViewing={setViewing} />
       : message ? <SlidesMessage alert text={message} /> : <div aria-busy="true" aria-label="Loading slides" className="flex flex-1 flex-col p-6 pt-16"><Skeleton className="mx-auto aspect-video w-full max-w-4xl" /></div>}
     {!ready && <ProjectVersionHistory data={data} workspaceId={workspaceId} slug={slug} canWrite={canWrite} setViewing={setViewing} />}
   </>
@@ -154,6 +158,8 @@ function useSlideLink(order: readonly string[], slideId: string | undefined, sel
 
 interface StageProps {
   projection: ArtifactSlidesProjection
+  /** The deck is still the version before `codeVersion`: shown, but not selected from or downloaded. */
+  held: boolean
   codeVersion: number
   download: () => Promise<Uint8Array<ArrayBuffer> | null>
   data: ArtifactProjectSnapshot
@@ -163,12 +169,13 @@ interface StageProps {
   setViewing: (version: number | undefined) => void
 }
 
-function SlidesStage({ projection, codeVersion, download, data, workspaceId, slug, canWrite, setViewing }: StageProps) {
+function SlidesStage({ projection, held, codeVersion, download, data, workspaceId, slug, canWrite, setViewing }: StageProps) {
   const { deck, anchors } = projection
   const frame = useArtifactFrame()
   const phone = frame?.layout === "phone"
   // One selection for the stage, filmstrip, grid, picker, notes and Present; the link names it.
   const [current, setCurrent] = React.useState(() => Math.max(0, linkedSlide(deck.slide_order)))
+  useSameSlide(deck.slide_order, current, setCurrent)
   const index = Math.min(current, deck.slide_order.length - 1)
   const slideId = deck.slide_order[index]
   const slide = deck.slides.find(entry => entry.id === slideId)
@@ -184,6 +191,9 @@ function SlidesStage({ projection, codeVersion, download, data, workspaceId, slu
   const [selectMode, setSelectMode] = React.useState(false)
   const [anchor, setAnchor] = React.useState<{ version: number; path: string; selector: string; quote: string } | null>(null)
   const [selectionError, setSelectionError] = React.useState("")
+  // A selection belongs to the version it was made on.
+  const [selectedOn, setSelectedOn] = React.useState(codeVersion)
+  if (selectedOn !== codeVersion) { setSelectedOn(codeVersion); setAnchor(null); setSelectionError(""); setPdfError("") }
   const mounted = React.useRef(true)
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const area = React.useRef<HTMLDivElement>(null)
@@ -322,7 +332,7 @@ function SlidesStage({ projection, codeVersion, download, data, workspaceId, slu
     </div> : <div ref={area} className={cn("relative min-h-0 flex-1 overflow-auto", phone ? "pt-16" : "pt-12", !strip && !notes && (phone ? "pb-28" : "pb-12"))}>
       <div className="flex min-h-full min-w-full items-center justify-center" style={{ padding: pad, width: zoom === "fit" ? undefined : deck.width * scale + pad * 2 }}>
         <div data-slide-stage className="artifact-slides-main shrink-0 overflow-hidden rounded-card shadow-lg" style={{ width: deck.width * scale }}>
-          <SlideCanvas deck={deck} slideId={slideId} onSelectElement={canComment && selectMode && !viewingOld ? select : undefined} onOverflowChange={onOverflow} />
+          <SlideCanvas deck={deck} slideId={slideId} onSelectElement={canComment && selectMode && !viewingOld && !held ? select : undefined} onOverflowChange={onOverflow} />
         </div>
       </div>
     </div>}
@@ -363,7 +373,7 @@ function SlidesStage({ projection, codeVersion, download, data, workspaceId, slu
       <DropdownMenu>
         <DropdownMenuTrigger asChild><ArtifactTool icon={Download} label="Download" disabled={pdfPending} /></DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
-          <DropdownMenuItem onSelect={() => void pdf()} disabled={pdfPending}><Download aria-hidden />{pdfPending ? "Preparing PDF…" : "PDF"}<span className="ml-auto text-xs text-muted-foreground">v{codeVersion}</span></DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void pdf()} disabled={pdfPending || held}><Download aria-hidden />{pdfPending ? "Preparing PDF…" : "PDF"}<span className="ml-auto text-xs text-muted-foreground">v{codeVersion}</span></DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <ArtifactTool icon={Play} label="Present" text="Present" onClick={startPresent} />

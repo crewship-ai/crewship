@@ -96,3 +96,16 @@ it("sends no write when recovery storage cannot be recorded", async () => {
     expect(fetch).not.toHaveBeenCalled()
   } finally { set.mockRestore() }
 })
+
+it("is saved when the storage has no room for the server's receipt", async () => {
+  const setItem = vi.spyOn(sessionStorage, "setItem")
+  fetch.mockImplementationOnce(async () => {
+    setItem.mockImplementation(() => { throw new DOMException("full", "QuotaExceededError") })
+    return new Response("{}", { headers: { "Operation-ID": "op-1" } })
+  })
+  const { result, changed } = setup("scope")
+  await act(async () => { await result.current.submit("/issue?workspace_id=w", "PATCH", { title: "draft" }) })
+  setItem.mockRestore()
+  expect(result.current.state).toBe("saved")
+  expect(changed).toHaveBeenCalledOnce()
+})

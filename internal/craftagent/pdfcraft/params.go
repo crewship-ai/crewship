@@ -157,7 +157,6 @@ func warnings(result json.RawMessage) []string {
 // skipReasons are text_replace's reasons for leaving a match alone, with what
 // the agent can do about each.
 var skipReasons = []struct{ key, text string }{
-	{"missing_glyphs", "the text's own font has no such characters in the PDF. text_edit can write them: it rewrites a whole paragraph (its number is in text_paragraphs) and may use another font"},
 	{"spans_paragraphs", "the match runs over two paragraphs. Replace each part on its own"},
 	{"scanned_text", "it is a scanned picture of text, which can't be replaced"},
 	{"not_editable", "it is outside the page's own paragraphs, such as in a form field or a comment. Use form_fill or comment_edit there"},

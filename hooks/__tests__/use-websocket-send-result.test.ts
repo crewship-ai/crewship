@@ -48,7 +48,7 @@ class MockWebSocket {
   }
 }
 
-import { useWebSocket, encodedByteLength, WS_MAX_OUTBOUND_FRAME_BYTES } from "@/hooks/use-websocket"
+import { AUTH_ANSWER_MS, useWebSocket, encodedByteLength, WS_MAX_OUTBOUND_FRAME_BYTES } from "@/hooks/use-websocket"
 
 const tokenFn = (token: string | null) => () => Promise.resolve(token)
 
@@ -88,6 +88,49 @@ describe("useWebSocket send() result", () => {
     expect(mockInstances[1].sent[0]).toBe(JSON.stringify({ type: "auth", token: "new" }))
     expect(result.current.ensureCredentialWindow(300_000, refresh)).toBe(true)
     expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(["opens but never answers", "never opens"])("gives up a renewed connection that %s and reconnects", async (how) => {
+    const ticket = (token: string, ms: number) => ({ token, originalCredential: { binding: "original", expiresAt: Date.now() + ms } })
+    const getToken = vi.fn().mockResolvedValueOnce(ticket("old", 30_000)).mockResolvedValue(ticket("new", 900_000))
+    const { result } = renderHook(() => useWebSocket({ url: "ws://localhost:8080/ws", getToken }))
+    await act(async () => {})
+    act(() => { mockInstances[0].simulateOpen() })
+    let renewal: boolean | Promise<boolean> = false
+    await act(async () => { renewal = result.current.ensureCredentialWindow(300_000, async () => true) })
+    const dead = mockInstances[1]
+    // A dead connection: the browser reports no close for a long time.
+    dead.close = () => { dead.readyState = MockWebSocket.CLOSING }
+    if (how === "opens but never answers") act(() => { dead.simulateOpen() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(AUTH_ANSWER_MS - 1) })
+    expect(dead.readyState).not.toBe(MockWebSocket.CLOSING)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(dead.readyState).toBe(MockWebSocket.CLOSING)
+    expect(await renewal).toBe(false)
+    expect(result.current.status).toBe("connecting")
+    // Now an ordinary wait, so Retry works.
+    await act(async () => { result.current.retry() })
+    expect(mockInstances).toHaveLength(3)
+    act(() => { mockInstances[2].simulateOpen() })
+    expect(result.current.status).toBe("connected")
+    // What the given up one still says changes nothing.
+    act(() => { dead.receive("pong"); dead.onclose?.({ code: 1006, reason: "" }) })
+    expect(result.current.status).toBe("connected")
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(mockInstances).toHaveLength(3)
+  })
+
+  it("keeps a renewed connection that answered in time", async () => {
+    const ticket = (token: string, ms: number) => ({ token, originalCredential: { binding: "original", expiresAt: Date.now() + ms } })
+    const getToken = vi.fn().mockResolvedValueOnce(ticket("old", 30_000)).mockResolvedValue(ticket("new", 900_000))
+    const { result } = renderHook(() => useWebSocket({ url: "ws://localhost:8080/ws", getToken }))
+    await act(async () => {})
+    act(() => { mockInstances[0].simulateOpen() })
+    await act(async () => { void result.current.ensureCredentialWindow(300_000, async () => true) })
+    act(() => { mockInstances[1].simulateOpen(); mockInstances[1].receive("pong") })
+    await act(async () => { await vi.advanceTimersByTimeAsync(AUTH_ANSWER_MS * 3) })
+    expect(result.current.status).toBe("connected")
+    expect(mockInstances).toHaveLength(2)
   })
 
   it("does not send if the refreshed session is revoked before the authenticated pong", async () => {

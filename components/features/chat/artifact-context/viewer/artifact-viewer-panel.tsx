@@ -1,5 +1,4 @@
 "use client"
-import { AgentActivityLine } from "@/components/features/pages/agent-activity-line"
 import { useAppPublishing } from "../projects/app-activity"
 import dynamic from "next/dynamic"
 import Link from "next/link"
@@ -27,6 +26,7 @@ import { artifactsEditHref, artifactsItemHref } from "../artifacts-href"
 import { missingInteractiveRuntime } from "@/lib/pages/interactive-artifact"
 import { parseDashboardManifest } from "@/lib/pages/artifact-dashboard"
 import { checkApp, isAppKit } from "@/lib/pages/app-kit/check"
+import { AppVersions } from "@/components/features/app-kit/app-versions"
 import { accessTo } from "@/components/features/app-kit/context"
 import { artifactSlidesMode } from "@/lib/pages/artifact-slides"
 import { useArtifactViewer, type ArtifactViewerTarget } from "../projects/artifact-viewer-context"
@@ -70,7 +70,8 @@ export interface ArtifactViewerParts {
   canComment: boolean
   /** Edit plus the server's send_to_agent grant. */
   maySend: boolean
-  version: { latest: number; shared: number; shown: number; viewingOld: boolean; pick: (value: "latest" | "shared" | number) => void }
+  /** `kept` is on screen in place of `shown`, which waits for what the person is typing or is still being drawn. */
+  version: { latest: number; shared: number; shown: number; kept: number | null; viewingOld: boolean; pick: (value: "latest" | "shared" | number) => void }
   screens: string[]
   screen: string
   labelOf: (path: string) => string
@@ -334,6 +335,10 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
   const [notice, setNotice] = useState<{ text: string; commentOn?: number }>({ text: "" })
   const [highlight, setHighlight] = useState<{ selector: string; seq: number } | null>(null)
   const [confirmShare, setConfirmShare] = useState(false)
+  const [kept, setKept] = useState<number | null>(null)
+  // The question was about the version on screen then.
+  const inView = kept ?? data.manifest.version
+  useEffect(() => { setConfirmShare(false) }, [inView])
   useEffect(() => {
     if (!canComment) { setSelectMode(false); setAnchor(null) }
     if(!maySend)setUndispatched(null)
@@ -575,7 +580,8 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
       <Link href={artifactsItemHref(workspaceId, data.page_id)}>Open in Artifacts<ArrowUpRight className="size-3.5" aria-hidden /></Link>
     </Button>}
   </>
-  const shareTarget = shown
+  // Only what is on screen, never a version that still waits behind it.
+  const shareTarget = kept ?? shown
   const canShare = mayShare && shareTarget !== sharedVersion
 
   const askToShare = (version: number, trigger: React.ReactNode) => <Popover open={confirmShare} onOpenChange={setConfirmShare}>
@@ -696,25 +702,21 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
     : (unavailable || (data.interactive && !selectingElement)) ? "interactive" : designSystem ? "design-system"
       : hasDashboard ? "dashboard" : "static"
   const versionFiles = { workspaceId, slug: target.slug, version: shown, files: data.attached_files, onRefused: refetch }
-  const boundPreview = <ArtifactDashboardPreview versionFiles={versionFiles} workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} selectMode={canComment && selectMode && !viewingOld} title={`Preview of ${labelOf(screen)}`} onSelect={select} onNavigate={setScreenPath} />
+  const boundPreview = <ArtifactDashboardPreview onKept={setKept} versionFiles={versionFiles} workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} selectMode={canComment && selectMode && !viewingOld} title={`Preview of ${labelOf(screen)}`} onSelect={select} onNavigate={setScreenPath} />
   const filePreview = <ArtifactPreviewFrame versionFiles={versionFiles} html={themedHtml} files={data.manifest.files} screens={screens} path={screen} selectMode={canComment && selectMode && !viewingOld} title={`Preview of ${labelOf(screen)}`}
           highlight={highlight} onSelect={select} onNavigate={setScreenPath} />
   // An interactive project is an App whatever data it declares (kinds.ts): its own screens, which need no data read.
   const staticPreview = !data.manifest.files.some(file => file.path === "interactive.json") && parseDashboardManifest(data.manifest.files) ? boundPreview : filePreview
   const inertReason = staticReason({ data, previewKind })
   const publishing = useAppPublishing(workspaceId, data.slug ?? target.slug, shown, appKit && canWrite && !viewingOld ? data.manifest.files : undefined, labels)
-  const preview = appKit ? <div className="flex h-full min-h-0 flex-col">
-    <div className="min-h-0 flex-1"><FramedApp check={appKit} pageId={data.page_id} files={data.manifest.files} source={versionFiles} screen={screen} onScreen={setScreenPath} access={accessTo(canWrite, shown, latest, sharedVersion)} onChanged={refetch} sharing={{ version: sharedVersion, ...(canShare && { ask: () => setConfirmShare(true) }) }} /></div>
-    <div className="h-7 shrink-0 border-t px-3 py-1">
-      <AgentActivityLine text={publishing ?? `Showing version ${shown}`} />
-    </div>
-  </div>
+  const preview = appKit ? <AppVersions onKept={setKept} view={FramedApp} latest={!viewingOld} versions={data.versions} line={{ now: publishing, otherwise: `Showing version ${shown}` }}
+    check={appKit} pageId={data.page_id} files={data.manifest.files} source={versionFiles} screen={screen} onScreen={setScreenPath} access={accessTo(canWrite, shown, latest, sharedVersion)} onChanged={refetch} sharing={{ version: sharedVersion, ...(canShare && { ask: () => setConfirmShare(true) }) }} />
         : slidesMode === "unsupported" ? <div className="flex h-full flex-col"><p role="alert" className="px-3 py-2 text-sm">This Slides format is unsupported, so it is shown as plain pages.</p><div className="relative min-h-0 flex-1">{filePreview}</div></div>
-        : slidesMode === "slides" ? <ArtifactSlidesPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} artifactKind={data.artifact_kind} path={screenPath ?? ""} title={`Preview of ${labelOf(screen)}`} selectMode={canComment && selectMode && !viewingOld} onSelect={select} onNavigate={setScreenPath} pinnedFiles={pinned?.files} pinnedTheme={slideTheme} />
+        : slidesMode === "slides" ? <ArtifactSlidesPreview onKept={setKept} workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} artifactKind={data.artifact_kind} path={screenPath ?? ""} title={`Preview of ${labelOf(screen)}`} selectMode={canComment && selectMode && !viewingOld} onSelect={select} onNavigate={setScreenPath} pinnedFiles={pinned?.files} pinnedTheme={slideTheme} />
         // Select mode keeps the static preview so comments anchor to inert markup.
         : inertReason ? <div className="flex h-full flex-col"><div className="px-3 py-2"><StaticViewNote reason={inertReason} /></div><div className="relative min-h-0 flex-1">{staticPreview}</div></div>
         : data.interactive && !selectingElement
-        ? <ArtifactInteractivePreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} runtime={data.interactive} canWrite={canWrite && !viewingOld} rememberViewerPrefs={data.interactive.viewer_filters === true && !viewingOld} title={`Preview of ${labelOf(screen)}`} />
+        ? <ArtifactInteractivePreview onKept={setKept} latest={!viewingOld} workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} runtime={data.interactive} canWrite={canWrite && !viewingOld} rememberViewerPrefs={data.interactive.viewer_filters === true && !viewingOld} title={`Preview of ${labelOf(screen)}`} />
         : designSystem ? <ArtifactDesignSystemPreview files={data.manifest.files} title={`Preview of ${data.name ?? data.slug ?? target.slug}`} />
         : hasDashboard ? boundPreview
         : filePreview
@@ -780,7 +782,7 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
     const selectable = canComment && !appKit && slidesMode !== "unsupported" && !viewingOld
     const laidOut = render({
       data, previewKind, canWrite, canComment, maySend,
-      version: { latest, shared: sharedVersion, shown, viewingOld, pick: value => setViewing(value === "latest" || value === latest ? undefined : value === "shared" ? sharedVersion : value) },
+      version: { latest, shared: sharedVersion, shown, kept, viewingOld, pick: value => setViewing(value === "latest" || value === latest ? undefined : value === "shared" ? sharedVersion : value) },
       screens, screen, labelOf, setScreen: setScreenPath,
       select: { on: selectMode, available: selectable, toggle: () => { if (selectMode) setAnchor(null); else clearCommentNotice(); setSelectMode(on => !on) },
         hint: selectable && selectMode && !anchor && (anchorable

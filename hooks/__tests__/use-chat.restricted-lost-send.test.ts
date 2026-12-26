@@ -67,6 +67,36 @@ describe("a restricted send that got no answer", () => {
     expect(runs()).toBe(1)
   })
 
+  it.each([["no connection", offline], ["a gateway error", () => Promise.resolve({ ok: false, status: 504 })]])("after %s it does not claim a refusal, and the error leaves with the message", async (_what, run) => {
+    server(run, async () => saved())
+    const { result } = open()
+    act(() => { result.current.sendMessage("please check the invoice") })
+    await wait(0)
+    expect(result.current.turns.flatMap((t) => t.parts).filter((p) => p.type === "error").map((p) => p.content)).toEqual(["The server did not answer."])
+    act(() => { result.current.takeBackUnconfirmed(unconfirmed(result)[0].id) })
+    expect(result.current.turns).toEqual([])
+  })
+
+  it("taken back, it takes no error about another message with it", async () => {
+    let run: () => Promise<unknown> = offline
+    server(() => run(), async () => saved())
+    const { result } = open()
+    const errors = () => result.current.turns.flatMap((t) => t.parts).filter((p) => p.type === "error").map((p) => p.content)
+    act(() => { result.current.sendMessage("the lost one") })
+    await wait(0)
+    const lost = unconfirmed(result)[0].id
+    act(() => result.current.loadHistory([]))
+    expect(errors()).toEqual([])
+    run = () => Promise.resolve({ ok: false, status: 409 })
+    act(() => { result.current.sendMessage("the refused one") })
+    await wait(0)
+    expect(errors()).toHaveLength(1)
+    const about = errors()
+    act(() => { result.current.takeBackUnconfirmed(lost) })
+    expect(errors()).toEqual(about)
+    expect(says(result, "the lost one")).toBe(0)
+  })
+
   it("does not send it again with Answer again", async () => {
     server(offline, async () => saved())
     const { result } = open()

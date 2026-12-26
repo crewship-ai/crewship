@@ -103,7 +103,9 @@ func (m *craftNativeAgentManager) bindCraftAgentGeneric(ctx context.Context, e *
 	if err != nil {
 		return nil, none, nil, craftagent.Refuse(craftagent.ReasonFeatureOff, nil)
 	}
-	adapter = craftagent.EngineScoped{Adapter: adapter, Engine: engine}
+	var author string
+	_ = m.human.pages.db.QueryRowContext(ctx, `SELECT name FROM agents WHERE id=? AND workspace_id=?`, a.AgentID, a.WorkspaceID).Scan(&author)
+	adapter = craftagent.EngineScoped{Adapter: adapter, Engine: engine, Author: author}
 	host := &craftAgentHost{m: m, e: e, store: store}
 	svc := &craftagent.Service{Flags: craftagent.DBFlags{DB: m.human.pages.db}, Store: host, Leases: host, Ledger: &craftAgentDBLedger{m: m}, Auditor: host, Notifier: host, Confirmations: &craftAgentConfirmations{m: m}, Copies: host}
 	if e.chat == nil {

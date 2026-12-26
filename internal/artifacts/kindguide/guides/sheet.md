@@ -1,7 +1,7 @@
 ---
 kind: sheet
 title: Sheet (native Craft)
-version: 2.10.2
+version: 2.10.4
 modes: [ask, propose, edit]
 task_commands: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues]
 application: gridcraft
@@ -113,9 +113,10 @@ same `base_version` and report the proposal.
 
 ## A whole workbook in one call
 
-In a workbook another program made, such as an uploaded file, `edit_workbook`
-takes only `formats`, `widths` and `freeze`: write values and formulas first with
-`write_range` or `set_cell`, then format in one call.
+In a workbook another program made, such as an upload, `edit_workbook` takes only
+`formats`, `widths`, `freeze`, `filter` and `sort`: write values and formulas
+first with `write_range` or `set_cell`. It sorts only a list with no formulas,
+merged cells or conditional formats.
 
 If `craft_tools` offers `edit_workbook`, build or change a workbook with one
 call: sheets, values, formulas, formats, widths and charts together. Its
@@ -150,10 +151,9 @@ off. Tell the person that rows are hidden, not deleted.
 "by":[{"column":"C","order":"desc"}]}`. Leave a total under the
 list out of the range. For language-dependent order add `"language":"cs"` in
 `sort` for Czech (`ch` follows `h`), `"sk"` for Slovak or `"en"` for English.
-Use the data language. Never guess. Ask if unsure. Use fixed keys and leave
-a plain empty column beside the list. Case alone does not break ties. Blanks
-come last. Tell the person each sheet’s `sort_languages` entry. Sorting again
-in the editor may give a different order. Explain any refusal.
+Use the data language. If unsure, ask. Use fixed keys and leave a plain empty
+column beside the list. Blanks go last. Tell the person each sheet's
+`sort_languages` entry: the editor may sort differently. Explain any refusal.
 `insert_rows`, `insert_columns`, `delete_rows` and `delete_columns` name rows
 and columns as the sheet has them now; addresses in the rest of the call are
 those after them. Rows put in between the last item and its total are counted;

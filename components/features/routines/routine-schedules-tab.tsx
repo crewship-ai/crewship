@@ -165,7 +165,7 @@ export function RoutineSchedulesTab({
   const submit = async (inputs: Record<string, unknown>) => {
     setBusy(true)
     try {
-      await create({
+      const saved = await create({
         name: name || defaultScheduleName(cronExpr),
         target_pipeline_slug: slug,
         cron_expr: cronExpr,
@@ -173,7 +173,7 @@ export function RoutineSchedulesTab({
         inputs,
         enabled: true,
       })
-      toast.success("Schedule created")
+      toast.success(saved?.replayed ? "This schedule was already created." : "Schedule created")
       setFormOpen(false)
       setName("")
       setCronExpr("0 9 * * *")

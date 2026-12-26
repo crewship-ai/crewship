@@ -6,6 +6,7 @@ import { AlertCircle, ArrowLeft, CalendarClock, Check, ChevronDown, ChevronRight
 
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
+import { copyToFolder } from "./copy-to-folder"
 import { fileErrorMessage, FileRequestError } from "@/lib/crew-files/errors"
 import { crewContentPath, DROP_REFUSAL_TEXT, dropTarget, fileDropRefusal } from "@/lib/crew-files/paths"
 import { uploadCrewFile, UploadConflict, type UploadOutcome } from "@/lib/crew-files/upload"
@@ -551,20 +552,13 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       refresh()
     } catch (error) { fail(error, `${item.name} wasn’t moved to the trash: `) }
   }
-  const copyTo = async (item: CrewFileItem, folderKey: string, where: string) => {
-    try {
-      let name = item.name
-      try {
-        await moveItem({ workspaceId, crewId, from: item.path, to: `${folderKey}/${name}`, copy: true })
-      } catch (error) {
-        if (!(error instanceof FileRequestError && error.status === 409)) throw error
-        name = keepBothName(item.name, new Set([item.name, ...(folders[folderKey]?.items ?? []).map(i => i.name)]))
-        await moveItem({ workspaceId, crewId, from: item.path, to: `${folderKey}/${name}`, copy: true })
-      }
-      say(`${name} is copied to ${where}. The original stays where it was.`)
-      refresh()
-    } catch (error) { fail(error, `${item.name} wasn’t copied: `) }
+  const copyTo = async (item: CrewFileItem, folderKey: string, label: string) => {
+    const result = await copyToFolder({ workspaceId, crewId, item, folderKey, label })
+    if (result.kind === "failed") return setStatus(result)
+    say(result.text + " The original stays where it was.")
+    refresh()
   }
+
   const duplicate = async (item: CrewFileItem) => {
     try {
       const parent = parentKey(item.path)

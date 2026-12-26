@@ -1,5 +1,6 @@
 "use client"
 
+import { uncertainWrite } from "@/lib/uncertain-write"
 import { useRef, useState, type FormEvent } from "react"
 import { Check, Copy, TriangleAlert, UserPlus } from "lucide-react"
 
@@ -59,7 +60,7 @@ interface ProvisionResult {
   email: string
   user_id?: string
   /** Set when a preset was asked for: whether it was applied. */
-  access_applied?: boolean
+  access_applied?: boolean | "unknown"
 }
 
 
@@ -78,7 +79,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
   const [copied, setCopied] = useState(false)
   // Survives reset(), so several additions in one sitting still cost the
   // parent exactly one refresh — on the way out.
-  const provisionedAny = useRef(false)
+  const refreshOnClose = useRef(false)
   const formRef = useRef<HTMLFormElement>(null)
 
   /** Close or restart, refreshing the roster on the way out. Every path
@@ -91,8 +92,8 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
     // where it would tear down the empty form they just asked for.
     reset()
     if (next === "again") return
-    if (provisionedAny.current) {
-      provisionedAny.current = false
+    if (refreshOnClose.current) {
+      refreshOnClose.current = false
       onInvited?.()
     }
     setOpen(false)
@@ -143,6 +144,12 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       if (!res.ok) {
         const body = await res.json().catch(() => null)
         setStatus("error")
+        if (uncertainWrite(res)) {
+          refreshOnClose.current = true
+          const reason = res.status === 503 && typeof body?.error === "string" ? body.error + " " : ""
+          setError(reason + "We couldn’t confirm the request. Close to refresh Members before trying again.")
+          return
+        }
         // Verbatim: the server distinguishes "already a member" from "no
         // public URL configured", and those need different action from the
         // reader. A generic "failed" throws that away.
@@ -160,14 +167,14 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ set: [...CAPABILITY_BUNDLES[access]] }),
-        }).then((r) => r.ok, () => false)
+        }).then((r) => r.ok || (uncertainWrite(r) ? "unknown" as const : false), () => "unknown" as const)
         created.access_applied = set
       } else if (!guest && access) {
         created.access_applied = false
       }
       setResult(created)
       setStatus("idle")
-      provisionedAny.current = true
+      refreshOnClose.current = true
       // Deliberately NOT refreshing the roster here. onInvited makes the
       // settings layout refetch, which flips it to loading=true and swaps
       // MembersSection for a skeleton — unmounting this dialog with the
@@ -176,7 +183,8 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       // until the admin is finished; see dismiss() below.
     } catch {
       setStatus("error")
-      setError("Couldn't reach the server")
+      refreshOnClose.current = true
+      setError("We couldn’t confirm the request. Close to refresh Members before trying again.")
     }
   }
 
@@ -246,6 +254,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
                   ? `${result.email} already had an account here but had never set it up, so this link is a fresh one. The previous link, if any, no longer works.`
                   : `${result.email} already had an account and has been added to this workspace. They sign in with the credential they already have — no setup link is issued, because one would let anybody holding it take the account over.`}
             </p>
+            {result.access_applied === "unknown" && <p role="status">We couldn’t confirm the preset. Check their abilities in Members after closing.</p>}
             {result.access_applied === false && (
               <p role="status" className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/[0.07] px-3 py-2 text-label">
                 <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" aria-hidden />

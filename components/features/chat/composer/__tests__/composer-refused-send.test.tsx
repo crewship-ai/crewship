@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 // The real message box and the real useChat: a refused message comes back
@@ -84,6 +84,58 @@ describe("a refused message and the box that sent it", () => {
       expect(sent(), order).toHaveLength(1)
       view.unmount()
     }
+  })
+
+  describe("when the box leaves the screen before it can put the words back", () => {
+    const disk = new Map<string, string>()
+    const waiting = () => [...disk.entries()].filter(([key, value]) => key.includes("unconfirmed") && !value.includes('"returned":true'))
+    beforeEach(() => {
+      disk.clear()
+      vi.mocked(localStorage.getItem).mockImplementation((k) => disk.get(k) ?? null)
+      vi.mocked(localStorage.setItem).mockImplementation((k, v) => { disk.set(k, String(v)) })
+      vi.mocked(localStorage.removeItem).mockImplementation((k) => { disk.delete(k) })
+      Object.defineProperty(localStorage, "length", { configurable: true, get: () => disk.size })
+      Object.defineProperty(localStorage, "key", { configurable: true, value: (i: number) => [...disk.keys()][i] ?? null })
+    })
+    afterEach(() => {
+      vi.mocked(localStorage.getItem).mockReset()
+      vi.mocked(localStorage.setItem).mockReset()
+      vi.mocked(localStorage.removeItem).mockReset()
+      Reflect.deleteProperty(localStorage, "length"); Reflect.deleteProperty(localStorage, "key")
+    })
+    const refusal = () => transport.onMessage?.({ type: "error", channel: "session:sess-1", payload: { message: "not allowed", client_message_id: sent()[0].client_message_id } })
+    const settled = () => act(async () => { await new Promise((r) => setTimeout(r, 1100)) })
+
+    it.each([["tracked", undefined], ["about a Sheet", { artifact_refs: [] }]] as const)("they are there once after coming back, the page or only the box gone (%s)", async (_what, metadata) => {
+      for (const gone of ["page", "box"]) {
+        transport.send.mockClear(); disk.clear()
+        useComposerStore.setState({ drafts: {} })
+        let view = render(<Chat canSend metadata={metadata} />)
+        await send()
+        act(() => { refusal(); if (gone === "page") view.unmount(); else away(view, metadata) })
+        if (gone === "page") view = render(<Chat canSend metadata={metadata} />)
+        else back(view, metadata)
+        await settled()
+        expect(box(), gone).toHaveValue(TEXT)
+        expect(draft(), gone).toBe(TEXT)
+        expect(sent(), gone).toHaveLength(1)
+        expect(waiting(), gone).toEqual([])
+        view.unmount()
+      }
+    })
+
+    it("a box that did put them back leaves nothing behind when it closes later", async () => {
+      const view = render(<Chat canSend />)
+      await send()
+      act(() => { refusal() })
+      await waitFor(() => expect(box()).toHaveValue(TEXT))
+      write("")
+      view.unmount()
+      render(<Chat canSend />)
+      await settled()
+      expect(box()).toHaveValue("")
+      expect(waiting()).toEqual([])
+    })
   })
 
   it.each([false, true])("goes below something written since (in a new box: %s)", async (renewed) => {

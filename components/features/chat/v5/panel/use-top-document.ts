@@ -85,6 +85,8 @@ export function useTopDocument(scope: string) {
     return elsewhere ? "elsewhere" : "closed"
   }, [scope, top, current])
 
+  /** The person chose to stay in the document on top: the file waiting for it no longer opens when it closes later. */
+  const stayed = useCallback(() => { if (current()) next.current = null }, [current])
   const clear = useCallback(() => { next.current = null; setTop(null) }, [])
-  return { target, opener, show, closed, clear, current, bind, pageOf }
+  return { target, opener, show, closed, stayed, clear, current, bind, pageOf }
 }

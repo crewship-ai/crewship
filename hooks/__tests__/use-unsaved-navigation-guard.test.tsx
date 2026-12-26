@@ -1,3 +1,4 @@
+import { StrictMode } from "react"
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useUnsavedNavigationGuard } from "../use-unsaved-navigation-guard"
@@ -25,6 +26,24 @@ function traversal(url: string) {
   expect(guard).toBeDefined()
   return guard(new PopStateEvent("popstate"))
 }
+
+describe("two editors open at once", () => {
+  it("ask one after the other, and the same one only once", async () => {
+    render(<ConfirmHost />)
+    renderHook(() => useUnsavedNavigationGuard(true, "Discard the plan?"))
+    renderHook(() => useUnsavedNavigationGuard(true, "Discard the table?"))
+    window.history.replaceState({}, "", "/other")
+    const [plan, table] = [...window.__crewshipHistoryGuards!]
+    act(() => { plan(new PopStateEvent("popstate")); plan(new PopStateEvent("popstate")); table(new PopStateEvent("popstate")) })
+    await screen.findByRole("alertdialog", { name: "Discard the plan?" })
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
+    await screen.findByRole("alertdialog", { name: "Discard the table?" })
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    await act(async () => { await new Promise((r) => setTimeout(r, 350)) })
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+  })
+})
 
 describe("unsaved editor navigation", () => {
   it("leaves clean editors and beforeunload unguarded", () => {
@@ -156,4 +175,39 @@ describe("the in-page question", () => {
     expect(dialog.textContent?.match(/Leave without saving\?/g)).toHaveLength(1)
     expect(dialog).toHaveTextContent("Your unsaved changes will be lost.")
   })
+})
+it("withdraws a queued question when its editor is gone", async () => {
+  render(<ConfirmHost />)
+  renderHook(() => useUnsavedNavigationGuard(true, "Discard the plan?"))
+  const table = renderHook(() => useUnsavedNavigationGuard(true, "Discard the table?"))
+  window.history.replaceState({}, "", "/other")
+  const [first, second] = [...window.__crewshipHistoryGuards!]
+  act(() => { first(new PopStateEvent("popstate")); second(new PopStateEvent("popstate")) })
+  await screen.findByRole("alertdialog", { name: "Discard the plan?" })
+  table.unmount()
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 450)) })
+  expect(screen.queryByRole("alertdialog", { name: "Discard the table?" })).toBeNull()
+})
+
+it("keeps a live question across renders and drops a late answer after unmount", async () => {
+  render(<ConfirmHost />)
+  const editor = renderHook(({ message }) => useUnsavedNavigationGuard(true, message),
+    { initialProps: { message: "Leave draft?" }, wrapper: StrictMode })
+  const retry = vi.fn()
+  act(() => { navigationAllowed(retry) })
+  await screen.findByRole("alertdialog", { name: "Leave draft?" })
+  editor.rerender({ message: "Leave updated draft?" })
+  const leave = screen.getByRole("button", { name: "Leave" })
+  await act(async () => { fireEvent.click(leave); editor.unmount() })
+  expect(retry).not.toHaveBeenCalled()
+})
+
+it("withdraws the question when the draft is saved", async () => {
+  render(<ConfirmHost />)
+  const editor = renderHook(({ dirty }) => useUnsavedNavigationGuard(dirty, "Discard draft?"), { initialProps: { dirty: true } })
+  act(() => { navigationAllowed(vi.fn()) })
+  await screen.findByRole("alertdialog")
+  editor.rerender({ dirty: false })
+  expect(screen.queryByRole("alertdialog")).toBeNull()
 })

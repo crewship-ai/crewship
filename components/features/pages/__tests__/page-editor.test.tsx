@@ -914,3 +914,200 @@ describe("<PageEditor>", () => {
     )
   })
 })
+
+describe("the Page changes in another window while its document is open", () => {
+  const typed = pageDocumentText(FLEET).replace("Flotila .201", "Local draft")
+  const notice = () => screen.queryByTestId("page-editor-changed-elsewhere")
+  const saveButton = () => screen.getByRole("button", { name: /^save$/i })
+
+  beforeEach(() => {
+    cleanup()
+    creationAccess.allowed = true
+    codeProps.length = 0
+    emitDocChange = null
+    liveBuffer = ""
+    lastCode = null
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  function open(draft: string | null, elsewhere: Partial<WirePage>) {
+    const props = { mode: "edit" as const, page: { ...FLEET, can_edit: true } as WirePage }
+    const { calls, refresh } = renderEditor(props, () => okJSON({ slug: "fleet-201" }))
+    if (draft !== null) act(() => emitDocChange!(draft))
+    const change = (next: Partial<WirePage>) => {
+      props.page = { ...props.page, ...next }
+      refresh()
+    }
+    change(elsewhere)
+    return { calls, change }
+  }
+
+  it("keeps the typed text and waits for the person before saving", () => {
+    const { calls } = open(typed, { name: "Saved from second window" })
+    expect(liveBuffer).toBe(typed)
+    expect(notice()).toHaveTextContent("changed somewhere else")
+    expect(saveButton()).toBeDisabled()
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter", metaKey: true })
+    expect(calls).toHaveLength(0)
+  })
+
+  it("Keep my text saves only what was changed here", async () => {
+    const { calls } = open(typed, { description: "From the second window", panels: (FLEET.panels as Extract<WirePage["panels"], unknown[]>).slice(0, 1) })
+    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }))
+    expect(notice()).toBeNull()
+    expect(liveBuffer).toBe(typed)
+    expect(screen.queryByTestId("page-editor-panels-rewritten")).toBeNull()
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].body).toEqual({ slug: "fleet-201", name: "Local draft" })
+  })
+
+  it("asks again when the Page changes once more", () => {
+    const { change } = open(typed, { name: "Second window" })
+    fireEvent.click(screen.getByRole("button", { name: "Keep my text" }))
+    change({ name: "Third window" })
+    expect(notice()).not.toBeNull()
+    expect(liveBuffer).toBe(typed)
+  })
+
+  it("loads the new version when the person discards their text", () => {
+    open(typed, { name: "Saved from second window" })
+    fireEvent.click(screen.getByRole("button", { name: "Discard my text and load the new version" }))
+    expect(liveBuffer).toContain("Saved from second window")
+    expect(liveBuffer).not.toContain("Local draft")
+    expect(notice()).toBeNull()
+    expect(saveButton()).toBeEnabled()
+  })
+
+  it("shows the new version at once when nothing is typed", () => {
+    open(null, { name: "Saved from second window" })
+    expect(liveBuffer).toContain("Saved from second window")
+    expect(notice()).toBeNull()
+  })
+
+  it("does not ask about a refresh that changed nothing in the document", () => {
+    open(typed, { updated_at: "2026-12-26T05:00:00Z" } as Partial<WirePage>)
+    expect(liveBuffer).toBe(typed)
+    expect(notice()).toBeNull()
+    expect(saveButton()).toBeEnabled()
+  })
+})
+
+describe("typing goes on while the document is being saved", () => {
+  const first = pageDocumentText(FLEET).replace("Flotila .201", "First")
+  const later = first.replace("Stav flotily", "Later")
+  const notice = () => screen.queryByTestId("page-editor-changed-elsewhere")
+
+  beforeEach(() => {
+    cleanup()
+    creationAccess.allowed = true
+    codeProps.length = 0
+    emitDocChange = null
+    liveBuffer = ""
+    lastCode = null
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  /** Send `typed`; every answer waits for `answer()`. */
+  async function send(props: Partial<React.ComponentProps<typeof PageEditor>>, typed: string, button: RegExp) {
+    const onSaved = vi.fn()
+    const onClose = vi.fn()
+    const all = { ...props, onSaved, onClose }
+    const { calls, refresh } = renderEditor(all, () => okJSON({}))
+    let release: Array<() => void> = []
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as PageWriteBody
+      calls.push({ url: String(input), method: init?.method ?? "GET", body })
+      return new Promise<Response>((resolve) => release.push(() => resolve(okJSON({ slug: body.slug }))))
+    }))
+    act(() => emitDocChange!(typed))
+    fireEvent.click(screen.getByRole("button", { name: button }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    const answer = () => act(async () => {
+      const waiting = release
+      release = []
+      waiting.forEach((go) => go())
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    })
+    const read = (page: Partial<WirePage>) => {
+      all.page = { ...all.page, ...page }
+      refresh()
+    }
+    return { calls, answer, read, onSaved, onClose }
+  }
+
+  it("stays open with the later text, and the next Save sends only that", async () => {
+    const { calls, answer, read, onSaved, onClose } = await send({ mode: "edit", page: FLEET }, first, /^save$/i)
+    expect(calls[0].body).toEqual({ slug: "fleet-201", name: "First" })
+    act(() => emitDocChange!(later))
+    await answer()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
+    expect(liveBuffer).toBe(later)
+    expect(screen.getByText("unsaved")).toBeTruthy()
+    // The read this save caused is no change made somewhere else.
+    read({ name: "First" })
+    expect(notice()).toBeNull()
+    expect(liveBuffer).toBe(later)
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }))
+    await waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls[1].body).toEqual({ slug: "fleet-201", description: "Later" })
+    await answer()
+    expect(onSaved).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("reads the last keystrokes out of the editor before closing", async () => {
+    const { answer, onClose } = await send({ mode: "edit", page: FLEET }, first, /^save$/i)
+    liveBuffer = later
+    await answer()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByText("unsaved")).toBeTruthy()
+  })
+
+  it("still says when another window changes the Page after that save", async () => {
+    const { answer, read } = await send({ mode: "edit", page: FLEET }, first, /^save$/i)
+    act(() => emitDocChange!(later))
+    await answer()
+    read({ name: "Second window" })
+    expect(notice()).not.toBeNull()
+    expect(liveBuffer).toBe(later)
+  })
+
+  it("puts the old text back as an unsaved change, not as nothing to save", async () => {
+    const { calls, answer } = await send({ mode: "edit", page: FLEET }, first, /^save$/i)
+    act(() => emitDocChange!(pageDocumentText(FLEET)))
+    await answer()
+    expect(screen.getByText("unsaved")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }))
+    await waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls[1].body).toEqual({ slug: "fleet-201", name: "Flotila .201" })
+  })
+
+  it("does not create a new page twice", async () => {
+    const { calls, answer, onSaved, onClose } = await send({ mode: "create", page: null }, first, /^create page$/i)
+    expect(calls[0].method).toBe("POST")
+    act(() => emitDocChange!(later))
+    await answer()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
+    expect(liveBuffer).toBe(later)
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }))
+    await waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls[1].method).toBe("PATCH")
+    expect(calls[1].url).toContain("/api/v1/pages/fleet-201?")
+    expect(calls[1].body).toEqual({ slug: "fleet-201", description: "Later" })
+    await answer()
+    expect(onSaved).toHaveBeenCalledWith("fleet-201")
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps a created page's text when the later typing is taken back", async () => {
+    const { answer } = await send({ mode: "create", page: null }, first, /^create page$/i)
+    act(() => emitDocChange!(later))
+    await answer()
+    act(() => emitDocChange!(first))
+    expect(liveBuffer).toBe(first)
+    expect(screen.queryByText("unsaved")).toBeNull()
+  })
+})

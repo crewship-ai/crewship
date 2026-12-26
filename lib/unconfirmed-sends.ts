@@ -35,7 +35,8 @@ export interface UnconfirmedSend {
   /** The server it first went to recognises a repeat. Without this it may be
    *  saved there under no id, so it never goes out again by itself. */
   dedupeAtSend?: true
-  /** Stopped, and its words are back in the box: no tab sends or returns it any more. */
+  /** Settled, or its words are back in the box: no tab sends or returns it any
+   *  more. A record with this is only a trace of its id, without what it said. */
   returned?: boolean
 }
 
@@ -76,8 +77,16 @@ export function answers(send: UnconfirmedSend, ids: readonly (string | undefined
   return ids.includes(send.clientMessageId) || (send.receiptId !== undefined && ids.includes(send.receiptId))
 }
 
+/** Where a send stays when its record finds no room: its box, as stored. */
+export interface OtherCopy {
+  hold: (id: string, send: UnconfirmedSend) => void
+  release: (id: string) => void
+  /** Those held by this page, also from a chat that was left since. */
+  held: () => Iterable<[string, UnconfirmedSend]>
+}
+
 /** One page's view of them. */
-export function createUnconfirmedSends() {
+export function createUnconfirmedSends(otherCopy?: OtherCopy) {
   const mine = new Map<string, UnconfirmedSend>()
   // Handed to the connection that is open now, and when. Each goes out once per connection.
   // Measured by a clock that setting the computer's time does not move.
@@ -91,6 +100,12 @@ export function createUnconfirmedSends() {
   const asking = new Map<string, ReturnType<typeof setTimeout>>()
   // Those that first went out on the connection open now.
   const firstHere = new Map<string, UnconfirmedSend>()
+  // Over for this page, and when each was written: what storage still holds may
+  // be older. The same words sent again have a later time.
+  const over = new Map<string, number>()
+  // Back in the box here, but the browser could not save the box: the record
+  // stays as the only lasting copy, and no tab sends it.
+  const inBox = new Set<string>()
   let channel: BroadcastChannel | null = null
   let mayReturn: () => void = () => {}
 
@@ -105,6 +120,7 @@ export function createUnconfirmedSends() {
           if (key && send) found.set(key, send)
         }
       } catch { /* storage unavailable: this page's own copies remain */ }
+      for (const [key, send] of otherCopy?.held() ?? []) if (send.userId === userId && send.sessionId === sessionId && !found.has(key)) found.set(key, send)
     }
     for (const [key, send] of mine) {
       if (send.userId !== (userId ?? "") || send.sessionId !== sessionId) continue
@@ -117,23 +133,55 @@ export function createUnconfirmedSends() {
       if (kept?.dedupeAtSend) send.dedupeAtSend = true
       found.set(key, send)
     }
-    return [...found.values()].filter((send) => !send.returned).sort((a, b) => a.at - b.at)
+    return [...found.entries()].filter(([key, send]) => !send.returned && !(send.at <= (over.get(key) ?? -Infinity))).map(([, send]) => send).sort((a, b) => a.at - b.at)
+  }
+
+  /**
+   * Tells the other tabs that a send is over: one of them may hold a copy that
+   * it would send again. Written over the record, never after removing it: the
+   * trace is shorter, so it fits a full storage, and if it cannot be written
+   * the record stays and still says that the send was handed over.
+   */
+  const leaveTrace = (send: UnconfirmedSend): void => {
+    if (!send.userId) return
+    const { userId, sessionId, clientMessageId, receiptId, at, queued } = send
+    const trace: UnconfirmedSend = { userId, sessionId, clientMessageId, receiptId, at, queued, content: "", frame: { type: send.frame.type }, stopped: send.stopped, returned: true }
+    try { localStorage.setItem(keyOf(send), JSON.stringify(trace)) } catch { /* the open tabs were told */ }
   }
 
   const forget = (send: UnconfirmedSend): void => {
+    // Written in another tab, or stopped in one: that tab does not see this answer.
+    const elsewhere = send.stopped || !mine.has(keyOf(send))
     mine.delete(keyOf(send))
     toSend?.delete(keyOf(send))
     toReturn.delete(keyOf(send))
-    try { localStorage.removeItem(keyOf(send)) } catch { /* storage unavailable */ }
+    inBox.delete(keyOf(send))
+    over.set(keyOf(send), send.at)
+    if (send.userId) channel?.postMessage({ over: keyOf(send), at: send.at })
+    // One this old is not sent by any tab.
+    if (elsewhere && Date.now() - send.at <= FORGET_AFTER_MS) leaveTrace(send)
+    else try { localStorage.removeItem(keyOf(send)) } catch { /* storage unavailable */ }
+    otherCopy?.release(keyOf(send))
   }
 
   const store = (send: UnconfirmedSend): void => {
     mine.set(keyOf(send), send)
+    over.delete(keyOf(send))
+    inBox.delete(keyOf(send))
     persist(send)
   }
   const persist = (send: UnconfirmedSend): void => {
     if (!send.userId) return
-    try { localStorage.setItem(keyOf(send), JSON.stringify(send)) } catch { /* no room: kept in this page */ }
+    // A stopped one never goes out again, so its frame is not needed.
+    const record = send.stopped ? { ...send, frame: { type: send.frame.type } } : send
+    // In a full storage only what is not longer than before fits. Without
+    // dedupeAtSend it is, and the send is then not repeated by itself.
+    for (const shape of [record, { ...record, dedupeAtSend: undefined }]) {
+      try { localStorage.setItem(keyOf(send), JSON.stringify(shape)); otherCopy?.release(keyOf(send)); return } catch { /* no room: kept in this page */ }
+    }
+    // An earlier write of it may still be there. Else the box must not lose its stored copy.
+    try { if (localStorage.getItem(keyOf(send))) return } catch { /* storage unavailable */ }
+    otherCopy?.hold(keyOf(send), send)
   }
 
   /** How long those handed over may still hold back the next, 0 when none does. */
@@ -174,8 +222,15 @@ export function createUnconfirmedSends() {
       mayReturn = then
       const open = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(TABS)
       channel = open
-      if (open) open.onmessage = ({ data }: MessageEvent<{ ask?: string; waits?: string } | null>) => {
-        if (data?.ask && (handedOver.has(data.ask) || (mine.has(data.ask) && toSend?.has(data.ask)))) open.postMessage({ waits: data.ask })
+      if (open) open.onmessage = ({ data }: MessageEvent<{ ask?: string; waits?: string; over?: string; at?: number; handed?: string; dedupe?: boolean } | null>) => {
+        // Only ids are said here, never what a message says.
+        if (data?.over && typeof data.at === "number") over.set(data.over, Math.max(data.at, over.get(data.over) ?? data.at))
+        const handed = data?.handed ? mine.get(data.handed) : undefined
+        if (handed) {
+          delete handed.unsent
+          if (data?.dedupe) handed.dedupeAtSend = true
+        }
+        if (data?.ask && (inBox.has(data.ask) || handedOver.has(data.ask) || (mine.has(data.ask) && toSend?.has(data.ask)))) open.postMessage({ waits: data.ask })
         const timer = data?.waits ? asking.get(data.waits) : undefined
         if (data?.waits && timer) { clearTimeout(timer); asking.delete(data.waits) }
       }
@@ -202,15 +257,23 @@ export function createUnconfirmedSends() {
     /** Whether a stopped send is this page's to give back. */
     returnsHere: (send: UnconfirmedSend): boolean => toReturn.has(keyOf(send)),
     /**
-     * Its words go back to the box. A stopped one leaves a note without them,
-     * so that another tab that still holds a copy does not send it after all.
+     * Its words go back to the box. As when it is settled, a trace keeps
+     * another tab that still holds a copy from sending it after all.
      */
-    giveBack(send: UnconfirmedSend): void {
-      forget(send)
-      if (!send.stopped || !send.userId) return
-      const note: UnconfirmedSend = { ...send, content: "", metadata: undefined, frame: { type: send.frame.type }, returned: true }
-      try { localStorage.setItem(keyOf(send), JSON.stringify(note)) } catch { /* no room: the other tab's repeat is recognised by the server */ }
+    giveBack: forget,
+    /** Its words are in the box of this page only, which could not be saved. */
+    keepInBox(send: UnconfirmedSend): void {
+      const key = keyOf(send)
+      send.stopped = true
+      mine.delete(key)
+      toSend?.delete(key)
+      toReturn.delete(key)
+      handedOver.delete(key)
+      over.set(key, send.at)
+      inBox.add(key)
+      persist(send)
     },
+    isInBox: (send: UnconfirmedSend): boolean => inBox.has(keyOf(send)),
     /** Whether a new send has to wait for others. */
     othersWait: (userId: string | undefined, sessionId: string): boolean => answerDueIn(userId, sessionId) > 0 || next(userId, sessionId) !== undefined,
     answerDueIn,
@@ -243,6 +306,8 @@ export function createUnconfirmedSends() {
         if (recognised) send.dedupeAtSend = true
         firstHere.set(keyOf(send), send)
         persist(send)
+        // The page that wrote it has its own copy, and the write may have failed.
+        if (send.userId) channel?.postMessage({ handed: keyOf(send), dedupe: recognised })
       }
       handedOver.set(keyOf(send), performance.now())
       toSend?.delete(keyOf(send))

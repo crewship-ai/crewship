@@ -3,7 +3,7 @@ import { beginRoutineAttempt } from "@/lib/routine-attempts"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { askConfirm } from "@/components/ui/confirm-host"
 
-type StartPayload = { inputs: Record<string, unknown>; fire_at?: string; triggered_via?: string }
+type StartPayload = { inputs: Record<string, unknown>; fire_at?: string; pinned_version?: number; triggered_via?: string }
 
 export function useRoutineStart() {
   const { data: session } = useSessionSafe()
@@ -53,7 +53,9 @@ export function useRoutineStart() {
       attempt.remember(run || pending)
       await resolveInbox()
     } else attempt.finish()
-    if (run) return { kind: "run", id: run as string } as const
-    return { kind: data.queued ? "queued" : "scheduled", id: pending as string } as const
+    const receipt = response.headers?.get("Idempotency-Replayed") === "true" || data.status === "DEDUPED"
+      ? { replayed: true as const } : {}
+    if (run) return { kind: "run", id: run as string, ...receipt } as const
+    return { kind: data.queued ? "queued" : "scheduled", id: pending as string, ...receipt } as const
   }
 }

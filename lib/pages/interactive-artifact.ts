@@ -15,6 +15,7 @@ import { validViewerPrefs, type ViewerPrefs } from "./viewer-prefs"
 export const INTERACTIVE_REQUEST = "crewship.artifact.request/v1"
 export const INTERACTIVE_RESPONSE = "crewship.artifact.response/v1"
 export const INTERACTIVE_READY = "crewship.artifact.ready/v1"
+export const INTERACTIVE_TYPED = "crewship.artifact.typed/v1"
 export const INTERACTIVE_METHODS = ["data.get", "data.list", "data.batch", "viewer", "prefs.get", "prefs.set"] as const
 export type InteractiveMethod = typeof INTERACTIVE_METHODS[number]
 
@@ -61,6 +62,8 @@ export interface InteractiveBrokerOptions {
   /** The viewer's Edit right on the shown version. The server still decides. */
   canWrite: boolean
   onReady?: () => void
+  /** Whether the person has something typed in the page and not saved. Never what, or where. */
+  onTyped?: (typed: boolean) => void
 }
 
 /**
@@ -82,11 +85,17 @@ export class InteractiveArtifactBroker {
     const message: unknown = event.data
     if (!plainObject(message)) return
     if (message.type === INTERACTIVE_READY && Object.keys(message).length === 1) { this.options.onReady?.(); return }
+    if (message.type === INTERACTIVE_TYPED && Object.keys(message).length === 2 && typeof message.typed === "boolean") { this.options.onTyped?.(message.typed); return }
     if (message.type !== INTERACTIVE_REQUEST || !Number.isSafeInteger(message.id) || (message.id as number) < 1) return
     const id = message.id as number
     // A page must not hand the host further ports or transferables.
     if (event.ports.length) { this.reply(id, undefined, new InteractiveRequestError("Requests cannot carry ports.")); return }
     void this.handle(id, message)
+  }
+
+  /** The newest version may be read for a page that waits; what only that one declares is not this page's to know. */
+  private declared({ collections }: Awaited<ReturnType<InteractiveDataAccess["list"]>>) {
+    return { collections: collections.filter(({ name }) => this.options.collections.includes(name)) }
   }
 
   private reply(id: number, result: unknown, error?: InteractiveRequestError) {
@@ -142,7 +151,7 @@ export class InteractiveArtifactBroker {
         : request.method === "prefs.set" ? { saved: prefs!.set(request.prefs!) }
         : request.method === "data.get" ? await this.access.get(request.collection!, signal)
         : request.method === "data.batch" ? await this.access.batch(request.collection!, request.documents!, signal)
-        : request.method === "data.list" ? await this.access.list(signal)
+        : request.method === "data.list" ? this.declared(await this.access.list(signal))
         : { name: this.access.viewer().name }
       this.reply(id, result)
     } catch (error) {
@@ -180,9 +189,11 @@ const projectDocuments = (raw: unknown, collection: string, codeVersion: number)
  * The broker's server side: the same endpoints the Dashboard preview and the
  * CLI use, with the viewer's session supplied by `fetcher` (apiFetch).
  */
-export function createInteractiveDataAccess({ fetcher, workspaceId, pageId, codeVersion, viewerName, prefs }: { fetcher: Fetcher; workspaceId: string; pageId: string; codeVersion: number; viewerName: () => string; prefs?: ViewerPrefs }): InteractiveDataAccess {
+export function createInteractiveDataAccess({ fetcher, workspaceId, pageId, codeVersion, readVersion = () => codeVersion, viewerName, prefs }: { fetcher: Fetcher; workspaceId: string; pageId: string; codeVersion: number
+  /** The version whose collections are read: the newest one while this page waits for the person. Writes always name their own. */
+  readVersion?: () => number; viewerName: () => string; prefs?: ViewerPrefs }): InteractiveDataAccess {
   const base = `/api/v1/pages/${encodeURIComponent("@" + pageId)}/artifact/data`
-  const query = () => new URLSearchParams({ workspace_id: workspaceId, version: String(codeVersion) }).toString()
+  const query = (version: number) => new URLSearchParams({ workspace_id: workspaceId, version: String(version) }).toString()
   const read = async (response: Response) => {
     let body: unknown = null
     try { body = await response.json() } catch { /* An empty or non-JSON error body. */ }
@@ -190,9 +201,12 @@ export function createInteractiveDataAccess({ fetcher, workspaceId, pageId, code
     return body
   }
   return {
-    get: async (collection, signal) => projectDocuments(await read(await fetcher(`${base}/${encodeURIComponent(collection)}?${query()}`, { method: "GET", cache: "no-store", signal })), collection, codeVersion),
+    get: async (collection, signal) => {
+      const version = readVersion()
+      return projectDocuments(await read(await fetcher(`${base}/${encodeURIComponent(collection)}?${query(version)}`, { method: "GET", cache: "no-store", signal })), collection, version)
+    },
     list: async signal => {
-      const body = await read(await fetcher(`${base}?${query()}`, { method: "GET", cache: "no-store", signal }))
+      const body = await read(await fetcher(`${base}?${query(readVersion())}`, { method: "GET", cache: "no-store", signal }))
       if (!plainObject(body) || !Array.isArray(body.collections)) throw new InteractiveRequestError("The server returned invalid data.", "unavailable")
       return { collections: body.collections.filter(plainObject).filter(item => dashboardName(item.name)).map(item => ({ name: item.name as string, documents: Number.isSafeInteger(item.documents) ? item.documents as number : 0 })) }
     },
@@ -208,7 +222,7 @@ export function createInteractiveDataAccess({ fetcher, workspaceId, pageId, code
  * Runs inside the runtime frame before any author script. Keep it closure-free:
  * it is serialized with Function.prototype.toString.
  */
-export function installInteractiveRuntime(config: { html: string; requestType: string; responseType: string; readyType: string; maxInFlight: number }): void {
+export function installInteractiveRuntime(config: { html: string; requestType: string; responseType: string; readyType: string; typedType: string; maxInFlight: number }): void {
   const scope = window as unknown as { __crewshipPagesPort?: MessagePort; crewship?: unknown }
   const port = scope.__crewshipPagesPort
   delete scope.__crewshipPagesPort
@@ -231,10 +245,92 @@ export function installInteractiveRuntime(config: { html: string; requestType: s
     pending.set(id, { resolve, reject })
     try { port.postMessage({ type: config.requestType, id, method, params }) } catch (error) { pending.delete(id); reject(error) }
   })
+  // Tells the host whether the person has something typed and not saved, so a new version can
+  // wait for it. Only yes or no leaves the frame, and only for the person's own input events.
+  type Field = Element & { value?: string; checked?: boolean; defaultValue?: string; defaultChecked?: boolean }
+  const ticks = (field: Field) => field instanceof HTMLInputElement && (field.type === "checkbox" || field.type === "radio")
+  const written = (field: Field) => ticks(field) ? String(field.checked) : (typeof field.value === "string" ? field.value : field.textContent ?? "").trim()
+  const before = new WeakMap<Element, string>()
+  const typed = new Map<Field, string>()
+  let told = false, watch: ReturnType<typeof setInterval> | undefined
+  const tell = () => {
+    for (const [field, text] of Array.from(typed)) {
+      if (written(field) === before.get(field)) { typed.delete(field); continue }
+      typed.set(field, written(field))
+      if (field.isConnected) continue
+      // A page may draw its form again with the same answers in new elements, or keep them for later
+      // without the form. They are typed until they are saved.
+      const again = ticks(field) ? undefined : Array.from(document.querySelectorAll<Field>("input,textarea,select,[contenteditable]")).find(other => written(other) === text && !typed.has(other))
+      if (again && text) { typed.delete(field); before.set(again, before.get(field) ?? ""); typed.set(again, text) }
+    }
+    // Scripts empty a form without an event, so it is looked at while it has something.
+    if (typed.size && watch === undefined) watch = setInterval(tell, 500)
+    if (!typed.size && watch !== undefined) { clearInterval(watch); watch = undefined }
+    if (told === typed.size > 0) return
+    told = !told
+    port.postMessage({ type: config.typedType, typed: told })
+  }
+  const fieldOf = (event: Event): Field | undefined => {
+    const target = event.composedPath()[0]
+    if (!(target instanceof Element)) return
+    return target.closest("input,textarea,select") ?? (target instanceof HTMLElement && target.isContentEditable ? target.closest("[contenteditable]") ?? target : undefined)
+  }
+  window.addEventListener("focusin", event => {
+    const field = fieldOf(event)
+    if (field && !typed.has(field)) before.set(field, written(field))
+  }, true)
+  window.addEventListener("input", event => {
+    const field = event.isTrusted ? fieldOf(event) : undefined
+    if (!field) return
+    if (!before.has(field)) before.set(field, ticks(field) ? String(field.defaultChecked) : field.defaultValue ?? "")
+    typed.set(field, written(field))
+    tell()
+  }, true)
+  // What is surely in a saved document is not lost with the page, even when its field keeps it. In any
+  // doubt a field stays unsaved: a version that waits for nothing costs a press, a lost answer cannot be undone.
+  const saving = (documents: unknown) => {
+    const values: { key: string; value: unknown }[] = []
+    const collect = (key: string, value: unknown) => {
+      if (Array.isArray(value)) value.forEach(item => collect(key, item))
+      else if (value && typeof value === "object") Object.entries(value).forEach(([name, item]) => collect(name, item))
+      else values.push({ key, value })
+    }
+    // Only what the documents hold: not their IDs, and never the name of a value.
+    try { for (const document of JSON.parse(JSON.stringify(documents))) collect("", document.value) } catch { /* The call refuses it. */ }
+    // A form that was drawn again is the new one from here on.
+    tell()
+    const fields = Array.from(new Set([...Array.from(document.querySelectorAll<Field>("input,textarea,select,[contenteditable]")), ...Array.from(typed.keys())]))
+    const isIn = (field: Field) => {
+      const names = [field.getAttribute("name"), field.id].filter(Boolean)
+      const radio = field instanceof HTMLInputElement && field.type === "radio"
+      const others = fields.filter(other => other !== field && !(radio && other instanceof HTMLInputElement && other.type === "radio" && other.name === field.name))
+      // Its own value by name, when there is one such value and one such field.
+      const own = values.filter(({ key }) => names.includes(key))
+      if (own.length === 1 && !others.some(other => [other.getAttribute("name"), other.id].includes(own[0].key))) {
+        const { value } = own[0]
+        if (radio) return field.checked === true && value === field.value
+        if (ticks(field)) return value === field.checked
+        if ((typeof value === "string" || typeof value === "number") && String(value).trim() === written(field)) return true
+      }
+      // A tick, a number or nothing at all is the same in many places, so without the name it says nothing.
+      const text = written(field)
+      if (ticks(field) || !text || !Number.isNaN(Number(text))) return false
+      const same = fields.filter(other => !ticks(other) && written(other) === text).length
+      return same === 1 && values.some(({ value }) => typeof value === "string" && value.trim() === text)
+    }
+    const sent = Array.from(typed.keys()).filter(isIn).map(field => [field, written(field)] as const)
+    return () => {
+      for (const [field, value] of sent) if (typed.has(field)) before.set(field, value)
+      tell()
+    }
+  }
   const data = Object.freeze({
     get: (collection: string) => call("data.get", { collection }),
     list: () => call("data.list", {}),
-    batch: (collection: string, documents: unknown) => call("data.batch", { collection, documents }),
+    batch: (collection: string, documents: unknown) => {
+      const saved = saving(documents)
+      return call("data.batch", { collection, documents }).then(result => { saved(); return result })
+    },
   })
   // The viewer's own preferences for this artifact, kept by the host in its browser storage, never on the server.
   const prefs = Object.freeze({ get: () => call("prefs.get", {}), set: (value: unknown) => call("prefs.set", { value }) })
@@ -281,7 +377,7 @@ export function installInteractiveRuntime(config: { html: string; requestType: s
 export function interactiveArtifactSource(files: ArtifactFile[], path: string): { format: "crewship-page-preview/v1"; javascript: string; css: string; toolchain: string } {
   const file = files.find(candidate => candidate.path === path && candidate.media_type === "text/html")
   if (!file) throw new InteractiveRequestError("This screen is not part of the artifact.")
-  const config = { html: file.content, requestType: INTERACTIVE_REQUEST, responseType: INTERACTIVE_RESPONSE, readyType: INTERACTIVE_READY, maxInFlight: INTERACTIVE_MAX_IN_FLIGHT }
+  const config = { html: file.content, requestType: INTERACTIVE_REQUEST, responseType: INTERACTIVE_RESPONSE, readyType: INTERACTIVE_READY, typedType: INTERACTIVE_TYPED, maxInFlight: INTERACTIVE_MAX_IN_FLIGHT }
   const javascript = `(${installInteractiveRuntime.toString()})(${JSON.stringify(config).replaceAll("<", "\\u003c")});`
   const css = files.filter(candidate => candidate.media_type === "text/css").map(candidate => candidate.content).join("\n")
   if (new TextEncoder().encode(javascript + css).length > INTERACTIVE_MAX_SOURCE_BYTES) throw new InteractiveRequestError("This screen exceeds the 2 MiB interactive limit.", "limit")

@@ -16,7 +16,7 @@ import { LocalDraftReadRevoked } from "@/lib/local-draft-seal"
 import * as projectClient from "@/components/features/chat/artifact-context/projects/client"
 
 const state = vi.hoisted(() => ({
-  me: "person", projection: null as unknown,
+  me: "person", projection: null as unknown, held: null as number | null,
   snapshot: null as ArtifactProjectSnapshot | null, comment: vi.fn(), restore: vi.fn(), share: vi.fn(), download: vi.fn(), viewing: [] as (number | undefined)[],
 }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: state.me } } }) }))
@@ -27,7 +27,7 @@ vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-proje
 }))
 vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-slides", async () => {
   const { parseArtifactSlides } = await import("@/lib/pages/artifact-slides")
-  return { useArtifactSlides: () => ({ scope: "s", enabled: true, projection: parseArtifactSlides(state.projection, "page"), error: false, downloadPDF: state.download }) }
+  return { useArtifactSlides: () => ({ scope: "s", enabled: true, projection: parseArtifactSlides(state.projection, "page"), error: false, held: state.held, downloadPDF: state.download }) }
 })
 
 function snapshot(over: Partial<ArtifactProjectSnapshot> = {}): ArtifactProjectSnapshot {
@@ -558,5 +558,31 @@ describe("a stored comment that is slow to read", () => {
     expect(box()).toBeEnabled()
     expect(box()).toHaveValue("")
     expect(disk.get(mine)).toBe("Stored comment")
+  })
+})
+
+describe("another version of the deck", () => {
+  it("keeps the slide on screen where it now stands, and the presentation running", async () => {
+    state.projection = fixture; state.held = null; state.snapshot = snapshot()
+    const tree = () => <ArtifactFrame name="Q4" kind={{ kind: "slides" }} caps={NO_FRAME_CAPABILITIES} onHome={vi.fn()} layout="desktop"><SlidesBody workspaceId="workspace" slug="q4" onFrame={report} /></ArtifactFrame>
+    const view = render(tree()); await act(async () => {})
+    fireEvent.click(screen.getByRole("button", { name: "Slide 2" }))
+    fireEvent.click(screen.getByRole("button", { name: "Present" }))
+    const dialog = screen.getByRole("dialog", { name: "Present slides" })
+    expect(within(dialog).getByText("2 / 2")).toBeInTheDocument()
+    state.held = 2; state.snapshot = snapshot({ latest_version: 3, manifest: { ...snapshot().manifest, version: 3 } })
+    view.rerender(tree()); await act(async () => {})
+    // Readers are offered the version on screen, not the one still loading.
+    expect(report.mock.lastCall![0].share).toEqual({ latest: 3, shared: 1, shown: 2, waiting: true })
+    expect(screen.getByRole("dialog", { name: "Present slides" })).toBe(dialog)
+    const moved = structuredClone(fixture); moved.deck.slide_order.reverse(); moved.deck.slides.reverse()
+    state.held = null; state.projection = moved
+    view.rerender(tree()); await act(async () => {})
+    expect(report.mock.lastCall![0].share).toEqual({ latest: 3, shared: 1, shown: 3 })
+    expect(screen.getByRole("dialog", { name: "Present slides" })).toBe(dialog)
+    expect(within(dialog).getByText("1 / 2")).toBeInTheDocument()
+    expect(within(dialog).getByText("North")).toBeInTheDocument()
+    fireEvent.keyDown(dialog, { key: "Escape" })
+    expect(screen.getByRole("button", { name: "Slide 1" })).toHaveAttribute("aria-current", "true")
   })
 })

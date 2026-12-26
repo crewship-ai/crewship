@@ -31,6 +31,9 @@ func TestManualRunExpectedHashPinsReviewedRecipe(t *testing.T) {
 		h.Run(rr, req)
 		var response map[string]any
 		_ = json.Unmarshal(rr.Body.Bytes(), &response)
+		if (rr.Header().Get("Idempotency-Replayed") == "true") != (response["status"] == "DEDUPED") {
+			t.Errorf("replay header does not match status %v", response["status"])
+		}
 		return rr.Code, response
 	}
 	if status, _ := run(`{"expected_definition_hash":"`+first.DefinitionHash+`"}`, ""); status != http.StatusConflict {

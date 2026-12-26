@@ -207,3 +207,28 @@ describe("the Shared with the crew strip stays current", () => {
     await waitFor(() => expect(calls("/shared-files?")).toBe(2), later)
   })
 })
+
+it("checks a lost copy reply in the panel before another click can create a second file", async () => {
+  files = [{ id: "f1", path: "c1/scout/runs/run1/report.csv", rel_path: "report.csv", name: "report.csv", size: 1, place: "runs", actions: ["read"], versions: [] }]
+  const original = api.fetch.getMockImplementation()!
+  api.fetch.mockImplementation((url: string, init?: RequestInit) => {
+    if (url.includes("/files/move?")) return json({}, calls("/files/move?") === 1 ? 502 : 409)
+    if (url.includes("/download?")) return new Response("x")
+    if (url.includes("subdir=scout") && calls("/files/move?")) {
+      return json([{ path: "c1/scout/report.csv", name: "report.csv", size: 1, actions: ["read"] }])
+    }
+    return original(url, init)
+  })
+  panel()
+  const copy = async () => {
+    const source = '[data-path="c1/scout/runs/run1/report.csv"]'
+    await waitFor(() => expect(document.querySelector(source)).toBeTruthy())
+    fireEvent.contextMenu(document.querySelector(source)!)
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy to Scout’s home" }))
+  }
+  await copy()
+  expect(await screen.findByText(/report.csv is copied/)).toBeTruthy()
+  await copy()
+  await waitFor(() => expect(calls("/download?")).toBe(4))
+  expect(calls("/files/move?")).toBe(1)
+})

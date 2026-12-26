@@ -214,7 +214,7 @@ type Query struct {
 // Tools answers craft_tools: a compact, bounded list.
 func (s *Service) Tools(ctx context.Context, a Adapter, b Binding, q Query) (SearchResult, error) {
 	if q.Offset < 0 || (q.Tool != "" && q.Offset != 0) {
-		return SearchResult{}, Refuse(ReasonInvalid, nil)
+		return SearchResult{}, Refuse(ReasonInvalid, map[string]string{"problem": "offset is 0 or more, and is not used together with tool"})
 	}
 	c, err := s.Catalog(ctx, a, b)
 	if err != nil {
@@ -237,7 +237,7 @@ func (s *Service) Tools(ctx context.Context, a Adapter, b Binding, q Query) (Sea
 			if w, withheld := c.FindWithheld(q.Tool); withheld {
 				return SearchResult{}, useInstead(Refuse(ReasonNotSavable, map[string]string{"tool": q.Tool, "withheld": w.Withheld}), w)
 			}
-			return SearchResult{}, Refuse(ReasonUnknownTool, nil)
+			return SearchResult{}, c.unknownTool(q.Tool)
 		}
 		res.Total = 1
 		res.Tools = []Compact{compactTool(t)}
@@ -303,7 +303,7 @@ func callSHA(call Call) string {
 }
 
 func (s *Service) refused(ctx context.Context, b Binding, t Tool, call Call, r *Refusal) Outcome {
-	r = r.withSchema(t)
+	r = r.withSchema(t, call.Params)
 	out := Outcome{Status: StatusRefused, App: b.Document.App, PageID: b.Document.PageID, Tool: call.Tool, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Refusal: r}
 	if s.Auditor != nil && t.Name != "" {
 		_, _ = s.Auditor.Record(ctx, AuditRecord{At: s.now(), Binding: b, Tool: t.Name, Class: t.Class, Access: t.Access, RequestID: call.RequestID, BaseVersion: call.BaseVersion, Status: StatusRefused, Reason: r.Reason, ParamsSHA256: callSHA(call)})
@@ -330,7 +330,7 @@ func (s *Service) call(ctx context.Context, a Adapter, b Binding, call Call) Out
 		return s.refused(ctx, b, none, call, Refuse(ReasonTooLarge, nil))
 	}
 	if !json.Valid(call.Params) || call.Params[0] != '{' {
-		return s.refused(ctx, b, none, call, Refuse(ReasonInvalid, nil))
+		return s.refused(ctx, b, none, call, Refuse(ReasonInvalid, map[string]string{"problem": "params must be a JSON object"}))
 	}
 	c, err := s.Catalog(ctx, a, b)
 	if err != nil {
@@ -345,7 +345,7 @@ func (s *Service) call(ctx context.Context, a Adapter, b Binding, call Call) Out
 			}
 			return s.refused(ctx, b, w, call, useInstead(Refuse(reason, map[string]string{"withheld": w.Withheld}), w))
 		}
-		return s.refused(ctx, b, none, call, Refuse(ReasonUnknownTool, nil))
+		return s.refused(ctx, b, none, call, c.unknownTool(call.Tool))
 	}
 	if t.Access == AccessRead {
 		out := s.read(ctx, a, b, t, call)
@@ -452,7 +452,7 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 		if err != nil {
 			return s.refused(ctx, b, t, call, refusalOr(err, ReasonEngine))
 		}
-		out.Refusal = out.Refusal.withSchema(t)
+		out.Refusal = out.Refusal.withSchema(t, call.Params)
 		return out
 	}
 	if s.Store == nil || s.Leases == nil || s.Ledger == nil {
@@ -678,7 +678,7 @@ func (s *Service) Undo(ctx context.Context, a Adapter, b Binding, version int64,
 		return s.refused(ctx, b, t, call, Refuse(ReasonConsent, nil))
 	}
 	if !validRequestID(requestID) || version < 2 || s.Store == nil || s.Leases == nil || s.Ledger == nil {
-		return s.refused(ctx, b, t, call, Refuse(ReasonInvalid, nil))
+		return s.refused(ctx, b, t, call, Refuse(ReasonInvalid, map[string]string{"need": "version, a version you saved, and request_id"}))
 	}
 	before, ok, err := s.Ledger.AgentVersion(ctx, b, version)
 	if err != nil || !ok {

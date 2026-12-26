@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
@@ -79,6 +80,20 @@ describe("ChatV5Layout", () => {
 })
 
 describe("V5Composer", () => {
+  it("tells the toasts how tall it is, so on a phone they stay above it", () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(148)
+    const root = document.documentElement
+    const { unmount } = render(<V5Composer isStreaming={false}><textarea aria-label="Message" /></V5Composer>)
+    expect(root.style.getPropertyValue("--composer-h")).toBe("148px")
+    unmount()
+    expect(root.style.getPropertyValue("--composer-h")).toBe("")
+    height.mockRestore()
+    vi.unstubAllGlobals()
+    const lifts = [...readFileSync("app/globals.css", "utf8").matchAll(/^ +:root \{ --toast-lift: ([^;]+);/gm)].map((m) => m[1])
+    expect(lifts).toEqual([expect.stringContaining("var(--composer-h")])
+  })
+
   it("carries the footer with the model on the right", () => {
     render(<V5Composer agentName="Ledger" modelLabel="Sonnet 4.5" isStreaming={false}><textarea aria-label="Message" /></V5Composer>)
     expect(screen.getByTestId("v5-composer-footer")).toHaveTextContent("Ledger is AI and can make mistakes")

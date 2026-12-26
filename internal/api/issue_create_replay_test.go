@@ -164,3 +164,31 @@ func TestHumanInboxDisabledRejectsMarkedStartAndChannelWithoutMutation(t *testin
 		t.Fatalf("disabled explicit send was not fenced: %d %s", response.Code, response.Body.String())
 	}
 }
+
+func TestIssueFormLostCreateResponse(t *testing.T) {
+	h, user, ws, crew, _, _ := newTestIssueHandler(t)
+	call := func(title, key string) *httptest.ResponseRecorder {
+		req := withWorkspaceUser(httptest.NewRequest(http.MethodPost, "/issues", bytes.NewBufferString(`{"title":"`+title+`"}`)), user, ws, "OWNER")
+		req.SetPathValue("crewId", crew)
+		req.Header.Set("Idempotency-Key", key)
+		req.Header.Set("X-Crewship-Issue-Form", "1")
+		rr := httptest.NewRecorder()
+		h.Create(rr, req)
+		return rr
+	}
+	first := call("One task", "form-1")
+	retry := call("One task", "form-1")
+	if first.Code != 201 || retry.Code != 201 || first.Body.String() != retry.Body.String() || retry.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("first %d %s, retry %d %s", first.Code, first.Body, retry.Code, retry.Body)
+	}
+	if rr := call("Different task", "form-1"); rr.Code != 409 {
+		t.Fatalf("changed body: %d", rr.Code)
+	}
+	if rr := call("One task", "form-2"); rr.Code != 201 {
+		t.Fatalf("new request: %d", rr.Code)
+	}
+	var count int
+	if err := h.db.QueryRow("SELECT count(*) FROM missions").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("issues %d, error %v", count, err)
+	}
+}

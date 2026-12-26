@@ -23,8 +23,9 @@ const (
 	maxShowValues = 200
 )
 
-const arrangeSchema = `"sort":{"type":"object","additionalProperties":false,"required":["range","header","by"],"description":"Puts the rows of a list in order. In a call of its own, or with filter only.","properties":{"language":{"type":"string","enum":["cs","sk","en"],"description":"Language of the data for all text keys. Ask if unsure."},"range":{"type":"string","description":"The whole list with every column and without its total, such as A1:D20."},"header":{"type":"boolean","description":"true when the first row of range holds the headings, which stay. Look, do not guess."},"by":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"object","additionalProperties":false,"required":["column"],"properties":{"column":{"type":"string","description":"A letter, such as B."},"order":{"type":"string","enum":["asc","desc"]}}}}}},` +
-	`"filter":{"type":"object","additionalProperties":false,"description":"The sheet's filter from now on, in place of the one it has.","properties":{"range":{"type":"string","description":"The list with its row of headings."},"show":{"type":"array","description":"Hides every row whose cell in column holds none of values. Leave out to show all rows.","items":{"type":"object","additionalProperties":false,"required":["column","values"],"properties":{"column":{"type":"string"},"values":{"type":"array","description":"Texts exactly as in the cells, or whole numbers. null stands for empty cells."}}}},"delete":{"type":"boolean","description":"Takes the filter off and shows its rows."}}},`
+const sortSchema = `"sort":{"type":"object","additionalProperties":false,"required":["range","header","by"],"description":"Puts the rows of a list in order. In a call of its own, or with filter only.","properties":{"language":{"type":"string","enum":["cs","sk","en"],"description":"Language of the data for all text keys. Ask if unsure."},"range":{"type":"string","description":"The whole list with every column and without its total, such as A1:D20."},"header":{"type":"boolean","description":"true when the first row of range holds the headings, which stay. Look, do not guess."},"by":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"object","additionalProperties":false,"required":["column"],"properties":{"column":{"type":"string","description":"A letter, such as B."},"order":{"type":"string","enum":["asc","desc"]}}}}}},`
+
+const filterSchema = `"filter":{"type":"object","additionalProperties":false,"description":"The sheet's filter from now on, in place of the one it has.","properties":{"range":{"type":"string","description":"The list with its row of headings."},"show":{"type":"array","description":"Hides every row whose cell in column holds none of values. Leave out to show all rows.","items":{"type":"object","additionalProperties":false,"required":["column","values"],"properties":{"column":{"type":"string"},"values":{"type":"array","description":"Texts exactly as in the cells, or whole numbers. null stands for empty cells."}}}},"delete":{"type":"boolean","description":"Takes the filter off and shows its rows."}}},`
 
 // arrange reads the sort and the filter of a sheet's entry.
 func (p *parser) arrange(at string, in rawSheet) (arrangeEntry, error) {
@@ -215,11 +216,14 @@ func (p *planner) arrange() error {
 		}
 		p.do(ref, "sheet.activate", map[string]any{"sheet": t.name()})
 		if s != nil {
+			if at := o.FormulaIn(s.Area); p.inPlace && at != "" {
+				return problem(s.Ref, "%s holds a formula, and in a workbook from another program only a list without formulas can be sorted. If it is a total under the list, leave its row out of the range", at)
+			}
 			order, err := o.SortOrder(*s)
 			if err != nil {
 				return refused(s.Ref, err)
 			}
-			if s.Language != "" {
+			if s.Language != "" && !p.inPlace {
 				if err := p.languageSort(*o, *s, order); err != nil {
 					return err
 				}

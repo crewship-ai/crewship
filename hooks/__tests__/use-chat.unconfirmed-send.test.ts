@@ -62,7 +62,11 @@ const frame = (type: string, payload: Record<string, unknown>, chat = "chat-1") 
 const accept = (sent: Record<string, unknown>) => frame("message_queued", { item_id: `cq_${sent.content}`, position: 1, receipt_id: sent.receipt_id, client_message_id: sent.client_message_id })
 /** The server refused a send, or failed at something else and names none. */
 const refuse = (id?: unknown, message = "access denied") => act(() => transport.onMessage?.({ type: "error", channel: "session:chat-1", payload: { message, error: message, ...(id ? { client_message_id: id } : {}) } }))
-const echo = (content: string) => act(() => transport.onMessage?.({ type: "chat_event", channel: "session:chat-1", payload: { type: "user_message", content, metadata: { author_user_id: "user-1", message_id: "m-1" } } }))
+/** The server saved it; one that knows the ids names the send. */
+const echo = (content: string) => {
+  const id = transport.repeats ? sends().findLast((send) => content.startsWith(String(send.content)))?.client_message_id : undefined
+  act(() => transport.onMessage?.({ type: "chat_event", channel: "session:chat-1", payload: { type: "user_message", content, metadata: { author_user_id: "user-1", message_id: "m-1", ...(id ? { client_message_id: id } : {}) } } }))
+}
 function drop(page: Page, id = "chat-1") { transport.status = "disconnected"; page.rerender({ id }) }
 function restore(page: Page, id = "chat-1") { transport.status = "connected"; page.rerender({ id }) }
 /** The page is reloaded, or left for the login page and come back to. */
@@ -84,6 +88,20 @@ beforeEach(() => {
   transport.send.mockReset()
   transport.status = "connected"
   transport.repeats = true
+})
+
+describe("several messages that come back at once", () => {
+  it("say why once, not once each", () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.mocked(toast.warning).mockClear()
+    const page = open()
+    act(() => { page.result.current.sendMessage("Pay invoice 42"); page.result.current.queue.enqueue("Written behind it") })
+    page.unmount()
+    vi.setSystemTime(Date.now() + 3 * HOUR)
+    open()
+    expect(draft()).toBe("Pay invoice 42\n\nWritten behind it")
+    expect(vi.mocked(toast.warning).mock.calls.map(([text]) => text)).toEqual(["An earlier message was not confirmed as sent. It is back in the message box."])
+  })
 })
 
 describe("a message the server never confirmed", () => {
@@ -312,6 +330,92 @@ describe("Stop before the message is confirmed", () => {
   })
 })
 
+describe("words that come back while the browser cannot save the box", () => {
+  const records = () => [...disk.entries()].filter(([key]) => key.includes("unconfirmed")).map(([, value]) => JSON.parse(value) as { content: string; stopped?: boolean; returned?: boolean })
+  const boxFails = (fails: boolean) => vi.mocked(localStorage.setItem).mockImplementation((k, v) => {
+    if (fails && k === "crewship-composer") throw new DOMException("full", "QuotaExceededError")
+    disk.set(k, String(v))
+  })
+  const ways = {
+    "Stop offline": (page: Page) => { drop(page); transport.send.mockImplementation((f) => f?.type !== "cancel_message"); act(() => { page.result.current.stopGeneration() }) },
+    "a refusal": (_page: Page) => refuse(sends()[0].client_message_id),
+  }
+
+  it.each(Object.entries(ways))("after %s they are not lost when the page is closed", (_how, giveBack) => {
+    vi.useFakeTimers()
+    const page = open()
+    act(() => { page.result.current.sendMessage("Pay invoice 42") })
+    boxFails(true)
+    giveBack(page)
+    expect(draft()).toBe("Pay invoice 42")
+    expect(records()).toEqual([expect.objectContaining({ content: "Pay invoice 42", stopped: true })])
+    // Meanwhile neither this page nor another tab sends or returns it again.
+    restore(page)
+    const other = open()
+    askTabs()
+    expect(sends()).toHaveLength(1)
+    expect(draft()).toBe("Pay invoice 42")
+    // Closed: the box was only in memory, the words come back from the record.
+    page.unmount(); other.unmount()
+    boxFails(false)
+    act(() => useComposerStore.setState({ drafts: {} }))
+    open()
+    askTabs()
+    expect(draft()).toBe("Pay invoice 42")
+    expect(sends()).toHaveLength(1)
+    expect(records().filter((r) => !r.returned)).toEqual([])
+  })
+
+  it("nor when the box that sent them puts them back itself", async () => {
+    const key = composerDraftKey("user-1", "chat-1")
+    const page = open()
+    const box = {}
+    const close = noteOpenComposer(box, key)
+    const handed = noteComposerSends(key, box)
+    act(() => { page.result.current.sendMessage("Pay invoice 42") })
+    handed()
+    boxFails(true)
+    refuse(sends()[0].client_message_id)
+    expect(draft()).toBeUndefined()
+    act(() => useComposerStore.getState().setDraft(key, "Pay invoice 42"))
+    await act(async () => {})
+    expect(records()).toEqual([expect.objectContaining({ content: "Pay invoice 42", stopped: true })])
+    boxFails(false)
+    act(() => useComposerStore.getState().setDraft(key, "Pay invoice 42!"))
+    await act(async () => {})
+    expect(records().filter((r) => !r.returned)).toEqual([])
+    close()
+  })
+
+  it("the record goes once the box is saved, so it does not come back later", async () => {
+    const page = open()
+    act(() => { page.result.current.sendMessage("Pay invoice 42") })
+    boxFails(true)
+    ways["Stop offline"](page)
+    boxFails(false)
+    act(() => useComposerStore.getState().setDraft(composerDraftKey("user-1", "chat-1"), "Pay invoice 43"))
+    await act(async () => {})
+    expect(records().filter((r) => !r.returned)).toEqual([])
+    expect(draft()).toBe("Pay invoice 43")
+  })
+
+  it("the same words sent again keep a record of their own", async () => {
+    const page = open()
+    act(() => { page.result.current.sendMessage("Pay invoice 42") })
+    boxFails(true)
+    ways["Stop offline"](page)
+    boxFails(false)
+    transport.send.mockImplementation(() => true)
+    restore(page)
+    act(() => { page.result.current.sendMessage("Pay invoice 42"); useComposerStore.getState().clearDraft(composerDraftKey("user-1", "chat-1")) })
+    await act(async () => {})
+    expect(sends()).toHaveLength(2)
+    const [kept] = records()
+    expect(kept.content).toBe("Pay invoice 42")
+    expect(kept.returned || kept.stopped).toBeFalsy()
+  })
+})
+
 describe("records of chats nobody opens again", () => {
   const DAY = 24 * HOUR
   const records = () => [...disk.keys()].filter((k) => k.includes("unconfirmed"))
@@ -388,7 +492,8 @@ describe("the same chat in a second tab that connects while the first still wait
       expect(texts(a), order.join()).toEqual(["Pay invoice 42"])
       expect(b.result.current.isStreaming, order.join()).toBe(false)
       expect(a.result.current.isStreaming, order.join()).toBe(false)
-      expect([...disk.keys()].filter((k) => k.includes("unconfirmed"))).toEqual([])
+      // At most a trace of the id for the other tab, never the words.
+      expect([...disk.entries()].filter(([k]) => k.includes("unconfirmed")).map(([, v]) => JSON.parse(v)).filter((send) => !send.returned || send.content)).toEqual([])
       a.unmount(); b.unmount()
     }
   })
@@ -467,6 +572,8 @@ it("still retries within the page when the browser cannot store anything", () =>
   drop(page)
   restore(page)
   expect(sends()).toHaveLength(2)
+  // Until then this page keeps it, also for a chat opened after this one.
+  accept(sends()[0])
 })
 
 describe("two messages wait and one is refused", () => {
@@ -841,7 +948,7 @@ describe("Stop with the same chat in two tabs", () => {
     again(b)
     expect(sends()).toHaveLength(2)
     expect(draft()).toBeUndefined()
-    act(() => toA({ type: "chat_event", channel: "session:chat-1", payload: { type: "user_message", content: "Pay invoice 42", metadata: { author_user_id: "user-1", message_id: "m-1" } } }))
+    act(() => toA({ type: "chat_event", channel: "session:chat-1", payload: { type: "user_message", content: "Pay invoice 42", metadata: { author_user_id: "user-1", message_id: "m-1", client_message_id: sends()[0].client_message_id } } }))
     again(a)
     again(b)
     expect(sends()).toHaveLength(2)
@@ -937,6 +1044,67 @@ describe("what a returned message was about", () => {
   })
 })
 
+describe("a message another tab took over and settled", () => {
+  /** A wrote two; the second waits. B takes both over, and A does not hear the answers. */
+  function taken() {
+    vi.useFakeTimers()
+    const a = open()
+    act(() => { a.result.current.sendMessage("Pay invoice 42"); a.result.current.queue.enqueue("Written behind it") })
+    expect(sends()).toHaveLength(1)
+    const b = open()
+    return { a, b }
+  }
+  const traces = () => [...disk.entries()].filter(([key]) => key.includes("unconfirmed"))
+
+  it.each([false, true])("does not go out again from the first tab, server that recognises repeats: %s", (repeats) => {
+    const { a, b } = taken()
+    accept(sends().at(-1)!)
+    accept(sends().at(-1)!)
+    expect(sends().map((s) => s.content)).toEqual(["Pay invoice 42", "Pay invoice 42", "Written behind it"])
+    b.unmount()
+    drop(a)
+    transport.repeats = repeats
+    restore(a)
+    askTabs()
+    act(() => { vi.advanceTimersByTime(50_000) })
+    expect(sends()).toHaveLength(3)
+    expect(draft()).toBeUndefined()
+  })
+
+  it("leaves only its id behind, and not for good", () => {
+    const { b } = taken()
+    accept(sends().at(-1)!)
+    accept(sends().at(-1)!)
+    expect(traces()).toHaveLength(2)
+    expect(JSON.stringify(traces().map(([, value]) => value))).not.toMatch(/invoice|behind/)
+    b.unmount()
+    vi.setSystemTime(Date.now() + 31 * 24 * 60 * 60 * 1000)
+    open()
+    expect(traces()).toHaveLength(0)
+  })
+
+  it("one refused in the second tab comes back once", () => {
+    const { a } = taken()
+    refuse(sends().at(-1)!.client_message_id)
+    expect(draft()).toBe("Pay invoice 42")
+    drop(a)
+    transport.repeats = false
+    restore(a)
+    askTabs()
+    expect(sends().filter((s) => s.content === "Pay invoice 42")).toHaveLength(2)
+    expect(draft()).not.toMatch(/Pay invoice 42[^]*Pay invoice 42/)
+  })
+
+  it("the same words sent again on purpose do go out", () => {
+    const { b } = taken()
+    refuse(sends().at(-1)!.client_message_id)
+    accept(sends().at(-1)!)
+    act(() => { b.result.current.sendMessage("Pay invoice 42") })
+    expect(sends().at(-1)!.content).toBe("Pay invoice 42")
+    expect(sends()).toHaveLength(4)
+  })
+})
+
 describe("a server that does not recognise a repeat, after a rollback", () => {
   const checked = () => vi.mocked(toast.warning).mock.calls.filter(([text]) => String(text).includes("Check the chat before you send it again"))
   beforeEach(() => vi.mocked(toast.warning).mockClear())
@@ -971,6 +1139,50 @@ describe("a server that does not recognise a repeat, after a rollback", () => {
     expect(sends()).toHaveLength(1)
     expect(draft()).toBe("Pay invoice 42")
     back.unmount()
+  })
+
+  const unnamed = {
+    "a refusal": () => refuse(),
+    "an error": () => frame("chat_event", { type: "error", content: "failed to save message", metadata: {} }),
+    "a busy agent": () => frame("chat_event", { type: "agent_busy", content: "busy", metadata: {} }),
+  }
+  it.each(Object.entries(unnamed))("%s without an id gives back the only message, as such a server names none", (_what, fail) => {
+    transport.repeats = false
+    const page = open()
+    act(() => { page.result.current.sendMessage("Pay invoice 42") })
+    fail()
+    expect(draft()).toBe("Pay invoice 42")
+    expect(page.result.current.isStreaming).toBe(false)
+    moveTo(page, false)
+    expect(sends()).toHaveLength(1)
+    expect(draft()).toBe("Pay invoice 42")
+  })
+
+  it.each(Object.entries(unnamed))("%s without an id gives back none when it can be about something else", (_what, fail) => {
+    for (const other of ["another waits", "a queued one during a reply", "no answer to the ping yet", "already saved"] as const) {
+      disk.clear()
+      transport.send.mockReset()
+      useComposerStore.setState({ drafts: {} })
+      transport.repeats = other === "no answer to the ping yet" ? null : false
+      const page = open()
+      act(() => { page.result.current.sendMessage("first") })
+      if (other === "another waits") act(() => { page.result.current.queue.enqueue("second") })
+      if (other === "already saved" || other === "a queued one during a reply") echo("first")
+      if (other === "a queued one during a reply") act(() => { page.result.current.queue.enqueue("second") })
+      fail()
+      expect(draft(), other).toBeUndefined()
+      page.unmount()
+    }
+  })
+
+  it("a saved message without an id does not confirm the one that waits", () => {
+    transport.repeats = false
+    const page = open()
+    act(() => { page.result.current.sendMessage("Pay invoice 42") })
+    frame("chat_event", { type: "error", content: "no", metadata: { message_id: "m-other", status: "not_run" } })
+    expect(draft()).toBeUndefined()
+    moveTo(page, false)
+    expect(draft()).toBe("Pay invoice 42")
   })
 
   it("a second tab leaves alone what the first still handles", () => {
@@ -1016,5 +1228,179 @@ describe("a server that does not recognise a repeat, after a rollback", () => {
       expect(draft()).toBe(own ? undefined : "Pay invoice 42")
       page.unmount()
     }
+  })
+})
+
+describe("one person has the chat open in two tabs", () => {
+  const saved = (content: string, clientId?: unknown, id = "m-1") => frame("chat_event", { type: "user_message", content, metadata: { author_user_id: "user-1", message_id: id, ...(clientId ? { client_message_id: clientId } : {}) } })
+
+  it("a message sent from the other tab is shown once, as one's own, also when it is delivered again", () => {
+    const page = open()
+    saved("From the other tab", "other-tab-1")
+    saved("From the other tab", "other-tab-1")
+    expect(texts(page)).toEqual(["From the other tab"])
+    expect(page.result.current.turns[0]).toMatchObject({ id: "m-1" })
+    expect(page.result.current.turns[0].authorUserId).toBeUndefined()
+  })
+
+  it("a message sent from this tab is not shown again, also when it is delivered again after a reconnect", () => {
+    const page = open()
+    act(() => { page.result.current.sendMessage("Pay invoice 42") })
+    const id = sends()[0].client_message_id
+    saved("Pay invoice 42", id)
+    drop(page); restore(page)
+    saved("Pay invoice 42", id)
+    expect(texts(page)).toEqual(["Pay invoice 42"])
+    expect(sends()).toHaveLength(1)
+  })
+
+  it("the same words from both tabs are two messages, and only its own confirms the one sent here", () => {
+    const page = open()
+    act(() => { page.result.current.sendMessage("Yes") })
+    saved("Yes", "other-tab-1", "m-1")
+    expect(texts(page)).toEqual(["Yes", "Yes"])
+    drop(page); restore(page)
+    expect(sends()).toHaveLength(2)
+    saved("Yes", sends()[0].client_message_id, "m-2")
+    drop(page); restore(page)
+    expect(sends()).toHaveLength(2)
+    expect(texts(page)).toEqual(["Yes", "Yes"])
+  })
+
+  it("stays when a history read before it arrives after it, and goes when the next one still lacks it", () => {
+    const page = open()
+    act(() => page.result.current.loadHistory([]))
+    saved("From the other tab", "other-tab-1")
+    act(() => page.result.current.loadHistory([]))
+    expect(texts(page)).toEqual(["From the other tab"])
+    act(() => page.result.current.loadHistory([]))
+    expect(texts(page)).toEqual([])
+  })
+
+  it.each(["before", "after"])("is shown once when the history that has it is read %s it arrives", (order) => {
+    const page = open()
+    const read = () => act(() => page.result.current.loadHistory([{ id: "m-1", role: "user", content: "From the other tab", timestamp: new Date() }]))
+    if (order === "before") read()
+    saved("From the other tab", "other-tab-1")
+    if (order === "after") read()
+    saved("From the other tab", "other-tab-1")
+    expect(texts(page)).toEqual(["From the other tab"])
+  })
+
+  it("leaves the words that wait to be sent here alone", () => {
+    const page = open()
+    act(() => useComposerStore.getState().setDraft(composerDraftKey("user-1", "chat-1"), "Not sent yet"))
+    act(() => { page.result.current.sendMessage("Mine") })
+    saved("From the other tab", "other-tab-1")
+    expect(texts(page)).toEqual(["Mine", "From the other tab"])
+    expect(draft()).toBe("Not sent yet")
+    drop(page); restore(page)
+    expect(sends().map((s) => s.content)).toEqual(["Mine", "Mine"])
+    expect(sends()[1].client_message_id).toBe(sends()[0].client_message_id)
+  })
+
+  it("a message from the queue of the other tab is shown, and does not confirm the same words waiting here", () => {
+    const page = open()
+    act(() => { page.result.current.sendMessage("Yes") })
+    frame("chat_event", { type: "user_message", content: "Yes", metadata: { author_user_id: "user-1", message_id: "m-1", queue_item_id: "cq_1", client_message_id: "other-tab-1" } })
+    expect(texts(page)).toEqual(["Yes", "Yes"])
+    drop(page); restore(page)
+    expect(sends()).toHaveLength(2)
+    expect(sends()[1].client_message_id).toBe(sends()[0].client_message_id)
+  })
+
+  const item = (id: string, content: string) => ({ id, chat_id: "chat-1", user_id: "user-1", content, attachments: [], position: 1, state: "queued", created_at: "2026-12-26T10:00:00Z" })
+  const queueHolds = (...items: ReturnType<typeof item>[]) => frame("queue_updated", { chat_id: "chat-1", paused: false, credential_waits: [], items })
+  const ran = (content: string, clientId?: unknown, id = "m-1") => frame("chat_event", { type: "user_message", content, metadata: { author_user_id: "user-1", message_id: id, queue_item_id: `cq_${content}`, ...(clientId ? { client_message_id: clientId } : {}) } })
+
+  it.each([["sent to a busy agent", "run by itself"], ["sent to a busy agent", "sent now"], ["put in the queue", "run by itself"], ["put in the queue", "sent now"]])("one's own message %s and %s is shown once, and leaves the queue", (how, start) => {
+    const page = open()
+    act(() => page.result.current.loadHistory([]))
+    act(() => { if (how === "put in the queue") page.result.current.queue.enqueue("Yes"); else page.result.current.sendMessage("Yes") })
+    const [sent] = sends()
+    queueHolds(item("cq_Yes", "Yes"))
+    accept(sent)
+    expect(texts(page)).toEqual([])
+    expect(page.result.current.queue.state.items).toHaveLength(1)
+    if (start === "sent now") act(() => { page.result.current.queue.sendNow("cq_Yes") })
+    // As the server sends them: the run begins, then its message, both numbered.
+    const live = (seq: number, type: string, content: string, metadata: Record<string, unknown> = {}) => act(() => transport.onMessage?.({ type: "chat_event", channel: "session:chat-1", seq, payload: { type, content, metadata } }))
+    const meta = { author_user_id: "user-1", message_id: "m-1", queue_item_id: "cq_Yes", client_message_id: sent.client_message_id }
+    queueHolds()
+    act(() => transport.onMessage?.({ type: "run_begin", channel: "session:chat-1", seq: 1, payload: { from_seq: 0 } }))
+    live(2, "user_message", "Yes", meta)
+    expect(texts(page)).toEqual(["Yes"])
+    live(2, "user_message", "Yes", meta)
+    live(3, "text", "Done.")
+    live(4, "done", "")
+    expect(page.result.current.turns.map((turn) => turn.role)).toEqual(["user", "assistant"])
+    expect(page.result.current.queue.state.items).toEqual([])
+    act(() => page.result.current.loadHistory([{ id: "m-1", role: "user", content: "Yes", timestamp: new Date() }]))
+    expect(texts(page)).toEqual(["Yes"])
+    drop(page); restore(page)
+    expect(sends()).toHaveLength(1)
+    expect(draft()).toBeUndefined()
+  })
+
+  it("the place in the queue goes with the message, also when the queue was not told again", () => {
+    const page = open()
+    act(() => { page.result.current.queue.enqueue("Yes") })
+    queueHolds(item("cq_Yes", "Yes"), item("cq_Next", "Next"))
+    accept(sends()[0])
+    ran("Yes", sends()[0].client_message_id)
+    expect(page.result.current.queue.state.items.map((i) => i.id)).toEqual(["cq_Next"])
+  })
+
+  it("one that ran from the queue before this tab heard it was queued is confirmed, and shown once", () => {
+    const page = open()
+    act(() => { page.result.current.sendMessage("On screen"); page.result.current.queue.enqueue("Behind it") })
+    const [first] = sends()
+    ran("On screen", first.client_message_id)
+    expect(texts(page)).toEqual(["On screen"])
+    restore(page)
+    const second = sends().find((send) => send.content === "Behind it")!
+    ran("Behind it", second.client_message_id, "m-2")
+    expect(texts(page)).toEqual(["On screen", "Behind it"])
+    const before = sends().length
+    drop(page); restore(page)
+    expect(sends()).toHaveLength(before)
+  })
+
+  it.each([["knows the ids", true], ["is older", false], ["has not said", null]])("a message from the queue that names no send confirms nothing by its words (the server %s)", (_, repeats) => {
+    transport.repeats = repeats as boolean
+    const page = open()
+    act(() => { page.result.current.sendMessage("Yes") })
+    ran("Yes")
+    ran("Yes")
+    // The one from the queue is another message, and both are shown.
+    expect(texts(page)).toEqual(["Yes", "Yes"])
+    expect(page.result.current.isStreaming).toBe(true)
+    drop(page)
+    transport.repeats = true
+    restore(page)
+    // Still waiting: sent again under its id, or given back to the box.
+    expect(sends().length === 2 ? sends()[1].client_message_id === sends()[0].client_message_id : draft() === "Yes").toBe(true)
+  })
+
+  it.each(["on screen", "in the queue", "after a reload"])("a message that names no send does not confirm the same words waiting here (%s)", (how) => {
+    let page = open()
+    act(() => { if (how === "in the queue") page.result.current.queue.enqueue("Yes"); else page.result.current.sendMessage("Yes") })
+    if (how === "after a reload") { drop(page); page = reload(page); restore(page) }
+    const before = sends().length
+    saved("Yes")
+    drop(page); restore(page)
+    expect(sends()).toHaveLength(before + 1)
+    expect(new Set(sends().map((send) => send.client_message_id)).size).toBe(1)
+  })
+
+  it("an older server that names no send confirms by the words and shows nothing twice", () => {
+    transport.repeats = false
+    const page = open()
+    act(() => { page.result.current.sendMessage("Pay invoice 42") })
+    saved("Pay invoice 42")
+    expect(texts(page)).toEqual(["Pay invoice 42"])
+    drop(page); restore(page)
+    expect(sends()).toHaveLength(1)
+    expect(draft()).toBeUndefined()
   })
 })

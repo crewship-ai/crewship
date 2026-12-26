@@ -187,11 +187,10 @@ func TestReplaceSaysWhatItLeftAlone(t *testing.T) {
 		saved  bool
 		want   []string
 	}{
-		"no such characters": {`{"replaced":0,"skipped":1,"skipped_by":{"missing_glyphs":1}}`, false, []string{"text_edit can write them"}},
-		"not on the page":    {`{"replaced":0,"skipped":0,"skipped_by":{}}`, false, []string{"No text on these pages matches"}},
-		"the same text":      {`{"replaced":1,"skipped":0,"skipped_by":{}}`, false, nil},
-		"some of them":       {`{"replaced":2,"skipped":4,"skipped_by":{"not_editable":3,"new_reason":1}}`, true, []string{"Not replaced (3): it is outside", "Not replaced (1): PdfCraft gave no reason"}},
-		"all of them":        {`{"replaced":2,"skipped":0,"skipped_by":{}}`, true, nil},
+		"not on the page": {`{"replaced":0,"skipped":0,"skipped_by":{}}`, false, []string{"No text on these pages matches"}},
+		"the same text":   {`{"replaced":1,"skipped":0,"skipped_by":{}}`, false, nil},
+		"some of them":    {`{"replaced":2,"skipped":4,"skipped_by":{"not_editable":3,"new_reason":1}}`, true, []string{"Not replaced (3): it is outside", "Not replaced (1): PdfCraft gave no reason"}},
+		"all of them":     {`{"replaced":2,"skipped":0,"skipped_by":{}}`, true, nil},
 	} {
 		_, st, _, _, _ := craftagenttest.Service("pdfcraft", base)
 		out := base
@@ -210,6 +209,53 @@ func TestReplaceSaysWhatItLeftAlone(t *testing.T) {
 			if !strings.Contains(cand.Warnings[i], w) {
 				t.Errorf("%s: %q", name, cand.Warnings[i])
 			}
+		}
+	}
+}
+
+// A font without č left the text as it was, and the agent wrote "Kc". The
+// refusal names the character, saves nothing and says what to do.
+func TestReplaceNamesTheCharactersTheFontLacks(t *testing.T) {
+	base := fixture(t, "invoice.pdf")
+	for name, c := range map[string]struct {
+		replace, lacks string // lacks: what the font of the PDF has not
+		detail         string
+		out            []byte
+	}{
+		"one":                  {"52 000 Kč", "č", `{"missing":["č"],"problem":"missing_characters"}`, nil},
+		"two, one of them new": {"Kč ř ř", "čř", `{"missing":["č","ř"],"problem":"missing_characters"}`, nil},
+		"some matches could":   {"Kč", "č", `{"missing":["č"],"problem":"missing_characters"}`, fixture(t, "invoice-page-deleted.pdf")},
+		"not told":             {"Kč", "", `{"missing_among":["č"],"problem":"missing_characters"}`, nil},
+	} {
+		_, st, _, _, _ := craftagenttest.Service("pdfcraft", base)
+		opened := 0
+		e := &scripted{tools: engineTools(), out: c.out, results: map[string]string{"sign_list": `{"signatures":[]}`, "doc_save": `{"incremental":true}`}}
+		e.answer = func(tool string, args map[string]any) string {
+			switch tool {
+			case "js_enabled":
+				opened = 0
+			case "doc_open":
+				opened++
+			case "text_replace":
+				if args["doc"] != float64(opened) || args["find"] != "Kc" {
+					t.Errorf("%s: asks %v in document %d", name, args, opened)
+				}
+				if with, _ := args["replace"].(string); with == c.replace || strings.Contains(c.lacks, with) {
+					return `{"replaced":0,"skipped":1,"skipped_by":{"missing_glyphs":1}}`
+				}
+				return `{"replaced":1,"skipped":0,"skipped_by":{}}`
+			}
+			return ""
+		}
+		params, _ := json.Marshal(map[string]any{"find": "Kc", "replace": c.replace})
+		_, err := adapterOver(e, st).Write(t.Context(), pdfBinding(true, 1).Document, craftagent.Call{Tool: "text_replace", Params: params}, base)
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		r := craftagent.AsRefusal(err)
+		if got, _ := json.Marshal(r.Detail); r.Reason != craftagent.ReasonInvalid || string(got) != c.detail || !strings.Contains(r.Hint, "text_edit") || !strings.Contains(r.Hint, "tell the person") {
+			t.Errorf("%s: %s %+v", name, got, r)
 		}
 	}
 }

@@ -211,6 +211,7 @@ func TestOneTimeStartReplaysOnlyTheCallersReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var replay string
 	start := func(key string, want int) map[string]any {
 		t.Helper()
 		body := `{"fire_at":"` + now.Add(time.Hour).UTC().Format(time.RFC3339) + `"}`
@@ -222,6 +223,7 @@ func TestOneTimeStartReplaysOnlyTheCallersReceipt(t *testing.T) {
 		if rr.Code != want {
 			t.Fatalf("start: %d %s", rr.Code, rr.Body)
 		}
+		replay = rr.Header().Get("Idempotency-Replayed")
 		var receipt map[string]any
 		if err := json.Unmarshal(rr.Body.Bytes(), &receipt); err != nil {
 			t.Fatal(err)
@@ -229,7 +231,13 @@ func TestOneTimeStartReplaysOnlyTheCallersReceipt(t *testing.T) {
 		return receipt
 	}
 	first := start("one", 202)
+	if replay != "" {
+		t.Fatal("new start marked as replay")
+	}
 	again := start("one", 202)
+	if replay != "true" {
+		t.Error("missing replay header")
+	}
 	if first["pending_id"] == nil || !reflect.DeepEqual(first, again) || again["queued"] != nil {
 		t.Fatalf("receipts differ: %v / %v", first, again)
 	}

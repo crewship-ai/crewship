@@ -20,12 +20,27 @@ export interface ConfirmRequest {
   confirmLabel: string
   cancelLabel?: string
   destructive?: boolean
+  /**
+   * A newer question with the same key takes the place of the older one, which
+   * is answered "no". Only for callers whose "no" changes nothing: a person who
+   * presses Back twice is asked once, about the last press. It names what the
+   * question is about: one about another editor must not be replaced.
+   */
+  replaceKey?: string
+  /** Withdraws the question (answered "no") when what it is about is gone. */
+  signal?: AbortSignal
 }
 
-type Pending = ConfirmRequest & { resolve: (ok: boolean) => void }
+type Pending = ConfirmRequest & { answer: (ok: boolean) => void }
+
+/** Between two questions, so that a double click does not answer the next one. */
+export const NEXT_QUESTION_MS = 300
 
 let hosts = 0
+let waiting: Pending[] = []
 let current: Pending | null = null
+let answeredAt = -Infinity
+let timer: ReturnType<typeof setTimeout> | undefined
 const listeners = new Set<() => void>()
 
 function emit() {
@@ -36,21 +51,65 @@ export function confirmHostMounted(): boolean {
   return hosts > 0
 }
 
-/** Shows the question in the mounted host. A newer question answers the older one with "no". */
+/**
+ * Shows the question in the mounted host. Questions are asked one at a time, in
+ * order: a "no" nobody said would drop a save or leave a file as it was.
+ */
 export function askConfirm(request: ConfirmRequest): Promise<boolean> {
   return new Promise((resolve) => {
-    current?.resolve(false)
-    current = { ...request, resolve }
-    emit()
+    if (request.signal?.aborted) return resolve(false)
+    const withdraw = () => settle(asked, false)
+    const asked: Pending = { ...request, answer: (ok) => { request.signal?.removeEventListener("abort", withdraw); resolve(ok) } }
+    request.signal?.addEventListener("abort", withdraw, { once: true })
+    const at = request.replaceKey === undefined ? -1 : waiting.findIndex((p) => p.replaceKey === request.replaceKey)
+    if (at < 0) waiting = [...waiting, asked]
+    else {
+      const older = waiting[at]
+      waiting = waiting.map((p) => p === older ? asked : p)
+      if (current === older) current = asked
+      older.answer(false)
+    }
+    showNext()
+    if (hosts === 0) queueMicrotask(dropIfNobody)
   })
 }
 
-function settle(ok: boolean) {
-  const p = current
+function showNext() {
+  clearTimeout(timer)
+  const wait = answeredAt + NEXT_QUESTION_MS - performance.now()
+  if (!current && waiting.length) {
+    if (wait > 0) timer = setTimeout(showNext, wait)
+    else current = waiting[0]
+  }
+  emit()
+}
+
+/** Answers this question only; one that is already answered stays so. */
+function settle(p: Pending, ok: boolean) {
+  if (!waiting.includes(p)) return
+  waiting = waiting.filter((other) => other !== p)
+  if (current === p) {
+    current = null
+    answeredAt = performance.now()
+  }
+  showNext()
+  p.answer(ok)
+}
+
+/**
+ * Nobody can answer any more: every question is answered "no", so that no
+ * caller waits forever and no old question shows up in a later host.
+ */
+function dropAll() {
+  clearTimeout(timer)
+  const left = waiting
+  waiting = []
   current = null
   emit()
-  p?.resolve(ok)
+  for (const p of left) p.answer(false)
 }
+
+const dropIfNobody = () => { if (hosts === 0) dropAll() }
 
 export function ConfirmHost() {
   const pending = React.useSyncExternalStore(
@@ -65,13 +124,17 @@ export function ConfirmHost() {
     hosts += 1
     return () => {
       hosts -= 1
+      // Not at once: StrictMode, or a shell drawn anew, mounts it again right away.
+      queueMicrotask(dropIfNobody)
     }
   }, [])
   return (
     <ConfirmDialog
       open={pending != null}
       onOpenChange={(open) => {
-        if (!open && current) settle(false)
+        // The dialog also reports its close after a confirm: by then another
+        // question may be up, and this is not its answer.
+        if (!open && pending) settle(pending, false)
       }}
       title={pending?.title ?? ""}
       description={pending?.description}
@@ -79,7 +142,7 @@ export function ConfirmHost() {
       confirmLabel={pending?.confirmLabel ?? "OK"}
       cancelLabel={pending?.cancelLabel}
       destructive={pending?.destructive}
-      onConfirm={() => settle(true)}
+      onConfirm={() => { if (pending) settle(pending, true) }}
     />
   )
 }

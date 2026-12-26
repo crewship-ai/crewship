@@ -1110,6 +1110,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// Lets every client replace the queued chip with this message.
 			metadata["queue_item_id"] = msgOpt.QueuedItemID
 		}
+		if msgOpt.ClientMessageID != "" {
+			// Tells the sender's tab its own message from one the same person
+			// sent in another tab, which has to show there.
+			metadata["client_message_id"] = msgOpt.ClientMessageID
+		}
 		if instructionOnly {
 			metadata[NativeCraftInstructionMetadataKey] = true
 		}

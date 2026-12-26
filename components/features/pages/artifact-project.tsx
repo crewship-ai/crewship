@@ -20,6 +20,7 @@ import { ArtifactInteractivePreview } from "@/components/features/chat/artifact-
 import { missingInteractiveRuntime } from "@/lib/pages/interactive-artifact"
 import { ArtifactDashboardPreview } from "@/components/features/chat/artifact-context/viewer/artifact-dashboard-preview"
 import { checkApp, isAppKit } from "@/lib/pages/app-kit/check"
+import { AppVersions } from "@/components/features/app-kit/app-versions"
 import { accessTo } from "@/components/features/app-kit/context"
 import { artifactSlidesMode } from "@/lib/pages/artifact-slides"
 import { ArtifactSlidesPreview } from "@/components/features/chat/artifact-context/viewer/artifact-slides-preview"
@@ -67,6 +68,9 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
  const readDenied = readDeniedScope === pageScope
  const [screenPath, setScreenPath] = useState("")
  const [sharing, setSharing] = useState(false)
+ const [kept, setKept] = useState<number | null>(null)
+ const inView = kept ?? data?.manifest?.version
+ useEffect(() => { setSharing(false) }, [inView])
  const [selection, setSelection] = useState<{scope:string; selecting:boolean; anchor?:ArtifactAnchor}>()
  const draftKey = artifactDraftKey("artifact-comment", human, workspaceId, !query.isError && !readDenied ? data?.page_id : undefined)
  const [draftState, setDraftState] = useState<{key:string;text:string;unsaved?:boolean;copies?:CommentCopies} | null>(null)
@@ -243,6 +247,8 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
  if (hosted && version !== undefined && manifest?.version !== version) return <p role="alert" className="p-4">The requested version is unavailable. Reload to check this version.</p>
  const mutationError = restore.error ?? share.error ?? comment.error
  const viewedVersion = version ?? manifest?.version ?? data.latest_version
+ // Only what is on screen, never a version that still waits behind it.
+ const shareVersion = kept ?? viewedVersion
  const selectVersion = (value: number) => { setVersion(value); setAnchor(undefined); setSelecting(false) }
  const saveSource=()=>{
   const submitted=activeSource
@@ -286,9 +292,9 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
    {!data.can_write && <span className="text-sm text-muted-foreground">Read only</span>}
    <label className="flex items-center gap-2 text-sm">Version<select aria-label="Version" className="rounded border bg-background p-2 coarse:min-h-[44px]" value={viewedVersion} onChange={event => selectVersion(Number(event.target.value))}>{data.versions.map(item => <option key={item.version} value={item.version}>Version {item.version}{item.version === data.shared_version ? " · shared" : ""}</option>)}</select></label>
    {changes && data.can_write === true && data.can_restore === true && <Button variant="outline" disabled={restore.isPending} onClick={() => restore.mutate({ version: viewedVersion, base_version: data.latest_version }, { onSuccess: () => { setVersion(undefined); setAnchor(undefined) } })}>Restore version {viewedVersion}</Button>}{changes && data.can_write === true && data.can_share === true && <Popover open={sharing} onOpenChange={setSharing}>
-    <PopoverTrigger asChild><Button variant="outline" disabled={share.isPending}>Share version {viewedVersion}</Button></PopoverTrigger>
-    <PopoverContent align="end" className="w-72"><ShareVersionConfirm key={viewedVersion} workspaceId={workspaceId} slug={`@${data.page_id}`} version={viewedVersion} pending={share.isPending} onCancel={() => setSharing(false)}
-     onShare={() => { setSharing(false); share.mutate({ version: viewedVersion, base_version: data.latest_version }) }} /></PopoverContent>
+    <PopoverTrigger asChild><Button variant="outline" disabled={share.isPending}>Share version {shareVersion}</Button></PopoverTrigger>
+    <PopoverContent align="end" className="w-72"><ShareVersionConfirm key={shareVersion} workspaceId={workspaceId} slug={`@${data.page_id}`} version={shareVersion} pending={share.isPending} onCancel={() => setSharing(false)}
+     onShare={() => { setSharing(false); share.mutate({ version: shareVersion, base_version: data.latest_version }) }} /></PopoverContent>
    </Popover>}
   </header>
   {changes && data.can_write && <div className="border-b px-4 py-2 text-xs text-muted-foreground" role="status">Storage: {data.quota.used_bytes.toLocaleString()} / {data.quota.limit_bytes.toLocaleString()} bytes. All versions retained; history is never deleted automatically.{data.quota.warning && <strong className="ml-2 text-destructive">Storage is nearly full. Existing versions remain safe.</strong>}</div>}
@@ -324,17 +330,17 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
   <div className="flex min-h-0 flex-1 flex-col md:flex-row">
    <section aria-label="Project screens" className="flex min-h-0 flex-1 flex-col">
     <nav aria-label="Screens" className="flex flex-wrap gap-2 border-b p-3">{!appKit && !slidesMode && manifest?.files.filter(file => file.media_type === "text/html" || /\.html?$/.test(file.path)).map(file => <Button key={file.path} variant={file.path === path ? "secondary" : "ghost"} onClick={() => { setScreenPath(file.path); setAnchor(undefined) }}>{file.path}</Button>)}{canComment && !appKit && slidesMode !== "unsupported" && <Button className="ml-auto" variant={selecting ? "secondary" : "outline"} aria-pressed={selecting} onClick={() => setSelecting(!selecting)}>{selecting ? "Cancel selection" : "Select an element"}</Button>}</nav>
-    {sourceError?.scope===sourceScope&&sourceError.hidePreview ? <p role="alert">Project preview is unavailable. Reload to confirm access.</p> : appKit && manifest ? <div className="relative min-h-72 flex-1"><AppKitView check={appKit} pageId={data.page_id} files={manifest.files} source={{ workspaceId, slug: "@" + data.page_id, version: manifest.version, files: data.attached_files, onRefused: () => void query.refetch() }} screen={screenPath} onScreen={setScreenPath} access={accessTo(changes && writable, manifest.version, data.latest_version, data.shared_version)} onChanged={() => void query.refetch()} sharing={{ version: data.shared_version, ...(changes && writable && data.can_share === true && { ask: () => setSharing(true) }) }} /></div>
+    {sourceError?.scope===sourceScope&&sourceError.hidePreview ? <p role="alert">Project preview is unavailable. Reload to confirm access.</p> : appKit && manifest ? <div className="relative min-h-72 flex-1"><AppVersions onKept={setKept} view={AppKitView} latest={manifest.version === data.latest_version} check={appKit} pageId={data.page_id} files={manifest.files} source={{ workspaceId, slug: "@" + data.page_id, version: manifest.version, files: data.attached_files, onRefused: () => void query.refetch() }} screen={screenPath} onScreen={setScreenPath} access={accessTo(changes && writable, manifest.version, data.latest_version, data.shared_version)} onChanged={() => void query.refetch()} sharing={{ version: data.shared_version, ...(changes && writable && data.can_share === true && { ask: () => setSharing(true) }) }} /></div>
      : slidesMode === "unsupported" ? <p role="alert" className="p-4">This Slides format is unsupported.</p>
-     : slidesMode === "slides" && manifest ? <ArtifactSlidesPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} artifactKind={data.artifact_kind} path={screenPath} title="Artifact preview" selectMode={selecting && canComment}
+     : slidesMode === "slides" && manifest ? <ArtifactSlidesPreview onKept={setKept} workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} artifactKind={data.artifact_kind} path={screenPath} title="Artifact preview" selectMode={selecting && canComment}
        className="min-h-72 flex-1" onSelect={selection => { if (!canComment || !selecting) return; setAnchor({ version: manifest.version, path, ...selection }); setSelecting(false) }} onNavigate={next => { setScreenPath(next); setAnchor(undefined) }} />
      : unavailable ? <p role="alert" className="p-4 text-sm">{unavailable}</p>
      : runtime && manifest
-     ? <ArtifactInteractivePreview key={JSON.stringify([initialVersion, version, writable])} workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview"
+     ? <ArtifactInteractivePreview onKept={setKept} key={JSON.stringify([initialVersion, version, writable])} latest={manifest.version === data.latest_version} workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview"
        runtime={runtime} canWrite={changes && writable && manifest.version === data.latest_version}
        rememberViewerPrefs={runtime.viewer_filters === true && manifest.version === data.latest_version} />
      : manifest?.files.some(file => file.path === "dashboard.json")
-     ? <ArtifactDashboardPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview" selectMode={selecting && canComment}
+     ? <ArtifactDashboardPreview onKept={setKept} workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview" selectMode={selecting && canComment}
        className="min-h-72 flex-1" onSelect={selection => { if (!canComment || !selecting) return; setAnchor({ version: manifest.version, path, ...selection }); setSelecting(false) }} onNavigate={next => { setScreenPath(next); setAnchor(undefined) }} />
      // The same frame the App itself opens in, so the preview here cannot look different.
      : manifest && <div className="relative flex min-h-72 flex-1 flex-col"><ArtifactPreviewFrame key={manifest.version} title="Artifact preview" html={manifest.files.find(file => file.path === path)?.content ?? ""} files={manifest.files} screens={screensOf(manifest)} path={path}

@@ -72,3 +72,14 @@ it("says what stops working before it removes the address", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Remove address" }))
   await waitFor(() => expect(writes()).toEqual([["DELETE", null]]))
 })
+
+it("checks the short address after an uncertain change", async () => {
+  serve(NONE)
+  write = () => Response.json({}, { status: 502 })
+  mount()
+  fireEvent.change(await field(), { target: { value: "sales" } })
+  fireEvent.click(screen.getByRole("button", { name: "Save address" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(/couldn’t confirm/i)
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(writes()).toHaveLength(1)
+})

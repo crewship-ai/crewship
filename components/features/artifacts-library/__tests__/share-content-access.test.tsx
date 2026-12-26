@@ -51,3 +51,13 @@ it.each([
   mount()
   expect(await screen.findByText(said)).toBeInTheDocument()
 })
+
+it("checks current access after losing the removal reply", async () => {
+  request.mockResolvedValueOnce(Response.json({ can_allow: true, agents: [FLORA], ended: [] }))
+    .mockRejectedValueOnce(new TypeError("offline"))
+    .mockResolvedValueOnce(Response.json(ended("withdrawn")))
+  mount()
+  fireEvent.click(await screen.findByRole("button", { name: "Stop Flora" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(/couldn’t confirm/i)
+  expect(await screen.findByText("Removed.")).toBeInTheDocument()
+})

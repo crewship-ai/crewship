@@ -364,7 +364,8 @@ describe("the document stream's agent events in a Craft file editor", () => {
     expect(first.isConnected).toBe(false)
     const opened = port.postMessage.mock.calls.map(c => c[0] as { type: string; bytes?: ArrayBuffer }).filter(x => x.type === "open")
     expect(new Uint8Array(opened.at(-1)!.bytes!)).toEqual(new Uint8Array([49]))
-    expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("Showing the agent's version 2")
+    expect(screen.queryByTestId("craft-agent-version-note")).toBeNull()
+    expect(screen.getByTestId("agent-line")).toHaveTextContent("The agent stretched objects.")
     expect(statuses.at(-1)).toMatchObject({ version: "2", savedVersion: "2" })
   })
 

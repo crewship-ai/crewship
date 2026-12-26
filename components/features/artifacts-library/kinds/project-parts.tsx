@@ -25,7 +25,7 @@ export interface KindReport {
 
 /** The versions Share offers, or nothing when the server does not let this person share. */
 export const shareState = ({ canWrite, data, version }: ArtifactViewerParts): ShareVersionState | undefined =>
-  canWrite && data.can_share === true ? { latest: version.latest, shared: version.shared, shown: version.shown } : undefined
+  canWrite && data.can_share === true ? { latest: version.latest, shared: version.shared, shown: version.kept ?? version.shown, waiting: version.kept !== null } : undefined
 
 /** Reports to the detail while mounted and clears the report when the body leaves. */
 export function useKindReport(onReport: ((report: KindReport | null) => void) | undefined, report: KindReport) {

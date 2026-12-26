@@ -1,6 +1,7 @@
 "use client"
 
-import { type ComposerToken, hasOpenComposer, isComposerOpen, sendingComposer } from "@/lib/open-composers"
+import { type ComposerToken, hasOpenComposer, isComposerOpen, onComposerClosed, sendingComposer } from "@/lib/open-composers"
+import { splitAttachmentBlock } from "@/lib/attachment-message"
 import { activitySchema, checkpointSchema, outputSchema, parseChatEvent, safeThinking, terminalTurn, type CanonicalPartFields, type ChatEvent, type TurnCheckpoint, type TurnState } from "@/lib/chat-event-contract"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -19,8 +20,8 @@ import { ARTIFACT_CREW_NOT_ALLOWED, BUSY_NOT_SENT_MESSAGE, SEND_REFUSED, SEND_RE
 import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } from "@/lib/chat-not-run"
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
-import { ANSWER_WAIT_MS, answers, createUnconfirmedSends, MAX_RESEND_AGE_MS, RESEND_WINDOW_MS, type UnconfirmedSend, type UnconfirmedSends } from "@/lib/unconfirmed-sends"
-import { composerDraftKey, useComposerStore } from "@/stores/composer-store"
+import { ANSWER_WAIT_MS, answers, createUnconfirmedSends, MAX_RESEND_AGE_MS, RESEND_WINDOW_MS, type OtherCopy, type UnconfirmedSend, type UnconfirmedSends } from "@/lib/unconfirmed-sends"
+import { composerDraftKey, holdDraft, isDraftSaved, releaseDraft, useComposerStore } from "@/stores/composer-store"
 import { isNewerRevision, isStaleRevision, parseChatRunState, stopRestrictedRun, type ChatRunState, type ChatRunStatus } from "@/lib/chat-run-state"
 import { parseMessageQueued, parseMessageAccepted, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, CHAT_V5_SEND_OPT_INS, type ChatQueueState, type ModelRetry, CONTEXT_REPORT_EVENT, parseContextReport, type ContextReport, answerAgain, editLastMessage, newIdempotencyKey, createClientMessageIds, type ClientMessageIds, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
 
@@ -96,15 +97,66 @@ async function savedTail(sessionId: string, workspaceId: string | undefined | nu
   return last ? { id: last.id, revision: read?.kind === "ok" ? read.revision : undefined } : null
 }
 
-/** Puts a message that did not go out back in this chat's box, below anything written since. */
-function returnToBox(userId: string | undefined, sessionId: string, content: string) {
-  if (!userId) return
+/** Puts a message that did not go out back in this chat's box, below anything
+ *  written since. False when the browser could not save the box. */
+function returnToBox(userId: string | undefined, sessionId: string, content: string): boolean {
+  if (!userId) return true
   const key = composerDraftKey(userId, sessionId)
   const store = useComposerStore.getState()
   const draft = store.drafts[key]
   // Another tab of this chat may have put the same message back already.
-  if (draft === content || draft?.endsWith(`\n\n${content}`)) return
-  store.setDraft(key, draft?.trim() ? `${draft}\n\n${content}` : content)
+  const there = draft === content || draft?.endsWith(`\n\n${content}`)
+  if (there && isDraftSaved(key)) return true
+  store.setDraft(key, there ? draft : draft?.trim() ? `${draft}\n\n${content}` : content)
+  return isDraftSaved(key)
+}
+
+/**
+ * Follows a message whose words go back to this chat's box, until the browser
+ * has saved the box; until then its record, if it has one, stays. `by` is the
+ * box that puts them back itself, in its next render: if it leaves the screen
+ * before that, they are put back here.
+ */
+function followReturn(send: Pick<UnconfirmedSend, "userId" | "sessionId" | "content">, by: ComposerToken | undefined, record?: { open: () => boolean; close: () => void }) {
+  const key = composerDraftKey(send.userId, send.sessionId)
+  const typed = splitAttachmentBlock(send.content).text.trim()
+  let arrived = !by
+  const look = () => { arrived ||= !typed || !!useComposerStore.getState().drafts[key]?.includes(typed) }
+  const stop = () => { unfollow(); forgetBox?.() }
+  const check = () => {
+    if (record && !record.open()) return stop() // Sent again.
+    look()
+    if (!arrived || (record && !isDraftSaved(key))) return
+    stop()
+    record?.close()
+  }
+  // The store writes after it tells.
+  const unfollow = useComposerStore.subscribe(() => queueMicrotask(check))
+  const forgetBox = by && onComposerClosed(by, () => {
+    if (record && !record.open()) return stop()
+    look()
+    if (!arrived) returnToBox(send.userId, send.sessionId, send.content)
+    arrived = true
+    check()
+  })
+}
+
+/** Sends whose record found no room: their box keeps its stored text, and the
+ *  page knows them when their chat is left and opened again. */
+const withoutRecord = new Map<string, UnconfirmedSend>()
+const IN_BOX_STORAGE: OtherCopy = {
+  hold: (id, send) => {
+    withoutRecord.set(id, send)
+    holdDraft(id, composerDraftKey(send.userId, send.sessionId), send.content)
+  },
+  release: (id) => { if (withoutRecord.delete(id)) releaseDraft(id) },
+  held: () => withoutRecord,
+}
+
+/** Keeps the record of a send until the box its words go back to is saved. */
+function keepUntilSaved(unconfirmed: UnconfirmedSends, send: UnconfirmedSend, by?: ComposerToken) {
+  unconfirmed.keepInBox(send)
+  followReturn(send, by, { open: () => unconfirmed.isInBox(send), close: () => unconfirmed.giveBack(send) })
 }
 
 /**
@@ -161,6 +213,9 @@ const NONE_HELD: HeldSend[] = []
 const sameHeld = (a: HeldSend[], b: HeldSend[]) => a.length === b.length && a.every((send, i) => send.id === b[i].id && send.sessionId === b[i].sessionId && send.onScreen === b[i].onScreen)
 
 const NOT_REPEATED = "Your message was not confirmed as sent. It is back in the message box. Check the chat before you send it again."
+/** Event metadata of this page only: which send's turn an error is about. */
+const ERROR_OF = "error_of_turn"
+const NO_ANSWER = "The server did not answer."
 const REFUSED_WITHOUT_BOX = "Your message was not sent. Its text is kept and will be in this chat's message box."
 const STOPPED_UNCONFIRMED = "Your message was not confirmed as sent. It is back in the message box and will not be sent by itself."
 
@@ -181,6 +236,8 @@ export interface ChatTurn {
   localId?: boolean
   /** A restricted send whose answer was lost: it may have been saved or not. */
   unconfirmed?: boolean
+  /** An error of this page about one restricted send: the id of that send's turn. */
+  errorOf?: string
   id: string
   role: "user" | "assistant" | "system"
   parts: TurnPart[]
@@ -353,7 +410,7 @@ interface UseChatOptions {
   /** The server echoed our persisted user message; a rejected send has no echo. */
   onOwnMessageSaved?: (content: string, metadata?: Record<string, unknown>) => void
   /** The words of an unconfirmed message are back in the box: it is not on its way any more. */
-  onSendReturned?: (content: string) => void
+  onSendReturned?: (content: string | undefined) => void
   /** The server refused this chat's in-flight send (busy agent or denied send). */
   /** A send the server refused: the reason, and for one it did not save, its words (the composer gives the message back). */
   onSendRefused?: (reason: string, message?: string, returned?: boolean) => void
@@ -502,6 +559,10 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   // True from our send until the server confirms it saved the message (its echo to us): an error before that refused
   // a message the server did not keep, so the composer gets it back.
   const awaitingOwnEchoRef = useRef(false)
+  // The client_message_ids that went out from this tab.
+  const sentHereRef = useRef(new Set<string>())
+  // Saved messages that arrived live since the history was last read: that read may have begun before them.
+  const arrivedRef = useRef(new Set<string>())
   const optimisticSheetTurnRef = useRef<string | null>(null)
   sendRefusedRef.current = onSendRefused
   const replySoundSinceRef = useRef(Date.now())
@@ -705,19 +766,28 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   // (same client_message_id) on every (re)connect, also after a reload. The
   // server runs one at most once and answers a repeat as already accepted.
   const unconfirmedRef = useRef<UnconfirmedSends | null>(null)
-  unconfirmedRef.current ??= createUnconfirmedSends()
+  unconfirmedRef.current ??= createUnconfirmedSends(IN_BOX_STORAGE)
   const unconfirmed = unconfirmedRef.current
   // The one of them that stands on screen as our latest turn.
   const ownSendRef = useRef<UnconfirmedSend | null>(null)
   // The last send without an id (it names a Sheet): not kept for a repeat, but
   // its words must come back when it is refused, whatever box is on screen.
   const untrackedRef = useRef<{ userId: string; sessionId: string; content: string; composer?: ComposerToken } | null>(null)
+  // The send the refusal being handled is about, when it is known.
+  const droppedRef = useRef<string | undefined>(undefined)
   const notifyRefused = useCallback((code: string, message?: string, returned?: boolean) => {
     const untracked = untrackedRef.current
     untrackedRef.current = null
-    if (untracked && untracked.sessionId === sessionIdRef.current && !returned && !(isComposerOpen(untracked.composer) && !draftOf(untracked))) {
-      returnToBox(untracked.userId, untracked.sessionId, untracked.content)
-      returned = true
+    const dropped = droppedRef.current
+    droppedRef.current = undefined
+    if (dropped !== undefined) sendReturnedRef.current?.(dropped)
+    if (untracked || dropped === undefined) sendReturnedRef.current?.(untracked?.content)
+    if (untracked && untracked.sessionId === sessionIdRef.current && !returned) {
+      if (isComposerOpen(untracked.composer) && !draftOf(untracked)) followReturn(untracked, untracked.composer)
+      else {
+        returnToBox(untracked.userId, untracked.sessionId, untracked.content)
+        returned = true
+      }
     }
     if (returned) sendRefusedRef.current?.(code, message, true)
     else if (message) sendRefusedRef.current?.(code, message)
@@ -736,9 +806,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     // written since. A box that is new here knows nothing of it.
     const composers = !send.userId || (unconfirmed.isMine(send) && send.clientMessageId === lastComposedIdRef.current &&
       isComposerOpen(lastComposerRef.current) && !draftOf(send))
-    unconfirmed.forget(send)
+    // The words first: until they are saved in the box, the record is their only lasting copy.
+    if (!send.userId || (!composers && returnToBox(send.userId, send.sessionId, send.content))) unconfirmed.forget(send)
+    else keepUntilSaved(unconfirmed, send, composers ? lastComposerRef.current : undefined)
+    droppedRef.current = send.content
     if (ownSendRef.current?.clientMessageId === send.clientMessageId) ownSendRef.current = null
-    if (!composers) returnToBox(send.userId, send.sessionId, send.content)
     if (send.userId && !hasOpenComposer(composerDraftKey(send.userId, send.sessionId))) toast.warning(REFUSED_WITHOUT_BOX)
     const missing = returnContext(send, composers)
     if (missing) toast.warning(missing)
@@ -751,11 +823,17 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   /**
    * The waiting send a refusal is about: the one it names by its id. An error
    * that names none may be about a run or another request, also when only one
-   * message waits, which may be saved already: it refuses nothing.
+   * message waits, which may be saved already: it refuses nothing. A server
+   * that does not know the ids can never name one: there it is about the
+   * message on screen that waits for its first answer, when no other waits.
    */
   const refusedSend = useCallback((id: unknown): UnconfirmedSend | undefined => {
-    if (typeof id !== "string" || !id) return undefined
-    return unconfirmed.list(currentUserIdRef.current, sessionIdRef.current).find(send => send.clientMessageId === id && unconfirmed.wasHandedOver(send))
+    const waiting = unconfirmed.list(currentUserIdRef.current, sessionIdRef.current)
+    if (typeof id !== "string" || !id) {
+      const only = repeatSupportRef.current === false && awaitingOwnEchoRef.current && waiting.length === 1 ? waiting[0] : undefined
+      return only && only.clientMessageId === ownSendRef.current?.clientMessageId && unconfirmed.wasHandedOver(only) ? only : undefined
+    }
+    return waiting.find(send => send.clientMessageId === id && unconfirmed.wasHandedOver(send))
   }, [unconfirmed])
   const runStateRef = useRef<ChatRunState | null>(null)
   const [runState, setRunStateValue] = useState<ChatRunState | null>(null)
@@ -802,7 +880,9 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   // An unconfirmed send goes back to the person instead of out by itself. If it
   // did arrive after all, sending the same words again adds nothing.
   const takeBack = useCallback((send: UnconfirmedSend) => {
-    unconfirmed.giveBack(send)
+    // The words first: until they are saved in the box, the record is their only lasting copy.
+    if (returnToBox(send.userId, send.sessionId, send.content)) unconfirmed.giveBack(send)
+    else keepUntilSaved(unconfirmed, send)
     if (ownSendRef.current?.clientMessageId === send.clientMessageId) {
       const turnId = pendingOwnTurnIdRef.current
       ownSendRef.current = null
@@ -815,7 +895,6 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       setTurns(prev => prev.filter(turn => turn.id !== turnId))
       if (!send.userId) sendRefusedRef.current?.(SEND_REFUSED, "it was stopped before the server confirmed it.")
     }
-    returnToBox(send.userId, send.sessionId, send.content)
     sendReturnedRef.current?.(send.content)
     const missing = returnContext(send)
     if (missing) toast.warning(missing)
@@ -823,6 +902,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   }, [unconfirmed])
   const queueFrameRef = useRef(queue.handleFrame)
   queueFrameRef.current = queue.handleFrame
+  const queueStartedRef = useRef(queue.itemStarted)
+  queueStartedRef.current = queue.itemStarted
   // Set by the caller; invoked when history must be reloaded — either the server
   // said the replay buffer overflowed (resume_reset) or we reconnected and a run
   // may have finished/advanced while we were away.
@@ -1087,9 +1168,26 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       // Drop the echo of our OWN message — the server broadcasts every user
       // message to all session subscribers (incl. the sender), but we already
       // rendered it optimistically in sendMessage. Without this guard the
-      // sender sees their message twice.
-      if (authorUserId && currentUserIdRef.current && authorUserId === currentUserIdRef.current) {
-        const isEchoOf = (send: UnconfirmedSend) => content === send.content || content.startsWith(`${send.content}\n\n`)
+      // sender sees their message twice. One the same person sent from another
+      // tab is not on screen here, and is shown like any other. Without an id
+      // the two can't be told apart.
+      const sentAs = typeof metadata?.client_message_id === "string" && metadata.client_message_id ? metadata.client_message_id : undefined
+      const byMe = !!authorUserId && authorUserId === currentUserIdRef.current
+      const sentHere = byMe && (!sentAs || sentHereRef.current.has(sentAs))
+      // One that waited in the queue left the screen when it was queued, so it
+      // shows now, unless its send still stands there. Without an id it is
+      // nobody's waiting send, even when the words are the same.
+      const queueItemId = typeof metadata?.queue_item_id === "string" ? metadata.queue_item_id : ""
+      if (queueItemId) queueStartedRef.current(queueItemId)
+      const fromQueue = !!queueItemId && !(sentAs && ownSendRef.current?.clientMessageId === sentAs)
+      if (sentHere && fromQueue) {
+        unconfirmed.settle(currentUserIdRef.current, sessionIdRef.current, [sentAs])
+        ownMessageSavedRef.current?.(content, metadata)
+      } else if (sentHere) {
+        // Only an older server confirms by the words. One that knows the ids names
+        // them: a message without one is not a send that waits here, whatever it says.
+        const isEchoOf = (send: UnconfirmedSend) => sentAs ? send.clientMessageId === sentAs
+          : repeatSupportRef.current !== true && (content === send.content || content.startsWith(`${send.content}\n\n`))
         const own = ownSendRef.current
         // One that waited its turn without a place on screen and ran at once
         // instead of being queued: this is its confirmation, and it shows now.
@@ -1133,9 +1231,10 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         parts: [{ id: uuid(), type: "text", content, timestamp: new Date() }],
         isStreaming: false,
         timestamp: new Date(),
-        authorUserId,
+        ...(byMe ? {} : { authorUserId }),
         ...(metadata?.native_craft_instruction === true ? { metadata: { native_craft_instruction: true } } : {}),
       }
+      if (persistedId) arrivedRef.current.add(persistedId)
       setTurns((prev) => {
         // Merge by id (O3): a replayed or re-delivered message that history
         // already shows is the same message, not a second one.
@@ -1618,6 +1717,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     // The saved error's id when the server reports it; otherwise the turn keeps a page-made id.
     const savedId = typeof metadata?.message_id === "string" && metadata.message_id.trim() ? metadata.message_id : undefined
     const identity = savedId ? { id: savedId, localId: undefined } : { localId: true }
+    const errorOf = typeof metadata?.[ERROR_OF] === "string" ? metadata[ERROR_OF] : undefined
     setTurns((prev) => {
       const last = prev[prev.length - 1]
       const errorPart: TurnPart = {
@@ -1646,6 +1746,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           id: uuid(),
           ...identity,
           role: "assistant",
+          ...(errorOf ? { errorOf } : {}),
           parts: [errorPart],
           isStreaming: false,
           timestamp: new Date(),
@@ -1718,7 +1819,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         case "user_message": handleUserMessageEvent(content, metadata); break
         case "error": {
           const saved = notRunMessage(metadata)
-          const refused = refusedSend(metadata?.client_message_id)
+          const refused = saved && !metadata?.client_message_id ? undefined : refusedSend(metadata?.client_message_id)
           const isOwn = !!own && refused?.clientMessageId === own.clientMessageId
           // Not about the message this page waits for: another one of ours, or it can't be told which.
           const elsewhere = awaitingOwnEchoRef.current && !!own && !isOwn
@@ -1749,7 +1850,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         // Without one it was not saved, the old refusal: the composer gets the message back.
         case "agent_busy": {
           const saved = notRunMessage(metadata)
-          const refused = refusedSend(metadata?.client_message_id)
+          const refused = saved && !metadata?.client_message_id ? undefined : refusedSend(metadata?.client_message_id)
           let returned = false
           if (refused && refused.clientMessageId !== own?.clientMessageId) {
             if (saved) unconfirmed.forget(refused)
@@ -2449,6 +2550,9 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     }
     if (status !== "connected") return
     unconfirmed.begin(currentUserId, sessionId)
+    // Several may come back at once: each reason is said once.
+    const said = new Set<string>()
+    const warnOnce = (text: string) => { if (!said.has(text)) { said.add(text); toast.warning(text) } }
     for (let send = unconfirmed.next(currentUserId, sessionId); send; send = unconfirmed.next(currentUserId, sessionId)) {
       if (send.stopped && !unconfirmed.returnsHere(send)) {
         // Stopped in another tab, or before a reload.
@@ -2457,7 +2561,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       }
       if (send.stopped) {
         takeBack(send)
-        toast.warning(STOPPED_UNCONFIRMED)
+        warnOnce(STOPPED_UNCONFIRMED)
         continue
       }
       const onScreen = ownSendRef.current?.clientMessageId === send.clientMessageId
@@ -2465,7 +2569,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       if (age > MAX_RESEND_AGE_MS || (age > RESEND_WINDOW_MS && !onScreen && !(send.queued && unconfirmed.isMine(send)))) {
         // Nobody expects it any more: the person decides.
         takeBack(send)
-        toast.warning("An earlier message was not confirmed as sent. It is back in the message box.")
+        warnOnce("An earlier message was not confirmed as sent. It is back in the message box.")
         continue
       }
       // One of this page that waited for its turn has not been sent by anybody.
@@ -2480,7 +2584,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           // As after Stop: no other tab sends it or gives it back again.
           send.stopped = true
           takeBack(send)
-          toast.warning(NOT_REPEATED)
+          warnOnce(NOT_REPEATED)
           continue
         }
       }
@@ -2490,6 +2594,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         return
       }
       if (sendRef.current?.(send.frame) === false) return
+      sentHereRef.current.add(send.clientMessageId)
       unconfirmed.handOver(send, repeatSupportRef.current === true)
       awaitAnswer()
       // While a reply is being written the server queues it, and the queue shows it.
@@ -2513,6 +2618,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   useEffect(() => { sendNextRef.current() }, [status, connection, sessionId, currentUserId, authorityReadable, canSend, executionProfile])
   // A new message goes out at once, or after those still waiting for their answer.
   handOverRef.current = (own) => {
+    sentHereRef.current.add(own.clientMessageId)
     if (unconfirmed.othersWait(own.userId, own.sessionId)) {
       if (status !== "connected") return false
       unconfirmed.keepForLater(own)
@@ -2613,11 +2719,13 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           let done = false
           let busy = false
           let responding = false
+          let answered = false
           try {
             const response = await apiFetch(`/api/v1/chats/${requireApiPathSegment(sessionId)}/restricted-run?workspace_id=${encodeURIComponent(workspaceId)}`, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({content:content.trim(), ...(projectFileVersions.length ? {project_file_versions:projectFileVersions} : {})}),signal:controller.signal})
             busy = response.status === 409
             // Once the reply streams, the message has been saved.
             responding = response.ok && !!response.body
+            answered = response.status < 500
             if (controller.signal.aborted || !isCurrentAuthority() || sessionIdRef.current !== sessionId) return
             // The previous reply is still being written: restricted runs continue after the viewer leaves (O4).
             if (busy) throw new Error(RESTRICTED_STILL_ANSWERING)
@@ -2645,7 +2753,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
             }
             if (!done) throw new Error("Restricted response incomplete or revoked")
           } catch (error) {
-            if (!controller.signal.aborted && isCurrentAuthority() && sessionIdRef.current === sessionId) applyChatEvent("error",error instanceof Error ? error.message : "Restricted text run failed")
+            if (!controller.signal.aborted && isCurrentAuthority() && sessionIdRef.current === sessionId) applyChatEvent("error",!answered ? NO_ANSWER : error instanceof Error ? error.message : "Restricted text run failed",{[ERROR_OF]:turnId})
           } finally {
             if (busy) refused()
             else if (!responding) answerLost()
@@ -2699,6 +2807,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       const own: UnconfirmedSend | null = retried && clientMessageId
         ? { userId: currentUserIdRef.current ?? "", sessionId, clientMessageId, receiptId: queueReceiptId, content: content.trim(), metadata, frame, queued: false, at: clientMessageIdsRef.current?.since(clientMessageId) ?? Date.now() }
         : null
+      if (clientMessageId) sentHereRef.current.add(clientMessageId)
       const sent = own ? handOverRef.current(own) : send(frame)
       if (sent === false) {
         if (submissionId) settleAsk(submissionId, new AskSubmissionError("Not connected — your answers are still here."))
@@ -2795,6 +2904,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       if (typeof explicit === "function") explicit()
     }
     const confirmation = receipt ? waitForDocument(receipt, "", attempt) : null
+    if (attempt) sentHereRef.current.add(attempt.clientId)
     const sent = send({
       type: "send_message",
       channel: "session:" + sessionId,
@@ -3154,7 +3264,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     if (!own || !user || !sessionId || own.authority !== authorityKey) return
     unconfirmedRestrictedRef.current.delete(turnId)
     returnToBox(user, sessionId, own.words)
-    setTurns(prev => prev.filter(turn => turn.id !== turnId))
+    // Its own error goes too, wherever it stands; one about another message stays.
+    setTurns(prev => prev.filter(turn => turn.id !== turnId && turn.errorOf !== turnId))
   }, [sessionId, authorityKey])
 
   const loadHistory = useCallback((history: ChatMessage[], options: { reset?: boolean; revision?: number; runState?: ChatRunState | null; context?: ContextReport | null } = {}) => {
@@ -3199,6 +3310,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     const lost = [...unconfirmedRestrictedRef.current].filter(([, own]) => own.authority === authorityKey)
     for (const [id, own] of lost) if (copiesIn(loaded, own.words) > own.copiesBefore) unconfirmedRestrictedRef.current.delete(id)
     const stillLost = lost.filter(([id]) => unconfirmedRestrictedRef.current.has(id)).map(([, own]) => own.turn)
+    const arrived = options.reset ? new Set<string>() : arrivedRef.current
+    arrivedRef.current = new Set()
     const keepUnconfirmed = !options.reset && awaitingOwnEchoRef.current && isStreamingRef.current
     setTurns(previous => {
       const merged = loaded.map(turn => {
@@ -3227,6 +3340,12 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         }
       }
       merged.push(...stillLost)
+      // Once: a message a later read still lacks was removed.
+      for (const turn of previous) {
+        if (!arrived.has(turn.id) || merged.some(value => value.id === turn.id || value.originalMessageId === turn.id)) continue
+        const at = merged.findIndex(value => value.timestamp > turn.timestamp || (value.role === "assistant" && value.isStreaming))
+        merged.splice(at < 0 ? merged.length : at, 0, turn)
+      }
       const seen = new Set<string>()
       return merged.filter(turn => {
         // One instance per message id, whatever path delivered it (O3).
@@ -3502,6 +3621,9 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
     return false
   }, [clearPendingEdit, refresh])
 
+  // It is in the chat now: its place in the queue goes with it.
+  const itemStarted = useCallback((itemId: string) => setState(prev => prev.items.some(item => item.id === itemId) ? { ...prev, items: prev.items.filter(item => item.id !== itemId) } : prev), [])
+
   const surface: ChatQueueSurface = useMemo(() => ({ state, enqueue, remove, removeForEdit, editingItemId, sendNow, refresh }), [state, enqueue, remove, removeForEdit, editingItemId, sendNow, refresh])
-  return { surface, enqueue, handleFrame, cancelPendingEdit, adoptId }
+  return { surface, enqueue, handleFrame, itemStarted, cancelPendingEdit, adoptId }
 }

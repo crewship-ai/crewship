@@ -1,6 +1,8 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import { useSessionSafe } from "@/hooks/use-auth"
+import { createScheduleRequest } from "@/lib/create-schedule-request"
 import { apiFetch } from "@/lib/api-fetch"
 import { toApiError } from "@/lib/api-error"
 import { fetchAllRoutinePages } from "@/lib/routine-list"
@@ -163,25 +165,16 @@ export function usePipelineSchedules(workspaceId: string | null | undefined) {
     }
   }, [refresh])
 
+  const { data: session } = useSessionSafe()
+  const userId = session?.user.id
   const create = useCallback(
-    async (body: ScheduleSaveBody): Promise<PipelineSchedule | null> => {
+    async (body: ScheduleSaveBody): Promise<(PipelineSchedule & { replayed?: true }) | null> => {
       if (!workspaceId) return null
-      const res = await apiFetch(
-        `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipeline-schedules`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        },
-      )
-      if (!res.ok) {
-        throw await toApiError(res, `create schedule failed: HTTP ${res.status}`)
-      }
-      const out: PipelineSchedule = await res.json()
+      const saved = await createScheduleRequest(userId, workspaceId, body)
       if (activeRefresh.current === refresh) await refresh()
-      return out
+      return saved
     },
-    [workspaceId, refresh],
+    [workspaceId, refresh, userId],
   )
 
   const update = useCallback(

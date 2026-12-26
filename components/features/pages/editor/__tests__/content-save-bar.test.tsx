@@ -202,3 +202,172 @@ it("withdraws the Page and its form when read access is explicitly denied", () =
   expect(screen.queryByDisplayValue("Pending description")).toBeNull()
   expect(bar()).toBeNull()
 })
+
+it("saves only the name after a 503 when another window saved the description", async () => {
+  const { refresh } = editInFrame()
+  fireEvent.change(description(), { target: { value: PAGE.description } })
+  expect(bar()).toHaveTextContent("1 unsaved change")
+  detail.error = "503"
+  refresh()
+  detail = { raw: { ...PAGE, description: "Second window saved", updated_at: "2026-10-10T00:00:00Z" } }
+  refresh()
+  expect(name()).toHaveValue("Fleet draft")
+  expect(description()).toHaveValue("Second window saved")
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(calls).toHaveLength(1))
+  expect(calls[0].body).toEqual({ name: "Fleet draft" })
+})
+
+it("Discard goes back to what another window saved, not to the older value", () => {
+  const { refresh } = editInFrame()
+  detail = { raw: { ...PAGE, name: "Second window name" } }
+  refresh()
+  expect(name()).toHaveValue("Fleet draft")
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }))
+  expect(name()).toHaveValue("Second window name")
+  expect(description()).toHaveValue(PAGE.description)
+  expect(bar()).toBeNull()
+})
+
+/** The next PATCH waits until the answer is released. */
+function holdPatch() {
+  let release!: (response: Response) => void
+  const answer = new Promise<Response>((resolve) => { release = resolve })
+  const others = fetch
+  vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== "PATCH") return others(input, init)
+    calls.push({ method: "PATCH", body: JSON.parse(String(init.body)) })
+    return answer
+  }))
+  return (status = 200) => act(async () => {
+    release(json(status, status < 400 ? { slug: "fleet-overview" } : { error: "not saved" }))
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  })
+}
+
+it("keeps what was typed while the Save was on its way, still unsaved", async () => {
+  editInFrame()
+  const release = holdPatch()
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(calls).toHaveLength(1))
+  fireEvent.change(description(), { target: { value: "new while waiting" } })
+  await release()
+  expect(name()).toHaveValue("Fleet draft")
+  expect(description()).toHaveValue("new while waiting")
+  expect(bar()).toHaveTextContent("1 unsaved change")
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(calls).toHaveLength(2))
+  expect(calls[1].body).toEqual({ description: "new while waiting" })
+})
+
+it("shows what another window saved while the Save was on its way", async () => {
+  const { refresh } = editInFrame()
+  fireEvent.change(description(), { target: { value: PAGE.description } })
+  const release = holdPatch()
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(calls).toHaveLength(1))
+  detail = { raw: { ...PAGE, description: "Second window saved" } }
+  refresh()
+  await release()
+  expect(name()).toHaveValue("Fleet draft")
+  expect(description()).toHaveValue("Second window saved")
+  expect(bar()).toHaveTextContent("Saved")
+})
+
+it("settles only the sent name when a read and more typing arrive before the answer", async () => {
+  const { refresh } = editInFrame()
+  fireEvent.change(description(), { target: { value: PAGE.description } })
+  const release = holdPatch()
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(calls).toHaveLength(1))
+  expect(calls[0].body).toEqual({ name: "Fleet draft" })
+  detail = { raw: { ...PAGE, description: "Second window saved" } }
+  refresh()
+  fireEvent.change(name(), { target: { value: "Fleet draft!" } })
+  await release()
+  expect(name()).toHaveValue("Fleet draft!")
+  expect(description()).toHaveValue("Second window saved")
+  expect(bar()).toHaveTextContent("1 unsaved change")
+  // The read of this Save changes nothing that is typed.
+  detail = { raw: { ...PAGE, name: "Fleet draft", description: "Second window saved" } }
+  refresh()
+  expect(name()).toHaveValue("Fleet draft!")
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(calls).toHaveLength(2))
+  expect(calls[1].body).toEqual({ name: "Fleet draft!" })
+})
+
+describe("the old description put back while the new one is being saved", () => {
+  const READ = { ...PAGE, description: "Pending description" }
+
+  async function putBack() {
+    const { refresh } = editInFrame()
+    fireEvent.change(name(), { target: { value: PAGE.name } })
+    const release = holdPatch()
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].body).toEqual({ description: "Pending description" })
+    fireEvent.change(description(), { target: { value: PAGE.description } })
+    return { release, read: () => { detail = { raw: READ }; refresh() } }
+  }
+
+  async function savesTheOldOneAgain() {
+    expect(description()).toHaveValue(PAGE.description)
+    expect(bar()).toHaveTextContent("1 unsaved change")
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls[1].body).toEqual({ description: PAGE.description })
+  }
+
+  it("stays when the saved one is read before the answer", async () => {
+    const { release, read } = await putBack()
+    read()
+    expect(description()).toHaveValue(PAGE.description)
+    await release()
+    await savesTheOldOneAgain()
+  })
+
+  it("stays when the saved one is read after the answer", async () => {
+    const { release, read } = await putBack()
+    await release()
+    read()
+    await savesTheOldOneAgain()
+  })
+
+  it("stays when the answer is lost and the server had saved it", async () => {
+    const { release, read } = await putBack()
+    await release(504)
+    expect(bar()).toHaveTextContent("1 unsaved change")
+    read()
+    await savesTheOldOneAgain()
+  })
+
+  it("is saved again when the answer is lost and nothing was read since", async () => {
+    const { release } = await putBack()
+    await release(504)
+    await savesTheOldOneAgain()
+  })
+
+  it("is no change when the server refused the new one", async () => {
+    const { release } = await putBack()
+    await release(403)
+    expect(description()).toHaveValue(PAGE.description)
+    expect(bar()).toBeNull()
+  })
+})
+
+it("after a lost answer shows what the next reads bring, once nothing is typed", async () => {
+  const { refresh } = editInFrame()
+  fireEvent.change(name(), { target: { value: PAGE.name } })
+  const release = holdPatch()
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(calls).toHaveLength(1))
+  await release(504)
+  detail = { raw: { ...PAGE, description: "Pending description" } }
+  refresh()
+  expect(bar()).toBeNull()
+  detail = { raw: { ...PAGE, description: "Second window saved" } }
+  refresh()
+  expect(description()).toHaveValue("Second window saved")
+  expect(bar()).toBeNull()
+})

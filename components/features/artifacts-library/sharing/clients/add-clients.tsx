@@ -5,7 +5,7 @@ import { useMutation } from "@tanstack/react-query"
 import { Plus, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { addPeople, linksMessage, type AppPlace, type IssuedLink } from "@/lib/pages/client-links"
+import { addPeople, clientLinkMessage, type AppPlace, type IssuedLink } from "@/lib/pages/client-links"
 import { IssuedLinks } from "./issued-links"
 import { AccessCode, codeProblem, daysProblem, ExpiresIn } from "./link-terms"
 
@@ -45,7 +45,7 @@ export function AddClients({ at, ready, mail, onChanged }: { at: AppPlace; ready
     <ExpiresIn value={days} onChange={value => { setProblem(""); setDays(value) }} />
     <AccessCode label="Access code (optional)" value={code} onChange={value => { setProblem(""); setCode(value) }} />
     {!mail && <p className="text-xs text-muted-foreground">This server can’t send e-mail. You get the links here and send them yourself.</p>}
-    {(problem || add.error) && <p role="alert" className="text-xs text-destructive">{problem || linksMessage(add.error, "No link was made.")}</p>}
+    {(problem || add.error) && <p role="alert" className="text-xs text-destructive">{problem || clientLinkMessage(add.error)}</p>}
     <Button type="submit" size="sm" className="justify-self-end coarse:min-h-[44px]" disabled={add.isPending}>{add.isPending ? "Sending…" : mail ? "Send links" : "Make links"}</Button>
   </form>
 }

@@ -19,6 +19,8 @@ export interface NewChatDraft {
   room: RoomChoice | null
   /** The same for a send to people: the next one opens the room the first try made. */
   roomAttempt: RoomSendAttempt | null
+  /** The tab had no room for all of the text beside the key of its send: `text` is only its beginning, or nothing. */
+  cut?: true
 }
 
 /** Who a message to people is for: a person, a group's members, or a new channel. */
@@ -41,7 +43,7 @@ const texts = (v: unknown) => Array.isArray(v) ? v.filter((n): n is string => ty
 export function readNewChatDraft(key: string): NewChatDraft | null {
   try {
     const v = JSON.parse(sessionStorage.getItem(key) ?? "null") as Partial<NewChatDraft> | null
-    if (!v || typeof v.text !== "string" || !(v.text.trim() || v.roomAttempt)) return null
+    if (!v || typeof v.text !== "string" || !(v.text.trim() || v.roomAttempt || (v.cut && v.attempt))) return null
     const a = v.attempt
     const r = v.room
     const t = v.roomAttempt
@@ -53,6 +55,7 @@ export function readNewChatDraft(key: string): NewChatDraft | null {
       attempt: a && typeof a.key === "string" && typeof a.agentId === "string" ? { key: a.key, agentId: a.agentId, text: typeof a.text === "string" ? a.text : null } : null,
       room: r ? { personId: text(r.personId), members: texts(r.members), channelName: text(r.channelName), visibility: r.visibility === "private" ? "private" : "public", channelAgents: texts(r.channelAgents), channelMembers: texts(r.channelMembers) } : null,
       roomAttempt: t && typeof t.key === "string" && typeof t.target?.kind === "string" ? t : null,
+      ...(v.cut === true ? { cut: true } : {}),
     }
   } catch {
     return null
@@ -75,14 +78,48 @@ function stored(draft: NewChatDraft): NewChatDraft {
       channelAgents: r.channelAgents, channelMembers: r.channelMembers,
     },
     roomAttempt: draft.roomAttempt,
+    ...(draft.cut ? { cut: true } : {}),
   }
 }
 
+/** Room for the key of a send, held from the first word where there is any: the storage may
+ *  fill up before Send. Longer than a key with its agent. */
+const ROOM_FOR_KEY = " ".repeat(200)
+
+/** Writes what fits. False when nothing did: then what was stored before stays. */
+function put(key: string, value: string): boolean {
+  try { sessionStorage.setItem(key, value); return true } catch { return false }
+}
+
+/** The first `length` units of a text, without a part of a character: an accent or an emoji may take several. */
+function beginningOf(whole: string, length: number): string {
+  if (typeof Intl.Segmenter !== "function") return whole.slice(0, length).replace(/[\uD800-\uDBFF]$/, "")
+  return whole.slice(0, new Intl.Segmenter().segment(whole).containing(length)?.index ?? length)
+}
+
+/**
+ * Keeps the draft. In a full storage the key of a send goes before the end of
+ * the text: without it, Send after a reload would start a second chat.
+ */
 export function writeNewChatDraft(key: string, draft: NewChatDraft): void {
-  try {
-    if (draft.text.trim() || draft.roomAttempt) sessionStorage.setItem(key, JSON.stringify(stored(draft)))
-    else sessionStorage.removeItem(key)
-  } catch { /* storage unavailable: the page still holds it */ }
+  const { attempt } = draft
+  if (!draft.text.trim() && !draft.roomAttempt && !(draft.cut && attempt)) return forgetNewChatDraft(key)
+  const whole = JSON.stringify(stored(draft))
+  if (!attempt) {
+    if (!put(key, whole + ROOM_FOR_KEY)) put(key, whole)
+    return
+  }
+  // Without what was asked, the next send checks what the first one saved.
+  const unasked = { ...draft, attempt: { ...attempt, text: null } }
+  if (put(key, whole) || put(key, JSON.stringify(stored(unasked)))) return
+  const beginning = (length: number) => put(key, JSON.stringify(stored({ ...unasked, text: beginningOf(draft.text, length), cut: true })))
+  if (!beginning(0)) return
+  // The longest beginning that fits; the last one written is the longest.
+  for (let fits = 0, over = draft.text.length; over - fits > 1;) {
+    const length = Math.floor((fits + over) / 2)
+    if (beginning(length)) fits = length
+    else over = length
+  }
 }
 
 export function forgetNewChatDraft(key: string): void {

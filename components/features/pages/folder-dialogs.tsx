@@ -30,6 +30,7 @@
  * missing option.
  */
 
+import { uncertainWrite } from "@/lib/uncertain-write"
 import * as React from "react"
 import { AlertTriangle, Check } from "lucide-react"
 
@@ -157,7 +158,9 @@ export function FolderEditDialog({
       onSaved?.(saved)
       onOpenChange(false)
     } catch (error) {
-      setRefusal(messageOf(error, creating ? "The folder could not be created." : "The folder could not be saved."))
+      setRefusal(!creating && !folderConflictOf(error) && uncertainWrite(error)
+        ? "We couldn’t confirm the change. Check the folder list."
+        : messageOf(error, creating ? "The folder could not be created." : "The folder could not be saved."))
     }
   }
 

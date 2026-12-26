@@ -107,6 +107,9 @@ interface UseWebSocketOptions {
 /** How long a server has to say that it recognises repeats. */
 export const REPEAT_ANSWER_MS = 5_000
 
+/** How long a renewed connection has to prove its sign-in before it is given up. */
+export const AUTH_ANSWER_MS = 8_000
+
 /** An older server answers the ping with a null payload. */
 const recognisesRepeats = ({ payload }: WSMessage): boolean => typeof payload === "object" && payload.client_message_id_dedupe === true
 
@@ -401,7 +404,9 @@ export function useWebSocket({
     let awaitingAuth = Boolean(requiredCredential)
     const awaitedAuth = awaitingAuth
     if (awaitingAuth) openingAuthRef.current = ws
+    let authTimer: ReturnType<typeof setTimeout> | undefined
     const connected = () => {
+      clearTimeout(authTimer)
       openingAuthRef.current = null
       connectedCredentialRef.current = credential
       reconnectAttemptsRef.current = 0
@@ -463,7 +468,8 @@ export function useWebSocket({
     // every retried drop flicker through the terminal state first.
     ws.onerror = null
 
-    ws.onclose = (event) => {
+    const closed = (code?: number) => {
+      clearTimeout(authTimer)
       if (wsRef.current !== ws) return
       wsRef.current = null
       openingAuthRef.current = null
@@ -471,14 +477,24 @@ export function useWebSocket({
       setRepeatSupport(null)
       onReady?.(false)
 
-      if (event.code === CLOSE_CODE_SESSION_REVOKED) {
+      if (code === CLOSE_CODE_SESSION_REVOKED) {
         terminateAuth("session_revoked")
         return
       }
       if (disconnectingRef.current || terminatedRef.current) return
 
-      if (PLANNED_RESTART_CODES.has(event.code)) plannedRestartRef.current = true
+      if (code !== undefined && PLANNED_RESTART_CODES.has(code)) plannedRestartRef.current = true
       scheduleRetry()
+    }
+    ws.onclose = (event) => closed(event.code)
+    if (awaitingAuth) {
+      // Nothing else would end this wait: Retry leaves a socket that is opening
+      // alone. A dead one may report its close much later, so do not wait for it.
+      authTimer = setTimeout(() => {
+        if (!awaitingAuth || wsRef.current !== ws) return
+        closed()
+        ws.close()
+      }, AUTH_ANSWER_MS)
     }
   }, [url, enabled, updateStatus, setRepeatSupport, scheduleRetry, terminateAuth, terminateUnavailable])
   useEffect(() => { connectRef.current = connect }, [connect])

@@ -91,12 +91,13 @@
  * phone (data-typing, components/layout/phone-keyboard) the tab bar steps
  * aside, so it never sits between the field and the keyboard; the save bars
  * then ride on the keyboard (--keyboard-inset). Toasts sit above whatever
- * is docked at the bottom: tab bar, keyboard, save bar (--toast-lift). */
+ * is docked at the bottom: tab bar, keyboard, save bar, the chat's message
+ * box (--composer-h, V5Composer) (--toast-lift). */
 :root { --toast-lift: 0px; }
 @media (max-width: 767px) {
   :root[data-typing] { --mobile-tab-bar-h: 0px; }
   :root[data-typing] [data-slot="mobile-tab-bar"] { display: none; }
-  :root { --toast-lift: calc(var(--mobile-tab-bar-h) + var(--keyboard-inset, 0px)); }
+  :root { --toast-lift: calc(var(--mobile-tab-bar-h) + var(--keyboard-inset, 0px) + min(var(--composer-h, 0px), 50dvh)); }
   :root:has([data-slot="page-save-bar"], [data-slot="save-footer"]) {
     --toast-lift: calc(var(--mobile-tab-bar-h) + var(--keyboard-inset, 0px) + 64px);
   }

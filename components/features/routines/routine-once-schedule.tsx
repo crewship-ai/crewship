@@ -10,6 +10,7 @@ import { routinePresetSummary } from "@/lib/routine-preset-summary"
 
 import { useMemo, useState } from "react"
 import Link from "next/link"
+import { toast } from "@/lib/toast"
 import { Plus } from "lucide-react"
 import { apiFetch } from "@/lib/api-fetch"
 import { Button } from "@/components/ui/button"
@@ -62,6 +63,7 @@ export function RoutineOnceSchedule({
     try {
       const result = await startRoutine(`${base}/pipelines/${encodeURIComponent(slug)}/run`, { fire_at: new Date(at).toISOString(), inputs })
       if (result.kind === "run") setError("This routine has already started.")
+      else if (result.kind === "scheduled" && result.replayed) toast.success("This start was already planned.")
       setSpecs(null)
       setAt("")
       setPicking(false)

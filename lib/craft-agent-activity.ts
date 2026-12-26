@@ -166,6 +166,12 @@ export function craftActivitySaved(event: Pick<CraftAgentVersionEvent, "app" | "
   return did && `${did}.${OPENING}`
 }
 
+/** "The agent wrote cells in Sales!B2:D9.": the same once that version is on the screen. */
+export function craftActivityDone(event: Pick<CraftAgentVersionEvent, "app" | "tool" | "undo" | "changes">, agentName?: string): string | undefined {
+  const did = savedSentence(event, agentName)
+  return did && `${did}.`
+}
+
 function savedSentence(event: Pick<CraftAgentVersionEvent, "app" | "tool" | "undo" | "changes">, agentName?: string): string | undefined {
   if (event.undo) return `${named(agentName)} undid a change`
   const did = craftActivityDid(event, agentName), place = craftSavedPlace(event)
@@ -233,9 +239,10 @@ export const CRAFT_AGENT_LINGER_MS = 4_000
 
 /**
  * One label for as long as the agent works on the document; only its words change. The running step comes first,
- * then the version on its way (`opening`), then what the agent did before the step it prepares, and at the end what it did last.
+ * then the version on its way (`opening`), then what the agent did before the step it prepares, and at the end what it did last:
+ * `done` for as long as the caller keeps it, otherwise for a moment.
  */
-export function useCraftAgentLabel(pageId: string, app: string | undefined, opening: string | undefined, workspaceId?: string): string | undefined {
+export function useCraftAgentLabel(pageId: string, app: string | undefined, opening: string | undefined, workspaceId?: string, done?: string): string | undefined {
   const call = useCraftAgentActivity(pageId, app, workspaceId)
   const pausing = useSyncExternalStore(subscribe, useCallback(() => {
     const entry = between.get(keyOf(workspaceId, pageId))
@@ -249,12 +256,12 @@ export function useCraftAgentLabel(pageId: string, app: string | undefined, open
     if (call) last.current = undefined
     if (opening) last.current = opening.endsWith(OPENING) ? opening.slice(0, -OPENING.length) : undefined
     if (now) { setLingering(undefined); return }
-    const done = last.current
+    const finished = last.current
     last.current = undefined
-    if (!done) return
-    setLingering(done)
+    if (!finished) return
+    setLingering(finished)
     const timer = setTimeout(() => setLingering(undefined), CRAFT_AGENT_LINGER_MS)
     return () => clearTimeout(timer)
   }, [now, opening, call])
-  return now ?? lingering
+  return now ?? done ?? lingering
 }

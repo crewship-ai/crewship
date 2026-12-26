@@ -1,5 +1,6 @@
 "use client"
 
+import { UnconfirmedWrite } from "@/lib/uncertain-write"
 import * as React from "react"
 import { useRouter } from "next/navigation"
 import { CircleCheck, Loader2 } from "lucide-react"
@@ -176,7 +177,9 @@ export function PageSaveProvider({ children, guardLeaving = true }: {
         .then(() => e.save())
         .catch((err) => {
           awaiting.current = false
-          toastSaveError(e.label, errorMessage(err), saveAll)
+          if (err instanceof UnconfirmedWrite) {
+            toast.error(`Couldn’t confirm changes to ${e.label}`, { id: `save-error:${e.label}`, description: err.message })
+          } else toastSaveError(e.label, errorMessage(err), saveAll)
         })
         .finally(() => setInFlight((m) => {
           const next = { ...m }

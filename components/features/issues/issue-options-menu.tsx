@@ -13,6 +13,7 @@
 import * as React from "react"
 import { Archive, Copy, FolderKanban, Link2, MoreHorizontal, Trash2 } from "lucide-react"
 
+import { deleteResult } from "@/lib/delete-result"
 import { apiFetch } from "@/lib/api-fetch"
 import { toast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
@@ -182,12 +183,18 @@ export function IssueOptionsMenu({
           confirmLabel="Delete issue"
           onConfirm={async () => {
             setDialog(null)
-            const res = await apiFetch(url, { method: "DELETE" })
-            if (!res.ok) {
-              toast.error(await problem(res, "The issue was not deleted."))
+            const result = await deleteResult(url)
+            if (result.kind === "unknown") {
+              toast.info("Deletion not confirmed. Check the issue list.")
+              onChanged()
               return
             }
-            toast.success(`${id} deleted`)
+            if (result.kind === "refused") {
+              toast.error(await problem(result.response, "The issue was not deleted."))
+              return
+            }
+            if (result.kind === "unavailable") toast.info(`${id} is no longer available.`)
+            else toast.success(`${id} deleted`)
             onDeleted()
           }}
         />

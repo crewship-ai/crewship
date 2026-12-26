@@ -1,11 +1,22 @@
+import { useEffect, useState } from "react"
 import type { HeldSend } from "@/hooks/use-chat"
+
+/** Access is often only being read again: shorter than this, nothing is said. */
+export const HELD_NOTICE_MS = 3_000
 
 /**
  * Messages the server never confirmed, in a chat their author may not write in
  * now. Nothing goes out and there is no message box, so they are shown here.
  */
 export function HeldSends({ sends = [] }: { sends?: HeldSend[] }) {
-  if (!sends.length) return null
+  const waiting = sends.length > 0
+  const [due, setDue] = useState(false)
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setTimeout(() => setDue(true), HELD_NOTICE_MS)
+    return () => { clearTimeout(timer); setDue(false) }
+  }, [waiting])
+  if (!waiting || !due) return null
   const hidden = sends.filter((send) => !send.onScreen)
   return (
     <div data-testid="held-sends" role="status" className="flex flex-col gap-2 border-t px-4 py-3 text-label text-muted-foreground">

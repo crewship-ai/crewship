@@ -1,5 +1,6 @@
 "use client"
 
+import { uncertainWrite } from "@/lib/uncertain-write"
 import { useState, useEffect } from "react"
 import { Spinner } from "@/components/ui/spinner"
 
@@ -33,6 +34,7 @@ interface AddMemberDialogProps {
   crewId: string
   workspaceId: string
   existingMemberIds: string[]
+  onMembersRead?: (members: CrewMember[]) => void
   onMemberAdded: (member: CrewMember) => void
 }
 
@@ -43,6 +45,7 @@ export function AddMemberDialog({
   crewId,
   workspaceId,
   existingMemberIds,
+  onMembersRead,
   onMemberAdded,
 }: AddMemberDialogProps) {
   const [users, setUsers] = useState<WorkspaceUser[]>([])
@@ -83,10 +86,11 @@ export function AddMemberDialog({
   async function handleSubmit() {
     if (!open || !canAdd || !selectedUserId || !users.some(user => user.id === selectedUserId)) return
 
+    const url = `/api/v1/crews/${crewId}/members?workspace_id=${workspaceId}`
     setSubmitting(true)
     try {
       const res = await apiFetch(
-        `/api/v1/crews/${crewId}/members?workspace_id=${workspaceId}`,
+        url,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -94,6 +98,7 @@ export function AddMemberDialog({
         }
       )
 
+      if (!res.ok && uncertainWrite(res)) throw res
       if (!res.ok) {
         const data = await res.json().catch(() => null)
         toast.error(typeof data?.error === "string" ? data.error : "Failed to add member")
@@ -104,7 +109,12 @@ export function AddMemberDialog({
       onMemberAdded(member)
       onOpenChange(false)
     } catch {
-      toast.error("Failed to add member")
+      toast.error("We couldn’t confirm the addition. Check the crew members before trying again.")
+      const members = await apiFetch(url, { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null)
+      if (Array.isArray(members)) {
+        onMembersRead?.(members)
+        if (members.some(m => m.user_id === selectedUserId)) onOpenChange(false)
+      }
     } finally {
       setSubmitting(false)
     }

@@ -34,6 +34,8 @@ type EngineScoped struct {
 	Engine craftengine.Engine
 	// Files reads a file a call names, with the run's rights. Nil: none.
 	Files FileReader
+	// Author is the agent's name, for what a document records with its author.
+	Author string
 }
 
 // noting is ctx whose pictures are also noted on the candidate of a write.
@@ -56,7 +58,15 @@ func (s EngineScoped) noting(ctx context.Context) (context.Context, func(*Candid
 }
 
 func (s EngineScoped) ctx(ctx context.Context) context.Context {
-	return context.WithValue(WithEngine(ctx, s.Engine), filesKey{}, s.Files)
+	return context.WithValue(context.WithValue(WithEngine(ctx, s.Engine), filesKey{}, s.Files), authorKey{}, s.Author)
+}
+
+type authorKey struct{}
+
+// Author is the name of the agent whose call it is, or "".
+func Author(ctx context.Context) string {
+	name, _ := ctx.Value(authorKey{}).(string)
+	return name
 }
 
 // FileReader reads a file a call names, by one of the forms PictureSource

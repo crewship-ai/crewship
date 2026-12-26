@@ -95,3 +95,14 @@ export function useAppPublishing(workspaceId: string, slug: string, version: num
     return "The agent is saving app.json…"
   }, [files, labels, update])
 }
+
+/** What is different in the App after a save, for a person who may change it. Says nothing when no screen is. */
+export function appChange(before: ArtifactFile[], after: ArtifactFile[], agent: boolean): string | undefined {
+  const was = screens(before), now = screens(after)
+  if (!was || !now) return
+  const titles = (JSON.parse(after.find(file => file.path === "app.json")!.content) as { screens: { id: string; title?: unknown }[] }).screens
+    .filter(({ id }) => { const key = signature(id); return was.get(key) !== now.get(key) }).map(({ title }) => typeof title === "string" ? title.trim() : "")
+  const what = titles.length > 1 ? `${titles.length} screens` : titles.length ? titles[0] && titles[0].length <= 40 ? titles[0] : "a screen"
+    : [...was.keys()].some(id => !now.has(id)) ? "app screens" : ""
+  return what && (agent ? `The agent updated ${what}` : `Updated ${what}`)
+}

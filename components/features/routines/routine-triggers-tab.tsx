@@ -32,6 +32,7 @@ import {
   CreateSurfaceNotice,
 } from "@/components/layout/create-surface"
 import { toast } from "@/lib/toast"
+import { useRoutineStart } from "@/hooks/use-routine-start"
 import { apiFetch } from "@/lib/api-fetch"
 import { useAbilities } from "@/hooks/use-abilities"
 import { routinePermissions } from "@/lib/routine-governance"
@@ -270,23 +271,20 @@ export function RoutineTriggersTab({
       toast.error("Could not cancel the start", { description: e instanceof Error ? e.message : String(e) })
     }
   }
+  const startRoutine = useRoutineStart()
   const planStart = async (inputs: Record<string, unknown>, fireAt: string, pinnedVersion: number | null) => {
     setPlanBusy(true)
     try {
-      const res = await apiFetch(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(routine.slug)}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ inputs, fire_at: fireAt, ...(pinnedVersion != null ? { pinned_version: pinnedVersion } : {}) }),
+      const outcome = await startRoutine(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(routine.slug)}/run`, {
+        inputs, fire_at: fireAt, ...(pinnedVersion != null ? { pinned_version: pinnedVersion } : {}),
       })
-      if (!res.ok) {
-        const data = await res.json().catch(() => null)
-        throw new Error((data && data.error) || `The start was refused (${res.status}).`)
-      }
-      toast.success("Start planned", { description: formatRoutineTime(fireAt) })
-      setPlanning(null)
+      if (outcome.kind === "run") toast.success("This routine has already started.")
+      else if (outcome.kind === "scheduled" && outcome.replayed) toast.success("This start was already planned.")
+      else toast.success("Start planned", { description: formatRoutineTime(fireAt) })
+      setPlanning(current => current === planning ? null : current)
       await refreshStarts()
     } catch (e) {
-      toast.error("Could not plan the start", { description: e instanceof Error ? e.message : String(e) })
+      toast.error("Start not confirmed", { description: e instanceof Error ? e.message : String(e) })
     } finally {
       setPlanBusy(false)
     }
@@ -650,8 +648,9 @@ function AddTrigger({
   const save = async (inputs: Record<string, unknown>) => {
     setBusy(true)
     try {
-      await create({ name: name || defaultScheduleName(cron), target_pipeline_slug: routine.slug, cron_expr: cron, timezone, inputs, enabled: true })
-      toast.success("Schedule added", { description: next.at[0] ? `First start ${formatRoutineTime(next.at[0], timezone)}` : undefined })
+      const saved = await create({ name: name || defaultScheduleName(cron), target_pipeline_slug: routine.slug, cron_expr: cron, timezone, inputs, enabled: true })
+      if (saved?.replayed) toast.success("This schedule was already created.")
+      else toast.success("Schedule added", { description: next.at[0] ? `First start ${formatRoutineTime(next.at[0], timezone)}` : undefined })
       onClose()
     } catch (e) {
       toast.error("Could not add the schedule", { description: e instanceof Error ? e.message : String(e) })

@@ -34,7 +34,7 @@ it("checks an existing scheduled request after its time passes", async () => {
   first.unmount()
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 20000)
   const { result } = renderHook(useRoutineStart)
-  await expect(result.current("url", payload)).resolves.toEqual({ kind: "run", id: "r" })
+  await expect(result.current("url", payload)).resolves.toEqual({ kind: "run", id: "r", replayed: true })
   expect(api.mock.calls[0][1].headers["Idempotency-Key"]).toBe(api.mock.calls[1][1].headers["Idempotency-Key"])
   await expect(result.current("url", payload)).rejects.toThrow(/future/)
 })

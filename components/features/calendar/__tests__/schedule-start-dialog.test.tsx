@@ -106,6 +106,7 @@ describe("schedule a start · repeating", () => {
     await waitFor(() => expect(saved).toHaveBeenCalledOnce())
     const [url, options] = posts()[0]
     expect(url).toBe("/api/v1/workspaces/ws/pipeline-schedules")
+    expect(new Headers(options.headers).get("Idempotency-Key")).toBeTruthy()
     expect(JSON.parse(options.body)).toMatchObject({ target_pipeline_slug: "recipe", cron_expr: "0 14 * * 5", enabled: true, inputs: {} })
   })
 

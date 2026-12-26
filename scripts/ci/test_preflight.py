@@ -2,7 +2,9 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
+import threading
 import time
 from pathlib import Path
 import subprocess
@@ -59,7 +61,7 @@ class Preflight(unittest.TestCase):
     steps:
       - run: bash scripts/new-check.sh
       - run: |
-          set -eu
+          set -euo pipefail
           python3 scripts/example_test.py
   browser:
     steps:
@@ -79,11 +81,12 @@ class Preflight(unittest.TestCase):
                 checks = Mock(spec=preflight.Checks)
                 preflight.run_shell(checks, commands, platform)
                 deferred = {} if platform == 'linux' else preflight.LINUX_SCRIPTS
-                self.assertEqual(checks.command.call_args_list,
-                                 [call(args[1], args) for args in commands if args[1] not in deferred])
-                self.assertEqual(checks.record.call_args_list,
-                                 [call(args[1], 'CI', detail=deferred[args[1]])
-                                  for args in commands if args[1] in deferred])
+                self.assertCountEqual(checks.command.call_args_list,
+                                      [call('actionlint' if args[0] == 'go' else args[1], args)
+                                       for args in commands if args[1] not in deferred])
+                self.assertCountEqual(checks.record.call_args_list,
+                                      [call(path, 'CI', detail='Linux only, not run: ' + reason)
+                                       for path, reason in deferred.items()])
 
     def test_shell_accounts_for_remote_and_unmapped_steps(self):
         workflow = Path('.github/workflows/ci.yml').read_text()
@@ -94,11 +97,150 @@ class Preflight(unittest.TestCase):
         self.assertEqual([c.kwargs['detail'] for c in checks.record.call_args_list],
                          ['GitHub CODEOWNERS API', 'GitHub runner module cache setup'])
         with self.assertRaisesRegex(ValueError, 'skip-budget'):
-            preflight.shell_inventory(checks, workflow.replace('bash scripts/skip-budget.sh', 'echo removed'))
-        deferred = []
-        preflight.shell_commands(workflow.replace('bash scripts/skip-budget.sh',
-                                                  'node scripts/new-gate.js'), deferred)
-        self.assertIn('unmapped Shell command', [reason for _, reason in deferred])
+            preflight.shell_inventory(checks, workflow.replace('bash scripts/skip-budget.sh', 'bash scripts/other.sh'))
+
+    def test_shell_reviews_action_inputs_and_environment(self):
+        import yaml
+        doc = yaml.safe_load(Path('.github/workflows/ci.yml').read_text())
+        for step in doc['jobs']['shell']['steps']:
+            for key in ('with', 'env'):
+                for field in step.get(key, {}):
+                    with self.subTest(field=field), patch.dict(step[key], {field: 'changed'}), \
+                            self.assertRaisesRegex(ValueError, 'Shell'):
+                        preflight.shell_commands(yaml.safe_dump(doc))
+
+    def test_graph_error_preserves_failed_package_and_selection_diagnostic(self):
+        checks = preflight.Checks()
+        log = io.StringIO()
+        with patch.object(preflight, 'output', return_value='darwin'), \
+                patch.object(preflight, 'go_graph', side_effect=[
+                    ('m', {'pkg': []}), FileNotFoundError('missing Linux graph')]), \
+                patch.object(checks, 'go_tests', side_effect=RuntimeError('broken package')), \
+                patch.object(checks, 'command'), contextlib.redirect_stdout(log):
+            checks.check('Go selection', lambda: preflight.go_checks(checks, ['pkg/main.go']))
+            self.assertEqual(checks.summary(), 1)
+        self.assertIn('broken package', log.getvalue())
+        self.assertIn('missing Linux graph', log.getvalue())
+        self.assertCountEqual([(name, result) for name, result, _ in checks.rows],
+                              [('Go selection', 'CI'), ('Go packages', 'FAIL')])
+
+    def test_repository_error_does_not_discard_openapi_failure(self):
+        checks = preflight.Checks()
+        with patch.object(preflight, 'repository_contracts'), \
+                patch.object(preflight.plan, 'classify', return_value={'go': False}), \
+                patch.object(preflight, 'openapi', side_effect=SystemExit(3)), \
+                patch.object(preflight, 'check_repository', side_effect=ValueError('bad input')), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, 'bad input'):
+            preflight.preflight(checks, [], 'HEAD')
+        self.assertEqual(checks.rows, [('OpenAPI', 'FAIL', 0)])
+
+    def test_packages_vet_and_types_share_four_slots(self):
+        checks = preflight.Checks()
+        started = threading.Barrier(5, timeout=5)
+        release = threading.Event()
+
+        def hold(*args, **kwargs):
+            started.wait()
+            release.wait(5)
+            return subprocess.CompletedProcess(args, 0)
+
+        with patch.object(preflight, 'run_go_package', hold), patch.object(subprocess, 'run', hold), \
+                contextlib.redirect_stdout(io.StringIO()), preflight.worker_group(checks, 4) as submit:
+            submit('packages', checks.go_tests, ['pkg'])
+            for name in ('vet linux', 'vet darwin', 'TypeScript test types'):
+                submit(name, checks.command, name, [name])
+            try:
+                started.wait()
+                self.assertFalse(preflight.COMMAND_SLOTS.acquire(blocking=False))
+            finally:
+                release.set()
+        self.assertEqual([status for _, status, _ in checks.rows], ['PASS'] * 4)
+
+    def test_vet_overlaps_package_tests_on_each_target(self):
+        checks = Mock(spec=preflight.Checks)
+        together = threading.Barrier(4, timeout=5)
+        def vet(name, args, env):
+            together.wait()
+            if env['GOOS'] == 'windows':
+                raise SystemExit(0)
+
+        checks.command.side_effect = vet
+        checks.go_tests.side_effect = lambda packages: together.wait()
+        with patch.object(preflight, 'output', return_value='darwin'), \
+                patch.object(preflight, 'go_graph', return_value=('m', {'pkg': [], 'caller': ['m/pkg']})):
+            preflight.go_checks(checks, ['pkg/main.go'])
+        checks.go_tests.assert_called_once_with(['pkg', 'caller'])
+        self.assertCountEqual([c.args[0] for c in checks.command.call_args_list],
+                              ['vet darwin', 'vet linux', 'vet windows'])
+        checks.record.assert_called_once_with('vet windows', 'FAIL', detail='SystemExit: 0')
+
+    def test_openapi_uses_isolated_copy_of_selected_head(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            def git(*args):
+                subprocess.run(['git', *args], check=True)
+
+            git('init', '-q')
+            spec = Path(preflight.OPENAPI)
+            spec.parent.mkdir(parents=True)
+            spec.write_text('committed')
+            git('add', str(spec))
+            git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.com', 'commit', '-qm', 'fixture')
+            git('checkout', '-q', '--detach')
+            spec.write_text('other check')
+            checks = Mock(spec=preflight.Checks)
+            def command(name, args, *, cwd):
+                target = Path(cwd) / spec
+                if name == 'OpenAPI':
+                    self.assertEqual(target.read_text(), 'committed')
+                    target.write_text('generated')
+                else:
+                    self.assertEqual(target.read_text(), 'generated')
+            checks.command.side_effect = command
+            preflight.openapi(checks)
+            self.assertEqual([c.args[0] for c in checks.command.call_args_list], ['OpenAPI', 'OpenAPI diff'])
+            self.assertEqual(spec.read_text(), 'other check')
+
+    def test_parallel_checks_report_every_worker_exit_even_zero(self):
+        checks = preflight.Checks()
+        def command(name, *_args, **_kwargs):
+            if name == 'gofmt':
+                raise SystemExit(0)
+
+        with patch.object(preflight, 'inventory', side_effect=SystemExit(3)), \
+                patch.object(preflight, 'changelog_guard'), patch.object(preflight, 'openapi'), \
+                patch.object(checks, 'command', command), \
+                patch.object(preflight.plan, 'classify', return_value={'go': False, 'code': False}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            preflight.preflight(checks, ['scripts/agents-invariants/main.go'], 'HEAD')
+            self.assertEqual(checks.summary(), 1)
+        self.assertCountEqual([name for name, result, _ in checks.rows if result == 'FAIL'],
+                              ['Required inventory', 'gofmt'])
+
+    def test_shell_rejects_uncovered_workflow_steps(self):
+        workflow = Path('.github/workflows/ci.yml').read_text()
+        import yaml
+        for extra in ({'run': 'node scripts/another.js'}, {'uses': 'example/check@v1'},
+                      {'run': 'set -euo pipefail'}, {'run': 'go run ./scripts/agents-invariants'},
+                      {'run': 'bash scripts/check.sh', 'working-directory': 'other'}):
+            with self.subTest(extra=extra):
+                doc = yaml.safe_load(workflow)
+                doc['jobs']['shell']['steps'].append(extra)
+                with self.assertRaisesRegex(ValueError, 'Shell'):
+                    preflight.shell_inventory(preflight.Checks(), yaml.safe_dump(doc))
+        for marker in ('codeowners/errors', 'scripts/ci/prime-go-modules.py', 'go test ./scripts/host-paths'):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, 'Shell'):
+                preflight.shell_inventory(preflight.Checks(), workflow.replace(marker, marker + ' && extra'))
+
+    def test_shell_runs_the_workflow_actionlint_without_using_path_version(self):
+        workflow = Path('.github/workflows/ci.yml').read_text()
+        checks = Mock(spec=preflight.Checks)
+        commands = preflight.shell_inventory(checks, workflow)
+        preflight.run_shell(checks, commands, 'darwin')
+        checks.command.assert_any_call('actionlint', [
+            'go', 'run', 'github.com/rhysd/actionlint/cmd/actionlint@v1.7.7', '-shellcheck=', '-pyflakes='])
+        for path in preflight.LINUX_SCRIPTS:
+            self.assertTrue(any(c.args == (path, 'CI') and 'Linux only' in c.kwargs['detail']
+                                for c in checks.record.call_args_list), path)
 
     def test_shell_enforces_skip_budget_on_tracked_files(self):
         script = Path('scripts/skip-budget.sh')
@@ -220,6 +362,52 @@ time.sleep(10)
                         else:
                             self.fail('test helper survived timeout')
 
+    def test_source_guards_follow_files_across_packages(self):
+        durable = 'internal/consolidate/crash_safe_writes_invariant_test.go'
+        reads = 'internal/api/agent_files_read_guard_test.go'
+        debt = 'internal/todogate/todo_gate_test.go'
+        readers = 'internal/orchestrator/credential_value_readers_repo_test.go'
+        repo = {'internal/api/credential_audit_writer_invariant_test.go', 'internal/api/webhook_fence_gate_test.go'}
+        common = repo | {debt, readers, 'internal/crewstart/chokepoint_test.go', 'internal/creddelivery/invariant_test.go'}
+        for paths, expected in [
+            (['internal/conversation/torn_tail.go', 'internal/memory/gone.go'], common | {durable}),
+            (['internal/orchestrator/run.go'], common - {readers} | {durable}),
+            (['internal/sidecar/read.go'], common | {reads}),
+            (['internal/memory/sub/run.go'], common),
+            (['internal/memory/foo_test.go'], {debt}),
+            ([durable], {durable, debt}),
+            (['scripts/example.go'], repo),
+            (['ee/reader.go'], repo | {readers}),
+            (['index.ts', 'README.md'], set()),
+        ]:
+            with self.subTest(paths=paths):
+                checks = Mock(spec=preflight.Checks)
+                preflight.source_guards(checks, paths)
+                self.assertCountEqual([c.args[1] for c in checks.command.call_args_list],
+                                      [['go', 'test', './' + f, '-count=1'] for f in expected])
+        for file in common | {durable, reads}:
+            self.assertRegex((preflight.ROOT / file).read_text(), r'(?m)^func Test\w+\(t \*testing.T\)')
+
+    def test_guard_directories_match_the_go_scans(self):
+        for file, inputs in preflight.GUARD_DIRS.items():
+            source = preflight.ROOT / file
+            scan = re.search(r'(?:dirs :=|range) \[\]string\{([^}]+)\}', source.read_text())
+            self.assertIsNotNone(scan, file)
+            self.assertEqual(inputs, {
+                str((source.parent / path).resolve().relative_to(preflight.ROOT))
+                for path in re.findall(r'"([^"]+)"', scan.group(1))
+            }, file)
+
+    def test_typecheck_only_for_typescript_even_deleted_or_e2e(self):
+        for inputs, run in [(['lib/deleted.ts'], True), (['e2e/form.tsx'], True),
+                            (['a.ts', 'b.tsx'], True), (['x.jsx', 'a.ts.md'], False)]:
+            with self.subTest(inputs=inputs), tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+                checks = Mock(spec=preflight.Checks)
+                preflight.test_types(checks, inputs)
+                self.assertEqual([c.args[1] for c in checks.command.call_args_list], [
+                    ['pnpm', 'db:generate'], ['node', 'scripts/typecheck-tests.mjs']
+                ] if run else [])
+
     def test_repository_contracts_follow_source_inputs(self):
         docs = call('Documentation contracts', ['go', 'test', './scripts/docs-inventory', '-count=1'])
         tags = call('CLI JSON/YAML tags', ['go', 'test', './cmd/crewship/cli_yaml_tag_guard_test.go', '-count=1'])
@@ -273,6 +461,16 @@ time.sleep(10)
         self.assertIn(['bash', 'scripts/skip-budget.sh'], commands)
         self.assertEqual(len(commands), len({args[1] for args in commands}))
         preflight.inventory()
+
+    def test_missing_yaml_stops_before_any_checks_with_one_install_hint(self):
+        with patch.dict(sys.modules, {'yaml': None}), patch.object(sys, 'argv', ['preflight']), \
+                patch.object(preflight, 'output') as git, contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(SystemExit) as failure:
+            preflight.main()
+        self.assertEqual(failure.exception.code, 1)
+        self.assertIn('python3 -m pip install PyYAML', err.getvalue())
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
+        git.assert_not_called()
 
     def test_invalid_input_is_not_ci_only(self):
         for args in (['preflight', '--head'], ['preflight']):

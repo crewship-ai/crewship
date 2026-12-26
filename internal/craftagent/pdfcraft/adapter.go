@@ -266,6 +266,9 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	}
 	cand := craftagent.Candidate{Bytes: res.document, Warnings: warnings(res.result(3))}
 	if call.Tool == "text_replace" {
+		if lacksGlyphs(res.result(3)) {
+			return craftagent.Candidate{}, a.missingGlyphs(ctx, doc, params, base)
+		}
 		cand.Warnings = append(cand.Warnings, leftAlone(res.result(3))...)
 	}
 	if bytes.Equal(res.document, base) {
@@ -360,7 +363,11 @@ func (a *Adapter) run(ctx context.Context, doc craftagent.Document, raw []byte, 
 	}
 	defer os.RemoveAll(dir)
 	root := e.Root(dir)
-	steps[1].Args = map[string]any{"path": root + "/" + documentName}
+	for i := range steps {
+		if steps[i].Tool == "doc_open" {
+			steps[i].Args = map[string]any{"path": root + "/" + documentName}
+		}
+	}
 	script, err := json.Marshal(steps)
 	if err != nil {
 		return runResult{}, craftagent.Refuse(craftagent.ReasonEngine, nil)

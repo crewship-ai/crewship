@@ -681,12 +681,15 @@ func TestPipelineSchedules_Run_OtherWorkspace_Returns404(t *testing.T) {
 func TestScheduleCreateKey(t *testing.T) {
 	h, db, user, ws := scheduleHandlerRig(t)
 	seedPipelineRow(t, db, ws, "pln_x", "ping-hosts")
-	create := func(name string, want int) string {
+	create := func(name string, want int, replay string) string {
 		t.Helper()
 		req := withWorkspaceUser(httptest.NewRequest("POST", "/schedules", strings.NewReader(`{"name":"`+name+`","cron_expr":"0 9 * * *","target_pipeline_slug":"ping-hosts"}`)), user, ws, "OWNER")
 		req.Header.Set("Idempotency-Key", "same")
 		rr := httptest.NewRecorder()
 		h.CreateSchedule(rr, req)
+		if got := rr.Header().Get("Idempotency-Replayed"); got != replay {
+			t.Errorf("replay header = %q, want %q", got, replay)
+		}
 		if rr.Code != want {
 			t.Fatalf("got %d %s", rr.Code, rr.Body)
 		}
@@ -696,15 +699,15 @@ func TestScheduleCreateKey(t *testing.T) {
 		}
 		return out.ID
 	}
-	id := create("first", 201)
-	if !strings.HasPrefix(id, "psched_c") || id != create("first", 201) {
+	id := create("first", 201, "")
+	if !strings.HasPrefix(id, "psched_c") || id != create("first", 201, "true") {
 		t.Fatal("different schedule")
 	}
-	create("changed", 409)
+	create("changed", 409, "")
 	if err := h.schedules.SoftDelete(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
-	create("first", 409)
+	create("first", 409, "")
 }
 
 func TestScheduleNowReservation(t *testing.T) {
@@ -782,10 +785,10 @@ func TestScheduleNowRetryAfterRetarget(t *testing.T) {
 	}
 	// The client loses the first receipt. Only the test can see the original ID.
 	var first, repeated pipeline.RunResult
-	if w := run("K"); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &first) != nil || first.RunID == "" {
+	if w := run("K"); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &first) != nil || first.RunID == "" || w.Header().Get("Idempotency-Replayed") != "" {
 		t.Fatalf("start: %d %s", w.Code, w.Body)
 	}
-	if w := run("K"); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &repeated) != nil || repeated.RunID != first.RunID || repeated.Status != "DEDUPED" {
+	if w := run("K"); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &repeated) != nil || repeated.RunID != first.RunID || repeated.Status != "DEDUPED" || w.Header().Get("Idempotency-Replayed") != "true" {
 		t.Fatalf("replay: %d %s", w.Code, w.Body)
 	}
 	patch := withWorkspaceUser(httptest.NewRequest("PATCH", "/schedule", strings.NewReader(`{"target_pipeline_id":"target_b"}`)), user, ws, "OWNER")

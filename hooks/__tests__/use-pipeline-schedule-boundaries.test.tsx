@@ -4,6 +4,7 @@ import { apiFetch } from "@/lib/api-fetch";
 import { usePipelineSchedules } from "../use-pipeline-schedules";
 const events = vi.hoisted(() => new Map<string, () => Promise<void>>());
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEvent: (name: string, cb: () => Promise<void>) => events.set(name, cb) }));
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "operator" } } }) }));
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: vi.fn() }));
 const fetch = vi.mocked(apiFetch);
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -80,6 +81,7 @@ it.each(["create", "update", "remove"])("late %s cannot refresh the previous wor
     await waitFor(() => expect(result.current.loading).toBe(false));
     let mutation!: ReturnType<typeof mutate>;
     act(() => { mutation = mutate(method, result.current); });
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     rerender({ ws: "new" });
     await waitFor(() => expect(result.current.schedules).toEqual([{ id: "new" }]));
     await act(async () => { pending.resolve(reply({ id: "saved" })); await mutation; });
@@ -110,4 +112,26 @@ it("does not perform scoped operations without a workspace", async () => {
     await result.current.remove("id");
     await expect(result.current.preview("* * * * *", "UTC")).rejects.toThrow("no workspace");
     expect(fetch).not.toHaveBeenCalled();
+});
+
+it("retries a schedule once after a lost response, keeping changed schedules separate", async () => {
+    const keys: (string | null)[] = [];
+    fetch.mockImplementation(async (_, init) => {
+        if (init?.method !== "POST") return reply([]);
+        keys.push(new Headers(init.headers).get("Idempotency-Key"));
+        if (keys.length === 1) throw new TypeError("response lost");
+        const res = reply({ id: "schedule" }, 201);
+        if (keys.length === 3) res.headers.set("Idempotency-Replayed", "true");
+        return res;
+    });
+    const { result } = renderHook(() => usePipelineSchedules("ws"));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => { await expect(result.current.create(input)).rejects.toThrow(); });
+    await act(async () => { await result.current.create({ ...input, name: "Other" }); });
+    await act(async () => { expect(await result.current.create(input)).toMatchObject({ replayed: true }); });
+    await act(async () => { expect(await result.current.create(input)).not.toHaveProperty("replayed"); });
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(keys[2]).toBe(keys[0]);
+    expect(keys[3]).not.toBe(keys[0]);
 });

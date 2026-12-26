@@ -481,3 +481,12 @@ it.each([200, 503])("checks a lost bulk response once and never repeats the gran
   expect(result.items[0].ok).toBe(status === 200)
   if (status !== 200) expect(result.items[0].reason).toMatch(/unconfirmed/i)
 })
+
+it("keeps an uncertain archive deletion separate from a refusal", async () => {
+  serve({ method: "POST", path: "/api/v1/pages/%40p1/archive/delete", status: 502 })
+  const items = [item({ pageId: "p1", archived: true })]
+  const reviewed = [{ slug: "brief", ok: true, gains: [], loses: [], review: { pageId: "p1", pagesVersion: 7, contentState: "state-p1" } }]
+  const done = await api().bulk({ action: "delete", items, dryRun: false, reviewed })
+  expect(done.items[0]).toMatchObject({ ok: false, unconfirmed: true })
+  expect(calls).toHaveLength(1)
+})

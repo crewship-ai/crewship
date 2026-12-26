@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 export function UnconfirmedNote({ onTakeBack }: { onTakeBack: () => void }) {
   return (
     <div data-testid="unconfirmed-note" role="status" className="flex flex-wrap items-center justify-end gap-2 self-end text-label text-muted-foreground">
-      <span title="The connection was lost before the server answered. Check the chat before you send it again.">Not confirmed</span>
+      <span className="text-right">Not confirmed. Check the chat before you send it again.</span>
       <Button variant="outline" size="xs" onClick={onTakeBack}>Move to message box</Button>
     </div>
   )

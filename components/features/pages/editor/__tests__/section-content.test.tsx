@@ -435,7 +435,6 @@ describe("an application Page shows the review AND the Page itself", () => {
     expect(patches).toHaveLength(1)
     expect(patches[0].body).toEqual({
       name: "Operations Lab",
-      description: "Services and container memory",
     })
   })
 
@@ -596,7 +595,7 @@ describe("a Page carrying a panel this viewer may not see", () => {
 // ── 4. Saving name and description ─────────────────────────────────────────
 
 describe("saving the Page's name and description", () => {
-  it("issues exactly one PATCH with the two fields, and reports success", async () => {
+  it("issues exactly one PATCH with the changed field only, and reports success", async () => {
     const { calls, onDirtyChange } = mount()
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Fleet overview v2" } })
@@ -615,7 +614,6 @@ describe("saving the Page's name and description", () => {
     // it last read would undo a pick made from the header tile (#2563).
     expect(patches[0].body).toEqual({
       name: "Fleet overview v2",
-      description: "Services and container memory",
     })
 
     await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false))
@@ -713,8 +711,6 @@ describe("the Page's icon and colour (#2563)", () => {
     const patches = calls.filter((c) => c.method === "PATCH")
     expect(patches).toHaveLength(1)
     expect(patches[0].body).toEqual({
-      name: "Fleet overview",
-      description: "Services and container memory",
       icon: "rocket",
       color: "amber",
     })
@@ -727,7 +723,7 @@ describe("the Page's icon and colour (#2563)", () => {
     await waitFor(() => expect(screen.getByText(/^Saved\./)).toBeTruthy())
     const patches = calls.filter((c) => c.method === "PATCH")
     expect(patches).toHaveLength(1)
-    expect(patches[0].body).toEqual({ name: "Renamed", description: "Services and container memory" })
+    expect(patches[0].body).toEqual({ name: "Renamed" })
   })
 
   it("Remove clears both and Save sends empty strings, never omitted fields", async () => {

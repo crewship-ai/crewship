@@ -58,6 +58,7 @@ import { usePageCreationAccess } from "@/hooks/use-page-creation-access"
 
 import * as React from "react"
 import { AlertCircle, Loader2, Save } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { toast } from "@/lib/toast"
 import { linter, type Diagnostic } from "@codemirror/lint"
 import type { Extension } from "@codemirror/state"
@@ -161,7 +162,7 @@ export interface PageWriteBody {
  * panel list rebuilt from a GET cannot restate them, and sending that list back
  * would delete every gate on the page. Renaming a page must not disarm it.
  */
-export type PagePatchBody = Omit<PageWriteBody, "panels"> & { panels?: PageWritePanel[] }
+export type PagePatchBody = Pick<PageWriteBody, "slug"> & Partial<Omit<PageWriteBody, "slug">>
 
 const UNITS: Record<string, number> = {
   ns: 1e-9,
@@ -595,14 +596,18 @@ export function parsePageBuffer(text: string): PageBufferResult {
 
 // ── "I did not touch the panels" ───────────────────────────────────────────
 
-/** The stored page's panels, in the wire shape a save would send them in.
- *  Null when there is no stored page, or when the document rendered from it
- *  does not parse — in which case nothing can be proven and the panel list is
- *  sent, which is the status quo and the safe direction to be wrong in. */
-function storedPanelsOf(page: WirePage | null | undefined): PageWritePanel[] | null {
+/** The stored page in the wire shape a save would send it in. Null when there
+ *  is no stored page, or when the document rendered from it does not parse —
+ *  in which case nothing can be proven and everything is sent, which is the
+ *  status quo and the safe direction to be wrong in. */
+function storedBodyOf(page: WirePage | null | undefined): PageWriteBody | null {
   if (!page) return null
   const parsed = parsePageBuffer(pageDocumentText(page))
-  return parsed.ok ? parsed.body.panels : null
+  return parsed.ok ? parsed.body : null
+}
+
+function panelsDiffer(stored: PageWriteBody | null, panels: PageWritePanel[]): boolean {
+  return stored === null || JSON.stringify(stored.panels) !== JSON.stringify(panels)
 }
 
 /**
@@ -622,9 +627,7 @@ export function panelsDifferFromStored(
   page: WirePage | null | undefined,
   panels: PageWritePanel[],
 ): boolean {
-  const stored = storedPanelsOf(page)
-  if (stored === null) return true
-  return JSON.stringify(stored) !== JSON.stringify(panels)
+  return panelsDiffer(storedBodyOf(page), panels)
 }
 
 /**
@@ -641,13 +644,37 @@ export function panelsDifferFromStored(
  *
  * When the panels DID change the list is sent, because that is what was asked
  * for — and the editor says out loud what that costs (see the banner below).
+ *
+ * The name and the description go by the same rule: `page` is the one the
+ * buffer was made from, and a value nobody edited here may have been changed
+ * in another window since.
  */
 export function pagePatchBody(page: WirePage | null | undefined, body: PageWriteBody): PagePatchBody {
-  if (!panelsDifferFromStored(page, body.panels)) {
-    const { panels: _panels, ...rest } = body
-    return rest
+  return changesOver(storedBodyOf(page), body)
+}
+
+function changesOver(stored: PageWriteBody | null, body: PageWriteBody): PagePatchBody {
+  if (stored === null) return body
+  return {
+    slug: body.slug,
+    ...(body.name !== stored.name ? { name: body.name } : {}),
+    ...(body.description !== stored.description ? { description: body.description } : {}),
+    ...(panelsDiffer(stored, body.panels) ? { panels: body.panels } : {}),
   }
-  return body
+}
+
+/** Is `page`, as read back, what a save left stored? A page read without its
+ *  authored half cannot say anything about that half, so it is not asked. */
+function readsBackAs(page: WirePage, saved: PagePatchBody): boolean {
+  const read = storedBodyOf(page)
+  if (read === null) return false
+  const plain = (body: PagePatchBody) => JSON.stringify([
+    body.name?.trim(),
+    body.description?.trim() ?? "",
+    page.authored ? body.panels : body.panels?.map((panel) =>
+      Object.fromEntries(Object.entries(panel).filter(([key]) => !(PASSTHROUGH_KEYS as readonly string[]).includes(key)))),
+  ])
+  return plain(read) === plain(saved)
 }
 
 // ── Inline diagnostics (additive, never a gate) ────────────────────────────
@@ -787,6 +814,11 @@ interface SaveVariables {
   /** `PageWriteBody` on create (`panels` is the page); `PagePatchBody` on
    *  edit, where an untouched panel list is omitted rather than resent. */
   body: PagePatchBody
+  /** The buffer this save was made from, whole: as text and on the wire. */
+  text: string
+  written: PageWriteBody
+  /** The page the editor showed then; "" for a new one. */
+  pageKey: string
 }
 
 export function PageEditor({
@@ -799,7 +831,6 @@ export function PageEditor({
 }: PageEditorProps) {
   const { workspaceUnavailable } = useWorkspace()
   const canCreatePage = usePageCreationAccess(workspaceId)
-  const creationDenied = mode === "create" && !canCreatePage
   const editDenied = mode === "edit" && page?.can_edit === false
   const sealed = sealedPanelCount(page)
 
@@ -817,19 +848,53 @@ export function PageEditor({
   const [liveText, setLiveText] = React.useState(initial)
   const bufferRef = React.useRef(initial)
   const [editorKey, setEditorKey] = React.useState(0)
-  const [dirty, setDirty] = React.useState(false)
   const saveRef = React.useRef<(() => void) | null>(null)
 
-  // Re-seed when the editor is pointed at a different document. Keyed on the
-  // rendered text rather than on `page` so a realtime refetch that changed
-  // nothing does not blow away an edit in progress.
-  React.useEffect(() => {
+  const pageKey = page?.id ?? page?.slug ?? ""
+  // What the buffer was made from: the page, or this editor's own last save.
+  // The next save is compared with THIS, not with the newest page: that one may
+  // hold another window's changes, and calling those a difference made here
+  // would send the old values over them.
+  const [source, setSource] = React.useState<{
+    pageKey: string
+    text: string
+    body: PageWriteBody | null
+    /** The rendered page the person last saw or was asked about. */
+    read: string
+    /** What this editor's own save left stored; a read of it is no news. */
+    saved: PagePatchBody | null
+  }>(() => ({ pageKey, text: initial, body: storedBodyOf(page), read: initial, saved: null }))
+  // The slug a new page got, once it exists: the next save is an edit of it.
+  const [created, setCreated] = React.useState<string | null>(null)
+  const creating = mode === "create" && created === null
+  const creationDenied = creating && !canCreatePage
+  // By text, not by CodeMirror's own flag: that one compares with the text the
+  // editor was built from, which a save that left it open is already past.
+  const edited = liveText !== source.text
+  const samePage = mode === "create" || pageKey === source.pageKey
+
+  const showStored = React.useCallback(() => {
+    setSource({ pageKey, text: initial, body: storedBodyOf(page), read: initial, saved: null })
     setText(initial)
     setLiveText(initial)
     bufferRef.current = initial
-    setDirty(false)
     setEditorKey((k) => k + 1)
-  }, [initial])
+  }, [page, pageKey, initial])
+
+  // Re-seed when the editor is pointed at a different document, or when this
+  // one changed elsewhere and nothing is typed here. Keyed on the rendered
+  // text rather than on `page` so a realtime refetch that changed nothing does
+  // not rebuild the editor. A typed buffer is never replaced: the person is
+  // asked instead (`changedElsewhere`).
+  React.useEffect(() => {
+    if (initial === source.read) return
+    if (mode === "edit" ? !page : created !== null) return
+    if (samePage && edited) return
+    showStored()
+  }, [initial, source, mode, page, created, samePage, edited, showStored])
+
+  /** The stored text the person has seen the notice about and chose to edit past. */
+  const [keptOver, setKeptOver] = React.useState<string | null>(null)
 
   /** The server's refusal, shown in its own words. Cleared when the buffer
    *  changes, because a message about a document that no longer exists is
@@ -841,8 +906,8 @@ export function PageEditor({
   /** True when this save would REWRITE the stored panel list rather than leave
    *  it alone. Only then is the authored half the editor cannot see at risk. */
   const panelsRewritten = React.useMemo(
-    () => mode === "edit" && validation.ok && panelsDifferFromStored(page, validation.body.panels),
-    [mode, page, validation],
+    () => !creating && validation.ok && panelsDiffer(source.body, validation.body.panels),
+    [creating, source, validation],
   )
   const extraExtensions = React.useMemo(() => pageEditorExtensions(), [])
   const warnings = React.useMemo(() => pageDiagnostics(liveText), [liveText])
@@ -872,7 +937,22 @@ export function PageEditor({
         description: rulesStillOnHold(data) ?? "Every save is a version — roll one back with crewship page rollback.",
       })
       setRefusal(null)
-      setDirty(false)
+      // The editor now shows another page; this answer is not about it.
+      if (v.pageKey !== pageKey) return
+      // The last keystrokes may still be only in CodeMirror.
+      saveRef.current?.()
+      if (bufferRef.current !== v.text) {
+        // Typed while the save ran. Closing, here or by the parent in
+        // `onSaved`, would lose it: stay open, with the rest unsaved.
+        setSource((cur) => ({
+          ...cur,
+          text: v.text,
+          body: v.written,
+          saved: { ...(storedBodyOf(page) ?? v.written), ...v.body },
+        }))
+        if (v.method === "POST") setCreated(slug)
+        return
+      }
       onSaved?.(slug)
       onClose()
     },
@@ -898,12 +978,18 @@ export function PageEditor({
     },
   })
 
+  // Not while a save runs: the change that arrives then is usually that save.
+  const changedElsewhere =
+    mode === "edit" && page != null && samePage && edited && !save.isPending &&
+    initial !== source.read && initial !== liveText && initial !== keptOver &&
+    !(source.saved && readsBackAs(page, source.saved))
+
   // Closing with unsaved work asks first. The rest of this file goes to some
   // length not to destroy a buffer a retry needs (#1563 rule 3); a stray click
   // on the backdrop would undo all of it, and the misclick is the likeliest
   // way to lose a spec that was never on disk.
   //
-  // `dirty || save.isPending`, not `dirty && !save.isPending`.
+  // `edited || save.isPending`, not `edited && !save.isPending`.
   //
   // The guard used to be skipped during a save — the one moment it is most
   // needed. The Save button is disabled while pending, but the overlay and
@@ -916,7 +1002,7 @@ export function PageEditor({
   // to guard only the routes it drew (its own backdrop, its own Cancel), and
   // the shell now guards Esc and the overlay too, which are the two a per-page
   // guard structurally cannot reach.
-  const guardedDirty = dirty || save.isPending
+  const guardedDirty = edited || save.isPending
   useUnsavedNavigationGuard(guardedDirty, "Discard your unsaved Page draft and leave this workspace?")
 
   const handleDocChange = (next: string) => {
@@ -935,7 +1021,7 @@ export function PageEditor({
     // editor, so the two conditions that disable the button have to hold here
     // too. The shell's contract: "No-op when the form is not submittable —
     // guard inside the handler."
-    if (save.isPending || sealed > 0 || creationDenied || editDenied || workspaceUnavailable) return
+    if (save.isPending || sealed > 0 || creationDenied || editDenied || workspaceUnavailable || changedElsewhere) return
     // Pull the latest doc out of CodeMirror first: FileEditor only hands its
     // buffer back through onSave, and reading React state here would send the
     // value from before the last keystroke.
@@ -946,24 +1032,26 @@ export function PageEditor({
       return
     }
     setRefusal(null)
-    if (mode === "create") {
-      save.mutate({ method: "POST", slug: parsed.body.slug, body: parsed.body })
+    const from = { text: bufferRef.current, written: parsed.body, pageKey }
+    if (creating) {
+      save.mutate({ method: "POST", slug: parsed.body.slug, body: parsed.body, ...from })
       return
     }
     // §10b.1: every save is a version, and the server writes one on PATCH.
     // A delete-and-recreate would produce a page with no history and a new id,
     // and would drop every grant on it.
     //
-    // `pagePatchBody` drops `panels` when nothing in the grid moved, so
+    // `changesOver` drops `panels` when nothing in the grid moved, so
     // renaming a page cannot delete its wake gates.
     save.mutate({
       method: "PATCH",
-      slug: page?.slug ?? parsed.body.slug,
-      body: pagePatchBody(page, parsed.body),
+      slug: page?.slug ?? created ?? parsed.body.slug,
+      body: changesOver(source.body, parsed.body),
+      ...from,
     })
   }
 
-  const title = mode === "create" ? "New page" : `Edit ${page?.slug ?? "page"}`
+  const title = mode === "create" ? created ?? "New page" : `Edit ${page?.slug ?? "page"}`
 
   return (
     <CreateSurface
@@ -1003,7 +1091,7 @@ export function PageEditor({
                 two are a file on disk — saying which document this is makes
                 the CLI the obvious next step rather than a separate world. */}
             <span className="type-page-stamp">kind: Page</span>
-            {dirty && (
+            {edited && (
               <span className="type-page-meta inline-flex items-center gap-1.5 rounded-full bg-warn/20 px-2.5 py-0.5 font-medium text-warn">
                 <span className="h-1.5 w-1.5 rounded-full bg-current" />
                 unsaved
@@ -1032,6 +1120,33 @@ export function PageEditor({
                 would delete {sealed === 1 ? "it" : "them"}, so this page is editable only by
                 someone who can see all of it.
               </span>
+            </div>
+          </div>
+        )}
+
+        {changedElsewhere && (
+          <div
+            data-testid="page-editor-changed-elsewhere"
+            role="alert"
+            className="shrink-0 border-b border-warn/30 bg-warn/[0.06] px-4 py-2.5 type-page-value text-warn"
+          >
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="flex min-w-0 flex-col gap-2">
+                <span>
+                  This Page was changed somewhere else while you were editing. Your text is still here.
+                  If you keep it, Save sends only what you changed; if you changed the panels, your
+                  whole panel list replaces the stored one.
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={() => setKeptOver(initial)}>
+                    Keep my text
+                  </Button>
+                  <Button type="button" size="sm" variant="ghost" className="coarse:min-h-[44px]" onClick={showStored}>
+                    Discard my text and load the new version
+                  </Button>
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -1093,7 +1208,6 @@ export function PageEditor({
               code={text}
               language="yaml"
               onSave={handleEditorSave}
-              onDirtyChange={setDirty}
               saveRef={saveRef}
               onDocChange={handleDocChange}
               extraExtensions={extraExtensions}
@@ -1140,7 +1254,7 @@ export function PageEditor({
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               Saving…
             </>
-          ) : mode === "create" ? (
+          ) : creating ? (
             "Create page"
           ) : (
             "Save"
@@ -1150,7 +1264,7 @@ export function PageEditor({
         // clickable during a save is the whole reason `guardedDirty` includes
         // `save.isPending`. So the spinner rides in the label instead.
         primaryIcon={save.isPending ? undefined : Save}
-        primaryDisabled={save.isPending || sealed > 0 || creationDenied || editDenied || workspaceUnavailable}
+        primaryDisabled={save.isPending || sealed > 0 || creationDenied || editDenied || workspaceUnavailable || changedElsewhere}
         onPrimary={handleSave}
       />
     </CreateSurface>

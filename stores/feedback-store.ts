@@ -1,7 +1,8 @@
 "use client"
 
 import { create } from "zustand"
-import { persist, createJSONStorage } from "zustand/middleware"
+import { persist } from "zustand/middleware"
+import { localPersistStorage } from "@/lib/browser-storage"
 import { apiFetch } from "@/lib/api-fetch"
 
 // Signal vocabulary mirrors the v95 message_feedback CHECK constraint.
@@ -226,7 +227,7 @@ export const useFeedbackStore = create<FeedbackState>()(
     }),
     {
       name: "crewship.message_feedback",
-      storage: createJSONStorage(() => localStorage),
+      storage: localPersistStorage(),
       // Persist ONLY userId — not byTurn. The previous version
       // persisted both, which meant a sign-out followed by sign-in
       // as another account on the same browser would render the

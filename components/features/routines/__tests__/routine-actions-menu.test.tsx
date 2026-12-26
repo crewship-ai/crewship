@@ -5,7 +5,7 @@ import type { RoutineDetail } from "../routines-detail-panel"
 
 const h = vi.hoisted(() => ({ fetcher: vi.fn(), role: "ADMIN" }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: h.fetcher }))
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock("sonner", () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn() } }))
 vi.mock("@/hooks/use-abilities", () => ({ useAbilities: () => ({ role: h.role, capabilities: [] }) }))
 
 const routine = {
@@ -109,4 +109,21 @@ describe("<RoutineActionsMenu>", () => {
     expect(await screen.findByRole("menuitem", { name: "Copy CLI command" })).toBeInTheDocument()
     expect(screen.queryByRole("menuitem", { name: "Duplicate as draft" })).toBeNull()
   })
+})
+
+it("checks the routine after losing the DELETE response without repeating it", async () => {
+  const { toast } = await import("sonner")
+  vi.clearAllMocks()
+  h.fetcher.mockRejectedValueOnce(new TypeError("receipt lost")).mockResolvedValueOnce(json({}, 404))
+  const deleted = vi.fn()
+  render(<RoutineActionsMenu routine={routine} workspaceId="ws" onChanged={vi.fn()} onDeleted={deleted} />)
+  openMenu()
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Delete routine…" }))
+  fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "weekly-scan" } })
+  fireEvent.click(screen.getByRole("button", { name: "Delete routine" }))
+  await waitFor(() => expect(deleted).toHaveBeenCalledOnce())
+  const url = "/api/v1/workspaces/ws/pipelines/weekly-scan"
+  expect(h.fetcher.mock.calls).toEqual([[url, { method: "DELETE" }], [url, { method: "GET", cache: "no-store" }]])
+  expect(toast.info).toHaveBeenCalledOnce()
+  expect(toast.success).not.toHaveBeenCalled()
 })
