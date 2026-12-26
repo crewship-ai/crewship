@@ -214,7 +214,10 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
     else commit(final)
   }
 
-  const asideStyle: CSSProperties | undefined = layout === "desktop" && !maximized ? { width } : undefined
+  // A document's editor works only while the browser draws it: with the panel closed it still has to save what was
+  // typed. So the panel then stays in place unseen, out of the layout and out of reach, instead of being taken away.
+  const unseen = !open && Boolean(doc && doc.visible !== false)
+  const asideStyle: CSSProperties | undefined = unseen ? { ...(layout === "desktop" ? { width } : {}), opacity: 0 } : layout === "desktop" && !maximized ? { width } : undefined
   const closing = Boolean(drag && drag.width < V5_PANEL_CLOSE_BELOW)
 
   return <>
@@ -231,8 +234,8 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
       <span aria-hidden className="absolute h-9 w-1 rounded-full bg-primary opacity-0 transition-opacity coarse:opacity-100 group-hover:opacity-100 group-focus-visible:opacity-100" />
     </div>
     <aside ref={asideRef} id={V5_PANEL_ID} data-v5-panel-part="" data-testid="v5-right-panel" data-layout={layout} data-maximized={maximized || undefined}
-      aria-label={docOnScreen && doc ? doc.title : `${title} panel`} hidden={!open} style={asideStyle} onKeyDown={onPanelKeyDown}
-      className={cn("flex min-h-0 flex-col bg-sidebar text-foreground", panelPlacement(layout, maximized, docShown), closing && "opacity-60")}>
+      aria-label={docOnScreen && doc ? doc.title : `${title} panel`} hidden={!open && !unseen} inert={unseen} aria-hidden={unseen || undefined} data-unseen={unseen || undefined} style={asideStyle} onKeyDown={onPanelKeyDown}
+      className={cn("flex min-h-0 flex-col bg-sidebar text-foreground", unseen ? unseenPlacement(layout) : panelPlacement(layout, maximized, docShown), closing && "opacity-60")}>
       <PanelHeader layout={layout} title={title} activeTab={activeTab} runActive={runActive} onSelect={tab => { if (tab !== activeTab) onTabChange(tab) }} onClose={closePanel} closeRef={closeRef} />
       <div className="relative flex min-h-0 flex-1 flex-col">
         {(!docShown || showsFile) && <div hidden={showsFile} className="min-h-0 flex-1 overflow-y-auto" data-testid={`v5-tab-${activeTab}`}>
@@ -246,8 +249,9 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
         {/* A hidden file is no document of the panel: it holds nothing back and closes only by its own button. */}
         {[{ slot: "document", shown: openDocument, current: !showsFile }, { slot: "file", shown: fileDoc, current: showsFile }].map(({ slot, shown, current }) => shown &&
           <section key={slot} data-v5-document-host={slot === "document" || current ? "" : undefined} data-v5-file-host={slot === "file" ? "" : undefined} data-testid={current ? "v5-document-host" : `v5-kept-${slot}`}
-            aria-label={shown.title} hidden={!current || !docShown}
-            className="flex min-h-0 flex-1 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1">
+            aria-label={shown.title} inert={!current || !docShown} aria-hidden={!current || !docShown || undefined} data-unseen={!current || !docShown || undefined} style={!current || !docShown ? { opacity: 0 } : undefined}
+            // Under another tab or a file it stays drawn for the same reason, unseen and out of reach.
+            className={cn(!current || !docShown ? "pointer-events-none absolute inset-0" : "flex-1", "flex min-h-0 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1")}>
             <DocumentOnScreen.Provider value={current && docOnScreen}>{shown.content}</DocumentOnScreen.Provider>
           </section>)}
       </div>
@@ -273,6 +277,12 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
       {/* Browser and Side chat go below a separator once decided (P1); until then nothing is drawn. */}
     </nav>
   </>
+}
+
+/** The same size as when it is open, so nothing in the document moves; never outside the window, where it is not drawn. */
+function unseenPlacement(layout: V5PanelLayout): string {
+  return cn("pointer-events-none -z-10", layout === "phone" ? "fixed inset-x-0 bottom-0 h-[min(85dvh,calc(100dvh-3rem))]" : "absolute inset-y-0 right-12",
+    layout === "tablet" && "w-[min(640px,92%)]", layout === "desktop" && "max-w-[calc(100%-3rem)]")
 }
 
 function panelPlacement(layout: V5PanelLayout, maximized: boolean, docShown: boolean): string {

@@ -154,6 +154,21 @@ describe("native authorized metadata stream",()=>{
   await expect(client.reauthorize(signal())).rejects.toThrow()
   expect(send).toHaveBeenCalledTimes(2)
  })
+ it("says when the confirming request was sent, also to a caller who joined it",async()=>{
+  vi.useFakeTimers()
+  try{
+   let answer:(value:Response)=>void=()=>{}
+   const send=vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(JSON.stringify({session_token:"a".repeat(64),session_id:"s",page_id:"page",application_id:"gridcraft"}),{status:201})).mockImplementation(()=>new Promise(resolve=>{answer=resolve}))
+   const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send})
+   expect(client.confirmedAt!()).toBe(0);const opened=Date.now();await client.open(signal());expect(client.confirmedAt!()).toBe(opened)
+   vi.advanceTimersByTime(5_000);const sent=Date.now(),first=client.reauthorize(signal())
+   await vi.advanceTimersByTimeAsync(0);expect(send).toHaveBeenCalledTimes(2);await vi.advanceTimersByTimeAsync(20_000);const joined=client.reauthorize(signal());await vi.advanceTimersByTimeAsync(4_000)
+   expect(client.confirmedAt!()).toBe(opened)
+   answer(new Response('{"renewed":false}'));await Promise.all([first,joined])
+   expect(send).toHaveBeenCalledTimes(2);expect(client.confirmedAt!()).toBe(sent)
+   const refused=client.reauthorize(signal());refused.catch(()=>{});await vi.advanceTimersByTimeAsync(0);answer(new Response('{}',{status:403}));await expect(refused).rejects.toThrow();expect(client.confirmedAt!()).toBe(sent)
+  }finally{vi.useRealTimers()}
+ })
  it("reauthorizes explicitly without creating or replacing the mounted session",async()=>{
   const send=vi.fn().mockResolvedValueOnce(admission()).mockResolvedValueOnce(new Response('{"renewed":true}'))
   const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send});await client.open(signal());await expect(client.reauthorize(signal())).resolves.toBe(true)

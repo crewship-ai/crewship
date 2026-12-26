@@ -36,9 +36,11 @@ const ENGINE_BUILD='0.19.1+59f6b6c14a37 patch '+'d'.repeat(64)
 let docVersion='1'
 /** A realtime Sheet has no holder: whoever may write does so under the chat's generation. */
 const mineLease=()=>({realtime_sheet:true,can_edit:true,can_write:true,holder:null,generation:'1'})
-const leaseNow:()=>unknown=mineLease
 const readingLease=()=>({...mineLease(),can_edit:false,can_write:false,mine:false,generation:null})
 const lease=mineLease
+/** What this person may do now. */
+let access:()=>{can_write:boolean;generation:string|null}=mineLease
+const leaseNow=()=>access()
 const bundle='b'.repeat(64)
 const workbook=new Uint8Array([0x50,0x4b,3,4,1,2,3])
 const bytes=btoa(String.fromCharCode(...workbook))
@@ -64,6 +66,11 @@ function scriptedServer(){
   reachable:true,
   state:'readable' as 'readable'|'read-lost'|'comment-only'|'signed-out'|'reader',
   proofDelay:0,
+  /** The status a renewal of the access gets instead of an answer. */
+  renewal:0,
+  saveStatus:0,
+  /** How long the answer to the next renewal is on its way; the server decides when it arrives. */
+  renewalTakes:0,
   stall:new Set<Route>(),
   calls:[] as Route[],
   stream:undefined as ReadableStreamDefaultController<Uint8Array>|undefined,
@@ -80,6 +87,7 @@ function scriptedServer(){
   if(!s.reachable)throw TypeError('Failed to fetch')
   // The server decides when the request arrives; a delay only holds the answer.
   const state=s.state
+  if(name==='reauthorize'&&s.renewalTakes){const takes=s.renewalTakes;s.renewalTakes=0;await new Promise(resolve=>setTimeout(resolve,takes));return json({renewed:false})}
   if(s.stall.has(name))return new Promise<Response>((_,reject)=>init.signal?.addEventListener('abort',()=>reject(init.signal!.reason),{once:true}))
   if(name==='draft-key'){
    if(s.proofDelay)await new Promise(resolve=>setTimeout(resolve,s.proofDelay))
@@ -94,14 +102,14 @@ function scriptedServer(){
   // Read: admitted, and refused the latest content. The shared version is elsewhere.
   if(s.state==='reader'&&name==='document')return json({error:'latest content refused'},403)
   switch(name){
-   case 'sessions':return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p',realtime_sheet:true,can_write:true,generation:'1'},201)
-   case 'reauthorize':return json({renewed:false})
+   case 'sessions':return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p',realtime_sheet:true,can_write:access().can_write,...(access().generation?{generation:access().generation}:{})},201)
+   case 'reauthorize':return s.renewal?json({error:'busy'},s.renewal):json({renewed:false})
    case 'lease':return json(leaseNow())
    case 'action-result':return json({error:'absent'},410)
    case 'sheet-offer':return json({})
    case 'action':return json(lease())
    // Nothing sent while offline reached this server: asked about, such an attempt is absent.
-   case 'save':{if(String(input).includes('document/reconcile'))return json({error:'absent'},410);const headers=new Headers(init.headers)
+   case 'save':{if(s.saveStatus)return json({error:'busy'},s.saveStatus);if(String(input).includes('document/reconcile'))return json({error:'absent'},410);const headers=new Headers(init.headers)
     const request=JSON.parse(Buffer.from(headers.get('X-Craft-Metadata')!,'base64url').toString('utf8'))
     const touched=headers.get('X-Craft-Touched')
     sent.push({base:request.baseVersion,touched:touched===null||touched==='unknown'?touched:JSON.parse(touched),touchedBase:headers.get('X-Craft-Touched-Base')});return json({...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'})}
@@ -170,6 +178,7 @@ async function checkOffers(expected:number){
 }
 
 beforeEach(()=>{
+ access=mineLease
  docVersion='1';online=true;sent=[];editorTouched=[];statuses=[]
  vi.useFakeTimers({shouldAdvanceTime:false})
  vi.stubGlobal('crypto',webcrypto)
@@ -389,6 +398,20 @@ describe('leaving a realtime Sheet before editing has started',()=>{
   await advance(3_000);await settle(()=>statuses.at(-1)?.phase==='saved',50)
   expect(sent).toMatchObject([{base:'1',touched:["'L'!B2"]}]);expect(statuses.at(-1)).toMatchObject({phase:'saved',dirty:false,editing:true})
  })
+ it.each([20_000,90_000])('writes fail for %i ms: Back asks, the person stays, and the change is saved once they work again',async lasts=>{
+  const start=await starting();start();await settle(writing);await advance(1_000)
+  journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
+  server.renewal=503;server.saveStatus=503
+  editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'));await advance(100)
+  const press=back();await advance(lasts)
+  expect(m.confirmLeave).toHaveBeenCalled();expect(press.left()).toBe(false)
+  // Past the bound it was hidden, and shown again only by a fresh admission.
+  expect(contentVisible()).toBe(true);expect(server.count('sessions')>1).toBe(lasts>60_000)
+  expect(document.body.textContent).not.toMatch(/connection to the editor ended|The connection was closed/)
+  server.renewal=0;server.saveStatus=0;sent=[];if(lasts>60_000)editorTouched=[]
+  await advance(30_000);await settle(()=>statuses.at(-1)?.phase==='saved',400)
+  expect(sent.at(-1)).toMatchObject({touched:["'L'!B2"]});expect(contentVisible()).toBe(true)
+ })
  describe('typing on after staying',()=>{
   const note=()=>document.querySelector('[data-craft-banner="click-to-type"]')
   const TEXT='Click or tap in the Sheet to continue typing.'
@@ -530,5 +553,138 @@ describe('leaving a realtime Sheet before editing has started',()=>{
   expect(screen.getByText(/What you typed was not entered/)).toBeInTheDocument()
   // Nothing waits any more: leaving is quick again.
   const press=back();await advance(250);expect(press.left()).toBe(true)
+ })
+})
+
+describe('a renewal of the access without an answer',()=>{
+ const hidden=()=>{let drawn=true;const real=HTMLElement.prototype.checkVisibility
+  HTMLElement.prototype.checkVisibility=()=>drawn
+  return {hide(){drawn=false},show(){drawn=true},restore(){HTMLElement.prototype.checkVisibility=real}}}
+ it('is asked for again soon, and one 503 changes nothing for the person',async()=>{
+  await edit();server.renewal=503
+  await advance(31_000);expect(server.count('reauthorize')).toBeGreaterThan(0)
+  server.renewal=0;const asked=server.count('reauthorize')
+  await advance(4_000);expect(server.count('reauthorize')).toBeGreaterThan(asked)
+  await advance(60_000)
+  expect(contentVisible()).toBe(true);expect(writing()).toBe(true);expect(statuses.at(-1)).toMatchObject({editing:true})
+  expect(server.count('sessions')).toBe(1)
+ })
+ it.each(['503','stall'])('hides the content 60 s after the last confirmed access, however often it was asked (%s), and shows it again once confirmed',async how=>{
+  await edit();journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
+  editorTouched=["'L'!B2"];server.stall.add('save');act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  if(how==='stall')server.stall.add('reauthorize');else server.renewal=503
+  await advance(62_000)
+  expect(contentVisible()).toBe(false);expect(statuses.at(-1)?.ready).toBe(false)
+  expect(journal.persist).toHaveBeenCalled();expect(journal.discardRecovered).not.toHaveBeenCalled();expect(m.purge).not.toHaveBeenCalled()
+  editorTouched=[];server.renewal=0;server.stall.clear();sent=[]
+  await advance(20_000);await settle(()=>sent.length>0&&statuses.at(-1)?.phase==='saved',400)
+  expect(sent.at(-1)).toMatchObject({touched:["'L'!B2"]});expect(contentVisible()).toBe(true)
+ })
+ it('hides the content in time also while the editor is not drawn, and takes the change out once it is',async()=>{
+  const page=hidden()
+  try{
+   await edit();journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
+   const p=m.port.mock.results.at(-1)!.value as {snapshot:Mock},answer=p.snapshot.getMockImplementation()!
+   // Not drawn, the editor answers nothing.
+   let release=()=>{};const shown=new Promise<void>(resolve=>{release=resolve})
+   p.snapshot.mockImplementation(async(...args:unknown[])=>{await shown;return answer(...args)})
+   editorTouched=["'L'!B2"];act(()=>options.at(-1)!.onChanged('doc:2','doc'));page.hide();server.renewal=503
+   await advance(120_000)
+   expect(contentVisible()).toBe(false);expect(statuses.at(-1)?.ready).toBe(false)
+   expect(screen.queryByText(/connection to the editor ended|original editor stays locked/)).toBeNull()
+   page.show();release();await settle(()=>journal.persist.mock.calls.length>0,50);editorTouched=[];server.renewal=0;sent=[]
+   await advance(20_000);await settle(()=>sent.length>0&&statuses.at(-1)?.phase==='saved',400)
+   expect(sent.at(-1)).toMatchObject({touched:["'L'!B2"]});expect(contentVisible()).toBe(true)
+  }finally{page.restore()}
+ })
+ it('ends at once when the access is refused, also while the editor is not drawn',async()=>{
+  const page=hidden()
+  try{await edit();page.hide();server.state='read-lost';await advance(31_000)
+   expect(contentVisible()).toBe(false);expect(statuses.at(-1)?.ready).toBe(false)
+  }finally{page.restore()}
+ })
+ it('says that no copy exists when the editor itself stops, keeps it on screen and opens it again only when asked',async()=>{
+  await edit();journal.persist.mockRejectedValue(Error('storage'));act(()=>options.at(-1)!.onChanged('doc:2','doc'));await advance(50)
+  act(()=>options.at(-1)!.onError('native_access_unconfirmed'));await advance(500)
+  const lost=screen.getByRole('group',{name:'Editor stopped'})
+  expect(lost).toHaveTextContent('this browser has no copy of them');expect(contentVisible()).toBe(true)
+  await advance(5_000);expect(options).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button',{name:'Open the Sheet again'}))
+  await settle(()=>options.length===2&&writing())
+  expect(options).toHaveLength(2);expect(screen.queryByRole('group',{name:'Editor stopped'})).toBeNull()
+ })
+})
+/** At 5 s the stream breaks and its recovery asks for the access; that answer is on its way for 26 s. */
+async function sharedAnswer(how:string){
+ await advance(5_000);server.renewalTakes=26_000;server.dropStream();await advance(1_000)
+ expect(server.count('reauthorize')).toBe(1)
+ // From here on nothing confirms the access: read was taken away, and no answer says so.
+ for(const name of ['lease','document','sessions'] as const)server.stall.add(name)
+ if(how==='503')server.renewal=503;else server.stall.add('reauthorize')
+}
+describe('an answer shared with the recovery of the stream',()=>{
+ it.each([['reader','503'],['reader','stall'],['editor','503'],['editor','stall']])('counts from when it was asked for (%s, %s)',async(who,how)=>{
+  if(who==='reader'){access=readingLease;show();await settle(()=>contentVisible()&&Boolean(server.stream))}else await edit()
+  const started=Date.now();await sharedAnswer(how)
+  // The periodic renewal at 30 s joins it; it arrives at 31 s.
+  await advance(56_000);expect(contentVisible()).toBe(true)
+  await advance(started+66_500-Date.now());expect(contentVisible()).toBe(false)
+ })
+ it('does not end a background tab whose timers run late, but hides what it holds until read is confirmed',async()=>{
+  await edit()
+  const visibility=vi.spyOn(document,'visibilityState','get').mockReturnValue('hidden')
+  try{
+   server.stall.add('reauthorize');server.stall.add('document');await advance(61_000)
+   expect(contentVisible()).toBe(false);expect(server.count('sessions')).toBe(1)
+   server.stall.clear();await advance(35_000);await settle(contentVisible,100)
+   expect(contentVisible()).toBe(true)
+  }finally{visibility.mockRestore()}
+ })
+})
+describe('waking up long after the last confirmed access, with the tab in view',()=>{
+ const wake=async()=>{editorTouched=["'L'!B2"];act(()=>options.at(-1)!.onChanged('doc:2','doc'));await advance(100);server.calls.length=0;vi.setSystemTime(Date.now()+10*60_000);await advance(1_000)}
+ it('hides at once, asks, and goes on in the same editor with what was typed',async()=>{
+  await edit();server.renewalTakes=2_000;server.stall.add('document');const before=frame(),opened=options.length
+  await wake();expect(contentVisible()).toBe(false);expect(server.count('reauthorize')).toBe(1)
+  await advance(4_000);expect(contentVisible()).toBe(false)
+  // A fresh read is what shows it again.
+  server.stall.clear();await advance(15_000);expect(contentVisible()).toBe(true)
+  // A workbook is saved after a longer pause than Word.
+  await advance(30_000);await settle(()=>server.count('save')>0,200)
+  expect(contentVisible()).toBe(true);expect(frame()).toBe(before);expect(options).toHaveLength(opened)
+  expect(server.count('sessions')).toBe(0);expect(server.count('save')).toBeGreaterThan(0)
+ })
+ it('takes a confirmation that lies in the future for none after the clock was set back',async()=>{
+  await edit();server.stall.add('document');const before=frame()
+  vi.setSystemTime(Date.now()-60*60_000);await advance(1_000)
+  expect(contentVisible()).toBe(false)
+  server.stall.clear();await advance(15_000);await settle(contentVisible,100)
+  expect(contentVisible()).toBe(true);expect(frame()).toBe(before)
+ })
+ it.each(['refused','no answer'])('shows nothing again when the access is not confirmed: %s',async how=>{
+  await edit();const opened=options.length
+  if(how==='refused')server.state='read-lost';else for(const name of ['reauthorize','document','lease','sessions'] as const)server.stall.add(name)
+  await wake()
+  for(let i=0;i<40;i++){expect(contentVisible()).toBe(false);await advance(1_000)}
+  expect(options).toHaveLength(opened)
+ })
+})
+describe('a tab hidden right after typing',()=>{
+ it.each([0,45_000])('saves the text by itself once the person is back, also after an outage of %i ms',async outage=>{
+  await edit()
+  const p=m.port.mock.results.at(-1)!.value as {snapshot:Mock},answer=p.snapshot.getMockImplementation()!
+  // Without animation frames the editor answers nothing.
+  let release=()=>{};const shown=new Promise<void>(resolve=>{release=resolve})
+  p.snapshot.mockImplementation(async(...args:unknown[])=>{await shown;return answer(...args)})
+  const visibility=vi.spyOn(document,'visibilityState','get').mockReturnValue('hidden')
+  try{
+   server.calls.length=0;editorTouched=["'L'!B2"];act(()=>{options.at(-1)!.onChanged('doc:2','doc');document.dispatchEvent(new Event('visibilitychange'))})
+   if(outage){server.renewal=503;server.saveStatus=503}
+   await advance(45_000);expect(server.count('save')).toBe(0)
+   server.renewal=0;server.saveStatus=0;visibility.mockReturnValue('visible');release();act(()=>{document.dispatchEvent(new Event('visibilitychange'))})
+   await advance(35_000);await settle(()=>server.count('save')>0&&contentVisible(),200)
+   expect(server.count('save')).toBeGreaterThan(0);expect(contentVisible()).toBe(true)
+   expect(screen.queryByText(/original editor stays locked/)).toBeNull();expect(server.count('sessions')).toBe(0)
+  }finally{visibility.mockRestore()}
  })
 })

@@ -297,7 +297,10 @@ describe("V5RightPanel editor lifecycle (P14)", () => {
 
     fireEvent.click(screen.getByTestId("v5-rail-work"))
     expect(screen.getByText("work body")).toBeTruthy()
-    expect(screen.getByTestId("v5-document-host").hidden).toBe(true)
+    // Drawn, so the editor can still save, but unseen and out of reach.
+    expect(screen.getByTestId("v5-document-host").hidden).toBe(false)
+    expect(cell).not.toBeVisible()
+    expect(cell.closest("[inert]")).not.toBeNull()
     expect(screen.getByLabelText("Cell B2", { selector: "input" })).toBe(cell)
 
     setWidth(900)
@@ -305,9 +308,10 @@ describe("V5RightPanel editor lifecycle (P14)", () => {
     setWidth(1440)
 
     fireEvent.click(screen.getByTestId("v5-rail-artifacts"))
-    expect(screen.getByTestId("v5-document-host").hidden).toBe(false)
+    expect(cell).toBeVisible()
+    expect(cell.closest("[inert]")).toBeNull()
     fireEvent.click(screen.getByTestId("v5-rail-artifacts"))
-    expect(screen.getByTestId("v5-right-panel").hidden).toBe(true)
+    expect(screen.getByTestId("v5-right-panel")).not.toBeVisible()
     fireEvent.click(screen.getByTestId("v5-rail-artifacts"))
 
     expect(screen.getByLabelText("Cell B2")).toBe(cell)
@@ -447,4 +451,29 @@ it("reports the mounted Word document only while the person can see it", () => {
   }
   rerender(<V5RightPanel {...props({ openDocument, activeTab: "files" })} />)
   expect(currentOpenDocument("brief-chat")?.page_id).toBe("brief")
+})
+
+describe("a document in a closed panel", () => {
+  const sheet = { id: "sheet:1", title: "Sheet", content: <button type="button">Cell B2</button> }
+  it.each([390, 900, 1440])("stays drawn, unseen and out of reach at %i px, so its editor can still save", (width) => {
+    setWidth(width)
+    const panel = props({ openDocument: sheet })
+    const view = render(<V5RightPanel {...panel} />)
+    const cell = screen.getByText("Cell B2")
+    view.rerender(<V5RightPanel {...panel} open={false} />)
+    const aside = screen.getByTestId("v5-right-panel")
+    // display:none would stop the editor: a browser gives such a frame no animation frames.
+    expect(aside.hidden).toBe(false)
+    expect(aside).toHaveAttribute("inert"); expect(aside).toHaveAttribute("aria-hidden", "true")
+    expect(aside.style.opacity).toBe("0"); expect(aside.className).toContain("pointer-events-none")
+    expect(aside.className).toMatch(/\b(fixed|absolute)\b/); expect(aside.className).not.toMatch(/\brelative\b/)
+    expect(cell).not.toBeVisible(); expect(screen.queryByRole("button", { name: "Cell B2" })).toBeNull()
+    view.rerender(<V5RightPanel {...panel} />)
+    expect(screen.getByText("Cell B2")).toBe(cell); expect(cell).toBeVisible()
+    expect(aside).not.toHaveAttribute("inert"); expect(aside).not.toHaveAttribute("aria-hidden")
+  })
+  it("is taken away as before when it holds no document", () => {
+    render(<V5RightPanel {...props({ open: false })} />)
+    expect(screen.getByTestId("v5-right-panel").hidden).toBe(true)
+  })
 })

@@ -5,10 +5,10 @@ import { createSingleEditorSave, type NativeSaveRequest } from "./single-editor-
 
 beforeEach(() => vi.stubGlobal("crypto", webcrypto))
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
-function rig(applicationId: "wordcraft" | "gridcraft" = "wordcraft", accessRequired = false, workbookFormat?: "xlsx") {
+function rig(applicationId: "wordcraft" | "gridcraft" = "wordcraft", accessRequired = false, workbookFormat?: "xlsx", drawn?: () => boolean) {
   const port = { postMessage: vi.fn(), onmessage: null, start: vi.fn(), close: vi.fn() } satisfies NativeStructuredPort
   const frame = { postMessage: vi.fn() }, peer = {}
-  const options: NativeEditorPortOptions = { applicationId, workbookFormat, enginePin: "pinned-engine", bundle: "a".repeat(64), frame, scope: { workspaceId: "w", pageId: "p", baseVersion: "1", generation: "9007199254740993", sessionId: "public-tab" }, createChannel: () => ({ port1: port, port2: peer }), onChanged: vi.fn(), onSaveRequest: vi.fn(), onError: vi.fn() }
+  const options: NativeEditorPortOptions = { drawn, applicationId, workbookFormat, enginePin: "pinned-engine", bundle: "a".repeat(64), frame, scope: { workspaceId: "w", pageId: "p", baseVersion: "1", generation: "9007199254740993", sessionId: "public-tab" }, createChannel: () => ({ port1: port, port2: peer }), onChanged: vi.fn(), onSaveRequest: vi.fn(), onError: vi.fn() }
   if (accessRequired) options.requireAccessProtocol = true
   const adapter = createNativeEditorPort(options)
   const hello = { source: frame, origin: "null", data: { type: `${applicationId}:hello`, protocol: workbookFormat ? 2 : 1, bundle: options.bundle } }
@@ -650,4 +650,22 @@ it("passes any other editor error text through unchanged", async () => {
   r.receive({ type: "gridcraft:native-exported", requestId: latest(r).requestId, error: "No workbook is open." })
   await expect(snapshot).rejects.toThrow("No workbook is open.")
   r.adapter.close()
+})
+it("waits for an editor the browser does not draw, and takes silence for a failure once it does", async () => {
+  let drawn = true
+  const r = rig("wordcraft", false, undefined, () => drawn); await bootstrap(r)
+  r.receive({ type: "wordcraft:ready", version: "1", accessProtocol: 1, readOnly: true })
+  vi.useFakeTimers(); drawn = false
+  const snapshot = r.adapter.snapshot(signal()); void snapshot.catch(() => {})
+  await vi.advanceTimersByTimeAsync(120_000)
+  drawn = true; reply(r, latest(r)); await expect(snapshot).resolves.toMatchObject({ bytes })
+  drawn = false
+  const locking = r.adapter.setReadOnly(true, signal()); void locking.catch(() => {})
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(r.options.onError).not.toHaveBeenCalled(); expect(r.port.close).not.toHaveBeenCalled()
+  drawn = true; r.receive({ type: "wordcraft:access", requestId: latest(r).requestId, readOnly: true })
+  await expect(locking).resolves.toBe(true)
+  const again = r.adapter.setReadOnly(true, signal()).catch((error: Error) => error.message)
+  await vi.advanceTimersByTimeAsync(300_000)
+  expect(await again).toBe("native_access_unconfirmed"); expect(r.port.close).toHaveBeenCalled()
 })

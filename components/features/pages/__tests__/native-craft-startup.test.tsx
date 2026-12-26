@@ -6,7 +6,7 @@ import type {NativeEditorPort,NativeEditorPortOptions,NativeStructuredPort} from
 import {NativeCraftEditorHost} from '../native-craft-editor-host'
 
 const mock=vi.hoisted(()=>({client:vi.fn(),port:vi.fn(),journal:vi.fn(),frames:true,arrival:undefined as ((arriving:boolean)=>void)|undefined}))
-vi.mock('@/lib/mooring/native-document-client',()=>({createNativeDocumentClient:mock.client}))
+vi.mock('@/lib/mooring/native-document-client',async()=>({...await vi.importActual('@/lib/mooring/native-document-client'),createNativeDocumentClient:mock.client}))
 vi.mock('@/lib/mooring/native-editor-port',()=>({createNativeEditorPort:mock.port}))
 vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:mock.journal}))
@@ -86,6 +86,17 @@ describe('a browser without isolated frames',()=>{
   expect(screen.getByRole('alert')).toHaveTextContent('Sheets and Word documents need a secure address (https). Ask your administrator to turn on https for this server.')
   expect(document.querySelector('iframe')).toBeNull();expect(client.leaseAction).not.toHaveBeenCalled()
   expect(screen.queryAllByRole('button',{name:'Download as Excel file'})).toHaveLength(app==='gridcraft'?1:0)
+ })
+ it('asks again before it gives out a file whose answer was held up while the computer slept',async()=>{
+  mock.frames=false;await mount('gridcraft')
+  let release!:(value:unknown)=>void,yes!:(value:boolean)=>void
+  const file=Object.assign(makeClient('gridcraft'),{exportXlsx:vi.fn(()=>new Promise(resolve=>{release=resolve})),reauthorize:vi.fn(()=>new Promise<boolean>(resolve=>{yes=resolve}))})
+  mock.client.mockReturnValue(file)
+  const create=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:plan');vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  fireEvent.click(screen.getByRole('button',{name:'Download as Excel file'}));await tick(0)
+  vi.setSystemTime(Date.now()+10*60_000);await act(async()=>release({blob:new Blob(['PK']),filename:'Plan.xlsx',version:'4'}));await tick(0)
+  expect(file.reauthorize).toHaveBeenCalledOnce();expect(create).not.toHaveBeenCalled()
+  await act(async()=>yes(true));await tick(0);expect(create).toHaveBeenCalledOnce()
  })
  it('still gives the Sheet as a file, over a connection of its own',async()=>{
   mock.frames=false;await mount('gridcraft');const first=client

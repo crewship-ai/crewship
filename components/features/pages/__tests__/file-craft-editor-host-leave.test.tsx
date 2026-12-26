@@ -6,7 +6,7 @@ import type { NativeCraftHostStatus, NativeLeaveOutcome } from "../native-craft-
 
 // A Craft file application (CAD here) reports its save and lock state and answers Back the way Sheet and Word
 // do: nothing unsaved in the app leaves the editor without the person's choice.
-const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>>, confirmStop: vi.fn<() => Promise<boolean>>(), confirmTake: vi.fn<(version: string) => Promise<boolean>>(),
+const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>>, firstSave: undefined as undefined | { description: string; lost: string; blank: string }, confirmStop: vi.fn<() => Promise<boolean>>(), confirmTake: vi.fn<(version: string) => Promise<boolean>>(),
   read: vi.fn<() => Promise<"revoked" | "readable" | "unknown">>() }))
 vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet", () => ({ confirmStopEditingUnsaved: m.confirmStop, confirmTakeOverUnsaved: m.confirmTake }))
 vi.mock("@/lib/mooring/native-document-client", () => ({ createNativeDocumentClient: () => m.client, NativeMetadataTransportError: class extends Error {} }))
@@ -14,7 +14,7 @@ vi.mock("@/lib/local-draft-seal", () => ({ nativeDraftRead: m.read }))
 vi.mock("@/lib/api-fetch", async original => ({ ...await original<object>(), tryRefresh: async () => "ok" }))
 vi.mock("@/lib/mooring/channel", () => ({ verifyEditorHello: () => "accept" }))
 vi.mock("@/lib/mooring/craft-apps", () => ({
-  craftApp: () => ({ format: "file", label: "CAD" }),
+  craftApp: () => ({ format: "file", label: "CAD", firstSave: m.firstSave }),
   craftFileKind: () => ({ extension: "dxf", mediaType: "image/vnd.dxf" }),
 }))
 vi.mock("../native-craft-editor-host", () => ({ nativeCraftFrameURL: () => "https://editor.test/b/x/index.html" }))
@@ -76,7 +76,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-async function mounted(editing = true, onSaved?: (version: string) => void) {
+async function mounted(editing = true, onSaved?: (version: string) => void, version = "1") {
   const statuses: NativeCraftHostStatus[] = []
   const leaveRef: MutableRefObject<((kept?: () => void, staying?: AbortSignal) => Promise<NativeLeaveOutcome>) | null> = { current: null }
   const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="cadcraft" onSaved={onSaved} onStatus={s => statuses.push(s)} leaveRef={leaveRef} />)
@@ -84,7 +84,7 @@ async function mounted(editing = true, onSaved?: (version: string) => void) {
   act(() => windowMessage!({ source: frame.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
   const send = (data: Record<string, unknown>) => act(() => port.onmessage!({ data: { protocol: 1, ...data } }))
   send({ type: "ready" })
-  await waitFor(() => expect(statuses.at(-1)).toMatchObject(editing ? { ready: true, holderIsMe: true, editing: true, dirty: false, version: "1" } : { ready: true, dirty: false, version: "1" }))
+  await waitFor(() => expect(statuses.at(-1)).toMatchObject(editing ? { ready: true, holderIsMe: true, editing: true, dirty: false, version } : { ready: true, dirty: false, version }))
   return { statuses, leaveRef, send }
 }
 const leaveWarns = () => { const e = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented }
@@ -691,6 +691,101 @@ describe("the connection of a Craft file ends while the app holds unsaved change
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try { await run() } finally { vi.useRealTimers() }
   }
+
+  const timed2 = <T,>(run: (value: T) => Promise<void>) => (value: T) => timed(() => run(value))()
+
+  describe("the minute after the last confirmed read, with the connection still open", () => {
+    const covered = () => frame()?.parentElement?.hasAttribute("inert") ?? true
+    const later = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+    it("counts from the request also when the file took 20 s to arrive, and hides it while the renewal hangs", timed(async () => {
+      const began = Date.now()
+      const file = await m.client.read()
+      m.client.confirmedAt = vi.fn(() => began)
+      m.client.read.mockImplementation(async () => { vi.setSystemTime(began + 20_000); return file })
+      m.client.reauthorize.mockImplementation(() => new Promise(() => {}))
+      await open(false)
+      expect(covered()).toBe(false)
+      await later(began + 61_500 - Date.now())
+      expect(covered()).toBe(true)
+      expect(text()).toBe("Checking your access…")
+      expect(screen.queryByRole("menuitem")).toBeNull()
+      // Never answered: the editor ends.
+      await later(31_000)
+      expect(frame()).toBeNull()
+    }))
+
+    it("asks while the file is still on its way, so a 55 s opening is shown and stays", timed(async () => {
+      let sent = Date.now(), arrive!: () => void
+      const file = await m.client.read()
+      m.client.confirmedAt = vi.fn(() => sent)
+      m.client.read.mockImplementation(() => new Promise(resolve => { arrive = () => resolve(file) }))
+      m.client.reauthorize.mockImplementation(async () => { sent = Date.now(); return false })
+      const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="cadcraft" />)
+      await later(55_000)
+      expect(m.client.reauthorize).toHaveBeenCalled()
+      await act(async () => arrive())
+      await later(10_000)
+      expect(view.container.querySelector("[data-frame]")).not.toBeNull()
+      expect(covered()).toBe(false)
+    }))
+
+    it.each(["original", "history"])("does not give out a file (%s) whose answer was held up while the computer slept, and hides the history", timed2(async (which: string) => {
+      const file = await m.client.read()
+      m.firstSave = { description: "", lost: "", blank: "" }
+      m.client.read.mockResolvedValue({ ...file, version: "2" })
+      const entry = (version: string, current = false) => ({ version, createdAt: "2026-12-26T10:00:00Z", author: { kind: "human", displayName: "Me" }, current })
+      m.client.versions = vi.fn(async () => ({ currentVersion: "2", versions: [entry("2", true), entry("1")], truncated: false }))
+      let release!: () => void, answer!: () => void
+      m.client.version = vi.fn(() => new Promise(resolve => { release = () => resolve({ version: "1", bytes: new Uint8Array([7]) }) }))
+      URL.createObjectURL = vi.fn(() => "blob:x"); URL.revokeObjectURL = vi.fn()
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+      try {
+        await mounted(true, undefined, "2")
+        const history = await screen.findByRole("region", { name: "Version history" })
+        fireEvent.click(screen.getByRole("button", { name: /^Version history/ }))
+        const download = async () => {
+          if (which === "history") { fireEvent.click(screen.getByRole("button", { name: "Download version 1" })); return }
+          fireEvent.keyDown(screen.getByRole("button", { name: "More" }), { key: "Enter" })
+          fireEvent.click(await screen.findByRole("menuitem", { name: "Download the original (version 1)" }))
+        }
+        await download()
+        expect(m.client.version).toHaveBeenCalledTimes(1)
+        m.client.reauthorize.mockImplementation(() => new Promise(resolve => { answer = () => resolve(false) }))
+        vi.setSystemTime(Date.now() + 10 * 60_000)
+        // Released before anything else noticed the time.
+        await act(async () => release())
+        expect(URL.createObjectURL).not.toHaveBeenCalled()
+        await act(async () => { window.dispatchEvent(new Event("focus")) })
+        expect(covered()).toBe(true)
+        expect(history).toHaveAttribute("inert")
+        expect(history).not.toBeVisible()
+        expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("Nothing was downloaded")
+        await act(async () => answer())
+        expect(history).toBeVisible()
+        expect(history).not.toHaveAttribute("inert")
+        expect(URL.createObjectURL).not.toHaveBeenCalled()
+        await download()
+        await act(async () => release())
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(1)
+      } finally { m.firstSave = undefined }
+    }))
+
+    it("covers and asks after the computer slept, and the same editor goes on after a yes", timed(async () => {
+      await open()
+      let answer!: () => void
+      m.client.reauthorize.mockImplementation(() => new Promise(resolve => { answer = () => resolve(false) }))
+      const before = frame()
+      vi.setSystemTime(Date.now() + 10 * 60_000)
+      await act(async () => { window.dispatchEvent(new Event("focus")) })
+      expect(covered()).toBe(true)
+      expect(text()).toBe("Checking your access…")
+      await act(async () => answer())
+      expect(covered()).toBe(false)
+      expect(frame()).toBe(before)
+      expect(text()).toContain("Unsaved changes")
+    }))
+  })
 
   it("cuts the editor off when the check of the access finds no network", timed(async () => {
     await open()

@@ -56,7 +56,7 @@ const vacant={can_edit:true,holder:null,mine:false,generation:null,can_write:fal
 let refuseFile=false,refuse:Array<{code:string;count:number;part?:string;element?:string;check?:string}>|null,wires:NativeStructuredPort[],revision:string,sent:Array<Record<string,unknown>>,opened:{calculated:boolean;warnings:Array<{code:string;count:number}>},adapters:NativeEditorPort[],seen:GridcraftNativePortOptions[]
 // What the server says about the formula results; undefined: this server cannot say.
 let calculation:ReturnType<typeof vi.fn<NonNullable<NativeDocumentClient['calculation']>>>|undefined
-let rejectActionOpen=false
+let rejectActionOpen=false,legacySource=false
 // How long the editor takes to turn writable.
 let unlockDelay=0
 let lineHandler: NativeDocumentClient['sheetAction']
@@ -65,7 +65,7 @@ function makeClient(format:'xlsx'|'xlsm'){
   sheetAction:lineHandler,
   ...(calculation?{calculation}:{}),restore:vi.fn<NativeDocumentClient['restore']>(),
   open:vi.fn().mockResolvedValue({sessionId:'diagnostic-session',applicationId:'gridcraft'}),
-  read:vi.fn().mockResolvedValue({version:'3',bytes:workbook,applicationId:'gridcraft',...(serverBuild?{engineBuild:serverBuild}:{}),format,fileName:`Plan.${format}`,size:String(workbook.length),contentHash:'sha256:'+'0'.repeat(64),enginePin:'a'.repeat(64),editorBundle:'b'.repeat(64),editorURL:`https://editor.example/b/${'b'.repeat(64)}/index.html`,quota:{usedBytes:'1',limitBytes:'9999',warning:false,retention:'keep-all'}}),
+  read:vi.fn().mockResolvedValue({version:'3',bytes:workbook,applicationId:'gridcraft',...(legacySource?{legacySource}:{}),...(serverBuild?{engineBuild:serverBuild}:{}),format,fileName:`Plan.${format}`,size:String(workbook.length),contentHash:'sha256:'+'0'.repeat(64),enginePin:'a'.repeat(64),editorBundle:'b'.repeat(64),editorURL:`https://editor.example/b/${'b'.repeat(64)}/index.html`,quota:{usedBytes:'1',limitBytes:'9999',warning:false,retention:'keep-all'}}),
   lease:vi.fn().mockResolvedValue(vacant),leaseAction:vi.fn<NativeDocumentClient['leaseAction']>(async()=>vacant),
   undo:vi.fn<NativeDocumentClient["undo"]>(),
   versions:vi.fn<NativeDocumentClient['versions']>().mockResolvedValue(null as unknown as NativeVersionList),
@@ -121,7 +121,7 @@ beforeEach(()=>{
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{const hash=digest(algorithm,data);hashes.push(hash);return hash})
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
- rejectActionOpen=false;unlockDelay=0;lineHandler=undefined;calculation=undefined;entries.read.mockReset().mockResolvedValue(null);entries.touched=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;cellValues.percent=false;cellValues.of=undefined;cellValues.ids=undefined;cellOpenNow=undefined;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;saveDelay=undefined;laterEditors=false;adoptVersionRefusal=undefined;adoptVersionDirty=false;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
+ rejectActionOpen=false;legacySource=false;unlockDelay=0;lineHandler=undefined;calculation=undefined;entries.read.mockReset().mockResolvedValue(null);entries.touched=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;cellValues.percent=false;cellValues.of=undefined;cellValues.ids=undefined;cellOpenNow=undefined;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;saveDelay=undefined;laterEditors=false;adoptVersionRefusal=undefined;adoptVersionDirty=false;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
  mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
@@ -2057,5 +2057,59 @@ describe('a Sheet calculated before anyone asked',()=>{
   // A read that keeps answering with the older version must not go round in circles.
   await mount('xlsx',document.createElement('div'),'chat-1');await settle(20000)
   expect(client.open).toHaveBeenCalledTimes(2)
+ })
+})
+
+describe('what was on its way out of the Sheet while the computer slept',()=>{
+ const entry=(version:string,current=false)=>({version,createdAt:'2026-12-26T10:00:00Z',author:{kind:'human' as const,displayName:'Me'},current})
+ const versions={currentVersion:'3',versions:[entry('3',true),entry('2')],truncated:false} as NativeVersionList
+ const held=<T,>()=>{let release!:(value:T)=>void;const promise=new Promise<T>(resolve=>{release=resolve});return {promise,release}}
+ const document=()=>({version:'3',bytes:workbook,applicationId:'gridcraft',format:'xlsx',fileName:'Plan.xlsx',size:String(workbook.length),contentHash:'sha256:'+'0'.repeat(64),enginePin:'a'.repeat(64)})
+ let file:ReturnType<typeof vi.fn<()=>string>>
+ beforeEach(()=>{file=vi.fn(()=>'blob:x');vi.stubGlobal('URL',Object.assign(class extends URL{},{createObjectURL:file,revokeObjectURL:()=>{}}));vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})})
+ // The answers about the access hang from here on; nothing but the clock tells that time passed.
+ const sleep=()=>{const read=held<ReturnType<typeof document>>();client.read.mockReturnValue(read.promise);client.reauthorize.mockReturnValue(new Promise(()=>{}));vi.setSystemTime(Date.now()+10*60_000);return read}
+ it('holds the .xlsx until the access is confirmed again, and gives it out once',async()=>{
+  await mount();const answer=held<{blob:Blob;filename:string;version:string}>();client.exportXlsx.mockReturnValueOnce(answer.promise)
+  await openMore();fireEvent.click(screen.getByRole('menuitem',{name:/^Download as/}));await settle()
+  const read=sleep();await act(async()=>answer.release({blob:new Blob(['PK']),filename:'Plan.xlsx',version:'3'}))
+  act(()=>{window.dispatchEvent(new Event('focus'))});await settle(2_000)
+  expect(file).not.toHaveBeenCalled()
+  read.release(document());await settle(1_000)
+  expect(file).toHaveBeenCalledTimes(1)
+ })
+ it('gives no .xlsx out when nobody answers about the access',async()=>{
+  await mount();const answer=held<{blob:Blob;filename:string;version:string}>();client.exportXlsx.mockReturnValueOnce(answer.promise)
+  await openMore();fireEvent.click(screen.getByRole('menuitem',{name:/^Download as/}));await settle()
+  sleep();await act(async()=>answer.release({blob:new Blob(['PK']),filename:'Plan.xlsx',version:'3'}))
+  await settle(45_000);expect(file).not.toHaveBeenCalled()
+ })
+ it('asks again before it gives out the original Sheet',async()=>{
+  legacySource=true;await mount()
+  const bytes=held<Uint8Array>(),yes=held<boolean>(),own=Object.assign(makeClient('xlsx'),{originalWorkbook:vi.fn(()=>bytes.promise)});own.reauthorize.mockReturnValue(yes.promise)
+  mock.client.mockReturnValue(own);fireEvent.click(screen.getByRole('button',{name:'Download original Sheet'}));await settle()
+  expect(own.originalWorkbook).toHaveBeenCalledOnce();sleep()
+  await act(async()=>bytes.release(new Uint8Array([1])));expect(file).not.toHaveBeenCalled()
+  await act(async()=>yes.release(true));expect(file).toHaveBeenCalledOnce()
+ })
+ it('hides the version history while it asks, and brings it back as it was',async()=>{
+  await mount('xlsx',undefined,undefined,undefined,versions)
+  const history=screen.getByRole('region',{name:'Version history'});fireEvent.click(screen.getByRole('button',{name:/^Version history/}))
+  const old=held<unknown>();Object.assign(client,{version:vi.fn(()=>old.promise)})
+  fireEvent.click(screen.getByRole('button',{name:/^Compare version 2/}));expect(client).toHaveProperty('version')
+  const read=sleep();await act(async()=>old.release({...document(),version:'2'}))
+  expect(history).not.toBeVisible();expect(history).toHaveAttribute('inert')
+  read.release(document());await settle(1_000)
+  expect(history).toBeVisible();expect(history).not.toHaveAttribute('inert')
+  expect(screen.getByText(/^Comparison of version 2/)).toBeInTheDocument()
+ })
+ it('shows no proposal and no comparison of it before the access is confirmed again',async()=>{
+  const compared=held<Uint8Array>(),proposal={id:'p1',state:'open',authorName:'Agent',baseVersion:'3',summary:'private summary'}
+  await mount();Object.assign(client,{proposalBytes:vi.fn(()=>compared.promise)});client.proposals.mockResolvedValue([proposal]);await settle(31_000)
+  fireEvent.click(screen.getByRole('button',{name:'Compare'}));await settle()
+  const read=sleep();await act(async()=>{compared.release(new Uint8Array([0x50,0x4b,9]));await hashesDone()})
+  expect(screen.queryByText(/private summary/)).toBeNull();expect(screen.queryByText(/^Server version 3/)).toBeNull()
+  read.release(document());await settle(1_000)
+  expect(screen.getByText(/private summary/)).toBeInTheDocument();expect(screen.getByText(/^Server version 3/)).toBeInTheDocument()
  })
 })

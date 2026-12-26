@@ -1,3 +1,4 @@
+import { drawnTimeout } from "./drawn-timeout"
 import { randomUUIDv4 } from "../random-id"
 import { isSheetStructureField } from "./sheet-fidelity"
 import { SHEET_ADOPT_VERSION_CAPABILITY, SHEET_HEAD_RANGES_CAPABILITY, SHEET_PRESENCE_TRUNCATED_CAPABILITY, SHEET_SUPPORTED_CAPABILITIES, type MergedSheetSave, type SheetPresence, type SheetRealtimeCapability } from "./sheet-realtime"
@@ -49,6 +50,8 @@ export interface GridcraftPortOptions {
   onHeldInputDropped?(reason: NativeHeldInputDropped): void
   /** Deadline of access and execute requests; open and save take their own. */
   timeoutMs?: number
+  /** Whether the browser draws the editor now: no deadline runs while it does not. */
+  drawn?(): boolean
 }
 export interface GridcraftPort {
   loaded(): void
@@ -194,9 +197,9 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
         else { request.finish(); reject(new Error("native_request_timeout")) }
       }
       const abort = () => { if (kind === "open" || kind === "access" || kind === "adopt" || kind === "adopt-version") close(`native_${kind}_unconfirmed`); else { request.finish(); reject(new Error("native_request_aborted")) } }
-      const timer = setTimeout(expire, ms)
+      const cancel = drawnTimeout(expire, ms, options.drawn)
       const adoption = kind === "adopt" ? { captureId: message.captureId as string, version: message.version as string } : {}
-      const request: Pending = { kind, readOnly, agentWins: kind === "execute" && message.keep === "agent", ...adoption, resolve, reject, finish() { clearTimeout(timer); signal.removeEventListener("abort", abort); pending.delete(id) } }
+      const request: Pending = { kind, readOnly, agentWins: kind === "execute" && message.keep === "agent", ...adoption, resolve, reject, finish() { cancel(); signal.removeEventListener("abort", abort); pending.delete(id) } }
       pending.set(id, request); signal.addEventListener("abort", abort, { once: true })
       post({ ...message, requestId: id }, transfer)
     })

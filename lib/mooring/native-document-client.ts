@@ -1,3 +1,4 @@
+import {laterConfirmation} from "./read-limit"
 import { workbookUploadLimitBytes } from "../upload-limit"
 import { documentBytes, readCraftResponse, workbookHeaders, WORKBOOK_MEDIA } from "./workbook-wire"
 import {GZIP_THRESHOLD,base64Parts,gzipBlob} from "./native-compact"
@@ -67,6 +68,9 @@ export interface NativeDocumentClient {
  originalWorkbook?(signal:AbortSignal):Promise<Uint8Array>
  events(signal:AbortSignal,onEvent:(event:NativeDocumentEvent,value:Record<string,unknown>)=>void):Promise<void>
  reauthorize(signal:AbortSignal):Promise<boolean>
+ /** When the latest request that confirmed read was SENT (0: none yet). An answer only says what held after its
+  * request left, however late it arrives and whoever shares it; a stream event counts from its stream's request. */
+ confirmedAt?():number
  lease(signal:AbortSignal):Promise<unknown>
  leaseAction(action:"acquire"|"renew"|"release"|"request-handoff"|"handoff",body:{generation?:string;request_id?:string;/** renew only: why this editor keeps the lease an agent waits for */agent_answer?:CraftAgentLeaseKept;/** acquire only: to restore a version of a Sheet that could not be calculated */purpose?:"restore"},signal:AbortSignal):Promise<unknown>
  share(request:NativeShareRequest,signal:AbortSignal):Promise<NativeShareReceipt>
@@ -190,6 +194,8 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
  let active=true,token:string|undefined,sessionId:string|undefined,applicationId:string|undefined
  let opening:Promise<NativeDocumentAdmission>|undefined,reauthorizing:Promise<boolean>|undefined,reauthorizeAbort:AbortController|undefined
  const refresh=options.refresh??(options.fetch?undefined:tryRefresh),bearer=options.bearer??(()=>getAuthMode()==='bearer')
+ let confirmed=0
+ const confirm=(sent:number)=>{confirmed=laterConfirmation(confirmed,sent)}
  let cookieRefreshedAt:number|undefined,rotation=0,eventRunning=false,eventRecovering=false,eventAbort:AbortController|undefined
  const rotationReason=new Error('native_credential_rotated')
  async function freshCookie(signal:AbortSignal){
@@ -294,6 +300,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    if(!opening)opening=(async()=>{
     await freshCookie(signal)
     if(!active||signal.aborted)throw new Error('native_client_unavailable')
+    const sent=Date.now()
     const response=await send(`${base}sessions?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json",...(continued?{"X-Craft-Session":continued}:{})},body:options.chatId ? JSON.stringify({chat_id:options.chatId}) : "{}"})
     if(!active||!response.ok)throw new Error("native_session_unavailable")
     const value:unknown=await response.json()
@@ -301,7 +308,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
     const v=value as Record<string,unknown>
     if(typeof v.session_token!=="string"||!/^[a-f0-9]{64}$/.test(v.session_token)||!identifier(v.session_id)||v.page_id!==options.pageId||!isCraftApp(v.application_id))throw new Error("invalid_native_session")
     token=v.session_token;sessionId=v.session_id;applicationId=v.application_id
-    lastAdmissions.set(client,token)
+    lastAdmissions.set(client,token);confirm(sent)
     realtime=Boolean(options.chatId)&&v.realtime_sheet===true&&applicationId==="gridcraft"
     const generation=validNativeVersion(v.generation)&&v.generation!=="0"?v.generation:undefined
     return {sessionId,applicationId,...(realtime?{realtime:{canWrite:v.can_write===true&&Boolean(generation),generation}}:{})}
@@ -352,9 +359,9 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const value:unknown=await response.json();ready();return parseSheetCalculation(value)
   },
   async lease(signal){
-   ready();const response=await send(`${base}lease?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
+   ready();const sent=Date.now(),response=await send(`${base}lease?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
    ready();if(!response.ok)throw new Error("native_lease_unavailable")
-   const value:unknown=await response.json();ready();return value
+   const value:unknown=await response.json();ready();confirm(sent);return value
   },
   async leaseAction(action,body,signal){
    ready()
@@ -384,6 +391,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const operation=(async()=>{
    ready();await freshCookie(signal);ready()
    let response:Response
+   const sent=Date.now()
    try{response=await send(`${base}sessions/reauthorize?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json","X-Craft-Session":token!},body:"{}"})}
    catch(error){if(signal.aborted)throw error;throw new NativeMetadataTransportError("native_session_unavailable")}
    ready()
@@ -392,6 +400,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const value:unknown=await response.json();ready()
    if(!value||typeof value!=="object"||typeof (value as Record<string,unknown>).renewed!=="boolean")throw new Error("invalid_native_session")
    const renewed=(value as {renewed:boolean}).renewed
+   confirm(sent)
    if(renewed){
     // The HTTP middleware correctly retains the old request's JWT horizon.
     // Replace ONLY that GET after fresh same-identity admission renewal.
@@ -430,6 +439,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
      signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort()
      try{
       let response:Response
+      const sent=Date.now()
       try{response=await send(`${base}events?${query}`,{method:'GET',cache:'no-store',signal:controller.signal,headers:{Accept:'text/event-stream','X-Craft-Session':token!}})}
       catch(error){if(controller.signal.aborted)throw error;throw new NativeMetadataTransportError('native_stream_unavailable')}
       ready();if(controller.signal.aborted)throw controller.signal.reason
@@ -469,7 +479,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
          if(event==='session_retired'&&(record.delivery!=='stopped'||!['purge','retain'].includes(String(record.draft))||typeof record.reason!=='string'))throw new Error('invalid_native_stream')
          // Craft agent events go to the page's editor buses (craft-agent-tools.ts) as well.
          if(event==='agent_version'||event==='agent_waiting_for_lease'){ready();routeCraftAgentStreamEvent(options.pageId,event,record);onEvent(event,record);continue}
-         ready();if(event==='lease'||event==='sheet_agent_presence_snapshot')verifiedLease=true;onEvent(event as NativeDocumentEvent,record)
+         ready();if(event==='lease'||event==='sheet_agent_presence_snapshot'){verifiedLease=true;confirm(sent)}onEvent(event as NativeDocumentEvent,record)
          if(event==='session_retired')return
         }
         if(done){if(buffer.trim())throw new Error('invalid_native_stream');throw new NativeMetadataTransportError('native_stream_disconnected')}
@@ -487,7 +497,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
       eventRecovering=true
       let authorized=false
       while(!authorized){
-       if(networkRetries>=8)throw new Error('native_stream_unavailable')
+       if(networkRetries>=8)throw new NativeMetadataTransportError('native_stream_unavailable')
        await reconnectPause(controller.signal,Math.min(100*2**networkRetries++,5000))
        ready()
        // The response is already cancelled; eventRecovering suppresses only
@@ -503,7 +513,8 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   },
   async read(signal){
    ready()
-   const read=()=>send(`${base}document?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!,Accept:WORKBOOK_MEDIA}})
+   let sent=0
+   const read=()=>{sent=Date.now();return send(`${base}document?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!,Accept:WORKBOOK_MEDIA}})}
    let response=await read().catch(error=>{
     if(signal.aborted||!(error instanceof TypeError))throw error
     throw new NativeMetadataTransportError("native_document_transport")
@@ -530,7 +541,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    // The admission stays valid: 403 here means no private read, not read loss.
    if(response.status===403)throw new Error("native_private_read_refused")
    if(!response.ok)throw new Error("native_document_unavailable")
-   const value:unknown=await readCraftResponse(response);ready()
+   const value:unknown=await readCraftResponse(response);ready();confirm(sent)
    if(!value||typeof value!=="object")throw new Error("invalid_native_document")
    const v=value as Record<string,unknown>,q=v.quota as Record<string,unknown>|undefined
    if(!validNativeVersion(v.version)||v.version==="0"||v.applicationId!==applicationId||typeof v.enginePin!=="string"||!/^[a-f0-9]{64}$/.test(v.enginePin)||typeof v.editorBundle!=="string"||!/^[a-f0-9]{64}$/.test(v.editorBundle)||typeof v.editorURL!=="string"||!v.editorURL.endsWith(`/b/${v.editorBundle}/index.html`)||!q||!validNativeVersion(q.usedBytes)||!validNativeVersion(q.limitBytes)||q.limitBytes==="0"||typeof q.warning!=="boolean"||typeof q.retention!=="string")throw new Error("invalid_native_document")
@@ -644,6 +655,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    try{void send(`${base}lease/release?${query}`,{method:"POST",cache:"no-store",keepalive:true,headers:{"Content-Type":"application/json","X-Craft-Session":token},body:JSON.stringify({generation})}).catch(()=>undefined)}catch{return false}
    return true
   },
+  confirmedAt:()=>confirmed,
   close(){active=false;const reason=new Error('native_client_unavailable');eventAbort?.abort(reason);reauthorizeAbort?.abort(reason);token=undefined;sessionId=undefined;applicationId=undefined},
  }
  // Until this one is admitted, the editor is still known by the admission before it.
