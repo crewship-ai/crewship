@@ -144,9 +144,13 @@ func (h *WorkspaceConversationsHandler) Create(w http.ResponseWriter, r *http.Re
 	if !conversationBody(w, r, &in) {
 		return
 	}
-	c, err := h.store.Create(r.Context(), ws, u, in)
+	c, created, err := h.store.CreateOnce(r.Context(), ws, u, in)
 	if err != nil {
 		h.fail(w, err)
+		return
+	}
+	if !created {
+		writeJSON(w, http.StatusOK, c)
 		return
 	}
 	h.invalidateAudience(r, ws, u, c.ID, "")

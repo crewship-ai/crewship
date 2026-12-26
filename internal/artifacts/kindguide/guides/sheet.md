@@ -1,7 +1,7 @@
 ---
 kind: sheet
 title: Sheet (native Craft)
-version: 2.10.1
+version: 2.10.2
 modes: [ask, propose, edit]
 task_commands: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues]
 application: gridcraft
@@ -71,7 +71,8 @@ each tool's schema.
 
 ## Functions in formulas
 
-Formulas written in chat may use the usual functions for sums, conditions,
+Formulas written in chat are in English with commas, `=SUM(B2,B5)`, and may use
+the usual functions for sums, conditions,
 lookups, text, dates, times, statistics and loans. A shift is
 `=(C2-B2-D2)*24` hours when B2, C2 and D2 are times; one that ends after
 midnight is `=MOD(C2-B2,1)*24`. A loan's monthly payment is
@@ -112,13 +113,18 @@ same `base_version` and report the proposal.
 
 ## A whole workbook in one call
 
+In a workbook another program made, such as an uploaded file, `edit_workbook`
+takes only `formats`, `widths` and `freeze`: write values and formulas first with
+`write_range` or `set_cell`, then format in one call.
+
 If `craft_tools` offers `edit_workbook`, build or change a workbook with one
 call: sheets, values, formulas, formats, widths and charts together. Its
 answer lists what is saved: do not read it again to check. A
-refusal names the parameter to put right; nothing was saved. A chart
+refusal names the parameter to put right; nothing was saved. A new
+chart needs `type`, `title`, `data` and `at`. It
 takes its names from the first row and its labels from the first column of
-`data`; years are fine, dates must be text. Names in A and prices in D are
-`A1:A6,D1:D6`. To add rows to a chart, give it new `data`.
+`data`; years are fine, dates must be text. To add rows to a chart, give it new
+`data`.
 Send numbers without quotes and with a decimal point: `1234.5`, never
 `"1 234,50 Kč"`. The currency or percent sign belongs into `formats`, and a
 date is `=DATE(2026,12,23)` with a date format. A number in quotes is text and
@@ -165,10 +171,6 @@ In `print`, a list that will grow needs whole columns as its `area`: `A:F`.
 If no offered tool makes the change, say so first; it may need a newer Sheet
 from an administrator. Without `edit_workbook`, still write values with
 `write_range` if it is offered. Make no second file.
-
-For a workbook another program made `edit_workbook` takes only
-`formats`, `widths` and `freeze`.
-Write values first, then format in one call.
 
 ### Attached in chat: GridCraft tools
 

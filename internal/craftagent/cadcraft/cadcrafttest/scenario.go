@@ -254,6 +254,8 @@ func DimensionedLine(t *testing.T, e craftengine.Engine, blank []byte) {
 	write("stretch", `{"window":[[5900,4900],[6100,5400]],"from":[0,0],"to":[100,0]}`)
 	write("line", `{"points":[[5400,5100],[5450,5100]]}`)
 	write("stretch", `{"window":[[5430,5050],[5470,5400]],"delta":[10,0]}`)
+	// A fence moves what it crosses whole.
+	write("stretch", `{"fence":[[5200,5200],[5200,5400]],"delta":[0,10]}`)
 	write("textedit", `{"handle":"`+dim+`","text":"about 1 m"}`)
 	write("move", `{"handles":["`+dim+`"],"delta":[0,-50]}`)
 	write("erase", `{"handles":["`+line+`"]}`)

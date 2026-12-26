@@ -268,6 +268,7 @@ describe("an agent's version in the editor of a Craft file application", () => {
     send({ type: "ready" })
     expect(opens()).toHaveLength(before + 1)
     expect(new Uint8Array((opens().at(-1)![0] as { bytes: ArrayBuffer }).bytes)).toEqual(new Uint8Array([49]))
+    send({ type: "opened", requestId: (opens().at(-1)![0] as { requestId: string }).requestId })
     await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "2" }))
   })
 
@@ -1142,9 +1143,9 @@ describe("a save of a Craft file that got no answer is checked on the server", (
 
   it("does not lay an old answer over a newer version that was opened meanwhile", async () => {
     const { statuses, answer } = await takenOver("7", "5")
-    expect(statuses.at(-1)).toMatchObject({ version: "5" })
+    expect(statuses.at(-1)).toMatchObject({ version: "1", savedVersion: "5" })
     await answer({ version: "2" })
-    expect(statuses.at(-1)).toMatchObject({ version: "5", savedVersion: "5", dirty: false })
+    expect(statuses.at(-1)).toMatchObject({ version: "1", savedVersion: "5", dirty: false })
     expect(text()).not.toBe("Saved")
     expect(text()).not.toContain("Saving")
   })
@@ -1153,7 +1154,7 @@ describe("a save of a Craft file that got no answer is checked on the server", (
     const { statuses, refuse } = await takenOver("7", "5")
     await refuse(new NativeSaveError("absent"))
     expect(m.client.save).toHaveBeenCalledOnce()
-    expect(statuses.at(-1)).toMatchObject({ version: "5", dirty: false })
+    expect(statuses.at(-1)).toMatchObject({ version: "1", savedVersion: "5", dirty: false })
   })
 
   it("does not send again by itself under a lease that was lost and taken again, and keeps the file", async () => {
@@ -1296,11 +1297,11 @@ describe("a save of a Craft file that got no answer is checked on the server", (
       await saving.resolve({ version: "2" })
       await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "2" }))
       await act(async () => { publishAgentVersion({ pageId: "p", version: "3" }) })
-      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "3" }))
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "2", savedVersion: "3" }))
       await asked.resolve({ version: "2" })
       await waitFor(() => expect(acquires()).toBe(1))
       await act(async () => { await new Promise(r => setTimeout(r, 20)) })
-      expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "3", savedVersion: "3" })
+      expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "2", savedVersion: "3" })
       expect(m.confirmTake).not.toHaveBeenCalled()
     })
 
@@ -1320,7 +1321,7 @@ describe("a save of a Craft file that got no answer is checked on the server", (
       await saving.resolve({ version: "2" })
       await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "2" }))
       await acquired.resolve({ ...lease(true), generation: "7" })
-      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: false, version: "3", savedVersion: "3" }))
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: false, version: "2", savedVersion: "3" }))
       expect(m.confirmTake).not.toHaveBeenCalled()
     })
 
@@ -1474,7 +1475,7 @@ describe("a save of a Craft file that got no answer is checked on the server", (
 
     it("goes on when the server confirms the edit access after unclear news", async () => {
       const { statuses } = await lateAcquire(lease(false), { ...lease(true), generation: "7" })
-      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: false, version: "4" }))
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: false, version: "1", savedVersion: "4" }))
       expect(m.confirmTake).toHaveBeenCalledWith("4")
       expect(releases()).toEqual([])
     })
@@ -1495,7 +1496,7 @@ describe("a save of a Craft file that got no answer is checked on the server", (
 
     it("goes on when the server confirms the right to write after such news", async () => {
       const { statuses } = await lateAcquire(held(false), held(true))
-      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, editing: true, dirty: false, version: "4" }))
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, editing: true, dirty: false, version: "1", savedVersion: "4" }))
       expect(releases()).toEqual([])
     })
 
@@ -1523,7 +1524,7 @@ describe("a save of a Craft file that got no answer is checked on the server", (
 
     it("opens the version agreed to, without asking twice, when the server confirms the right to write", async () => {
       const { statuses } = await lostWhileAsked(held(true))
-      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: false, version: "4" }))
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: false, version: "1", savedVersion: "4" }))
       expect(m.confirmTake).toHaveBeenCalledOnce()
       expect(releases()).toEqual([])
     })
@@ -1543,7 +1544,7 @@ describe("a save of a Craft file that got no answer is checked on the server", (
       send({ type: "dirty", dirty: true })
       await second.resolve({ ...lease(true), generation: "7" })
       await act(async () => { await new Promise(r => setTimeout(r, 20)) })
-      expect(statuses.at(-1)).toMatchObject({ dirty: true, version: "2" })
+      expect(statuses.at(-1)).toMatchObject({ dirty: true, version: "1", savedVersion: "2" })
       expect(posted("open")).toHaveLength(opened)
       expect(acquires()).toBe(1)
     })

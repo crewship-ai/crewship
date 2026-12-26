@@ -308,7 +308,14 @@ export function PagesLayout({ workspaceId, slug, initialArtifactVersion, now }: 
     : detail.raw?.has_artifact_project === true ? "project" : undefined
   const selectedArtifactVersion = selectedSlug === slug && Number.isSafeInteger(initialArtifactVersion) && (initialArtifactVersion ?? 0) > 0 ? initialArtifactVersion : undefined
   const versionedArtifact = !nativeDocument && !nativeSlides && !nativeCollaboration && !nativeMooring && !nativeWorkbook && (artifactKind === "project" || artifactKind === "dashboard" || artifactKind === "slides")
-  const editing = nav.mode === "edit" && selectedSlug != null && detail.page != null && !detail.loading && !detail.error && !nativeDocument && !nativeSlides && !nativeWorkbook && !nativeMooring && !nativeCollaboration && !versionedArtifact
+  // A failed refresh can keep the current editor, but cannot open one from cached data.
+  const panelPage = nav.mode === "edit" && selectedSlug != null && detail.page != null && !detail.loading &&
+    !detail.accessDenied && !detail.notFound && !nativeDocument && !nativeSlides && !nativeWorkbook &&
+    !nativeMooring && !nativeCollaboration && !versionedArtifact
+  const editorKey = JSON.stringify([workspaceId, currentUserId, selectedSlug, nativePageId])
+  const [openedEditor, setOpenedEditor] = React.useState<string | null>(null)
+  const editing = panelPage && (!detail.error || openedEditor === editorKey)
+  React.useEffect(() => { setOpenedEditor(editing ? editorKey : null) }, [editing, editorKey])
 
   // Application | Panels. The switch lives in the page header beside Edit,
   // because that is where the page is named and where a person looks for
@@ -565,11 +572,12 @@ export function PagesLayout({ workspaceId, slug, initialArtifactVersion, now }: 
                 {/* Entering the editor unmounts the live application frame:
                     the candidate under review and the running publication are
                     two different programs and must not share a surface. */}
+                {detail.error && <p role="status" className="px-4 py-2 text-sm">Could not refresh this Page. Your changes are still here.</p>}
                 <PageEditorShell
-                  key={`${workspaceId}:${selectedSlug}`}
+                  key={editorKey}
                   workspaceId={workspaceId}
                   slug={selectedSlug}
-                  page={detail.error ? null : detail.raw}
+                  page={detail.raw}
                   loading={detail.loading}
                   capabilities={capabilities}
                   navigation={nav}

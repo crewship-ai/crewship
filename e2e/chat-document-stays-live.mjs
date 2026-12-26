@@ -7,7 +7,7 @@
  * For a Word, a Sheet, a PDF, a CAD drawing and a Fig design it opens the file from the chat's Files, chooses Edit,
  * switches the panel's tab and back, leaves for another chat and returns, then closes the document and returns once
  * more. For each step it says how long no content was on the screen and what was loaded again. It sends no message
- * and starts no agent. The two chats it makes are deleted at the end.
+ * and starts no agent. The two chats it makes for each file are deleted at the end.
  *
  *   APPS=word,pdf      only these (word, sheet, pdf, cad, fig)
  *   AGENT=riley        the agent whose chats are used (slug prefix); otherwise the first one

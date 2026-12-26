@@ -23,6 +23,7 @@ import { useSheetRunAudit } from "../../artifact-context/sheet/sheet-run-audit"
 import { SheetChatCard } from "../../artifact-context/sheet/sheet-chat-card"
 import { InlineRunImages } from "../../artifact/inline-run-images"
 import { MessageSheets } from "../../messages/message-sheets"
+import { UnconfirmedNote } from "../../unconfirmed-note"
 import { askProvenanceForTurn } from "../../asks/ask-provenance"
 import { turnContentKey } from "../../turn-renderer"
 import { isNetworkContinuationTurn, NetworkContinuationNotice } from "../../network-continuation-notice"
@@ -126,6 +127,8 @@ export interface V5TurnProps {
   versions?: V5VersionSwitchProps
   /** V9: on the person's last message only: saves an edit of it (the whole message text, attachments kept). */
   onEditMessage?: (content: string) => void
+  /** On a message that was not confirmed as sent: moves it back into the box. */
+  onTakeBack?: (turnId: string) => void
   /** The working line's words for this run, in place of the live status (Remember from this chat). */
   workingLabel?: string
 }
@@ -136,7 +139,7 @@ function isArtifactCardTool(part: TurnPart): boolean {
   return isSheetApplyToolName(name) || isGridCraftWriteToolName(name) || isArtifactToolName(name)
 }
 
-function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachment, attachmentDetails, resolveAuthorName, resolveAskProvenance, onEditMessage }: V5TurnProps) {
+function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachment, attachmentDetails, resolveAuthorName, resolveAskProvenance, onEditMessage, onTakeBack }: V5TurnProps) {
   const raw = turn.parts.find((p) => p.type === "text")?.content ?? ""
   const { text, files } = splitAttachmentBlock(raw)
   const shown = files.length ? text : raw
@@ -180,6 +183,7 @@ function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachmen
           {shown}
         </div>
       )}
+      {turn.unconfirmed && onTakeBack && <UnconfirmedNote onTakeBack={() => onTakeBack(turn.id)} />}
       {canEdit && !editing && <V5EditButton onClick={() => setEditing(true)} />}
       <MessageSheets workspaceId={workspaceId} chatId={chatId} messageId={turn.originalMessageId} sentRefs={turn.metadata?.artifact_refs} />
     </div>

@@ -18,6 +18,7 @@ import { render, screen, waitFor, fireEvent, act } from "@testing-library/react"
 // =============================================================================
 
 const access = vi.hoisted(()=>({restricted:false, user: "user-1"}))
+const held = vi.hoisted(() => ({ sends: [] as { id: string; sessionId: string; content: string; onScreen: boolean }[] }))
 const sendMessage = vi.fn()
 const run = { active: false, dirty: false, enqueue: vi.fn(() => true) }
 const resubscribeSession = vi.fn()
@@ -37,7 +38,7 @@ vi.mock("@/hooks/use-chat", async () => {
         return () => clearTimeout(t)
       }, [profile])
       return {
-        turns: [], sendMessage, stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(),
+        turns: [], heldSends: held.sends, sendMessage, stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(),
         loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn(), resubscribeSession, isStreaming: run.active,
         queue: { enqueue: run.enqueue, state: { items: [] } },
         connectionStatus: profile === "restricted" ? "connected" : status,
@@ -515,6 +516,18 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
     expect(screen.queryByRole("textbox")).toBeNull()
     expect(creates).toEqual([])
     expect(sendMessage).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("held-sends")).toBeNull()
+  })
+
+  it.each(["desktop", "phone", "v5"] as const)("shows a message that still waits where the person may not write: %s", async (where) => {
+    access.restricted = true
+    held.sends = [{ id: "m", sessionId: "draft-1", content: "Pay invoice 42", onScreen: false }]
+    try {
+      render(<ChatPanel {...panelProps} {...(where === "phone" ? { mobilePanel: "chat" as const } : where === "v5" ? { design: "v5" as const } : {})} agentMeta={{id:"agent-1",slug:"riley",name:"Riley",current_user_can_chat:false}} />)
+      expect(await screen.findByTestId("held-sends")).toHaveTextContent("Pay invoice 42")
+    } finally {
+      held.sends = []
+    }
   })
 
   it("offers Send on a draft and sends once the row exists and the socket is open", async () => {

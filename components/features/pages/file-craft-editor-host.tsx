@@ -602,7 +602,10 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         next.style.opacity = "0"
         next.setAttribute("inert", "")
         host.current.replaceChildren(outgoing, next)
-      } else host.current.replaceChildren(next)
+      } else {
+        setShownVersion(undefined)
+        host.current.replaceChildren(next)
+      }
       return true
     }
     const sendOpen = () => {
@@ -678,6 +681,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     const adopt = (request: NativeSaveRequest, version: string) => {
       snapshot = { ...snapshot!, version, bytes: request.bytes }
       setVersion(version); setSavedVersion(version)
+      if (!outgoing) setShownVersion(version)
       savedSink.current?.(version)
     }
     // Before taking over opens a newer version: is it this person's own save whose answer was lost? Then nobody else
@@ -781,6 +785,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         if (id) post({ type: "saved", id })
         setPhase("saved")
         setVersion(version); setSavedVersion(version)
+        if (!outgoing) setShownVersion(version)
         refused = false
         if (edits === carried) markDirty(false)
         savedSink.current?.(version)
@@ -1155,8 +1160,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
 
   React.useEffect(() => {
     statusSink.current?.({ ready: phase !== "connecting" && !fatal, ...(!fatal && !drawn ? { opening: phase === "connecting" && slow ? "noted" as const : true } : {}), phase, savedVersion, dirty, canEdit, editing: mine && phase !== "viewing" && phase !== "connecting",
-      holder: holder ? { kind: holder.kind === "agent" ? "agent" : "human", name: holder.display_name } : null, holderIsMe: mine, openProposals: 0, recoveredDrafts: 0, version })
-  }, [phase, fatal, drawn, slow, savedVersion, dirty, canEdit, mine, holder, version])
+      holder: holder ? { kind: holder.kind === "agent" ? "agent" : "human", name: holder.display_name } : null, holderIsMe: mine, openProposals: 0, recoveredDrafts: 0, version: fatal ? undefined : shownVersion })
+  }, [phase, fatal, drawn, slow, savedVersion, dirty, canEdit, mine, holder, shownVersion])
 
   const actions: CraftStatusAction[] = []
   const cut = ended !== undefined
@@ -1203,7 +1208,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     {/* What the agent does, below the document and never over it. Always there at the same height, so the document does not move. */}
     <div data-testid="agent-line" className="h-7 shrink-0 truncate border-t px-3 text-xs leading-7 text-muted-foreground">
       <AgentActivityLine key={pageId} text={phase !== "connecting" && !presenting && !cut && !checkingAccess && !fatal
-        ? canEdit ? agentLabel : drawn && version ? `Showing version ${version}` : undefined
+        ? canEdit ? agentLabel : drawn && shownVersion ? `Showing version ${shownVersion}` : undefined
         : undefined} />
     </div>
   </div>

@@ -1,0 +1,71 @@
+import type { FirstSendAttempt } from "./first-send"
+import type { RoomSendAttempt } from "./room-send"
+
+/**
+ * What a person has written on the New chat page and not sent. The page has no
+ * chat to keep it under yet, so it lives in this tab's sessionStorage: it
+ * survives a reload and the trip to the login page, and two New chat tabs do
+ * not write over each other. Files cannot be kept; their names are, so the
+ * page can ask for them again instead of sending without them.
+ */
+export interface NewChatDraft {
+  text: string
+  recipient: string
+  /** The agent the person picked, or null for the page's own choice. */
+  agentId: string | null
+  fileNames: string[]
+  /** A send whose answer never came: the next one continues it. */
+  attempt: FirstSendAttempt | null
+  room: RoomChoice | null
+  /** The same for a send to people: the next one opens the room the first try made. */
+  roomAttempt: RoomSendAttempt | null
+}
+
+/** Who a message to people is for: a person, a group's members, or a new channel. */
+export interface RoomChoice {
+  personId: string
+  members: string[]
+  channelName: string
+  visibility: "public" | "private"
+  channelAgents: string[]
+  channelMembers: string[]
+}
+
+/** One person's draft for one address of the page (a named agent keeps its own). */
+export const newChatDraftKey = (userId: string, workspaceId: string, wantedAgent: string | null) =>
+  "crewship.newChatDraft.v1:" + JSON.stringify([userId, workspaceId, wantedAgent])
+
+const text = (v: unknown) => typeof v === "string" ? v : ""
+const texts = (v: unknown) => Array.isArray(v) ? v.filter((n): n is string => typeof n === "string") : []
+
+export function readNewChatDraft(key: string): NewChatDraft | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(key) ?? "null") as Partial<NewChatDraft> | null
+    if (!v || typeof v.text !== "string" || !(v.text.trim() || v.roomAttempt)) return null
+    const a = v.attempt
+    const r = v.room
+    const t = v.roomAttempt
+    return {
+      text: v.text,
+      recipient: typeof v.recipient === "string" ? v.recipient : "agent",
+      agentId: typeof v.agentId === "string" ? v.agentId : null,
+      fileNames: texts(v.fileNames),
+      attempt: a && typeof a.key === "string" && typeof a.agentId === "string" ? { key: a.key, agentId: a.agentId, text: typeof a.text === "string" ? a.text : null } : null,
+      room: r ? { personId: text(r.personId), members: texts(r.members), channelName: text(r.channelName), visibility: r.visibility === "private" ? "private" : "public", channelAgents: texts(r.channelAgents), channelMembers: texts(r.channelMembers) } : null,
+      roomAttempt: t && typeof t.key === "string" && typeof t.target?.kind === "string" ? t : null,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function writeNewChatDraft(key: string, draft: NewChatDraft): void {
+  try {
+    if (draft.text.trim() || draft.roomAttempt) sessionStorage.setItem(key, JSON.stringify(draft))
+    else sessionStorage.removeItem(key)
+  } catch { /* storage unavailable: the page still holds it */ }
+}
+
+export function forgetNewChatDraft(key: string): void {
+  try { sessionStorage.removeItem(key) } catch { /* storage unavailable */ }
+}

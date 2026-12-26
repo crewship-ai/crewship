@@ -75,6 +75,166 @@ func definitionPoints(e *entity) map[int][2]float64 {
 	return out
 }
 
+// untouchedDimension reports whether a dimension is as it was, but for what a
+// save writes that another program left out: the standard style, and the
+// stored size, which has to be the size between the points. The engine draws
+// its block as it read it.
+func untouchedDimension(h string, a, b *drawing) bool {
+	ea, eb := a.Entities[h], b.Entities[h]
+	block := dimensionBlock(ea)
+	if block != dimensionBlock(eb) || dimensionKind(ea) != dimensionKind(eb) {
+		return false
+	}
+	for _, code := range []int{1, 3, 42, 50, 51, 52} {
+		x, y := value(ea, code), value(eb, code)
+		switch {
+		case x == y || real(code) && near(number(x), number(y)):
+		case code == 3 && x == "" && strings.EqualFold(y, "Standard"):
+		case code == 42 && near(0, number(x)) && storesItsSize(b, eb) && showsAngle(b, eb):
+		default:
+			return false
+		}
+	}
+	after := definitionPoints(eb)
+	for code, p := range definitionPoints(ea) {
+		if q, ok := after[code]; !ok || !near(p[0], q[0]) || !near(p[1], q[1]) {
+			return false
+		}
+	}
+	return len(blockContent(a, block)) == 0 && len(blockContent(b, block)) == 0 || sameContent(a, block, b, block)
+}
+
+// storesItsSize reports whether the size a dimension stores for other
+// programs (42, an angle in radians) is the one between its points.
+func storesItsSize(d *drawing, e *entity) bool {
+	size, ok := dimensionSize(d, e)
+	stored := number(value(e, 42))
+	if angular(e) {
+		stored *= 180 / math.Pi
+	}
+	return ok && math.Abs(stored-size) <= 1e-6*math.Max(1, math.Abs(size))
+}
+
+// showsAngle reports whether an angle is the one its block shows: the same
+// points make several. Any other dimension has one size, so there it is true.
+func showsAngle(d *drawing, e *entity) bool {
+	f, readable := formatOf(d, e)
+	typed := value(e, 1)
+	if !angular(e) || !readable || typed != "" && !strings.Contains(typed, "<>") {
+		return true
+	}
+	_, numbers := f.split(shownText(d, dimensionBlock(e)))
+	stored := number(value(e, 42)) * 180 / math.Pi
+	return len(numbers) == 0 || slices.ContainsFunc(numbers, func(n writtenNumber) bool { return math.Abs(n.value-stored) < 1 })
+}
+
+// reaches reports whether the drawn dimension h reaches into the area of a
+// stretch. For a window or polygon that is the box around its own points and
+// its generated graphics, wider by the length of its text, which has only one
+// point of its own. A fence has to cross what is drawn.
+func reaches(d *drawing, h string, params json.RawMessage) bool {
+	area := stretchPoints(params)
+	if len(area) == 0 {
+		return false
+	}
+	drawn := blockContent(d, dimensionBlock(d.Entities[h]))
+	if stretchArea(params) == nil {
+		return slices.ContainsFunc(drawn, func(e *entity) bool { return crosses(area, e) })
+	}
+	own, margin := entityBox(d.Entities[h]), 0.0
+	for _, e := range drawn {
+		b := entityBox(e)
+		own.add(b.x0, b.y0)
+		own.add(b.x1, b.y1)
+		margin = max(margin, textLength(e))
+	}
+	in := emptyBox()
+	for _, p := range area {
+		in.add(p[0], p[1])
+	}
+	return own.x0-margin <= in.x1 && own.x1+margin >= in.x0 && own.y0-margin <= in.y1 && own.y1+margin >= in.y0
+}
+
+// entityPoints are an entity's points in the order of the file.
+func entityPoints(e *entity) (out [][2]float64) {
+	x := map[int]float64{}
+	for _, g := range ownGroups(e) {
+		if g.Code >= 10 && g.Code <= 18 {
+			x[g.Code] = number(g.Value)
+		} else if left, ok := x[g.Code-10]; ok && g.Code >= 20 && g.Code <= 28 {
+			out = append(out, [2]float64{left, number(g.Value)})
+		}
+	}
+	return out
+}
+
+func entityBox(e *entity) box {
+	b := emptyBox()
+	for _, p := range entityPoints(e) {
+		b.add(p[0], p[1])
+	}
+	return b
+}
+
+// textLength is the most a text can measure: its height for each letter.
+func textLength(e *entity) float64 {
+	if e.Type != "TEXT" && e.Type != "MTEXT" {
+		return 0
+	}
+	return number(value(e, 40)) * float64(len([]rune(value(e, 1))))
+}
+
+// crosses reports whether a fence crosses an entity of a generated block: a
+// line itself, of anything else the box it is drawn in.
+func crosses(fence [][2]float64, e *entity) bool {
+	b := entityBox(e)
+	if b.x0 > b.x1 {
+		return false
+	}
+	points := entityPoints(e)
+	var sides [][2][2]float64
+	if e.Type == "LINE" && len(points) == 2 {
+		sides = [][2][2]float64{{points[0], points[1]}}
+	} else {
+		grow := textLength(e)
+		switch e.Type {
+		case "ARC", "CIRCLE":
+			grow = number(value(e, 40))
+		case "INSERT": // an arrowhead, one unit long before its scale
+			grow = math.Max(math.Abs(number(value(e, 41))), 1)
+		}
+		b = box{b.x0 - grow, b.y0 - grow, b.x1 + grow, b.y1 + grow}
+		corners := [][2]float64{{b.x0, b.y0}, {b.x1, b.y0}, {b.x1, b.y1}, {b.x0, b.y1}}
+		for i, c := range corners {
+			sides = append(sides, [2][2]float64{c, corners[(i+1)%4]})
+		}
+		if slices.ContainsFunc(fence, func(p [2]float64) bool { return p[0] >= b.x0 && p[0] <= b.x1 && p[1] >= b.y0 && p[1] <= b.y1 }) {
+			return true
+		}
+	}
+	for i := 1; i < len(fence); i++ {
+		if slices.ContainsFunc(sides, func(s [2][2]float64) bool { return meet(fence[i-1], fence[i], s[0], s[1]) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// meet reports whether the segments ab and cd touch.
+func meet(a, b, c, d [2]float64) bool {
+	side := func(p, q, r [2]float64) float64 {
+		cross := (q[0]-p[0])*(r[1]-p[1]) - (q[1]-p[1])*(r[0]-p[0])
+		if math.Abs(cross) <= 1e-9*(1+math.Hypot(q[0]-p[0], q[1]-p[1])*math.Hypot(r[0]-p[0], r[1]-p[1])) {
+			return 0
+		}
+		return cross
+	}
+	apart := func(i int) bool {
+		return math.Max(a[i], b[i]) < math.Min(c[i], d[i])-1e-9 || math.Max(c[i], d[i]) < math.Min(a[i], b[i])-1e-9
+	}
+	return !apart(0) && !apart(1) && side(a, b, c)*side(a, b, d) <= 0 && side(c, d, a)*side(c, d, b) <= 0
+}
+
 func number(s string) float64 {
 	f, _ := strconv.ParseFloat(s, 64)
 	return f
@@ -143,7 +303,7 @@ func stretchMoves(params json.RawMessage, before, after map[int][2]float64) bool
 }
 
 // sameContent compares two generated blocks entity by entity: type, geometry,
-// text and look. Handles, owners and zeros, which a save may add, are left out.
+// text and look, however the two files write it (asSaved).
 func sameContent(a *drawing, blockA string, b *drawing, blockB string) bool {
 	rest := blockContent(b, blockB)
 	content := blockContent(a, blockA)
@@ -151,8 +311,17 @@ func sameContent(a *drawing, blockA string, b *drawing, blockB string) bool {
 		return false
 	}
 	for _, e := range content {
+		was := asSaved(e)
+		// Known limit: every save by the engine writes a text to run as its style
+		// does (72 is 5), also one that ran across (1, what most programs write)
+		// or down (3). Only these two may become 5; nothing else may change.
+		for i, g := range was {
+			if e.Type == "MTEXT" && g.Code == 72 && (g.Value == "1" || g.Value == "3") {
+				was[i].Value = "5"
+			}
+		}
 		i := slices.IndexFunc(rest, func(o *entity) bool {
-			return e.Type == o.Type && slices.EqualFunc(visible(e), visible(o), sameGroup)
+			return e.Type == o.Type && slices.EqualFunc(was, asSaved(o), sameGroup)
 		})
 		if i < 0 {
 			return false
@@ -160,6 +329,78 @@ func sameContent(a *drawing, blockA string, b *drawing, blockB string) bool {
 		rest = slices.Delete(rest, i, i+1)
 	}
 	return true
+}
+
+// impliedGroups are the values a file may leave out of a drawn entity, which
+// means the same. CADCraft leaves out some and writes others.
+var impliedGroups = map[string][]group{
+	"":       {{6, "BYLAYER"}, {8, "0"}, {48, "1"}, {62, "256"}, {230, "1"}, {370, "-1"}},
+	"TEXT":   {{7, "STANDARD"}, {41, "1"}},
+	"MTEXT":  {{7, "STANDARD"}, {44, "1"}, {73, "1"}, {441, "0"}},
+	"INSERT": {{41, "1"}, {42, "1"}, {43, "1"}},
+}
+
+// asSaved are the visible groups of an entity of a generated block in one
+// form for every program: by code, without what goes without saying.
+func asSaved(e *entity) []group {
+	implied := slices.Concat(impliedGroups[""], impliedGroups[e.Type])
+	out := slices.DeleteFunc(visible(e), func(g group) bool {
+		return slices.ContainsFunc(implied, func(o group) bool {
+			return sameGroup(group{g.Code, strings.ToUpper(strings.TrimSpace(g.Value))}, o)
+		})
+	})
+	has := func(code int) bool { return value(e, code) != "" }
+	switch e.Type {
+	case "MTEXT":
+		// How wide and high the text came out (42, 43) is only for reading.
+		out = slices.DeleteFunc(out, func(g group) bool { return g.Code == 42 || g.Code == 43 })
+		if !has(72) {
+			out = append(out, group{72, "5"})
+		}
+		if angle, ok := textDirection(e); ok {
+			out = slices.DeleteFunc(out, func(g group) bool { return g.Code == 11 || g.Code == 21 || g.Code == 50 })
+			if !near(0, angle) {
+				out = append(out, group{50, strconv.FormatFloat(angle, 'g', -1, 64)})
+			}
+		}
+	case "SOLID": // with three corners the last one counts twice
+		for _, code := range []int{12, 22} {
+			if v := value(e, code); !has(code+1) && !near(0, number(v)) {
+				out = append(out, group{code + 1, v})
+			}
+		}
+	}
+	slices.SortStableFunc(out, func(a, b group) int { return a.Code - b.Code })
+	return out
+}
+
+// textDirection is the direction of an MTEXT in degrees. A file gives it as an
+// angle (50) or a vector (11, 21), and of several the last one counts. The
+// engine takes the vector even then, so its save turns a text whose angle
+// comes later, and that is a change. ok is false without a direction, and for
+// a text with an embedded object (101), whose groups use the same codes for
+// something else.
+func textDirection(e *entity) (angle float64, ok bool) {
+	var x, y float64
+	for _, g := range ownGroups(e) {
+		switch g.Code {
+		case 101:
+			return 0, false
+		case 50:
+			angle, ok = number(g.Value), true
+			continue
+		case 11:
+			x = number(g.Value)
+		case 21:
+			y = number(g.Value)
+		default:
+			continue
+		}
+		if x != 0 || y != 0 {
+			angle, ok = math.Atan2(y, x)*180/math.Pi, true
+		}
+	}
+	return angle, ok
 }
 
 func blockContent(d *drawing, block string) []*entity {
@@ -196,12 +437,7 @@ func showsItsSize(a *drawing, ea *entity, b *drawing, eb *entity) bool {
 	if !okA || !okB {
 		return false
 	}
-	// Group 42, which other programs read, has the size too; angles in radians.
-	stored := number(value(eb, 42))
-	if angular(eb) {
-		stored *= 180 / math.Pi
-	}
-	if math.Abs(stored-sizeB) > 1e-6*math.Max(1, math.Abs(sizeB)) {
+	if !storesItsSize(b, eb) {
 		return false
 	}
 	f, ok := formatOf(a, ea)

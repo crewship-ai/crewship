@@ -35,7 +35,7 @@ import {NATIVE_ADMISSION_DEADLINE_MS,NATIVE_DETECTION_BOUND_MS,NATIVE_REAUTHORIZ
 import {createEditorFrame,editorFrameSupported} from "./workbook-editor-host"
 import {createAgentVersionPace} from "./agent-version-pace"
 import {AGENT_CHANGE_NOTE_MS,craftAgentChangeNote,type CraftAgentChangeNote,type CraftAgentDocument} from "@/lib/craft-agent-change"
-import {craftCellsPlace} from "@/lib/craft-agent-place"
+import {craftCellsPlace,nameOf} from "@/lib/craft-agent-place"
 import {craftActivitySaved,useCraftAgentActivity,useCraftAgentLabel} from "@/lib/craft-agent-activity"
 import {EDITOR_BROWSER_REQUIREMENT,EditorBrowserUnsupportedError} from "@/lib/mooring/editor-browser"
 import {downloadNativeExport} from "@/lib/mooring/native-export-download"
@@ -565,8 +565,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     if(canPaint&&item.kind==='write'&&item.actor.ranges.length)writes.push(item)
     const cells=item.kind&&craftCellsPlace(item.actor.ranges,item.truncated)
     if(!cells)continue
-    if(item.kind==='write'){notice=`${item.actor.label} is changing ${cells}…`;wrote=true}
-    else if(!wrote)notice??=`${item.actor.label} is reading ${cells}…`
+    const who=nameOf(item.actor.label)??'The agent'
+    if(item.kind==='write'){notice=`${who} is changing ${cells}…`;wrote=true}
+    else if(!wrote)notice??=`${who} is reading ${cells}…`
    }
    if(r&&canPaint){
     const reducedMotion=motion?.matches??false

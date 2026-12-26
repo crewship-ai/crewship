@@ -32,6 +32,16 @@ vi.mock("@/components/features/pages/editor/section-history", () => ({
   EditorHistorySection: () => <div data-testid="section-history" />,
 }))
 
+vi.mock("@/hooks/use-pages", async original => ({
+  ...await original<object>(),
+  usePage: () => ({ page: detail.raw, ...detail }),
+}))
+vi.mock("@/hooks/use-page-grants", async original => ({
+  ...await original<object>(),
+  usePageGrants: () => ({ refusal: null }),
+}))
+
+import { FramePageEditor } from "@/components/features/artifacts-library/edit/frame-page-editor"
 import { PageEditorShell } from "@/components/features/pages/editor/page-editor-shell"
 import { useEditorRoute, type EditorNavigation } from "@/components/features/pages/editor/use-editor-route"
 import { derivePageCapabilities } from "@/components/features/pages/editor/use-page-capabilities"
@@ -48,6 +58,7 @@ function json(status: number, body: unknown): Response {
 }
 
 let calls: Array<{ method: string; body: unknown }> = []
+let detail: { raw: WirePageDetail; error?: string; accessDenied?: boolean }
 let nav: EditorNavigation | null = null
 
 function Harness() {
@@ -126,4 +137,68 @@ describe("the Pages editor saves through the page bar", () => {
     expect(name().value).toBe("Fleet overview")
     expect(bar()).toBeNull()
   })
+})
+
+function editInFrame() {
+  const onLeave = vi.fn()
+  const doneRef = React.createRef<() => void>()
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  detail = { raw: PAGE }
+  const editor = () => <QueryClientProvider client={client}>
+    <FramePageEditor workspaceId="ws-1" pageId="cpage1" onLeave={onLeave} doneRef={doneRef} />
+  </QueryClientProvider>
+  const view = render(editor())
+  fireEvent.change(name(), { target: { value: "Fleet draft" } })
+  fireEvent.change(description(), { target: { value: "Pending description" } })
+  return { onLeave, doneRef, refresh: () => view.rerender(editor()) }
+}
+
+it("asks before Done editing, keeps both fields on Stay and closes only on Discard", async () => {
+  const { doneRef, onLeave } = editInFrame()
+  act(() => doneRef.current!())
+  fireEvent.click(await screen.findByRole("button", { name: "Stay here" }))
+  expect(onLeave).not.toHaveBeenCalled()
+  expect(name()).toHaveValue("Fleet draft")
+  expect(description()).toHaveValue("Pending description")
+  act(() => doneRef.current!())
+  fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }))
+  expect(onLeave).toHaveBeenCalledWith("done")
+  expect(calls).toEqual([])
+})
+
+it("keeps a Page draft through a failed refresh and a later successful read", () => {
+  const { refresh } = editInFrame()
+  detail.error = "503"
+  refresh()
+  expect(name()).toHaveValue("Fleet draft")
+  expect(screen.getByText(/could not refresh/i)).toBeInTheDocument()
+  detail = { raw: PAGE }
+  refresh()
+  expect(screen.queryByText(/could not refresh/i)).toBeNull()
+  expect(description()).toHaveValue("Pending description")
+  expect(bar()).toHaveTextContent("2 unsaved changes")
+})
+
+it("keeps the typed text selectable without Save when Edit becomes Read", () => {
+  const { refresh } = editInFrame()
+  detail = { raw: { ...PAGE, can_edit: false } }
+  refresh()
+  for (const field of [name(), description()]) {
+    expect(field).toBeEnabled()
+    expect(field).toHaveAttribute("readonly")
+  }
+  expect(name()).toHaveValue("Fleet draft")
+  expect(description()).toHaveValue("Pending description")
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull()
+  fireEvent.submit(name().form!)
+  expect(calls).toEqual([])
+})
+
+it("withdraws the Page and its form when read access is explicitly denied", () => {
+  const { refresh } = editInFrame()
+  detail.accessDenied = true
+  refresh()
+  expect(screen.queryByDisplayValue("Fleet draft")).toBeNull()
+  expect(screen.queryByDisplayValue("Pending description")).toBeNull()
+  expect(bar()).toBeNull()
 })

@@ -43,7 +43,7 @@ func workspaceConversationSchemaCatalog() (map[string]DomainSchema, map[string]a
 		"WorkspaceConversationAgentJobs":       object(map[string]any{"jobs": array(ref("WorkspaceConversationAgentJob"))}, "jobs"),
 		"WorkspaceConversationContinueRequest": request(map[string]any{"kind": enum("group", "channel"), "title": map[string]any{"type": "string", "minLength": 1, "maxLength": 120}, "member_ids": map[string]any{"type": "array", "items": str(), "maxItems": 498}, "agent_id": str(), "client_id": map[string]any{"type": "string", "minLength": 1, "description": "Stable retry identity, at most128 UTF-8 bytes. New room has fresh history; channel is workspace-visible."}}, "kind", "title", "client_id"),
 		"WorkspaceConversationDirectRequest":   request(map[string]any{"user_id": str()}, "user_id"),
-		"WorkspaceConversationCreateRequest":   request(map[string]any{"title": map[string]any{"type": "string", "minLength": 1, "maxLength": 120}, "kind": enum("channel", "group"), "member_ids": map[string]any{"type": "array", "items": str(), "maxItems": 500}, "visibility": map[string]any{"type": "string", "enum": []string{"public", "private"}, "description": "Channels only; default public. A private channel is read by its members only, who are added by the creator, and takes no agents. Fixed at creation."}}, "title", "kind"),
+		"WorkspaceConversationCreateRequest":   request(map[string]any{"title": map[string]any{"type": "string", "minLength": 1, "maxLength": 120}, "kind": enum("channel", "group"), "member_ids": map[string]any{"type": "array", "items": str(), "maxItems": 500}, "visibility": map[string]any{"type": "string", "enum": []string{"public", "private"}, "description": "Channels only; default public. A private channel is read by its members only, who are added by the creator, and takes no agents. Fixed at creation."}, "client_id": map[string]any{"type": "string", "description": "Optional stable retry identity of one creator in this workspace, at most 128 UTF-8 bytes, spaces included. Repeating a creation with the same value and the same set of people (the creator included, in any order) returns the room it made (200); another kind or visibility is refused (409); both return 404 when the creator can no longer open that room. A different set of people names another creation. A blank value is ignored."}}, "title", "kind"),
 		"WorkspaceConversationSendRequest":     request(map[string]any{"client_id": map[string]any{"type": "string", "minLength": 1, "description": "Retry identity, at most 128 UTF-8 bytes; reuse only with identical content and mentions."}, "content": map[string]any{"type": "string", "minLength": 1, "description": "Nonblank text, at most 32768 UTF-8 bytes."}, "mentioned_agent_ids": map[string]any{"type": "array", "items": str(), "maxItems": 10, "description": "Explicit channel agent mentions; agents must already be members. Private groups reject agent mentions."}}, "client_id", "content"),
 		// Missing last_read_sequence decodes to zero and is accepted by the handler.
 		"WorkspaceConversationReadRequest":           request(map[string]any{"last_read_sequence": integer()}),
@@ -64,7 +64,10 @@ func workspaceConversationSchemaCatalog() (map[string]DomainSchema, map[string]a
 		routes[method+" "+path] = s
 	}
 	add("GET", base, "", "WorkspaceConversationList", "200")
-	add("POST", base, "WorkspaceConversationCreateRequest", "WorkspaceConversation", "201")
+	add("POST", base, "WorkspaceConversationCreateRequest", "WorkspaceConversation", "200", "201")
+	create := routes["POST "+base]
+	create.ErrorStatuses = []string{"400", "401", "403", "404", "409"}
+	routes["POST "+base] = create
 	add("POST", base+"/direct", "WorkspaceConversationDirectRequest", "WorkspaceConversation", "200", "201")
 	base += "/{conversationId}"
 	add("GET", base, "", "WorkspaceConversation", "200")

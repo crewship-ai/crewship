@@ -64,22 +64,42 @@ export function panelEditorApplies(page: PageView | null): boolean {
  * with the capabilities and grants the Pages editor reads; every write is
  * still the server's to refuse.
  */
-export function FramePageEditor({ workspaceId, pageId, onLeave }: { workspaceId: string; pageId: string; onLeave: (reason: "done" | "deleted") => void }) {
-  const detail = usePage(workspaceId, "@" + pageId)
-  const slug = detail.page?.slug || null
-  if (detail.loading && !detail.page) return <p role="status" className="p-6 text-sm text-muted-foreground">Loading the editor…</p>
-  if (detail.accessDenied || detail.notFound || detail.error || !slug) return <p role="alert" className="p-6 text-sm">This artifact can&apos;t be edited right now. Nothing was changed.</p>
-  if (detail.raw?.can_edit === false) return <p role="status" className="p-6 text-sm">You can read this artifact but not change it. Editing needs Edit access, which its owner or a workspace admin gives in Share.</p>
-  if (!panelEditorApplies(detail.page)) return <p role="status" className="p-6 text-sm">This artifact is edited in its own view, not here.</p>
-  return <LoadedEditor key={`${workspaceId}:${pageId}`} workspaceId={workspaceId} slug={slug} detail={detail} onLeave={onLeave} />
+type FrameEditorProps = {
+  workspaceId: string
+  pageId: string
+  onLeave: (reason: "done" | "deleted") => void
+  doneRef?: React.Ref<() => void>
 }
 
-function LoadedEditor({ workspaceId, slug, detail, onLeave }: { workspaceId: string; slug: string; detail: ReturnType<typeof usePage>; onLeave: (reason: "done" | "deleted") => void }) {
+export function FramePageEditor({ workspaceId, pageId, onLeave, doneRef }: FrameEditorProps) {
+  const detail = usePage(workspaceId, "@" + pageId)
+  const slug = detail.page?.slug || null
+  // Keep only an already open form through a refresh. Never admit a new editor on a failed read.
+  const [opened, setOpened] = React.useState<string | null>(null)
+  const key = JSON.stringify([workspaceId, pageId, slug])
+  const readable = Boolean(slug && !detail.accessDenied && !detail.notFound && panelEditorApplies(detail.page))
+  const admitted = readable && !detail.error && detail.raw?.can_edit !== false
+  React.useEffect(() => {
+    if (!readable) setOpened(null)
+    else if (admitted) setOpened(key)
+  }, [readable, admitted, key])
+  const retained = readable && opened === key
+  if (detail.loading && !detail.page) return <p role="status" className="p-6 text-sm text-muted-foreground">Loading the editor…</p>
+  if (detail.accessDenied || detail.notFound || (detail.error && !retained) || !slug) return <p role="alert" className="p-6 text-sm">This artifact can&apos;t be edited right now. Nothing was changed.</p>
+  if (detail.raw?.can_edit === false && !retained) return <p role="status" className="p-6 text-sm">You can read this artifact but not change it. Editing needs Edit access, which its owner or a workspace admin gives in Share.</p>
+  if (!panelEditorApplies(detail.page)) return <p role="status" className="p-6 text-sm">This artifact is edited in its own view, not here.</p>
+  return <LoadedEditor key={key} doneRef={doneRef} workspaceId={workspaceId} slug={slug} detail={detail} onLeave={onLeave} />
+}
+
+function LoadedEditor({ workspaceId, slug, detail, onLeave, doneRef }: Omit<FrameEditorProps, "pageId"> & { slug: string; detail: ReturnType<typeof usePage> }) {
   const navigation = useFrameEditorNavigation(slug, onLeave)
+  React.useImperativeHandle(doneRef, () => () => navigation.setMode("view"), [navigation])
   const grants = usePageGrants(workspaceId, slug, true)
   const capabilities = usePageCapabilities(detail.raw, { mayManageAccess: grants.refusal === null })
   return <div data-frame-editor="page" className="flex min-h-[520px] flex-1 flex-col overflow-hidden">
-    <PageEditorShell workspaceId={workspaceId} slug={slug} page={detail.error ? null : detail.raw} loading={detail.loading}
+    {detail.error && <p role="status" className="px-4 py-2 text-sm">Could not refresh this Page. Your changes are still here.</p>}
+    {detail.raw?.can_edit === false && <p role="status" className="px-4 py-2 text-sm">You can no longer edit this Page. Copy any unsaved text before leaving.</p>}
+    <PageEditorShell workspaceId={workspaceId} slug={slug} page={detail.raw} loading={detail.loading}
       capabilities={capabilities} navigation={navigation} />
     {navigation.dirty && <AskBeforeLosingWork />}
   </div>

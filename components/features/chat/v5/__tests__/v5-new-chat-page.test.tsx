@@ -22,6 +22,8 @@ const composer = () => screen.getByRole("textbox", { name: "Message" })
 const sendButton = () => screen.getByRole("button", { name: /^(Send|Sending…|Create channel)$/ })
 
 beforeEach(() => {
+  // What one test wrote is kept for the next visit to the page.
+  sessionStorage.clear()
   vi.mocked(apiFetch).mockReset()
   // jsdom lacks what cmdk's list calls; environment only.
   Element.prototype.scrollIntoView ??= vi.fn()

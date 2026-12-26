@@ -5,8 +5,11 @@
  * For interrupted runs see fixtures/test-page-ledger.ts. OUTAGE_SCRATCHPAD is optional. Use one test owner on a disposable workspace.
  * Word and Sheet use the native save coordinator. File editors use explicit Save.
  * The chat workbook's separate read-only offline policy is outside this test.
+ * The two chat tests (-g chat) need an agent that answers; OUTAGE_CHAT_AGENT
+ * names it by slug, otherwise the first one this owner can chat with is used.
  */
-import { test as base, expect, type BrowserContext, type Page } from "@playwright/test"
+import { test as base, expect, type BrowserContext, type Page, type WebSocketRoute } from "@playwright/test"
+import { randomUUID } from "node:crypto"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { inflateSync } from "node:zlib"
 import { unzipSync } from "fflate"
@@ -15,7 +18,7 @@ import { APPLICATIONS, NativePage, type NativeApplication } from "./acceptance/p
 import { initializeNative, testContent } from "./fixtures/native-test-content"
 import { acquire, editorURL, frameOf, readDocument, sha256, typeMarker, VIEWPORT, workbookResponse } from "./acceptance/prd/outage-lostack/native"
 
-import { cleanupTrackedPage, createTrackedPage, required, target } from "./fixtures/test-page-ledger"
+import { cleanupTrackedPage, createTrackedPage, required, target, verifyAccount } from "./fixtures/test-page-ledger"
 
 const markers = ["TESTbefore", "TESTduring", "TESTlater"]
 const modes = ["offline", "503", "close-offline", "close-503"] as const
@@ -370,4 +373,107 @@ for (const [app, format, sample] of files) {
       }
     })
   }
+}
+
+/**
+ * Chat. The socket is the page's real one, relayed so it can go dead first: the
+ * page still believes it is connected and what it sends reaches nobody. Only
+ * then does the browser go offline and the socket close.
+ */
+for (const during of ["sent during the outage", "written during the agent's reply"] as const) {
+  test("chat message " + during, async ({ profile }, info) => {
+    test.setTimeout(180_000)
+    const reply = during.startsWith("written")
+    const api = profile.request
+    const { origin, workspace } = target("outage")
+    await verifyAccount(api, "outage", "OWNER", required("OUTAGE_EMAIL"))
+    const query = "?" + new URLSearchParams({ workspace_id: workspace })
+    const agents: { id: string; slug: string; current_user_can_chat?: boolean }[] = await (await api.get(origin + "/api/v1/agents" + query)).json()
+    const wanted = process.env.OUTAGE_CHAT_AGENT
+    const agent = agents.find(a => wanted ? a.slug === wanted : a.current_user_can_chat !== false)
+    if (!agent) throw new Error("No agent to chat with" + (wanted ? ": " + wanted : ""))
+    const marker = "TESTchat" + randomUUID().slice(0, 8)
+    const opening = "TEST Write the numbers from 1 to 300 in words, one per line. Use no tools."
+    const started = await api.post(origin + "/api/v1/agents/" + agent.id + "/chats/start" + query, {
+      data: { client_request_id: randomUUID(), content: reply ? opening : "TEST Answer with the word ready. Use no tools.", send: true, queue_if_busy: true },
+    })
+    expect(started.ok(), "start the test chat: HTTP " + started.status()).toBe(true)
+    const chat: string = (await started.json()).chat_id
+    console.log("Evidence", info.outputDir, "chat", chat)
+
+    // Read past the browser's emulated offline network.
+    const read = async () => {
+      const res = await api.get(origin + "/api/v1/chats/" + chat + "/messages" + query)
+      expect(res.status()).toBe(200)
+      const body: { messages?: { role: string; content: string }[] | null; run_state?: { status?: string } } = await res.json()
+      return { mine: (body.messages ?? []).filter(m => m.role === "user").map(m => m.content), running: body.run_state?.status === "running" }
+    }
+    const saved = async () => (await read()).mine.filter(text => text.includes(marker)).length
+
+    const page = await profile.newPage()
+    const shot = async (stage: string) => page.screenshot({ path: info.outputPath(stage + ".png"), timeout: 5000 })
+    let up = true
+    let lost = 0
+    const sockets = new Set<WebSocketRoute>()
+    await page.routeWebSocket(url => url.pathname.endsWith("/ws"), socket => {
+      if (!up) { void socket.close(); return }
+      const server = socket.connectToServer()
+      sockets.add(socket)
+      socket.onMessage(raw => {
+        if (up) server.send(raw)
+        else if (String(raw).includes(marker)) lost++
+      })
+      server.onMessage(raw => { if (up) socket.send(raw) })
+      socket.onClose(() => { sockets.delete(socket); void server.close() })
+    })
+    try {
+      if (!reply) await expect.poll(async () => (await read()).running, { timeout: 90_000 }).toBe(false)
+      await page.goto("/chat/" + encodeURIComponent(agent.slug) + "?session=" + encodeURIComponent(chat))
+      const box = page.getByTestId("v5-composer").getByRole("textbox").first()
+      const shown = page.getByTestId("v5-thread").locator('[data-role="user"]').filter({ hasText: marker })
+      await expect(page.getByTestId("v5-thread").locator('[data-role="user"]').first()).toBeVisible({ timeout: 20_000 })
+      const stop = page.getByRole("button", { name: "Stop", exact: true })
+      if (reply) await expect(stop, "the agent must be answering").toBeVisible({ timeout: 60_000 })
+      else await expect(stop).toHaveCount(0)
+
+      up = false
+      await box.fill(marker + " Answer with the word done. Use no tools.")
+      await box.press("Enter")
+      await expect.poll(() => lost, { message: "the message must leave the page into the dead connection" }).toBeGreaterThan(0)
+      await profile.setOffline(true)
+      for (const socket of sockets) await socket.close()
+      const outage = await read()
+      expect(outage.mine.filter(text => text.includes(marker))).toHaveLength(0)
+      if (reply) expect(outage.running, "the reply ended before the outage; use an agent that takes longer").toBe(true)
+      await shot("outage")
+
+      await profile.setOffline(false)
+      // The page comes back before the chat does, so only what the browser kept can still arrive.
+      if (!reply) await page.reload()
+      up = true
+      // The person does nothing. A message written during a reply waits in the queue for it.
+      await expect.poll(saved, { timeout: reply ? 90_000 : 20_000 }).toBe(1)
+      await expect(shown).toHaveCount(1)
+      await expect(box).toHaveValue("")
+      await shot("arrived")
+      // The recovered message is answered, and neither that nor a reload brings a second copy.
+      await expect.poll(async () => (await read()).running, { timeout: 60_000 }).toBe(false)
+      await page.reload()
+      await expect(shown).toHaveCount(1, { timeout: 20_000 })
+      await expect(box).toHaveValue("")
+      const { mine } = await read()
+      expect(mine.filter(text => text.includes(marker))).toHaveLength(1)
+      expect(mine).toHaveLength(2)
+      expect(mine[1]).toContain(marker)
+      await shot("reloaded")
+    } catch (error) {
+      await shot("failure").catch(() => {})
+      throw error
+    } finally {
+      await profile.setOffline(false)
+      await page.close()
+      const removed = await api.delete(origin + "/api/v1/agents/" + agent.id + "/chats/" + chat + query)
+      if (!removed.ok()) console.log("Remove the TEST chat by hand", chat, "HTTP", removed.status())
+    }
+  })
 }

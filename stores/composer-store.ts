@@ -1,10 +1,11 @@
 "use client"
 
 import { create } from "zustand"
-import { persist, createJSONStorage } from "zustand/middleware"
+import { persist } from "zustand/middleware"
 
 import type { Attachment } from "@/components/ai-elements/attachments"
 import type { AttachmentOwner } from "@/lib/attachment-message"
+import { createComposerPersistence } from "@/stores/composer-persistence"
 
 export type { AttachmentOwner }
 
@@ -156,6 +157,9 @@ function withList(
   return next
 }
 
+const PERSIST_KEY = "crewship-composer"
+const persistence = createComposerPersistence()
+
 export const useComposerStore = create<ComposerState>()(
   persist(
     (set) => ({
@@ -244,9 +248,11 @@ export const useComposerStore = create<ComposerState>()(
         }),
     }),
     {
-      name: "crewship-composer",
-      storage: createJSONStorage(() => localStorage),
+      name: PERSIST_KEY,
+      storage: persistence.storage,
       partialize: (s) => ({ modelId: s.modelId, drafts: s.drafts, pageContexts: s.pageContexts }),
     },
   ),
 )
+
+persistence.watchOtherTabs(PERSIST_KEY, useComposerStore.getState, useComposerStore.setState)

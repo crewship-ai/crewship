@@ -1,0 +1,1 @@
+- **An unsent chat message survives a second tab and a full browser.** Two open tabs no longer overwrite each other's unsent messages, and a message sent from one tab leaves the box in the other, so it is not sent twice. When the browser has no room to save, Send still works and Crewship says to keep the tab open.

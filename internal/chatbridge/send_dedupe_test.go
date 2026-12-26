@@ -511,3 +511,12 @@ func TestDocumentChoiceRetryAfterBusyAndLostReply(t *testing.T) {
 		t.Fatalf("turns %v, starts %d", ids, ctr.starts.Load())
 	}
 }
+
+func TestDeduplicatesSendsNeedsTheQueueStore(t *testing.T) {
+	if (&Bridge{}).DeduplicatesSends() {
+		t.Error("a bridge without a queue store promises to recognise repeats")
+	}
+	if !(&Bridge{queue: &chatqueue.Store{}}).DeduplicatesSends() {
+		t.Error("a bridge with a queue store does not promise to recognise repeats")
+	}
+}

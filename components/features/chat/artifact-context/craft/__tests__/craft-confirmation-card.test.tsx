@@ -19,7 +19,8 @@ it("shows the saved version after Confirm and opens the document", async () => {
   show()
   fireEvent.click(await screen.findByRole("button", { name: "Confirm" }))
   expect((await screen.findByRole("status")).textContent).toBe("Confirmed and saved as version 2.")
-  expect(api.noteDocument).toHaveBeenCalledWith("page-1")
+  // The document opens after the answer is on the screen, not in the same step.
+  await waitFor(() => expect(api.noteDocument).toHaveBeenCalledWith("page-1"))
 })
 
 it("does not open the document for an old answer", async () => {

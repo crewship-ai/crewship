@@ -368,10 +368,18 @@ type ChannelMessage struct {
 var (
 	pingMessageBytes = mustMarshalServerMessage("ping")
 	pongMessageBytes = mustMarshalServerMessage("pong")
+	// pongDedupeMessageBytes also tells the client that it may repeat an
+	// unconfirmed send by itself. A server that ignores client_message_id
+	// (an older version after a rollback) answers a null payload.
+	pongDedupeMessageBytes = mustMarshalServerPayload("pong", map[string]bool{"client_message_id_dedupe": true})
 )
 
 func mustMarshalServerMessage(typ string) []byte {
-	b, err := json.Marshal(ServerMessage{Type: typ, Payload: nil})
+	return mustMarshalServerPayload(typ, nil)
+}
+
+func mustMarshalServerPayload(typ string, payload any) []byte {
+	b, err := json.Marshal(ServerMessage{Type: typ, Payload: payload})
 	if err != nil {
 		panic("ws: marshal " + typ + " message: " + err.Error())
 	}

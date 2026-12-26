@@ -280,6 +280,17 @@ describe('agent presence in a chat workbook',()=>{
   else expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
  })
 
+ it.each([
+  ['without characters that turn the text','Mor\u202egan\u2028Lee','Morgan Lee is changing cell Data!B8…'],
+  ['of bounded length','M'.repeat(100),`${'M'.repeat(60)}… is changing cell Data!B8…`],
+  ['that is only such characters','\u202e\u200b','The agent is changing cell Data!B8…'],
+ ])('names an agent %s',async(_,name,text)=>{
+  await mount('xlsx',undefined,'chat-1')
+  const event=presenceEvent('write-1','B8','write')
+  act(()=>client.events.mock.calls[0][1]('sheet_agent_presence',{...event,agent:{...event.agent,name}}))
+  expect(screen.getByTestId('sheet-agent-presence').textContent).toBe(text)
+ })
+
  it('keeps write presence visible as text if the editor cannot paint ranges',async()=>{
   await mount('xlsx',undefined,'chat-1')
   const receive=client.events.mock.calls[0][1]

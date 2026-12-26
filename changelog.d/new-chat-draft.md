@@ -1,0 +1,1 @@
+- **What you write on the New chat page is kept.** The message, its recipient and the chosen agent survive a reload and a new sign-in in the same tab, and the page names the files to attach again. If the answer to a first send was lost and you changed the message before trying again, the changed version is no longer dropped: it waits in the new chat's message box.

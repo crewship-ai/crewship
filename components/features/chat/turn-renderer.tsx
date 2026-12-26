@@ -1,5 +1,6 @@
 "use client"
 
+import { UnconfirmedNote } from "./unconfirmed-note"
 import { splitAttachmentBlock } from "@/lib/attachment-message"
 import { MessageFiles } from "./messages/message-files"
 import { MessageSheets } from "./messages/message-sheets"
@@ -141,6 +142,8 @@ interface TurnRendererProps {
   onSendAgain?: () => void
   sendAgainLabel?: string
   onEditUserMessage?: (turnId: string, newContent: string) => void
+  /** On a message that was not confirmed as sent: moves it back into the box. */
+  onTakeBack?: (turnId: string) => void
   /** Epoch ms cutoff. Turns whose timestamp is BEFORE this skip the
    *  arrival animation — they're either loaded from history or already
    *  rendered before the user switched session. */
@@ -182,7 +185,7 @@ interface TurnRendererProps {
 const TURN_GUTTER_GRID =
   "group grid grid-cols-[32px_minmax(0,1fr)_32px] items-start gap-3"
 
-function TurnBody({ turn, onCopy, onFileClick, isLastAssistant, onRegenerate, onSendAgain, sendAgainLabel = "Send again", onEditUserMessage, animateAfter, agentId, chatId, workspaceId, resolveAuthorName, resolveAskProvenance }: TurnRendererProps) {
+function TurnBody({ turn, onCopy, onFileClick, isLastAssistant, onRegenerate, onSendAgain, sendAgainLabel = "Send again", onEditUserMessage, onTakeBack, animateAfter, agentId, chatId, workspaceId, resolveAuthorName, resolveAskProvenance }: TurnRendererProps) {
   const shouldAnimate = animateAfter == null || turn.timestamp.getTime() >= animateAfter
   const initialAnim = shouldAnimate ? arrival.initial : false
   const transition = shouldAnimate ? arrival.transition : { duration: 0 }
@@ -265,6 +268,7 @@ function TurnBody({ turn, onCopy, onFileClick, isLastAssistant, onRegenerate, on
             </div>
           </Message>
         )}
+        {turn.unconfirmed && onTakeBack && <UnconfirmedNote onTakeBack={() => onTakeBack(turn.id)} />}
         {/* The Sheets the message went with, under the bubble on either path (editable or not). */}
         <MessageSheets workspaceId={workspaceId} chatId={chatId} messageId={turn.originalMessageId} sentRefs={turn.metadata?.artifact_refs} />
         {/* A message action, below the bubble: quiet until hover, revealed by

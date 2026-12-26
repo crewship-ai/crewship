@@ -95,7 +95,7 @@ func (c *Client) readPump() {
 		case "unsubscribe":
 			c.unsubscribe(msg.Channel)
 		case "ping":
-			c.safeSend(pongMessageBytes)
+			c.safeSend(c.hub.pong())
 		case "send_message":
 			c.hub.logger.Debug("message received", "user_id", c.userID, "channel", msg.Channel)
 			c.handleSendMessage(msg)
@@ -269,23 +269,34 @@ func (c *Client) costVisibleFrame(authorizer ChannelAuthorizer, msg []byte) ([]b
 // the same reader that already surfaces auth rejections (#1386); "error" is kept
 // for back-compat with existing consumers (e.g. the dashboard) that key on it.
 func (c *Client) sendError(channel, msg string) {
-	c.safeSend(errorFrame(channel, msg))
+	c.safeSend(errorFrame(channel, msg, ""))
+}
+
+// sendRefusedError is sendError for one refused send_message. It names the send
+// by the client_message_id it carried, so a client with several unconfirmed
+// messages gives back the refused one and no other. Older clients ignore it.
+func (c *Client) sendRefusedError(channel, msg, clientMessageID string) {
+	c.safeSend(errorFrame(channel, msg, clientMessageID))
 }
 
 // trySendError is sendError with a non-blocking enqueue (trySend). Hub
 // sweep/notify goroutines use it so one client's full send buffer can't
 // stall the shared loop; the frame is best-effort there.
 func (c *Client) trySendError(channel, msg string) {
-	c.trySend(errorFrame(channel, msg))
+	c.trySend(errorFrame(channel, msg, ""))
 }
 
 // errorFrame builds the unified error frame shared by sendError/trySendError.
 // See sendError for why the reason appears under both "message" and "error".
-func errorFrame(channel, msg string) []byte {
+func errorFrame(channel, msg, clientMessageID string) []byte {
+	payload := map[string]string{"message": msg, "error": msg}
+	if clientMessageID != "" {
+		payload["client_message_id"] = clientMessageID
+	}
 	resp, _ := json.Marshal(ServerMessage{
 		Type:    "error",
 		Channel: channel,
-		Payload: map[string]string{"message": msg, "error": msg},
+		Payload: payload,
 	})
 	return resp
 }
@@ -765,6 +776,12 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		errCh = "session:" + payload.ChatID
 	}
 
+	// Named in every refusal. An id that is not valid is not echoed.
+	refusedID := payload.ClientMessageID
+	if !validClientMessageID(refusedID) {
+		refusedID = ""
+	}
+
 	submissionID := askSubmissionID(payload.Metadata)
 	var documentReply sync.Once
 	var acceptDocument func()
@@ -772,7 +789,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 	if payload.DocumentChoice {
 		if payload.ReceiptID == "" || len(payload.ReceiptID) > 64 || !validClientMessageID(payload.ReceiptID) ||
 			(payload.Metadata["open_document"] == nil && payload.Metadata["artifact_refs"] == nil) || submissionID != "" {
-			c.sendError(errCh, "invalid document receipt")
+			c.sendRefusedError(errCh, "invalid document receipt", refusedID)
 			return
 		}
 		// A queue item cannot carry this choice. Even when the sender has not
@@ -796,7 +813,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		if submissionID != "" {
 			c.sendAskSubmissionError(channel, submissionID, message, nil)
 		} else {
-			c.sendError(channel, message)
+			c.sendRefusedError(channel, message, refusedID)
 		}
 	}
 
@@ -948,6 +965,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		// handler's contract intact: it may stream, or not, and the fallback
 		// fires only when nothing was said.
 		var streamedError bool
+		var messageSaved atomic.Bool
 		var askStateMu sync.Mutex
 		askAccepted := false
 		askError := ""
@@ -981,6 +999,11 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 						})
 					}
 				}
+			}
+			if ev.Type == "user_message" {
+				messageSaved.Store(true)
+			} else if ev.Type == "error" && !messageSaved.Load() {
+				ev.Metadata = withClientMessageID(ev.Metadata, refusedID)
 			}
 			if submissionID != "" {
 				askStateMu.Lock()
@@ -1109,6 +1132,9 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 					meta["code"], meta["work_id"] = HeldForReconciliationCode, held.WorkID
 					notice = held.Notice
 				}
+				if refusedID != "" {
+					meta["client_message_id"] = refusedID
+				}
 				busy, merr := json.Marshal(ServerMessage{
 					Type:    "chat_event",
 					Channel: channel,
@@ -1172,4 +1198,22 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			streamFn(ChatEvent{Type: "done", Content: ""})
 		}
 	}()
+}
+
+// withClientMessageID names the send an error event is about while its message
+// is not saved. The metadata is copied: the handler may still hold it.
+func withClientMessageID(metadata any, id string) any {
+	if id == "" {
+		return metadata
+	}
+	known, ok := metadata.(map[string]any)
+	if !ok && metadata != nil {
+		return metadata
+	}
+	named := make(map[string]any, len(known)+1)
+	for key, value := range known {
+		named[key] = value
+	}
+	named["client_message_id"] = id
+	return named
 }

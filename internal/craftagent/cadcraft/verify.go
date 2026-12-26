@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/craftagent"
@@ -27,12 +26,15 @@ import (
 //   - every header variable is still there, except the extents, which are
 //     measured from the entities;
 //   - no entity type in base has fewer entities, except for a removing tool;
+//   - a stretch changes only the dimensions it reaches, and those as it moves
+//     them (dimension.go);
 //   - no pointer names a record the file lacks unless one did already, and
 //     every handle another application's data holds names the same record.
 //
 // A CADCraft save renumbers the handles of non-graphical records and writes
 // generated blocks anew on every save (matrix: "Uložení DXF"); pointers are
-// therefore compared masked, and generated block content is not compared.
+// therefore compared masked, and generated block content is compared only for
+// the dimensions of a stretch.
 func verify(tool string, params json.RawMessage, base, candidate []byte) error {
 	a, err := parseDXF(base)
 	if err != nil {
@@ -60,6 +62,7 @@ func losses(tool string, params json.RawMessage, a, b *drawing) []string {
 	var lost []string
 	named := paramHandles(params)
 	dims := dimensionChanges(tool, params, named, a, b)
+	lost = append(lost, dims.lost...)
 	for h, ea := range a.Entities {
 		if anonymous(ea.Block) || strings.HasPrefix(h, "?") {
 			continue
@@ -192,6 +195,7 @@ type allowance struct {
 	names   map[string]bool // table records
 	records map[string]int  // how many records of a type may go
 	unlinks map[string]bool // dimensions that may lose CADCraft's own link data
+	lost    []string        // dimensions a stretch changed that it can't have
 }
 
 // dimensionChanges: CADCraft draws a dimension's geometry in an anonymous
@@ -244,8 +248,17 @@ func dimensionChanges(tool string, params json.RawMessage, named map[string]bool
 		followed := tool != "dimedit" && tool != "dimtedit" && slices.ContainsFunc(measured, func(x string) bool {
 			return (named[x] || tool == "stretch") && !sameShape(a.Entities[x], b.Entities[x])
 		})
-		if !named[h] && !followed && (tool != "stretch" || !reaches(a, h, params) || !stretchedDimension(h, params, a, b)) {
-			continue
+		if !named[h] && !followed {
+			if tool != "stretch" {
+				continue
+			}
+			if !reaches(a, h, params) || !stretchedDimension(h, params, a, b) {
+				// Its old block has to stay, and the dimension with it.
+				if !untouchedDimension(h, a, b) {
+					out.lost = append(out.lost, "dimension "+h)
+				}
+				continue
+			}
 		}
 		after := dimensionBlock(eb)
 		if before == "" || after == "" || before == after || referenced[before] != 0 || referenced[after] != 1 || !populated[after] {
@@ -261,53 +274,6 @@ func dimensionChanges(tool string, params json.RawMessage, named map[string]bool
 // dimAssocClass is the class of the objects that link a dimension to what it
 // measures. The class record goes with the last of them.
 const dimAssocClass = "ACDBDIMASSOC"
-
-// reaches reports whether the drawn dimension h reaches into the area of a
-// stretch: the box around its own points and its generated graphics, wider by
-// the length of its text, which has only one point of its own.
-func reaches(d *drawing, h string, params json.RawMessage) bool {
-	area := stretchPoints(params)
-	if len(area) == 0 {
-		return false
-	}
-	own := emptyBox()
-	margin := 0.0
-	add := func(e *entity) {
-		x := map[int]float64{}
-		height, letters := 0.0, 0
-		for _, g := range e.Groups {
-			switch {
-			case g.Code >= 10 && g.Code <= 18:
-				x[g.Code], _ = strconv.ParseFloat(g.Value, 64)
-			case g.Code >= 20 && g.Code <= 28:
-				if left, ok := x[g.Code-10]; ok {
-					y, _ := strconv.ParseFloat(g.Value, 64)
-					own.add(left, y)
-				}
-			case g.Code == 40:
-				height, _ = strconv.ParseFloat(g.Value, 64)
-			case g.Code == 1:
-				letters = len([]rune(g.Value))
-			}
-		}
-		if e.Type == "TEXT" || e.Type == "MTEXT" {
-			margin = max(margin, height*float64(letters))
-		}
-	}
-	add(d.Entities[h])
-	if block := dimensionBlock(d.Entities[h]); block != "" {
-		for _, e := range d.Entities {
-			if e.Block == block {
-				add(e)
-			}
-		}
-	}
-	in := emptyBox()
-	for _, p := range area {
-		in.add(p[0], p[1])
-	}
-	return own.x0-margin <= in.x1 && own.x1+margin >= in.x0 && own.y0-margin <= in.y1 && own.y1+margin >= in.y0
-}
 
 // dimensionBlock is the generated block that holds a dimension's geometry.
 func dimensionBlock(e *entity) string {

@@ -23,6 +23,8 @@ function Host() {
     restoreDocument={remembered => setDoc({ id: "restored", title: "Sheet panel", memory: remembered, content: <div /> })} />
 }
 
+const pageOf = (document: object | null | undefined) => document && "pageId" in document ? document.pageId : undefined
+
 beforeEach(() => {
   seen.open = []
   useV5PanelMemory.setState({ sessions: { [S1]: { tab: "artifacts", document: { kind: "sheet", pageId: "p1" } } } })
@@ -62,7 +64,7 @@ describe("entering a chat with a remembered document", () => {
     useDrawerStore.setState({ open: false, activeTab: "work" })
     render(<Host />)
     expect(useDrawerStore.getState().open).toBe(action === "visible")
-    expect(useV5PanelMemory.getState().sessions[S1].document?.pageId).toBe(action === "visible" ? "p1" : undefined)
+    expect(pageOf(useV5PanelMemory.getState().sessions[S1].document)).toBe(action === "visible" ? "p1" : undefined)
   })
 })
 
@@ -93,5 +95,5 @@ it.each([["s2", "p1"], ["s1", "p2"]])("does not suppress a different document du
   const view = render(delayed("s1"))
   view.rerender(delayed(chat, page))
   expect(useDrawerStore.getState().open).toBe(true)
-  expect(useV5PanelMemory.getState().sessions[keyOf(chat)].document?.pageId).toBe(page)
+  expect(pageOf(useV5PanelMemory.getState().sessions[keyOf(chat)].document)).toBe(page)
 })

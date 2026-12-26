@@ -33,6 +33,7 @@ import { IssueWorkDialogs } from "./issue-work-dialogs"
 import { sessionState } from "./issue-session"
 import { useIssueWork, type IssueWork, type IssueWorkflowAction } from "@/hooks/use-issue-work"
 import { apiFetch } from "@/lib/api-fetch"
+import { RetryKey } from "@/lib/retry-key"
 import { LABEL_PRESET_COLORS } from "@/lib/colors"
 import { useRealtimeEvent, type RealtimeEvent } from "@/hooks/use-realtime"
 import { useIssueEventGapResync } from "@/hooks/use-issue-event-gap-resync"
@@ -641,6 +642,7 @@ export function IssueDetailSurface({
     discard: () => setDraft({}),
   })
 
+  const commentKey = React.useRef(new RetryKey())
   const postComment = React.useCallback(
     async (body: string, options?: { guestVisible: boolean; expectedProjectId: string }): Promise<boolean> => {
       if (!base || rechecking) return false
@@ -651,30 +653,35 @@ export function IssueDetailSurface({
         return saved
       }
       try {
+        const comment = { body, ...(options?.guestVisible ? { guest_visible: true, expected_project_id: options.expectedProjectId } : {}) }
         const res = await apiFetch(`${base}/comments?${qs}`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ body, ...(options?.guestVisible ? { guest_visible: true, expected_project_id: options.expectedProjectId } : {}) }),
+          headers: { "Content-Type": "application/json", "Idempotency-Key": commentKey.current.for(base, comment) },
+          body: JSON.stringify(comment),
         })
         if (!res.ok) {
           const b = await res.json().catch(() => null)
           toast.error(b?.detail ?? "Failed to add comment")
           return false
         }
-        // Re-read rather than append: the server owns the id, the timestamp
-        // and — once mentions are parsed there — what the body became.
-        const mine = subReq.current
-        const response = await apiFetch(`${base}/comments?${qs}&page_size=100`)
-        const fresh = response.ok ? await response.json() : null
-        if (mine === subReq.current && Array.isArray(fresh)) {
-          setComments(fresh)
-          setCommentsHasMore(response.headers?.get?.("X-Has-More") === "true")
-        }
-        return true
+        commentKey.current.done()
       } catch {
         toast.error("Failed to add comment")
         return false
       }
+      // Re-read rather than append: the server owns the id, the timestamp
+      // and — once mentions are parsed there — what the body became. The
+      // comment is saved by now, so a failure here is one of showing it.
+      const mine = subReq.current
+      const response = await apiFetch(`${base}/comments?${qs}&page_size=100`).catch(() => null)
+      const fresh = response?.ok ? await response.json().catch(() => null) : null
+      if (mine !== subReq.current) return true
+      if (Array.isArray(fresh)) {
+        setComments(fresh)
+        setCommentsHasMore(response?.headers?.get?.("X-Has-More") === "true")
+      }
+      setSubFailed((failed) => [...failed.filter((label) => label !== "comments"), ...(Array.isArray(fresh) ? [] : ["comments"])])
+      return true
     },
     [base, qs, write, can, refresh, rechecking],
   )

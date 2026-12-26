@@ -1,5 +1,6 @@
 "use client"
 
+import { HeldSends } from "./held-sends"
 import { NetworkAccessRequests } from "@/components/features/crews/network-access-requests"
 import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED } from "@/lib/artifact-refusal"
 import { useArtifactProjectAvailability } from "@/hooks/use-artifact-project-availability"
@@ -587,10 +588,10 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // workspace policy (a race or a policy change after availability was read).
   // The composer restores the typed message and names the reason; Project stays
   // hidden for this agent until the panel is remounted.
-  const [sendRefusal, setSendRefusal] = useState<{ id: number; code: string; message?: string } | null>(null)
+  const [sendRefusal, setSendRefusal] = useState<{ id: number; code: string; message?: string; returned?: boolean } | null>(null)
   const recheckSheetConsent = useRef<(() => void) | null>(null)
   const [crewRefusedAgent, setCrewRefusedAgent] = useState<string | null>(null)
-  const handleSendRefused = useCallback((reason: string, message?: string) => {
+  const handleSendRefused = useCallback((reason: string, message?: string, returned?: boolean) => {
     // Any send the server refused without saving it gives the message back.
     if (reason === SHEET_CONSENT_STALE) {
       recheckSheetConsent.current?.()
@@ -599,7 +600,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     // The message is back unsent, and its Page with it.
     pendingPageSendRef.current = null
     if (reason === ARTIFACT_CREW_NOT_ALLOWED) setCrewRefusedAgent(agentId)
-    setSendRefusal(previous => ({ id: (previous?.id ?? 0) + 1, code: reason, ...(message ? { message } : {}) }))
+    setSendRefusal(previous => ({ id: (previous?.id ?? 0) + 1, code: reason, ...(message ? { message } : {}), ...(returned ? { returned } : {}) }))
   }, [agentId])
 
   // The server's echo of our own message is what spends a targeted-edit intent (set once the artifact composer state exists).
@@ -654,7 +655,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [sessionId,workspaceId,currentUserId,chatReadScope,isDraft,profileRetry])
 
   const [incompleteAuditScope, setIncompleteAuditScope] = useState<string>()
-  const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, contextReport, queue } = useChat({
+  const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, takeBackUnconfirmed, heldSends, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, contextReport, queue } = useChat({
     canSend: canChat,
     sendOptIns: design === "v5" ? CHAT_V5_SEND_OPT_INS : undefined,
     realtimeEnabled: sessionRealtime,
@@ -670,6 +671,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     onReplyCompleted: onAgentReplyCompleted,
     onOwnMessageSaved: handleOwnMessageSaved,
     onSendRefused: handleSendRefused,
+    // Its Page waits for the next send again, also when the person leaves first.
+    onSendReturned: (content) => { if (pendingPageSendRef.current === content) pendingPageSendRef.current = null },
     validateSheetConsent: (refs) => {
       const current = sheetMessageRef.current.metadata()?.artifact_refs
       const original = refs[0]
@@ -1482,6 +1485,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // classification (does the capability exist at all?) lives in the palette;
   // this is the part only the host can know.
   const lastUserIsInstruction = isNativeCraftInstruction(turns.findLast((t) => t.role === "user"))
+  // It may have been saved already: "Answer again" would send it a second time.
+  const lastUserUnconfirmed = !!turns.findLast((t) => t.role === "user")?.unconfirmed
   // A message the busy agent did not run: Send again under its note, while nothing else runs.
   const notRunId = resendableNotRun(turns)
   const staleRetryPage = staleSheetOfNotRun(turns.find(turn => turn.id === `notrun-${notRunId}`)?.metadata)
@@ -2298,7 +2303,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       animateAfter={animateAfter}
       onCopy={handleCopy}
       onFileClick={openFilePreview}
-      onRegenerate={canChat && !isStreaming && !lastUserIsInstruction ? regenerateWithPin : undefined}
+      onRegenerate={canChat && !isStreaming && !lastUserIsInstruction && !lastUserUnconfirmed ? regenerateWithPin : undefined}
       sendAgain={sendAgain}
       onEditUserMessage={canChat && !isStreaming ? editAndResendWithPin : undefined}
       resolveAuthorName={resolveAuthorName}
@@ -2352,10 +2357,11 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
               onCopy={handleCopy}
               onFileClick={openFilePreview}
               isLastAssistant={turn.role === "assistant" && idx === turns.length - 1}
-              onRegenerate={canChat && turn.role === "assistant" && idx === turns.length - 1 && !isStreaming && !lastUserIsInstruction ? regenerateWithPin : undefined}
+              onRegenerate={canChat && turn.role === "assistant" && idx === turns.length - 1 && !isStreaming && !lastUserIsInstruction && !lastUserUnconfirmed ? regenerateWithPin : undefined}
               onSendAgain={sendAgain?.turnId === turn.id ? sendAgain.run : undefined}
               sendAgainLabel={sendAgain?.turnId === turn.id ? sendAgain.label : undefined}
               onEditUserMessage={canChat && !isStreaming ? editAndResendWithPin : undefined}
+              onTakeBack={takeBackUnconfirmed}
               animateAfter={animateAfter}
               agentId={agentId}
               chatId={sessionId}
@@ -2464,7 +2470,11 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // Whatever opened it, unsaved work there is saved first; until then, and when it can't be, it stays on top.
   const replaceTopNow = useRef(replaceTop)
   replaceTopNow.current = replaceTop
-  useEffect(() => { replaceTopNow.current(clearTopDocument) }, [clearTopDocument, documentTarget, linkedTarget, projectTarget, sheetTarget?.pageId, artifactOpen])
+  // What was opened counts, not whether it can be shown just now: a check of the applications that fails, or the same
+  // answer coming back, opens nothing and takes nothing away.
+  const openedHere = <T extends { scope: string }>(item: T | null) => item?.scope === artifactScope ? item : null
+  const openedDocument = openedHere(documentPreview), openedLink = openedHere(linked), openedProject = openedHere(project), openedSheet = openedHere(sheet)?.pageId
+  useEffect(() => { replaceTopNow.current(clearTopDocument) }, [clearTopDocument, openedDocument, openedLink, openedProject, openedSheet, artifactOpen])
   const closeTopDocument = () => {
     const end = topDocumentClosed()
     if (end === "superseded") return
@@ -2591,7 +2601,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         connectionReason={connectionReason}
         retryConnection={retryConnection}
         onCopy={handleCopy}
-        onAnswerAgain={canChat && !isStreaming && !lastUserIsInstruction ? regenerateWithPin : undefined}
+        onAnswerAgain={canChat && !isStreaming && !lastUserIsInstruction && !lastUserUnconfirmed ? regenerateWithPin : undefined}
+        onTakeBack={takeBackUnconfirmed}
         onEditLast={canChat && !isStreaming && !lastUserIsInstruction && executionProfile === "trusted" ? editAndResendWithPin : undefined}
         onContinue={canChat && !isStreaming ? () => { void (async () => { if (await ensureSessionForSend() && await sendFromComposer("Continue")) setPinNonce((n) => n + 1) })() } : undefined}
         runView={v5RunView}
@@ -2656,7 +2667,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           askForm={activeAskForm}
           onCloseAskForm={closeAskForm}
           renderAskTemplate={renderAskTemplate}
-        /> : <p role="status" className="px-4 py-4 text-body text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p>}
+        /> : <><HeldSends sends={heldSends} /><p role="status" className="px-4 py-4 text-body text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p></>}
         overlays={<>
           <SlashPalette agentSlug={agentSlug} workspaceId={workspaceId ?? undefined} onCommand={handleSlashCommand} onNewConversation={onNewConversation} onAction={setSlashAction} disabledCommands={paletteDisabledCommands} open={slashPaletteOpen} onOpenChange={setSlashPaletteOpen}
             shortcutOverrides={v5PaletteShortcuts()} />
@@ -2789,7 +2800,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             askForm={activeAskForm}
             onCloseAskForm={closeAskForm}
             renderAskTemplate={renderAskTemplate}
-          /> : <p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p>}
+          /> : <><HeldSends sends={heldSends} /><p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p></>}
         </div>
 
         <SlashPalette
@@ -2937,7 +2948,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           askForm={activeAskForm}
           onCloseAskForm={closeAskForm}
           renderAskTemplate={renderAskTemplate}
-        /> : <p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p>}
+        /> : <><HeldSends sends={heldSends} /><p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p></>}
       </div>
 
       {/* The divider between the chat and the panel: dragged, or ←/→; the width is kept per person. */}

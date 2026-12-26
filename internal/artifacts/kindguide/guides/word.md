@@ -1,7 +1,7 @@
 ---
 kind: word
 title: Word (native Craft)
-version: 2.5.0
+version: 2.5.1
 modes: [ask, propose, edit]
 task_commands: [read.text, apply.caretDocStart, apply.caretDocEnd, apply.textInsert]
 application: wordcraft
@@ -41,9 +41,12 @@ formatting. Send `expect` with the paragraph's text as read. Give headings a
 heading style, not bold text. In a table align the columns of amounts to the
 right with `columns`. Change a table that is there with `edit_table`: its cells,
 new rows and deleted rows in one call, each with `first_cell`, the text of the
-first cell of its row as read. Nothing recalculates, so change the
+first cell of its row as read; for a new row that is the row it goes below, not
+the new text. Nothing recalculates, so change the
 totals in the same call. Fill in a template with one `replace_text` call and
-all its `replacements`. Remove whole paragraphs, sections or tables with
+all its `replacements`, each field named once and whole, with its brackets.
+Delete the parts the person does not want before that: `replace_text` needs no
+indexes, so you need not read again in between. Remove whole paragraphs, sections or tables with
 `delete_blocks`, with the text of the first and last one as read (`expect`,
 `expect_last`); never leave an emptied paragraph behind instead. An invoice, offer or letter gets its page header, footer
 and page number in the same `insert_blocks` call (`page_header`, `page_footer`,
@@ -57,7 +60,9 @@ person whether workspace owners and administrators may see an attached file: end
 can open the document, tell the person: only they may put it into Crew shared.
 Never carry an attachment of a private chat to people who can't open the chat,
 not through a file of your own either. A document whose original file had content the
-editor can't keep reads `writable: false`; say so and stop.
+editor can't keep reads `writable: false`; say so and stop. When `read_document`
+returns `track_changes`, do not try an edit it says is refused: tell the person
+what it says.
 
 ## Limits
 

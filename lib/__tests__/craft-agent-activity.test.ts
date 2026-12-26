@@ -17,7 +17,7 @@ it("names a page or slide only when the call does", () => {
 })
 
 it("says an undo as an undo", () => {
-  expect(craftActivitySaved({ app: "wordcraft", tool: "insert_paragraph", undo: { undoesVersion: 3, restoresVersion: 2 } })).toBe("The agent undid a change. Opening the new version…")
+  expect(craftActivitySaved({ app: "wordcraft", tool: "insert_paragraph", changes: [], undo: { undoesVersion: 3, restoresVersion: 2 } })).toBe("The agent undid a change. Opening the new version…")
 })
 
 it("uses the Word body block index, never unverified paragraph numbers or submitted text", () => {

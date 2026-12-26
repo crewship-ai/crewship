@@ -616,7 +616,15 @@ offset; follow it until `null`. Only accessible rooms are included.
 belong to this workspace; the creator is included automatically. `visibility` is
 optional and applies to channels only: `public` (default) or `private`. A group
 with a `visibility` returns `400`. Visibility is fixed at creation. **Response:**
-`201` with the conversation object. Creating a public channel exposes its history
+`201` with the conversation object. An optional `client_id` (at most 128 bytes,
+spaces included) names one creator's creation in this workspace for one set of
+people. The creator counts as one of them; order and repeated IDs don't matter.
+Repeating it, for example after a lost response, returns `200` with the room the
+first request made, even if the title differs or its members have changed since.
+Reusing it for another kind or visibility returns `409`. When you can no longer
+open that room, both return `404`. A different set of people names another
+creation, with a room of its own. A blank `client_id` counts as none, so each
+request makes a new room. Creating a public channel exposes its history
 to the workspace, and a private channel only to its members. Creating a room never
 invokes an agent.
 
