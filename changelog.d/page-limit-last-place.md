@@ -1,0 +1,1 @@
+- **A workspace no longer goes over its page limit when two pages are made at the same moment.** Creating a page, a page saved by an agent and an import counted the pages before they started writing, so two of them could take the last place. They now count again while writing, and the second one gets the usual page limit message.

@@ -21,6 +21,8 @@ import { apiFetch } from "@/lib/api-fetch"
 import { formatDate } from "@/lib/time"
 import { toast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
+import { CHANGED_ELSEWHERE, changedElsewhereText, noticeAfterRefresh, readChangedElsewhere, visibleNotice } from "@/lib/changed-elsewhere"
+import { uncertainWrite } from "@/lib/uncertain-write"
 import { rebase } from "@/hooks/use-late-edits"
 import type { CredentialCrewRef } from "@/hooks/use-credential-readiness"
 import { BrandPicker } from "./brand-picker"
@@ -69,7 +71,19 @@ function draftOf(c: SettingsCredential): Draft {
 /** Edited by adding and removing: a refresh merges them item by item. */
 const LISTS: (keyof Draft)[] = ["tags", "crewIds"]
 
+/** Replaced as a whole, so somebody else's value is shown before a save replaces it. */
+const REPLACED = ["name", "description", "provider", "username", "expires"] as const
+
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i])
+
+const sameSet = (a: string[], b: string[]) => same([...a].sort(), [...b].sort())
+
+/** Sharing with the whole workspace drops the crew list, so a crew list changed elsewhere is said first. */
+function crewsNotice(shown: Partial<Draft>, before: Draft, now: Draft, next: Draft, own: Draft | null): Partial<Draft> {
+  if (now.scope !== "WORKSPACE" || next.scope !== "CREW") return {}
+  const theirs = !sameSet(before.crewIds, next.crewIds) && !(own && sameSet(own.crewIds, next.crewIds))
+  return theirs || shown.crewIds ? { crewIds: next.crewIds } : {}
+}
 
 /** The PATCH body for what changed — and only that, so an untouched field is never rewritten. */
 export function settingsPatch(c: SettingsCredential, d: Draft, opts: { isLogin: boolean; base?: Draft }): Record<string, unknown> {
@@ -88,14 +102,37 @@ export function settingsPatch(c: SettingsCredential, d: Draft, opts: { isLogin: 
   return body
 }
 
-function Row({ label, hint, htmlFor, children }: { label: string; hint?: string; htmlFor?: string; children: React.ReactNode }) {
+/** The PATCH field behind each part of the form. */
+const FIELDS: Record<string, keyof Draft> = {
+  name: "name", description: "description", provider: "provider", tags: "tags",
+  token_expires_at: "expires", username: "username", scope: "scope", crew_ids: "crewIds",
+}
+
+/** What the edit started from, for the fields the patch changes; the server refuses the patch if they changed since. */
+export function settingsExpected(patch: Record<string, unknown>, base: Draft): Record<string, unknown> {
+  return Object.fromEntries(Object.keys(patch).map((field) => {
+    const value = base[FIELDS[field]]
+    return [field, field === "token_expires_at" ? value || null : value]
+  }))
+}
+
+/** The form's view of the fields a refused save reported as changed. */
+function draftFromCurrent(c: SettingsCredential, current: Record<string, unknown>): Partial<Draft> {
+  const now = draftOf({ ...c, ...current })
+  return Object.fromEntries(Object.keys(current).filter((f) => FIELDS[f]).map((f) => [FIELDS[f], now[FIELDS[f]]]))
+}
+
+function Row({ label, hint, note, htmlFor, children }: { label: string; hint?: string; note?: string | null; htmlFor?: string; children: React.ReactNode }) {
   return (
     <div className="grid gap-2 border-t border-border px-4 py-3 first:border-t-0 sm:grid-cols-[200px_minmax(0,1fr)] sm:items-start">
       <div className="min-w-0">
         <label htmlFor={htmlFor} className="text-control font-medium text-foreground">{label}</label>
         {hint && <p className="text-label text-muted-foreground">{hint}</p>}
       </div>
-      <div className="min-w-0">{children}</div>
+      <div className="min-w-0">
+        {children}
+        {note && <p role="alert" className="mt-1 text-label text-destructive">{note}</p>}
+      </div>
     </div>
   )
 }
@@ -134,42 +171,81 @@ function DetailsCard({
   const tagNow = React.useRef(tagDraft)
   tagNow.current = tagDraft
   const [saving, setSaving] = React.useState(false)
+  const [elsewhere, setElsewhere] = React.useState<Partial<Draft>>({})
   // What the server is known to hold: loaded, refreshed or just saved. Edits are what differs from it.
   const settled = React.useRef({ id: credential.id, draft })
+  // Sent and not known to be stored: a refresh may bring it back as our own.
+  const sent = React.useRef<Draft | null>(null)
   const key = JSON.stringify([credential.id, draftOf(credential)])
   React.useEffect(() => {
     const next = draftOf(credential)
     const before = settled.current
     settled.current = { id: credential.id, draft: next }
-    if (before.id !== credential.id) { setDraft(next); setTagDraft(""); return }
+    if (before.id !== credential.id) { setDraft(next); setTagDraft(""); setElsewhere({}); sent.current = null; return }
+    const own = sent.current
+    setElsewhere((shown) => ({
+      ...noticeAfterRefresh(shown, before.draft, draft, next, REPLACED, [own]),
+      ...crewsNotice(shown, before.draft, draft, next, own),
+    }))
     setDraft((now) => rebase(before.draft, now, next, LISTS))
   }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A tag still in the field counts as typed: Save keeps it (#2428).
   const pending = tagDraft.trim().toLowerCase()
   const withPending = pending && !draft.tags.includes(pending) && draft.tags.length < 8 ? { ...draft, tags: [...draft.tags, pending] } : draft
-  const patch = settingsPatch(credential, withPending, { isLogin, base: settled.current.draft })
+  // Read here and not when saving: a newer value must not become the starting
+  // one before its notice is shown.
+  const base = settled.current.draft
+  const patch = settingsPatch(credential, withPending, { isLogin, base })
   const count = Object.keys(patch).filter((k) => k !== "crew_ids").length
   const valid = draft.name.trim().length > 0 && (draft.scope === "WORKSPACE" || draft.crewIds.length > 0)
   const set = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }))
 
   const save = async () => {
     setSaving(true)
-    const before = settled.current.draft
+    const before = base
+    const stores = { ...withPending, name: withPending.name.trim(), username: withPending.username.trim() }
+    sent.current = stores
     try {
       const res = await apiFetch(`/api/v1/credentials/${encodeURIComponent(credential.id)}?workspace_id=${encodeURIComponent(workspaceId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
+        body: JSON.stringify({ ...patch, expected: settingsExpected(patch, before) }),
       })
+      const current = await readChangedElsewhere(res)
+      if (current) {
+        // Start from what is there now: the typed text stays, and saving it again is deliberate.
+        const theirs = draftFromCurrent(credential, current)
+        const from = settled.current.draft
+        const next = { ...from, ...theirs }
+        settled.current = { id: credential.id, draft: next }
+        setDraft((now) => rebase(from, now, next, LISTS))
+        sent.current = null
+        setElsewhere((shown) => ({
+          ...shown,
+          ...Object.fromEntries(REPLACED.filter((k) => k in theirs).map((k) => [k, theirs[k]])),
+          ...crewsNotice(shown, from, draft, next, null),
+        }))
+        onSaved()
+        throw new Error(CHANGED_ELSEWHERE)
+      }
       if (!res.ok) {
+        // Refused for certain: nothing was stored, so the same value coming back is somebody else's.
+        if (!uncertainWrite(res)) sent.current = null
         const data = await res.json().catch(() => ({}))
         // The save bar turns a rejection into its sticky error toast; the draft stays.
         throw new Error(typeof data?.error === "string" ? data.error : `The server refused (HTTP ${res.status}).`)
       }
       // Only what was sent is saved, unless a refresh brought something newer meanwhile.
       // What was typed since stays as the next edit; a tag sent from the field is a tag now.
-      settled.current = { id: credential.id, draft: rebase(before, settled.current.draft, withPending) }
+      settled.current = { id: credential.id, draft: rebase(before, settled.current.draft, stores) }
+      sent.current = null
+      // A notice stays only for what arrived while this was being saved.
+      const held = settled.current.draft
+      setElsewhere((shown) => ({
+        ...Object.fromEntries(REPLACED.filter((k) => k in shown && shown[k] === held[k]).map((k) => [k, shown[k]])),
+        ...(shown.crewIds && held.scope === "CREW" ? { crewIds: held.crewIds } : {}),
+      }))
       if (withPending !== draft) setDraft((now) => (now.tags.includes(pending) ? now : { ...now, tags: [...now.tags, pending] }))
       if (tagNow.current === tagDraft) setTagDraft("")
       onSaved()
@@ -178,7 +254,7 @@ function DetailsCard({
     }
   }
 
-  usePageSave({ label: "Settings", count, canSave: valid, saving, save, discard: () => { setDraft(settled.current.draft); setTagDraft("") } })
+  usePageSave({ label: "Settings", count, canSave: valid, saving, save, discard: () => { setDraft(settled.current.draft); setTagDraft(""); setElsewhere({}) } })
 
   const addTag = () => {
     const t = tagDraft.trim().toLowerCase()
@@ -188,22 +264,28 @@ function DetailsCard({
   }
   const crews = Object.values(crewsById)
   const ro = !canUpdate
+  const notices = visibleNotice(elsewhere, draft)
+  const note = (field: (typeof REPLACED)[number]) => {
+    const now = notices[field]
+    return now === undefined ? null : changedElsewhereText(now)
+  }
+  const scopeNote = elsewhere.crewIds && draft.scope === "WORKSPACE" && base.scope === "CREW" ? "The selected crews changed elsewhere. Save to replace them." : null
 
   return (
     <SettingsCard title="Details">
-      <Row label="Name" htmlFor="secret-name">
+      <Row label="Name" htmlFor="secret-name" note={note("name")}>
         <Input id="secret-name" value={draft.name} disabled={ro} onChange={(e) => set({ name: e.target.value })} className="h-8 text-control" aria-invalid={!draft.name.trim() || undefined} />
       </Row>
       {!isLogin && (
-        <Row label="Service" hint="The logo and the probe used by Test">
+        <Row label="Service" hint="The logo and the probe used by Test" note={note("provider")}>
           {ro ? <span className="text-control">{credential.provider}</span> : <BrandPicker value={draft.provider} onChange={(provider) => set({ provider })} />}
         </Row>
       )}
-      <Row label="Description" htmlFor="secret-description">
+      <Row label="Description" htmlFor="secret-description" note={note("description")}>
         <Textarea id="secret-description" rows={2} value={draft.description} disabled={ro} onChange={(e) => set({ description: e.target.value })} className="text-control" />
       </Row>
       {credential.type === "USERPASS" && (
-        <Row label="Username" hint="Not secret · stored in clear" htmlFor="secret-username">
+        <Row label="Username" hint="Not secret · stored in clear" htmlFor="secret-username" note={note("username")}>
           <Input id="secret-username" value={draft.username} disabled={ro} onChange={(e) => set({ username: e.target.value })} className="h-8 font-mono text-control" autoComplete="off" />
         </Row>
       )}
@@ -230,11 +312,11 @@ function DetailsCard({
         </div>
       </Row>
       {!isLogin && (
-        <Row label="Expires" hint="Optional. The health strip warns 14 days before" htmlFor="secret-expires">
+        <Row label="Expires" hint="Optional. The health strip warns 14 days before" htmlFor="secret-expires" note={note("expires")}>
           <Input id="secret-expires" type="date" value={draft.expires} disabled={ro} onChange={(e) => set({ expires: e.target.value })} className="h-8 w-44 text-control" />
         </Row>
       )}
-      <Row label="Scope" hint="Who can be given it: the whole workspace or selected crews">
+      <Row label="Scope" hint="Who can be given it: the whole workspace or selected crews" note={scopeNote}>
         <div className="flex flex-col gap-2">
           <div role="radiogroup" aria-label="Scope" className="inline-flex w-fit rounded-md border border-border bg-muted/40 p-0.5">
             {(["WORKSPACE", "CREW"] as const).map((s) => (

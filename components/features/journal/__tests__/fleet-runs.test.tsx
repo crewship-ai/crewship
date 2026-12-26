@@ -1,3 +1,4 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { describe, it, expect, vi } from "vitest"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 
@@ -131,4 +132,17 @@ describe("FleetRunsPanel", () => {
     fireEvent.click(within(trigger).getByText("Webhook"))
     expect(onTrigger).toHaveBeenCalledWith("WEBHOOK")
   })
+})
+
+it("Copy link of a run starts with the server's public address", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+  setPublicOrigin("https://crew.example.com")
+  try {
+    render(<FleetRuns data={data()} window="24h" page={1} onPageChange={vi.fn()} filtered={false} onClearFilters={vi.fn()} onTechnicalLog={vi.fn()} />)
+    fireEvent.click(screen.getByRole("list", { name: "Runs" }).querySelector<HTMLButtonElement>("[data-slot=quiet-row] > button")!)
+    fireEvent.click(within(screen.getByTestId("fleet-run-detail")).getByRole("button", { name: "Copy link" }))
+    expect(writeText).toHaveBeenCalledWith("https://crew.example.com/activity?section=log&trace_id=r1")
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument()
+  } finally { setPublicOrigin("") }
 })

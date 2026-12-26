@@ -23,6 +23,7 @@ import { CAPABILITY_BUNDLES, Capability, type CapabilityBundle } from "@/lib/cap
 import { ACCESS_PROFILES, ASSIGNABLE_ROLES, ROLE_LABEL, ROLE_SUMMARY_BY_ROLE } from "@/components/features/settings/members/members-model"
 import { RadioOption } from "@/components/features/settings/members/member-bits"
 import { Segmented } from "@/components/ui/segmented"
+import { fullLink } from "@/lib/public-address"
 
 /**
  * Add someone to the workspace.
@@ -185,7 +186,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       const response = await res.json()
       if (guest && (typeof response.token !== "string" || typeof response.email !== "string")) throw new Error("Invalid invitation response")
       const created: ProvisionResult = guest
-        ? {invitation:true,created_user:false,email:response.email,setup_url:`${window.location.origin}/join#invitation_token=${encodeURIComponent(response.token)}`}
+        ? {invitation:true,created_user:false,email:response.email,setup_url:fullLink(`/join#invitation_token=${encodeURIComponent(response.token)}`)}
         : response as ProvisionResult
       if (!guest && access && created.user_id) {
         const ws = encodeURIComponent(workspaceId)

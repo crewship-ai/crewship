@@ -545,12 +545,7 @@ func (h *PageHandler) Import(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// §10b.3: the same soft cap Create enforces. An import is a create.
-	if err := pages.CheckCap(r.Context(), h.db, wsID); err != nil {
-		if limit, ok := pagesLimitFrom(err); ok {
-			writePagesLimit(w, limit)
-			return
-		}
-		replyInternalError(w, h.logger, "check page limit", err)
+	if h.refusePagesLimit(w, r, h.db, wsID) {
 		return
 	}
 
@@ -599,6 +594,10 @@ func (h *PageHandler) Import(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Asked again in the transaction that writes: a page made or shared since would take the last place twice.
+	if h.refusePagesLimit(w, r, tx, wsID) {
+		return
+	}
 
 	if _, err := tx.ExecContext(r.Context(), `
 		INSERT INTO pages (id, workspace_id, slug, name, description, owner_user_id, owner_crew_id, spec_json, created_at, updated_at, created_by_test)

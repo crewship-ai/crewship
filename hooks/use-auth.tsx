@@ -14,6 +14,7 @@ import { forgetRoutineAttempts } from "@/lib/routine-attempts"
 import { z } from "zod"
 import { AUTH_EVENT, AUTH_CHANNEL, broadcastSignOut, tryRefresh } from "@/lib/api-fetch"
 import { getAuthMode, serverFetch } from "@/lib/server-base"
+import { setPublicOrigin } from "@/lib/public-address"
 import { purgeOtherE2Recovery } from "@/lib/chat-e2-recovery"
 import { isKnownAppPath } from "@/lib/app-routes"
 import { SIGNED_OUT_URL, rememberSignedOut, signedOutKind } from "@/lib/signed-out"
@@ -91,6 +92,8 @@ const sessionSchema = z.object({
     is_instance_admin: z.boolean().optional().default(false),
   }),
   expires: z.string(),
+  // Where people outside open this server; "" when the operator set none.
+  public_url: z.string().optional().default(""),
 })
 
 const csrfSchema = z.object({
@@ -323,6 +326,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
     setUnreachable(null)
     sessionRef.current = next
     statusRef.current = next ? "authenticated" : "unauthenticated"
+    // Only with the accepted session: an older answer that comes late changes nothing.
+    setPublicOrigin(next?.public_url)
     setSession(next)
     if (next) setSignedOut(false)
     setStatus(next ? "authenticated" : "unauthenticated")
@@ -617,6 +622,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         if (gen !== refreshGen.current) return false
         sessionRef.current = null; statusRef.current = "unauthenticated"
         admitted.current = { generation: admission, human: null }
+        setPublicOrigin(null)
         setSession(null); setSignedOut(true); setStatus("unauthenticated"); setDraftAdmission(admission); setDraftRecovery(null)
         broadcastSignOut(signingOutHuman)
         return true

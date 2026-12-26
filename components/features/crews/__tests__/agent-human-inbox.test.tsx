@@ -101,6 +101,44 @@ it("never renders an old in-flight source after an audience invalidation", async
   await act(async () => { oldResolve(ok({ items: [{ id: "hidden", kind: "chat_message", content: "REVOKED PRIVATE BYTES", href: "/chat/worker?session=old", state: "running", read_at: null }] })); await Promise.resolve() })
   expect(screen.queryByText("REVOKED PRIVATE BYTES")).not.toBeInTheDocument()
 })
+it("keeps the form, its text and the focus while the list loads again, without the old messages", async () => {
+  const entry = { id: "m1", kind: "chat_message", content: "EARLIER MESSAGE", href: "/chat/worker", state: "running", read_at: null }
+  api.mockResolvedValueOnce(ok({ items: [entry] }))
+  mount()
+  fireEvent.click(await screen.findByRole("button", { name: "Assign task" }))
+  const text = screen.getByRole("textbox", { name: "Task instructions" })
+  fireEvent.change(text, { target: { value: "Half a sentence" } })
+  text.focus()
+  let respond: (value: unknown) => void = () => {}
+  api.mockImplementationOnce(() => new Promise(resolve => { respond = resolve }))
+  act(() => events.get("inbox.updated")?.())
+  expect(await screen.findByText("Loading human messages…")).toBeVisible()
+  expect(screen.queryByText("EARLIER MESSAGE")).not.toBeInTheDocument()
+  expect(text).toBeInTheDocument()
+  expect(text).toHaveFocus()
+  await act(async () => { respond(ok({ items: [{ ...entry, content: "LATER MESSAGE" }] })) })
+  expect(await screen.findByText("LATER MESSAGE")).toBeVisible()
+  expect(text).toHaveFocus()
+  expect(text).toHaveValue("Half a sentence")
+
+  // Switched off meanwhile: now it goes.
+  api.mockResolvedValueOnce({ ok: false, status: 404 })
+  act(() => events.get("inbox.updated")?.())
+  await waitFor(() => expect(screen.queryByTestId("agent-human-inbox")).not.toBeInTheDocument())
+})
+it("keeps the messages on screen while the regular check runs", async () => {
+  vi.useFakeTimers()
+  try {
+    api.mockResolvedValueOnce(ok({ items: [{ id: "m1", kind: "chat_message", content: "STEADY MESSAGE", href: "/chat/worker", state: "running", read_at: null }] }))
+    mount()
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(screen.getByText("STEADY MESSAGE")).toBeVisible()
+    api.mockImplementation(() => new Promise(() => {}))
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(screen.getByText("STEADY MESSAGE")).toBeVisible()
+  } finally { vi.useRealTimers() }
+})
 it("clears visible source bytes when the account becomes restricted", async () => {
   api.mockResolvedValue(ok({ items: [{ id: "old", kind: "chat_message", content: "PRIOR TRUSTED SOURCE", href: "/chat/worker", state: "running", read_at: null }] }))
   const view = mount()

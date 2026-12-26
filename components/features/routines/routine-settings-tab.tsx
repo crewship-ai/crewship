@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils"
 import { routineInputSpecs, formatInputDefault, type RoutineInputSpec } from "@/lib/routine-inputs"
 import { isRecord, asString } from "@/lib/routine-step-describe"
 import { crewshipActionsInDefinition } from "@/lib/automations"
+import { CHANGED_ELSEWHERE, changedElsewhereText } from "@/lib/changed-elsewhere"
 import type { DetailDepth } from "@/lib/routine-page"
 import { ResourceShareDialog } from "@/components/features/settings/resource-share-dialog"
 import { RoutineBudgetCard } from "./routine-budget-card"
@@ -72,11 +73,14 @@ export function RoutineSettingsTab({
   const crewshipActions = React.useMemo(() => crewshipActionsInDefinition(routine.definition), [routine.definition])
   const disabled = !canEdit || editor.loading || editor.unavailable
   const steps = Array.isArray(routine.definition.steps) ? routine.definition.steps.length : 0
+  const { name: theirName, description: theirPurpose } = editor.elsewhere
+  const nameElsewhere = theirName === undefined ? undefined : changedElsewhereText(theirName)
+  const purposeElsewhere = theirPurpose === undefined ? undefined : changedElsewhereText(theirPurpose)
 
   return (
     <div className="flex flex-col gap-4" data-testid="routine-settings">
       {editor.loading && <p role="status" className="text-xs text-muted-foreground">Loading the current draft…</p>}
-      <CreateSurfaceRefusal message={editor.refusal} onDismiss={() => editor.setRefusal(null)} />
+      <CreateSurfaceRefusal message={(nameElsewhere || purposeElsewhere) && editor.refusal === CHANGED_ELSEWHERE ? null : editor.refusal} onDismiss={() => editor.setRefusal(null)} />
       {editor.dirty && (
         <p className="text-xs text-muted-foreground" data-testid="routine-save-hint">
           {editor.saveAsDraft
@@ -89,11 +93,11 @@ export function RoutineSettingsTab({
 
       <DetailCard title="About" icon={Info}>
         <div className="flex flex-col gap-3">
-          <CreateSurfaceField label="Name" htmlFor="routine-edit-name" required>
-            <Input id="routine-edit-name" value={editor.name} disabled={disabled} onChange={(e) => editor.setName(e.target.value)} className={CREATE_SURFACE_INPUT} />
+          <CreateSurfaceField label="Name" htmlFor="routine-edit-name" required error={nameElsewhere}>
+            <Input id="routine-edit-name" aria-describedby={nameElsewhere ? "routine-edit-name-error" : undefined} value={editor.name} disabled={disabled} onChange={(e) => editor.setName(e.target.value)} className={CREATE_SURFACE_INPUT} />
           </CreateSurfaceField>
-          <CreateSurfaceField label="Purpose" htmlFor="routine-edit-purpose" hint="Shown in the list and to the lead.">
-            <Textarea id="routine-edit-purpose" rows={3} value={editor.description} disabled={disabled} onChange={(e) => editor.setDescription(e.target.value)} />
+          <CreateSurfaceField label="Purpose" htmlFor="routine-edit-purpose" hint="Shown in the list and to the lead." error={purposeElsewhere}>
+            <Textarea id="routine-edit-purpose" aria-describedby={purposeElsewhere ? "routine-edit-purpose-error" : undefined} rows={3} value={editor.description} disabled={disabled} onChange={(e) => editor.setDescription(e.target.value)} />
           </CreateSurfaceField>
           <p className="text-xs text-muted-foreground">
             {published

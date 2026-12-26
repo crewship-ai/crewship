@@ -192,6 +192,53 @@ func TestPipelineSave_RenameKeepsTheStoredActingAgent(t *testing.T) {
 	}
 }
 
+// Saving an edit of a deleted routine answers that it was deleted. The gate used
+// to speak first, because a deleted routine has no stored agent to keep.
+func TestPipelineSave_EditOfADeletedRoutineWithIssueComment(t *testing.T) {
+	h, userID, wsID, crewID := covPCHandler(t)
+	save := func(role, agent string, edit bool) *httptest.ResponseRecorder {
+		t.Helper()
+		var body map[string]any
+		if err := json.Unmarshal([]byte(authorAgentSaveBody(t, "nightly", crewID, agent, crewshipCommentDef)), &body); err != nil {
+			t.Fatal(err)
+		}
+		if edit {
+			body["name"], body["expected"] = "Renamed", map[string]any{"name": "nightly name"}
+		}
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rr := httptest.NewRecorder()
+		h.Save(rr, withWorkspaceUser(httptest.NewRequest("POST", "/x", strings.NewReader(string(b))), userID, wsID, role))
+		return rr
+	}
+	if rr := save("OWNER", "covpc_agent", false); rr.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rr.Code, rr.Body)
+	}
+	if _, err := h.db.Exec(`UPDATE pipelines SET deleted_at = '2026-01-01T00:00:00Z' WHERE workspace_id = ? AND slug = 'nightly'`, wsID); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 { // Saving again must not bring it back either.
+		if rr := save("OWNER", "", true); rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), "This routine was deleted.") {
+			t.Fatalf("edit: %d %s, want 404 saying it was deleted", rr.Code, rr.Body)
+		}
+	}
+	// Somebody who may not save does not learn that it was deleted.
+	if rr := save("MEMBER", "", true); rr.Code != http.StatusForbidden || strings.Contains(rr.Body.String(), "deleted") {
+		t.Errorf("member: %d %s, want a plain 403", rr.Code, rr.Body)
+	}
+	// Without expected this is a new routine, and the gate still holds it.
+	if rr := save("OWNER", "", false); rr.Code != http.StatusUnprocessableEntity {
+		t.Errorf("new routine without an agent: %d %s, want 422", rr.Code, rr.Body)
+	}
+	var live int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM pipelines WHERE workspace_id = ? AND slug = 'nightly' AND deleted_at IS NULL`, wsID).Scan(&live); err != nil || live != 0 {
+		t.Fatalf("live rows = %d, err %v; want none", live, err)
+	}
+}
+
 // The agent-authored door is held to the same two rules. A sidecar naming an
 // agent outside its own author crew is refused, and the acting-agent gate
 // applies there too — an agent that authors a commenting routine for a crew

@@ -154,3 +154,14 @@ it.each([true, false])("ignores delayed JSON parsing after unmount (success=%s)"
   expect(state.error).not.toHaveBeenCalled()
   expect(state.success).not.toHaveBeenCalled()
 })
+
+it("locks the new credential's fields while it is being created: the form closes on the answer", async () => {
+  const pending = deferred(); state.fetch.mockReturnValue(pending.promise)
+  render(<CredentialPicker {...props()} />)
+  await createForm(); fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  expect(screen.getByPlaceholderText("github-token")).toBeDisabled()
+  expect(screen.getByPlaceholderText("ghp_xxxxxxxxxxxx")).toBeDisabled()
+  await act(async () => pending.resolve(reply({ error: "Refused" }, 403)))
+  expect(screen.getByPlaceholderText("github-token")).toBeEnabled()
+  expect(screen.getByPlaceholderText("ghp_xxxxxxxxxxxx")).toHaveValue(" fixture-value ")
+})

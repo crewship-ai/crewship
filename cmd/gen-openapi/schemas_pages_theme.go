@@ -8,6 +8,13 @@ func pagesThemeSchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "properties": properties, "description": "Workspace colors for custom Pages. Omitted keys inherit SDK defaults; an empty object resets the palette."}
 }
 
+func pagesThemeChangesSchema() map[string]any {
+	schema := pagesThemeSchema()
+	schema["minProperties"] = 1
+	schema["description"] = "Sets only the colors it names and keeps the stored rest. Not together with pages_theme, which replaces the whole palette."
+	return schema
+}
+
 func appearanceDefaultSchema() map[string]any {
 	id := map[string]any{"type": "string", "pattern": "^[a-z0-9-]{1,32}$"}
 	return map[string]any{

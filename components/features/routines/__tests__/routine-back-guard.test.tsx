@@ -147,7 +147,7 @@ it("does not keep a saved routine across workspaces when the same slug fails to 
   const purpose = await screen.findByLabelText("Purpose")
   await waitFor(() => expect(purpose).toBeEnabled())
   fireEvent.change(purpose, { target: { value: "Edited" } })
-  fireEvent.click(screen.getByRole("button", { name: "Save as draft" }))
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
   await screen.findByText(/Changes saved, but/)
   view.rerender(<RoutinesLayout workspaceId="other" />)
   expect(await screen.findByText("This routine could not load")).toBeVisible()

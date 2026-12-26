@@ -219,10 +219,8 @@ describe("KeeperGovernancePanel (#1001 M0)", () => {
       enabled: true,
       watch_spec: "flag egress to non-allowlisted hosts",
       watch_presets: ["destructive"],
-      // The sampling cadence is this card's field too (#1001 M3) — how often it
-      // looks belongs with what it looks for. Unset hydrates as the default, so
-      // an untouched cadence is written as the number the operator was shown.
-      behavior_sample_every: 5,
+      // The sampling cadence was not touched, so it is not written: the
+      // workspace stays on the built-in default.
     })
     // Nothing else travels with it — in particular not the lease TTL or the
     // governance model, which a single-Save panel resent on every edit.
@@ -375,8 +373,8 @@ describe("KeeperGovernancePanel (#1001 M0)", () => {
     fireEvent.click(screen.getByTestId("keeper-findings-save"))
 
     await waitFor(() => expect(putBodies()).toHaveLength(1))
+    // The contact was not touched: another admin may have changed it since.
     expect(putBodies()[0]).toEqual({
-      security_contact_user_id: "u-owner",
       deny_notify_min_risk: 9,
       require_second_approver: true,
     })
@@ -882,7 +880,8 @@ describe("KeeperGovernancePanel, one word per thing", () => {
     fireEvent.change(screen.getByTestId("keeper-governance-sample-every"), { target: { value: "37" } })
     fireEvent.click(screen.getByTestId("keeper-watchdog-save"))
     await waitFor(() => expect(putBodies()).toHaveLength(1))
-    expect(putBodies()[0]).toMatchObject({ behavior_sample_every: 37, watch_presets: ["egress"] })
+    // The rules were not touched, so they are not written back.
+    expect(putBodies()[0]).toEqual({ behavior_sample_every: 37 })
   })
 
   it("says that access time applies to level 3 and 4", async () => {
@@ -899,5 +898,38 @@ describe("KeeperGovernancePanel, one word per thing", () => {
     fireEvent.click(await screen.findByTestId("keeper-governance-second-approver"))
     fireEvent.click(screen.getByTestId("keeper-findings-save"))
     await waitFor(() => expect(toastWarning).toHaveBeenCalledWith("No second eligible approver in this workspace."))
+  })
+})
+
+describe("KeeperGovernancePanel saves only what was changed", () => {
+  beforeEach(() => { apiFetch.mockReset(); canManage = true })
+
+  it("turning the watchdog off does not write its rules back", async () => {
+    mockRoutes({ ...BASE, watch_spec: "flag egress", watch_presets: ["egress"], behavior_sample_every: 9 })
+    render(<KeeperGovernancePanel workspaceId="ws1" serverEnabled={true} />)
+    fireEvent.click(await screen.findByTestId("keeper-governance-switch"))
+    fireEvent.click(screen.getByTestId("keeper-watchdog-save"))
+    await waitFor(() => expect(putBodies()).toEqual([{ enabled: false }]))
+  })
+
+  it("a changed risk does not write the contact and the approval back", async () => {
+    mockRoutes({ ...BASE, security_contact_user_id: "u-owner", require_second_approver: true })
+    render(<KeeperGovernancePanel workspaceId="ws1" serverEnabled={true} />)
+    fireEvent.change(await screen.findByTestId("keeper-governance-risk"), { target: { value: "9" } })
+    fireEvent.click(screen.getByTestId("keeper-findings-save"))
+    await waitFor(() => expect(putBodies()).toEqual([{ deny_notify_min_risk: 9 }]))
+  })
+
+  it("says a save whose answer broke off is not confirmed, and offers it again", async () => {
+    mockRoutes(BASE)
+    const routes = apiFetch.getMockImplementation()!
+    apiFetch.mockImplementation(async (url: string, init?: RequestInit) =>
+      init?.method === "PUT" ? new Response('{"enab', { status: 200 }) : routes(url, init))
+    render(<KeeperGovernancePanel workspaceId="ws1" serverEnabled={true} />)
+    fireEvent.change(await screen.findByTestId("keeper-governance-risk"), { target: { value: "9" } })
+    fireEvent.click(screen.getByTestId("keeper-findings-save"))
+    expect(await screen.findByText(/We couldn’t confirm the save/)).toBeInTheDocument()
+    expect(screen.getByTestId("keeper-governance-risk")).toHaveValue(9)
+    expect(screen.getByTestId("keeper-findings-save")).toBeEnabled()
   })
 })

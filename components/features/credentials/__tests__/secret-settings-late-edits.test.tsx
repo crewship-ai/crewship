@@ -107,7 +107,7 @@ describe("SecretSettings, a refresh while the details are being edited", () => {
     if (when === "after") refresh()
     expect(screen.getByLabelText("Tags")).toHaveValue("next")
     await act(async () => { fireEvent.click(bar().getByRole("button", { name: "Save" })) })
-    expect(JSON.parse(String(h.fetcher.mock.calls[1][1].body))).toEqual({ tags: ["ops", "prod", "remote", "next"] })
+    expect(JSON.parse(String(h.fetcher.mock.calls[1][1].body))).toMatchObject({ tags: ["ops", "prod", "remote", "next"], expected: { tags: ["ops", "prod", "remote"] } })
   })
 
   it("keeps a removed tag removed when somebody else adds one", () => {
@@ -125,6 +125,6 @@ describe("SecretSettings, a refresh while the details are being edited", () => {
     type(screen.getByLabelText("Name"), "Renamed")
     await answer()
     await act(async () => { fireEvent.click(bar().getByRole("button", { name: "Save" })) })
-    expect(JSON.parse(String(h.fetcher.mock.calls[1][1].body))).toEqual({ name: "Renamed" })
+    expect(JSON.parse(String(h.fetcher.mock.calls[1][1].body))).toEqual({ name: "Renamed", expected: { name: "Deploy key" } })
   })
 })

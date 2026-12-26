@@ -63,6 +63,10 @@ type collectResult struct {
 // ReadMessage, not a channel send). The goroutine then exits after at
 // most one more ReadMessage.
 func collectAgentStream(src chatEventSource, timeout time.Duration, stops ...*runStop) collectResult {
+	return collectAgentStreamWithProgress(src, timeout, nil, stops...)
+}
+
+func collectAgentStreamWithProgress(src chatEventSource, timeout time.Duration, onBuild func(string), stops ...*runStop) collectResult {
 	var cancellation *runStop
 	if len(stops) > 0 {
 		cancellation = stops[0]
@@ -142,6 +146,9 @@ func collectAgentStream(src chatEventSource, timeout time.Duration, stops ...*ru
 					res.StreamErr = notice
 					res.Text = string(fullText)
 					return res
+				}
+				if onBuild != nil {
+					onBuild(event.Content)
 				}
 			case "text":
 				fullText = append(fullText, event.Content...)

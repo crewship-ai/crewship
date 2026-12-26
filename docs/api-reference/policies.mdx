@@ -120,7 +120,9 @@ PUT /api/v1/crews/{crewId}/policy?workspace_id={workspaceId}
 Content-Type: application/json
 ```
 
-Replaces the policy. Records the audit triple (`set_by_user_id`, `set_at`,
+Changes the policy. Send one of the two values to change it alone: the other keeps
+what is stored, read and written in one transaction. The validation rules apply to
+the resulting pair. Records the audit triple (`set_by_user_id`, `set_at`,
 `reason`) atomically with the value change and invalidates the resolver cache
 so the next decision sees the new state.
 
@@ -128,9 +130,9 @@ so the next decision sees the new state.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `autonomy_level` | string | Yes | One of `strict`, `guided`, `trusted`, `full`. Other values return `400`. |
-| `behavior_mode` | string | Yes | `warn` or `block`. A missing field returns `400` (no silent default). |
-| `reason` | string | Conditional | Required (non-empty after trim) when `autonomy_level=full`; optional otherwise. Persisted on the audit triple. |
+| `autonomy_level` | string | One of the two | One of `strict`, `guided`, `trusted`, `full`. Other values, also an empty one, return `400`. Left out or `null` keeps the stored level. |
+| `behavior_mode` | string | One of the two | `warn` or `block`. Left out or `null` keeps the stored mode. A body with neither value returns `400`. |
+| `reason` | string | Conditional | Required (non-empty after trim) when the resulting `autonomy_level` is `full`; optional otherwise. Persisted on the audit triple. |
 
 ```json
 {
@@ -144,7 +146,7 @@ so the next decision sees the new state.
 
 | Status | Condition |
 |---|---|
-| `400` | Invalid JSON, invalid enum value, the forbidden `full` + `block` combination, or missing `reason` when `autonomy_level=full` |
+| `400` | Invalid JSON, neither value sent, invalid enum value, the forbidden `full` + `block` combination, or missing `reason` when `autonomy_level=full` |
 | `404` | Crew not found in this workspace |
 
 The route-level role check returns `403` before the handler for a workspace

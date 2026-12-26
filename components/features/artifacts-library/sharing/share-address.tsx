@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input"
 import { copyToClipboard } from "@/lib/clipboard"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { AddressError, readAddress, removeAddress, saveAddress } from "@/lib/pages/artifact-address"
+import { fullLink } from "@/lib/public-address"
 
 /**
  * The short address of an App. Shown only to those the server lets change it;
@@ -43,7 +44,7 @@ export function ShareAddress({ workspaceId, slug }: { workspaceId: string; slug:
       {name !== address.name
         ? <Button type="submit" size="sm" disabled={!name || change.isPending}>{change.isPending ? "Saving…" : "Save address"}</Button>
         : (address.name || address.earlier.length > 0) && <>
-          {address.name && <Button type="button" size="sm" variant="secondary" onClick={() => void copyToClipboard(window.location.origin + address.url).then(setCopied)}>{copied ? "Copied" : "Copy link"}</Button>}
+          {address.name && <Button type="button" size="sm" variant="secondary" onClick={() => void copyToClipboard(fullLink(address.url)).then(setCopied)}>{copied ? "Copied" : "Copy link"}</Button>}
           <Button type="button" size="sm" variant="ghost" disabled={change.isPending} onClick={() => setRemoving(true)}>Remove</Button>
         </>}
     </form>

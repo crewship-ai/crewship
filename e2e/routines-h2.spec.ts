@@ -386,14 +386,15 @@ test("COM-12 the routine's actions sit in the top bar's own slot, with no hand-o
   await expect(page.locator('[data-slot="routine-page-actions"]')).toHaveCount(0)
 })
 
-test("COM-14 the save bar on a routine editor says Save as draft", async ({ page }) => {
+test("COM-14 the save bar on a routine editor says what its Save does", async ({ page }) => {
   await openFirstRoutine(page)
   await page.getByRole("tab", { name: /^Settings/ }).click()
   const name = page.locator("#routine-edit-name")
   await expect(name).toBeEnabled({ timeout: TIMEOUT })
   await name.fill(`${await name.inputValue()} (edited)`)
   const bar = page.getByRole("region", { name: "Unsaved changes" })
-  await expect(bar.getByRole("button", { name: "Save as draft" })).toBeVisible()
+  // The name alone goes live at once; it is no draft.
+  await expect(bar.getByRole("button", { name: "Save", exact: true })).toBeVisible()
   await bar.getByRole("button", { name: "Discard" }).click()
 })
 

@@ -31,6 +31,7 @@ import { SubBarIconButton } from "@/components/layout/sub-bar"
 import { CreateSurface, CreateSurfaceBody, CreateSurfaceFooter, CreateSurfaceHeader } from "@/components/layout/create-surface"
 import type { IssueAction } from "@/lib/chat-entity-cards"
 import type { Mission, Project } from "@/lib/types/mission"
+import { fullLink } from "@/lib/public-address"
 
 /** The server deletes only BACKLOG and CANCELLED issues (issue_handler_update.go). */
 const DELETABLE = new Set(["BACKLOG", "CANCELLED"])
@@ -71,7 +72,7 @@ export function IssueOptionsMenu({
   const showDelete = can("delete") || (!deletable && can("edit_fields"))
 
   const copyLink = () => {
-    const link = `${window.location.origin}/issues/${encodeURIComponent(id)}`
+    const link = fullLink(`/issues/${encodeURIComponent(id)}`)
     navigator.clipboard?.writeText(link).then(() => toast.success("Link copied"), () => toast.error("Could not copy the link"))
   }
 

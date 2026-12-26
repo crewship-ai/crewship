@@ -5,6 +5,7 @@ import { LockKeyhole, ListTree } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
+import { useLateEdits } from "@/hooks/use-late-edits"
 import { apiFetch } from "@/lib/api-fetch"
 import { CREDENTIAL_ITEM_TYPES } from "@/lib/credentials/item-types"
 
@@ -17,6 +18,7 @@ export function CredentialExtraFieldsEditor({ fields, workspaceId, credentialId,
   onDirtyChange: (dirty: boolean) => void; onSaved: () => void
 }) {
   const [drafts, setDrafts] = React.useState<Record<string, string>>({})
+  const edits = useLateEdits(drafts)
   const [busy, setBusy] = React.useState<string | null>(null)
   const [message, setMessage] = React.useState<string | null>(null)
   const [shown, setShown] = React.useState<Record<string, boolean>>({})
@@ -26,12 +28,15 @@ export function CredentialExtraFieldsEditor({ fields, workspaceId, credentialId,
     const value = drafts[field.key]
     if (!value?.trim()) { setMessage("Enter a replacement, or cancel to keep the stored field."); return }
     setBusy(field.key); setMessage(null)
+    const { changed } = edits.sending()
     try {
       const r = await apiFetch(`/api/v1/credentials/${encodeURIComponent(credentialId)}/fields/${encodeURIComponent(field.key)}?workspace_id=${encodeURIComponent(workspaceId)}`, {
         method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value, is_secret: field.is_secret }),
       })
       if (!r.ok) throw new Error(`Field could not be saved (HTTP ${r.status}). Your other changes are still here.`)
-      discard(field.key); setMessage(`${field.key} saved.`); onSaved()
+      // Typed on while it was saved: that text stays, not saved yet.
+      if (!changed().includes(field.key)) discard(field.key)
+      setMessage(`${field.key} saved.`); onSaved()
     } catch (e) { setMessage(e instanceof Error ? e.message : "Field could not be saved.") }
     finally { setBusy(null) }
   }

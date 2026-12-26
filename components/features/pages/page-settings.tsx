@@ -125,6 +125,7 @@ import {
   PAGE_SUBJECT_TYPE_LABEL,
   pageGrantDefaultLevel,
   pageGrantLevelsFor,
+  pageGrantNextLevel,
   usePageGrantRevoke,
   usePageGrantWrite,
   usePageGrants,
@@ -136,6 +137,7 @@ import {
   type PageVersion,
   type WirePageDetail,
 } from "@/hooks/use-page-grants"
+import { fullLink } from "@/lib/public-address"
 
 // ── The shared idiom (§9b.2) ───────────────────────────────────────────────
 //
@@ -419,10 +421,11 @@ export function AccessCard({
     onOk: (v) => {
       toast.success(`Granted ${v.level} on ${slug} to ${v.subjectType}/${v.subject}`)
       setWriteRefusal(null)
-      // Only the reference is cleared, and only on a success. On a refusal
-      // every field stays exactly as typed (#1563 rule 3).
+      // The reference is cleared, and only on a success. On a refusal
+      // every field stays exactly as typed (#1563 rule 3). The panel scope
+      // stays too: emptied, it would give the next one every panel.
       setSubject("")
-      setPanels("")
+      setLevel(pageGrantNextLevel(v.level, pageGrantDefaultLevel(v.subjectType, !!documentContent)))
     },
     onRefused: (message) => setWriteRefusal(message),
   })
@@ -550,7 +553,10 @@ export function AccessCard({
             refused for any agent whatever its grants (§7.1b rule 1) — both by
             the server, whose sentence lands in the banner above. */}
         {!refusal && canManage && (
-          <form onSubmit={onIssue} className="flex flex-col gap-2 rounded-md border border-border/50 p-2.5">
+          <form onSubmit={onIssue}>
+            {/* Locked while it is written: nothing typed is lost, and no half
+                of this grant is left to be issued with the next one. */}
+            <fieldset disabled={issue.isPending} className="flex min-w-0 flex-col gap-2 rounded-md border border-border/50 p-2.5">
             {/* The labels are for assistive technology and `getByLabelText`;
                 the row reads as one sentence (kind · who · level · Grant) and
                 a visible label per control would break it into four. */}
@@ -658,6 +664,7 @@ export function AccessCard({
                   : "May read document content. Writing and sharing require separate rights."
                 : PAGE_GRANT_LEVEL_MEANING[level]}
             </span>
+            </fieldset>
           </form>
         )}
       </div>
@@ -914,7 +921,9 @@ export function PanelVersionsCard({
  * convenience banner: it is the only moment the value exists on this screen,
  * and dismissing it is the user saying they have it. It stays until they do.
  */
-export function OneTimeSecret({ url, onDone }: { url: string; onDone: () => void }) {
+export function OneTimeSecret({ url: address, onDone }: { url: string; onDone: () => void }) {
+  // The server answers with a path; whoever gets the link needs all of it.
+  const url = fullLink(address)
   // Three states, not two. A clipboard write can be REFUSED — an insecure
   // origin, a denied permission — and the old version set "Copied" without
   // waiting for the promise, so the one moment this value exists on screen
@@ -1050,6 +1059,8 @@ export function SharingCard({
       setWriteRefusal(null)
       setDays("")
       setPassword("")
+      // Chosen for this link only: the next one hides them again.
+      setShowProvenance(false)
       // The URL is in this response and in no other. Holding it in state is
       // what gives the reader a chance to copy it.
       setMinted(link.url ?? null)
@@ -1131,7 +1142,9 @@ export function SharingCard({
         {!canManage && manageRefusal && <ControlRefusal>{manageRefusal}</ControlRefusal>}
 
         {!refusal && canManage && (
-          <div className="flex flex-col gap-2 rounded-md border border-border/50 bg-background/40 p-2.5">
+          // Locked while it is published: a password typed late is not lost, and
+          // no half of these choices is left for the next link.
+          <fieldset disabled={publish.isPending} className="flex min-w-0 flex-col gap-2 rounded-md border border-border/50 bg-background/40 p-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <Input
                 value={days}
@@ -1180,7 +1193,7 @@ export function SharingCard({
             <p className="type-page-meta text-muted-foreground-soft">
               Leave the days empty for the default of 30. Every link expires; the maximum is 365.
             </p>
-          </div>
+          </fieldset>
         )}
       </div>
 

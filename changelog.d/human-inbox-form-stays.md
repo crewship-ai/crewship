@@ -1,0 +1,1 @@
+- **The human inbox no longer closes the form you are writing in when its list refreshes.** The form keeps its text and the cursor while new messages load, and the list no longer flashes on every regular check.

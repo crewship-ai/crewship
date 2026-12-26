@@ -43,14 +43,14 @@ func (e *LimitError) Error() string {
 	return fmt.Sprintf("this workspace has reached its page limit: it holds %d pages and the limit is %d. Nothing was created. Delete pages you no longer need (archived pages count too), or ask an instance administrator to raise the limit", e.Existing, e.Limit)
 }
 
-// querier is satisfied by *sql.DB, *sql.Tx and *sql.Conn.
-type querier interface {
+// Querier is satisfied by *sql.DB, *sql.Tx and *sql.Conn.
+type Querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // Limit reads the configured cap. A missing row (a database that predates the
 // setting) is the default.
-func Limit(ctx context.Context, q querier) (int, error) {
+func Limit(ctx context.Context, q Querier) (int, error) {
 	var n int
 	err := q.QueryRowContext(ctx, `SELECT max_pages_per_workspace FROM instance_page_limits WHERE id=1`).Scan(&n)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -65,7 +65,7 @@ func Limit(ctx context.Context, q querier) (int, error) {
 // (CheckChatDocumentCap), and returns a *LimitError when one more page would
 // exceed the configured cap.
 // Pass the creating transaction as q so the count and the insert agree.
-func CheckCap(ctx context.Context, q querier, workspaceID string) error {
+func CheckCap(ctx context.Context, q Querier, workspaceID string) error {
 	limit, err := Limit(ctx, q)
 	if err != nil {
 		return err
@@ -83,7 +83,7 @@ func CheckCap(ctx context.Context, q querier, workspaceID string) error {
 // CheckChatDocumentCap is CheckCap for a document opened from a chat's file:
 // it counts only those not shared as an artifact, also after their chat is
 // gone, against ChatDocumentsPerPage times the configured page cap.
-func CheckChatDocumentCap(ctx context.Context, q querier, workspaceID string) error {
+func CheckChatDocumentCap(ctx context.Context, q Querier, workspaceID string) error {
 	limit, err := Limit(ctx, q)
 	if err != nil {
 		return err

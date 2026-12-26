@@ -14,6 +14,7 @@ import { PAGE_STATE_META } from "@/components/features/pages/page-state"
 import type { PanelState } from "@/components/features/pages/panels/types"
 import { FolderGlyph } from "@/components/features/pages/folder-glyph"
 import { PageAvatarPopover } from "@/components/features/pages/page-avatar-popover"
+import { fullLink } from "@/lib/public-address"
 
 /**
  * The editor's header: the same card an issue opens with.
@@ -181,7 +182,7 @@ export function PageDetailsStrip({ slug, page }: { slug: string; page: WirePageD
     // changed, not when data last arrived. The next item is the data.
     { label: "Spec changed", value: when(page?.updated_at) },
     { label: "Last data", value: when(page?.last_produced_at) },
-    { label: "Address", value: pageAddress(slug, page?.id), mono: true },
+    { label: "Address", value: fullLink(pageAddress(slug, page?.id)), mono: true },
     { label: "Panels", value: panelCount },
   ]
   return (

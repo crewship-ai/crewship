@@ -1,3 +1,4 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react"
 
@@ -389,4 +390,20 @@ describe("the next person typed while one is being added", () => {
     await added()
     expect(apiFetch).toHaveBeenCalledTimes(1)
   })
+})
+
+it("gives a Guest a link with the server's public address", async () => {
+  apiFetch.mockReset()
+  apiFetch.mockImplementation(async (_: string, init?: RequestInit) => init?.method === "POST"
+    ? jsonResponse({ token: "test-token", email: "guest@example.test" }, 201)
+    : jsonResponse([]))
+  setPublicOrigin("https://crew.example.com")
+  try {
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><InviteMemberDialog workspaceId="ws1" onInvited={vi.fn()} /></QueryClientProvider>)
+    fireEvent.click(screen.getByRole("button", { name: "Add member" }))
+    fireEvent.change(await screen.findByLabelText(/Email address/), { target: { value: "guest@example.test" } })
+    fireEvent.click(screen.getByLabelText("Guest access"))
+    fireEvent.click(screen.getByRole("button", { name: /^(add|create|send)/i }))
+    expect(await screen.findByDisplayValue("https://crew.example.com/join#invitation_token=test-token")).toBeInTheDocument()
+  } finally { setPublicOrigin("") }
 })

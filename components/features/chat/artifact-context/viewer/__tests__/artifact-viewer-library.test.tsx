@@ -4,6 +4,7 @@ vi.mock("@/lib/local-draft-seal", () => ({
  createLocalDraftCipher: async () => ({ seal: async (text: string) => text, open: async (text: string) => text, close() {} }),
  forgetLocalDraftPage() {}, isSealedLocalDraft: () => true, LocalDraftReadRevoked: class extends Error {},
 }))
+import { setPublicOrigin } from "@/lib/public-address"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "../../projects/types"
@@ -257,4 +258,16 @@ it("keeps source editing available to an Edit user without owner queue, sharing 
  expect(screen.queryByRole("button",{name:"Send to agent"})).toBeNull()
  fireEvent.click(screen.getByRole("button",{name:"Save comment"}))
  expect(state.comment).toHaveBeenCalledWith(expect.objectContaining({send_to_agent:false}),expect.anything())
+})
+
+it("Request access names the artifact by the server's public address", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+  setPublicOrigin("https://crew.example.com")
+  try {
+    state.snapshot = { data: snap(), isLoading: false, error: err(403, "forbidden"), refetch: vi.fn() }
+    renderLibrary()
+    fireEvent.click(screen.getByRole("button", { name: "Request access" }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining(`? https://crew.example.com${window.location.pathname}`)))
+  } finally { setPublicOrigin("") }
 })

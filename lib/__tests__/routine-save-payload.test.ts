@@ -15,6 +15,7 @@ const routine = {
   name: "Classify support ticket",
   description: "Classify a ticket into fixed label sets.",
   author_crew_id: "crew-1",
+  definition_hash: "h0",
   definition: {
     name: "classify-ticket",
     display_name: "Classify support ticket",
@@ -100,5 +101,12 @@ describe("slugify", () => {
 
   it("does not leave leading or trailing hyphens", () => {
     expect(slugify("  —hello—  ")).toBe("hello")
+  })
+})
+
+describe("renamePayload expected", () => {
+  it("names the values the rename started from, untouched", () => {
+    const body = renamePayload({ ...routine, name: " Padded ", definition_hash: "h1" }, { name: "New", description: "New purpose" })
+    expect(body.expected).toEqual({ name: " Padded ", description: routine.description, definition_hash: "h1" })
   })
 })

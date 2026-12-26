@@ -28,6 +28,7 @@ import { entityHref } from "@/lib/entity-links"
 import { RUN_WINDOWS, WINDOW_LABEL, barPercent, maxTotal, shortModel, successRate, type RunInsights, type RunWindow } from "@/lib/runs-insights"
 import { formatDurationBetween, formatDurationMillis, formatRelativeShort } from "@/lib/time"
 import { cn } from "@/lib/utils"
+import { fullLink } from "@/lib/public-address"
 
 export interface FleetRun {
   id: string
@@ -549,7 +550,7 @@ function FleetRunDetail({ run, onTechnicalLog }: { run: FleetRun; onTechnicalLog
           size="sm"
           variant="ghost"
           onClick={() => {
-            void navigator.clipboard?.writeText(`${location.origin}/activity?section=log&trace_id=${encodeURIComponent(run.id)}`).then(() => setCopied(true), () => {})
+            void navigator.clipboard?.writeText(fullLink(`/activity?section=log&trace_id=${encodeURIComponent(run.id)}`)).then(() => setCopied(true), () => {})
           }}
         >
           <Link2 className="size-3.5" aria-hidden />

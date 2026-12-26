@@ -97,6 +97,8 @@ export function VaultSpaces({
 
 export interface VaultPanelProps {
   filters: CredentialFilters
+  /** For the element around the search field (hooks/use-typed-text). */
+  searchField?: React.ComponentPropsWithRef<"div">
   onFiltersChange: (next: CredentialFilters) => void
   viewCounts: Record<"all" | "attention" | "recent" | "unused" | "missing-tool", number>
   shapes: CredentialFacetOption[]
@@ -122,6 +124,7 @@ type ListKey = "shape" | "brand" | "crew" | "classification" | "scope" | "tag" |
 export function VaultPanel({
   filters,
   onFiltersChange,
+  searchField,
   viewCounts,
   shapes,
   brands,
@@ -182,7 +185,7 @@ export function VaultPanel({
       {/* The panel's root level (Harbor 4); the open credential is the level below it. */}
       <PanelLevelHeader icon={KeyRound} title="Vault" />
       <SidebarToolbar>
-        <div className="min-w-0 flex-1" data-vault-search>
+        <div {...searchField} className="min-w-0 flex-1" data-vault-search>
           <SidebarSearch
             value={filters.search}
             onValueChange={(v) => set({ search: v })}

@@ -17,6 +17,7 @@ import { useEditorCodeAhead } from "@/hooks/use-editor-code-ahead"
 import { usePageCatalogWindow, usePages, type PageCatalogFilter } from "@/hooks/use-pages"
 import { usePageFolders } from "@/hooks/use-page-folders"
 import { useSessionSafe } from "@/hooks/use-auth"
+import { useTypedText } from "@/hooks/use-typed-text"
 import { useUserPreference } from "@/hooks/use-user-preference"
 import { formatRelativeShort } from "@/lib/time"
 import { artifactsServerCatalog, artifactsSharingMock } from "@/lib/feature-flags"
@@ -30,7 +31,7 @@ import { ShareDialog } from "./sharing/share-dialog"
 import { FolderSettingsDialog } from "./sharing/folder-settings-dialog"
 import { BulkBar } from "./sharing/bulk-actions"
 import {
-  applyFilters, EMPTY_FILTERS, groupItems, hiddenAsEmpty, inView, libraryTrail, serverCatalogParams, SERVER_PAGE_SIZE, sortItems, versioned,
+  applyFilters, EMPTY_FILTERS, filtersFromParams, filtersToParams, groupItems, hiddenAsEmpty, inView, libraryTrail, serverCatalogParams, SERVER_PAGE_SIZE, sortItems, versioned,
   type GroupKey, type LibraryFilters, type Personal, type SortKey, type TrailStep,
 } from "./library-filter"
 import { attentionItems, attentionReason } from "./attention"
@@ -370,6 +371,9 @@ export function looksLikeArtifactId(address: string): boolean {
   return /^c[0-9a-z]{19,31}$/.test(address)
 }
 
+/** The filters without the search text, as one comparable value. */
+const withoutSearch = (filters: LibraryFilters) => filtersToParams({ ...filters, q: "" }).toString()
+
 export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect, onCanonical, filters: controlled, onFiltersChange, edit, onEditChange, clients, onClientsClose, onList }: ArtifactsLibraryProps) {
   const { pages, loading, error, refresh } = usePages(workspaceId, undefined, CATALOG)
   const { folders } = usePageFolders(workspaceId)
@@ -386,8 +390,11 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   const [folderSettings, setFolderSettings] = useState<{ slug: string; name: string } | null>(null)
   const folderChoices = useMemo(() => folders.map(folder => ({ slug: folder.slug, name: folder.name })), [folders])
   const [own, setOwn] = useState<LibraryFilters>(EMPTY_FILTERS)
-  const filters = controlled ?? own
-  const setFilters = (next: LibraryFilters) => { setOwn(next); onFiltersChange?.(next) }
+  const address = controlled ?? own
+  const search = useTypedText<HTMLDivElement>(address.q, withoutSearch(address), () => controlled ? filtersFromParams(new URLSearchParams(window.location.search)).q : address.q)
+  // The filters in force: the address with the text in the field, which may be ahead of it.
+  const filters = useMemo(() => ({ ...address, q: search.text }), [address, search.text])
+  const setFilters = (next: LibraryFilters) => { search.write(next.q, withoutSearch(next)); setOwn(next); onFiltersChange?.(next) }
   const [sort, setSort] = useState<SortKey>("updated")
   const [group, setGroup] = useState<GroupKey>("none")
   const [layout, setLayout] = useState<Layout>("gallery")
@@ -608,7 +615,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
       {!loading && !(error && !items.length) && <SecondaryPanel id="artifacts" label="Artifacts">
         {item !== null && selected
           ? <ArtifactLevelPanel item={selected} parent={trail[trail.length - 1].label} siblings={listItems} onBack={() => onSelect(null)} onOpen={open} />
-          : <LibraryPanel items={items} folders={folders} filters={filters} personal={personal} attention={attention} onOpen={open}
+          : <LibraryPanel items={items} folders={folders} filters={filters} searchField={search.field} personal={personal} attention={attention} onOpen={open}
             onFolderSettings={setFolderSettings}
             onFiltersChange={next => {
               setFilters(next)

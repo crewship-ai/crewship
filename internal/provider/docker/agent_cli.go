@@ -117,6 +117,16 @@ func validateAgentCLIProbe(probe buildinfo.AgentRuntimeProbe, artifact *runtimes
 // qualifyAgentCLI and the Codex outer attestation check that same target.
 const agentCLIExecutable = "/usr/local/bin/crewship"
 
+// agentCLICheckLimit bounds one whole check: the inspections, the mounts and
+// the probe.
+const agentCLICheckLimit = 20 * time.Second
+
+// slowProbeError: the runtime answered the inspections, then the probe ran out
+// of the check's time.
+type slowProbeError struct{ error }
+
+func (e slowProbeError) Unwrap() error { return e.error }
+
 // qualifyAgentCLI checks actual Docker mounts and the executing client before
 // the runtime is advertised ready. Metadata labels alone are not this proof.
 func (p *Provider) qualifyAgentCLI(parent context.Context, id string) error {
@@ -129,8 +139,6 @@ func (p *Provider) qualifyAgentCLI(parent context.Context, id string) error {
 		}
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
-	defer cancel()
 	cli, err := p.runtimeInspectionClient()
 	if err != nil {
 		return err
@@ -138,7 +146,26 @@ func (p *Provider) qualifyAgentCLI(parent context.Context, id string) error {
 	if cli != p.client {
 		defer cli.Close()
 	}
-	return p.qualifyInspectedAgentCLI(ctx, cli, id, verifyPodmanMountedFile)
+	limit := agentCLICheckLimit
+	if p.agentCLILimit > 0 {
+		limit = p.agentCLILimit
+	}
+	check := func() error {
+		ctx, cancel := context.WithTimeout(parent, limit)
+		defer cancel()
+		return p.qualifyInspectedAgentCLI(ctx, cli, id, verifyPodmanMountedFile)
+	}
+	err = check()
+	// Podman can stall for several seconds and then go on. The probe only
+	// prints what the mounted binary is, so the check is made once more, from
+	// the start. A runtime that refuses, or that answers nothing from the first
+	// inspection on, is not waited for again.
+	var slow slowProbeError
+	if errors.As(err, &slow) && parent.Err() == nil {
+		p.logger.Warn("container runtime was slow to answer the agent CLI probe; checking once more", "container_id", provider.ShortID(id), "limit", limit, "error", err)
+		err = check()
+	}
+	return err
 }
 
 type mountedFileVerifier func(context.Context, *client.Client, container.InspectResponse, map[string]bool, string, os.FileInfo) error
@@ -220,9 +247,18 @@ func (p *Provider) qualifyInspectedAgentCLI(ctx context.Context, cli *client.Cli
 	if image.Os != "linux" || image.Architecture != p.cfg.agentCLIArtifact.Arch {
 		return errors.New("native agent CLI companion does not match the crew image platform")
 	}
+	probeFailed := func(err error) error {
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return err
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("%w: %w", err, ctx.Err())
+		}
+		return slowProbeError{err}
+	}
 	result, err := p.Exec(ctx, provider.ExecConfig{ContainerID: id, Cmd: probeCmd, WorkingDir: "/", User: c.Config.User, Env: []string{"CREWSHIP_CONFIG=/dev/null", "CREWSHIP_PROFILE=", "GODEBUG="}})
 	if err != nil {
-		return fmt.Errorf("native agent CLI probe could not start: %w", err)
+		return probeFailed(fmt.Errorf("native agent CLI probe could not start: %w", err))
 	}
 	defer result.Reader.Close()
 	type readResult struct {
@@ -238,16 +274,16 @@ func (p *Provider) qualifyInspectedAgentCLI(ctx context.Context, cli *client.Cli
 	select {
 	case read := <-finished:
 		if read.err != nil || len(read.data) > 64<<10 {
-			return errors.New("bounded native agent CLI probe unavailable")
+			return probeFailed(errors.New("bounded native agent CLI probe unavailable"))
 		}
 		raw = read.data
 	case <-ctx.Done():
 		result.Reader.Close()
-		return fmt.Errorf("native agent CLI probe did not settle: %w", ctx.Err())
+		return probeFailed(fmt.Errorf("native agent CLI probe did not settle: %w", ctx.Err()))
 	}
 	code, running, err := p.waitExecExit(ctx, result.ExecID, 20)
 	if err != nil || running || code != 0 {
-		return errors.New("native agent CLI probe did not confirm successful completion")
+		return probeFailed(errors.New("native agent CLI probe did not confirm successful completion"))
 	}
 	spans.Mark("qualify_probe")
 	var probe buildinfo.AgentRuntimeProbe

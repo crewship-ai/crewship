@@ -1,3 +1,4 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { History } from "lucide-react"
@@ -278,4 +279,16 @@ describe("craftFrameStatus", () => {
   it("names who holds the lock", () => {
     expect(craftFrameStatus({ ...base, editing: false, holderIsMe: false, holder: { kind: "human", name: "Jana" } })?.label).toBe("Jana is editing")
   })
+})
+
+it("copies the link with the server's public address", async () => {
+  vi.mocked(copyToClipboard).mockClear().mockResolvedValue(true)
+  setPublicOrigin("https://crew.example.com")
+  try {
+    frame()
+    const menu = screen.getByRole("button", { name: "Partner brief, artifact menu" })
+    await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
+    await act(async () => { fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" })) })
+    expect(copyToClipboard).toHaveBeenCalledWith("https://crew.example.com/artifacts/page-1")
+  } finally { setPublicOrigin("") }
 })

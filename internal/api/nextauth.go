@@ -271,6 +271,13 @@ func (h *NextAuthHandler) Session(w http.ResponseWriter, r *http.Request) {
 	// the console hides, the API still decides every call on its own.
 	instanceAdmin, _, _ := instanceAdminStatus(r.Context(), h.db, claims.ID)
 
+	// Links people send to others start with it, also when the sender is signed
+	// in over an internal address. "" when unset or not an http(s) origin.
+	publicURL := ""
+	if base, err := parsePublicBase(os.Getenv("CREWSHIP_PUBLIC_URL")); err == nil {
+		publicURL = base.String()
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"user": map[string]interface{}{
 			"id":    claims.ID,
@@ -281,7 +288,8 @@ func (h *NextAuthHandler) Session(w http.ResponseWriter, r *http.Request) {
 			"avatar_url":        avatarURL,
 			"is_instance_admin": instanceAdmin,
 		},
-		"expires": expires,
+		"expires":    expires,
+		"public_url": publicURL,
 	})
 }
 

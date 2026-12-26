@@ -1,0 +1,1 @@
+- **Chat stays connected through a brief database stall during environment setup.** `crewship run --no-stream` reports the build on stderr and keeps stdout for the answer. Use `--quiet` to hide the progress message.

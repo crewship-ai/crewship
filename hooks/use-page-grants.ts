@@ -87,6 +87,17 @@ export function pageGrantDefaultLevel(subjectType: PageSubjectType, documentCont
 }
 
 /**
+ * The level the form offers after a grant: the default, but only when the
+ * chosen level already includes it, so the next person never gets more than
+ * was picked. `produce` and `write` are separate rights, neither includes the
+ * other: a page left on `write` or `read` does not fall back to `produce`.
+ */
+export function pageGrantNextLevel(chosen: PageGrantLevel, byDefault: PageGrantLevel): PageGrantLevel {
+  const included = byDefault === "read" || (byDefault === "propose" && chosen === "write")
+  return included ? byDefault : chosen
+}
+
+/**
  * What each verb actually means (§7.1b's own table).
  *
  * All three OPEN the page — `read` is the floor the other two build on, since a

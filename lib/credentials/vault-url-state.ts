@@ -286,3 +286,16 @@ export function resolveCrewTokens(
   for (const c of Object.values(crews)) if (c.slug) bySlug.set(c.slug, c.id)
   return tokens.map((t) => (crews[t] ? t : bySlug.get(t) ?? t))
 }
+
+/** The search text of the space on screen. */
+export function vaultSearch(state: VaultUrlState): string {
+  return state.space === "providers" ? state.providers.filters.search : state.filters.search
+}
+
+/** The same state with another search text. */
+export function withVaultSearch(state: VaultUrlState, search: string): VaultUrlState {
+  if (vaultSearch(state) === search) return state
+  return state.space === "providers"
+    ? { ...state, providers: { ...state.providers, filters: { ...state.providers.filters, search } } }
+    : { ...state, filters: { ...state.filters, search } }
+}

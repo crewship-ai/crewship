@@ -1,0 +1,1 @@
+- **A routine's save bar says what Save does.** Changing only the name or the purpose applies at once, so the button says **Save**; edits that become a draft still say **Save as draft**.

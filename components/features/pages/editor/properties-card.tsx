@@ -14,6 +14,7 @@ import { PAGE_STATE_META } from "@/components/features/pages/page-state"
 import { FolderGlyph } from "@/components/features/pages/folder-glyph"
 import { MoveToFolderDialog } from "@/components/features/pages/folder-dialogs"
 import { pageFreshness } from "@/components/features/pages/editor/editor-header"
+import { fullLink } from "@/lib/public-address"
 
 /**
  * The Page's properties, in the sidebar, the way an issue keeps its status,
@@ -127,7 +128,7 @@ function FolderRow({ workspaceId, slug, page }: { workspaceId: string; slug: str
 }
 
 function AddressRow({ slug, pageId }: { slug: string; pageId?: string | null }) {
-  const address = pageAddress(slug, pageId)
+  const address = fullLink(pageAddress(slug, pageId))
   const [copied, setCopied] = React.useState<"idle" | "done" | "refused">("idle")
 
   const copy = async () => {

@@ -134,7 +134,11 @@ function HumanInbox({ workspaceId, agentId, agentSlug, crewId, user }: { workspa
     } catch (e) { if (alive.current && !abort.signal.aborted) setError(e instanceof Error ? e.message : "Send failed") }
     finally { if (alive.current) setBusy(false) }
   }
-  if (items.data === null || items.isPending || !user) return null
+  // Once the server has said the inbox is on, the card stays while its list loads again: taking it away
+  // would close the form somebody is writing in. The old messages do go, their audience may have changed.
+  const on = useRef(false)
+  if (!items.isPending) on.current = items.data !== null
+  if (!on.current || !user) return null
   return <CrCard title="Human inbox" concept="chat" data-testid="agent-human-inbox">
     <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={busy || Boolean(issue)} onClick={() => setMode("message")}>Send message</Button><Button variant="outline" size="sm" disabled={!crewId || busy} onClick={() => setMode("task")}>Assign task</Button><Button asChild size="sm" variant="ghost"><Link href={`/chat/${encodeURIComponent(agentSlug)}?new=1&${qs}`}>Private chat</Link></Button></div>
     {notice && <p role="status" className="text-sm">{notice}</p>}
@@ -144,6 +148,6 @@ function HumanInbox({ workspaceId, agentId, agentSlug, crewId, user }: { workspa
       {error && <p role="alert">{error}{issue && ` Issue ${issue} was created; retry checks or starts that same issue.`}</p>}
       <Button type="submit" disabled={busy}>{busy ? "Sending…" : mode === "task" ? "Create and start" : "Send"}</Button><Button type="button" variant="ghost" disabled={busy} onClick={() => { setMode(null); task.current = null; clientId.current = crypto.randomUUID() }}>Cancel</Button>
     </form>}
-    {items.error ? <CrNote tone="error">Human inbox could not be loaded.</CrNote> : items.isFetching ? <CrNote>Loading human messages…</CrNote> : !items.data?.items.length ? <CrNote>No visible human messages or assigned tasks.</CrNote> : <ul className="space-y-3">{items.data.items.map(e => <li key={`${e.kind}:${e.id}`}><Link href={e.href} className="text-sm underline">{e.content.slice(0, 240)}</Link><p className="text-xs text-muted-foreground">{e.kind === "issue" ? "Task" : "Message"} · {e.state} · {e.read_at ? `Agent read ${e.read_at}` : "Agent read not yet verified"}</p></li>)}</ul>}
+    {items.error ? <CrNote tone="error">Human inbox could not be loaded.</CrNote> : items.isPending ? <CrNote>Loading human messages…</CrNote> : !items.data?.items.length ? <CrNote>No visible human messages or assigned tasks.</CrNote> : <ul className="space-y-3">{items.data.items.map(e => <li key={`${e.kind}:${e.id}`}><Link href={e.href} className="text-sm underline">{e.content.slice(0, 240)}</Link><p className="text-xs text-muted-foreground">{e.kind === "issue" ? "Task" : "Message"} · {e.state} · {e.read_at ? `Agent read ${e.read_at}` : "Agent read not yet verified"}</p></li>)}</ul>}
   </CrCard>
 }

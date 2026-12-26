@@ -150,6 +150,7 @@ const defaultWriteWait = 10 * time.Second
 const SheetConsentStaleReason = "consent_stale"
 
 func (c *Client) writePump() {
+	var missedChecks int
 	ticker := time.NewTicker(30 * time.Second)
 	defer func() {
 		ticker.Stop()
@@ -168,7 +169,7 @@ func (c *Client) writePump() {
 				return
 			}
 		case <-ticker.C:
-			if !c.writeFrame(pingMessageBytes) {
+			if !c.writeCheckedFrame(pingMessageBytes, &missedChecks) {
 				return
 			}
 		}
@@ -179,6 +180,13 @@ func (c *Client) writePump() {
 // whether the caller should keep the pump running. A failed or timed-out
 // write returns false so writePump exits and the deferred Close runs.
 func (c *Client) writeFrame(msg []byte) bool {
+	return c.writeCheckedFrame(msg, nil)
+}
+
+// Only the ticker supplies a counter. A stalled membership lookup can cost
+// a heartbeat during a long build. Never send an unchecked frame, and close
+// on the third consecutive missed check or immediately on a definitive denial.
+func (c *Client) writeCheckedFrame(msg []byte, missedChecks *int) bool {
 	var authorizer ChannelAuthorizer
 	if c.hub != nil {
 		authorizer = c.hub.channelAuth
@@ -195,6 +203,13 @@ func (c *Client) writeFrame(msg []byte) bool {
 		ctx, cancel := context.WithTimeout(c.ctx, 2*time.Second)
 		allowed, err := gate.CanDeliver(ctx, c.userID, envelope.Channel)
 		cancel()
+		if missedChecks != nil && envelope.Channel == "" {
+			if transientHeartbeatCheck(err) && c.ctx.Err() == nil {
+				(*missedChecks)++
+				return *missedChecks < 3
+			}
+			*missedChecks = 0
+		}
 		if err != nil || !allowed {
 			if page, ok := strings.CutPrefix(envelope.Channel, "page:"); ok && c.hub.isWorkbookPage(page) {
 				// Drop protected frames already queued before revocation. The separate
@@ -222,6 +237,15 @@ func (c *Client) writeFrame(msg []byte) bool {
 		return false
 	}
 	return true
+}
+
+func transientHeartbeatCheck(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	// SQLite extended result codes retain SQLITE_BUSY and SQLITE_LOCKED in the low byte.
+	var coded interface{ Code() int }
+	return errors.As(err, &coded) && (coded.Code()&255 == 5 || coded.Code()&255 == 6)
 }
 
 // costReader is the optional authorizer half of the #3590 money rule.

@@ -1,3 +1,5 @@
+import { absolute } from "../views/incoming-credentials"
+import { setPublicOrigin } from "@/lib/public-address"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -196,4 +198,10 @@ describe("NewTriggerDialog", () => {
     expect(await screen.findByTestId("incoming-receiving-url")).toHaveTextContent(`${window.location.origin}/api/v1/page-webhooks/one-time`)
     expect(apiFetch).toHaveBeenCalledWith("/api/v1/pages/report/webhooks?workspace_id=ws", expect.objectContaining({ method: "POST", body: JSON.stringify({ panel: "result" }) }))
   })
+})
+
+it("the receiving URL starts with the server's public address", () => {
+  setPublicOrigin("https://crew.example.com")
+  try { expect(absolute("/api/v1/webhooks/tok")).toBe("https://crew.example.com/api/v1/webhooks/tok") }
+  finally { setPublicOrigin("") }
 })

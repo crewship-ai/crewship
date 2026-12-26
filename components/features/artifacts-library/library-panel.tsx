@@ -1,4 +1,5 @@
 "use client"
+import type { ComponentPropsWithRef } from "react"
 import { AlertCircle, Archive, Clock, Copy, FlaskConical, Folder, FolderOpen, Inbox, Library, Settings2, Star, User } from "lucide-react"
 import { PanelSpaces } from "@/components/layout/panel-spaces"
 import { PanelLevelHeader, PanelLevelHeaderWithToggle, PanelShortList } from "@/components/layout/panel-level"
@@ -58,13 +59,15 @@ const HIDDEN_VIEWS = new Set<LibraryView>(["home", "series", "test", "empty", "a
  * Folders. Kinds and folders filter the list on the right; the panel never
  * lists the artifacts themselves (rule 3). Icons are neutral (rule 5).
  */
-export function LibraryPanel({ items, folders, filters, personal, attention = [], onFiltersChange, onOpen, onFolderSettings }: {
+export function LibraryPanel({ items, folders, filters, personal, attention = [], searchField, onFiltersChange, onOpen, onFolderSettings }: {
   items: LibraryItem[]
   personal: Personal
   folders: PageFolderView[]
   filters: LibraryFilters
   /** What needs this person, for the short list (the same rule as the Needs attention view). */
   attention?: AttentionEntry[]
+  /** For the element around the search field (hooks/use-typed-text). */
+  searchField?: ComponentPropsWithRef<"div">
   onFiltersChange: (next: LibraryFilters) => void
   /** Opens one artifact (a row of the short list). */
   onOpen?: (slug: string) => void
@@ -95,7 +98,7 @@ export function LibraryPanel({ items, folders, filters, personal, attention = []
   return <div className="flex h-full min-h-0 flex-col">
     <PanelLevelHeader icon={Library} title="Artifacts" />
     <SidebarToolbar>
-      <div className="min-w-0 flex-1">
+      <div {...searchField} className="min-w-0 flex-1">
         <SidebarSearch value={filters.q} onValueChange={q => narrow({ q })}
           placeholder="Search artifacts…" aria-label="Search artifacts" />
       </div>

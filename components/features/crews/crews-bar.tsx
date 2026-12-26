@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { activityUrl } from "@/lib/activity-url"
+import { fullLink } from "@/lib/public-address"
 
 import { CrewsNewMenu } from "./crews-create"
 
@@ -103,7 +104,7 @@ export function CrewPageBar({
               {onViewYaml && <DropdownMenuItem onSelect={onViewYaml}><Code /> View as YAML</DropdownMenuItem>}
               {onDownloadYaml && <DropdownMenuItem onSelect={onDownloadYaml}><Download /> Download crewship.yaml</DropdownMenuItem>}
               <DropdownMenuItem onSelect={() => void copy(`crewship crew get ${crew.slug}`, "CLI command")}><Copy /> Copy CLI command</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void copy(`${window.location.origin}/crews?crew=${encodeURIComponent(crew.slug)}`, "Link")}><Link2 /> Copy link</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void copy(fullLink(`/crews?crew=${encodeURIComponent(crew.slug)}`), "Link")}><Link2 /> Copy link</DropdownMenuItem>
               {onDelete && (
                 <>
                   <DropdownMenuSeparator />
