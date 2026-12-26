@@ -50,14 +50,14 @@ const opened = { ready: true, dirty: false, canEdit: true, editing: false, holde
 vi.mock("../artifact-context/sheet/sheet-side-panel", async () => {
   const { useEffect } = await import("react")
   const { useReportOpenDocument } = await import("../artifact-context/open-document")
-  return { SheetSidePanel: ({ pageId, hidden, realtimeChatId, onClose, dirtyRef, prepareLeaveRef, handBackRef, onStatus }: { pageId: string; hidden: boolean; realtimeChatId?: string; onClose: () => void; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
+  return { SheetSidePanel: ({ pageId, hidden, drawn, realtimeChatId, onClose, dirtyRef, prepareLeaveRef, handBackRef, onStatus }: { pageId: string; hidden: boolean; drawn?: boolean; realtimeChatId?: string; onClose: () => void; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
     useReportOpenDocument(realtimeChatId, hidden || !editor.report ? null : { page_id: pageId, format: "xlsx", version: 3, view: "viewing" }, "Quarterly plan")
     if (dirtyRef) dirtyRef.current = editor.dirty
     if (prepareLeaveRef) prepareLeaveRef.current = editor.prepareLeave
     if (handBackRef) handBackRef.current = editor.handBack
     editor.status = onStatus
     useEffect(() => { if (!editor.silent) onStatus?.({ ready: true, dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, version: "3" }) }, []) // eslint-disable-line react-hooks/exhaustive-deps -- once, as the editor opens
-    return <div data-testid="sheet-editor" data-page-id={pageId}><button onClick={onClose}>Close test Sheet</button><span data-testid="sheet-panel-state" data-dirty={editor.dirty} /></div>
+    return <div data-testid="sheet-editor" data-page-id={pageId} data-drawn={!hidden || Boolean(drawn)}><button onClick={onClose}>Close test Sheet</button><span data-testid="sheet-panel-state" data-dirty={editor.dirty} /></div>
   } }
 })
 vi.mock("../turn-renderer", async () => {
@@ -248,6 +248,8 @@ it.each(["close", "memory"] as const)("leaves a hidden Sheet mounted and offers 
   await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1))
   expect(chat.sendMessage.mock.calls[0][1]).toBeUndefined()
   expect(mounted).toBeInTheDocument()
+  // Its editor saves only while the browser draws it.
+  expect(mounted).toHaveAttribute("data-drawn", "true")
   fireEvent.click(await screen.findByRole("button", { name: /^Attach Quarterly plan/ }))
   chat.sendMessage.mockReturnValueOnce(false)
   send()
@@ -408,6 +410,17 @@ it("recognizes an attachment by its resolved page even after manual close", asyn
   expect(screen.queryByRole("button", { name: "Close document" })).toBeNull()
 })
 
+it.each([["a document", ["Open Word"], "Word is open"], ["a document card", ["Open document card"], "Saved document"], ["an App", ["Agent made an App", "Open App result"], "App is open"]] as const)("keeps a Sheet covered by %s drawn, so its editor can still save", async (_, press, shown) => {
+  saved.on = true
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByRole("button", { name: "Open Sheet" }))
+  const sheet = await screen.findByTestId("sheet-editor")
+  for (const name of press) fireEvent.click(await screen.findByText(name))
+  await screen.findByText(shown)
+  expect(screen.getByTestId("sheet-editor")).toBe(sheet)
+  expect(sheet).toHaveAttribute("data-drawn", "true")
+  expect(sheet.closest(".hidden, [hidden]")).toBeNull()
+})
 it("keeps a covered Sheet mounted without sending its edit consent with a Word message", async () => {
   render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
   fireEvent.click(await screen.findByRole("button", { name: "Open Sheet" }))

@@ -29,6 +29,13 @@ export type OpenDocument = {
 }
 
 export const DocumentOnScreen = createContext(true)
+/** Set by a place that can hide what it shows: called while an editor that must stay drawn is open there. */
+export const KeepDrawn = createContext<(() => () => void) | null>(null)
+/** For a live editor: it saves only while the browser draws it. A preview does not need this and is hidden as usual. */
+export function useKeepDrawn() {
+  const keep = useContext(KeepDrawn)
+  useLayoutEffect(() => keep?.(), [keep])
+}
 export const RememberDocument = createContext<((chat: string, doc: OpenDocument, name: string) => void) | null>(null)
 
 export const OPEN_DOCUMENT_METADATA_KEY = "open_document"

@@ -18,6 +18,7 @@ import type { SheetChatFile } from "./sheet-panel-context"
 import { useCraftAgentActivity } from "@/lib/craft-agent-activity"
 import { announceChatAttachments } from "@/lib/crew-files/live-events"
 import { shareChatDocument } from "@/lib/crew-files/chat-document"
+import { cn } from "@/lib/utils"
 import { useReportOpenDocument, versionNumber } from "../open-document"
 
 /** After this long without the editor being ready, say that a large Sheet takes a while. */
@@ -55,7 +56,7 @@ function saveState(status: NativeCraftHostStatus | undefined): string {
  * something is unsaved. While the agent holds the lock the host shows the
  * Sheet read-only and says so; nothing here takes or releases a lock.
  */
-export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, agentPending, opener, realtimeChatId, chatFile, agentName, agentRunning = false, navigate = href => window.location.assign(href) }: {
+export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, agentPending, opener, realtimeChatId, chatFile, agentName, agentRunning = false, navigate = href => window.location.assign(href) }: {
   realtimeChatId?: string
   /** The chat file this Sheet was opened from in Files (P2a): Share as artifact, and Files told of each save. */
   chatFile?: SheetChatFile
@@ -68,6 +69,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   workspaceId: string
   pageId: string
   hidden: boolean
+  /** While hidden, for whatever reason, stay drawn, unseen and out of reach: the editor saves only while it is drawn. */
+  drawn?: boolean
   expanded: boolean
   onExpandedChange: (expanded: boolean) => void
   onClose: () => void
@@ -206,8 +209,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   const noCopy = status?.noCopy === true
   const hint = noCopy ? NO_COPY_HINT : realtime ? undefined : stateHint(status, state)
   const tone = noEditor ? "plain" : realtime && status?.offlineText ? "warn" : !ready || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
-  return <section aria-label="Sheet editor" hidden={hidden} data-testid="sheet-side-panel" data-expanded={expanded} data-version={status?.ready ? status.version ?? "" : ""}
-    className="flex h-full min-w-0 flex-col overflow-hidden border-l bg-background"
+  return <section aria-label="Sheet editor" hidden={hidden && !drawn} inert={hidden && drawn} aria-hidden={hidden && drawn || undefined} data-unseen={hidden && drawn || undefined} style={hidden && drawn ? { opacity: 0 } : undefined} data-testid="sheet-side-panel" data-expanded={expanded} data-version={status?.ready ? status.version ?? "" : ""}
+    className={cn("flex h-full min-w-0 flex-col overflow-hidden border-l bg-background", hidden && drawn && "pointer-events-none absolute inset-0")}
     onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !status?.dirty) { event.preventDefault(); event.stopPropagation(); void close() } }}>
     {/* Two rows that never get wider than the panel: close, name, save state (in words, readable without
         colour) and expand; then who edits, the actions and the menu. */}

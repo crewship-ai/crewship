@@ -1,4 +1,4 @@
-import { currentOpenDocument, useReportOpenDocument } from "../../artifact-context/open-document"
+import { currentOpenDocument, useKeepDrawn, useReportOpenDocument } from "../../artifact-context/open-document"
 import { useEffect, useState } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, fireEvent, render, screen } from "@testing-library/react"
@@ -56,6 +56,7 @@ function Controlled({ initial, document, onChange }: { initial?: Partial<V5Right
 
 let mounts = 0
 function Editor() {
+  useKeepDrawn()
   const [value, setValue] = useState("")
   useEffect(() => { mounts += 1 }, [])
   return <input aria-label="Cell B2" value={value} onChange={event => setValue(event.target.value)} />
@@ -454,7 +455,8 @@ it("reports the mounted Word document only while the person can see it", () => {
 })
 
 describe("a document in a closed panel", () => {
-  const sheet = { id: "sheet:1", title: "Sheet", content: <button type="button">Cell B2</button> }
+  const Live = () => { useKeepDrawn(); return <button type="button">Cell B2</button> }
+  const sheet = { id: "sheet:1", title: "Sheet", content: <Live /> }
   it.each([390, 900, 1440])("stays drawn, unseen and out of reach at %i px, so its editor can still save", (width) => {
     setWidth(width)
     const panel = props({ openDocument: sheet })
@@ -471,6 +473,35 @@ describe("a document in a closed panel", () => {
     view.rerender(<V5RightPanel {...panel} />)
     expect(screen.getByText("Cell B2")).toBe(cell); expect(cell).toBeVisible()
     expect(aside).not.toHaveAttribute("inert"); expect(aside).not.toHaveAttribute("aria-hidden")
+  })
+  it.each([390, 900, 1440])("hides a preview, which has no editor to save, at %i px and under Work and Memory", (width) => {
+    setWidth(width)
+    const panel = props({ openDocument: { id: "csv", title: "selection.csv", content: <button type="button">Row 2</button> } })
+    const view = render(<V5RightPanel {...panel} />)
+    const row = screen.getByText("Row 2"), aside = screen.getByTestId("v5-right-panel")
+    view.rerender(<V5RightPanel {...panel} open={false} />)
+    expect(aside.hidden).toBe(true); expect(aside).not.toHaveAttribute("data-unseen"); expect(aside).not.toHaveAttribute("inert")
+    for (const activeTab of ["work", "memory"] as const) {
+      view.rerender(<V5RightPanel {...panel} activeTab={activeTab} />)
+      expect(screen.getByTestId("v5-document-host").hidden).toBe(true); expect(row).not.toBeVisible()
+    }
+    view.rerender(<V5RightPanel {...panel} />)
+    expect(screen.getByText("Row 2")).toBe(row); expect(row).toBeVisible()
+  })
+  it("keeps an editor drawn that is kept behind nothing, with the panel open and closed", () => {
+    const kept = { ...sheet, visible: false }
+    const view = render(<V5RightPanel {...props({ openDocument: kept })} />), aside = screen.getByTestId("v5-right-panel")
+    expect(screen.getByTestId("v5-document-host").hidden).toBe(false); expect(screen.getByText("Cell B2")).not.toBeVisible()
+    expect(aside).not.toHaveAttribute("inert")
+    view.rerender(<V5RightPanel {...props({ openDocument: kept, open: false })} />)
+    expect(aside.hidden).toBe(false); expect(aside).toHaveAttribute("inert"); expect(aside).not.toBeVisible()
+  })
+  it("follows an editor that opens or ends while the panel is closed", () => {
+    const closed = (live: boolean) => <V5RightPanel {...props({ open: false, openDocument: { id: "d", title: "Doc", content: live ? <Live /> : <p>Preview</p> } })} />
+    const view = render(closed(false)), aside = screen.getByTestId("v5-right-panel")
+    expect(aside.hidden).toBe(true)
+    view.rerender(closed(true)); expect(aside.hidden).toBe(false); expect(aside).toHaveAttribute("inert")
+    view.rerender(closed(false)); expect(aside.hidden).toBe(true); expect(aside).not.toHaveAttribute("inert")
   })
   it("is taken away as before when it holds no document", () => {
     render(<V5RightPanel {...props({ open: false })} />)

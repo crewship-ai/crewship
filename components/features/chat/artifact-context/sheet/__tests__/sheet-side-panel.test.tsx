@@ -211,6 +211,15 @@ describe("SheetSidePanel", () => {
     expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Viewing · version 3$/)
   })
 
+  it("stays drawn in a closed panel, so its editor can still save, and takes no focus", () => {
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden drawn expanded={false} onExpandedChange={() => {}} onClose={() => {}} />)
+    const panel = screen.getByTestId("sheet-side-panel")
+    expect(panel.hasAttribute("hidden")).toBe(false)
+    expect(panel).toHaveAttribute("inert"); expect(panel).toHaveAttribute("aria-hidden", "true")
+    expect(panel).not.toBeVisible(); expect(panel.className).toContain("pointer-events-none absolute inset-0")
+    expect(document.activeElement).toBe(document.body)
+  })
+
   it("stays mounted but hidden while another pane is shown", () => {
     render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden expanded={false} onExpandedChange={() => {}} onClose={() => {}} />)
     expect(screen.getByTestId("editor")).toBeTruthy()

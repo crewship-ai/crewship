@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react"
 import { History } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { useKeepDrawn } from "@/components/features/chat/artifact-context/open-document"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { prepareDocumentEditorCode } from "@/hooks/use-editor-code-ahead"
@@ -32,6 +33,12 @@ const inHistory = (node: ReactNode, presence?: ReactNode) => <ArtifactDrawerSect
  * the first time the Agent tab opens, never just because the artifact opened.
  */
 const asEditMode = (form: ReactNode, kind?: "note") => kind === "note" ? <ArtifactAgentNote>{form}</ArtifactAgentNote> : <ArtifactAgentMode mode="edit"><OnceAgentOpened>{form}</OnceAgentOpened></ArtifactAgentMode>
+
+/** Beside the open editor of a document: a side panel that is closed over it keeps drawing it. */
+function StaysDrawn() {
+  useKeepDrawn()
+  return null
+}
 
 function OnceAgentOpened({ children }: { children: ReactNode }) {
   const frame = useArtifactFrame()
@@ -214,6 +221,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   const reportOpening = (next: NativeCraftHostStatus) => { setNoted(next.opening === "noted"); if (!next.opening) setOpened(availability) }
   const surface = (host: ReactNode) => <div data-testid={host && !fileApp ? "native-editor" : undefined} className={editorHidden ? "flex flex-col" : "relative flex min-h-[520px] flex-1 flex-col overflow-hidden"}>
     {host}
+    {host && <StaysDrawn />}
     {(state === "loading" || opened !== availability) && !editorHidden && <OpeningSurface key={scope} workspaceId={workspaceId} pageId={pageId} humanId={humanId} preview={!readFirst} text={openingText && !noted} />}
   </div>
   if (state === "loading") return surface(null)

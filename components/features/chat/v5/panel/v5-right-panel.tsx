@@ -1,12 +1,12 @@
 "use client"
 
-import { DocumentOnScreen } from "../../artifact-context/open-document"
+import { DocumentOnScreen, KeepDrawn } from "../../artifact-context/open-document"
 import { FileWorkspace } from "../../files/file-workspace"
 import { useSheetPanel } from "../../artifact-context/sheet/sheet-panel-context"
 import { isWorkbookName } from "../../artifact-context/sheet/workbook-file"
 import { opensAsChatDocument } from "@/lib/crew-files/chat-document"
 import dynamic from "next/dynamic"
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react"
 import { Activity, Brain, Folder, LayoutGrid, X, type LucideIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -66,6 +66,15 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   const documentVisible = Boolean(openDocument && openDocument.visible !== false)
   const showsFile = !!file && !!workspaceId && activeTab === "files" && !documentVisible
   const closeFile = () => setFilePreview(null)
+  // How many live editors each host holds. Only they have to stay drawn; a preview, a picture or a text is hidden.
+  const [editors, setEditors] = useState({ document: 0, file: 0 })
+  const keepDrawn = useMemo(() => {
+    const keeper = (slot: "document" | "file") => () => {
+      setEditors(now => ({ ...now, [slot]: now[slot] + 1 }))
+      return () => setEditors(now => ({ ...now, [slot]: now[slot] - 1 }))
+    }
+    return { document: keeper("document"), file: keeper("file") }
+  }, [])
   // The previewed file keeps its own host, so another tab or a document over it only hides it.
   const fileDoc: V5PanelDocument | null = file && workspaceId ? {
     id: JSON.stringify(["file", file.crewId, file.path]),
@@ -215,8 +224,9 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   }
 
   // A document's editor works only while the browser draws it: with the panel closed it still has to save what was
-  // typed. So the panel then stays in place unseen, out of the layout and out of reach, instead of being taken away.
-  const unseen = !open && Boolean(doc && doc.visible !== false)
+  // typed. So a panel with an editor then stays in place unseen, out of the layout and out of reach, instead of being
+  // taken away. Without one it is hidden like anything else.
+  const unseen = !open && (Boolean(openDocument) && editors.document > 0 || Boolean(fileDoc) && editors.file > 0)
   const asideStyle: CSSProperties | undefined = unseen ? { ...(layout === "desktop" ? { width } : {}), opacity: 0 } : layout === "desktop" && !maximized ? { width } : undefined
   const closing = Boolean(drag && drag.width < V5_PANEL_CLOSE_BELOW)
 
@@ -247,13 +257,16 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
               onPreviewAttachment={(att, _crewId, opener) => { setFilePreview(null); onOpenAttachment?.(att, opener) }} />}
         </div>}
         {/* A hidden file is no document of the panel: it holds nothing back and closes only by its own button. */}
-        {[{ slot: "document", shown: openDocument, current: !showsFile }, { slot: "file", shown: fileDoc, current: showsFile }].map(({ slot, shown, current }) => shown &&
-          <section key={slot} data-v5-document-host={slot === "document" || current ? "" : undefined} data-v5-file-host={slot === "file" ? "" : undefined} data-testid={current ? "v5-document-host" : `v5-kept-${slot}`}
-            aria-label={shown.title} inert={!current || !docShown} aria-hidden={!current || !docShown || undefined} data-unseen={!current || !docShown || undefined} style={!current || !docShown ? { opacity: 0 } : undefined}
-            // Under another tab or a file it stays drawn for the same reason, unseen and out of reach.
-            className={cn(!current || !docShown ? "pointer-events-none absolute inset-0" : "flex-1", "flex min-h-0 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1")}>
-            <DocumentOnScreen.Provider value={current && docOnScreen}>{shown.content}</DocumentOnScreen.Provider>
-          </section>)}
+        {([{ slot: "document", shown: openDocument, current: !showsFile }, { slot: "file", shown: fileDoc, current: showsFile }] as const).map(({ slot, shown, current }) => {
+          if (!shown) return null
+          const away = !current || !docShown, drawn = away && editors[slot] > 0
+          return <section key={slot} data-v5-document-host={slot === "document" || current ? "" : undefined} data-v5-file-host={slot === "file" ? "" : undefined} data-testid={current ? "v5-document-host" : `v5-kept-${slot}`}
+            aria-label={shown.title} hidden={away && !drawn} inert={drawn} aria-hidden={drawn || undefined} data-unseen={drawn || undefined} style={drawn ? { opacity: 0 } : undefined}
+            // Under another tab or a file an editor stays drawn for the same reason, unseen and out of reach.
+            className={cn(drawn ? "pointer-events-none absolute inset-0" : "flex-1", "flex min-h-0 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1")}>
+            <KeepDrawn.Provider value={keepDrawn[slot]}><DocumentOnScreen.Provider value={current && docOnScreen}>{shown.content}</DocumentOnScreen.Provider></KeepDrawn.Provider>
+          </section>
+        })}
       </div>
     </aside>
     <nav data-v5-panel-part="" data-testid="v5-rail" aria-label="Side panel" hidden={!railShown}
