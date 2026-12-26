@@ -231,9 +231,6 @@ func TestAppendAfterFailedTruncate(t *testing.T) {
 // The part set aside holds what was said, so only the server's own account may
 // read it, also when an earlier version left the file open to its group.
 func TestIncompleteRecordIsPrivate(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no file modes")
-	}
 	for _, before := range []os.FileMode{0, 0o644} {
 		base := t.TempDir()
 		path := filepath.Join(base, "conversations", tornChat+".jsonl")
@@ -259,7 +256,8 @@ func TestIncompleteRecordIsPrivate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := info.Mode().Perm(); got != 0o600 {
+		// Windows has no such modes.
+		if got := info.Mode().Perm(); got != 0o600 && runtime.GOOS != "windows" {
 			t.Fatalf("mode before %o: the part set aside has mode %o, want 600", before, got)
 		}
 	}
