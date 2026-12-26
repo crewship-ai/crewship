@@ -75,7 +75,7 @@ export function storedDraftId(name: string, key: string, text: string) {
   // Renew in the shared record so the next tab sends under the same id.
   // Replacing an expired id usually fits even when storage is full.
   const id = randomUUIDv4()
-  const ids = { ...stored.ids, [key]: [id, now] }
+  const ids = Object.fromEntries([...Object.entries(stored.ids ?? {}), [key, [id, now]]])
   try {
     localStorage.setItem(name, JSON.stringify({ state: stored.value, version: stored.version, ids }))
     return id
