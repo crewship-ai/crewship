@@ -505,6 +505,34 @@ the successful response contains an HMAC-bound `save_token`. The legacy
 `skip_test_gate` and `skip_governance_gate` are OWNER/ADMIN-only. Risky saves
 may have status `proposed` until approved; only `active` pipelines run.
 
+### Changes made elsewhere
+
+Add `expected` to update a routine only if it is still what you loaded:
+
+```json
+"expected": {
+  "name": "Nightly report",
+  "description": "...",
+  "definition_hash": "9f2c..."
+}
+```
+
+Each field is optional; an unknown one returns `400`. If a listed field changed,
+nothing is saved and the answer is `409` with only the fields that differ:
+
+```json
+{
+  "error": "This routine was changed elsewhere. Nothing was saved.",
+  "code": "changed_elsewhere",
+  "current": {"name": "Weekly report", "definition_hash": "41ab..."}
+}
+```
+
+A changed definition is reported by its hash; read the routine again to get it.
+A field that already holds the value you are sending is not a conflict, so
+repeating a save is safe. A deleted or missing routine returns `404`. Without
+`expected` the save is unconditional.
+
 ### Atomic trigger authoring
 
 `trigger` is optional and, when present, is created in the SAME transaction

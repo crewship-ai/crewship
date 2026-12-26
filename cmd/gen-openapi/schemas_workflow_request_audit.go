@@ -68,6 +68,11 @@ func workflowRequestSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"last_test_run_at": str(), "last_test_run_passed": boolean(), "skip_test_gate": boolean(),
 		"skip_governance_gate": boolean(), "save_token": str(), "change_summary": str(),
 		"trigger": routineTrigger, "activation": str(),
+		"expected": map[string]any{
+			"type": "object", "additionalProperties": false,
+			"description": "What the edit started from. If a listed field changed since, nothing is saved and the answer is 409 with code changed_elsewhere and the differing fields in current.",
+			"properties":  map[string]any{"name": str(), "description": str(), "definition_hash": str()},
+		},
 	})
 	importBody := obj(map[string]any{
 		"format": str(), "pipeline": obj(map[string]any{"name": str(), "description": str(), "slug": str(), "dsl_version": str(), "definition": anyValue()}),
@@ -203,7 +208,12 @@ func workflowRequestSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/run":     request("WorkflowPipelineRunRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/run_batch": request("WorkflowBatchRunRequest"),
 		"POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/dry_run": request("WorkflowPipelineRunRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/step_run": request("WorkflowStepRunRequest"),
 		"POST /api/v1/workspaces/{workspaceId}/pipelines/fixture_test": {Request: ref("WorkflowFixtureTestRequest"), RequestRequired: true, Response: ref("RoutineFixtureResult"), SuccessStatuses: []string{"200"}},
-		"POST /api/v1/workspaces/{workspaceId}/pipelines/test_run":     request("WorkflowTestRunRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/save": request("WorkflowPipelineSaveRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/import": request("WorkflowPipelineImportRequest"),
+		"POST /api/v1/workspaces/{workspaceId}/pipelines/test_run":     request("WorkflowTestRunRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/save": {
+			Request: ref("WorkflowPipelineSaveRequest"), SuccessStatuses: []string{"201"},
+			ErrorStatuses:   []string{"400", "401", "403", "404", "409", "422", "500"},
+			StatusResponses: changedElsewhereResponse(map[string]any{"name": str(), "description": str(), "definition_hash": str()}),
+		},
+		"POST /api/v1/workspaces/{workspaceId}/pipelines/import":          request("WorkflowPipelineImportRequest"),
 		"POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/rollback": request("WorkflowRollbackRequest"), "PATCH /api/v1/workspaces/{workspaceId}/pipeline-runs/{runId}/metadata": request("WorkflowRunMetadataRequest"), "POST /api/v1/workspaces/{workspaceId}/pipeline-runs/{runId}/signal": request("WorkflowSignalRequest"),
 		"POST /api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}/run": request("WorkflowEmptyRequest"), "POST /api/v1/workspaces/{workspaceId}/pipeline-schedules": request("WorkflowScheduleRequest"), "PATCH /api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}": request("WorkflowScheduleRequest"),
 		// B8 (#2359): activate a draft trigger — no request body.

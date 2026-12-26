@@ -476,3 +476,240 @@ describe("the same routine changes on the server while it is being edited", () =
     expect(screen.getByLabelText(/^Name/)).toHaveValue("Mine")
   })
 })
+
+describe("the routine changed elsewhere right before the save", () => {
+  // Answers like the server: the save is refused unless `expected` matches.
+  function server(start: { name: string; description: string; hash: string; steps?: unknown[] }) {
+    mockServer()
+    const now = { ...start, steps: start.steps ?? definition.steps }
+    const saves: Array<Record<string, unknown> & { definition: Record<string, unknown> }> = []
+    const others = h.fetcher.getMockImplementation()!
+    h.fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (!url.endsWith("/pipelines/save")) return others(url, init)
+      const sent = JSON.parse(String(init!.body))
+      saves.push(sent)
+      const current: Record<string, string> = {}
+      const e = sent.expected ?? {}
+      if (e.name !== undefined && e.name !== now.name && sent.name !== now.name) current.name = now.name
+      if (e.description !== undefined && e.description !== now.description && sent.description !== now.description) current.description = now.description
+      if (e.definition_hash !== undefined && e.definition_hash !== now.hash) current.definition_hash = now.hash
+      if (Object.keys(current).length) return json({ error: "changed", code: "changed_elsewhere", current }, 409)
+      Object.assign(now, { name: sent.name, description: sent.description, hash: `${now.hash}+`, steps: sent.definition.steps })
+      return json({ slug: "invoice-intake", definition_hash: now.hash }, 201)
+    })
+    const detail = () => ({ ...routine, name: now.name, description: now.description, definition_hash: now.hash, definition: { ...definition, display_name: now.name, description: now.description, steps: now.steps } }) as unknown as RoutineDetail
+    return { now, saves, detail }
+  }
+  function Page({ detail, tab = "settings", refresh = true }: { detail: () => RoutineDetail; tab?: "settings" | "steps"; refresh?: boolean }) {
+    const [r, setR] = React.useState(routine)
+    return <PageSaveProvider><Editor r={r} onChanged={() => { if (refresh) setR(detail()) }} tab={tab} /></PageSaveProvider>
+  }
+  const typeName = (value: string) => fireEvent.change(screen.getByLabelText(/^Name/), { target: { value } })
+  const press = async () => {
+    await waitFor(() => expect(bar().getByRole("button", { name: "Save" })).toBeEnabled())
+    fireEvent.click(bar().getByRole("button", { name: "Save" }))
+  }
+
+  it("keeps the typed name, says what it is now, and replaces it only on the next save", async () => {
+    const s = server({ name: "Theirs", description: "Reads invoices.", hash: "h2" })
+    render(<Page detail={s.detail} />)
+    await loaded()
+    typeName("Mine")
+    await press()
+    expect(await screen.findByText("Changed elsewhere to “Theirs”. Save to replace it.")).toBeInTheDocument()
+    expect(screen.getByLabelText(/^Name/)).toHaveValue("Mine")
+    expect(s.now.name).toBe("Theirs")
+    await loaded()
+    await press()
+    await waitFor(() => expect(s.now.name).toBe("Mine"))
+    expect(s.saves[1].expected).toEqual({ name: "Theirs", description: "Reads invoices.", definition_hash: "h2" })
+    await waitFor(() => expect(screen.queryByText(/Changed elsewhere/)).toBeNull())
+  })
+
+  it("does not put back a purpose or steps somebody replaced", async () => {
+    const steps = [{ id: "new", type: "agent_run", agent_slug: "nora", prompt: "New step" }]
+    const s = server({ name: "Invoice intake", description: "Their purpose.", hash: "h2", steps })
+    render(<Page detail={s.detail} />)
+    await loaded()
+    typeName("Mine")
+    await press()
+    expect(await screen.findByText("Changed elsewhere. Save to keep your changes.")).toBeInTheDocument()
+    expect(screen.getByDisplayValue("Their purpose.")).toBeInTheDocument()
+    await loaded()
+    await press()
+    await waitFor(() => expect(s.now.name).toBe("Mine"))
+    expect(s.now.description).toBe("Their purpose.")
+    expect(s.now.steps).toEqual(steps)
+  })
+
+  it("does not take its own save for somebody else's when the refresh is late", async () => {
+    const s = server({ name: "Invoice intake", description: "Reads invoices.", hash: "h" })
+    render(<Page detail={s.detail} refresh={false} />)
+    await loaded()
+    typeName("First")
+    await press()
+    await waitFor(() => expect(s.now.name).toBe("First"))
+    typeName("Second")
+    await press()
+    await waitFor(() => expect(s.now.name).toBe("Second"))
+    expect(screen.queryByText(/Changed elsewhere/)).toBeNull()
+  })
+
+  // The save landed but its answer broke off, and the page did not refresh.
+  async function afterCutAnswer(detailAnswer: (s: ReturnType<typeof server>) => unknown) {
+    const s = server({ name: "Invoice intake", description: "Reads invoices.", hash: "h" })
+    const answers = h.fetcher.getMockImplementation()!
+    let cut = true
+    h.fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/pipelines/invoice-intake")) return detailAnswer(s)
+      const res = await answers(url, init)
+      if (!url.endsWith("/pipelines/save") || !cut) return res
+      cut = false
+      return { ...res, json: async () => { throw new TypeError("terminated") } }
+    })
+    render(<Page detail={s.detail} refresh={false} />)
+    await loaded()
+    typeName("First")
+    await press()
+    await waitFor(() => expect(s.now.name).toBe("First"))
+    typeName("Second")
+    return s
+  }
+  const theirSteps = [{ id: "new", type: "agent_run", agent_slug: "nora", prompt: "New step" }]
+
+  it("after a cut answer reads the steps again and renames those", async () => {
+    const s = await afterCutAnswer((s) => json(s.detail()))
+    Object.assign(s.now, { steps: theirSteps, hash: "theirs" })
+    await press()
+    await waitFor(() => expect(s.now.name).toBe("Second"))
+    expect(s.saves[1].expected).toEqual({ name: "First", description: "Reads invoices.", definition_hash: "theirs" })
+    expect(s.now.steps).toEqual(theirSteps)
+  })
+
+  it("after a cut answer still notices somebody else's name", async () => {
+    const s = await afterCutAnswer((s) => json(s.detail()))
+    Object.assign(s.now, { name: "Theirs", hash: "theirs" })
+    await press()
+    expect(await screen.findByText("Changed elsewhere to “Theirs”. Save to replace it.")).toBeInTheDocument()
+    expect(s.now.name).toBe("Theirs")
+  })
+
+  it.each([
+    ["the read fails", () => json({ error: "unavailable" }, 503)],
+    ["the read has no hash", (s: ReturnType<typeof server>) => json({ ...s.detail(), definition_hash: "" })],
+  ])("saves nothing after a cut answer when %s, and keeps the text", async (_, detailAnswer) => {
+    const s = await afterCutAnswer(detailAnswer)
+    Object.assign(s.now, { steps: theirSteps, hash: "theirs" })
+    await press()
+    expect(await screen.findByText(/Could not check what is saved now, so nothing was saved/)).toBeInTheDocument()
+    expect(s.saves).toHaveLength(1)
+    expect(s.now.steps).toEqual(theirSteps)
+    expect(screen.getByLabelText(/^Name/)).toHaveValue("Second")
+  })
+
+  it("says so on the Steps tab too", async () => {
+    const s = server({ name: "Theirs", description: "Reads invoices.", hash: "h2" })
+    const view = render(<Page detail={s.detail} />)
+    await loaded()
+    typeName("Mine")
+    view.rerender(<Page detail={s.detail} tab="steps" />)
+    await press()
+    expect(await screen.findByText("Changed elsewhere. Save to keep your changes.")).toBeInTheDocument()
+  })
+
+  describe("and the page refreshed before the save", () => {
+    // `refresh` brings what the server holds now, as a live update would.
+    function open(s: ReturnType<typeof server>) {
+      let refresh!: () => void
+      function Live() {
+        const [r, setR] = React.useState(routine)
+        refresh = () => act(() => setR(s.detail()))
+        return <PageSaveProvider><Editor r={r} onChanged={vi.fn()} tab="settings" /></PageSaveProvider>
+      }
+      render(<Live />)
+      return () => refresh()
+    }
+    const theirs = "Changed elsewhere to “Theirs”. Save to replace it."
+
+    it("says so under the edited field at once, and the first save replaces it", async () => {
+      const s = server({ name: "Invoice intake", description: "Reads invoices.", hash: "h" })
+      const refresh = open(s)
+      await loaded()
+      typeName("Mine")
+      Object.assign(s.now, { name: "Theirs", hash: "h2" })
+      refresh()
+      expect(await screen.findByText(theirs)).toBeInTheDocument()
+      expect(screen.getByLabelText(/^Name/)).toHaveValue("Mine")
+      expect(s.saves).toHaveLength(0)
+      await loaded()
+      await press()
+      await waitFor(() => expect(s.now.name).toBe("Mine"))
+      expect(s.saves).toHaveLength(1)
+      expect(s.saves[0].expected).toEqual({ name: "Theirs", description: "Reads invoices.", definition_hash: "h2" })
+      await waitFor(() => expect(screen.queryByText(/Changed elsewhere/)).toBeNull())
+    })
+
+    it("takes the notice away when the other value is typed in", async () => {
+      const s = server({ name: "Theirs", description: "Reads invoices.", hash: "h2" })
+      const refresh = open(s)
+      await loaded()
+      typeName("Mine")
+      refresh()
+      await screen.findByText(theirs)
+      typeName("Theirs")
+      expect(screen.queryByText(/Changed elsewhere/)).toBeNull()
+    })
+
+    it.each([
+      ["Name", /^Name/, "Invoice intake", { name: "Theirs" }],
+      ["Purpose", /^Purpose/, "Reads invoices.", { description: "Theirs" }],
+    ])("%s: an added space is an edit too", async (_, label, value, change) => {
+      const s = server({ name: "Invoice intake", description: "Reads invoices.", hash: "h" })
+      const refresh = open(s)
+      await loaded()
+      fireEvent.change(screen.getByLabelText(label), { target: { value: `${value} ` } })
+      Object.assign(s.now, change, { hash: "h2" })
+      refresh()
+      expect(await screen.findByText(theirs)).toBeInTheDocument()
+      expect(screen.getByLabelText(label)).toHaveValue(`${value} `)
+    })
+
+    it.each([
+      ["refused", async () => json({ error: "Forbidden" }, 403), true],
+      ["lost", async () => { throw new TypeError("Failed to fetch") }, false],
+      ["a server error", async () => json({ error: "Failed to save pipeline" }, 500), false],
+    ])("after a save that was %s, the same name coming back is told apart from its own", async (_, answer, somebodyElses) => {
+      const s = server({ name: "Invoice intake", description: "Reads invoices.", hash: "h" })
+      const answers = h.fetcher.getMockImplementation()!
+      const tried = vi.fn(answer)
+      h.fetcher.mockImplementation(async (url: string, init?: RequestInit) => (url.endsWith("/pipelines/save") ? tried() : answers(url, init)))
+      const refresh = open(s)
+      await loaded()
+      typeName("B")
+      await press()
+      await waitFor(() => expect(tried).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(bar().getByRole("button", { name: "Save" })).toBeEnabled())
+      typeName("B and C")
+      Object.assign(s.now, { name: "B", hash: "h2" })
+      refresh()
+      await loaded()
+      expect(screen.getByLabelText(/^Name/)).toHaveValue("B and C")
+      expect(screen.queryAllByText("Changed elsewhere to “B”. Save to replace it.")).toHaveLength(somebodyElses ? 1 : 0)
+    })
+
+    it("does not call its own saved name somebody else's", async () => {
+      const s = server({ name: "Invoice intake", description: "Reads invoices.", hash: "h" })
+      const refresh = open(s)
+      await loaded()
+      typeName("First ")
+      await press()
+      await waitFor(() => expect(s.now.name).toBe("First"))
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull())
+      typeName("First and more")
+      refresh()
+      await loaded()
+      expect(screen.getByLabelText(/^Name/)).toHaveValue("First and more")
+      expect(screen.queryByText(/Changed elsewhere/)).toBeNull()
+    })
+  })
+})

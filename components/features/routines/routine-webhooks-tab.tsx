@@ -16,6 +16,7 @@ import { EmptyState } from "@/components/layout/empty-state"
 import { StatusPill } from "@/components/ui/status-pill"
 import { RoutineWebhookEditorDialog } from "./routine-webhook-editor-dialog"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { fullLink } from "@/lib/public-address"
 
 // RoutineWebhooksTab — event-driven trigger CRUD restyled for the
 // dashboard. Token + signing secret are revealed once on create
@@ -357,7 +358,7 @@ export function CreatedReveal({
   const [copied, setCopied] = useState<string | null>(null)
   const [showSecret, setShowSecret] = useState(false)
 
-  const url = `${typeof window !== "undefined" ? window.location.origin : ""}/api/v1/webhooks/${webhook.token}${webhook.ingress_profile === "github" ? "/github-pull-request" : ""}`
+  const url = fullLink(`/api/v1/webhooks/${webhook.token}${webhook.ingress_profile === "github" ? "/github-pull-request" : ""}`)
 
   const copy = (val: string, key: string) => {
     navigator.clipboard.writeText(val).then(() => {

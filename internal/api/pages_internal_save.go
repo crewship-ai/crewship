@@ -237,12 +237,7 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := pages.CheckCap(r.Context(), h.db, req.WorkspaceID); err != nil {
-		if limit, ok := pagesLimitFrom(err); ok {
-			writePagesLimit(w, limit)
-			return
-		}
-		replyInternalError(w, h.logger, "check page limit", err)
+	if h.refusePagesLimit(w, r, h.db, req.WorkspaceID) {
 		return
 	}
 
@@ -282,6 +277,11 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	if refusal, err := h.agentCallRefusal(context.WithValue(r.Context(), pageAuthReaderKey{}, tx), req.WorkspaceID, actorCrewID, makerAgent, id); err != nil || refusal != nil {
 		_ = tx.Rollback()
 		h.agentCallMayGoOn(r.Context(), w, refusal, err, req.WorkspaceID, actorCrewID, makerAgent)
+		return
+	}
+
+	// Asked again in the transaction that writes: a page made or shared since would take the last place twice.
+	if h.refusePagesLimit(w, r, tx, req.WorkspaceID) {
 		return
 	}
 

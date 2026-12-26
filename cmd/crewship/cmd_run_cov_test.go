@@ -1207,3 +1207,22 @@ func TestRunCmdRunE_EnvironmentBuildFailedToStart(t *testing.T) {
 		t.Fatal("run waited for a replay after a build that never started")
 	}
 }
+
+func TestRunNoStreamBuildProgress(t *testing.T) {
+	for _, quiet := range []bool{false, true} {
+		capture := &wsCapture{}
+		srv := newRunServerCov(t, capture, rebuildEvents(), http.StatusOK, http.StatusOK)
+		out, diag, err := captureStreamsSeparately(t, func() error {
+			return runNoStream(srv.URL, "ws-tok", covAgentID, "rebuild-chat", "hi", quiet, nil, nil, 0)
+		})
+		if err != nil || out != "answer-after-rebuild\n" {
+			t.Fatalf("stdout %q, err %v", out, err)
+		}
+		if strings.Contains(diag, "[building]") == quiet || strings.Contains(diag, "environment is being built") == quiet {
+			t.Fatalf("quiet=%t stderr %q", quiet, diag)
+		}
+		if sent := capture.SentContent(); len(sent) != 1 || sent[0] != "hi" {
+			t.Fatalf("sent %q", sent)
+		}
+	}
+}

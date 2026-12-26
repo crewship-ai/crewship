@@ -746,7 +746,7 @@ describe("settings tab save bar saves name/tags/tier", () => {
     await waitFor(() => expect(onRefresh).toHaveBeenCalled())
     const patch = h.apiFetch.mock.calls.find(([, o]) => (o as { method?: string })?.method === "PATCH")!
     expect(String(patch[0])).toContain("/api/v1/credentials/cred_1")
-    expect(JSON.parse((patch[1] as { body: string }).body)).toEqual({ name: "STRIPE_LIVE_KEY", tags: [] })
+    expect(JSON.parse((patch[1] as { body: string }).body)).toEqual({ name: "STRIPE_LIVE_KEY", tags: [], expected: { name: credential.name, tags: ["prod"] } })
   })
 
   it("a typed tag is not lost: comma adds it, case duplicates collapse, and text still in the field is saved", async () => {
@@ -769,7 +769,7 @@ describe("settings tab save bar saves name/tags/tier", () => {
     fireEvent.click(within(bar).getByRole("button", { name: /^save$/i }))
     await waitFor(() => expect(onRefresh).toHaveBeenCalled())
     const patch = h.apiFetch.mock.calls.find(([, o]) => (o as { method?: string })?.method === "PATCH")!
-    expect(JSON.parse((patch[1] as { body: string }).body)).toEqual({ tags: ["production"] })
+    expect(JSON.parse((patch[1] as { body: string }).body)).toEqual({ tags: ["production"], expected: { tags: [] } })
   })
 
   it("the save bar stays in view: it is fixed to the window, not to the end of a long Settings tab", async () => {

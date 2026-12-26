@@ -9,6 +9,7 @@ import {
   CreateSurfaceField,
   CreateSurfaceHeader,
 } from "@/components/layout/create-surface"
+import { fullLink } from "@/lib/public-address"
 import type { IncomingTarget } from "../incoming-model"
 
 export interface Reveal {
@@ -17,7 +18,7 @@ export interface Reveal {
   target: IncomingTarget
 }
 export function absolute(path: string) {
-  return new URL(path, window.location.origin).toString()
+  return fullLink(path)
 }
 export async function copy(value: string) {
   try {

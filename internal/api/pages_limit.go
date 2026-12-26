@@ -33,6 +33,22 @@ func writePagesLimit(w http.ResponseWriter, e *pages.LimitError) {
 	})
 }
 
+// refusePagesLimit answers and returns true when the workspace has no room for
+// one more page, or when that could not be found out. Only the answer read
+// through the creating transaction decides; one read before it saves the work.
+func (h *PageHandler) refusePagesLimit(w http.ResponseWriter, r *http.Request, q pages.Querier, wsID string) bool {
+	err := pages.CheckCap(r.Context(), q, wsID)
+	if err == nil {
+		return false
+	}
+	if limit, ok := pagesLimitFrom(err); ok {
+		writePagesLimit(w, limit)
+	} else {
+		replyInternalError(w, h.logger, "check page limit", err)
+	}
+	return true
+}
+
 // pagesLimitFrom reports whether err is the page-cap refusal.
 func pagesLimitFrom(err error) (*pages.LimitError, bool) {
 	var e *pages.LimitError

@@ -6,6 +6,7 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -869,6 +870,11 @@ func (h *CredentialHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
+	expected, err := takeCredentialExpected(body)
+	if err != nil {
+		replyError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Canonicalise before validating, for the same reason Create does: the
 	// endpoint gate below is keyed by the route table's canonical name, and it
@@ -1176,6 +1182,15 @@ func (h *CredentialHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "No fields to update")
 		return
 	}
+	var writtenCrews *[]string
+	if updateCrewIDs {
+		writtenCrews = &crewIDs
+	}
+	expectedWrites, err := expected.writes(body, writtenCrews)
+	if err != nil {
+		replyError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -1185,6 +1200,27 @@ func (h *CredentialHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if !canRole(role, "manage") && !h.allowGovernanceCredentialWrite(w, r, tx, credID) {
 		tx.Rollback()
 		return
+	}
+	if len(expected) > 0 {
+		current, err := expected.changedElsewhere(r.Context(), tx, credID, workspaceID, role, UserFromContext(r.Context()), expectedWrites)
+		if err != nil || len(current) > 0 {
+			tx.Rollback()
+		}
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			replyError(w, http.StatusNotFound, "Credential not found")
+			return
+		case err != nil:
+			replyInternalError(w, h.logger, "compare credential with expected", err)
+			return
+		case len(current) > 0:
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":   "This secret was changed elsewhere. Nothing was saved.",
+				"code":    "changed_elsewhere",
+				"current": current,
+			})
+			return
+		}
 	}
 
 	if !ub.Empty() {

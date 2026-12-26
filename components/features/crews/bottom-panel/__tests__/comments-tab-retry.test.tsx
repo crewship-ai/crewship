@@ -30,3 +30,19 @@ it.each([
   expect(keys[0]).not.toBe("")
   expect(keys[1]).toBe(keys[0])
 })
+
+it("keeps the next comment typed while the first was being sent", async () => {
+  Element.prototype.scrollIntoView = vi.fn()
+  let answer!: (r: Response) => void
+  fetcher.mockImplementation(async (_url: string, init?: RequestInit) =>
+    init?.method === "POST" ? new Promise<Response>((resolve) => { answer = resolve }) : Response.json([]))
+  render(<CommentsTab workspaceId="ws" context={{ kind: "mission", missionId: "m", identifier: "ENG-1", crewId: "crew", crewSlug: "eng" }} />)
+  const box = await screen.findByLabelText("Write a comment")
+  fireEvent.change(box, { target: { value: "Paid." } })
+  fireEvent.click(screen.getByRole("button", { name: "Send" }))
+  await waitFor(() => expect(answer).toBeDefined())
+  fireEvent.change(box, { target: { value: "And filed." } })
+  answer(Response.json({ id: "c1", mission_id: "m", author_type: "user", author_id: "u", body: "Paid.", created_at: "2026-12-26T00:00:00Z", updated_at: "2026-12-26T00:00:00Z" }))
+  await screen.findByText("Paid.")
+  expect(box).toHaveValue("And filed.")
+})

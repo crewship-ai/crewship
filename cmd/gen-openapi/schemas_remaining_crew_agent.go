@@ -274,8 +274,8 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	addRequest("PUT", "/api/v1/agents/{agentId}/persona", "RemainingAgentPersonaRequestV1", personaRequest)
 	addRequest("PATCH", "/api/v1/agents/{agentId}/learning", "RemainingAgentLearningRequestV1", object(map[string]any{"enabled": boolean(), "mode": str()}))
 	addRequest("PUT", "/api/v1/crews/{crewId}/persona", "RemainingCrewPersonaRequestV1", personaRequest)
-	crewPolicyRequest := object(map[string]any{"autonomy_level": str(), "behavior_mode": str(), "whole_run_approval": map[string]any{"type": "boolean", "nullable": true, "description": "Omitted or null preserves the current whole-run approval setting."}, "reason": str()})
-	crewPolicyRequest["required"] = []string{"autonomy_level", "behavior_mode"}
+	keepable := map[string]any{"type": "string", "nullable": true, "description": "Left out or null keeps the stored value. At least one of autonomy_level and behavior_mode is required."}
+	crewPolicyRequest := object(map[string]any{"autonomy_level": keepable, "behavior_mode": keepable, "whole_run_approval": map[string]any{"type": "boolean", "nullable": true, "description": "Omitted or null preserves the current whole-run approval setting."}, "reason": str()})
 	crewBudgetRequest := object(map[string]any{"limit_usd": map[string]any{"type": "number", "minimum": 0, "exclusiveMinimum": true, "maximum": 1e9}, "mode": map[string]any{"type": "string", "enum": []string{"soft", "hard", "tiered"}}})
 	crewBudgetRequest["required"] = []string{"limit_usd"}
 	addRequest("PUT", "/api/v1/crews/{crewId}/budget", "CrewBudgetRequestV1", crewBudgetRequest)

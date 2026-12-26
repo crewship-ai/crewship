@@ -1,3 +1,4 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 
@@ -81,4 +82,16 @@ it.each([404, 403, 200, 503])("checks an uncertain deletion once (read status %i
   expect(deleted).toHaveBeenCalledTimes(status === 404 ? 1 : 0)
   expect(toast.success).not.toHaveBeenCalled()
   expect(toast.error).not.toHaveBeenCalled()
+})
+
+it("Copy link starts with the server's public address", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+  setPublicOrigin("https://crew.example.com")
+  try {
+    render(<IssueOptionsMenu issue={ISSUE} projects={[]} workspaceId="ws-1" onChanged={vi.fn()} onDeleted={vi.fn()} />)
+    open()
+    fireEvent.click(await screen.findByText("Copy link"))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://crew.example.com/issues/ENG-7"))
+  } finally { setPublicOrigin("") }
 })

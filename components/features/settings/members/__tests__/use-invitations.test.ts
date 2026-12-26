@@ -1,3 +1,4 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 
 import { invitationLink, reissueInvitation, revokeInvitation } from "../use-invitations"
@@ -64,4 +65,10 @@ describe("invitation status", () => {
     expect(invitationNeedsLook({ status: "pending", expires_at: at(5) }, now)).toBe(false)
     expect(invitationNeedsLook({ status: "revoked", expires_at: "1970-01-01T00:00:00Z" }, now)).toBe(false)
   })
+})
+
+it("the invitation link starts with the server's public address", () => {
+  setPublicOrigin("https://crew.example.com")
+  try { expect(invitationLink("wi1_abc")).toBe("https://crew.example.com/join#invitation_token=wi1_abc") }
+  finally { setPublicOrigin("") }
 })

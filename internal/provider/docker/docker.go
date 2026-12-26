@@ -160,6 +160,9 @@ type Provider struct {
 	// Tests only.
 	networkDisconnectHook func(netName string) error
 
+	// agentCLILimit replaces agentCLICheckLimit. Tests only.
+	agentCLILimit time.Duration
+
 	serviceOperation serviceOperationGate
 	client           *client.Client
 	inspectTransport *http.Transport

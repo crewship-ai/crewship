@@ -82,14 +82,16 @@ export interface RoutinePageProps {
 }
 
 export function RoutinePage(props: RoutinePageProps) {
+  // The bar names what its Save does: a name or a purpose alone goes live at once.
+  const [savesDraft, setSavesDraft] = React.useState(true)
   return (
     <PageSaveProvider>
       <PageSaveGuardBridge guardRef={props.saveGuardRef} />
       <div className="relative flex h-full flex-col">
         <div className="flex-1 overflow-auto pb-24">
-          <RoutinePageBody {...props} />
+          <RoutinePageBody {...props} onSavesDraft={setSavesDraft} />
         </div>
-        <PageSaveBar saveLabel="Save as draft" />
+        <PageSaveBar saveLabel={savesDraft ? "Save as draft" : "Save"} />
       </div>
     </PageSaveProvider>
   )
@@ -152,7 +154,8 @@ function RoutinePageBody({
   onDelete,
   actions,
   actionsInBar,
-}: RoutinePageProps) {
+  onSavesDraft,
+}: RoutinePageProps & { onSavesDraft: (draft: boolean) => void }) {
   const router = useRouter()
   const [tabParam, setTabParam] = useUrlSelection("tab")
   const [viewParam, setViewParam] = useUrlSelection("view")
@@ -183,6 +186,7 @@ function RoutinePageBody({
 
   const editor = useRoutineEditor(workspaceId, routine, onChanged, canEdit, { onSaved })
   useEditorSaveBar(editor)
+  React.useEffect(() => onSavesDraft(editor.saveAsDraft), [onSavesDraft, editor.saveAsDraft])
   const triggers = useRoutineTriggers(workspaceId, routine, lifecycle)
   const files = React.useMemo(() => routine.files ?? routineFilesFromDefinition(routine.definition), [routine.files, routine.definition])
   const publishing = viewParam === "publish" && canEdit && !!routine.draft

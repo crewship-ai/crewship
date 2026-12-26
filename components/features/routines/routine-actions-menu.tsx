@@ -40,6 +40,7 @@ import { extractProblemDetail } from "@/lib/problem-details"
 import { routinePermissions } from "@/lib/routine-governance"
 import { saveRoutineDraft, RoutineDraftError } from "@/lib/routine-drafts"
 import { SLUG_RE, slugFromName } from "@/lib/routine-wizard"
+import { fullLink } from "@/lib/public-address"
 import type { RoutineDetail } from "./routines-detail-panel"
 
 async function problemMessage(res: Response, fallback: string): Promise<string> {
@@ -227,7 +228,7 @@ export function RoutineActionsMenu({
             Copy CLI command
           </DropdownMenuItem>
           <DropdownMenuItem
-            onSelect={() => copy(`${window.location.origin}/routines?${new URLSearchParams({ slug: routine.slug })}`, "Link copied")}
+            onSelect={() => copy(fullLink(`/routines?${new URLSearchParams({ slug: routine.slug })}`), "Link copied")}
           >
             <Link2 className="h-3.5 w-3.5" />
             Copy link

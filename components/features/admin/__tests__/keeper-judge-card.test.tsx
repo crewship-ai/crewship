@@ -82,16 +82,25 @@ function mockRoutes(
     if (!url.includes("/admin/keeper/config")) throw new Error(`unexpected fetch: ${url}`)
     if (init?.method === "PUT") {
       const body = JSON.parse(String(init.body)) as {
-        enabled: boolean
-        judge_endpoint_url: string
-        judge_model: string
+        enabled?: boolean
+        judge_endpoint_url?: string
+        judge_model?: string
+        judge_timeout_ms?: number
       }
-      current = config({
-        enabled: [body.enabled, "instance"],
-        endpoint: [body.judge_endpoint_url, body.judge_endpoint_url ? "instance" : "default"],
-        model: [body.judge_model, body.judge_model ? "instance" : "default"],
-        overridden: true,
-      })
+      const text = (sent: string | undefined, was: { value: string; source: string }): [string, Source] =>
+        sent === undefined ? [was.value, was.source as Source] : [sent, sent ? "instance" : "default"]
+      const timeout = body.judge_timeout_ms === undefined
+        ? current.judge_timeout_ms
+        : { value: body.judge_timeout_ms, source: "instance", editable: true }
+      current = {
+        ...config({
+          enabled: body.enabled === undefined ? [current.enabled.value, current.enabled.source] : [body.enabled, "instance"],
+          endpoint: text(body.judge_endpoint_url, current.judge_endpoint_url),
+          model: text(body.judge_model, current.judge_model),
+          overridden: true,
+        }),
+        judge_timeout_ms: timeout,
+      }
       return jsonResponse(current)
     }
     if (init?.method === "DELETE") {
@@ -178,9 +187,8 @@ describe("KeeperJudgeCard", () => {
       // Trimmed — a pasted URL routinely carries whitespace.
       judge_endpoint_url: "http://192.168.1.40:11434",
       judge_model: "qwen2.5:7b",
-      // One write carries the budget too: it is a property of the model choice,
-      // and a judge slower than it denies every request.
-      judge_timeout_ms: 20000,
+      // The time limit was not touched, so it is not written: sending it would
+      // pin the server's own value here.
     })
     expect(await screen.findByText(/^saved$/i)).toBeInTheDocument()
   })
@@ -517,5 +525,41 @@ describe("KeeperJudgeCard — the time budget follows the measurement", () => {
     fireEvent.click(await screen.findByTestId("keeper-judge-test"))
     await screen.findByTestId("keeper-judge-test-result")
     expect(screen.queryByTestId("keeper-judge-apply-budget")).toBeNull()
+  })
+})
+
+describe("KeeperJudgeCard saves only what was changed", () => {
+  beforeEach(() => { apiFetch.mockReset(); canManage = true })
+  const judge = () => config({ enabled: [true, "env"], endpoint: ["http://127.0.0.1:11434", "env"], model: ["qwen2.5:7b", "env"] })
+
+  it("a changed time limit does not write the judge or the switch back", async () => {
+    mockRoutes(judge())
+    render(<KeeperJudgeCard workspaceId="ws1" />)
+    fireEvent.change(await screen.findByTestId("keeper-judge-timeout"), { target: { value: "45" } })
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }))
+    await waitFor(() => expect(putBodies()).toEqual([{ judge_timeout_ms: 45000 }]))
+    // Still from the server's settings, not set here.
+    expect(await screen.findByText(/^saved$/i)).toBeInTheDocument()
+    expect(screen.getByTestId("keeper-judge-endpoint")).toHaveValue("http://127.0.0.1:11434")
+  })
+
+  it("a changed model goes together with its address", async () => {
+    mockRoutes(judge())
+    render(<KeeperJudgeCard workspaceId="ws1" />)
+    fireEvent.change(await screen.findByTestId("keeper-judge-model"), { target: { value: "llama3" } })
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }))
+    await waitFor(() => expect(putBodies()).toEqual([{ judge_endpoint_url: "http://127.0.0.1:11434", judge_model: "llama3" }]))
+  })
+
+  it("says a save whose answer broke off is not confirmed, and offers it again", async () => {
+    apiFetch.mockImplementation(async (_url: string, init?: RequestInit) =>
+      init?.method === "PUT" ? new Response('{"enab', { status: 200 }) : jsonResponse(judge()))
+    render(<KeeperJudgeCard workspaceId="ws1" />)
+    fireEvent.change(await screen.findByTestId("keeper-judge-timeout"), { target: { value: "45" } })
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }))
+    expect(await screen.findByText(/We couldn’t confirm the save/)).toBeInTheDocument()
+    expect(screen.getByTestId("keeper-judge-timeout")).toHaveValue(45)
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }))
+    await waitFor(() => expect(putBodies()).toEqual([{ judge_timeout_ms: 45000 }, { judge_timeout_ms: 45000 }]))
   })
 })

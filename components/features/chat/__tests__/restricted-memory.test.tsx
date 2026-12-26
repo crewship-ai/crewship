@@ -43,3 +43,21 @@ describe("conversation memory", () => {
     expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/chats/c1/restricted-context?workspace_id=w1")
   })
 })
+
+it("keeps the next note typed while the first was being saved", async () => {
+  fetchMock.mockReset()
+  let answer!: (r: Response) => void
+  fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ entries: [] })))
+  fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => { answer = resolve }))
+  fetchMock.mockResolvedValue(new Response(JSON.stringify({ entries: [note] })))
+  render(<RestrictedMemory chatId="c1" workspaceId="w1" userId="h1" refreshKey={0} />)
+  const box = screen.getByLabelText("New conversation memory")
+  fireEvent.change(box, { target: { value: "H1_MEMORY_CANARY" } })
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save note" })).toBeEnabled())
+  fireEvent.click(screen.getByRole("button", { name: "Save note" }))
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+  fireEvent.change(box, { target: { value: "The next note" } })
+  answer(new Response(JSON.stringify(note), { status: 201 }))
+  await screen.findByText("H1_MEMORY_CANARY")
+  expect(box).toHaveValue("The next note")
+})

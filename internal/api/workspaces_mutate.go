@@ -215,6 +215,8 @@ func (h *WorkspaceHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 type updateWorkspaceRequest struct {
 	PagesTheme json.RawMessage `json:"pages_theme"`
+	// PagesThemeChanges sets only the colours it names; PagesTheme replaces all.
+	PagesThemeChanges json.RawMessage `json:"pages_theme_changes"`
 	// AppearanceDefault (WSD-01) is the workspace default look; `{}` resets it.
 	AppearanceDefault json.RawMessage `json:"appearance_default"`
 	Name              *string         `json:"name"`
@@ -362,6 +364,16 @@ func (h *WorkspaceHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.PagesThemeChanges != nil {
+		if req.PagesTheme != nil {
+			replyError(w, http.StatusBadRequest, "send either pages_theme or pages_theme_changes, not both")
+			return
+		}
+		if err := validateWorkspacePagesThemeChanges(req.PagesThemeChanges); err != nil {
+			replyError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if req.AppearanceDefault != nil {
 		if err := validateWorkspaceAppearanceDefault(req.AppearanceDefault); err != nil {
 			replyError(w, http.StatusBadRequest, err.Error())
@@ -432,7 +444,7 @@ func (h *WorkspaceHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if req.GuestRoutineMaxRunMinutes != nil {
 		ub.Set("guest_routine_max_run_minutes", *req.GuestRoutineMaxRunMinutes)
 	}
-	persisted := !ub.Empty()
+	persisted := !ub.Empty() || req.PagesThemeChanges != nil
 	var tx *sql.Tx
 	var expected []any
 	var previousPrivileged bool
@@ -455,6 +467,21 @@ func (h *WorkspaceHandler) Update(w http.ResponseWriter, r *http.Request) {
 				replyInternalError(w, h.logger, "read previous workspace privilege", err)
 				return
 			}
+		}
+		if req.PagesThemeChanges != nil {
+			// Read in the transaction that writes: two people changing
+			// different colours at once both keep theirs.
+			var stored string
+			if err := tx.QueryRowContext(r.Context(), `SELECT pages_theme FROM workspaces WHERE id=? AND deleted_at IS NULL`, workspaceID).Scan(&stored); err != nil {
+				replyInternalError(w, h.logger, "read workspace pages theme", err)
+				return
+			}
+			merged, err := mergeWorkspacePagesTheme(json.RawMessage(stored), req.PagesThemeChanges)
+			if err != nil {
+				replyInternalError(w, h.logger, "merge workspace pages theme", err)
+				return
+			}
+			ub.Set("pages_theme", merged)
 		}
 		query, args := ub.Build("workspaces", "id = ? AND deleted_at IS NULL", workspaceID)
 		result, err := tx.ExecContext(r.Context(), query, args...)
@@ -495,7 +522,7 @@ func (h *WorkspaceHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// privileged crews and stored secrets — if a single row in this log ever
 	// matters, it is that one.
 	changed := make([]string, 0, 4)
-	if req.PagesTheme != nil {
+	if req.PagesTheme != nil || req.PagesThemeChanges != nil {
 		changed = append(changed, "pages_theme")
 	}
 	if req.AppearanceDefault != nil {

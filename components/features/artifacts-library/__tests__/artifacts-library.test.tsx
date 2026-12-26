@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { useEffect, useImperativeHandle } from "react"
+import { useEffect, useImperativeHandle, useState } from "react"
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { toPageView, type PageView, type WirePage } from "@/hooks/use-pages"
 
@@ -120,6 +120,7 @@ vi.mock("../later", async importOriginal => {
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ArtifactsLibrary } from "../artifacts-library"
+import { filtersFromParams, filtersToParams, type LibraryFilters } from "../library-filter"
 import { fetchLater, later } from "../later"
 
 // Here already, as after a moment on the library; later.test.tsx covers the wait.
@@ -1105,4 +1106,48 @@ it("does not draw an artifact from /artifacts?item=<slug> that the move to its I
     expect(screen.queryByText("THE ARTIFACT")).toBeNull()
     expect(screen.getByLabelText("Loading artifact")).toBeInTheDocument()
   } finally { parts.detail = null }
+})
+
+// The route keeps the filters in the address, which answers after the key press.
+it("keeps what is typed in the search while the address answers late, and follows Back and Clear", () => {
+  const answers: (() => void)[] = []
+  let arrive = (_: string) => {}
+  function Late() {
+    const [address, setAddress] = useState("")
+    arrive = setAddress
+    return <ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} filters={filtersFromParams(new URLSearchParams(address))}
+      onFiltersChange={(next: LibraryFilters) => { answers.push(() => setAddress(filtersToParams(next).toString())) }} />
+  }
+  render(withQuery(<Late />))
+  const search = screen.getByLabelText("Search artifacts")
+  act(() => search.focus())
+  const type = (value: string) => fireEvent.change(search, { target: { value } })
+  type("P")
+  expect(search).toHaveValue("P")
+  type("")
+  type("Př")
+  for (const answer of answers) {
+    act(answer)
+    expect(search).toHaveValue("Př")
+  }
+  act(() => { window.dispatchEvent(new PopStateEvent("popstate")) })
+  act(() => arrive(""))
+  expect(search).toHaveValue("")
+  type("nothing has this name")
+  act(answers[3])
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }))
+  expect(search).toHaveValue("")
+})
+
+it("keeps the search typed a moment ago when a kind is chosen before the address answers", () => {
+  const asked: LibraryFilters[] = []
+  render(withQuery(<ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} filters={filtersFromParams(new URLSearchParams())} onFiltersChange={next => { asked.push(next) }} />))
+  const search = screen.getByLabelText("Search artifacts")
+  act(() => search.focus())
+  fireEvent.change(search, { target: { value: "p" } })
+  const kinds = screen.getByRole("group", { name: "Show kind" })
+  fireEvent.click(within(kinds).getAllByRole("button")[1])
+  expect(asked[1].kinds).toHaveLength(1)
+  expect(asked[1].q).toBe("p")
+  expect(search).toHaveValue("p")
 })

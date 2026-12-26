@@ -39,6 +39,7 @@ import { formatDurationMs } from "@/lib/activity-stream"
 import { apiFetch } from "@/lib/api-fetch"
 import { toast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
+import { fullLink } from "@/lib/public-address"
 
 import { CHANGE_ICON, SOURCE_ICON, type AgentResolver } from "./activity-feed-table"
 
@@ -256,7 +257,7 @@ function TextLink({ onClick, children }: { onClick: () => void; children: React.
 
 function copyLink(param: string, id: string) {
   if (typeof window === "undefined") return
-  const url = `${window.location.origin}/activity?${param}=${encodeURIComponent(id)}`
+  const url = fullLink(`/activity?${param}=${encodeURIComponent(id)}`)
   void navigator.clipboard?.writeText(url).then(
     () => toast.success("Link copied"),
     () => toast.error("Could not copy the link"),

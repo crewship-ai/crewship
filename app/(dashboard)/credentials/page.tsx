@@ -67,6 +67,7 @@ import { poolKeys, poolRequest, useProviderPools, type ProviderPool } from "@/ho
 import { useUserPreference } from "@/hooks/use-user-preference"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { Capability } from "@/lib/capabilities"
+import { useTypedText } from "@/hooks/use-typed-text"
 import { useAbilities } from "@/hooks/use-abilities"
 import { BindingApprovalHint } from "@/components/features/integrations/workspace-binding-approvals"
 import { useWorkspace } from "@/hooks/use-workspace"
@@ -97,6 +98,8 @@ import {
   hasExplicitVaultState,
   parseVaultUrl,
   resolveCrewTokens,
+  vaultSearch,
+  withVaultSearch,
   type ProvidersUrlState,
   type SecretTab,
   type VaultSpace,
@@ -180,15 +183,23 @@ export default function CredentialsPage() {
   const canBind = abilities.can("manage", "Credential")
 
   // ── The URL is the state ────────────────────────────────────────────────
-  const url = React.useMemo(() => parseVaultUrl(searchParams), [searchParams])
+  const address = React.useMemo(() => parseVaultUrl(searchParams), [searchParams])
+  const { text: searchText, write: writeSearch, field: searchField } = useTypedText<HTMLDivElement>(
+    vaultSearch(address),
+    buildVaultQuery(withVaultSearch(address, "")),
+    () => vaultSearch(parseVaultUrl(new URLSearchParams(window.location.search))),
+  )
+  // The address with the text in the search field, which may be ahead of it.
+  const url = React.useMemo(() => withVaultSearch(address, searchText), [address, searchText])
   const urlRef = React.useRef(url)
   urlRef.current = url
   const go = React.useCallback(
     (patch: Partial<VaultUrlState>, mode: "push" | "replace" = "replace") => {
       const next = { ...urlRef.current, ...patch }
+      writeSearch(vaultSearch(next), buildVaultQuery(withVaultSearch(next, "")))
       router[mode](`/credentials${buildVaultQuery(next)}`, { scroll: false })
     },
-    [router],
+    [router, writeSearch],
   )
   // A MEMBER following `?tab=providers` lands on Secrets and is told why.
   const providersDenied = url.space === "providers" && !canBind
@@ -910,6 +921,7 @@ export default function CredentialsPage() {
               <ProvidersPanel
                 filters={loginFilters}
                 onFiltersChange={setLoginFilters}
+                searchField={searchField}
                 viewCounts={providerViewCounts}
                 providers={loginProviders}
                 modes={loginModes}
@@ -925,6 +937,7 @@ export default function CredentialsPage() {
               <VaultPanel
                 filters={filters}
                 onFiltersChange={setFilters}
+                searchField={searchField}
                 viewCounts={viewCounts}
                 {...facets}
                 crews={crewFacet}

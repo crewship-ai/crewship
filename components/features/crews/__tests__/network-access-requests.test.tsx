@@ -105,3 +105,20 @@ describe("network access request card in a chat", () => {
     expect(container.querySelector("[data-testid=network-access-request]")).toBeNull()
   })
 })
+
+it("keeps a reason typed further while the first one was being sent", async () => {
+  apiFetch.mockReset()
+  renderCards([request()])
+  const routes = apiFetch.getMockImplementation()!
+  let answer!: (r: Response) => void
+  apiFetch.mockImplementation((url: unknown, init?: unknown) =>
+    String(url).includes("/feedback?") ? new Promise<Response>((resolve) => { answer = resolve }) : routes(url, init))
+  fireEvent.click(await screen.findByRole("button", { name: "Add a reason" }))
+  fireEvent.change(screen.getByLabelText("Reason for network access"), { target: { value: "Prices" } })
+  fireEvent.click(screen.getByRole("button", { name: "Send reason" }))
+  await waitFor(() => expect(answer).toBeDefined())
+  fireEvent.change(screen.getByLabelText("Reason for network access"), { target: { value: "Prices for the weekly report" } })
+  answer(json({}, 204))
+  await screen.findByText("Reason added for the approvers.")
+  expect(screen.getByLabelText("Reason for network access")).toHaveValue("Prices for the weekly report")
+})

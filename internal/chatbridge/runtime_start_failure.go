@@ -28,12 +28,14 @@ func runtimeStartCause(err error) string {
 		return ""
 	}
 	lower := strings.ToLower(err.Error())
+	late := strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout")
 	switch {
 	case strings.Contains(lower, "no such host"):
 		return "the server could not reach the container runtime (its host name does not resolve)"
 	case strings.Contains(lower, "cannot connect to the docker daemon"),
-		strings.Contains(lower, "docker.sock"),
-		strings.Contains(lower, "podman.sock"):
+		// A request that ran out of time names the socket too, in its address:
+		// the runtime was reached and did not answer.
+		!late && (strings.Contains(lower, "docker.sock") || strings.Contains(lower, "podman.sock")):
 		return "the server could not reach the container runtime socket"
 	case strings.Contains(lower, "connection refused"):
 		return "the container runtime refused the connection"
@@ -44,13 +46,11 @@ func runtimeStartCause(err error) string {
 	case strings.Contains(lower, "pull access denied"),
 		strings.Contains(lower, "manifest unknown"):
 		return "the container image could not be pulled"
-	case strings.Contains(lower, "pull") && (strings.Contains(lower, "timeout") || strings.Contains(lower, "timed out") || strings.Contains(lower, "deadline exceeded")):
+	case strings.Contains(lower, "pull") && late:
 		// Before the generic timeout: a slow registry is not a runtime that
 		// does not answer.
 		return "the container image could not be pulled in time"
-	case strings.Contains(lower, "deadline exceeded"),
-		strings.Contains(lower, "timed out"),
-		strings.Contains(lower, "timeout"):
+	case late:
 		return "the container runtime did not answer in time"
 	}
 	return ""

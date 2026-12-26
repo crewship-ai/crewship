@@ -1,3 +1,4 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import * as React from "react"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -199,4 +200,20 @@ describe("ActivityPanel What section", () => {
     fireEvent.click(within(what).getByText("Issues"))
     expect(onFilters).toHaveBeenCalledWith(expect.objectContaining({ what: "issue", status: null }))
   })
+})
+
+it("Copy link of a run and of a change starts with the server's public address", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+  setPublicOrigin("https://crew.example.com")
+  try {
+    render(<Harness a={actions()} />)
+    const rows = screen.getAllByRole("listitem")
+    fireEvent.click(within(rows[1]).getAllByRole("button")[0])
+    fireEvent.click(await screen.findByRole("button", { name: "Copy link" }))
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("https://crew.example.com/activity?run=run_bad"))
+    fireEvent.click(within(rows[2]).getAllByRole("button")[0])
+    fireEvent.click(await within(rows[2]).findByRole("button", { name: "Copy link" }))
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("https://crew.example.com/activity?entry=e1"))
+  } finally { setPublicOrigin("") }
 })

@@ -395,6 +395,10 @@ func runStream(serverURL, wsToken, agentID, agentSlug, chatID, prompt string, qu
 	return streamEvents(ws, quiet, md, save)
 }
 
+func printBuildProgress(content string) {
+	fmt.Fprintf(os.Stderr, "%s[building]%s %s\n", cli.Dim, cli.Reset, sanitizeTerminal(content))
+}
+
 func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool, md *cli.MarkdownRenderer, save *cli.AtomicFile, maxTurns int, targets ...map[string]any) error {
 	ws, err := cli.NewWSClient(serverURL, wsToken)
 	if err != nil {
@@ -444,7 +448,11 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 	// silent success. The collect loop is shared with routine iterate
 	// (collectAgentStream, #998); timeout 0 = block until the server closes
 	// the stream, the historical interactive behaviour.
-	res := collectAgentStream(src, 0, stop)
+	var onBuild func(string)
+	if !quiet {
+		onBuild = printBuildProgress
+	}
+	res := collectAgentStreamWithProgress(src, 0, onBuild, stop)
 	if !res.Cancelled && (res.StopEndedUnconfirmed || stop.endedUnconfirmed()) {
 		// The run is over, but the server never confirmed that the stop
 		// ended it (an older server). Its output is printed; the outcome is
@@ -752,7 +760,7 @@ func streamEvents(ws chatEventSource, quiet bool, md *cli.MarkdownRenderer, save
 				return joinErrs(fmt.Errorf("environment build failed to start: %s", notice))
 			}
 			if !quiet {
-				fmt.Fprintf(os.Stderr, "%s[building]%s %s\n", cli.Dim, cli.Reset, sanitizeTerminal(event.Content))
+				printBuildProgress(event.Content)
 			}
 		case "text":
 			emitText(event.Content)

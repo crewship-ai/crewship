@@ -463,7 +463,8 @@ workspace, since they need not belong to one; anyone else still needs
 `instance_admin_source` (`env` or `role`),
 `suspended_at`, `suspended_reason` and `setup_link_expires_at` per person, and
 `owners` per workspace. `GET /api/auth/session` returns `is_instance_admin`
-for the signed-in user.
+for the signed-in user, and `public_url`: the origin of
+`CREWSHIP_PUBLIC_URL`, or an empty string when it is not set.
 
 Every write below adds a row to the instance audit (`instance.*` actions). It
 has no workspace of its own, so the record of a deleted workspace or erased

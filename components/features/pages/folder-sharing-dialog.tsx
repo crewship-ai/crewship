@@ -179,8 +179,10 @@ export function FolderSharingDialog({ workspaceId, open, onOpenChange, folder, m
     if (!addable) return
     await write(async () => {
       await set.mutateAsync({ subjectType: kind, subjectId: trimmedRef, canWrite: level === "edit" })
-      // Only the reference clears, and only on a success (#1563 rule 3).
+      // Cleared only on a success (#1563 rule 3). "Can edit" was chosen for
+      // this one: the next entry starts from the least again.
       setReference("")
+      setNewLevel("view")
     }, "The permission could not be added.")
   }
 
@@ -317,7 +319,9 @@ export function FolderSharingDialog({ workspaceId, open, onOpenChange, folder, m
               className="flex flex-col gap-2 rounded-md border border-border/50 p-2.5"
               aria-label="Add a person or a crew"
             >
-              <div className="flex flex-wrap items-center gap-2">
+              {/* Locked while it is written: nothing typed is lost, and no
+                  half of this entry is left to be added with the next one. */}
+              <fieldset disabled={set.isPending} className="flex min-w-0 flex-wrap items-center gap-2">
                 <label className="sr-only" htmlFor={kindId}>
                   Subject kind
                 </label>
@@ -351,7 +355,7 @@ export function FolderSharingDialog({ workspaceId, open, onOpenChange, folder, m
                   {set.isPending ? <Spinner className="h-3 w-3" /> : <Plus className="h-3 w-3" aria-hidden />}
                   Add
                 </Button>
-              </div>
+              </fieldset>
             </form>
           </div>
         )}

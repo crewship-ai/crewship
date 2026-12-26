@@ -15,14 +15,21 @@ import CredentialsPage from "../page"
 const nav = vi.hoisted(() => {
   let search = ""
   const listeners = new Set<() => void>()
+  // Next answers a navigation after the key press; `late` holds the answers back.
+  let late: (() => void)[] | null = null
   const set = (url: string) => {
+    if (late) { late.push(() => apply(url)); return }
+    apply(url)
+  }
+  const apply = (url: string) => {
     const i = url.indexOf("?")
     search = i === -1 ? "" : url.slice(i + 1)
     listeners.forEach((l) => l())
   }
   return {
     get search() { return search },
-    reset(q = "") { search = q },
+    reset(q = "") { search = q; late = null },
+    hold() { return (late = []) },
     subscribe(l: () => void) { listeners.add(l); return () => listeners.delete(l) },
     push: vi.fn((url: string) => set(url)),
     replace: vi.fn((url: string) => set(url)),
@@ -737,5 +744,30 @@ describe("the header (Harbor 4)", () => {
     const btn = screen.getByRole("button", { name: "Command line" })
     expect(btn.querySelector("svg.lucide-terminal")).not.toBeNull()
     expect(btn.querySelector("svg.lucide-square-terminal")).toBeNull()
+  })
+})
+
+describe("the search field while the address answers late", () => {
+  it.each([
+    ["Secrets", "", "Search secrets", /^Needs attention/, "view=attention"],
+    ["AI providers", "space=providers", "Search AI provider accounts", /^My accounts/, "view=mine"],
+  ])("%s keeps the typed text, also when a view is chosen at once", async (_name, start, label, view, asked) => {
+    nav.reset(start)
+    routeApi({ credentials: [makeCredential()] })
+    renderPage()
+    const field = await screen.findByLabelText(label)
+    act(() => field.focus())
+    const answers = nav.hold()
+    fireEvent.change(field, { target: { value: "p" } })
+    expect(field).toHaveValue("p")
+    fireEvent.change(field, { target: { value: "př" } })
+    act(answers[0])
+    expect(field).toHaveValue("př")
+    const panel = field.closest('[data-slot="secondary-panel"]') as HTMLElement
+    fireEvent.click(within(panel).getAllByRole("button", { name: view })[0])
+    expect(nav.replace.mock.lastCall![0]).toContain(asked)
+    expect(new URLSearchParams(String(nav.replace.mock.lastCall![0]).split("?")[1]).get("q")).toBe("př")
+    act(answers[2])
+    expect(screen.getByLabelText(label)).toHaveValue("př")
   })
 })

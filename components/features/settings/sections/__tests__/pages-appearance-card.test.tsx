@@ -19,8 +19,8 @@ it("reads workspace colors and saves only the palette through the workspace API"
  await waitFor(() => expect(refresh).toHaveBeenCalledOnce())
  expect(api.mock.calls[0][0]).toBe("/api/v1/workspaces/ws1?workspace_id=ws1")
  const body = JSON.parse(api.mock.calls[0][1].body)
- expect(Object.keys(body)).toEqual(["pages_theme"])
- expect(body.pages_theme.accent).toBe("#ff6000")
+ // The other five stay out: somebody else may have changed them since.
+ expect(body).toEqual({ pages_theme_changes: { accent: "#ff6000" } })
 })
 
 it("keeps an unsuccessful draft and blocks invalid color values", async () => {
@@ -84,7 +84,7 @@ it("sets the whole draft from a preset, marks it, and falls back to Custom on an
  fireEvent.click(screen.getByRole("radio", { name: "Midnight" }))
  fireEvent.click(screen.getByRole("button", { name: /^save$/i }))
  await waitFor(() => expect(refresh).toHaveBeenCalledOnce())
- expect(JSON.parse(api.mock.calls[0][1].body)).toEqual({ pages_theme: { accent: "#6ea8ff", background: "#0b1220", surface: "#141e33", text: "#e6edf7", muted: "#9fb0c8", border: "#27344f" } })
+ expect(JSON.parse(api.mock.calls[0][1].body)).toEqual({ pages_theme_changes: { accent: "#6ea8ff", background: "#0b1220", surface: "#141e33", text: "#e6edf7", muted: "#9fb0c8", border: "#27344f" } })
 })
 
 it("resets a custom palette to the Crewship default by saving an empty one", async () => {

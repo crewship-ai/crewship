@@ -1,3 +1,4 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { RoutineActionsMenu, duplicateDraftDocument } from "../routine-actions-menu"
@@ -126,4 +127,16 @@ it("checks the routine after losing the DELETE response without repeating it", a
   expect(h.fetcher.mock.calls).toEqual([[url, { method: "DELETE" }], [url, { method: "GET", cache: "no-store" }]])
   expect(toast.info).toHaveBeenCalledOnce()
   expect(toast.success).not.toHaveBeenCalled()
+})
+
+it("Copy link starts with the server's public address", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+  setPublicOrigin("https://crew.example.com")
+  try {
+    render(<RoutineActionsMenu routine={routine} workspaceId="ws" onChanged={vi.fn()} />)
+    openMenu()
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://crew.example.com/routines?slug=weekly-scan"))
+  } finally { setPublicOrigin("") }
 })

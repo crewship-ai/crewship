@@ -42,6 +42,7 @@ import { ArtifactDesignSystemPreview } from "@/components/features/artifacts/des
 import { hasDesignSystemFile } from "@/components/features/artifacts/design-system/manifest"
 import { LibraryPinNotice, usePinnedLibrary } from "@/components/features/artifacts-library/kinds/design/library-publication"
 import { pinnedSlideTheme, withPinnedTheme } from "@/components/features/artifacts/design-system/pinned-theme"
+import { fullLink } from "@/lib/public-address"
 import { isValidAnchorSelector, screenLabel, screenLabels } from "./element-select"
 
 export type ArtifactViewerVariant = "pane" | "fullscreen" | "library"
@@ -171,7 +172,8 @@ function ViewerState({ icon: Icon, title, text, action, children }: { icon: type
 function NoAccess({ slug }: { slug: string }) {
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle")
   const request = async () => {
-    const link = typeof window === "undefined" ? "" : window.location.href
+    const { pathname, search, hash } = window.location
+    const link = fullLink(pathname + search + hash)
     try {
       await navigator.clipboard.writeText(`Could you give me access to the artifact ${slug}? ${link}`.trim())
       setCopied("copied")

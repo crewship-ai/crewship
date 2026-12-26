@@ -75,7 +75,8 @@ export function CommentsTab({ workspaceId, context }: { workspaceId: string; con
       // Only now: a cut off answer is tried again as the same comment.
       retryKey.current.done()
       setComments((prev) => [...(prev ?? []), created])
-      setDraft("")
+      // The next comment may already be typed.
+      setDraft((now) => (now === draft ? "" : now))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {

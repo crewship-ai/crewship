@@ -1,0 +1,1 @@
+- **Editing a secret's details no longer overwrites somebody else's change.** If a field you edit changed since the page was opened, nothing is saved: your text stays, the page shows what the field holds now, also while you are still typing, and saving replaces it.

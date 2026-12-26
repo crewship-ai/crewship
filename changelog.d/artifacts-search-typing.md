@@ -1,0 +1,1 @@
+- **Letters typed in the Artifacts and Vault search stay as typed.** A letter made from more than one key, such as ř typed with a dead key, came out as two characters in Firefox and Safari. A filter chosen right after typing also keeps the search text.
