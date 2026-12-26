@@ -506,9 +506,23 @@ func seedShowcaseApp(ctx context.Context, client *cli.Client, out io.Writer, ite
 
 // seedShowcaseShare lets the whole workspace read an App this run created. A
 // refusal of either step leaves the App private to its owner and fails nothing:
-// a shared version alone opens it to nobody.
+// a shared version alone opens it to nobody, and one that would is not shared here.
 func seedShowcaseShare(client *cli.Client, out io.Writer, slug, base string, version int) {
-	_, _, err := seedShowcasePost(client, base+"/artifact/share", map[string]int{"base_version": version, "version": version})
+	raw, _, err := seedShowcasePost(client, base+"/artifact/share", map[string]any{"base_version": version, "version": version, "dry_run": true})
+	var review artifactShareReview
+	if err == nil {
+		err = json.Unmarshal(raw, &review)
+	}
+	if err == nil && (!review.opensNothing() || len(review.PublicLinks)+len(review.ClientLinks) > 0) {
+		err = errors.New("somebody else could open it already")
+	}
+	if err == nil {
+		body := map[string]any{"base_version": version, "version": version}
+		if review.EndsPrivate {
+			body["confirm"], body["review_token"] = true, review.ReviewToken
+		}
+		_, _, err = seedShowcasePost(client, base+"/artifact/share", body)
+	}
 	if err == nil {
 		err = teamSeedJSON(client, "PUT", base+"/grants", pageGrantWriteBody{SubjectType: "workspace", Level: "read"}, nil)
 	}

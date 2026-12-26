@@ -170,6 +170,7 @@ describe("Slides in the artifact frame", () => {
 
   it("lists a version's attached files before sharing it from History", async () => {
     const list = vi.spyOn(projectClient, "fetchShareContents").mockResolvedValue({ live: false, notPictures: [], files: [{ path: "notes.pdf", sha256: "a".repeat(64), size: 5, media_type: "application/pdf", inline: true }] })
+    vi.spyOn(projectClient, "previewArtifactShare").mockResolvedValue({ endsPrivate: false, version: 2, latestVersion: 2, subjects: [], withheldCrews: false, withheldCanEdit: false, folder: "", folderAgents: "none", publicLinks: [], clientLinks: [], reviewToken: "" })
     render(<QueryClientProvider client={new QueryClient()}><ProjectVersionHistoryInFrame /></QueryClientProvider>)
     fireEvent.click(await screen.findByRole("button", { name: "Share…" }))
     expect(screen.getByRole("button", { name: "Share v2" })).toBeDisabled()

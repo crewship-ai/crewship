@@ -1,0 +1,1 @@
+- **Restore this text in a Design no longer loses the text.** When two people changed one text and you restored yours right after opening the page, before the canvas had loaded, the text could disappear together with its notice. The button now waits for the canvas and says so, and the notice stays until the text is confirmed on the canvas.

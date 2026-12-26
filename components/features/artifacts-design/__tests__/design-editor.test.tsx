@@ -9,13 +9,13 @@ import { setArtifactDraftStore } from "@/lib/artifact-drafts"
 import { LocalDraftReadRevoked } from "@/lib/local-draft-seal"
 import * as Y from "yjs"
 import { DesignEditor } from "../design-editor"
-import { designNodes, upsertDesignNode } from "../design-document"
+import { designNodes, restoreDesignConflict, upsertDesignNode, type DesignConflict } from "../design-document"
 const copying=vi.hoisted(()=>({send:vi.fn(),real:false}))
 vi.mock("@/lib/api-fetch",async()=>{
  const actual=await vi.importActual<typeof import("@/lib/api-fetch")>("@/lib/api-fetch")
  return {...actual,apiFetch:(...args:Parameters<typeof actual.apiFetch>)=>copying.real?actual.apiFetch(...args):copying.send(...args)}
 })
-const state = vi.hoisted(() => ({ comments: [] as unknown[], peerSelection: "" as string, setSelection: vi.fn(), canShare: true, editable: true, doc: null as Y.Doc | null, pageId: "old-private-page", user: false, peerColor: "#2563eb", saveError: null as (Error & { status?: number }) | null, restoreError: null as (Error & { status?: number }) | null, conflicts: [] as unknown[], dismiss: vi.fn(), dirty: false, unsynced: false, readRevoked: false, everRead: true }))
+const state = vi.hoisted(() => ({ synced: true, arrived: true, restoreResult: "restored" as "restored" | "waiting" | "unconfirmed", live: "connected" as string, comments: [] as unknown[], peerSelection: "" as string, setSelection: vi.fn(), canShare: true, editable: true, doc: null as Y.Doc | null, pageId: "old-private-page", user: false, peerColor: "#2563eb", saveError: null as (Error & { status?: number }) | null, restoreError: null as (Error & { status?: number }) | null, conflicts: [] as unknown[], dismiss: vi.fn(), dirty: false, unsynced: false, readRevoked: false, everRead: true }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => state.user ? { data: { user: { id: "same-user" } } } : null }))
 vi.mock("@/hooks/use-artifact-agent-dispatch", () => ({ useArtifactAgentDispatch: () => ({ ready: false, dispatch: vi.fn() }) }))
 vi.mock("../use-design", () => ({ useDesign: (_workspaceId: string, _slug: string, selectedVersion?: number) => {
@@ -24,11 +24,11 @@ vi.mock("../use-design", () => ({ useDesign: (_workspaceId: string, _slug: strin
   query: { data: { page_id: state.pageId, can_edit: state.editable, can_share: state.canShare, can_comment: state.editable, latest_version: 1, comments: [] }, isError: false },
   comments: { data: { comments: state.comments }, isError: false },
   versions: { data: { versions: [{ version: 1 }], shared_version: 1 }, isError: false },
-  doc: state.doc, nodes: designNodes(state.doc!), peers: [{ clientId: 2, name: "Marie", color: state.peerColor, cursor: { x: 12, y: 24 }, ...(state.peerSelection ? { selection: state.peerSelection.split(",") } : {}) }], setSelection: state.setSelection, connection: "connected", editable: state.editable && !selectedVersion, dirty: state.dirty, unsynced: state.unsynced, draftError: false,
-  save: { ...mutation, error: state.saveError }, restore: { ...mutation, error: state.restoreError }, share: mutation, comment: mutation, connectAgent: mutation, setCursor: vi.fn(), conflicts: state.conflicts, dismissConflict: state.dismiss, readRevoked: state.readRevoked, everRead: state.everRead,
+  doc: state.doc, nodes: designNodes(state.doc!), peers: [{ clientId: 2, name: "Marie", color: state.peerColor, cursor: { x: 12, y: 24 }, ...(state.peerSelection ? { selection: state.peerSelection.split(",") } : {}) }], setSelection: state.setSelection, connection: state.live, editable: state.editable && !selectedVersion && state.live !== "rejected", dirty: state.dirty, unsynced: state.unsynced, draftError: false,
+  save: { ...mutation, error: state.saveError }, restore: { ...mutation, error: state.restoreError }, share: mutation, comment: mutation, connectAgent: mutation, setCursor: vi.fn(), conflicts: state.conflicts, synced: state.synced, arrived: state.arrived, restoreConflict: async (conflict: DesignConflict) => { if (state.restoreResult === "restored") { restoreDesignConflict(state.doc!, conflict, true); state.dismiss(conflict) } return state.restoreResult }, dismissConflict: state.dismiss, readRevoked: state.readRevoked, everRead: state.everRead,
  }
 } }))
-beforeEach(() => { state.comments = []; state.peerSelection = ""; state.setSelection.mockReset(); copying.real=false;copying.send.mockReset(); vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true"); state.editable = true; state.canShare = true; state.pageId = "old-private-page"; state.user = false; state.peerColor = "#2563eb"; state.conflicts = []; state.dismiss.mockReset(); state.dirty = false; state.unsynced = false; state.saveError = null; state.restoreError = null; state.readRevoked = false; state.everRead = true; state.doc = new Y.Doc() })
+beforeEach(() => { state.synced = true; state.arrived = true; state.restoreResult = "restored"; state.live = "connected"; state.comments = []; state.peerSelection = ""; state.setSelection.mockReset(); copying.real=false;copying.send.mockReset(); vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true"); state.editable = true; state.canShare = true; state.pageId = "old-private-page"; state.user = false; state.peerColor = "#2563eb"; state.conflicts = []; state.dismiss.mockReset(); state.dirty = false; state.unsynced = false; state.saveError = null; state.restoreError = null; state.readRevoked = false; state.everRead = true; state.doc = new Y.Doc() })
 afterEach(() => { cleanup(); state.doc?.destroy(); vi.unstubAllEnvs();vi.unstubAllGlobals() })
 describe("Design read refusal wording (#5144)", () => {
  it("tells someone who never read this Design that it is not available, not that access was removed", () => {
@@ -514,6 +514,77 @@ describe("Design conflict notice",()=>{
   expect(state.dismiss).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole("button",{name:"Dismiss"}))
   expect(state.dismiss).toHaveBeenCalledWith(state.conflicts[0])
+ })
+ it("does not call a canvas empty, or copy it to a new Design, before it arrived",()=>{
+  state.user=true
+  state.saveError=Object.assign(new Error("full"),{status:413})
+  state.arrived=false
+  const view=render(<DesignEditor workspaceId="workspace" slug="shop"/>)
+  const copy=()=>screen.getByRole("button",{name:"Continue in a new Design"})
+  expect(copy()).toBeDisabled()
+  expect(screen.getAllByText("The canvas is loading.").length).toBeGreaterThan(0)
+  expect(screen.queryByText("Add a screen to start designing.")).not.toBeInTheDocument()
+  expect(screen.getByText(/You can continue in a new Design when it is here/)).toBeInTheDocument()
+  // Storage is full: this connection does not come back by itself.
+  state.live="quota"
+  state.conflicts=[conflict("theirs")];state.synced=false
+  view.rerender(<DesignEditor workspaceId="workspace" slug="shop"/>)
+  expect(copy()).toBeDisabled()
+  expect(screen.getByText(/closed before the canvas arrived.*Reload the page to load it/)).toBeInTheDocument()
+  expect(screen.getByText("The canvas stopped syncing. Reload the page to restore this text.")).toBeInTheDocument()
+  state.conflicts=[]
+  // Once it arrived, losing the connection does not take the canvas away.
+  state.arrived=true;state.synced=false;state.live="offline"
+  view.rerender(<DesignEditor workspaceId="workspace" slug="shop"/>)
+  expect(copy()).toBeEnabled()
+  expect(screen.getAllByText("Add a screen to start designing.").length).toBeGreaterThan(0)
+ })
+ it("keeps what one notice said when the notice above it ends",async()=>{
+  const lower={...conflict("theirs"),id:"other",name:"Other"}
+  state.conflicts=[conflict("theirs"),lower]
+  state.restoreResult="unconfirmed"
+  const view=render(<DesignEditor workspaceId="workspace" slug="shop"/>)
+  fireEvent.click(screen.getAllByRole("button",{name:"Restore this text"})[1])
+  await waitFor(()=>expect(screen.getAllByRole("alert")[1]).toHaveTextContent("couldn’t confirm"))
+  expect(screen.getAllByRole("alert")[0]).not.toHaveTextContent("couldn’t confirm")
+  state.conflicts=[lower]
+  view.rerender(<DesignEditor workspaceId="workspace" slug="shop"/>)
+  expect(screen.getByRole("alert")).toHaveTextContent("couldn’t confirm")
+ })
+ it("waits for the canvas before it offers a restore, and offers it once connected again",()=>{
+  state.conflicts=[conflict("theirs")]
+  state.synced=false
+  const view=render(<DesignEditor workspaceId="workspace" slug="shop"/>)
+  const button=()=>screen.getByRole("button",{name:"Restore this text"})
+  expect(button()).toBeDisabled()
+  expect(screen.getByRole("alert")).toHaveTextContent("The canvas is loading.")
+  expect(screen.getByRole("button",{name:"Copy text"})).toBeEnabled()
+  state.live="offline"
+  view.rerender(<DesignEditor workspaceId="workspace" slug="shop"/>)
+  expect(button()).toBeDisabled()
+  expect(screen.getByRole("alert")).toHaveTextContent("The canvas is not connected.")
+  state.live="connected";state.synced=true
+  view.rerender(<DesignEditor workspaceId="workspace" slug="shop"/>)
+  expect(button()).toBeEnabled()
+  expect(screen.getByRole("alert")).not.toHaveTextContent("The canvas is")
+ })
+ it.each(["quota","rejected"])("asks for a reload when syncing stopped for good (%s)",live=>{
+  state.conflicts=[conflict("theirs")]
+  state.live=live;state.synced=false
+  render(<DesignEditor workspaceId="workspace" slug="shop"/>)
+  expect(screen.getByRole("button",{name:"Restore this text"})).toBeDisabled()
+  expect(screen.getByText("The canvas stopped syncing. Reload the page to restore this text.")).toBeInTheDocument()
+  expect(screen.queryByText(/connected again/)).not.toBeInTheDocument()
+ })
+ it("keeps the notice and says so when the restored text could not be confirmed",async()=>{
+  state.conflicts=[conflict("theirs")]
+  state.restoreResult="unconfirmed"
+  render(<DesignEditor workspaceId="workspace" slug="shop"/>)
+  fireEvent.click(screen.getByRole("button",{name:"Restore this text"}))
+  await waitFor(()=>expect(screen.getByRole("alert")).toHaveTextContent("couldn’t confirm that the text is on the canvas"))
+  expect(screen.getByRole("alert")).toHaveTextContent("Můj text")
+  expect(screen.getByRole("button",{name:"Restore this text"})).toBeEnabled()
+  expect(state.dismiss).not.toHaveBeenCalled()
  })
  it("does not offer a restore to a person who can no longer edit",()=>{
   state.editable=false

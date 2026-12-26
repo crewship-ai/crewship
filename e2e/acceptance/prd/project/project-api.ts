@@ -185,8 +185,9 @@ export async function openProject(page: Page, workspaceId: string, slug: string)
 }
 
 export async function openHistory(page: Page) {
-  // History is a drawer tab of the Artifacts frame (#5132).
-  await page.getByRole("group", { name: "Artifact" }).getByRole("button", { name: "History", exact: true }).click()
+  // The artifact's menu holds it at every width; an App's header has no History button of its own.
+  await page.getByRole("group", { name: "Artifact" }).getByRole("button", { name: /, artifact menu$/ }).click()
+  await page.getByRole("menuitem", { name: "Version history", exact: true }).click()
   const history = page.getByRole("region", { name: "Version history" })
   await expect(history).toBeVisible()
   return history

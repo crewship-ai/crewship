@@ -503,8 +503,8 @@ export function ProjectVersionHistory({ data, workspaceId, slug, canWrite, setVi
   const fail = (error: { code?: string; message?: string }) => setNotice(error.code === "artifact_version_conflict" ? "This artifact changed meanwhile. Nothing was changed; check the latest version." : error.message || "That did not work. Nothing was changed.")
   const versions = data.versions.length ? [...data.versions].reverse() : [{ version: shown }]
   const shareEntry = (version: number) => confirmShare === version
-    ? <div className="basis-full"><ShareVersionConfirm key={version} workspaceId={workspaceId} slug={slug} version={version} pending={share.isPending} onCancel={() => setConfirmShare(null)}
-      onShare={() => share.mutate({ base_version: latest, version }, { onSuccess: result => { setConfirmShare(null); setNotice(`Shared v${result.shared_version}`) }, onError: error => { setConfirmShare(null); fail(error) } })} /></div>
+    ? <div className="basis-full"><ShareVersionConfirm key={version} workspaceId={workspaceId} slug={slug} base={latest} version={version} pending={share.isPending} stale={share.error?.code === "stale_review"} onCancel={() => { share.reset(); setConfirmShare(null) }}
+      onShare={body => share.mutate(body, { onSuccess: result => { setConfirmShare(null); setNotice(`Shared v${result.shared_version}`) }, onError: error => { if (error.code === "stale_review") return; setConfirmShare(null); fail(error) } })} /></div>
     : <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmShare(version)}>Share…</Button>
   return <ArtifactDrawerSection tab="history" label="History">
     <div className="grid content-start gap-2 p-3.5">

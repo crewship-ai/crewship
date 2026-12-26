@@ -131,11 +131,11 @@ test.describe("project", () => {
       await openProject(page, ws.id, slug)
       await openHistory(page)
       await historyRow(page, 1).getByRole("button", { name: "View" }).click()
-      await page.getByRole("button", { name: "Preview", exact: true }).click()
       await expect(preview(page).locator(HERO)).toHaveText(V1)
-      // The view slot's Share pins a version; the frame header's Share manages people.
-      await page.locator('[data-artifact-slot="view"]').getByRole("button", { name: "Share", exact: true }).click()
-      const shared = page.waitForResponse((r) => r.url().includes("/artifact/share") && r.request().method() === "POST")
+      // Share in the header also offers the version on screen; asking about it (dry_run) shares nothing yet.
+      await page.getByRole("group", { name: "Artifact" }).getByRole("button", { name: "Share", exact: true }).click()
+      await page.getByRole("region", { name: "Shared version" }).getByRole("button", { name: "Share v1…", exact: true }).click()
+      const shared = page.waitForResponse((r) => r.url().includes("/artifact/share") && r.request().method() === "POST" && !(r.request().postDataJSON() as { dry_run?: boolean }).dry_run)
       await page.getByRole("button", { name: "Share v1", exact: true }).click()
       const sharedRes = await shared
       expect(sharedRes.status(), await sharedRes.text()).toBe(200)
@@ -223,7 +223,6 @@ test.describe("project", () => {
       await expect(historyRow(page, 3)).toContainText("Restored from v1")
       await expect(historyRow(page, 2)).toBeVisible()
       await expect(historyRow(page, 1)).toBeVisible()
-      await page.getByRole("button", { name: "Preview", exact: true }).click()
       await expect(preview(page).locator(HERO)).toHaveText(V1)
       await page.screenshot({ path: test.info().outputPath("restored.png"), fullPage: true })
       const reloaded = await snapshot(request, ws.id, slug)
@@ -397,7 +396,6 @@ test.describe("project", () => {
         expect(newest?.restored_from).toBe(v1.latest_version)
         expect(heroOf(after)).toBe(heroOf(v1))
         await expect(historyRow(page, after.latest_version)).toContainText(`Restored from v${v1.latest_version}`)
-        await page.getByRole("button", { name: "Preview", exact: true }).click()
         await expect(preview(page).locator(HERO)).toHaveText(heroOf(v1) ?? V1)
         evidence.restore = { latest: after.latest_version, restored_from: newest?.restored_from, versions: after.versions.map((v) => v.version) }
         await page.screenshot({ path: test.info().outputPath("agent-restored.png"), fullPage: true })

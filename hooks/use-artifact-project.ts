@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient, type MutateOptions } from "@tanstack/react-query"
 import type { ArtifactOrigin } from "@/hooks/use-artifact-agent-dispatch"
+import type { ShareArtifactBody } from "@/components/features/chat/artifact-context/projects/client"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { apiFetch, tryRefresh } from "@/lib/api-fetch"
 import { getBearerToken } from "@/lib/server-base"
@@ -91,7 +92,7 @@ export function useArtifactProject(workspace: string, slug: string, version?: nu
    const data = await response.json().catch(() => null)
    if(!valid()||controller.signal.aborted)throw new Error("Project request retired.")
    if (!response.ok) {
-    const error=Object.assign(new Error(data?.code === "app_files_missing" ? data.error : response.status === 409 ? "This project changed. Your draft is preserved. Load the latest version before saving again." : response.status === 403 && writing ? "You do not have permission to save this change. Your draft remains in this browser." : data?.error ?? "Could not load the artifact project."), { status: response.status })
+    const error=Object.assign(new Error(data?.code === "app_files_missing" ? data.error : response.status === 409 ? "This project changed. Your draft is preserved. Load the latest version before saving again." : response.status === 403 && writing ? "You do not have permission to save this change. Your draft remains in this browser." : data?.error ?? "Could not load the artifact project."), { status: response.status, code: typeof data?.code === "string" ? data.code as string : undefined })
     throw error
    }
    if(!writing&&typeof data?.page_id==="string"){
@@ -123,7 +124,7 @@ export function useArtifactProject(workspace: string, slug: string, version?: nu
  },[client,keyText,refetch])
  const invalidate = () => { if(valid())void client.invalidateQueries({ queryKey: key }) }
  const restore = useScopedProjectMutation<{version:number;base_version:number}>(scope,valid,body=>request("/restore",body),invalidate)
- const share = useScopedProjectMutation<{version:number;base_version:number}>(scope,valid,body=>request("/share",body),()=>{
+ const share = useScopedProjectMutation<ShareArtifactBody>(scope,valid,body=>request("/share",body),()=>{
   if (!valid()) return
   invalidate()
   void client.invalidateQueries({ queryKey: ["pages", workspace] })

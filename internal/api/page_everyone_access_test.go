@@ -418,7 +418,10 @@ func TestEveryoneGrantGivesAnAgentRunNothing(t *testing.T) {
 	if got := human(http.MethodPost, "/api/v1/pages/artifacts", body, router.pages.CreateArtifactProject); got.Code != 201 {
 		t.Fatalf("create: %d %s", got.Code, got.Body)
 	}
-	if got := human(http.MethodPost, "/api/v1/pages/everyone-project/artifact/share", `{"base_version":1,"version":1}`, router.pages.ShareArtifactProject); got.Code != 200 {
+	share := func(body string) *httptest.ResponseRecorder {
+		return human(http.MethodPost, "/api/v1/pages/everyone-project/artifact/share", body, router.pages.ShareArtifactProject)
+	}
+	if got := share(readArtifactShare(`{"base_version":1,"version":1}`, share)); got.Code != 200 {
 		t.Fatalf("share: %d %s", got.Code, got.Body)
 	}
 	// The run holds a real mandate on another Project, so a refusal below is about

@@ -1,3 +1,5 @@
+import { observeServer } from "./server-back"
+
 /** Client availability fence, never a substitute for server authorization. */
 let workspaceId: string | null = null
 let sessionId: string | null = null
@@ -121,13 +123,13 @@ function fencedResponse(response: Response, captured: number, abort: AbortContro
  * already admitted by the server cannot be undone by this client boundary. */
 export async function workspaceFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const captured = captureWorkspaceRequest(input, init)
-  if (captured === null) return fetch(input, init)
-  const controller = new AbortController()
   const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+  if (captured === null) return observeServer(() => fetch(input, init), callerSignal)
+  const controller = new AbortController()
   const signal = callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal
   const finish = track(controller)
   try {
-    const response = await fetch(input, {...init, signal})
+    const response = await observeServer(() => fetch(input, {...init, signal}), signal)
     assertWorkspaceRequest(captured)
     return fencedResponse(response, captured, controller)
   } catch (error) { assertWorkspaceRequest(captured); throw error }

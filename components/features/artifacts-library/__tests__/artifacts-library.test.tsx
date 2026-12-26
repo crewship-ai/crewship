@@ -111,17 +111,19 @@ vi.mock("../sharing/bulk-actions", () => ({
 }))
 
 // A test may put a part whose code has not arrived in place of the real one.
-const parts = vi.hoisted(() => ({ detail: null as React.ComponentType<object> | null, dialog: null as React.ComponentType<object> | null }))
+const parts = vi.hoisted(() => ({ detail: null as React.ComponentType<object> | null, dialog: null as React.ComponentType<object> | null, share: null as React.ComponentType<object> | null, folder: null as React.ComponentType<object> | null }))
 vi.mock("../later", async importOriginal => {
   const real = await importOriginal<typeof import("../later")>()
-  const either = (name: "detail" | "dialog", Real: React.ComponentType<object>) => (props: object) => { const Part = parts[name] ?? Real; return <Part {...props} /> }
-  return { ...real, LaterArtifactDetail: either("detail", real.LaterArtifactDetail as unknown as React.ComponentType<object>), LaterNewArtifactDialog: either("dialog", real.LaterNewArtifactDialog as unknown as React.ComponentType<object>) }
+  const either = (name: keyof typeof parts, Real: React.ComponentType<object>) => (props: object) => { const Part = parts[name] ?? Real; return <Part {...props} /> }
+  return { ...real, LaterArtifactDetail: either("detail", real.LaterArtifactDetail as unknown as React.ComponentType<object>), LaterNewArtifactDialog: either("dialog", real.LaterNewArtifactDialog as unknown as React.ComponentType<object>),
+    LaterShareDialog: either("share", real.LaterShareDialog as unknown as React.ComponentType<object>), LaterFolderSettingsDialog: either("folder", real.LaterFolderSettingsDialog as unknown as React.ComponentType<object>) }
 })
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ArtifactsLibrary } from "../artifacts-library"
 import { filtersFromParams, filtersToParams, type LibraryFilters } from "../library-filter"
 import { fetchLater, later } from "../later"
+import { toast } from "@/lib/toast"
 
 // Here already, as after a moment on the library; later.test.tsx covers the wait.
 beforeAll(async () => { await fetchLater() })
@@ -1068,6 +1070,33 @@ it("says that a New dialog is loading while its code is on its way", () => {
     newFrom("New App")
     expect(screen.getByText("Loading…").getAttribute("role")).toBe("status")
   } finally { parts.dialog = null }
+})
+
+it.each(["share", "folder"] as const)("says that the %s dialog is loading and when it did not arrive, keeps the focus on its button, and opens it the next time", async name => {
+  let fail!: (error: Error) => void
+  const Dialog = () => <div role="dialog" />
+  const load = vi.fn<() => Promise<React.ComponentType>>().mockImplementationOnce(() => new Promise((_, no) => { fail = no })).mockResolvedValue(Dialog)
+  parts[name] = later(load)
+  const said = vi.spyOn(toast, "error").mockImplementation(() => "")
+  try {
+    if (name === "folder") {
+      state.folders = [{ id: "f1", slug: "sales", name: "Sales", pageCount: 1 }]
+      state.pages = [wire({ slug: "site", id: "page-site", name: "Pricing site", artifact_kind: "project", folder: "sales" } as Partial<WirePage>)]
+    }
+    renderLibrary()
+    if (name === "folder") fireEvent.click(screen.getByRole("button", { name: /^Sales/ }))
+    else { asList(); fireEvent.click(screen.getByRole("button", { name: /^Pricing site/ })) }
+    const button = screen.getByRole("button", { name: name === "folder" ? "Folder settings" : "Share" })
+    button.focus()
+    fireEvent.click(button)
+    expect(screen.getByText("Loading…").getAttribute("role")).toBe("status")
+    await act(async () => fail(new Error("offline")))
+    expect(screen.queryByText("Loading…")).toBeNull()
+    expect(said).toHaveBeenCalledWith(`${name === "folder" ? "Folder settings" : "Share"} could not be opened. Reload the page and try again.`)
+    expect(document.activeElement).toBe(button)
+    fireEvent.click(button)
+    expect(await screen.findByRole("dialog")).toBeTruthy()
+  } finally { parts[name] = null; said.mockRestore() }
 })
 
 it("marks what an agent created, an App or a Craft file, and filters it in the panel", () => {

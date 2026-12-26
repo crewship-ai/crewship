@@ -29,6 +29,8 @@ export interface DesignTracking {
  pending?: (baseline: Uint8Array | null) => void
  /** Texts a merge dropped. */
  conflicts?: (found: DesignConflict[]) => void
+ /** Whether the document holds the canvas this connection received from the server. */
+ synced?: (synced: boolean) => void
 }
 type Waiter = { resolve: () => void; reject: (error: Error) => void }
 
@@ -126,6 +128,14 @@ export class DesignProvider {
   this.connect()
  }
  get ready() { return this.connected && this.acknowledged }
+ // An open socket has delivered nothing yet, and an update may come before the canvas it builds on.
+ private received = false
+ get synced() { return this.connected && this.received }
+ private setReceived(received: boolean) {
+  if (this.received === received) return
+  this.received = received
+  this.tracking.synced?.(received)
+ }
  private flushUpdates() {
   clearTimeout(this.updateTimer)
   this.updateTimer = undefined
@@ -319,13 +329,14 @@ export class DesignProvider {
       this.acknowledged = true
       if (subtype === sync.messageYjsSyncStep2) {
        const reply = this.requests.shift()
-       if (reply) this.confirmThrough(reply.seq)
+       if (reply) { this.confirmThrough(reply.seq); this.setReceived(true) }
        if (reply?.waiter) { this.waiters.delete(reply.waiter); reply.waiter.resolve() }
       }
      }
     } else if (type === 1) applyAwarenessUpdate(this.awareness, decoding.readVarUint8Array(decoder), REMOTE)
    } catch {
     this.connected = false
+    this.setReceived(false)
     this.status("offline")
     socket.close(1002, "Invalid collaboration frame")
    }
@@ -338,6 +349,7 @@ export class DesignProvider {
    this.rejectWaiters(event.code===4009?"Workspace storage is full. Your private draft is retained.":"Canvas reconnected before the version was saved. Save again after reconnecting.",event.code===4009?413:undefined)
    this.connected = false
    this.acknowledged = false
+   this.setReceived(false)
    removeAwarenessStates(this.awareness, [...this.awareness.getStates().keys()].filter(id => id !== this.doc.clientID), REMOTE)
    if (this.stopped) return
    if(event.code === 4009) {
@@ -370,6 +382,7 @@ export class DesignProvider {
   this.socket = null
   this.connected = false
   this.acknowledged = false
+  this.setReceived(false)
   previous.close()
   this.connect()
  }

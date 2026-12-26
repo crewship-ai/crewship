@@ -2068,6 +2068,14 @@ describe('a Sheet calculated before anyone asked',()=>{
   let told=false;for(let i=0;i<200;i++){await settle(200);told||=notice()==='dropped'}
   expect(client.read.mock.calls.length,'the Sheet opened again').toBeGreaterThan(1);expect(told).toBe(false)
  })
+ it('outside a chat, does not call somebody a viewer when their right could not be checked',async()=>{
+  network.mockImplementation(async()=>new Response(JSON.stringify({enabled:false,can_edit:false}),{status:200}))
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>(async()=>({state:'pending',version:'3',canEdit:false,confirmed:false,canRetry:false,canConfirm:false,message:'Calculating this Sheet. You can edit it when that is done.'}))
+  await mount('xlsx',undefined,undefined,undefined,undefined,{},false);await settle(500)
+  act(()=>(seen.at(-1) as unknown as {onEditAttempt(kind:'pointer'|'key'):void}).onEditAttempt('pointer'));await settle(200)
+  expect(network.mock.calls.some(call=>String((call as unknown[])[0]).includes('/craft/availability'))).toBe(true)
+  expect(document.querySelector('[data-take-over-notice]')?.getAttribute('data-take-over-notice')).not.toBe('viewer')
+ })
  it('stays open when it already shows that version',async()=>{
   calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue({...current,version:'3'})
   await mount('xlsx',document.createElement('div'),'chat-1');await settle(20000)

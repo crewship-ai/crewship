@@ -59,6 +59,9 @@ func rbacMarkers(body string) string {
 
 func (m *rbacMatrix) do(user, method, path, body string) *httptest.ResponseRecorder {
 	m.f.t.Helper()
+	if method == "POST" && strings.HasSuffix(path, "/artifact/share") {
+		body = readArtifactShare(body, func(ask string) *httptest.ResponseRecorder { return m.do(user, method, path, ask) })
+	}
 	sep := "?"
 	if strings.Contains(path, "?") {
 		sep = "&"

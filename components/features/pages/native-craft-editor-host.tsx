@@ -73,6 +73,7 @@ import {conflictCells,putBack,readConflictCells,readConflictValues,cellKey,Sheet
 import {SheetRefusedSaveDialog} from "./sheet-refused-save-dialog"
 import {SheetConflictCompare,SheetConflictNotice,type ConflictComparison} from "./sheet-conflict-compare"
 import type {NativeExecuteCommand} from "@/lib/mooring/native-editor-port"
+import {watchServerBack} from "@/lib/server-back"
 
 /** How long an agent's new sheet or chart waits for a save of the person's to finish. */
 const STRUCTURE_SETTLE_MS=10_000
@@ -1654,6 +1655,16 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    setNetworkDown(false);current?.coordinator?.setOffline(false);if(!offlineHold)editingAtLoss=undefined;reconcile.current();checkOnReturn()
    if(offlineHold&&!dead&&!authSuspended&&!readOpening&&metadataRetry!==undefined){clearTimeout(metadataRetry);metadataRetry=undefined;metadataDelay=METADATA_RETRY_MS;networkRetired=false;void reopenReadOnly().catch(retryMetadata)}
   }
+  // The server went and came back while the browser stayed online. What waits for its next retry goes now: the question
+  // whether an unconfirmed save landed, or the new admission of a closed connection. Both are the retry itself, only
+  // sooner, so the server decides about the access and the save as before and nothing is sent again.
+  const saveUnknown=()=>{const r=current;return Boolean(r&&live(r)&&r.writable&&r.phase?.phase==='uncertain')}
+  const admissionWaits=()=>metadataOnly&&networkRetired&&metadataRetry!==undefined&&!readOpening
+  const usableHost=()=>!closed&&!dead&&!authSuspended
+  const unwatchSave=watchServerBack({waiting:()=>usableHost()&&saveUnknown(),ask:()=>reconcile.current()})
+  const unwatchAdmission=watchServerBack({maxGapMs:METADATA_RETRY_MAX_MS,waiting:()=>usableHost()&&admissionWaits(),ask:()=>{
+   clearTimeout(metadataRetry);metadataRetry=undefined;networkRetired=false;void reopenReadOnly().catch(retryMetadata)
+  }})
   // D12: offline, nothing can be saved: what is unsaved is written to this browser at once.
   // D14: whether this tab was editing is noted now, before a lapsed lease can end the writing first.
   // G: a realtime Sheet goes read only at the browser's offline event, not only once the stream or the next
@@ -1998,7 +2009,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // Retire the failed admission first, or its stalled read would hold the slot.
    admissionEpoch++;initializing=false;readOpening=false;readOpeningAbort?.abort();readOpeningAbort=undefined;clearTimeout(admissionDeadline)
    networkRetired=true;clearInterval(reauthorize);clearInterval(leaseWatch);client.close();clearTimeout(metadataRetry)
-   metadataRetry=setTimeout(()=>{networkRetired=false;void reopenReadOnly().catch(retryMetadata)},metadataDelay)
+   metadataRetry=setTimeout(()=>{metadataRetry=undefined;networkRetired=false;void reopenReadOnly().catch(retryMetadata)},metadataDelay)
    metadataDelay=Math.min(metadataDelay*2,METADATA_RETRY_MAX_MS)
   }
   retryRead.current=()=>{void reopenReadOnly(true).catch(()=>stop('Access to the local copy was not confirmed.'))}
@@ -2113,11 +2124,12 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(closed){setAttemptState(`ignored:${closed}`);dropHeld(r);return}
    // The line above the Sheet says that it can be edited later. What was typed until then is told once it can.
    // The lease refuses everybody meanwhile, so whether this person may edit at all is asked separately.
+   // `enabled:false` is also the answer of a server that could not check, so it says nothing about the person.
    if(viewNow.can_edit!==true&&resultsAwaited.current){
     setAttemptState('ignored:calculating');if(kind==='key')r.heldLost=true;dropHeld(r)
     if(!askingRight){askingRight=true;void availabilityNow().then(now=>{
      askingRight=false
-     if(dead||current!==r||viewNow.can_edit===true||now?.can_edit!==false)return
+     if(dead||current!==r||viewNow.can_edit===true||now?.enabled!==true||now.can_edit!==false)return
      r.heldLost=false;setAttemptState('ignored:viewer');setTakeNotice('viewer')
     })}
     return
@@ -2970,7 +2982,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }).catch(cause=>{if(!dead&&client===own&&metadataOnly){retryMetadata();return}if(!dead&&client===own)void retireConnection('Connection lost. The write is not confirmed.',networkLoss()||cause instanceof NativeMetadataTransportError).catch(()=>stop('Editor access was not confirmed.'))})
   }
   motion?.addEventListener('change',paintPresence)
-  return()=>{heldThrough.current=(current?.held||current?.heldLost)&&!current.writable||!current&&heldThrough.current===identityKey?identityKey:undefined;if(realtimeSheet&&mount.current?.contains(document.activeElement))swappedUnderKeys.current=identityKey;document.removeEventListener('keydown',typedBetween);document.removeEventListener('focusout',frameLeft);document.removeEventListener('focusin',keysNeedClick);motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);clearTimeout(agentChangeTimer);unsubscribeAgent();unsubscribeLeaseWanted();unregisterUndo();agentQueue.dispose();closed=true;endRenewal();clearTimeout(metadataRetry);clearTimeout(offlineHide);clearTimeout(resumeTimer);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);window.removeEventListener('offline',wentOffline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};conflictTools.current={load:async()=>({error:'The Sheet is closed.'}),apply:async()=>{throw Error('The Sheet is closed.')}};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);clearTimeout(lapseTimer);window.removeEventListener('pagehide',releaseOnExit);releaseOnExit();stop('Editor closed',true)}
+  return()=>{heldThrough.current=(current?.held||current?.heldLost)&&!current.writable||!current&&heldThrough.current===identityKey?identityKey:undefined;if(realtimeSheet&&mount.current?.contains(document.activeElement))swappedUnderKeys.current=identityKey;document.removeEventListener('keydown',typedBetween);document.removeEventListener('focusout',frameLeft);document.removeEventListener('focusin',keysNeedClick);motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);clearTimeout(agentChangeTimer);unsubscribeAgent();unsubscribeLeaseWanted();unregisterUndo();agentQueue.dispose();closed=true;unwatchSave();unwatchAdmission();endRenewal();clearTimeout(metadataRetry);clearTimeout(offlineHide);clearTimeout(resumeTimer);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);window.removeEventListener('offline',wentOffline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};conflictTools.current={load:async()=>({error:'The Sheet is closed.'}),apply:async()=>{throw Error('The Sheet is closed.')}};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);clearTimeout(lapseTimer);window.removeEventListener('pagehide',releaseOnExit);releaseOnExit();stop('Editor closed',true)}
  },[enabled,humanId,workspaceId,pageId,scopeKey,identityKey,realtimeChatId,realtimeSheet])
  function copy(draft:NativeDraft){
   // A workbook file draft is downloaded as the workbook it is (it starts with the zip signature).

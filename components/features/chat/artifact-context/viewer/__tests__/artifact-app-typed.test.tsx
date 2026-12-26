@@ -37,7 +37,10 @@ beforeEach(() => {
     if (hold && /\/artifact\/(slides|data\/rows)\?/.test(url) && url.includes(`version=${hold.version}`)) await hold.until
     if (url.includes("/artifact/slides?")) return Response.json({ ...deck, deck: { ...deck.deck, deck_id: "weekly-id" } })
     if (url.includes("/artifact/data/rows?")) return Response.json({ collection: "rows", code_version: Number(new URL(url, "http://x").searchParams.get("version")), documents: [] })
-    if (url.includes("/artifact/share")) { shares.push(JSON.parse(String(init?.body))); return Response.json({ shared_version: 3 }) }
+    if (url.includes("/artifact/share")) {
+      const body = JSON.parse(String(init?.body))
+      if (body.dry_run) return Response.json({ ends_private: false, version: body.version, latest_version: body.base_version, subjects: [], withheld_crews: false, withheld_can_edit: false, folder_agents: "none", public_links: [], client_links: [], keep_public_links: false, keep_client_links: false })
+      shares.push(body); return Response.json({ shared_version: 3 }) }
     if (!/^\/api\/v1\/pages\/(weekly|%40weekly-id)\/artifact\?/.test(url)) return Response.json({}, { status: 404 })
     return Response.json({
       page_id: "weekly-id", slug: "weekly", name: "Weekly", latest_version: latest, shared_version: 0,
@@ -87,7 +90,7 @@ const places: [string, () => React.ReactNode, RegExp][] = [
 ]
 async function shareNow(button: RegExp, version: number) {
   fireEvent.click(screen.getByRole("button", { name: button }))
-  expect(await screen.findByText(`People with access will see v${version}. Later versions stay private until you share them.`)).toBeVisible()
+  expect(await screen.findByText(`v${version} becomes the version that readers see.`)).toBeVisible()
   const share = screen.getByRole("button", { name: `Share v${version}` })
   await waitFor(() => expect(share).toBeEnabled())
   fireEvent.click(share)
@@ -109,11 +112,11 @@ it.each(places)("takes the question about sharing back in %s when another versio
   render(<QueryClientProvider client={client}><App /></QueryClientProvider>)
   await screen.findByText("Schedule 2", {}, { timeout: 5000 })
   fireEvent.click(screen.getByRole("button", { name: button }))
-  expect(await screen.findByText(/People with access will see v2/)).toBeVisible()
+  expect(await screen.findByText(/v2 becomes the version that readers see/)).toBeVisible()
   latest = 3
   await act(async () => { await client.invalidateQueries() })
   await screen.findByText("Schedule 3")
-  await waitFor(() => expect(screen.queryByText(/People with access will see/)).toBeNull())
+  await waitFor(() => expect(screen.queryByText(/becomes the version that readers see/)).toBeNull())
   await shareNow(button, 3)
 })
 
@@ -163,7 +166,7 @@ it.each(places.flatMap(([where, App, button]) => [true, false].map(typed => ({ w
   const next = await connect(frames[1])
   await next.ready()
   await waitFor(() => expect(document.querySelectorAll("iframe")).toHaveLength(1))
-  await waitFor(() => expect(screen.queryByText(/People with access will see/)).toBeNull())
+  await waitFor(() => expect(screen.queryByText(/becomes the version that readers see/)).toBeNull())
   await shareNow(button, 3)
   app.port.close(); next.port.close()
 })
@@ -187,6 +190,6 @@ it.each(places.flatMap(([where, App, button]) => (["slides", "data"] as const).m
   await act(async () => { release(); await new Promise(done => setTimeout(done, 50)) })
   if (kind === "slides") await waitFor(() => expect(screen.getByRole("button", { name: "Download PDF" })).toBeEnabled())
   else { await waitFor(() => expect(document.querySelector("iframe:last-of-type")).not.toBeNull()); const frame = [...document.querySelectorAll("iframe")].at(-1)!; fireEvent.load(frame); await waitFor(() => expect(document.querySelectorAll("iframe")).toHaveLength(1)); expect(page()).toContain("Page 3") }
-  await waitFor(() => expect(screen.queryByText(/People with access will see/)).toBeNull())
+  await waitFor(() => expect(screen.queryByText(/becomes the version that readers see/)).toBeNull())
   await shareNow(button, 3)
 })

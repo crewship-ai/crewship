@@ -150,11 +150,12 @@ test.describe("⌘K — every row opens the thing it names", () => {
     await hit!.row.click()
 
     await expect(page).toHaveURL(new RegExp(`/routines\\?slug=${slug}(?:&|$)`), { timeout: TIMEOUT })
-    // The routine page, not an empty shell: its header names the routine the
-    // row named. Harbor 2 (routines R05) prints the slug only in Full detail,
-    // so the slug is proven there.
+    // The routine page, not an empty shell: the path in the top bar ends with
+    // the routine the row named (Harbor 4). The slug is printed only in Full
+    // detail, so it is proven there.
     const header = page.getByTestId("routine-page-header")
-    await expect(header.getByRole("heading")).toHaveText(hit!.name, { timeout: TIMEOUT })
+    await expect(header).toBeVisible({ timeout: TIMEOUT })
+    await expect(page.locator("[data-slot=sub-bar-crumb]").last()).toHaveText(hit!.name, { timeout: TIMEOUT })
     await page.getByRole("radio", { name: "Full detail", exact: true }).click()
     await expect(header.getByTestId("routine-meta-line")).toContainText(slug, { timeout: TIMEOUT })
     // The depth is remembered per person; leave it as the other specs expect.
@@ -299,10 +300,11 @@ test.describe("⌘K — every row opens the thing it names", () => {
 
     await expect(page).toHaveURL(/\/credentials\?id=/, { timeout: TIMEOUT })
     // The secret's own page (vault Q03), not the list: its name is the page
-    // heading and its sections are open. The Harbor 2 back control is
-    // "‹ <space>" (Secrets / AI providers), not "Back to credentials".
+    // heading, and the panel is its level with its sections (Harbor 4).
     await expect(page.getByRole("heading", { level: 1, name: hit!.name, exact: true })).toBeVisible({ timeout: TIMEOUT })
-    await expect(page.getByRole("tablist", { name: "Secret sections" })).toBeVisible({ timeout: TIMEOUT })
+    const level = page.locator("[data-slot=vault-level]")
+    await expect(level.getByRole("heading", { name: hit!.name, exact: true })).toBeVisible({ timeout: TIMEOUT })
+    await expect(level.getByTestId("vault-level-overview")).toHaveAttribute("aria-current", "page")
   })
 })
 

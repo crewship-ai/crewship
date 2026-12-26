@@ -31,7 +31,11 @@ func artifactFeedbackHTTPFixture(t *testing.T) (*PageHandler, string, string, fu
 	if calibrated.Code != 200 {
 		t.Fatalf("ordinary Page owner calibration: %d %s", calibrated.Code, calibrated.Body)
 	}
-	call := func(credential, method, suffix, body string) *httptest.ResponseRecorder {
+	var call func(credential, method, suffix, body string) *httptest.ResponseRecorder
+	call = func(credential, method, suffix, body string) *httptest.ResponseRecorder {
+		if method == "POST" && suffix == "/share" {
+			body = readArtifactShare(body, func(ask string) *httptest.ResponseRecorder { return call(credential, method, suffix, ask) })
+		}
 		req := httptest.NewRequest(method, "/api/v1/pages/three-screens/artifact"+suffix, strings.NewReader(body))
 		if credential != "" {
 			req.Header.Set("Authorization", "Bearer "+credential)

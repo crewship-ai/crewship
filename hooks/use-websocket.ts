@@ -4,6 +4,7 @@ import { resolveWsBase } from "@/lib/server-base"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { z } from "zod"
 import { broadcastSessionExpired } from "@/lib/api-fetch"
+import { serverReconnected } from "@/lib/server-back"
 
 /** WebSocket connection lifecycle status.
  *
@@ -409,6 +410,7 @@ export function useWebSocket({
       clearTimeout(authTimer)
       openingAuthRef.current = null
       connectedCredentialRef.current = credential
+      const reconnected = reconnectAttemptsRef.current > 0
       reconnectAttemptsRef.current = 0
       plannedRestartRef.current = false
       updateStatus("connected")
@@ -420,6 +422,7 @@ export function useWebSocket({
       // (re)connect — the new socket starts with no server-side state.
       onConnectRef.current?.()
       onReady?.(true)
+      if (reconnected) serverReconnected()
     }
 
     ws.onopen = () => {

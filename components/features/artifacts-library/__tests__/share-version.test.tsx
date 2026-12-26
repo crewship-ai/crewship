@@ -6,7 +6,7 @@ const api = vi.hoisted(() => ({ share: vi.fn(), fetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "me" } }, status: "authenticated" }) }))
 vi.mock("@/components/features/chat/artifact-context/projects/client", async original => ({ ...await original<object>(), shareArtifactVersion: api.share }))
-vi.mock("../sharing/share-files", () => ({ ShareVersionConfirm: ({ version, onShare }: { version: number; onShare: () => void }) => <div role="group" aria-label={`Share v${version} with readers?`}><p>added.csv</p><button type="button" onClick={onShare}>Confirm</button></div> }))
+vi.mock("../sharing/share-files", () => ({ ShareVersionConfirm: ({ base, version, stale, onShare }: { base: number; version: number; stale: boolean; onShare: (body: object) => void }) => <div role="group" aria-label={`Share v${version} with readers?`}><p>added.csv</p>{stale && <p>New list</p>}<button type="button" onClick={() => onShare({ base_version: base, version })}>Confirm</button></div> }))
 
 import { ArtifactRequestError } from "@/components/features/chat/artifact-context/projects/client"
 import { artifactProjectKeys } from "@/components/features/chat/artifact-context/projects/use-artifact-project-data"
@@ -48,6 +48,15 @@ it("names the files an App misses instead of blaming a newer version", async () 
   fireEvent.click(screen.getByRole("button", { name: "Share v5…" }))
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
   expect(await screen.findByRole("alert")).toHaveTextContent("not attached to it: photos/a.jpg")
+})
+
+it("keeps the question open with the new list when who gets in changed", async () => {
+  api.share.mockRejectedValue(new ArtifactRequestError(409, "stale_review", "Changed"))
+  mount()
+  fireEvent.click(screen.getByRole("button", { name: "Share v5…" }))
+  fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
+  expect(await screen.findByText("New list")).toBeInTheDocument()
+  expect(screen.queryByRole("alert")).toBeNull()
 })
 
 it("offers only the version on screen while the latest one waits behind it", () => {

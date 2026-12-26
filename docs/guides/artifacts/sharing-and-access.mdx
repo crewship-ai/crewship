@@ -211,13 +211,19 @@ Otherwise you are looking at the latest version.
 </Step>
 <Step title="Share it">
 Click **Share** (the link icon) in the viewer toolbar. A short confirmation
-appears: *People with access will see v2. Later versions stay private until
-you share them.* Click **Share vN** for the version selected (for example,
+appears: *v2 becomes the version that readers see.* People who can edit always
+see the latest version. Click **Share vN** for the version selected (for example,
 **Share v2**).
 
-While the artifact is private, the confirmation also says that it stops being
-private: everyone with access to it through its folder or earlier sharing can
-open it. Check who has access after you share. If you made a shared artifact
+While the artifact is private, the confirmation says that it stops being
+private and lists who can open it then: people and crews, what each may do, and
+the agents that the folder's rule lets in. Crews you are not in and that get in
+through the folder are mentioned without names. If the list changes before you
+confirm, nothing is shared and the new list appears.
+
+Making an artifact private revokes its public and client links. Sharing it
+again does not automatically reactivate them; create new ones. A link listed in
+the confirmation is turned off too, unless you choose to keep it. If you made a shared artifact
 private again, **Share** is offered for the shared version too.
 </Step>
 <Step title="Check the result">
@@ -233,7 +239,8 @@ way. When you are viewing the shared version and a newer one exists, a banner
 offers **Share v&lt;latest&gt;** directly.
 
 From the CLI, `crewship page artifact share <slug> --base-version <latest>
---version <n>` does the same. An agent run cannot share a version.
+--version <n>` does the same: it prints the list and asks. An agent run cannot
+share a version.
 
 ## Give an App a short address
 

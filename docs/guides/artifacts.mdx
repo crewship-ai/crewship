@@ -135,10 +135,12 @@ the version everyone else reads:
 crewship page artifact share demo --base-version 3 --version 2
 ```
 
-Only the human owner can share. Sharing also ends the Page's private
-audience, so from then on the ordinary [Page permission
-model](/guides/pages#permission-model) decides who opens it: the owner, a
-workspace ADMIN or OWNER, grantees and folder access. Grant levels decide what
+Only the human owner can share. Sharing a private artifact also ends its
+private audience: the command prints who can open it then and asks first.
+Sharing again does not automatically reactivate revoked links; create new
+ones. From then on the ordinary [Page permission model](/guides/pages#permission-model)
+decides who opens it: the owner, a workspace ADMIN or OWNER, grantees and
+folder access. Grant levels decide what
 each of them may do with the project:
 
 | Who | Reads | May also |

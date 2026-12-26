@@ -33,6 +33,7 @@ import { accessTo } from "@/components/features/app-kit/context"
 import { artifactSlidesMode } from "@/lib/pages/artifact-slides"
 import { useArtifactViewer, type ArtifactViewerTarget } from "../projects/artifact-viewer-context"
 import { useArtifactProjectMutations, useArtifactProjectSnapshot } from "../projects/use-artifact-project-data"
+import type { ShareArtifactBody } from "../projects/client"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "../projects/types"
 import { ArtifactPreviewFrame, type PreviewSelection } from "./artifact-preview-frame"
 import { useArtifactFrame } from "@/components/features/artifacts-library/frame"
@@ -549,11 +550,11 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
       onError: fail,
     })
   }
-  const doShare = (version: number) => {
+  const doShare = (body: ShareArtifactBody) => {
     if (!writeAllowed() || !mayShare) return
-    share.mutate({ base_version: latest, version }, {
+    share.mutate(body, {
       onSuccess: result => { if (!writeAllowed()) return; setConfirmShare(false); setBanner(null); setNotice({ text: `Shared v${result.shared_version}` }) },
-      onError: error => { if (!writeAllowed()) return; setConfirmShare(false); fail(error) },
+      onError: error => { if (!writeAllowed() || error.code === "stale_review") return; setConfirmShare(false); fail(error) },
     })
   }
 
@@ -590,7 +591,7 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
   const askToShare = (version: number, trigger: React.ReactNode) => <Popover open={confirmShare} onOpenChange={setConfirmShare}>
     <PopoverTrigger asChild>{trigger}</PopoverTrigger>
     <PopoverContent align="end" className="w-72">
-      <ShareVersionConfirm key={version} workspaceId={workspaceId} slug={target.slug} version={version} pending={share.isPending} onShare={() => doShare(version)} onCancel={() => setConfirmShare(false)} />
+      <ShareVersionConfirm key={version} workspaceId={workspaceId} slug={target.slug} base={latest} version={version} pending={share.isPending} stale={share.error?.code === "stale_review"} onShare={doShare} onCancel={() => { share.reset(); setConfirmShare(false) }} />
     </PopoverContent>
   </Popover>
   const canShare = mayShare && shareTarget !== sharedVersion

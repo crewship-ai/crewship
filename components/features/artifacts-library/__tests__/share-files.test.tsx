@@ -11,10 +11,13 @@ afterEach(() => { cleanup(); request.mockReset() })
 
 const file = (path: string, size: number) => ({ path, sha256: "a".repeat(64), size, media_type: "application/pdf", inline: true })
 const answer = (attached_files: unknown, version = 3) => async () => Response.json({ manifest: { version }, attached_files })
+const shared = { ends_private: false, version: 3, latest_version: 3, subjects: [], withheld_crews: false, withheld_can_edit: false, folder_agents: "none", public_links: [], client_links: [], keep_public_links: false, keep_client_links: false }
 const ask = () => {
-  const onShare = vi.fn()
+  const onShare = vi.fn(), files = request.getMockImplementation()!
+  // Who gets in is asked of the server on its own; these tests are about the files.
+  request.mockImplementation((url: string, ...more: unknown[]) => String(url).includes("/artifact/share") ? Promise.resolve(Response.json(shared)) : files(url, ...more))
   render(<QueryClientProvider client={new QueryClient()}>
-    <ShareVersionConfirm workspaceId="w" slug="site" version={3} pending={false} onShare={onShare} onCancel={() => {}} />
+    <ShareVersionConfirm workspaceId="w" slug="site" base={3} version={3} pending={false} stale={false} onShare={onShare} onCancel={() => {}} />
   </QueryClientProvider>)
   return onShare
 }
@@ -28,9 +31,9 @@ it("names the version's files with their sizes and who can download them", async
   expect(screen.getByText("Everyone who can open this artifact can download them.")).toBeInTheDocument()
   expect(screen.getByText("docs/plan.pdf").closest("li")).toHaveTextContent("2")
   expect(screen.getByText("docs/plan.pdf").closest("details")).toBeNull()
-  expect(request.mock.calls[0][0]).toBe("/api/v1/pages/site/artifact?workspace_id=w&version=3")
+  expect(request.mock.calls.map(call => call[0])).toContain("/api/v1/pages/site/artifact?workspace_id=w&version=3")
   fireEvent.click(share()); fireEvent.click(share())
-  expect(onShare).toHaveBeenCalledTimes(1)
+  expect(onShare.mock.calls).toEqual([[{ base_version: 3, version: 3 }]])
 })
 
 it("names the first five files at once and counts the rest", async () => {
@@ -58,7 +61,8 @@ it.each([
   ask()
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be listed")
   expect(share()).toBeDisabled()
-  request.mockImplementation(answer([file("a.pdf", 1)]))
+  const files = answer([file("a.pdf", 1)])
+  request.mockImplementation((url: string) => String(url).includes("/artifact/share") ? Promise.resolve(Response.json(shared)) : files())
   fireEvent.click(screen.getByRole("button", { name: "Try again" }))
   expect(await screen.findByText("Includes 1 attached file")).toBeInTheDocument()
   expect(share()).toBeEnabled()
@@ -84,23 +88,4 @@ it("names a picture that is none, and still lets it be shared", async () => {
   expect(notice).not.toHaveTextContent("b.png")
   expect(screen.queryByText(/live data/)).toBeNull()
   expect(share()).toBeEnabled()
-})
-
-it.each([[true, "This artifact stops being private. Everyone with access"], [null, "If this artifact is private, it stops being private. Everyone with access"], [false, null]])("says that sharing ends the privacy (private: %s)", async (audience, text) => {
-  const files = answer([])
-  request.mockImplementation((url: string) => String(url).includes("/artifact?") ? files() : Promise.resolve(Response.json(audience === null ? {} : { private_audience: audience })))
-  ask()
-  await vi.waitFor(() => expect(share()).toBeEnabled())
-  const said = document.querySelector("[data-share-ends-private]")
-  if (text) expect(said).toHaveTextContent(text)
-  else expect(said).toBeNull()
-})
-it("waits until it is known whether the artifact is private", async () => {
-  const files = answer([]); let say!: (value: Response) => void
-  request.mockImplementation((url: string) => String(url).includes("/artifact?") ? files() : new Promise<Response>(resolve => { say = resolve }))
-  ask()
-  await vi.waitFor(() => expect(screen.queryByText(/Checking for attached files/)).toBeNull())
-  expect(share()).toBeDisabled()
-  say(Response.json({ private_audience: false }))
-  await vi.waitFor(() => expect(share()).toBeEnabled())
 })

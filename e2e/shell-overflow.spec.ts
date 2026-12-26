@@ -283,7 +283,9 @@ for (const viewport of [VIEWPORT, { width: 390, height: 844 }]) {
       const runtime = page.waitForResponse("**/api/v1/system/runtime")
       await page.goto("/crews")
       await runtime
-      await expect(page.getByRole("textbox", { name: /Search crews and agents/ })).toBeVisible()
+      await expect(page.getByTestId("crews-root-list")).toBeVisible()
+      // The panel with the search is beside the list; a phone opens it as a sheet.
+      if (viewport.width > 640) await expect(page.getByRole("textbox", { name: /Search crews and agents/ })).toBeVisible()
       const banner = page.getByText("Docker is not running.", { exact: true })
       if (available) {
         await expect(banner).toBeHidden()

@@ -14,7 +14,8 @@ import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-
 
 type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn(),confirmLeave:vi.fn()}))
-vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
+// As the real one: every request also tells whether the server answers.
+vi.mock('@/lib/api-fetch',async()=>{const {observeServer}=await vi.importActual<typeof import('@/lib/server-back')>('@/lib/server-back');return {apiFetch:(input:string,init:RequestInit)=>observeServer(()=>m.server(input,init),init?.signal),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}})
 vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
 vi.mock('@/lib/mooring/native-editor-port',async()=>({
  ...await vi.importActual<typeof import('@/lib/mooring/native-editor-port')>('@/lib/mooring/native-editor-port'),
@@ -41,7 +42,7 @@ let actionNow:(url:string)=>Response=()=>json(mineLease())
 const leaseByAction=(url:string)=>{leaseNow=url.includes('/lease/release')?vacant:mineLease;return json(leaseNow())}
 const bundle='b'.repeat(64)
 const bytes=btoa('{"body":[]}')
-const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
+const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{'X-Crewship-Server-Version':'1.0'}})
 const encoder=new TextEncoder()
 function route(url:string):Route{
  if(url.includes('/draft-key'))return 'draft-key'
@@ -592,6 +593,88 @@ describe('a tab hidden right after typing',()=>{
    await advance(5_000);await settle(()=>server.count('save')>0&&contentVisible(),200)
    expect(server.count('save')).toBeGreaterThan(0);expect(contentVisible()).toBe(true)
    expect(screen.queryByText(/original editor stays locked/)).toBeNull();expect(server.count('sessions')).toBe(0)
+  }finally{visibility.mockRestore()}
+ })
+})
+
+/** Only the server is gone: the browser stays online and says nothing when the server is back. */
+describe('Word after the server was gone and the network was not',()=>{
+ /** Every request that saves or asks about a save, in order. */
+ let writes:Array<{ask:boolean;attempt:string}>=[]
+ /** What the server says when asked about a save whose outcome is not known. */
+ let landed=true
+ beforeEach(()=>{
+  writes=[];landed=true
+  // Saves go through the scripted server, not jsdom's XMLHttpRequest upload.
+  vi.stubGlobal('XMLHttpRequest',undefined)
+  const answer=m.server
+  m.server=async(input,init)=>{
+   if(route(String(input))==='save'){
+    const ask=String(input).includes('document/reconcile')
+    writes.push({ask,attempt:String(JSON.parse(String(init.body)).attemptId)})
+    if(ask&&!landed&&server.reachable&&!server.posts){server.calls.push('save');return json({error:'absent'},410)}
+   }
+   return answer(input,init)
+  }
+  journal.recovery.mockImplementation(async()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()})).slice(-1))
+ })
+ /** Long enough for every retry to be waiting for most of a minute. */
+ const OUTAGE_MS=100_000
+ const type=()=>act(()=>options.at(-1)!.onChanged('typed','doc'))
+ /** Milliseconds until it holds, or the limit. */
+ async function until(ready:()=>boolean,limit:number){const from=Date.now();while(!ready()&&Date.now()-from<limit){await advance(100);await new Promise(resolve=>realTimeout(resolve,2))}return Date.now()-from}
+ const saved=()=>/Saved/.test(barText())&&contentVisible()
+
+ it.each([true,false])('asks about the save with no known outcome within seconds; it landed: %s',async(did)=>{
+  await edit();landed=did
+  server.posts=503;type();await advance(45_000)
+  expect(barText()).not.toMatch(/Saved/);const before=writes.length,first=writes[0]!.attempt
+  server.posts=0
+  expect(await until(saved,60_000)).toBeLessThan(10_000)
+  const after=writes.slice(before)
+  // The first thing sent is the question about that very save; it is saved anew only when it never landed.
+  expect(after[0]).toEqual({ask:true,attempt:first})
+  expect(after.filter(write=>!write.ask)).toHaveLength(did?0:1)
+  expect(after.filter(write=>write.ask)).toHaveLength(1)
+ })
+ it('saves what was typed within seconds once the server answers another request again',async()=>{
+  await edit()
+  type();server.reachable=false;server.dropStream();await advance(OUTAGE_MS)
+  expect(barText()).not.toMatch(/Saved/)
+  server.reachable=true;await (await import('@/lib/api-fetch')).apiFetch('/api/v1/chats',{})
+  expect(await until(saved,60_000)).toBeLessThan(10_000)
+ })
+ it('is not misled by a proxy that answers other requests during the outage, and saves within seconds of the real return',async()=>{
+  await edit()
+  const {apiFetch}=await import('@/lib/api-fetch'),answer=m.server;let down=true,turn=0
+  // The documents get 503; other requests get 503 and the proxy's own page in turn.
+  m.server=async(input,init)=>!down?answer(input,init):route(String(input))!=='other'?new Response('starting',{status:503}):++turn%2?new Response('starting',{status:503}):new Response('<html>')
+  type();server.dropStream()
+  // Every retry by itself is far apart at the end of this.
+  for(let i=0;i<OUTAGE_MS/2_000;i++){await advance(2_000);await apiFetch('/api/v1/chats',{})}
+  expect(barText()).not.toMatch(/Saved/)
+  down=false;await apiFetch('/api/v1/chats',{})
+  expect(await until(saved,60_000)).toBeLessThan(5_000)
+ })
+ it('shows and saves nothing when the access was taken away meanwhile',async()=>{
+  await edit()
+  type();server.reachable=false;server.dropStream();await advance(OUTAGE_MS)
+  const before=writes.length
+  server.reachable=true;server.state='read-lost';await (await import('@/lib/api-fetch')).apiFetch('/api/v1/chats',{})
+  await advance(30_000)
+  expect(contentVisible()).toBe(false);expect(writes.slice(before).filter(write=>!write.ask)).toEqual([])
+  expect(barText()).not.toMatch(/Saved/)
+ })
+ it('sends nothing more from a hidden tab, and saves soon after it is shown',async()=>{
+  await edit()
+  type();server.reachable=false;server.dropStream();await advance(OUTAGE_MS)
+  const visibility=vi.spyOn(document,'visibilityState','get').mockReturnValue('hidden')
+  try{
+   server.reachable=true;const before=server.calls.length
+   await (await import('@/lib/api-fetch')).apiFetch('/api/v1/chats',{});await advance(3_000)
+   expect(server.calls.length-before).toBe(1)
+   visibility.mockReturnValue('visible');act(()=>{document.dispatchEvent(new Event('visibilitychange'))})
+   expect(await until(saved,60_000)).toBeLessThan(10_000)
   }finally{visibility.mockRestore()}
  })
 })

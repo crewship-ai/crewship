@@ -109,24 +109,17 @@ func newPageArtifactCommand() *cobra.Command {
 		}
 		cmd.AddCommand(child)
 	}
-	for _, action := range []string{"restore", "share"} {
-		action := action
-		child := &cobra.Command{Use: action + " <slug>", Args: cobra.ExactArgs(1), Short: "Restore a retained version as new, or pin the shared version", RunE: func(cmd *cobra.Command, args []string) error {
-			base, _ := cmd.Flags().GetInt64("base-version")
-			version, _ := cmd.Flags().GetInt64("version")
-			if base < 1 || version < 1 {
-				return cli.WithExitCode(errors.New("--base-version and --version are required positive versions"), cli.ExitValidation)
-			}
-			versionPath := "/api/v1/pages/" + pagePathEscape(args[0]) + "/artifact/restore"
-			if action == "share" {
-				versionPath = "/api/v1/pages/" + pagePathEscape(args[0]) + "/artifact/share"
-			}
-			return artifactCLIRequest(cmd, "POST", versionPath, map[string]any{"base_version": base, "version": version})
-		}}
-		child.Flags().Int64("base-version", 0, "Exact latest version read before the operation")
-		child.Flags().Int64("version", 0, "Retained version to restore or share")
-		cmd.AddCommand(child)
-	}
+	restore := &cobra.Command{Use: "restore <slug>", Args: cobra.ExactArgs(1), Short: "Restore a retained version as a new one", RunE: func(cmd *cobra.Command, args []string) error {
+		base, _ := cmd.Flags().GetInt64("base-version")
+		version, _ := cmd.Flags().GetInt64("version")
+		if base < 1 || version < 1 {
+			return cli.WithExitCode(errors.New("--base-version and --version are required positive versions"), cli.ExitValidation)
+		}
+		return artifactCLIRequest(cmd, "POST", "/api/v1/pages/"+pagePathEscape(args[0])+"/artifact/restore", map[string]any{"base_version": base, "version": version})
+	}}
+	restore.Flags().Int64("base-version", 0, "Exact latest version read before the operation")
+	restore.Flags().Int64("version", 0, "Retained version to restore")
+	cmd.AddCommand(restore, newPageArtifactShareCommand())
 	reply := &cobra.Command{Use: "reply <slug> <comment-id>", Args: cobra.ExactArgs(2), Short: "Reply to a version-bound artifact comment", RunE: func(cmd *cobra.Command, args []string) error {
 		text, _ := cmd.Flags().GetString("text")
 		version, _ := cmd.Flags().GetInt64("version")
