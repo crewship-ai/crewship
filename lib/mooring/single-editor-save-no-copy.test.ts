@@ -237,6 +237,46 @@ describe.each([["a Sheet beside a chat", true], ["a workbook edited alone", fals
     await s.controller.close()
   })
 
+  it.each([["before", 0], ["only after", 6000]])("a copy of the same work made while the outcome is unknown goes with the save, written %s the server confirms it", async (_when, writeDelay) => {
+    const s = open(realtime, { askAfterMs: 5000, writeDelay })
+    s.answers("lost")
+    s.type("A2")
+    await wait(IDLE_MS + writeDelay)
+    expect(s.last()).toMatchObject({ phase: "uncertain", dirty: true })
+    s.space(true)
+    // The tab is hidden.
+    void s.controller.captureLocal()
+    await wait(0)
+    if (!writeDelay) expect(s.left()).toBe("A1,A2")
+    s.answers("ok")
+    // Second by second: hashing is outside the fake clock, and one long step would leave it behind.
+    for (let passed = 0; passed < 5000 + 2 * writeDelay + IDLE_MS; passed += 1000) await wait(1000)
+    expect(s.server(), "saved once").toEqual({ version: "3", text: "A1,A2" })
+    expect(s.last()).toEqual({ phase: "saved", dirty: false })
+    expect(s.left(), "it would be offered over the next person's version").toBeUndefined()
+    await s.controller.close()
+  })
+
+  it("a copy of newer work made while the outcome is unknown stays when the server confirms the older", async () => {
+    const s = open(realtime, { askAfterMs: 5000 })
+    s.answers("lost")
+    s.type("A2")
+    await wait(IDLE_MS)
+    s.space(true)
+    s.type("A3")
+    await s.controller.captureLocal()
+    expect(s.left()).toBe("A1,A2,A3")
+    s.answers("ok")
+    await wait(5000)
+    expect(s.server().text).toBe("A1,A2")
+    expect(s.last()).toMatchObject({ dirty: true })
+    expect(s.left(), "the only other place the new cell is in").toBe("A1,A2,A3")
+    await wait(IDLE_MS)
+    expect(s.server()).toEqual({ version: "4", text: "A1,A2,A3" })
+    expect(s.left()).toBeUndefined()
+    await s.controller.close()
+  })
+
   it("a storage that never answers may still write the row: nothing is sent until it does, and no copy stays", async () => {
     const s = open(realtime)
     let answer!: () => void

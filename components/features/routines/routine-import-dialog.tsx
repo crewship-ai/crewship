@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button"
 import { toast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
 import { useLateEdits } from "@/hooks/use-late-edits"
-import { createdUnseen, UnconfirmedWrite } from "@/lib/uncertain-write"
+import { createdUnseen, savedUnseen, UnconfirmedWrite } from "@/lib/uncertain-write"
 import { saveRoutineDraft, RoutineDraftError, type RoutineDraft } from "@/lib/routine-drafts"
 import { parseImportedRoutine } from "@/lib/routine-page"
 import { SLUG_RE } from "@/lib/routine-wizard"
@@ -73,6 +73,8 @@ export function ImportRoutineDialog({
   const [made, setMade] = React.useState<RoutineDraft | null>(null)
   // The draft may be saved, nobody knows: importing again is off.
   const [unseen, setUnseen] = React.useState<string | null>(null)
+  // A later save of the draft made here was not confirmed: it may have gone through.
+  const [unsure, setUnsure] = React.useState(false)
   const { sending, settled, edited } = useLateEdits({ text, crewId, slug })
   const [stored, setStored] = React.useState({ text: "", crewId, slug })
   const mounted = React.useRef(true)
@@ -138,12 +140,18 @@ export function ImportRoutineDialog({
         return
       }
       setMade(draft)
+      setUnsure(false)
       setStored(sent)
     } catch (e) {
       if (e instanceof UnconfirmedWrite) {
         onSaved?.()
-        // A draft made here has moved on by one revision, so it cannot be saved again from here either.
-        setUnseen(made ? "We couldn’t confirm the save: the server’s answer broke off. Close this and open the draft to check it." : createdUnseen("draft", "the list of routines").message)
+        // The same ID and revision go out again: the server refuses them if the save went through.
+        if (made) {
+          setUnsure(true)
+          setRefusal(savedUnseen().message)
+        } else setUnseen(createdUnseen("draft", "the list of routines").message)
+      } else if (unsure && e instanceof RoutineDraftError && e.status === 409) {
+        setRefusal("This draft has changed since: the save we couldn’t confirm may have gone through. Close this and open the draft to check it.")
       } else if (e instanceof RoutineDraftError && e.status === 409) {
         setClash(true)
         setRefusal(made && made.slug === slug ? "This draft was changed elsewhere since it was imported. Close this and open the draft to edit it." : `A routine called “${slug}” already exists. Pick another ID.`)
@@ -153,8 +161,10 @@ export function ImportRoutineDialog({
     }
   }
 
-  // Leaving with a draft already made goes to it, as a finished import does.
-  const close = () => (made ? onImported(made.slug) : onClose())
+  // Leaving with a draft already made goes to it, as a finished import does. After
+  // a save nobody could confirm its ID may be another one, so nothing opens: the
+  // old ID may lead nowhere, or to somebody else's routine.
+  const close = () => (made && !unsure ? onImported(made.slug) : onClose())
   const dirty = edited || (made ? text !== stored.text || crewId !== stored.crewId || slug !== stored.slug : text.trim() !== "")
 
   return (

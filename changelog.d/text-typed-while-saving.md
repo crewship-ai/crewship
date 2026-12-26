@@ -1,0 +1,2 @@
+- **Text written while something saves is no longer lost in the human inbox and in saved calendar views.** What you write after pressing Send, Create and start or Save view stays, and saving a view again changes the same view. When the server's answer breaks off, a task is not created twice and the view dialog asks you to check the list first.
+- **Changing a workspace's slug or language no longer undoes a rename somebody else just saved.** General settings send only the fields you changed and then show what the server holds.

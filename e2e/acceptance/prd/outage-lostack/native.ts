@@ -223,11 +223,33 @@ async function barrier(page: Page, app: NativeApp) {
   await f.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
 }
 
+// Match only the host's fixed messages. Never copy a document name, server body or arbitrary
+// console text into a failure. Other alerts (for example a storage warning) can accompany success.
+const acquireRefusals = [
+  /^The editor did not connect safely\.(?: The draft was not marked as saved\. Reload the page to try again\.)?/,
+  /^The document cannot be opened safely\.(?: (?:Opening|The connection) timed out; reload the page to try again\.)?/,
+  /^The connection to the editor ended\.(?: The last changes are not confirmed; the original editor stays locked\.)?/,
+  /^(?:Taking over editing did not finish|The draft storage in this browser could not be opened, so editing did not start)\.(?: The document is free again; try Edit again\.| Editing could not be released with confirmation; use Stop editing, or reload the page\.)?/,
+  /^This (?:document|workbook) took too long to open in the editor\./,
+  /^The editor is only available at/,
+  /^The workbook exceeds the editor’s size limit\./,
+  /^This (?:workbook|document) is larger than the 32 MiB (?:a Sheet|a document) can hold once opened, so it cannot be opened in the editor\./,
+  /^An administrator turned (?:Word|Sheet|WordCraft|GridCraft) off on this server\./,
+  /^(?:Couldn’t confirm changes|Editor access was not confirmed|Access to the Sheet could not be confirmed)\./,
+]
+const refusedEditing = new RegExp(acquireRefusals.map(pattern => pattern.source).join("|"))
+
 /** Takes the edit lease through the UI and focuses the document. */
 export async function acquire(page: Page, app: NativeApp): Promise<Frame> {
   await lockControls(page)
   await page.getByRole("button", { name: "Edit", exact: true }).click({ timeout: 60_000 })
-  await documentStatuses(page).filter({ hasText: "Ready to edit" }).first().waitFor()
+  const ready = documentStatuses(page).filter({ hasText: "Ready to edit" })
+  const refused = page.getByRole("region", { name: /^(WordCraft document|GridCraft workbook)$/ })
+    .getByRole("alert").filter({ hasText: refusedEditing })
+  const result = ready.or(refused).filter({ visible: true }).first()
+  const reason = await result.evaluate((node, source) =>
+    node.textContent?.trim().match(new RegExp(source))?.[0], refusedEditing.source)
+  if (reason) throw new Error(reason)
   const f = await frameOf(page, app)
   await pause(800)
   await f.locator("canvas").first().click({ position: CLICK[app] })

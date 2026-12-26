@@ -13,6 +13,8 @@ import { ResourceShareDialog } from "@/components/features/settings/resource-sha
 
 import { ProjectMilestonesCard } from "./project-milestones-card"
 import { apiFetch } from "@/lib/api-fetch"
+import { readAnswer, savedUnseen, writeResponse } from "@/lib/uncertain-write"
+import { remainingEdits } from "./detail-draft"
 import { useIssuePeople } from "@/hooks/use-issue-people"
 import { toast } from "@/lib/toast"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
@@ -54,10 +56,11 @@ interface Props {
  */
 export function ProjectDetailSurface(props: Props) {
   const inPage = useInPageSave()
-  if (inPage) return <ProjectDetailDraft {...props} />
+  const detail = <ProjectDetailDraft key={JSON.stringify([props.workspaceId, props.project.id])} {...props} />
+  if (inPage) return detail
   return (
     <PageSaveProvider>
-      <ProjectDetailDraft {...props} />
+      {detail}
       <PageSaveBar className="sticky left-auto mx-auto mb-4 w-fit translate-x-0" />
     </PageSaveProvider>
   )
@@ -96,7 +99,6 @@ function ProjectDetailDraft({
   const [draft, setDraft] = React.useState<Record<string, unknown>>({})
   // What a Save just wrote, shown until the host's refreshed project lands.
   const [applied, setApplied] = React.useState<Record<string, unknown>>({})
-  React.useEffect(() => { setDraft({}) }, [project.id])
   React.useEffect(() => { setApplied({}) }, [project])
 
   const qs = `workspace_id=${encodeURIComponent(workspaceId)}`
@@ -139,6 +141,8 @@ function ProjectDetailDraft({
   const stage = React.useCallback(async (body: Record<string, unknown>): Promise<boolean> => {
     setDraft((cur) => {
       const next = { ...cur, ...body }
+      // A value put back while saving can differ from what the server is about to store.
+      if (busy) return next
       for (const key of DRAFT_FIELDS) {
         if (key in next && next[key] === savedValue({ ...project, ...applied } as Project, key)) {
           delete next[key]
@@ -148,25 +152,27 @@ function ProjectDetailDraft({
       return next
     })
     return true
-  }, [project, applied])
+  }, [project, applied, busy])
 
   const save = React.useCallback(async () => {
     const body = draft
     if (Object.keys(body).length === 0) return
     setBusy(true)
     try {
-      const res = await apiFetch(`/api/v1/projects/${encodeURIComponent(project.id)}?${qs}`, {
+      const res = await writeResponse(apiFetch(`/api/v1/projects/${encodeURIComponent(project.id)}?${qs}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-      })
+      }))
+      if (!res) throw savedUnseen()
       if (!res.ok) {
         const b = await res.json().catch(() => null)
         // Thrown, not toasted here: the page bar shows it and keeps the draft.
         throw new Error(b?.detail ?? b?.error ?? `Could not update the project (HTTP ${res.status})`)
       }
+      if ((await readAnswer<{ id: string }>(res))?.id !== project.id) throw savedUnseen()
       setApplied((a) => ({ ...a, ...body }))
-      setDraft({})
+      setDraft((current) => remainingEdits(body, current))
       await fetchStats()
       onChanged?.()
     } finally {

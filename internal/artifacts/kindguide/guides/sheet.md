@@ -1,7 +1,7 @@
 ---
 kind: sheet
 title: Sheet (native Craft)
-version: 2.10.4
+version: 2.10.5
 modes: [ask, propose, edit]
 task_commands: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues]
 application: gridcraft
@@ -92,7 +92,7 @@ If that is not offered, tell the person.
 
 ## Write order
 
-There is no index: a workbook is one file. Change only the cells the person
+A workbook is one file. Change only the cells the person
 asked for, in as few writes as you can.
 
 ## Read before write
@@ -174,11 +174,12 @@ from an administrator. Without `edit_workbook`, still write values with
 
 ### Attached in chat: GridCraft tools
 
-Call `inspect_workbook` for a short summary of the sheet names and used
+Call `inspect_workbook` for sheet names and used
 ranges, then `read_range` with `formulas: true` for only the cells you need.
 If `replace_in_range` is offered and the person asked for a bulk text or
 prefix change, send one `replace_in_range` call with the `read_receipt` from
-that read instead of rewriting the cells. If the person asked for another
+that read, not a rewrite of the cells. Never use `write_range` to
+sort rows when `sort` above is offered. If the person asked for another
 change and `write_range`, `set_cell` or `clear_range` is offered, send one
 bounded write with the `read_receipt` from that read. A value beginning
 with `=` is a formula: keep its references and never replace it with its

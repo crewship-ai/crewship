@@ -316,8 +316,9 @@ func gridCraftMCPResource(uri string) bool {
 
 // gridCraftMCPListedTools is the run's tools/list: the engine's catalog cut to
 // the host allowlist, with the write tools only when this run may write and
-// each of them declaring the read_receipt it must carry.
-func gridCraftMCPListedTools(catalog []json.RawMessage, writeEnabled bool) []json.RawMessage {
+// each of them declaring the read_receipt it must carry. sorts: craft_tools
+// offers this run edit_workbook, so write_range sends a sort there.
+func gridCraftMCPListedTools(catalog []json.RawMessage, writeEnabled, sorts bool) []json.RawMessage {
 	tools := make([]json.RawMessage, 0, len(catalog))
 	for _, rawTool := range catalog {
 		var tool struct {
@@ -331,6 +332,9 @@ func gridCraftMCPListedTools(catalog []json.RawMessage, writeEnabled bool) []jso
 			tools = append(tools, rawTool)
 		case gridCraftMCPWrite:
 			if writeEnabled {
+				if tool.Name == "write_range" && sorts {
+					rawTool = gridCraftMCPDescribe(rawTool, gridCraftSortNote)
+				}
 				if described := gridCraftMCPDeclareReadReceipt(rawTool); described != nil {
 					tools = append(tools, described)
 				}
@@ -345,6 +349,21 @@ func gridCraftMCPListedTools(catalog []json.RawMessage, writeEnabled bool) []jso
 		}
 	}
 	return tools
+}
+
+// gridCraftMCPDescribe adds a note to the description of an engine tool.
+func gridCraftMCPDescribe(rawTool json.RawMessage, note string) json.RawMessage {
+	var tool map[string]json.RawMessage
+	var description string
+	if json.Unmarshal(rawTool, &tool) != nil || tool["description"] != nil && json.Unmarshal(tool["description"], &description) != nil {
+		return rawTool
+	}
+	tool["description"], _ = json.Marshal(strings.TrimSpace(description + note))
+	described, err := json.Marshal(tool)
+	if err != nil {
+		return rawTool
+	}
+	return described
 }
 
 // gridCraftEngineCatalogMethod asks gridCraftMCPReadResult for the engine's

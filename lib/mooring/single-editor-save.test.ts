@@ -740,3 +740,32 @@ it("stores an edited workbook on hand-over even when its revision marker is the 
   expect(r.transport.save).toHaveBeenCalledTimes(1)
   await controller.close()
 })
+
+it.each([["doc:3", "doc:2"], ["doc:2", "doc:3"]])("autosaves the newer Sheet edit after %s then %s during reconciliation", async (first, second) => {
+  vi.useFakeTimers()
+  const r = rig(), reply = deferred<void>()
+  const snapshot = (n: number) => ({ bytes: new Uint8Array([0x50, 0x4b, n]), editorRevision: `doc:${n}`, format: "xlsx" })
+  const engine = { snapshot: vi.fn().mockResolvedValueOnce(snapshot(2)).mockResolvedValue(snapshot(3)) }
+  const controller = createSingleEditorSave({ ...r.options, applicationId: "gridcraft", format: "xlsx", engine })
+  r.transport.save.mockRejectedValueOnce(new Error("lost acknowledgement"))
+  r.transport.reconcile.mockImplementationOnce(async request => { await reply.promise; return receipt(request) })
+  try {
+    await expect(controller.save("ticket")).rejects.toThrow("unconfirmed")
+    const checking = controller.reconcile()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(r.transport.reconcile).toHaveBeenCalledOnce()
+    controller.edited(first)
+    controller.edited(second)
+    reply.resolve()
+    await checking
+    expect(r.state).toHaveBeenLastCalledWith({ phase: "dirty", dirty: true })
+    await vi.advanceTimersByTimeAsync(r.options.idleMs)
+    expect(r.transport.save).toHaveBeenCalledTimes(2)
+    expect(r.transport.save.mock.calls[1][0]).toMatchObject({ editorRevision: "doc:3", baseVersion: "2" })
+    expect(r.state).toHaveBeenLastCalledWith({ phase: "saved", dirty: false })
+  } finally {
+    await controller.close()
+    await r.controller.close()
+    vi.useRealTimers()
+  }
+})

@@ -489,6 +489,20 @@ it("a slow write of a copy does not put the save off when the editor names the r
   await s.controller.close()
 })
 
+it("a slow write that succeeds is one copy and one save, however long nobody types", async () => {
+  const s = open({ echo: true, writeDelay: 50 })
+  s.type("A2")
+  // Ten seconds, and the write of the save's own draft.
+  await wait(SHEET_IDLE_MS + 56)
+  await wait(50)
+  expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+  await wait(30_000)
+  expect(s.captures(), "one copy and one save").toBe(2)
+  expect(s.sent).toHaveLength(1)
+  expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+  await s.controller.close()
+})
+
 it("a new revision right after the save of another one is a change as ever", async () => {
   const s = open({ echo: true })
   s.type("A2")

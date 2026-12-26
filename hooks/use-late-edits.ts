@@ -18,6 +18,22 @@ export function changedSince<T extends object>(sent: T, now: T): (keyof T)[] {
 }
 
 /**
+ * A refresh under an open form: a field still as it was `before` takes the
+ * `next` value, an edited one stays. A list named in `lists` is merged by what
+ * was added to it and removed from it, so neither side's items get lost.
+ */
+export function rebase<T extends object>(before: T, now: T, next: T, lists: (keyof T)[] = []): T {
+  const out = { ...next }
+  for (const k of changedSince(before, now)) {
+    if (!lists.includes(k)) { out[k] = now[k]; continue }
+    const [was, mine, theirs] = [before[k], now[k], next[k]] as unknown as [unknown[], unknown[], unknown[]]
+    const kept = theirs.filter((v) => mine.includes(v) || !was.includes(v))
+    out[k] = [...kept, ...mine.filter((v) => !was.includes(v) && !kept.includes(v))] as T[keyof T]
+  }
+  return out
+}
+
+/**
  * Call `sending()` when a save starts; once it has answered, `changed()` lists
  * the fields edited in the meantime. `edited` says the same while the save is
  * still running, so that closing asks first even when the old value was put

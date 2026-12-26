@@ -4,7 +4,7 @@
 
 import * as React from "react"
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react"
 import { toast } from "sonner"
 import { PageSaveBar, PageSaveProvider } from "@/components/ui/page-save-bar"
 import { useEditorSaveBar } from "../routine-page"
@@ -371,5 +371,108 @@ describe("Steps editor", () => {
     mockServer()
     await openEditor()
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull()
+  })
+})
+
+describe("the same routine changes on the server while it is being edited", () => {
+  const ui = (r: RoutineDetail, tab: "settings" | "steps" = "settings") => (
+    <PageSaveProvider><Editor r={r} onChanged={vi.fn()} tab={tab} /></PageSaveProvider>
+  )
+  const envelopeLoads = () => h.fetcher.mock.calls.filter(([url, init]) => String(url).endsWith("/draft") && !init?.method).length
+
+  it("keeps the typed name and takes the new purpose", async () => {
+    mockServer()
+    const view = render(ui(routine))
+    await loaded()
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "My name" } })
+    view.rerender(ui({ ...routine, name: "Theirs", description: "Their purpose.", definition_hash: "h2" } as RoutineDetail))
+    await waitFor(() => expect(envelopeLoads()).toBe(2))
+    await loaded()
+    expect(screen.getByLabelText(/^Name/)).toHaveValue("My name")
+    expect(screen.getByDisplayValue("Their purpose.")).toBeInTheDocument()
+  })
+
+  it("takes the new name when nothing was typed, and after a discard", async () => {
+    mockServer()
+    const view = render(ui(routine))
+    await loaded()
+    view.rerender(ui({ ...routine, name: "Second", definition_hash: "h2" } as RoutineDetail))
+    await waitFor(() => expect(screen.getByLabelText(/^Name/)).toHaveValue("Second"))
+    await loaded()
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Mine" } })
+    view.rerender(ui({ ...routine, name: "Third", definition_hash: "h3" } as RoutineDetail))
+    await loaded()
+    expect(screen.getByLabelText(/^Name/)).toHaveValue("Mine")
+    fireEvent.click(bar().getByRole("button", { name: /discard/i }))
+    await waitFor(() => expect(screen.getByLabelText(/^Name/)).toHaveValue("Third"))
+  })
+
+  it("keeps edited steps on the revision they started from", async () => {
+    mockServer(true)
+    let editor!: ReturnType<typeof useRoutineEditor>
+    function Probe({ r }: { r: RoutineDetail }) { editor = useRoutineEditor("ws", r, vi.fn()); return null }
+    const view = render(<Probe r={routine} />)
+    await waitFor(() => expect(editor.loading).toBe(false))
+    act(() => editor.update((next) => { next.max_cost_usd = 42 }))
+    view.rerender(<Probe r={{ ...routine, definition_hash: "h2", draft: { revision: 7 } } as unknown as RoutineDetail} />)
+    await act(async () => {})
+    expect(editor.doc.max_cost_usd).toBe(42)
+    await act(async () => { await editor.save() })
+    expect(JSON.parse(String(draftPost()![1].body)).revision).toBe(2)
+  })
+
+  it.each(["after", "before"])("sends somebody else's new purpose with the second save when the refresh lands %s the answer", async (when) => {
+    let answer!: () => void
+    mockServer()
+    const server = h.fetcher.getMockImplementation()!
+    h.fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/pipelines/save") && !answer) await new Promise<void>((r) => { answer = r })
+      return server(url, init)
+    })
+    let editor!: ReturnType<typeof useRoutineEditor>
+    const changed = vi.fn()
+    function Probe({ r }: { r: RoutineDetail }) { editor = useRoutineEditor("ws", r, changed); return null }
+    const view = render(<Probe r={routine} />)
+    await waitFor(() => expect(editor.loading).toBe(false))
+    act(() => editor.setName("Sent"))
+    let saving!: Promise<boolean>
+    await act(async () => { saving = editor.save() })
+    act(() => editor.setName("Later"))
+    const refresh = () => act(async () => { view.rerender(<Probe r={{ ...routine, name: "Sent", description: "Theirs.", definition_hash: "h2" } as RoutineDetail} />) })
+    if (when === "before") await refresh()
+    await act(async () => { answer(); await saving })
+    if (when === "after") await refresh()
+    await waitFor(() => expect(editor.loading).toBe(false))
+    expect([editor.name, editor.description, editor.definitionDirty, editor.changeCount]).toEqual(["Later", "Theirs.", false, 1])
+    await act(async () => { await editor.save() })
+    const posts = h.fetcher.mock.calls.filter(([url]) => String(url).endsWith("/pipelines/save"))
+    expect(JSON.parse(String(posts[1][1].body))).toMatchObject({ name: "Later", description: "Theirs." })
+  })
+
+  it("keeps steps edited while the refreshed draft is still loading", async () => {
+    mockServer(true)
+    let editor!: ReturnType<typeof useRoutineEditor>
+    function Probe({ r }: { r: RoutineDetail }) { editor = useRoutineEditor("ws", r, vi.fn()); return null }
+    const view = render(<Probe r={routine} />)
+    await waitFor(() => expect(editor.loading).toBe(false))
+    view.rerender(<Probe r={{ ...routine, definition_hash: "h2" } as RoutineDetail} />)
+    act(() => editor.update((next) => { next.max_cost_usd = 42 }))
+    await waitFor(() => expect(editor.loading).toBe(false))
+    expect(editor.doc.max_cost_usd).toBe(42)
+  })
+
+  it("loads somebody else's newer draft of an unpublished routine only while nothing is edited", async () => {
+    mockServer(true)
+    const unpublished = { ...routine, head_version: 0, draft: { revision: 2 } } as unknown as RoutineDetail
+    const view = render(ui(unpublished))
+    await loaded()
+    view.rerender(ui({ ...unpublished, name: "Theirs", draft: { revision: 3 } } as unknown as RoutineDetail))
+    await waitFor(() => expect(envelopeLoads()).toBe(2))
+    await loaded()
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Mine" } })
+    view.rerender(ui({ ...unpublished, name: "Fourth", draft: { revision: 4 } } as unknown as RoutineDetail))
+    await act(async () => {})
+    expect(envelopeLoads()).toBe(2)
+    expect(screen.getByLabelText(/^Name/)).toHaveValue("Mine")
   })
 })

@@ -1312,7 +1312,13 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      if(!r||!liveMount()||!r.ready||r.blocked||!readable||offerStale||networkRetired)return
      try{downloadNativeExport(file,Boolean(workbookFile(snapshot)))}catch{setError('The export could not be downloaded. The document stays open.')}
     },
-    onChanged(revision){if(!r||!liveMount()||sessionApplication==='gridcraft'&&r.revision===revision)return;r.revision=revision;if(r.ready&&r.writable&&!r.blocked){r.edit++;r.ackedVersion=undefined;r.coordinator?.edited(revision);display(r)}},
+    onChanged(revision){
+     if(!r||!liveMount()||sessionApplication==='gridcraft'&&r.revision===revision)return
+     if(!r.ready||!r.writable||r.blocked){r.revision=revision;return}
+     // A delayed notification of a revision already captured also keeps its save acknowledgement.
+     if(r.coordinator?.edited(revision)===false)return
+     r.revision=revision;r.edit++;r.ackedVersion=undefined;display(r)
+    },
     onSaveRequest(request){
      if(!r||!liveMount())return
      if(!r.writable||r.blocked||!r.coordinator){

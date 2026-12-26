@@ -7,6 +7,7 @@ import { apiFetch } from "@/lib/api-fetch"
 import { extractProblemDetail } from "@/lib/problem-details"
 import { renamePayload } from "@/lib/routine-save-payload"
 import { loadRoutineDraft, saveRoutineDraft, RoutineDraftError, type RoutineDraft } from "@/lib/routine-drafts"
+import { rebase } from "@/hooks/use-late-edits"
 import { resolveRoutineColor, resolveRoutineIcon } from "@/lib/routine-identity"
 import { asString, isRecord } from "@/lib/routine-step-describe"
 import type { RoutineDetail } from "./routines-detail-panel"
@@ -61,7 +62,7 @@ export function useRoutineEditor(
   routine: RoutineDetail,
   onChanged: () => void | Promise<void>,
   enabled = true,
-  { savedRefresh = false, onSaved }: { savedRefresh?: boolean; onSaved?: () => Promise<void> } = {},
+  { onSaved }: { onSaved?: () => Promise<void> } = {},
 ): RoutineEditor {
   const slug = routine.slug
   const [name, setName] = React.useState(routine.name ?? "")
@@ -90,48 +91,85 @@ export function useRoutineEditor(
   const appearanceDirty = !published && !same(appearance, saved?.appearance ?? { icon: resolveRoutineIcon(routine), color: resolveRoutineColor(routine) })
   const dirty = identityDirty || definitionDirty || appearanceDirty
 
+  // What the server's name, purpose and icon were when the fields were last
+  // filled: a field that differs from it holds the person's own edit.
+  const filled = React.useRef<{ key: string; seen: string; name: string; description: string; appearance: typeof appearance } | null>(null)
+  const docNow = React.useRef(doc)
+  docNow.current = doc
+
   // Open on the current draft's definition when there is one, so an edit
   // lands as the next revision of that draft rather than a fork of the
   // published version. The save response advances the draft revision directly.
   React.useEffect(() => {
-    if (!enabled) return
-    // Keep the submitted draft revision for compare-and-set while newer
-    // edits are pending. A clean refresh can load the new server baseline.
-    if (savedRefresh && saved && dirty) return
-    setSaved(null)
-    setName(routine.name ?? "")
-    setDescription(routine.description ?? "")
-    setAppearance({ icon: resolveRoutineIcon(routine), color: resolveRoutineColor(routine) })
+    // A refresh that lands during a save waits until it is known what was saved.
+    if (!enabled || busy) return
+    const seen = JSON.stringify([workspaceId, slug, epoch, routine.draft?.revision, routine.definition_hash, routine.name, routine.description])
+    if (filled.current?.seen === seen) return
+    // The same routine changed on the server: what the person edited stays,
+    // the other fields take the new values.
+    const key = JSON.stringify([workspaceId, slug, epoch])
+    const mine = filled.current?.key === key ? saved ?? filled.current : null
+    const next = { key, seen, name: routine.name ?? "", description: routine.description ?? "", appearance: { icon: resolveRoutineIcon(routine), color: resolveRoutineColor(routine) } }
+    filled.current = next
+    const now = { name, description, appearance }
+    const fields = { name: next.name, description: next.description, appearance: next.appearance }
+    const merged = mine ? rebase({ name: mine.name, description: mine.description, appearance: mine.appearance }, now, fields) : fields
+    // A saved draft's name is not the published one: typing the published name
+    // back is an edit, so what was saved stays the baseline for it.
+    const back = saved && mine ? {
+      ...fields,
+      ...(name !== saved.name && name === next.name ? { name: saved.name } : {}),
+      ...(description !== saved.description && description === next.description ? { description: saved.description } : {}),
+    } : fields
+    setSaved(same(back, fields) ? null : back)
+    setName(merged.name)
+    setDescription(merged.description)
+    setAppearance(merged.appearance)
+    // What goes into a draft keeps the revision it started from, so saving it
+    // over somebody's newer one is refused instead of overwriting it.
+    const edited = mine && (name !== mine.name || description !== mine.description || !same(appearance, mine.appearance))
+    if (mine && envelope && (definitionDirty || (edited && !published))) return
     setRefusal(null)
     setUnavailable(false)
-    const published = clone(routine.definition ?? {})
-    setBase(published)
-    setDocState(clone(published))
-    setEnvelope(null)
+    const definition = clone(routine.definition ?? {})
+    if (!mine) {
+      setBase(definition)
+      setDocState(clone(definition))
+      setEnvelope(null)
+    }
     // Always load the envelope, even without a draft: the revision-0 baseline
     // carries the base pipeline id and publication revision the server checks
     // when the first revision is inserted.
     const controller = new AbortController()
+    let settled = false
     setLoading(true)
     loadRoutineDraft(workspaceId, slug, controller.signal)
       .then((draft) => {
         if (controller.signal.aborted) return
+        // Steps edited while this was loading keep the revision they started from.
+        if (mine && envelope && !same(docNow.current, doc)) return
         setEnvelope(draft)
-        if (!draft.id || !isRecord(draft.document.definition)) return
-        setBase(clone(draft.document.definition))
-        setDocState(clone(draft.document.definition))
+        const loaded = draft.id && isRecord(draft.document.definition) ? draft.document.definition : definition
+        setBase(clone(loaded))
+        setDocState(clone(loaded))
       })
       .catch(() => {
         if (controller.signal.aborted) return
+        setEnvelope(null)
         setUnavailable(true)
         setRefusal("Could not load the routine draft. Reload the page before saving.")
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false)
+        if (controller.signal.aborted) return
+        settled = true
+        setLoading(false)
       })
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      if (!settled && filled.current === next) next.seen = ""
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, slug, workspaceId, routine.draft?.revision, routine.definition_hash, epoch])
+  }, [enabled, slug, workspaceId, routine.draft?.revision, routine.definition_hash, routine.name, routine.description, epoch, busy])
 
   const changeCount = React.useMemo(() => {
     let n = 0

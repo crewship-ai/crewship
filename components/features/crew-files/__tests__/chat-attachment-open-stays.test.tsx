@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useEffect, type MutableRefObject } from "react"
 import type { NativeCraftHostStatus, NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
@@ -53,6 +53,14 @@ beforeEach(() => {
   m.mounted.mockReset(); m.unmounted.mockReset()
 })
 afterEach(() => { cleanup(); client.clear() })
+
+describe("the header of an open document on a phone", () => {
+  it("leaves the room to the name and to Expand: no application badge, Share as an icon that keeps its name", async () => {
+    await open("Form.pdf")
+    expect(screen.getByTestId("chat-attachment-app").className).toContain("max-md:hidden")
+    expect(within(screen.getByRole("button", { name: "Share as artifact" })).getByText("Share as artifact").className).toContain("max-md:sr-only")
+  })
+})
 
 describe("an open document, when the server is asked again which applications are on", () => {
   it.each(["Form.pdf", "Plan.dxf", "UI.figcraft", "Brief.docx", "Budget.xlsx"])("%s keeps its editor and its unsaved work when the question fails", async name => {

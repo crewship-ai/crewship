@@ -1,0 +1,1 @@
+- **Text typed while a crew setting was being saved disappeared.** Name, slug, description and issue prefix now keep what you type during a save and save it next. If a save fails or its answer is lost, your text stays in the field with the reason beside it, so you can save it again.

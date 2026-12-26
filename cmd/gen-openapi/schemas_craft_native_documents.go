@@ -184,7 +184,7 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	}
 	schemas["ChatAttachmentDocumentShareRequest"] = obj(map[string]any{"share_anyway": map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Only for a Sheet with formulas Crewship cannot calculate, after 409 share_unconfirmed: the version it named."}})
 	routes["POST "+chatDocPath+"/share"] = DomainSchema{
-		Request: ref("ChatAttachmentDocumentShareRequest"), Response: ref("ChatAttachmentDocument"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"400", "403", "404", "409", "503"},
+		Request: ref("ChatAttachmentDocumentShareRequest"), Response: ref("ChatAttachmentDocument"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"400", "403", "404", "409", "422", "503"},
 	}
 	// The person's answer to an agent write that changes original content
 	// (craft_call needs_confirmation, KONTRAKT 7b).

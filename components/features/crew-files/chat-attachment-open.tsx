@@ -304,12 +304,12 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       </Button>
       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={name}>{name}</h2>
-      <span data-testid="chat-attachment-app" className="shrink-0 rounded-full border px-2 py-0.5 text-xs text-muted-foreground">{app.label}</span>
+      <span data-testid="chat-attachment-app" className="shrink-0 rounded-full border px-2 py-0.5 text-xs text-muted-foreground max-md:hidden">{app.label}</span>
       {reading && pageId && <Button type="button" size="sm" variant="outline" onClick={() => { setReading(false); if (readVersion) cover.start() }} className="coarse:min-h-[44px]"><Pencil className="size-3.5" aria-hidden />Edit</Button>}
       {!att && pageId && <Button asChild size="sm" variant="ghost" className="coarse:min-h-[44px]"><a href={artifactsItemHref(workspaceId, pageId)}><ExternalLink className="size-3.5" aria-hidden />Open in Artifacts</a></Button>}
-      {att && <Button type="button" size="sm" variant="ghost" disabled={!pageId || sharing} onClick={() => void share()} className="coarse:min-h-[44px]"
+      {att && <Button type="button" size="sm" variant="ghost" disabled={!pageId || sharing} onClick={() => void share()} className="shrink-0 coarse:min-h-[44px] coarse:min-w-[44px]"
         title="Puts this document into Artifacts, where it can be shared with the crew. Until then it stays in this chat.">
-        <Share2 className="size-3.5" aria-hidden />Share as artifact
+        <Share2 className="size-3.5" aria-hidden /><span className="max-md:sr-only">Share as artifact</span>
       </Button>}
       {att && edited && <Button asChild size="icon" variant="ghost" className="size-8 coarse:size-[44px]">
         <AuthenticatedDownload href={chatAttachmentHref(workspaceId, agentId, att.chatId, att.id, "original")} download={att.filename}

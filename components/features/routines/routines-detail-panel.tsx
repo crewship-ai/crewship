@@ -801,7 +801,6 @@ export function RoutinesDetailPanel({
           <RoutinePage
             saveGuardRef={saveGuardRef}
             key={JSON.stringify([workspaceId, routine.slug, routine.id])}
-            savedRefresh={saveRefresh === "refreshed"}
             routine={routine}
             workspaceId={workspaceId}
             crewName={crewName}

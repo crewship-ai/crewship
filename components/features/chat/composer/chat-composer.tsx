@@ -761,7 +761,7 @@ export function ChatComposer({
             onChange={(e) => updateInput(e.target.value)}
             placeholder={placeholder}
             data-chat-composer-input=""
-            className="min-h-[44px] [@media(max-height:640px)]:max-h-[18dvh]"
+            className="min-h-[44px] [@media(max-height:640px)]:max-h-[18dvh] max-md:in-data-typing:max-h-[18dvh]"
           />
           <PromptInputFooter className="justify-between p-2 gap-2">
             <div className="flex min-w-0 items-center gap-1">

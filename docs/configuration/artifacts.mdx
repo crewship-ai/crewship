@@ -473,6 +473,11 @@ Workbooks all check the same limit and, when it is reached, refuse with `422` `p
 limit. It is not an environment variable or YAML key: an instance administrator sets it at runtime (10 to 10000) and the
 value is kept in the database. Lowering it never deletes pages; it only blocks new ones.
 
+A file opened from a chat becomes a document that stays out of the library, so it does not count as a page, not even after
+its chat is deleted. A workspace may hold ten times its page limit of these (1000 by default); one more is refused with
+`422` `chat_documents_limit`. "Share as artifact" makes the document a page: it counts from then on, and sharing is refused
+with `pages_limit` when the workspace is full.
+
 ```bash
 crewship admin instance page-limit get
 crewship admin instance page-limit set 250

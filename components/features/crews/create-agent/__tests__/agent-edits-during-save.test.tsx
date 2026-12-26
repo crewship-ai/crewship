@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { toast } from "sonner"
 
 import { PageSaveBar, PageSaveProvider } from "@/components/ui/page-save-bar"
 import type { AgentRecord } from "../../agent-canvas-tabs/types"
@@ -186,7 +187,11 @@ describe("the agent dialog", () => {
   it("creates no second agent when the answer broke off, and takes none over from the list", async () => {
     broken = cutOff(201)
     const { onCreated } = await startCreating()
-    expect((await screen.findAllByText(/Check the list of agents before creating it again/)).length).toBeGreaterThan(0)
+    // Said once, in the band above the buttons, which cannot be put away.
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Check the list of agents before creating it again/)
+    expect(screen.getAllByText(/Check the list of agents before creating it again/)).toHaveLength(1)
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull()
+    expect(toast.error).not.toHaveBeenCalled()
     expect(prompt()).toHaveValue("Later")
     expect(screen.getByRole("button", { name: "Create agent" })).toBeDisabled()
     fireEvent.keyDown(prompt(), { key: "Enter", metaKey: true })

@@ -237,7 +237,7 @@ describe("V5RightPanel on a tablet and a phone (P11, P12)", () => {
     render(<V5RightPanel {...props({ activeTab: "work", onTabChange })} />)
     const panel = screen.getByTestId("v5-right-panel")
     expect(panel.getAttribute("data-layout")).toBe("phone")
-    expect(panel.className).toContain("bottom-0")
+    expect(panel.className).toContain("bottom-[var(--keyboard-inset,0px)]")
     expect(panel.className).toContain("h-[min(85dvh")
     expect(screen.getByTestId("v5-panel-grab")).toBeTruthy()
     const chips = screen.getAllByRole("tab")
@@ -246,6 +246,16 @@ describe("V5RightPanel on a tablet and a phone (P11, P12)", () => {
     fireEvent.click(screen.getByTestId("v5-chip-files"))
     expect(onTabChange).toHaveBeenCalledWith("files")
     expect(screen.getByTestId("v5-panel-scrim")).toBeTruthy()
+  })
+
+  it("makes the sheet as tall as the screen when a document is expanded on a phone", () => {
+    setWidth(390)
+    const onMaximizedChange = vi.fn()
+    render(<V5RightPanel {...props({ openDocument: { id: "doc-1", title: "Budget", content: <p>Document</p>, maximized: true, onMaximizedChange } })} />)
+    const panel = screen.getByTestId("v5-right-panel")
+    expect(onMaximizedChange).not.toHaveBeenCalled()
+    expect(panel.getAttribute("data-maximized")).toBe("true")
+    expect(panel.className).toContain("h-[calc(100dvh-var(--keyboard-inset,0px))]")
   })
 })
 

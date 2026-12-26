@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { InboxV2Detail } from "../inbox-v2-detail"
 import type { InboxV2Entry } from "../inbox-v2-types"
 import type { ApprovalRow } from "@/lib/types/approvals"
@@ -87,6 +87,19 @@ describe("approval decide (v67 dock)", () => {
     fireEvent.click(within(dock).getByRole("button", { name: "Approve" }))
     expect(onApprovalDecide).toHaveBeenCalledWith(expect.objectContaining({ key: "approval:ap1" }), "approved", "ok to ship")
     expect(screen.getByTestId("decision-block")).toHaveAttribute("data-tone", "danger")
+  })
+
+  it("locks the comment while the decision is sent, and gives it back with its text when that fails", async () => {
+    let fail = (_: Error) => {}
+    const onApprovalDecide = vi.fn(() => new Promise<void>((_, reject) => { fail = reject }))
+    render(<InboxV2Detail {...base} confirmation={null} entry={approvalEntry(row)} role="ADMIN" onApprovalDecide={onApprovalDecide} />)
+    const comment = screen.getByRole("textbox", { name: "Decision comment" })
+    fireEvent.change(comment, { target: { value: "ok to ship" } })
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }))
+    expect(comment).toBeDisabled()
+    await act(async () => fail(new Error("offline")))
+    expect(comment).toBeEnabled()
+    expect(comment).toHaveValue("ok to ship")
   })
 
   it("MEMBER sees a disabled dock and who decides", () => {
