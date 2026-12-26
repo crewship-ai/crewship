@@ -134,6 +134,8 @@ export function canvasTexts(page: Page): Promise<string[]> {
 }
 
 export const DESIGN_UI_DISABLED = "Design is not enabled."
+/** Without the build flag a Design opens read-only and never joins the live canvas. */
+const DESIGN_READ_ONLY = /Design editing is turned off/
 
 /**
  * Opens the canvas and waits for the live connection. Returns false when the
@@ -145,8 +147,9 @@ export async function openCanvas(page: Page, slug: string, workspaceId: string):
   const disabled = page.getByText(DESIGN_UI_DISABLED, { exact: true })
   await expect(editor(page).or(disabled)).toBeVisible({ timeout: 60_000 })
   if (await disabled.isVisible()) return false
-  await expect(page.locator("[data-design-connection]")).toHaveAttribute("data-design-connection", "connected", { timeout: 45_000 })
-  return true
+  const readOnly = page.getByText(DESIGN_READ_ONLY).first()
+  await expect(page.locator('[data-design-connection="connected"]').or(readOnly).first()).toBeVisible({ timeout: 45_000 })
+  return !(await readOnly.isVisible())
 }
 
 export async function expectOnCanvas(page: Page, text: string, timeout = 30_000): Promise<number> {

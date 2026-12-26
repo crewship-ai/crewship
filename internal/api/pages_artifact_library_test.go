@@ -26,6 +26,9 @@ type libraryFixtureT struct {
 // token and workspace.
 func (f *libraryFixtureT) call(user, method, path, body string) *httptest.ResponseRecorder {
 	f.t.Helper()
+	if method == "POST" && strings.HasSuffix(path, "/artifact/share") {
+		body = readArtifactShare(body, func(ask string) *httptest.ResponseRecorder { return f.call(user, method, path, ask) })
+	}
 	req := httptest.NewRequest(method, "/api/v1/pages/"+path, strings.NewReader(body))
 	tok := f.tokens[user]
 	if tok == "" {

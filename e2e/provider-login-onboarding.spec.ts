@@ -7,6 +7,12 @@ async function pinSidebar(page: Page) {
   await page.getByRole("menuitemradio", { name: /^Expanded/ }).click()
 }
 
+/** Opens a section of the open secret: a row of the panel, or a tab on a phone. */
+async function openSection(page: Page, width: number, name: "Access" | "Settings") {
+  if (width > 640) await page.getByTestId(`vault-level-${name.toLowerCase()}`).click()
+  else await page.getByRole("tab", { name, exact: true }).click()
+}
+
 // GET /api/v1/credentials/{id}/access/me as the OWNER role sees it — the
 // same states and reasons internal/api/access_me.go answers for an owner on
 // a workspace-scoped row. The detail sheet gates every action on this
@@ -86,15 +92,15 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await page.getByText("Connection details", { exact: true }).click()
     await page.waitForTimeout(600)
     await page.screenshot({ path: `/tmp/provider-detail-${viewport.width}.png` })
-    // Harbor 2 (vault Q04): the Edit dialog became the Settings tab with the
+    // Harbor 2 (vault Q04): the Edit dialog became the Settings section with the
     // page's save bar. It still edits metadata only — no way to send a token.
-    await page.getByRole("tab", { name: "Settings", exact: true }).click()
+    await openSection(page, viewport.width, "Settings")
     await expect(page.getByRole("checkbox", { name: "Replace the stored secret" })).toHaveCount(0)
     await expect(page.getByLabel(/token|value|api key/i)).toHaveCount(0)
     await page.getByLabel("Name", { exact: true }).fill("Work ChatGPT")
     await page.getByRole("region", { name: "Unsaved changes" }).getByRole("button", { name: "Save", exact: true }).click()
     await expect.poll(() => patch?.name).toBe("Work ChatGPT")
-    await expect(page.getByRole("heading", { name: "Work ChatGPT", exact: true })).toBeVisible()
+    await expect(page.getByRole("heading", { name: "Work ChatGPT", exact: true, level: 1 })).toBeVisible()
     expect(patch).not.toHaveProperty("value")
     expect(patch).not.toHaveProperty("provider")
     expect(patch).not.toHaveProperty("security_level")
@@ -208,9 +214,10 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     })
     await page.goto("/credentials")
     if (viewport.width > 640) await pinSidebar(page)
-    // Harbor 2 (vault Q01): the secrets table in the page is the canonical
-    // list at every width; the rail holds views and facets only.
-    await page.getByRole("main").getByRole("button", { name: "Example certificate", exact: true }).click()
+    // The list in the page is the canonical one at every width. A row opens its
+    // detail under it, and Open there opens the secret's page (Harbor 4).
+    await page.getByRole("list", { name: "Secrets" }).getByRole("button", { name: /Example certificate/ }).click()
+    await page.getByRole("region", { name: "Example certificate" }).getByRole("button", { name: "Open", exact: true }).click()
     await expect(page.getByTestId("connection-verification")).toContainText("Connection not verified")
     await expect(page.locator('[aria-label="Assigned agents"]')).toContainText("Alex")
     await expect(page.locator('[aria-label="Assigned agents"]')).toContainText("Jamie")
@@ -218,7 +225,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     // answers. Assert both the section and a decision that can only come from
     // the /access/me fixture flowing through. Harbor 2 (vault Q03) moved them
     // to the Access tab, next to the Keeper tier (the old "Access & security").
-    await page.getByRole("tab", { name: "Access", exact: true }).click()
+    await openSection(page, viewport.width, "Access")
     await expect(page.getByTestId("your-access")).toContainText("Your access")
     await expect(page.getByTestId("your-access")).toContainText("Edit: Allowed — Allowed by your workspace role")
     await expect(page.getByRole("radiogroup", { name: "Keeper tier" }).getByRole("radio", { name: "L3" })).toHaveAttribute("aria-checked", "true")
@@ -227,7 +234,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     // Harbor 2 (vault Q04): the Edit dialog became the Settings tab. The value
     // is not editable there at all — Replace value is the one way to change
     // it — so no secret can travel with a metadata save.
-    await page.getByRole("tab", { name: "Settings", exact: true }).click()
+    await openSection(page, viewport.width, "Settings")
     await expect(page.getByLabel(/^Replace certificate/)).toHaveCount(0)
     await expect(page.getByRole("checkbox", { name: "Replace the stored secret" })).toHaveCount(0)
     await page.getByLabel("Name", { exact: true }).fill("Renamed certificate")
@@ -252,7 +259,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await page.screenshot({ path: `/tmp/credentials-edit-${viewport.width}.png` })
     await save.click()
     await expect.poll(() => patch?.name).toBe("Renamed certificate")
-    await expect(page.getByRole("heading", { name: "Renamed certificate", exact: true })).toBeVisible()
+    await expect(page.getByRole("heading", { name: "Renamed certificate", exact: true, level: 1 })).toBeVisible()
     // The saved tag, in the secret's header — the Settings field shows the
     // draft too, so the header is what proves the save came back.
     const head = page.locator("header").filter({ has: page.getByRole("heading", { name: "Renamed certificate", exact: true }) })

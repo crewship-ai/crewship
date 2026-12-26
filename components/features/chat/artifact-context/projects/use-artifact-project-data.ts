@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient, type UseMutationResult, type Use
 import { uncertainWrite } from "@/lib/uncertain-write"
 import { useSessionSafe } from "@/hooks/use-auth"
 import {
-  createArtifactComment, fetchArtifactAvailability, fetchArtifactProject, restoreArtifactVersion, shareArtifactVersion,
+  createArtifactComment, fetchArtifactAvailability, fetchArtifactProject, restoreArtifactVersion, shareArtifactVersion, type ShareArtifactBody,
   type ArtifactAvailability, ArtifactRequestError,
 } from "./client"
 import type { ArtifactComment, ArtifactProjectSnapshot, CreateArtifactCommentBody } from "./types"
@@ -68,7 +68,7 @@ type VersionBody = { base_version: number; version: number }
 
 export function useArtifactProjectMutations(workspaceId: string, slug: string): {
   restore: UseMutationResult<{ version: number; actor?: string }, ArtifactRequestError, VersionBody>
-  share: UseMutationResult<{ shared_version: number; url?: string }, ArtifactRequestError, VersionBody>
+  share: UseMutationResult<{ shared_version: number; url?: string }, ArtifactRequestError, ShareArtifactBody>
   comment: UseMutationResult<ArtifactComment, ArtifactRequestError, CreateArtifactCommentBody>
 } {
   const client = useQueryClient()
@@ -76,7 +76,7 @@ export function useArtifactProjectMutations(workspaceId: string, slug: string): 
   // A conflict keeps the snapshot for review until the person reloads.
   const onSuccess = () => client.invalidateQueries({ queryKey: artifactProjectKeys.snapshots(workspaceId, userId, slug) })
   const restore = useMutation<{ version: number; actor?: string }, ArtifactRequestError, VersionBody>({ mutationFn: body => restoreArtifactVersion(workspaceId, slug, body), onSuccess })
-  const share = useMutation<{ shared_version: number; url?: string }, ArtifactRequestError, VersionBody>({
+  const share = useMutation<{ shared_version: number; url?: string }, ArtifactRequestError, ShareArtifactBody>({
     mutationFn: body => shareArtifactVersion(workspaceId, slug, body),
     // The same project may be open under its slug and under @<page id>; both must show what readers now see.
     onSettled: (_data, error) => {

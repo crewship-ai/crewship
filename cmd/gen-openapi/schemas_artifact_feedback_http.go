@@ -13,7 +13,10 @@ func artifactProjectFeedbackSchemaCatalog() map[string]DomainSchema {
 	}
 	add("GET", "/comments", "ArtifactProjectSnapshot", "", "200")
 	add("POST", "/restore", "ArtifactProjectMutationResponse", "ArtifactProjectVersionRequest", "200")
-	add("POST", "/share", "ArtifactProjectShareResponse", "ArtifactProjectVersionRequest", "200")
+	add("POST", "/share", "ArtifactProjectShareResponse", "ArtifactProjectShareRequest", "200")
+	share := routes["POST /api/v1/pages/{slug}/artifact/share"]
+	share.Response = map[string]any{"oneOf": []any{ref("ArtifactProjectShareResponse"), ref("ArtifactShareOpening")}, "description": "With dry_run: who can open the artifact once it is shared. Otherwise the shared version."}
+	routes["POST /api/v1/pages/{slug}/artifact/share"] = share
 	add("GET", "/address", "ArtifactAddress", "", "200")
 	add("PUT", "/address", "ArtifactAddress", "ArtifactAddressRequest", "200")
 	put := routes["PUT /api/v1/pages/{slug}/artifact/address"]

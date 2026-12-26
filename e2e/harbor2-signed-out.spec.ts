@@ -7,10 +7,11 @@ import { test, expect, type Page } from "@playwright/test"
 
 const screenOf = (page: Page) => page.locator("[data-slot=signed-out-screen]")
 
-/** Every app API call answers 401 with `reason`, and so does the refresh. */
+/** Every app API call answers 401 with `reason`, and so does the refresh. The
+ *  first-run check needs no session, so an ended one does not refuse it. */
 async function endSession(page: Page, reason: "session_expired" | "session_revoked") {
   const body = JSON.stringify({ error: reason })
-  await page.route(/\/api\/v1\//, (route) => route.fulfill({ status: 401, contentType: "application/json", body }))
+  await page.route(/\/api\/v1\/(?!system\/setup-status)/, (route) => route.fulfill({ status: 401, contentType: "application/json", body }))
   await page.route(/\/api\/auth\/token\/refresh/, (route) => route.fulfill({ status: 401, contentType: "application/json", body }))
 }
 

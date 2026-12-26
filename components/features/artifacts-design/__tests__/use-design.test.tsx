@@ -31,7 +31,7 @@ vi.mock("@/lib/local-draft-seal", () => {
  } }
 })
 const store = vi.hoisted(() => ({ mergeGate: Promise.resolve() as Promise<unknown>, reads: new Map<string, Promise<unknown>>(), failRead: "", failMerges: false, failConflictMerge: false, killAfterWrites: null as number | null, failKey: "", merges: [] as string[], loads: [] as string[] }))
-const server = vi.hoisted(() => ({ status: 200, post401: false, actorId: "same-user", bearer: false, pageId: "old-private-page", authorityRevision: "1", canEdit: true, readOnly: false, nodes: [] as Record<string, unknown>[], providers: [] as { admittedEdit: boolean; editable: boolean; destroyed: boolean; deny: () => void; connect: () => void; prepare?: () => Promise<string>; dirty: () => void; tracking?: { baseline?: Uint8Array; unconfirmed?: boolean; pending?: (base: Uint8Array | null) => void; conflicts?: (found: unknown[]) => void } }[], urls: [] as string[], calls: [] as { url: string; method: string; skipRefresh?: boolean }[] }))
+const server = vi.hoisted(() => ({ synchronize: (() => Promise.resolve()) as () => Promise<void>, status: 200, post401: false, actorId: "same-user", bearer: false, pageId: "old-private-page", authorityRevision: "1", canEdit: true, readOnly: false, nodes: [] as Record<string, unknown>[], providers: [] as { receive: (value: boolean) => void; admittedEdit: boolean; editable: boolean; destroyed: boolean; deny: () => void; connect: () => void; prepare?: () => Promise<string>; dirty: () => void; tracking?: { baseline?: Uint8Array; unconfirmed?: boolean; pending?: (base: Uint8Array | null) => void; synced?: (value: boolean) => void; conflicts?: (found: unknown[]) => void } }[], urls: [] as string[], calls: [] as { url: string; method: string; skipRefresh?: boolean }[] }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "same-user", name: "Owner" } } }) }))
 vi.mock("@/lib/server-base", () => ({ resolveWsBase: () => "ws://localhost", getAuthMode: () => server.bearer ? "bearer" : "cookie" }))
 vi.mock("@/lib/api-fetch", () => ({ tryRefresh: vi.fn(async () => "ok"), apiFetch: async (url: string, init?: RequestInit & { skipRefresh?: boolean }) => {
@@ -47,7 +47,7 @@ vi.mock("../design-provider", () => ({ DesignProvider: class {
  admittedEdit: boolean
  editable: boolean
  destroyed = false
- constructor(_doc: unknown, url: string, editable: boolean, _user: unknown, private status: (status: "connected" | "denied") => void, readonly dirty: () => void, readonly prepare?: () => Promise<string>, readonly tracking?: { baseline?: Uint8Array; unconfirmed?: boolean; pending?: (base: Uint8Array | null) => void; conflicts?: (found: unknown[]) => void }) {
+ constructor(_doc: unknown, url: string, editable: boolean, _user: unknown, private status: (status: "connected" | "denied") => void, readonly dirty: () => void, readonly prepare?: () => Promise<string>, readonly tracking?: { baseline?: Uint8Array; unconfirmed?: boolean; pending?: (base: Uint8Array | null) => void; synced?: (value: boolean) => void; conflicts?: (found: unknown[]) => void }) {
   this.admittedEdit = editable
   this.editable = editable
   server.urls.push(url)
@@ -57,15 +57,18 @@ vi.mock("../design-provider", () => ({ DesignProvider: class {
  connect() { this.status("connected") }
  awareness = { on: () => {}, off: () => {}, getStates: () => new Map() }
  ready = true
+ synced = false
+ receive(value: boolean) { this.synced = value; this.tracking?.synced?.(value) }
  setEditable(value: boolean) { this.editable = value }
  destroy() { this.destroyed = true }
  setCursor() {}
- synchronize() { return Promise.resolve() }
+ synchronize() { return server.synchronize() }
 } }))
 const drafts = new Map<string, string>()
 beforeEach(() => {
  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true")
  server.readOnly = false
+ server.synchronize = () => Promise.resolve()
  drafts.clear()
  server.urls = []
  server.calls = []
@@ -572,6 +575,42 @@ describe("Design conflict record", () => {
   await act(async () => server.providers[0].tracking!.conflicts!([lost()]))
   await waitFor(() => expect(JSON.parse(drafts.get(conflictKey)!)).toHaveLength(2))
   await waitFor(() => expect(view.result.current.conflicts).toHaveLength(2))
+ })
+ it("restores nothing before the canvas arrived and keeps the notice", async () => {
+  drafts.set(conflictKey, JSON.stringify([lost()]))
+  const view = await mounted()
+  await waitFor(() => expect(view.result.current.conflicts).toHaveLength(1))
+  act(() => server.providers[0].connect())
+  expect(view.result.current).toMatchObject({ synced: false, arrived: false })
+  let result = ""
+  await act(async () => { result = await view.result.current.restoreConflict(view.result.current.conflicts[0]) })
+  expect(result).toBe("waiting")
+  expect(designNodes(view.result.current.doc!)).toEqual([])
+  expect(JSON.parse(drafts.get(conflictKey)!)).toHaveLength(1)
+ })
+ it("ends the notice only once the server confirmed the canvas with the text", async () => {
+  drafts.set(conflictKey, JSON.stringify([lost()]))
+  const view = await mounted()
+  await waitFor(() => expect(view.result.current.conflicts).toHaveLength(1))
+  act(() => { upsertDesignNode(view.result.current.doc!, layer("label", "Theirs")); server.providers[0].receive(true) })
+  expect(view.result.current.synced).toBe(true)
+  const ask = async () => { let result = ""; await act(async () => { result = await view.result.current.restoreConflict(view.result.current.conflicts[0]) }); return result }
+  // The connection drops before the answer.
+  server.synchronize = () => Promise.reject(new Error("closed"))
+  expect(await ask()).toBe("unconfirmed")
+  // Somebody else's text took its place meanwhile.
+  server.synchronize = async () => { upsertDesignNode(view.result.current.doc!, { id: "label", text: "Theirs" }) }
+  expect(await ask()).toBe("unconfirmed")
+  expect(view.result.current.conflicts).toHaveLength(1)
+  expect(JSON.parse(drafts.get(conflictKey)!)).toHaveLength(1)
+  server.synchronize = () => Promise.resolve()
+  expect(await ask()).toBe("restored")
+  expect(designNodes(view.result.current.doc!)).toMatchObject([{ id: "label", text: "Mine" }])
+  await waitFor(() => expect(view.result.current.conflicts).toEqual([]))
+  expect(drafts.has(conflictKey) && JSON.parse(drafts.get(conflictKey)!).length > 0).toBe(false)
+  expect(view.result.current.arrived).toBe(true)
+  act(() => server.providers[0].receive(false))
+  expect(view.result.current).toMatchObject({ synced: false, arrived: true })
  })
  it("removes one record and keeps records this tab never saw", async () => {
   drafts.set(conflictKey, JSON.stringify([lost()]))

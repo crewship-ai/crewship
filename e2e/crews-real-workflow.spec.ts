@@ -9,6 +9,10 @@ import type { Page } from "@playwright/test"
 // whatever URL the PLAYWRIGHT_BASE_URL env points to, reusing the e2e auth
 // fixture so tests never log in twice.
 //
+// Harbor 4: /crews opens the list of all crews; a row opens its detail, and
+// Open there the crew. The open crew and agent are levels of the panel, and
+// the Views belong to its root.
+//
 // The pre-Harbor 2 version clicked rows in an <aside> explorer, a "+ Crew" /
 // "+ Agent" sub-bar and Status: / Role: chips. The panel now lists crews with
 // the open crew's agents under it, New ▾ is the one create action, and the
@@ -20,7 +24,7 @@ const CREW = "engineering"
 
 async function pickFirstAgent(page: Page): Promise<string> {
   await page.goto(`/crews?crew=${CREW}`)
-  const agentRow = page.locator(`[data-crew-row="${CREW}"] > [role=button] ~ [role=button]`).first()
+  const agentRow = page.locator("[data-crews-level=crew] [role=button][aria-label]").first()
   await expect(agentRow).toBeVisible({ timeout: TIMEOUT })
   await agentRow.click()
   await expect(page).toHaveURL(/[?&]agent=/, { timeout: TIMEOUT })
@@ -31,9 +35,10 @@ async function pickFirstAgent(page: Page): Promise<string> {
 
 async function pickFirstCrew(page: Page): Promise<string> {
   await page.goto("/crews")
-  const crewRow = page.locator("[data-crew-row] > [role=button]").first()
+  const crewRow = page.getByTestId("crews-root-list").locator("[data-slot=quiet-row]").first()
   await expect(crewRow).toBeVisible({ timeout: TIMEOUT })
-  await crewRow.click()
+  await crewRow.getByRole("button", { expanded: false }).click()
+  await crewRow.locator("[data-slot=quiet-row-detail]").getByRole("button", { name: /^Open / }).click()
   await expect(page).toHaveURL(/[?&]crew=/, { timeout: TIMEOUT })
   const slug = new URL(page.url()).searchParams.get("crew")
   if (!slug) throw new Error("No crew selected after click")
@@ -94,23 +99,25 @@ test.describe("Chat session workflow", () => {
     await page.getByRole("link", { name: /^Chat with / }).click()
     await expect(page).toHaveURL(new RegExp(`/chat/${slug}`), { timeout: TIMEOUT })
 
-    // Assert chat-specific UI (not the dashboard's "AGENTS" stat card). Since
-    // the chat rewrite (#2069) the shell's sidebar is the unified
-    // conversations list; its search was "Search sessions" before that.
-    await expect(page.getByRole("textbox", { name: "Search conversations" })).toBeVisible({ timeout: TIMEOUT })
+    // Assert chat-specific UI (not the dashboard's "AGENTS" stat card): the
+    // list holds the open agent's sessions and its search names that agent.
+    const about = page.getByTestId("v5-header-agent")
+    await expect(about).toBeVisible({ timeout: TIMEOUT })
+    const name = (await about.getAttribute("aria-label"))!.replace(/^About /, "")
+    await expect(page.getByRole("textbox", { name: `Search ${name}’s sessions`, exact: true })).toBeVisible({ timeout: TIMEOUT })
     await expect(page.getByText(/^AGENTS$/, { exact: true })).toHaveCount(0)
     await expect(page.getByText(/^ACTIVE MISSIONS$/, { exact: true })).toHaveCount(0)
   })
 
-  test("Back link returns to /crews?agent=<slug>", async ({ page }) => {
+  test("the agent's card returns to /crews?agent=<slug>", async ({ page }) => {
     const slug = await pickFirstAgent(page)
     await page.getByRole("link", { name: /^Chat with / }).click()
     await expect(page).toHaveURL(new RegExp(`/chat/${slug}`), { timeout: TIMEOUT })
 
-    // The way back is the top bar's path Crews / <crew> / <agent> / Chat
-    // (chat-breadcrumbs.ts, #2069), which replaced the "Back to agent canvas"
-    // arrow. The agent's crumb is the link back to its canvas.
-    const back = page.locator("header").locator(`a[href="/crews?agent=${encodeURIComponent(slug)}"]`)
+    // The way back is the agent's card, opened from the name in the thread's
+    // header; the top bar's path stays within Chat.
+    await page.getByTestId("v5-header-agent").click({ timeout: TIMEOUT })
+    const back = page.getByTestId("v5-agent-card").getByRole("link", { name: "Open in Crews", exact: true })
     await expect(back).toBeVisible({ timeout: TIMEOUT })
     await back.click()
     await expect(page).toHaveURL(new RegExp(`agent=${slug}`), { timeout: TIMEOUT })
@@ -166,7 +173,7 @@ test.describe("New ▾ create dialogs", () => {
 
 test.describe("Panel views", () => {
   test("Needs you narrows the panel and is kept in ?status=needs", async ({ page }) => {
-    await page.goto(`/crews?crew=${CREW}`)
+    await page.goto("/crews")
     await page.getByTestId("crews-view-needs").click()
     await expect(page).toHaveURL(/[?&]status=needs/)
     await expect(page.getByTestId("crews-view-needs")).toHaveAttribute("aria-selected", "true")
@@ -175,6 +182,8 @@ test.describe("Panel views", () => {
   test("an old Status: Running / Role: Lead link still loads, on All crews", async ({ page }) => {
     await page.goto(`/crews?crew=${CREW}&status=RUNNING&role=LEAD`)
     await expect(page.getByTestId("crew-header")).toBeVisible({ timeout: TIMEOUT })
-    await expect(page.getByTestId("crews-view-all")).toHaveAttribute("aria-selected", "true")
+    await page.goto("/crews?status=RUNNING&role=LEAD")
+    await expect(page.getByTestId("crews-view-all")).toHaveAttribute("aria-selected", "true", { timeout: TIMEOUT })
+    await expect(page.getByTestId("crews-root-list").locator(`[data-crew-row="${CREW}"]`)).toBeVisible()
   })
 })

@@ -21,9 +21,9 @@ import { ArtifactAgentMode, ArtifactDrawerSection, ArtifactSlot, ArtifactTool, A
 import { enterFullscreen, exitFullscreen } from "@/components/features/artifacts-library/kinds/canvas-fullscreen"
 import { cn } from "@/lib/utils"
 import type { DesignConnection, DesignPeer } from "./design-provider"
-import { useDesign } from "./use-design"
+import { useDesign, type DesignRestore } from "./use-design"
 import { readablePeerFill } from "./peer-colors"
-import { clearDesignNodeFields, designHiddenIds, designLockedIds, designNodes, designShapeStyle, DESIGN_RADIUS, DESIGN_STROKE_WIDTH, DESIGN_FONT_SIZE, DESIGN_FONT_WEIGHTS, DESIGN_LINE_HEIGHT, designTextStyle, designLinkTarget, designScreenOf, removeDesignNode, reorderDesignNode, restoreDesignConflict, safeImageSource, setDesignNodeLink, upsertDesignNode, type DesignConflict, type DesignNode, type DesignNodeType, type DesignOrderMove } from "./design-document"
+import { clearDesignNodeFields, designConflictIdentity, designHiddenIds, lostDesignText, designLockedIds, designNodes, designShapeStyle, DESIGN_RADIUS, DESIGN_STROKE_WIDTH, DESIGN_FONT_SIZE, DESIGN_FONT_WEIGHTS, DESIGN_LINE_HEIGHT, designTextStyle, designLinkTarget, designScreenOf, removeDesignNode, reorderDesignNode, safeImageSource, setDesignNodeLink, upsertDesignNode, type DesignConflict, type DesignNode, type DesignNodeType, type DesignOrderMove } from "./design-document"
 import { DesignNodeShape } from "./design-node-shape"
 import { DesignPrototypePlayer } from "./design-prototype-player"
 import { DesignExportButton } from "./design-export-button"
@@ -166,6 +166,8 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  // A phone reviews: it may select and comment, never change the canvas (Harbor 2 v87).
  const reviewOnly = framed && phone && design.editable
  const canChange = design.editable && !reviewOnly
+ // Empty because nothing arrived yet, not because the Design has no screens.
+ const canvasLoading = canChange && !design.arrived && (design.connection === "connecting" || design.connection === "connected")
  // Read current CRDT flags at mutation time, including inherited parent flags.
  const currentEditableIds = useCallback((visibleOnly = false) => {
   const nodes = design.doc ? designNodes(design.doc) : []
@@ -614,7 +616,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
   }
  }
  const continueDesign=async()=>{
-  if(!human||!commentPageId||!design.doc||!data.can_edit||version||!continueName.trim()||continuing)return
+  if(!human||!commentPageId||!design.doc||!design.arrived||!data.can_edit||version||!continueName.trim()||continuing)return
   const epoch=++continueEpoch.current
   setContinuing(true);setContinueError("")
   try{
@@ -644,12 +646,14 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  }
  const statusText = version ? `Version ${version}` : data.read_only ? design.unsynced ? "Read only · Design editing is turned off · unsent changes stay in this browser" : "Read only · Design editing is turned off" : historyFull ? "History full · changes kept in this browser" : design.unsynced && data.can_edit === false ? "Read only · unsent changes stay in this browser and come back when you can edit again" : design.connection === "connected" ? design.unsynced ? "Live · sending changes…" : !design.editable ? "Connected · read only" : design.dirty ? "Live · changes saved as you work" : "Live · up to date" : design.connection === "denied" ? "Access changed · reopen to continue" : design.connection === "rejected" ? "The server refused changes made in this browser (too large or invalid) · they will not sync" : design.connection === "connecting" ? "Connecting…" : "Offline · changes kept in this browser"
  const sendsToAgent = Boolean(data.origin && data.can_edit)
+ // This connection does not come back by itself. A refused change also ends editing here, though the person may still edit.
+ const syncStopped = Boolean(data.can_edit) && !reviewOnly && !version && (design.connection === "quota" || design.connection === "rejected")
  const banners = <>
-  {historyFull && <div role="alert" className="space-y-2 border-b px-4 py-3 text-sm"><p><b>History capacity is full.</b> Another version could not be saved. Existing versions are retained and your pending work stays in this browser.</p><p>Download your local canvas and unsent feedback as a draft file to keep a copy. History is not deleted automatically.</p>{version && <Button variant="outline" onClick={() => setVersion(undefined)}>Return to live canvas</Button>}<Button variant="outline" disabled={!design.doc || Boolean(version)} onClick={downloadDraft}><Download className="size-4" />Download draft</Button><Button variant="outline" disabled={!design.doc||Boolean(version)||!human||continuing} onClick={()=>{setContinueName(`${slug} (continued)`);setContinueSlug(`design-${randomUUIDv4().replaceAll("-","").slice(0,24)}`);setContinueError("");setContinueOpen(true)}}>Continue in a new Design</Button>{downloadError && <p className="text-destructive">{downloadError}</p>}</div>}
+  {historyFull && <div role="alert" className="space-y-2 border-b px-4 py-3 text-sm"><p><b>History capacity is full.</b> Another version could not be saved. Existing versions are retained and your pending work stays in this browser.</p><p>Download your local canvas and unsent feedback as a draft file to keep a copy. History is not deleted automatically.</p>{version && <Button variant="outline" onClick={() => setVersion(undefined)}>Return to live canvas</Button>}<Button variant="outline" disabled={!design.doc || Boolean(version)} onClick={downloadDraft}><Download className="size-4" />Download draft</Button><Button variant="outline" disabled={!design.doc||!design.arrived||Boolean(version)||!human||continuing} onClick={()=>{setContinueName(`${slug} (continued)`);setContinueSlug(`design-${randomUUIDv4().replaceAll("-","").slice(0,24)}`);setContinueError("");setContinueOpen(true)}}>Continue in a new Design</Button>{!design.arrived && !version && <p role="status" className="text-xs text-muted-foreground">{canvasLoading ? "The canvas is loading. You can continue in a new Design when it is here." : design.connection === "offline" ? "The canvas is not connected, so there is nothing to copy yet. You can continue in a new Design when it is connected again." : "The connection closed before the canvas arrived, so there is nothing to copy yet. Reload the page to load it."}</p>}{downloadError && <p className="text-destructive">{downloadError}</p>}</div>}
   {continued?.scope===continueScope&&<div role="status" className="border-b px-4 py-3 text-sm"><p>A new Design contains the copied canvas. This original canvas, its history and your unsent feedback remain here.</p><a className="underline" href={`/artifacts/${encodeURIComponent(continued.page)}?workspace_id=${encodeURIComponent(workspaceId)}`} target="_blank" rel="noopener noreferrer">Open new Design</a></div>}
   {failure && !historyFull && <p role="alert" className="border-b px-4 py-2 text-sm text-destructive">{failure.message}</p>}
   {design.connection==="quota"&&!historyFull&&<p role="alert" className="border-b px-4 py-2 text-sm">Storage capacity is full. Your changes are kept in this browser and nothing was deleted. Save a version to open the recovery choices.</p>}
-  {design.conflicts.map((conflict, index) => <DesignConflictNotice key={`${conflict.id}-${index}`} conflict={conflict} canRestore={canChange && Boolean(design.doc)} onRestore={() => { if (design.doc) restoreDesignConflict(design.doc, conflict); design.dismissConflict(conflict) }} onDismiss={() => design.dismissConflict(conflict)} />)}
+  {design.conflicts.map(conflict => <DesignConflictNotice key={designConflictIdentity(conflict)} conflict={conflict} canRestore={canChange && design.synced} waiting={syncStopped ? "stopped" : !canChange || design.synced ? undefined : design.connection === "connecting" || design.connection === "connected" ? "loading" : "offline"} onRestore={() => design.restoreConflict(conflict)} onDismiss={() => design.dismissConflict(conflict)} />)}
   {addressPending && <p role="status" className="border-b px-4 py-2 text-sm">The requested version will open when your local changes are saved. Keep this canvas open while they are pending.</p>}
   {design.draftError && <p role="alert" className="border-b px-4 py-2 text-sm">Browser draft storage is unavailable or full. Keep this window open until connected and save a version.</p>}
  </>
@@ -765,7 +769,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
     const layers = movable.filter(id => design.nodes.find(node => node.id === id)?.type !== "frame")
     return layers.length > 0 && <Button variant="ghost" className="w-full text-destructive" onClick={() => { const doc = design.doc; if (doc) doc.transact(() => { for (const id of layers) removeDesignNode(doc, id) }, "editor"); setSelectedIds(chosen.filter(id => !layers.includes(id))) }}><Trash2 className="size-4" />Delete {layers.length} {layers.length === 1 ? "layer" : "layers"}</Button>
    })()}
-  </div> : <p className="text-sm text-muted-foreground">Select a screen or layer to see its properties.{canChange && " Add your first screen using the toolbar."}</p>}
+  </div> : <p className="text-sm text-muted-foreground">Select a screen or layer to see its properties.{canChange && !canvasLoading && " Add your first screen using the toolbar."}</p>}
  </>
  const composer = (label: string) => stored.status === "revoked" ? <CommentDraftNotice draft={stored} className="mb-4" /> : <div className="mb-4 space-y-2">
   <p className="text-xs text-muted-foreground">{selected ? `On ${selected.name || selected.type}` : "Select a layer on the canvas to leave precise feedback."}</p>
@@ -864,7 +868,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    {layersOpen && !phone && <ArtifactSlot name="panel" label="Layers">
     <div className="flex items-center gap-2 border-b px-3 py-2 text-xs font-semibold text-muted-foreground">Layers <span className="ml-auto font-normal">{design.nodes.length}</span></div>
     <div className="flex min-h-0 flex-1 flex-col overflow-auto py-1">
-     {frames.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">{canChange ? "Add a screen to start designing." : "No screens yet."}</p>}
+     {frames.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">{canvasLoading ? "The canvas is loading." : canChange ? "Add a screen to start designing." : "No screens yet."}</p>}
      {layerList}
     </div>
    </ArtifactSlot>}
@@ -897,7 +901,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
   <div className="flex min-h-0 flex-1 flex-col md:flex-row">
    <aside className="flex max-h-40 shrink-0 flex-col overflow-auto border-b md:max-h-none md:w-48 md:border-b-0 md:border-r" aria-label="Layers">
     <div className="flex items-center gap-2 px-3 py-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Screens <span className="ml-auto">{frames.length}</span></div>
-    {frames.length === 0 && <p className="px-3 pb-3 text-xs text-muted-foreground">{canChange ? "Add a screen to start designing." : "No screens yet."}</p>}
+    {frames.length === 0 && <p className="px-3 pb-3 text-xs text-muted-foreground">{canvasLoading ? "The canvas is loading." : canChange ? "Add a screen to start designing." : "No screens yet."}</p>}
     {layerList}
    </aside>
    <div className="relative flex min-h-96 min-w-0 flex-1 flex-col">
@@ -984,19 +988,26 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 /** Two people changed one text from a stale canvas and only one text stayed on it. */
-function DesignConflictNotice({ conflict, canRestore, onRestore, onDismiss }: { conflict: DesignConflict; canRestore: boolean; onRestore: () => void; onDismiss: () => void }) {
+function DesignConflictNotice({ conflict, canRestore, waiting, onRestore, onDismiss }: { conflict: DesignConflict; canRestore: boolean; waiting?: "loading" | "offline" | "stopped"; onRestore: () => Promise<DesignRestore>; onDismiss: () => void }) {
+ const [restoring, setRestoring] = useState(false)
+ const [unconfirmed, setUnconfirmed] = useState(false)
+ const restoreText = () => {
+  setRestoring(true); setUnconfirmed(false)
+  void onRestore().then(result => setUnconfirmed(result === "unconfirmed"), () => setUnconfirmed(true)).finally(() => setRestoring(false))
+ }
  const [copy, setCopy] = useState<"" | "copied" | "failed">("")
- const lost = conflict.kept === "mine" ? conflict.theirs : conflict.mine
+ const lost = lostDesignText(conflict)
  const copyText = () => { void writeClipboard(lost).then(() => setCopy("copied"), () => setCopy("failed")) }
  return <div role="alert" className="space-y-2 border-b px-4 py-3 text-sm">
   <p><b>Edit conflict: two people changed the text of “{conflict.name}”.</b></p>
   <p>{conflict.left === undefined ? "The layer was deleted meanwhile. Its text exists only here in this browser:" : conflict.kept === "mine" ? "Your text stayed on the canvas. The other person’s text was overwritten and stays in History only if it was saved in a version. Here it is:" : "The other person’s text stayed on the canvas. Your text was not saved and exists only here in this browser:"}</p>
   <blockquote className="max-h-32 overflow-auto whitespace-pre-wrap rounded border bg-muted p-2">{lost}</blockquote>
   <div className="flex flex-wrap items-center gap-2">
-   <Button variant="outline" size="sm" disabled={!canRestore} onClick={onRestore}>Restore this text</Button>
+   <Button variant="outline" size="sm" disabled={!canRestore || restoring} onClick={restoreText}>Restore this text</Button>
    <Button variant="outline" size="sm" onClick={copyText}>Copy text</Button>
    <Button variant="ghost" size="sm" onClick={onDismiss}>Dismiss</Button>
    {copy && <span className="text-xs text-muted-foreground">{copy === "copied" ? "Text copied." : "Copy failed. Select the text by hand."}</span>}
   </div>
+  <p role="status" className="text-xs text-muted-foreground empty:hidden">{waiting === "loading" ? "The canvas is loading. You can restore this text when it is here." : waiting === "offline" ? "The canvas is not connected. You can restore this text when it is connected again." : waiting === "stopped" ? "The canvas stopped syncing. Reload the page to restore this text." : restoring ? "Restoring the text…" : unconfirmed ? "Crewship couldn’t confirm that the text is on the canvas, so it stays here. Try again." : ""}</p>
  </div>
 }

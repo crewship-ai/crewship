@@ -56,7 +56,11 @@ func TestAgentThatReadClientTextWritesForTheOwnerFirst(t *testing.T) {
 	app := strings.Replace(clientApp(0, "Style"), `{\"id\":\"plan\",\"type\":\"file\",\"title\":\"Plan\",\"file\":\"plan.pdf\"},`, "", 1)
 	tool("artifact_create", `{"name":"Garden",`+strings.TrimPrefix(app, "{"), 201)
 	mustExec(t, f.rig.db, `INSERT INTO artifact_project_message_intents(message_id,workspace_id,human_user_id,chat_id,submission_id,base_version,run_id,created_at) VALUES(?,?,?,?,?,0,?,datetime('now'))`, f.a.MessageID, f.a.WorkspaceID, f.a.HumanUserID, f.a.ChatID, "client-text", f.a.RunID)
-	human("POST", "", `{"base_version":1,"version":1}`, h.ShareArtifactProject, 200)
+	human("POST", "", readArtifactShare(`{"base_version":1,"version":1}`, func(ask string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		w.WriteString(human("POST", "", ask, h.ShareArtifactProject, 200))
+		return w
+	}), h.ShareArtifactProject, 200)
 	human("PUT", "", `{"base_release":0,"version":1,"collections":{"sales":["note"]},"forms":["wishes"],"files":[]}`, h.PutClientRelease, 200)
 	invite := func(email string) func(method, path, body string, handler http.HandlerFunc) string {
 		link := clientLinkPattern.FindStringSubmatch(human("POST", "", fmt.Sprintf(`{"clients":[{"email":%q}],"send_email":false}`, email), h.CreateClientLinks, 201))

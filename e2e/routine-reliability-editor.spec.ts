@@ -153,9 +153,11 @@ test.describe("Reliability editor — edit, preview, save (B9)", () => {
   test("editing a schedule's cron shows a live preview and the saved cron sticks", async ({ page }) => {
     await page.goto(`/routines?slug=${SLUG}`)
 
-    // Harbor 2 (routines R08): the Plan tab became Triggers — one list of
-    // everything that starts the routine.
-    await page.getByRole("tab", { name: /^Triggers/ }).click()
+    // Triggers is one list of everything that starts the routine. The open
+    // routine's sections are rows of the panel (Harbor 4).
+    await page.locator('[data-slot="secondary-panel"][data-panel-id="routines"]')
+      .getByRole("group", { name: "Routine", exact: true })
+      .getByRole("button", { name: /^Triggers/ }).click()
 
     // Every locator is scoped to the row of the schedule this run seeded —
     // the list renders one <li id="schedule-{id}"> per schedule (the deep-link

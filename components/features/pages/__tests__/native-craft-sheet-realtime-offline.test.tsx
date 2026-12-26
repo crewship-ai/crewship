@@ -17,7 +17,8 @@ import {SHEET_REALTIME_CAPABILITIES} from '@/lib/mooring/sheet-realtime'
 let sent:Array<{base:string;touched:unknown;touchedBase:string|null}>=[]
 type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'sheet-offer'|'action-result'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn(),confirmLeave:vi.fn()}))
-vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
+// As the real one: every request also tells whether the server answers.
+vi.mock('@/lib/api-fetch',async()=>{const {observeServer}=await vi.importActual<typeof import('@/lib/server-back')>('@/lib/server-back');return {apiFetch:(input:string,init:RequestInit)=>observeServer(()=>m.server(input,init),init?.signal),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}})
 vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
 vi.mock('@/lib/mooring/native-editor-port',async()=>({
  ...await vi.importActual<typeof import('@/lib/mooring/native-editor-port')>('@/lib/mooring/native-editor-port'),
@@ -44,7 +45,7 @@ const leaseNow=()=>access()
 const bundle='b'.repeat(64)
 const workbook=new Uint8Array([0x50,0x4b,3,4,1,2,3])
 const bytes=btoa(String.fromCharCode(...workbook))
-const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
+const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{'X-Crewship-Server-Version':'1.0'}})
 const encoder=new TextEncoder()
 function route(url:string,method='GET'):Route{
  if(url.includes('/draft-key'))return 'draft-key'
@@ -765,5 +766,20 @@ describe('a tab hidden right after typing',()=>{
    expect(server.count('save')).toBeGreaterThan(0);expect(contentVisible()).toBe(true)
    expect(screen.queryByText(/original editor stays locked/)).toBeNull();expect(server.count('sessions')).toBe(0)
   }finally{visibility.mockRestore()}
+ })
+})
+
+describe('a realtime Sheet after the server was gone and the network was not',()=>{
+ it('saves the change within seconds once the server answers another request',async()=>{
+  await edit()
+  journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
+  editorTouched=["'L'!B2"];act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  server.reachable=false;server.dropStream();await advance(100_000)
+  expect(sent).toEqual([]);editorTouched=[]
+  server.reachable=true;await (await import('@/lib/api-fetch')).apiFetch('/api/v1/chats',{})
+  const from=Date.now()
+  for(let i=0;i<600&&!(sent.length>0&&statuses.at(-1)?.phase==='saved');i++){await advance(100);await new Promise(resolve=>realTimeout(resolve,2))}
+  expect(Date.now()-from).toBeLessThan(10_000)
+  expect(sent).toEqual([{base:'1',touched:["'L'!B2"],touchedBase:null}])
  })
 })

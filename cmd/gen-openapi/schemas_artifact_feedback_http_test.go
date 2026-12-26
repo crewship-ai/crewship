@@ -10,7 +10,7 @@ func TestArtifactFeedbackHTTPContractsNamedAndClosed(t *testing.T) {
 	for _, tc := range []struct{ method, suffix, status, response, request string }{
 		{"GET", "/comments", "200", "ArtifactProjectSnapshot", ""},
 		{"POST", "/restore", "200", "ArtifactProjectMutationResponse", "ArtifactProjectVersionRequest"},
-		{"POST", "/share", "200", "ArtifactProjectShareResponse", "ArtifactProjectVersionRequest"},
+		{"POST", "/share", "200", "ArtifactProjectShareResponse", "ArtifactProjectShareRequest"},
 		{"POST", "/comments", "201", "ArtifactProjectComment", "ArtifactProjectCommentRequest"},
 		{"POST", "/comments/{commentId}/reply", "200", "ArtifactProjectReply", "ArtifactProjectReplyRequest"},
 	} {
@@ -23,6 +23,13 @@ func TestArtifactFeedbackHTTPContractsNamedAndClosed(t *testing.T) {
 				t.Fatalf("missing success status %s", tc.status)
 			}
 			schema := response["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+			if either, ok := schema["oneOf"].([]any); ok && tc.suffix == "/share" {
+				// The first is the share itself; the other answers dry_run.
+				if len(either) != 2 || either[1].(map[string]any)["$ref"] != "#/components/schemas/ArtifactShareOpening" {
+					t.Fatalf("wrong preview: %#v", schema)
+				}
+				schema = either[0].(map[string]any)
+			}
 			if schema["$ref"] != "#/components/schemas/"+tc.response {
 				t.Fatalf("wrong response: %#v", schema)
 			}

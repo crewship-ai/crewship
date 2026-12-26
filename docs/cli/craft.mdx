@@ -88,8 +88,9 @@ crewship craft export-word handbook --output handbook.docx --version 7
 ```
 
 It has the same access rules, audit and `--version` as `export-workbook`, and
-also replaces the destination only after a complete download. The file is the
-last saved version: text that is not saved yet is not in it. The command prints
+also replaces the destination only after a complete download. By
+default the file is the latest saved version, with `--version` the chosen one:
+text that is not saved yet is not in it. The command prints
 the version, format, byte count and `import_loss`: what was left out when the
 original file was imported, so this file lacks it too. `table-changes` are
 tracked changes to table rows and cells, `extension` is markup of Word

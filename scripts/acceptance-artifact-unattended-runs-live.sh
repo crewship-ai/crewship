@@ -207,7 +207,7 @@ for name in granted denied; do
   version="$(printf '%s' "$out" | jq -r '.version // 1')"
   page_id="$(printf '%s' "$out" | jq -r '.page_id // .id')"
   if [ "$name" = granted ]; then page_granted="$page_id"; else page_denied="$page_id"; fi
-  run manager page artifact share "qa-$name-$stamp" --base-version "$version" --version "$version"
+  run manager page artifact share "qa-$name-$stamp" --base-version "$version" --version "$version" --yes
 done
 run manager page grant "qa-granted-$stamp" --agent qa-reader --level read
 run manager page grants "qa-granted-$stamp" -f json

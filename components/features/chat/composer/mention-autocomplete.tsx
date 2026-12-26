@@ -77,7 +77,8 @@ export function MentionAutocomplete({ text, textareaRef, members, onPick }: Ment
     if (!current) return
     const next = detectMention(text, textareaRef.current?.selectionStart ?? text.length)
     if (!next || next.start !== current.start) setTrigger(null)
-    else if (next.query !== current.query) setTrigger(next)
+    // Escape or a selection may have dismissed the picker since it was drawn.
+    else if (next.query !== current.query) setTrigger((now) => now && next)
   }, [text, textareaRef])
 
   const matches = useMemo(() => {

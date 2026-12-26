@@ -80,6 +80,7 @@ beforeEach(() => {
   // Only desktop Chrome runs an App; elsewhere it shows its static view.
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/130.0")
   vi.spyOn(projectClient, "fetchShareContents").mockResolvedValue({ files: [], live: false, notPictures: [] })
+  vi.spyOn(projectClient, "previewArtifactShare").mockResolvedValue({ endsPrivate: false, version: 3, latestVersion: 3, subjects: [], withheldCrews: false, withheldCanEdit: false, folder: "", folderAgents: "none", publicLinks: [], clientLinks: [], reviewToken: "" })
   state.userId = "user-me"
   state.target = { slug: "launch" }
   state.snapshot = { data: snap(), isLoading: false, error: null, refetch: vi.fn() }
@@ -129,11 +130,12 @@ it("offers the shared version again while the artifact is private", async () => 
   privacy.on = true
   try {
     state.snapshot.data = snap({ shared_version: 3 })
+    vi.mocked(projectClient.previewArtifactShare).mockResolvedValue({ endsPrivate: true, version: 3, latestVersion: 3, subjects: [], withheldCrews: false, withheldCanEdit: false, folder: "", folderAgents: "none", publicLinks: [], clientLinks: [], reviewToken: "list-1" })
     render(<ArtifactViewerPanel />)
     fireEvent.click(screen.getByRole("button", { name: "Share" }))
-    expect(screen.getByText(/This artifact stops being private./)).toBeInTheDocument()
+    expect(await screen.findByText(/This artifact stops being private./)).toBeInTheDocument()
     await confirmShare()
-    expect(state.share).toHaveBeenCalledWith({ base_version: 3, version: 3 }, expect.anything())
+    expect(state.share).toHaveBeenCalledWith({ base_version: 3, version: 3, confirm: true, review_token: "list-1" }, expect.anything())
   } finally { privacy.on = false }
 })
 
@@ -365,7 +367,7 @@ it("names version authors You or Agent instead of account and run ids", async ()
 it("shares only when the viewer can write, after confirming", async () => {
   render(<ArtifactViewerPanel />)
   fireEvent.click(screen.getByRole("button", { name: "Share" }))
-  expect(screen.getByText(/People with access will see v3. Later versions stay private until you share them./)).toBeInTheDocument()
+  expect(screen.getByText("v3 becomes the version that readers see.")).toBeInTheDocument()
   await confirmShare()
   expect(state.share).toHaveBeenCalledWith({ base_version: 3, version: 3 }, expect.anything())
   cleanup()

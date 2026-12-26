@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test"
 
 import { test, expect } from "./fixtures/auth"
 
-// Smoke for the Harbor 2 /crews surface: the Crews and agents panel, the one
+// Smoke for the /crews surface: the first list, the Crews panel with its levels, the one
 // New ▾ create action, the agent page and the dock. Deeper acceptance lives in
 // crews-h2.spec.ts; this spec keeps each test small so one failure points at
 // one area, not "the whole crews page is broken".
@@ -18,10 +18,10 @@ const TIMEOUT = 15_000
 // The demo seed's crew with agents; pr-contract.spec.ts relies on the same slug.
 const CREW = "engineering"
 
-/** Opens the seeded crew and picks the first agent listed under it in the panel. */
+/** Opens the seeded crew and picks the first agent of the panel's crew level. */
 async function openFirstAgent(page: Page): Promise<string> {
   await page.goto(`/crews?crew=${CREW}`)
-  const agentRow = page.locator(`[data-crew-row="${CREW}"] > [role=button] ~ [role=button]`).first()
+  const agentRow = page.locator("[data-crews-level=crew] [role=button][aria-label]").first()
   await expect(agentRow).toBeVisible({ timeout: TIMEOUT })
   await agentRow.click()
   await expect(page).toHaveURL(/[?&]agent=/, { timeout: TIMEOUT })
@@ -31,11 +31,13 @@ async function openFirstAgent(page: Page): Promise<string> {
 }
 
 test.describe("/crews — selection-driven canvas", () => {
-  test("/crews opens the Crews and agents panel and the last crew", async ({ page }) => {
+  test("/crews opens the Crews panel and the list of all crews, no crew opened for you", async ({ page }) => {
     await page.goto("/crews")
     await expect(page.locator("[data-slot=secondary-panel][data-panel-id=crews]")).toBeVisible({ timeout: TIMEOUT })
-    await expect(page).toHaveURL(/[?&]crew=/, { timeout: TIMEOUT })
-    await expect(page.getByTestId("crew-header")).toBeVisible()
+    const list = page.getByTestId("crews-root-list")
+    await expect(list.locator(`[data-crew-row="${CREW}"]`)).toBeVisible({ timeout: TIMEOUT })
+    await expect(page).not.toHaveURL(/[?&]crew=/)
+    await expect(page.getByTestId("crew-header")).toHaveCount(0)
     await expect(page.getByRole("heading", { name: "Crews & agents", exact: true })).toHaveCount(0)
   })
 
@@ -49,11 +51,14 @@ test.describe("/crews — selection-driven canvas", () => {
   test("selecting an agent in the panel drives the URL and the agent page", async ({ page }) => {
     await openFirstAgent(page)
     await expect(page.getByTestId("agent-header")).toBeVisible({ timeout: TIMEOUT })
-    await expect(page.getByRole("tab", { name: "Instructions" })).toBeVisible()
+    // The agent is a level of the panel, which lists its sections.
+    await page.locator("[data-crews-level=agent]").getByTestId("crews-level-persona").click()
+    await expect(page).toHaveURL(/[?&]tab=persona/)
+    await expect(page.getByRole("textbox", { name: "Agent system prompt" })).toBeVisible({ timeout: TIMEOUT })
   })
 
   test("a panel view narrows the list and is kept in ?status=", async ({ page }) => {
-    await page.goto(`/crews?crew=${CREW}`)
+    await page.goto("/crews")
     await page.getByTestId("crews-view-working").click()
     await expect(page).toHaveURL(/[?&]status=working/)
     await expect(page.getByTestId("crews-view-working")).toHaveAttribute("aria-selected", "true")
@@ -130,25 +135,26 @@ test.describe("/chat/[agentSlug] — full-page chat", () => {
 
     // Navigate directly to /chat/<slug>.
     await page.goto(`/chat/${slug}`)
-    // The chat page renders its conversations sidebar (the unified list since
-    // the chat rewrite, #2069; it used to be a "Search sessions" field or an
-    // "Allocating session…" placeholder). NEITHER is the dashboard's "AGENTS"
-    // stat card — that was the bug we just fixed.
-    await expect(page.getByRole("textbox", { name: "Search conversations" })).toBeVisible({ timeout: TIMEOUT })
+    // The chat page renders the open agent's sessions; their search names the
+    // agent, the same one as the thread's header. NEITHER is the dashboard's
+    // "AGENTS" stat card — that was the bug we just fixed.
+    const about = page.getByTestId("v5-header-agent")
+    await expect(about).toBeVisible({ timeout: TIMEOUT })
+    const name = (await about.getAttribute("aria-label"))!.replace(/^About /, "")
+    await expect(page.getByRole("textbox", { name: `Search ${name}’s sessions`, exact: true })).toBeVisible({ timeout: TIMEOUT })
     // Affirmatively: dashboard markers are absent.
     await expect(page.getByText(/^AGENTS$/, { exact: true })).toHaveCount(0)
     await expect(page.getByText(/^ACTIVE MISSIONS$/, { exact: true })).toHaveCount(0)
   })
 
-  test("chat header has Back link to /crews", async ({ page }) => {
+  test("chat header leads back to the agent in /crews", async ({ page }) => {
     const slug = await openFirstAgent(page)
     await page.goto(`/chat/${slug}`)
-    // The "Back to agent canvas" arrow became the top bar's path
-    // Crews / <crew> / <agent> / Chat (chat-breadcrumbs.ts, #2069): Crews
-    // goes to /crews and the agent's crumb back to its canvas.
-    const bar = page.locator("header")
-    await expect(bar.locator('a[href="/crews"]')).toBeVisible({ timeout: TIMEOUT })
-    await expect(bar.locator(`a[href="/crews?agent=${encodeURIComponent(slug)}"]`)).toBeVisible({ timeout: TIMEOUT })
+    // The top bar's path stays within Chat; the way back to the agent's canvas
+    // is the agent's card, opened from the name in the thread's header.
+    await page.getByTestId("v5-header-agent").click({ timeout: TIMEOUT })
+    await expect(page.getByTestId("v5-agent-card").getByRole("link", { name: "Open in Crews", exact: true }))
+      .toHaveAttribute("href", `/crews?agent=${encodeURIComponent(slug)}`, { timeout: TIMEOUT })
   })
 })
 

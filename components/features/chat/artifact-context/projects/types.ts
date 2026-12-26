@@ -105,7 +105,7 @@ export type ArtifactErrorCode =
   | "artifact_history_quota"
   | "artifact_file_missing"
   | "app_invalid"
-  | "app_files_missing"
+  | "app_files_missing" | "stale_review" | "review_required"
   | "pages_limit"
   | "forbidden"
   | "not_found"

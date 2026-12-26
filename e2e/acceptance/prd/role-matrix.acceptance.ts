@@ -25,6 +25,7 @@ import {
   HERO, commentOnHero, createProject, enableProjects, heroOf, openProject, pinWorkspace, preview, projectSlug, publish, snapshot, threeScreens, wsQuery,
 } from "./project/project-api"
 import { projectURL, sourceBox } from "./quota/project"
+import { shareArtifact } from "./share-artifact"
 
 type Level = "read" | "comment" | "write"
 
@@ -34,6 +35,8 @@ const TAB_LOSES_ACCESS_MS = 45_000
 /** Long enough for several polls of an open tab: silence must mean refusal, not "not yet". */
 const QUIET_MS = 18_000
 const NO_ACCESS = /You can't open this artifact|This artifact isn't available|This artifact is not available|Page read access was removed/
+// Opened anew, an artifact somebody may not read is not told apart from one that never existed.
+const NOT_THERE = "This artifact doesn’t exist"
 
 const tag = () => randomUUID().replaceAll("-", "").slice(0, 8)
 
@@ -78,7 +81,7 @@ async function removeMember(owner: APIRequestContext, workspaceId: string, userI
 }
 
 async function shareProject(owner: APIRequestContext, workspaceId: string, slug: string, base: number, version: number): Promise<void> {
-  const res = await owner.post(`/api/v1/pages/${encodeURIComponent(slug)}/artifact/share?${wsQuery(workspaceId)}`, { data: { base_version: base, version } })
+  const res = await shareArtifact(owner, workspaceId, slug, base, version)
   expect(res.status(), `share project: ${(await res.text()).slice(0, 300)}`).toBe(200)
 }
 
@@ -244,6 +247,7 @@ async function socketWrite(page: Page, workspaceId: string, pageId: string, fram
  */
 async function gateDesignSocket(context: BrowserContext) {
   let cut = false
+  let delay = 0
   const live = new Set<WebSocketRoute>()
   await context.routeWebSocket(/\/design\/ws/, (socket) => {
     if (cut) {
@@ -252,7 +256,11 @@ async function gateDesignSocket(context: BrowserContext) {
     }
     const server = socket.connectToServer()
     socket.onMessage((message) => server.send(message))
-    server.onMessage((message) => socket.send(message))
+    const until = delay ? Date.now() + delay : 0
+    server.onMessage((message) => {
+      if (until) setTimeout(() => socket.send(message), Math.max(0, until - Date.now()))
+      else socket.send(message)
+    })
     live.add(socket)
   })
   return {
@@ -262,6 +270,8 @@ async function gateDesignSocket(context: BrowserContext) {
       live.clear()
     },
     restore: () => { cut = false },
+    /** The next connections open at once, but the server is silent for this long. */
+    slow: (ms: number) => { delay = ms },
   }
 }
 
@@ -584,7 +594,7 @@ test.describe("role matrix", () => {
         page: (await who.api.get(`${base}?${q}`)).status(),
       }
       await who.page.reload({ waitUntil: "domcontentloaded" })
-      await expect(who.page.getByText(NO_ACCESS).first(), "a reload stays refused").toBeVisible({ timeout: 45_000 })
+      await expect(who.page.getByRole("heading", { name: NOT_THERE }), "a reload stays refused").toBeVisible({ timeout: 45_000 })
       const reloaded = await pageText(who.page)
       await prd.evidence("result.json", {
         mode: prd.mode, appSha: prd.appSha, workspace: ws.id, slug, goneMs, later,
@@ -810,9 +820,15 @@ test.describe("role matrix", () => {
       const notice = who.page.getByRole("alert").filter({ hasText: "Edit conflict" })
       const conflictShown = (await notice.count()) > 0
       const loser = headText === LATER ? OWNER : LATER
+      // Connected before the canvas is here: restoring then could lose the text for good.
+      gate.slow(8_000)
       await who.page.reload({ waitUntil: "domcontentloaded" })
       await connected(who.page)
       await expect(notice, "the notice survives a reload").toContainText(loser, { timeout: 30_000 })
+      const restoreText = notice.getByRole("button", { name: "Restore this text" })
+      await expect(notice).toContainText("The canvas is loading.", { timeout: 5_000 })
+      await expect(restoreText, "nothing is restored into a canvas that has not arrived").toBeDisabled()
+      await expect(restoreText, "the canvas arrived").toBeEnabled({ timeout: 30_000 })
       const noticeText = await notice.innerText()
       const recoverable = (text: string) => headText === text || history.includes(text) || owner.includes(text) || later.includes(text) || noticeText.includes(text)
       await prd.evidence(`result${test.info().repeatEachIndex || ""}.json`, {
@@ -825,7 +841,7 @@ test.describe("role matrix", () => {
       expect.soft(owner.includes(headText ?? ""), "the first canvas converged").toBe(true)
       expect.soft(later.includes(headText ?? ""), "the later canvas converged").toBe(true)
       expect(conflictShown, `the later person sees the conflict; the page said: ${messages.join(" | ")}`).toBe(true)
-      await notice.getByRole("button", { name: "Restore this text" }).click()
+      await restoreText.click()
       await expect.poll(async () => (await getDesign(request, ws.id, d.slug)).nodes.find((n) => n.id === d.text.id)?.text, { timeout: 30_000 }).toBe(loser)
       await expect(notice, "the restored text ends the notice").toHaveCount(0)
     },

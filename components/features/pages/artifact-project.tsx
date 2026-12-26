@@ -48,6 +48,9 @@ export interface ArtifactProjectHost {
  onCanWrite?: (canWrite: boolean) => void
 }
 
+/** The list of who gets in changed: the question stays open with the new one. */
+const shareIsStale = (error: Error | null) => (error as Error & { code?: string } | null)?.code === "stale_review"
+
 export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: { workspaceId: string; slug: string; initialVersion?: number; hosted?: ArtifactProjectHost }) {
  const session = useSessionSafe()
  // A URL pin change supersedes the local version picker before the next
@@ -245,7 +248,7 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
  if (query.isError) return <section className="p-6"><p role="alert">{query.error.message}</p></section>
  if (!data || query.isFetchedAfterMount === false) return <p role="status" className="p-6">Loading artifact project…</p>
  if (hosted && version !== undefined && manifest?.version !== version) return <p role="alert" className="p-4">The requested version is unavailable. Reload to check this version.</p>
- const mutationError = restore.error ?? share.error ?? comment.error
+ const mutationError = restore.error ?? (shareIsStale(share.error) ? null : share.error) ?? comment.error
  const viewedVersion = version ?? manifest?.version ?? data.latest_version
  // Only what is on screen, never a version that still waits behind it.
  const shareVersion = kept ?? viewedVersion
@@ -293,8 +296,8 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
    <label className="flex items-center gap-2 text-sm">Version<select aria-label="Version" className="rounded border bg-background p-2 coarse:min-h-[44px]" value={viewedVersion} onChange={event => selectVersion(Number(event.target.value))}>{data.versions.map(item => <option key={item.version} value={item.version}>Version {item.version}{item.version === data.shared_version ? " · shared" : ""}</option>)}</select></label>
    {changes && data.can_write === true && data.can_restore === true && <Button variant="outline" disabled={restore.isPending} onClick={() => restore.mutate({ version: viewedVersion, base_version: data.latest_version }, { onSuccess: () => { setVersion(undefined); setAnchor(undefined) } })}>Restore version {viewedVersion}</Button>}{changes && data.can_write === true && data.can_share === true && <Popover open={sharing} onOpenChange={setSharing}>
     <PopoverTrigger asChild><Button variant="outline" disabled={share.isPending}>Share version {shareVersion}</Button></PopoverTrigger>
-    <PopoverContent align="end" className="w-72"><ShareVersionConfirm key={shareVersion} workspaceId={workspaceId} slug={`@${data.page_id}`} version={shareVersion} pending={share.isPending} onCancel={() => setSharing(false)}
-     onShare={() => { setSharing(false); share.mutate({ version: shareVersion, base_version: data.latest_version }) }} /></PopoverContent>
+    <PopoverContent align="end" className="w-72"><ShareVersionConfirm key={shareVersion} workspaceId={workspaceId} slug={`@${data.page_id}`} base={data.latest_version} version={shareVersion} pending={share.isPending} stale={shareIsStale(share.error)} onCancel={() => { share.reset(); setSharing(false) }}
+     onShare={body => share.mutate(body, { onSettled: (_data, error) => { if (!shareIsStale(error)) setSharing(false) } })} /></PopoverContent>
    </Popover>}
   </header>
   {changes && data.can_write && <div className="border-b px-4 py-2 text-xs text-muted-foreground" role="status">Storage: {data.quota.used_bytes.toLocaleString()} / {data.quota.limit_bytes.toLocaleString()} bytes. All versions retained; history is never deleted automatically.{data.quota.warning && <strong className="ml-2 text-destructive">Storage is nearly full. Existing versions remain safe.</strong>}</div>}

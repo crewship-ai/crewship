@@ -73,7 +73,8 @@ func TestArtifactProjectDeliveryRetryEligibility(t *testing.T) {
 					t.Fatalf("publish: %d %s", w.Code, w.Body)
 				}
 			case "shared reader":
-				if w := call("POST", `{"base_version":1,"version":1}`, f.pages.ShareArtifactProject); w.Code != 200 {
+				share := func(body string) *httptest.ResponseRecorder { return call("POST", body, f.pages.ShareArtifactProject) }
+				if w := share(readArtifactShare(`{"base_version":1,"version":1}`, share)); w.Code != 200 {
 					t.Fatalf("share: %d %s", w.Code, w.Body)
 				}
 				caller = "retry-reader"

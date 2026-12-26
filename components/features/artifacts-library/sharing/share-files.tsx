@@ -2,11 +2,11 @@
 
 import { useState, type ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { fetchShareContents } from "@/components/features/chat/artifact-context/projects/client"
+import { fetchShareContents, type ShareArtifactBody } from "@/components/features/chat/artifact-context/projects/client"
 import { Button } from "@/components/ui/button"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { fmtSize } from "@/lib/file-format"
-import { usePrivateArtifact } from "./private-artifact"
+import { useShareOpening } from "./share-opening"
 
 /** Named at once; the rest is a count that opens. */
 const NAMED = 5
@@ -61,21 +61,44 @@ export function useShareFiles(workspaceId: string, slug: string, version: number
   </> }
 }
 
-/** The question before a version is shared; render it only while it is asked. */
-export function ShareVersionConfirm({ workspaceId, slug, version, pending, onShare, onCancel }: {
-  workspaceId: string; slug: string; version: number; pending: boolean; onShare: () => void; onCancel: () => void
-}) {
-  const files = useShareFiles(workspaceId, slug, version)
-  const { isPrivate, known, asking } = usePrivateArtifact(workspaceId, slug)
+interface ShareQuestion {
+  workspaceId: string; slug: string; base: number; version: number; pending: boolean; stale: boolean; onShare: (body: ShareArtifactBody) => void; onCancel: () => void
+}
+
+/**
+ * The question before a version is shared; render it only while it is asked. `stale` says that the server
+ * refused the last answer because the list had changed: keep the question open, it shows the new list.
+ */
+export function ShareVersionConfirm(question: ShareQuestion) {
+  const userId = useSessionSafe()?.data?.user?.id ?? ""
+  // Nothing read or chosen for one person and version carries over to another.
+  return <Question key={JSON.stringify([question.workspaceId, userId, question.slug, question.base, question.version])} {...question} />
+}
+
+function Question({ workspaceId, slug, base, version, pending, stale, onShare, onCancel }: ShareQuestion) {
   // Two quick presses are one share: the mutation reports pending only after a render.
   const [sent, setSent] = useState(false)
+  // An answer refused before this question was opened is not about it.
+  const [answered, setAnswered] = useState(false)
+  const [round, setRound] = useState(0)
+  const refused = stale && answered
+  const [wasRefused, setWasRefused] = useState(false)
+  if (refused !== wasRefused) {
+    // While rendering, so that the refused list is never on screen as the new one.
+    setWasRefused(refused)
+    if (refused) { setSent(false); setRound(round + 1) }
+  }
+  const locked = pending || sent
+  const files = useShareFiles(workspaceId, slug, version)
+  const { body, notice } = useShareOpening(workspaceId, slug, base, version, round, locked)
   return <div className="grid gap-3 text-sm">
-    <p>People with access will see v{version}. Later versions stay private until you share them.</p>
-    {(isPrivate || !known && !asking) && <p data-share-ends-private>{isPrivate ? "This artifact stops being private." : "If this artifact is private, it stops being private."} Everyone with access to it through its folder or earlier sharing can open it. Check who has access after you share.</p>}
+    <p>v{version} becomes the version that readers see.</p>
+    {refused && <p role="alert" className="text-xs text-destructive">Who can open this artifact changed. Nothing was shared. Check the new list.</p>}
+    {notice}
     {files.notice}
     <div className="flex justify-end gap-2">
       <Button type="button" size="sm" variant="ghost" className="coarse:min-h-[44px]" onClick={onCancel}>Cancel</Button>
-      <Button type="button" size="sm" className="coarse:min-h-[44px]" disabled={pending || sent || asking || !files.ready} onClick={() => { setSent(true); onShare() }}>Share v{version}</Button>
+      <Button type="button" size="sm" className="coarse:min-h-[44px]" disabled={locked || !body || !files.ready} onClick={() => { if (!body) return; setSent(true); setAnswered(true); onShare(body) }}>Share v{version}</Button>
     </div>
   </div>
 }

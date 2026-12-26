@@ -21,6 +21,7 @@ export function ShareVersion({ workspaceId, slug, versions }: { workspaceId: str
   const { share } = useArtifactProjectMutations(workspaceId, slug)
   const { isPrivate } = usePrivateArtifact(workspaceId, slug)
   const unconfirmed = share.isError && uncertainWrite(share.error)
+  const stale = share.error?.code === "stale_review"
   const [asked, setAsked] = useState<number | null>(null)
   // Newest first; the one on screen too when it is neither the newest nor what readers already see.
   // While the artifact is private nobody else sees the shared one either: sharing it again opens it.
@@ -35,9 +36,9 @@ export function ShareVersion({ workspaceId, slug, versions }: { workspaceId: str
       {asked === null && offered.map((version, index) => <Button key={version} type="button" size="sm" variant={index === 0 ? "secondary" : "ghost"} className="coarse:min-h-[44px]"
         onClick={() => { share.reset(); setAsked(version) }}>Share v{version}…</Button>)}
     </div>
-    {asked !== null && <ShareVersionConfirm key={asked} workspaceId={workspaceId} slug={slug} version={asked} pending={share.isPending} onCancel={() => setAsked(null)}
-      onShare={() => share.mutate({ base_version: latest, version: asked }, { onSettled: () => setAsked(null) })} />}
-    {share.isError && <p role="alert" className="whitespace-pre-line break-words text-xs text-destructive">{unconfirmed
+    {asked !== null && <ShareVersionConfirm key={asked} workspaceId={workspaceId} slug={slug} base={latest} version={asked} pending={share.isPending} stale={stale} onCancel={() => { share.reset(); setAsked(null) }}
+      onShare={body => share.mutate(body, { onSettled: (_data, error) => { if (error?.code !== "stale_review") setAsked(null) } })} />}
+    {share.isError && !stale && <p role="alert" className="whitespace-pre-line break-words text-xs text-destructive">{unconfirmed
       ? "We couldn’t confirm the change. Check the shared version before trying again."
       : share.error.code === "app_files_missing" || share.error.code === "app_invalid" ? share.error.message : share.error.status === 409 ? "Someone saved a newer version meanwhile. Nothing was shared; check it and try again." : "The version could not be shared. Readers still see what they saw before."}</p>}
   </section>

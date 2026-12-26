@@ -25,7 +25,7 @@ export class ArtifactRequestError extends Error {
   }
 }
 
-const CODES: ArtifactErrorCode[] = ["artifact_version_conflict", "artifact_anchor_mismatch", "artifact_history_quota", "artifact_file_missing", "app_invalid", "app_files_missing", "pages_limit", "forbidden", "not_found", "invalid", "unavailable"]
+const CODES: ArtifactErrorCode[] = ["artifact_version_conflict", "artifact_anchor_mismatch", "artifact_history_quota", "artifact_file_missing", "app_invalid", "app_files_missing", "stale_review", "review_required", "pages_limit", "forbidden", "not_found", "invalid", "unavailable"]
 const GENERIC: Record<ArtifactErrorCode, string> = {
   artifact_version_conflict: "A newer version exists. Reload to see it.",
   artifact_anchor_mismatch: "The selected element changed. Pick it again.",
@@ -33,6 +33,8 @@ const GENERIC: Record<ArtifactErrorCode, string> = {
   artifact_file_missing: "This file is missing from the server's storage.",
   app_invalid: "app.json is not valid.",
   app_files_missing: "This version shows files that are not attached to it. Attach them, then share the new version.",
+  stale_review: "Who can open this artifact changed. Nothing was shared. Check the list and share again.",
+  review_required: "This artifact is private. Check who can open it before you share it.",
   pages_limit: "This workspace has reached its page limit. Nothing was created.",
   forbidden: "You do not have access to this artifact.",
   not_found: "This artifact is not available.",
@@ -330,7 +332,61 @@ export async function uploadArtifactFile(workspaceId: string, slug: string, chan
   } catch { return { status: 0, code: "" } }
 }
 
-export function shareArtifactVersion(workspaceId: string, slug: string, body: { base_version: number; version: number }): Promise<{ shared_version: number; url?: string }> {
+/** One share: a private artifact needs `confirm` with the token of the list that was read. */
+export interface ShareArtifactBody { base_version: number; version: number; confirm?: true; review_token?: string; keep_public_links?: boolean; keep_client_links?: boolean }
+export interface ShareOpeningLink { label: string; expiresAt: string }
+export interface ShareOpeningSubject { type: "user" | "crew" | "agent"; label: string; sees: "shared" | "latest" | ""; canEdit: boolean; canComment: boolean; viaFolder: boolean }
+/** Who can open the artifact once this version is shared. */
+export interface ShareOpening {
+  endsPrivate: boolean; version: number; latestVersion: number; subjects: ShareOpeningSubject[]; withheldCrews: boolean; withheldCanEdit: boolean
+  folder: string; folderAgents: "none" | "read" | "propose"; publicLinks: ShareOpeningLink[]; clientLinks: ShareOpeningLink[]; reviewToken: string
+}
+
+const named = (value: unknown): value is string => str(value) && value.trim() !== ""
+const optionalDate = (value: unknown) => value === undefined || str(value) && !Number.isNaN(Date.parse(value))
+
+/** Null for anything but the whole answer to exactly this question: a gap could be somebody the person would not be told about. */
+function parseShareOpening(raw: unknown, asked: ShareArtifactBody): ShareOpening | null {
+  if (!object(raw) || raw.version !== asked.version || raw.latest_version !== asked.base_version
+    || raw.keep_public_links !== Boolean(asked.keep_public_links) || raw.keep_client_links !== Boolean(asked.keep_client_links)
+    || typeof raw.ends_private !== "boolean" || typeof raw.withheld_crews !== "boolean" || typeof raw.withheld_can_edit !== "boolean" || raw.withheld_can_edit && !raw.withheld_crews
+    || raw.folder !== undefined && !named(raw.folder)
+    || !Array.isArray(raw.subjects) || !Array.isArray(raw.public_links) || !Array.isArray(raw.client_links)) return null
+  const { folder_agents: folderAgents } = raw
+  if (folderAgents !== "none" && folderAgents !== "read" && folderAgents !== "propose") return null
+  const subjects: ShareOpeningSubject[] = []
+  for (const row of raw.subjects as unknown[]) {
+    if (!object(row) || !named(row.label) || typeof row.can_edit !== "boolean" || typeof row.can_comment !== "boolean" || typeof row.via_folder !== "boolean"
+      || row.subject_type !== "agent" && row.can_edit && !row.can_comment) return null
+    const { subject_type: type, sees } = row
+    if (type === "user") {
+      // Whoever edits sees the latest version, everyone else the shared one.
+      if (sees !== "shared" && sees !== "latest" || row.can_edit !== (sees === "latest")) return null
+    } else if (type !== "crew" && type !== "agent" || sees !== undefined) return null
+    subjects.push({ type, label: row.label, sees: sees ?? "", canEdit: row.can_edit, canComment: row.can_comment, viaFolder: row.via_folder })
+  }
+  const links = (rows: unknown[], needsName: boolean) => {
+    const read: ShareOpeningLink[] = []
+    for (const row of rows) {
+      if (!object(row) || !(named(row.label) || !needsName && row.label === undefined) || !optionalDate(row.expires_at)) return null
+      read.push({ label: str(row.label) ? row.label : "", expiresAt: str(row.expires_at) ? row.expires_at : "" })
+    }
+    return read
+  }
+  // A public link has no name, and not always an end.
+  const publicLinks = links(raw.public_links, false), clientLinks = links(raw.client_links, true)
+  if (!publicLinks || !clientLinks) return null
+  if (raw.ends_private ? !named(raw.review_token) : raw.withheld_crews || subjects.length + publicLinks.length + clientLinks.length > 0) return null
+  return { endsPrivate: raw.ends_private, version: asked.version, latestVersion: asked.base_version, subjects, withheldCrews: raw.withheld_crews, withheldCanEdit: raw.withheld_can_edit,
+    folder: raw.folder ?? "", folderAgents, publicLinks, clientLinks, reviewToken: str(raw.review_token) ? raw.review_token : "" }
+}
+
+/** Shares nothing. */
+export function previewArtifactShare(workspaceId: string, slug: string, body: Omit<ShareArtifactBody, "confirm" | "review_token">, signal?: AbortSignal): Promise<ShareOpening> {
+  return artifactRequest(pagePath(slug, "/share", { workspace_id: workspaceId }), raw => parseShareOpening(raw, body), { method: "POST", body: { ...body, dry_run: true }, signal })
+}
+
+export function shareArtifactVersion(workspaceId: string, slug: string, body: ShareArtifactBody): Promise<{ shared_version: number; url?: string }> {
   return artifactRequest(pagePath(slug, "/share", { workspace_id: workspaceId }), raw => object(raw) && int(raw.shared_version) ? { shared_version: raw.shared_version, ...(str(raw.url) ? { url: raw.url } : {}) } : null, { method: "POST", body })
 }
 
