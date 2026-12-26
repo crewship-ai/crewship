@@ -71,6 +71,29 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
     expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Saving…$/)
   })
 
+  it("says Not saved while this browser refuses to keep the work, also between two edits", () => {
+    renderPanel()
+    act(() => m.report(status({ dirty: true, phase: "dirty", savedVersion: undefined, notKept: true })))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Not saved$/)
+  })
+
+  it("keeps the badge short while there is no copy in this browser, and says why in its hint and to a screen reader", async () => {
+    renderPanel()
+    const why = "This browser has no room for a copy. Keep this page open until your changes are saved.", reader = screen.getByTestId("sheet-panel-no-copy")
+    expect(reader).toBeEmptyDOMElement()
+    act(() => m.report(status({ dirty: true, phase: "dirty", savedVersion: undefined, noCopy: true })))
+    const badge = screen.getByTestId("sheet-panel-state")
+    expect(badge).toHaveTextContent(/^Not saved yet$/)
+    expect(screen.getByTestId("sheet-panel-no-copy"), "the same element, so its change is announced").toBe(reader)
+    expect(reader).toHaveAttribute("role", "status")
+    expect(reader).toHaveTextContent(why)
+    act(() => badge.focus())
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(why)
+    act(() => m.report(status()))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Saved$/)
+    expect(reader).toBeEmptyDOMElement()
+  })
+
   it("says Opening… while it is read but its editing is still starting, never a passing Read only (J)", () => {
     vi.useFakeTimers()
     try {

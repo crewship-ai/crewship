@@ -1,0 +1,1 @@
+- **A stopped reply stays stopped.** When the network repeated the start of a run after Stop, the chat said again that the agent was working.

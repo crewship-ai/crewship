@@ -1,0 +1,536 @@
+// @vitest-environment node
+// The server is well and saving works. A Sheet saves ten seconds after the last change and Word when the
+// typing stops, so a browser that crashed before that lost everything since the last save.
+import { webcrypto } from "node:crypto"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { NativeDraft } from "./native-draft"
+import { createSingleEditorSave, LOCAL_CAPTURE_MS, MAX_UNCOPIED_MS, NativeSaveError, SLOWER_CAPTURE_MS, SLOWER_MAX_UNCOPIED_MS, STORAGE_RETRY_MS, COPY_WAIT_MS, type NativeSaveRequest, type NativeSaveState } from "./single-editor-save"
+
+const SHEET_IDLE_MS = 10_000, WORD_IDLE_MS = 300
+// A workbook file starts as a ZIP does.
+const enc = (text: string) => new TextEncoder().encode("PK\u0003\u0004" + text), dec = (bytes: Uint8Array) => new TextDecoder().decode(bytes).slice(4)
+const sha = async (text: string) => "sha256:" + Buffer.from(await webcrypto.subtle.digest("SHA-256", enc(text))).toString("hex")
+
+const digest = webcrypto.subtle.digest.bind(webcrypto.subtle)
+let hashing = 0
+beforeEach(() => {
+  hashing = 0
+  vi.spyOn(webcrypto.subtle, "digest").mockImplementation((...args) => { hashing++; return digest(...args).finally(() => { hashing-- }) })
+  vi.stubGlobal("crypto", webcrypto)
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] })
+})
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+/** Time passes, and what it started (hashing runs outside the fake clock) ends. */
+async function wait(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms)
+  for (let quiet = 0; quiet < 10; quiet = hashing ? 0 : quiet + 1) { await new Promise(resolve => setImmediate(resolve)); await vi.advanceTimersByTimeAsync(0) }
+}
+
+interface Trial { word?: boolean; realtime?: boolean; size?: number; exportMs?: number; echo?: boolean; writeDelay?: number }
+function open({ word = false, realtime = !word, size = 100, exportMs = 0, echo = false, writeDelay = 0 }: Trial = {}) {
+  let text = "A1", revision = 0, captures = 0, cost = exportMs, broken = false, failing = false, answer: "ok" | "quota" = "ok"
+  // What a new window would find: the one row of this editor, as the journal keeps it.
+  let row: NativeDraft | undefined
+  let nameAgain: (() => void) | undefined, echoTimer: ReturnType<typeof setTimeout> | undefined
+  const sent: NativeSaveRequest[] = [], states: NativeSaveState[] = [], kept: boolean[] = [], discarded: string[] = []
+  const controller = createSingleEditorSave({
+    workspaceId: "w", pageId: "p", applicationId: word ? "wordcraft" : "gridcraft", ...(word ? {} : { format: "xlsx" as const }), enginePin: "engine", baseVersion: "2", generation: "1", sessionId: "s",
+    idleMs: word ? WORD_IDLE_MS : SHEET_IDLE_MS, loaded: { bytes: new Uint8Array(size) },
+    journal: {
+      async persist(draft) { if (writeDelay) await new Promise(resolve => setTimeout(resolve, writeDelay)); if (failing) throw new Error("storage failed"); row = draft },
+      // As the real journal: only the row of exactly this capture goes.
+      async confirm(draft) { if (row?.editorRevision === draft.editorRevision && dec(row.bytes) === dec(draft.bytes)) row = undefined },
+      async recovery() { return [] }, onRetire() { return () => {} }, async close() {}, async revokeRead() {}, async discardRecovered() {},
+    },
+    engine: {
+      async snapshot() {
+        const id = `c${++captures}`, bytes = enc(text), at = `doc:${revision}`
+        if (cost) await new Promise(resolve => setTimeout(resolve, cost))
+        if (broken) throw new Error("fidelity_loss")
+        // GridCraft can name the exported revision again once the file was delivered.
+        if (echo) {
+          clearTimeout(echoTimer)
+          nameAgain = () => { nameAgain = undefined; clearTimeout(echoTimer); controller.edited(at) }
+          echoTimer = setTimeout(nameAgain, 5)
+        }
+        return { bytes, editorRevision: at, revision: at, captureId: id, ...(word ? { nativeState: at } : { format: "xlsx" as const }) }
+      },
+      ...(word ? { async validate() {} } : {}),
+    },
+    transport: {
+      async save(request) {
+        sent.push(request)
+        if (answer === "quota") throw new NativeSaveError("quota")
+        const { bytes: _bytes, attemptId: _attempt, ...identity } = request
+        return { ...identity, version: String(BigInt(request.baseVersion) + 1n), durability: "node", issuedBy: "crewship", phase: "committed", candidateHash: request.contentHash }
+      },
+    },
+    ...(realtime ? { async adoptMerged() { throw new Error("no merge here") } } : {}),
+    onState(state) { states.push(state) }, onKept(value) { kept.push(value) }, onDiscardCapture(id) { discarded.push(id) },
+  })
+  return {
+    controller, sent, states, discarded,
+    type(what: string) { text += "," + what; revision++; controller.edited(`doc:${revision}`) },
+    /** Types every 200 ms for `ms`, as somebody who does not pause. */
+    async keepTyping(ms: number) { for (let passed = 0; passed < ms; passed += 200) { text += "x"; revision++; controller.edited(`doc:${revision}`); await wait(200) } },
+    storageFails(value: boolean) { failing = value }, refuses() { answer = "quota" }, exportTakes(ms: number) { cost = ms }, exportFails() { broken = true },
+    text: () => text, captures: () => captures,
+    /** The browser crashes here: only what the journal holds is left. */
+    left: () => row && dec(row.bytes), base: () => row?.baseVersion, last: () => states.at(-1)!, kept: () => kept.at(-1),
+  }
+}
+
+describe.each([["a Sheet beside a chat", true], ["a workbook edited alone", false]])("%s, with a healthy server", (_name, realtime) => {
+  it("copies a change to this browser a second later, and sends nothing for it", async () => {
+    const s = open({ realtime })
+    s.type("A2")
+    await wait(LOCAL_CAPTURE_MS - 50)
+    expect(s.left()).toBeUndefined()
+    await wait(50)
+    expect(s.left()).toBe("A1,A2")
+    expect(s.kept()).toBe(true)
+    expect(s.sent).toHaveLength(0)
+    // The copy is not a save and does not look like one.
+    expect(s.states.map(state => state.phase)).toEqual(["idle", "dirty"])
+    expect(s.discarded).toEqual(["c1"])
+    await s.controller.close()
+  })
+
+  it("saves as soon as before, and removes the copy once that save is confirmed", async () => {
+    const s = open({ realtime })
+    s.type("A2")
+    await wait(SHEET_IDLE_MS - 100)
+    expect(s.left()).toBe("A1,A2")
+    expect(s.sent).toHaveLength(0)
+    await wait(100)
+    expect(s.sent).toHaveLength(1)
+    expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+    expect(s.left()).toBeUndefined()
+    await wait(60_000)
+    expect(s.captures(), "one copy, one save").toBe(2)
+    await s.controller.close()
+  })
+
+  it("a failing browser storage says nothing is kept, shows no fault of its own and is not asked at every key", async () => {
+    const s = open({ realtime })
+    s.storageFails(true)
+    await s.keepTyping(MAX_UNCOPIED_MS * 2)
+    expect(s.kept()).toBe(false)
+    expect(s.states.some(state => state.phase === "draft")).toBe(false)
+    expect(s.captures()).toBeLessThanOrEqual(2)
+    // Space again before the save is due: it goes out at its own time.
+    s.storageFails(false)
+    s.type("A2")
+    await wait(LOCAL_CAPTURE_MS)
+    expect(s.left()).toBe(s.text())
+    await wait(SHEET_IDLE_MS)
+    expect(s.sent).toHaveLength(1)
+    expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+    await s.controller.close()
+  })
+
+  it("an editor that names the copied revision again causes no further copy and does not put the save off", async () => {
+    const s = open({ realtime, echo: true })
+    s.type("A2")
+    await wait(LOCAL_CAPTURE_MS)
+    await wait(SHEET_IDLE_MS - LOCAL_CAPTURE_MS - 100)
+    expect(s.captures()).toBe(1)
+    expect(s.kept()).toBe(true)
+    await wait(200)
+    expect(s.sent).toHaveLength(1)
+    await s.controller.close()
+  })
+
+  it("keeps the change while the server refuses for want of space, and still says so", async () => {
+    const s = open({ realtime })
+    s.refuses()
+    s.type("A2")
+    await wait(SHEET_IDLE_MS)
+    expect(s.last()).toMatchObject({ phase: "draft", reason: "quota" })
+    s.type("A3")
+    await wait(LOCAL_CAPTURE_MS)
+    expect(s.left()).toBe("A1,A2,A3")
+    await s.controller.close()
+  })
+})
+
+describe.each([["a Sheet", false], ["a Word document", true]])("%s typed in without a pause", (_name, word) => {
+  it("is copied within the limit from the first change without a copy, again and again", async () => {
+    const s = open({ word })
+    await s.keepTyping(MAX_UNCOPIED_MS - 400)
+    expect(s.left()).toBeUndefined()
+    await s.keepTyping(600)
+    const first = s.left()!
+    expect(first.length).toBeGreaterThan(20)
+    await s.keepTyping(MAX_UNCOPIED_MS + 400)
+    expect(s.left()!.length).toBeGreaterThan(first.length + 15)
+    expect(s.sent, "the save still waits for a pause").toHaveLength(0)
+    expect(s.captures()).toBeLessThanOrEqual(3)
+    await wait(word ? WORD_IDLE_MS : SHEET_IDLE_MS)
+    expect(dec(s.sent.at(-1)!.bytes)).toBe(s.text())
+    expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+    expect(s.left()).toBeUndefined()
+    await s.controller.close()
+  })
+
+  it("is copied within the limit offline too", async () => {
+    const s = open({ word })
+    s.controller.setOffline(true)
+    await s.keepTyping(MAX_UNCOPIED_MS + 400)
+    expect(s.left()?.length).toBeGreaterThan(20)
+    await s.controller.close()
+  })
+})
+
+it("Word saves after a short pause as before, without a copy of its own", async () => {
+  const s = open({ word: true })
+  s.type("more")
+  await wait(WORD_IDLE_MS)
+  expect(s.sent).toHaveLength(1)
+  await wait(MAX_UNCOPIED_MS)
+  expect(s.captures()).toBe(1)
+  expect(s.left()).toBeUndefined()
+  await s.controller.close()
+})
+
+describe("how often, by how long the editor stands still for an export", () => {
+  it("more than 150 ms: three seconds after the change, and ten at most", async () => {
+    const s = open({ exportMs: 400 })
+    s.type("A2")
+    await wait(LOCAL_CAPTURE_MS + 400)
+    expect(s.left()).toBe("A1,A2")
+    s.type("A3")
+    await wait(SLOWER_CAPTURE_MS - 50)
+    expect(s.captures()).toBe(1)
+    await wait(500)
+    expect(s.left()).toBe("A1,A2,A3")
+    await s.keepTyping(SLOWER_MAX_UNCOPIED_MS - 400)
+    expect(s.captures()).toBe(2)
+    await s.keepTyping(1200)
+    expect(s.captures()).toBe(3)
+    await s.controller.close()
+  })
+
+  it("more than a second: not at all while saving works", async () => {
+    const s = open({ exportMs: 1500 })
+    s.type("A2")
+    await wait(LOCAL_CAPTURE_MS + 1500)
+    expect(s.captures()).toBe(1)
+    s.type("A3")
+    await wait(SHEET_IDLE_MS - 100)
+    expect(s.captures()).toBe(1)
+    // Its save measures again; a document that got cheap is copied again.
+    s.exportTakes(20)
+    await wait(200)
+    expect(s.sent).toHaveLength(1)
+    s.type("A4")
+    await wait(LOCAL_CAPTURE_MS + 20)
+    expect(s.left()).toBe("A1,A2,A3,A4")
+    await s.controller.close()
+  })
+
+  it("an export the editor refuses counts with the time it took", async () => {
+    const s = open({ exportMs: 1500 })
+    s.exportFails()
+    s.type("A2")
+    await wait(LOCAL_CAPTURE_MS + 1500)
+    expect(s.kept()).toBe(false)
+    expect(s.states.some(state => state.phase === "draft"), "the save says it, not the copy").toBe(false)
+    s.type("A3")
+    await wait(SHEET_IDLE_MS - 100)
+    expect(s.captures()).toBe(1)
+    await wait(100 + 1500)
+    expect(s.last()).toMatchObject({ phase: "draft", dirty: true })
+    await s.controller.close()
+  })
+
+  it("before the first export the size of the opened document decides", async () => {
+    const middle = open({ size: 3 << 20 }), large = open({ size: 9 << 20 })
+    middle.type("A2"); large.type("A2")
+    await wait(SLOWER_CAPTURE_MS - 50)
+    expect(middle.captures()).toBe(0)
+    await wait(50)
+    expect(middle.left()).toBe("A1,A2")
+    await wait(4000)
+    expect(large.captures()).toBe(0)
+    await middle.controller.close(); await large.controller.close()
+  })
+})
+
+describe("while the agent's change goes into the editor", () => {
+  it("a copy taken in the middle is dropped and made again on the new version", async () => {
+    const s = open({ exportMs: 100 })
+    // The save that follows the new version is refused, so what is kept here stays to be read.
+    s.refuses()
+    s.type("A2")
+    await wait(LOCAL_CAPTURE_MS + 50)
+    const end = s.controller.beginReplay()!
+    await wait(100)
+    expect(s.left(), "half of the agent's change may be in it").toBeUndefined()
+    s.type("agent")
+    await wait(LOCAL_CAPTURE_MS * 2)
+    expect(s.captures(), "nothing is exported during the replay").toBe(1)
+    expect(s.controller.rebaseBase("3", await sha("A1,agent"))).toBe(true)
+    end()
+    await wait(LOCAL_CAPTURE_MS + 200)
+    expect(s.left()).toBe("A1,A2,agent")
+    expect(s.base()).toBe("3")
+    await s.controller.close()
+  })
+
+  it("a version taken in place can wait for the copy being made: its export is given back by then", async () => {
+    const s = open({ exportMs: 100 })
+    await s.controller.copySettled()
+    s.type("A2")
+    await wait(LOCAL_CAPTURE_MS + 50)
+    let settled = false
+    void s.controller.copySettled().then(answered => { settled = answered })
+    await wait(0)
+    expect([settled, s.discarded]).toEqual([false, []])
+    await wait(50)
+    expect([settled, s.discarded]).toEqual([true, ["c1"]])
+    await s.controller.close()
+  })
+
+  it("a version does not wait longer than a few seconds: the copy is dropped, its late file given back, and the work saved", async () => {
+    const s = open({ exportMs: 60_000 })
+    s.type("A2")
+    await wait(LOCAL_CAPTURE_MS + 50)
+    let answered: boolean | undefined
+    void s.controller.copySettled().then(value => { answered = value })
+    await wait(COPY_WAIT_MS - 50)
+    expect(answered).toBeUndefined()
+    await wait(50)
+    expect(answered).toBe(false)
+    expect(s.controller.saveUnsettled()).toBe(false)
+    // The version is in the editor; its save does not wait for the old export.
+    s.exportTakes(20)
+    s.type("agent")
+    expect(s.controller.rebaseBase("3", await sha("A1,agent"))).toBe(true)
+    await wait(100)
+    expect(s.sent.map(request => [request.baseVersion, dec(request.bytes)])).toEqual([["3", "A1,A2,agent"]])
+    expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+    await wait(60_000)
+    expect(s.discarded).toContain("c1")
+    expect(s.left(), "the old export is not kept").toBeUndefined()
+    // How long the dropped export took in the end says nothing about the next one.
+    s.type("A4")
+    await wait(LOCAL_CAPTURE_MS + 100)
+    expect(s.left()).toBe("A1,A2,agent,A4")
+    await s.controller.close()
+  })
+
+  it("a copy is no save: another version can be taken with one made or on its way, but not during or after a refused save", async () => {
+    const s = open({ exportMs: 100 })
+    s.type("A2")
+    expect(s.controller.saveUnsettled()).toBe(false)
+    await wait(LOCAL_CAPTURE_MS + 50)
+    expect(s.controller.saveUnsettled(), "being copied").toBe(false)
+    await wait(50)
+    expect([s.left(), s.controller.saveUnsettled()]).toEqual(["A1,A2", false])
+    s.refuses()
+    await wait(SHEET_IDLE_MS - LOCAL_CAPTURE_MS - 50)
+    expect(s.controller.saveUnsettled(), "its save is being prepared").toBe(true)
+    await wait(200)
+    expect(s.last()).toMatchObject({ reason: "quota" })
+    expect(s.controller.saveUnsettled(), "refused").toBe(true)
+    await s.controller.close()
+  })
+
+  it("a replay that ends without a new version leaves the change copied", async () => {
+    const s = open()
+    s.type("A2")
+    const end = s.controller.beginReplay()!
+    await wait(LOCAL_CAPTURE_MS * 2)
+    expect(s.left()).toBeUndefined()
+    end()
+    await wait(LOCAL_CAPTURE_MS)
+    expect(s.left()).toBe("A1,A2")
+    await s.controller.close()
+  })
+})
+
+it("while access is being confirmed nothing typed is copied, and it is once access is back", async () => {
+  const s = open()
+  s.type("A2")
+  await wait(LOCAL_CAPTURE_MS)
+  s.controller.hold()
+  s.type("secret")
+  await wait(MAX_UNCOPIED_MS * 2)
+  expect(s.left()).toBe("A1,A2")
+  s.controller.release()
+  await wait(LOCAL_CAPTURE_MS)
+  expect([s.left(), s.sent.at(-1) && dec(s.sent.at(-1)!.bytes)]).toContain("A1,A2,secret")
+  await s.controller.close()
+})
+
+it("Ctrl+S during a copy saves the newest text and leaves no copy behind", async () => {
+  const s = open({ exportMs: 100 })
+  s.type("A2")
+  await wait(LOCAL_CAPTURE_MS + 50)
+  s.type("A3")
+  const saved = s.controller.save()
+  await wait(300)
+  await saved
+  expect(dec(s.sent.at(-1)!.bytes)).toBe("A1,A2,A3")
+  expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+  await wait(SHEET_IDLE_MS)
+  expect(s.left()).toBeUndefined()
+  await s.controller.close()
+})
+
+describe.each([["a Sheet", false], ["a Word document", true]])("%s whose browser storage fails for a while", (_name, word) => {
+  const idle = word ? WORD_IDLE_MS : SHEET_IDLE_MS
+  it("saves by itself once there is space again, with nobody typing", async () => {
+    const s = open({ word })
+    s.storageFails(true)
+    s.type("A2")
+    await wait(idle)
+    expect(s.last()).toEqual({ phase: "draft", dirty: true, reason: "storage" })
+    await wait(STORAGE_RETRY_MS[0])
+    expect(s.sent, "never sent without a draft in this browser").toHaveLength(0)
+    expect(s.last()).toEqual({ phase: "draft", dirty: true, reason: "storage" })
+    s.storageFails(false)
+    await wait(STORAGE_RETRY_MS[1])
+    expect(s.sent.map(request => dec(request.bytes))).toEqual(["A1,A2"])
+    expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+    expect(s.left()).toBeUndefined()
+    const before = s.captures()
+    await wait(10 * 60_000)
+    expect(s.captures(), "nothing is tried again after that").toBe(before)
+    await s.controller.close()
+  })
+
+  it("is asked ever more rarely, once a minute at most", async () => {
+    const s = open({ word })
+    s.storageFails(true)
+    s.type("A2")
+    // Word tries its copy a second after the change as well.
+    await wait(Math.max(idle, LOCAL_CAPTURE_MS))
+    const before = s.captures()
+    await wait(STORAGE_RETRY_MS[0] + STORAGE_RETRY_MS[1] + 10 * 60_000)
+    expect(s.captures() - before).toBe(12)
+    // The state is one and the same all the time: nothing on the screen moves.
+    expect(new Set(s.states.slice(s.states.findIndex(state => state.phase === "draft")).map(state => JSON.stringify(state))).size).toBe(1)
+    await s.controller.close()
+    await wait(5 * 60_000)
+    expect(s.captures() - before, "not after the editor closed").toBe(12)
+  })
+
+  it("the next change is saved at its own time, not at the time of the retry", async () => {
+    const s = open({ word })
+    s.storageFails(true)
+    s.type("A2")
+    await wait(idle)
+    s.storageFails(false)
+    s.type("A3")
+    await wait(idle)
+    expect(s.sent.map(request => dec(request.bytes))).toEqual(["A1,A2,A3"])
+    await wait(5 * 60_000)
+    expect(s.sent).toHaveLength(1)
+    await s.controller.close()
+  })
+})
+
+it.each([["named once more by the editor", true], ["not named again", false]])("a refused copy of a revision %s is made once, and does not put the save off", async (_name, echo) => {
+  const s = open({ echo })
+  s.storageFails(true)
+  s.type("A2")
+  await wait(SHEET_IDLE_MS - 100)
+  expect(s.captures(), "one copy, no other after it").toBe(1)
+  await wait(200)
+  expect(s.captures(), "the save at its usual time").toBe(2)
+  await wait(STORAGE_RETRY_MS[0] - 200)
+  expect(s.captures(), "no try before the one that waits").toBe(2)
+  expect(s.last()).toMatchObject({ phase: "draft", reason: "storage" })
+  // A change of the person counts as ever.
+  s.type("A3")
+  await wait(LOCAL_CAPTURE_MS + 50)
+  expect(s.captures()).toBe(3)
+  s.storageFails(false)
+  await wait(SHEET_IDLE_MS - LOCAL_CAPTURE_MS - 50)
+  expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+  await wait(6)
+  expect(s.last(), "the saved revision named again").toMatchObject({ phase: "saved", dirty: false })
+  await wait(SHEET_IDLE_MS)
+  expect(s.captures(), "and not saved again").toBe(4)
+  expect(s.sent.map(request => dec(request.bytes))).toEqual(["A1,A2,A3"])
+  expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+  await s.controller.close()
+})
+
+it("the same when the editor names the revision before the browser refuses it", async () => {
+  const s = open({ echo: true, writeDelay: 50 })
+  s.storageFails(true)
+  s.type("A2")
+  await wait(SHEET_IDLE_MS - 100)
+  expect(s.captures(), "one copy, no other after it").toBe(1)
+  await wait(300)
+  expect(s.captures(), "the save at its usual time").toBe(2)
+  expect(s.last()).toMatchObject({ phase: "draft", reason: "storage" })
+  await wait(STORAGE_RETRY_MS[0] - 400)
+  expect(s.captures(), "no try before the one that waits").toBe(2)
+  s.storageFails(false)
+  await wait(600)
+  expect(s.sent.map(request => dec(request.bytes))).toEqual(["A1,A2"])
+  await wait(100)
+  expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+  await s.controller.close()
+})
+
+it("a slow write of a copy does not put the save off when the editor names the revision again", async () => {
+  const s = open({ echo: true, writeDelay: 50 })
+  s.type("A2")
+  await wait(SHEET_IDLE_MS - 100)
+  expect([s.captures(), s.left(), s.kept()]).toEqual([1, "A1,A2", true])
+  await wait(300)
+  expect(s.sent.map(request => dec(request.bytes))).toEqual(["A1,A2"])
+  expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+  await s.controller.close()
+})
+
+it("a new revision right after the save of another one is a change as ever", async () => {
+  const s = open({ echo: true })
+  s.type("A2")
+  await wait(SHEET_IDLE_MS)
+  expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+  s.type("A3")
+  expect(s.last()).toMatchObject({ phase: "dirty", dirty: true })
+  await wait(6)
+  expect(s.last(), "the saved revision named late").toMatchObject({ dirty: true })
+  await wait(SHEET_IDLE_MS)
+  expect(s.sent.map(request => dec(request.bytes))).toEqual(["A1,A2", "A1,A2,A3"])
+  await s.controller.close()
+})
+
+it("a copy that finds space again brings the save with it, before its next try", async () => {
+  const s = open({ word: true })
+  s.storageFails(true)
+  s.type("A2")
+  await wait(WORD_IDLE_MS + 100)
+  expect(s.last()).toMatchObject({ phase: "draft", reason: "storage" })
+  s.storageFails(false)
+  await wait(LOCAL_CAPTURE_MS + WORD_IDLE_MS)
+  expect(s.sent.map(request => dec(request.bytes))).toEqual(["A1,A2"])
+  expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+  await s.controller.close()
+})
+
+it("while access is being confirmed a failing storage is not tried; the work is saved after that", async () => {
+  const s = open()
+  s.storageFails(true)
+  s.type("A2")
+  await wait(SHEET_IDLE_MS)
+  const before = s.captures()
+  s.controller.hold()
+  await wait(0)
+  s.storageFails(false)
+  const held = s.captures()
+  await wait(5 * 60_000)
+  expect([held - before, s.captures() - held, s.sent.length]).toEqual([1, 0, 0])
+  s.controller.release()
+  await wait(STORAGE_RETRY_MS[2])
+  expect(s.sent.map(request => dec(request.bytes))).toEqual(["A1,A2"])
+  expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+  await s.controller.close()
+})

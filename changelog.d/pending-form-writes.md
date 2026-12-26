@@ -1,0 +1,1 @@
+- Comments, replies, client invitations and webhook labels keep text you type while an earlier request is being saved.

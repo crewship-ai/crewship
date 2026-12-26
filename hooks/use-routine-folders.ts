@@ -1,6 +1,6 @@
 "use client"
 
-import { writeResponse } from "@/lib/uncertain-write"
+import { createdUnseen, readAnswer, writeResponse } from "@/lib/uncertain-write"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 
@@ -29,8 +29,9 @@ export interface RoutineFolders {
   folders: RoutineFolder[]
   byId: ReadonlyMap<string, { id: string; name: string }>
   refresh: () => Promise<void>
-  /** Resolves to an error message, or null once the folder exists. A parent makes it a subfolder. */
-  create: (name: string, parentId?: string | null) => Promise<string | null>
+  /** Resolves to an error message, or to the new folder's id. A parent makes it a subfolder.
+   *  Rejects with UnconfirmedWrite when a folder was made and its id is not known. */
+  create: (name: string, parentId?: string | null) => Promise<string | { id: string }>
   /** Rename, recolour, change the icon or move a folder; resolves to an error message or null. */
   update: (id: string, patch: RoutineFolderPatch) => Promise<string | null>
   /** Delete a folder (its routines become unfiled, its subfolders move up); resolves to an error message or null. */
@@ -72,8 +73,10 @@ export function useRoutineFolders(workspaceId: string, onMoved?: () => void): Ro
       const body = parentId ? { name, parent_id: parentId } : { name }
       const res = await apiFetch(base, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       if (!res.ok) return failure(res, "Could not create the folder")
+      const made = await readAnswer<{ id?: string }>(res)
       await refresh()
-      return null
+      if (!made?.id) throw createdUnseen("folder", "the folder list")
+      return { id: made.id }
     },
     [base, refresh],
   )

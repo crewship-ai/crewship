@@ -22,7 +22,9 @@ import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
-import { saveRoutineDraft, RoutineDraftError } from "@/lib/routine-drafts"
+import { useLateEdits } from "@/hooks/use-late-edits"
+import { createdUnseen, UnconfirmedWrite } from "@/lib/uncertain-write"
+import { saveRoutineDraft, RoutineDraftError, type RoutineDraft } from "@/lib/routine-drafts"
 import { parseImportedRoutine } from "@/lib/routine-page"
 import { SLUG_RE } from "@/lib/routine-wizard"
 import { isRecord, asString } from "@/lib/routine-step-describe"
@@ -49,6 +51,7 @@ export function ImportRoutineDialog({
   defaultCrewId = null,
   onClose,
   onImported,
+  onSaved,
 }: {
   workspaceId: string
   crews?: ImportCrew[]
@@ -56,6 +59,8 @@ export function ImportRoutineDialog({
   onClose: () => void
   /** The draft was saved; opens its page. */
   onImported: (slug: string) => void
+  /** Every time the draft is saved, also when the dialog stays open or is gone. */
+  onSaved?: () => void
 }) {
   const [text, setText] = React.useState("")
   const [crewId, setCrewId] = React.useState<string | null>(defaultCrewId)
@@ -63,6 +68,18 @@ export function ImportRoutineDialog({
   const [clash, setClash] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [refusal, setRefusal] = React.useState<string | null>(null)
+  // The draft a save has made while newer edits are still here: the next save
+  // changes it, ID included, instead of adding another.
+  const [made, setMade] = React.useState<RoutineDraft | null>(null)
+  // The draft may be saved, nobody knows: importing again is off.
+  const [unseen, setUnseen] = React.useState<string | null>(null)
+  const { sending, settled, edited } = useLateEdits({ text, crewId, slug })
+  const [stored, setStored] = React.useState({ text: "", crewId, slug })
+  const mounted = React.useRef(true)
+  React.useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const fileRef = React.useRef<HTMLInputElement>(null)
   const ids = { text: React.useId(), slug: React.useId() }
   const { agents } = useWorkspaceAgentDirectory(workspaceId)
@@ -82,7 +99,7 @@ export function ImportRoutineDialog({
   const missing = crewId && agents ? named.filter((a) => !crewAgents.has(a)) : []
   const crewName = crews.find((c) => c.id === crewId)?.name
   const slugOk = SLUG_RE.test(slug)
-  const ready = !!routine && !!crewId && slugOk && !busy
+  const ready = !!routine && !!crewId && slugOk && !busy && !unseen
 
   const readFile = async (file: File) => {
     if (file.size > MAX_BYTES) {
@@ -96,12 +113,13 @@ export function ImportRoutineDialog({
 
   const submit = async () => {
     if (!ready || !routine || !crewId) return
+    const { sent, changed } = sending()
     setBusy(true)
     setRefusal(null)
     try {
-      await saveRoutineDraft(
+      const draft = await saveRoutineDraft(
         workspaceId,
-        { id: "", slug, revision: 0, base_pipeline_id: "", base_revision: 0, document: {} },
+        made ? { ...made, slug } : { id: "", slug, revision: 0, base_pipeline_id: "", base_revision: 0, document: {} },
         {
           slug,
           name: routine.name || slug,
@@ -111,25 +129,42 @@ export function ImportRoutineDialog({
         },
       )
       toast.success(`${routine.name || slug} is imported as a draft · not live`, { description: "Test it, then publish it to make it live." })
-      onImported(slug)
+      onSaved?.()
+      // Closed while it was saving: the draft is in the list, nothing opens.
+      if (!mounted.current) return
+      settled()
+      if (changed().length === 0) {
+        onImported(slug)
+        return
+      }
+      setMade(draft)
+      setStored(sent)
     } catch (e) {
-      if (e instanceof RoutineDraftError && e.status === 409) {
+      if (e instanceof UnconfirmedWrite) {
+        onSaved?.()
+        // A draft made here has moved on by one revision, so it cannot be saved again from here either.
+        setUnseen(made ? "We couldn’t confirm the save: the server’s answer broke off. Close this and open the draft to check it." : createdUnseen("draft", "the list of routines").message)
+      } else if (e instanceof RoutineDraftError && e.status === 409) {
         setClash(true)
-        setRefusal(`A routine called “${slug}” already exists. Pick another ID.`)
+        setRefusal(made && made.slug === slug ? "This draft was changed elsewhere since it was imported. Close this and open the draft to edit it." : `A routine called “${slug}” already exists. Pick another ID.`)
       } else setRefusal(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
   }
 
+  // Leaving with a draft already made goes to it, as a finished import does.
+  const close = () => (made ? onImported(made.slug) : onClose())
+  const dirty = edited || (made ? text !== stored.text || crewId !== stored.crewId || slug !== stored.slug : text.trim() !== "")
+
   return (
     <CreateSurface
       open
       onOpenChange={(next) => {
-        if (!next) onClose()
+        if (!next) close()
       }}
       size="md"
-      dirty={text.trim() !== ""}
+      dirty={dirty}
       discardLabel="this bundle"
       onSubmit={() => void submit()}
     >
@@ -139,7 +174,7 @@ export function ImportRoutineDialog({
         context="Routines"
         title="Import a routine"
         description="A bundle exported from another workspace, or a routine definition. It arrives as a draft: nothing runs until you publish it."
-        onClose={onClose}
+        onClose={close}
       />
 
       <CreateSurfaceBody className="flex flex-col gap-4">
@@ -221,11 +256,12 @@ export function ImportRoutineDialog({
         )}
       </CreateSurfaceBody>
 
-      <CreateSurfaceRefusal message={refusal} onDismiss={() => setRefusal(null)} />
+      <CreateSurfaceRefusal message={unseen ?? refusal} onDismiss={() => setRefusal(null)} />
 
       <CreateSurfaceFooter
-        onCancel={onClose}
-        primaryLabel={busy ? "Importing…" : "Import as draft"}
+        hint={made ? "Saved. What you changed meanwhile is not saved yet." : undefined}
+        onCancel={close}
+        primaryLabel={busy ? (made ? "Saving…" : "Importing…") : made ? "Save changes" : "Import as draft"}
         primaryIcon={Upload}
         onPrimary={() => void submit()}
         primaryDisabled={!ready}

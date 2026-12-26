@@ -32,13 +32,15 @@ function stateHint(status: NativeCraftHostStatus | undefined, state: string): st
 }
 
 /** Whether the person's work is safe, in words. "Saved" only from a confirmed save. */
+/** Behind "Not saved yet" while this browser has no room for a copy; the narrow badge has no room for it either. */
+const NO_COPY_HINT = "This browser has no room for a copy. Keep this page open until your changes are saved."
 /** A revision is named only once the server acknowledged it; never while a save is on its way. */
 function saveState(status: NativeCraftHostStatus | undefined): string {
   if (!status?.editing) return status?.version ? `Viewing · version ${status.version}` : "Viewing"
   if (status.conflict) return "Conflict"
   if (status.phase === "uncertain") return "Save not confirmed"
   if (status.phase === "saving") return "Saving…"
-  if (status.dirty) return "Not saved yet"
+  if (status.dirty) return status.notKept ? "Not saved" : "Not saved yet"
   return status.savedVersion ? `Saved · version ${status.savedVersion}` : "Editing"
 }
 
@@ -182,10 +184,11 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
     : agentConflict ? "Conflict"
     : status?.conflict || status?.phase === "draft" || status?.phase === "uncertain" ? "Not saved"
     : saving ? "Saving…"
-    : status?.dirty ? "Not saved yet"
+    : status?.dirty ? (status.notKept ? "Not saved" : "Not saved yet")
     : status?.editing ? "Saved" : starting && !startingTooLong ? "Opening…" : "Read only"
   const state = realtime ? liveState : agentHolds && agentStep ? agentStep : agentPending && !agentHolds && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
-  const hint = realtime ? undefined : stateHint(status, state)
+  const noCopy = status?.noCopy === true
+  const hint = noCopy ? NO_COPY_HINT : realtime ? undefined : stateHint(status, state)
   const tone = realtime && status?.offlineText ? "warn" : !ready || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
   return <section aria-label="Sheet editor" hidden={hidden} data-testid="sheet-side-panel" data-expanded={expanded} data-version={status?.ready ? status.version ?? "" : ""}
     className="flex h-full min-w-0 flex-col overflow-hidden border-l bg-background"
@@ -202,6 +205,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
             className="min-w-0 max-w-[50%] shrink truncate rounded-full border px-2 py-0.5 text-xs text-muted-foreground data-[quiet=true]:invisible data-[tone=warn]:border-warn/50 data-[tone=warn]:text-foreground">{state}</span>
           return hint ? <HintTooltip hint={hint}>{badge}</HintTooltip> : badge
         })()}
+        {/* Always there, so that a screen reader says it when it appears; the badge is made anew with its hint. */}
+        <span role="status" data-testid="sheet-panel-no-copy" className="sr-only">{noCopy ? NO_COPY_HINT : ""}</span>
         <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" aria-label={expanded ? "Show chat alongside" : "Expand Sheet"} aria-pressed={expanded} onClick={() => onExpandedChange(!expanded)}>
           {expanded ? <Minimize2 className="size-4" aria-hidden /> : <Maximize2 className="size-4" aria-hidden />}
         </Button>

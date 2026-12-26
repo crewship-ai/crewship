@@ -847,9 +847,11 @@ describe("<PageEditor>", () => {
 
   it("closes straight away when nothing has been typed", () => {
     const onClose = vi.fn()
-    renderEditor({ mode: "create", onClose }, () => okJSON({}))
+    const onSaved = vi.fn()
+    renderEditor({ mode: "create", onClose, onSaved }, () => okJSON({}))
     fireEvent.click(screen.getByRole("button", { name: /cancel/i }))
     expect(onClose).toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
   })
 
   // ── The shared shell (components/layout/create-surface.tsx) ──────────────
@@ -1100,6 +1102,18 @@ describe("typing goes on while the document is being saved", () => {
     await answer()
     expect(onSaved).toHaveBeenCalledWith("fleet-201")
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("opens the created page when only the later typing is discarded", async () => {
+    const { calls, answer, onSaved, onClose } = await send({ mode: "create", page: null }, first, /^create page$/i)
+    act(() => emitDocChange!(later))
+    await answer()
+    fireEvent.click(screen.getByRole("button", { name: /cancel/i }))
+    expect(onSaved).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: /^discard$/i }))
+    expect(onSaved).toHaveBeenCalledExactlyOnceWith("fleet-201")
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(calls).toHaveLength(1)
   })
 
   it("keeps a created page's text when the later typing is taken back", async () => {

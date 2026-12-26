@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { toast } from "@/lib/toast"
+import { changedSince, useLateEdits } from "@/hooks/use-late-edits"
+import { createdUnseen, readAnswer, savedUnseen, UnconfirmedWrite } from "@/lib/uncertain-write"
 import {
   ArrowRight,
   Brain,
@@ -90,6 +92,8 @@ export interface CreateAgentDialogProps {
   inlineSections?: AgentEditorSection[]
   /** The save bar's name for this form ("Instructions"). */
   inlineLabel?: string
+  /** Told whenever the form starts or stops holding edits the server does not have. */
+  onPendingChange?: (pending: boolean) => void
 }
 
 export type AgentEditorSection = "identity" | "model" | "toolAccess" | "instructions" | "access" | "chat"
@@ -130,6 +134,8 @@ const WIZARD_HINTS = [
   "The account it pays with and the skills it gets.",
   "How it should behave. Then create it.",
 ]
+const LATE_HINT = "Saved. What you changed meanwhile is not saved yet."
+
 /** Shared create/edit form with persistent drafts and focused settings sections. */
 export function CreateAgentDialog({
   workspaceId,
@@ -141,6 +147,7 @@ export function CreateAgentDialog({
   agent,
   inlineSections,
   inlineLabel = "Agent",
+  onPendingChange,
 }: CreateAgentDialogProps) {
   const inline = inlineSections !== undefined
   // Creating in the dialog is the four-step wizard; editing keeps sections.
@@ -162,6 +169,24 @@ export function CreateAgentDialog({
   const [providerConfirmed, setProviderConfirmed] = useState(!!agent)
   const [draft, setDraft] = useState(() => initialAgentDraft(defaultCrewSlug))
   const [persona, setPersona] = useState<string | null | undefined>(undefined)
+  // What the server took last, for the two drafts that sit beside `baseline`.
+  // The form stays editable during a save, so afterwards everything that still
+  // differs from what was sent is an unsaved edit.
+  const [savedPersona, setSavedPersona] = useState<string | null | undefined>(undefined)
+  const [savedExtra, setSavedExtra] = useState<Record<string, unknown>>({})
+  // Fields whose save got no clear answer: the server may hold them, so the
+  // next save sends them even when they are back at their old value.
+  const [unsure, setUnsure] = useState<string[]>([])
+  // The new agent, once it exists while the rest of the form is not saved yet:
+  // the next save changes it instead of creating another.
+  const [created, setCreated] = useState<AgentRecord | null>(null)
+  // The new agent may exist and could not be found: creating again is off.
+  const [unseen, setUnseen] = useState<string | null>(null)
+  // A save that went through and has not been acted on yet (see the effect below).
+  const [landed, setLanded] = useState<string | null>(null)
+  const [late, setLate] = useState(false)
+  // Counts openings, so a save that lands after a close leaves the next one alone.
+  const opening = useRef(0)
   const [baseline, setBaseline] = useState<AgentDraft | null>(null)
   const [extra, setExtra] = useState<Record<string, unknown>>({})
   // Two writes that are not fields of the agent body: the seat the agent pays
@@ -203,6 +228,7 @@ export function CreateAgentDialog({
   const wasOpenRef = useRef(false)
   useEffect(() => {
     if (open && !wasOpenRef.current) {
+      opening.current++
       const next = agent ? draftFromAgent(agent, crews) : initialAgentDraft(defaultCrewSlugRef.current)
       setSection("identity")
       setStep(0)
@@ -214,9 +240,16 @@ export function CreateAgentDialog({
       setDraft(next)
       setBaseline(next)
       setExtra({})
+      setSavedExtra({})
       setSeatDraft(null)
       setLearningDraft(null)
       setPersona(undefined)
+      setSavedPersona(undefined)
+      setUnsure([])
+      setCreated(null)
+      setUnseen(null)
+      setLanded(null)
+      setLate(false)
       setBaselineCrewSlug(defaultCrewSlugRef.current)
       setSubmitting(false)
       setAccess({ integrationIds: [], channelIds: [] })
@@ -332,13 +365,20 @@ export function CreateAgentDialog({
     setDraft((d) => ({ ...d, editedPersonaPrompt: null, customPrompt: "" }))
   }, [])
 
+  const { sending, settled, edited } = useLateEdits({ draft, extra, persona })
+
   const submit = useCallback(async () => {
     if (submittingRef.current) return
     if (!agent && !providerConfirmed) { setSection("model"); setStep(1); return }
+    const target = agent ?? created
+    if (!target && unseen) return
+    const opened = opening.current
     submittingRef.current = true
     setSubmitting(true)
+    sending()
     setRefusal(null)
     setFieldErrors({})
+    setLate(false)
     try {
       const targetCrew = draft.crewSlug
         ? crews.find((c) => c.slug === draft.crewSlug) ?? null
@@ -349,8 +389,6 @@ export function CreateAgentDialog({
           : "Pick a crew before creating a lead."
         toast.error(message)
         setRefusal(message)
-        submittingRef.current = false
-        setSubmitting(false)
         return
       }
 
@@ -372,57 +410,78 @@ export function CreateAgentDialog({
         tool_profile: draft.toolProfile,
         memory_enabled: draft.memoryEnabled,
       }
-      const payload: Record<string, unknown> = agent && baseline
-        ? { ...Object.fromEntries(Object.entries(body).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(agentBody(baseline, crews)[key]))), ...extra }
-        : { ...body, ...extra }
+      const changedBody = target && baseline
+        ? Object.fromEntries(Object.entries(body).filter(([key, value]) => unsure.includes(key) || JSON.stringify(value) !== JSON.stringify(agentBody(baseline, crews)[key])))
+        : body
+      const payload: Record<string, unknown> = { ...changedBody, ...Object.fromEntries(changedSince(savedExtra, extra).map((key) => [key, extra[key]])) }
       // An existing agent moving onto a Bedrock account is assigned first: the
       // assignment sets the account, model and OpenCode runner in one
       // transaction, so a refused assignment (expired key, model no longer
       // permitted, another Bedrock account) leaves the agent as it was
       // instead of a Bedrock agent with no account.
-      const bedrockFirst = Boolean(agent && seatDraft && (seatDraft.login?.provider ?? seatDraft.provider) === "AWS_BEDROCK" && draft.llmProvider === "AWS_BEDROCK")
-      if (agent && seatDraft && bedrockFirst) {
+      const bedrockFirst = Boolean(target && seatDraft && (seatDraft.login?.provider ?? seatDraft.provider) === "AWS_BEDROCK" && draft.llmProvider === "AWS_BEDROCK")
+      if (target && seatDraft && bedrockFirst) {
         try {
-          await applyPaysWith(workspaceId, agent.id, seatDraft, draft.llmModel)
+          await applyPaysWith(workspaceId, target.id, seatDraft, draft.llmModel)
         } catch (err) {
           throw new Error(`Nothing was saved: the Amazon Bedrock account could not be assigned. ${err instanceof Error ? err.message : String(err)}`)
         }
-        setSeatDraft(null)
+        setSeatDraft((now) => (now === seatDraft ? null : now))
       }
+      const unanswered = () => { if (target) setUnsure((keys) => [...new Set([...keys, ...Object.keys(changedBody)])]) }
       const res = await apiFetch(
-        `/api/v1/agents${agent ? `/${agent.id}` : ""}?workspace_id=${encodeURIComponent(workspaceId)}`,
+        `/api/v1/agents${target ? `/${target.id}` : ""}?workspace_id=${encodeURIComponent(workspaceId)}`,
         {
-          method: agent ? "PATCH" : "POST",
+          method: target ? "PATCH" : "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         },
-      )
+      ).catch((err) => { unanswered(); throw err })
       if (!res.ok) {
+        if (res.status >= 500) unanswered()
         throw await toApiError(res, `HTTP ${res.status}`)
       }
-      const created = await res.json()
-      if (agent && persona !== undefined) {
-        const response = await apiFetch(`/api/v1/agents/${agent.id}/persona?workspace_id=${encodeURIComponent(workspaceId)}`, { method: persona === null ? "DELETE" : "PUT", headers: { "Content-Type": "application/json" }, body: persona === null ? undefined : JSON.stringify({ content: persona }) })
+      const stored = await readAnswer<AgentRecord>(res)
+      if (!stored?.id) {
+        if (target) {
+          unanswered()
+          throw savedUnseen()
+        }
+        const unknown = createdUnseen("agent", "the list of agents")
+        if (opening.current === opened) setUnseen(unknown.message)
+        throw unknown
+      }
+      // From here on this is what the server has; anything else on screen is unsaved.
+      const current = () => opening.current === opened
+      if (current()) {
+        setBaseline(draft)
+        setSavedExtra(extra)
+        setUnsure([])
+        if (!agent) setCreated(stored)
+      }
+      if (agent && persona !== savedPersona) {
+        const response = await apiFetch(`/api/v1/agents/${agent.id}/persona?workspace_id=${encodeURIComponent(workspaceId)}`, { method: persona == null ? "DELETE" : "PUT", headers: { "Content-Type": "application/json" }, body: persona == null ? undefined : JSON.stringify({ content: persona }) })
         if (!response.ok) throw new Error(`Agent settings saved, but persona could not be saved (${response.status}). Your persona draft is retained; retry Save changes.`)
+        if (current()) setSavedPersona(persona)
       }
       // After the agent, so a refused agent change leaves the seat and the
       // posture untouched. Each is cleared once applied, so a retry after a
       // later failure does not apply it twice.
       // Off Bedrock: its account must stop paying for (and reaching) the agent.
-      if (agent && agent.llm_provider === "AWS_BEDROCK" && draft.llmProvider !== "AWS_BEDROCK") {
+      if (target && target.llm_provider === "AWS_BEDROCK" && draft.llmProvider !== "AWS_BEDROCK") {
         try {
-          await releaseBedrockSeat(workspaceId, agent.id)
+          await releaseBedrockSeat(workspaceId, target.id)
         } catch (err) {
           throw new Error(`Agent settings saved, but its Amazon Bedrock account is still assigned: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
-      if (agent && seatDraft && !bedrockFirst) {
+      if (target && seatDraft && !bedrockFirst) {
         try {
-          await applyPaysWith(workspaceId, agent.id, seatDraft, draft.llmModel)
+          await applyPaysWith(workspaceId, target.id, seatDraft, draft.llmModel)
         } catch (err) {
           throw new Error(`Agent settings saved, but the provider account could not be changed: ${err instanceof Error ? err.message : String(err)}`)
         }
-        setSeatDraft(null)
+        setSeatDraft((now) => (now === seatDraft ? null : now))
       }
       if (agent && learningDraft) {
         try {
@@ -430,7 +489,8 @@ export function CreateAgentDialog({
         } catch (err) {
           throw new Error(`Agent settings saved, but the learning posture could not be changed: ${err instanceof Error ? err.message : String(err)}`)
         }
-        setLearningDraft(null)
+        // Switched back during the save: that is a flip of its own and needs its reason.
+        setLearningDraft((now) => (now === learningDraft ? null : now ?? { enabled: !learningDraft.enabled, reason: "" }))
       }
       if (agent && restrictedDraft) {
         try {
@@ -438,7 +498,8 @@ export function CreateAgentDialog({
         } catch (err) {
           throw new Error(`Agent settings saved, but restricted execution could not be changed: ${err instanceof Error ? err.message : String(err)}`)
         }
-        setRestrictedDraft(null)
+        const before = (agent.restricted_execution_profile as RestrictedProfile | undefined) ?? "disabled"
+        setRestrictedDraft((now) => (now === restrictedDraft ? null : now ?? before))
       }
 
       // Bindings are keyed on an agent that exists, so they are spent here
@@ -450,38 +511,41 @@ export function CreateAgentDialog({
       // that left the avatar alone comes back with its avatar_url and costs
       // no request; one that changed it comes back without, and is stored.
       // Never throws: a missing render only means the face is generated.
-      await storeAgentAvatar(created, workspaceId)
+      await storeAgentAvatar(stored, workspaceId)
 
       const failed =
-        !agent && (access.integrationIds.length || access.channelIds.length)
-          ? await applyAgentAccess(workspaceId, created.id, access, accessCatalog)
+        !target && (access.integrationIds.length || access.channelIds.length)
+          ? await applyAgentAccess(workspaceId, stored.id, access, accessCatalog)
           : []
       // New agent > Access: the seat it pays with and its skills, keyed on
       // the agent that now exists (credential, then skills).
-      if (!agent && seatDraft) {
+      if (!target && seatDraft) {
         try {
-          await applyPaysWith(workspaceId, created.id, seatDraft, draft.llmModel)
+          await applyPaysWith(workspaceId, stored.id, seatDraft, draft.llmModel)
         } catch {
           failed.push(`pays with ${seatDraft.name}`)
         }
       }
-      if (!agent && skillDraft.length) failed.push(...(await assignSkills(workspaceId, created.id, skillDraft)))
+      if (!target && skillDraft.length) failed.push(...(await assignSkills(workspaceId, stored.id, skillDraft)))
 
       if (failed.length) {
-        toast.warning(`Agent "${created.name}" created, but ${failed.length} grant${failed.length === 1 ? "" : "s"} did not apply`, {
+        toast.warning(`Agent "${stored.name}" created, but ${failed.length} grant${failed.length === 1 ? "" : "s"} did not apply`, {
           description: `${failed.join(", ")} — add them under the agent's Tools and access.`,
         })
       } else {
-        toast.success(`Agent "${created.name}" ${agent ? "updated" : "created"}`)
+        toast.success(`Agent "${stored.name}" ${target ? "updated" : "created"}`)
       }
-      if (inline) {
-        // The page refetches the agent and remounts this form from it.
-        onCreated(created.slug)
-      } else {
-        onOpenChange(false)
-        onCreated(created.slug)
-        router.replace(`/crews?agent=${encodeURIComponent(created.slug)}`)
+      if (!current()) return
+      if (!target) {
+        // These were spent on the new agent above; from now on they change on its page.
+        setAccess({ integrationIds: [], channelIds: [] })
+        setSkillDraft([])
+        setSeatDraft(null)
       }
+      // The page refetches the agent and shows this form from it once nothing
+      // here is unsaved (AgentPageForm).
+      if (inline) onCreated(stored.slug)
+      else setLanded(stored.slug)
     } catch (err) {
       if (err instanceof ApiError && (err.field === "slug" || err.field === "agent_role")) {
         const field = err.field
@@ -490,14 +554,15 @@ export function CreateAgentDialog({
         setStep(0)
         return
       }
-      const message = `Could not ${agent ? "save" : "create"} agent: ${err instanceof Error ? err.message : String(err)}`
+      const message = err instanceof UnconfirmedWrite ? err.message : `Could not ${target ? "save" : "create"} agent: ${err instanceof Error ? err.message : String(err)}`
       toast.error(message)
       setRefusal(message)
     } finally {
+      settled()
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [agent, providerConfirmed, persona, baseline, extra, seatDraft, learningDraft, restrictedDraft, draft, crews, requiresCrew, workspaceId, finalPrompt, access, accessCatalog, skillDraft, onOpenChange, onCreated, router, inline])
+  }, [agent, created, unseen, providerConfirmed, persona, savedPersona, baseline, extra, savedExtra, unsure, seatDraft, learningDraft, restrictedDraft, draft, crews, requiresCrew, workspaceId, finalPrompt, access, accessCatalog, skillDraft, onCreated, inline, sending, settled])
 
   // Continue on Who needs a valid identity; on Model, a provider and model.
   const stepReady = step === 0 ? isIdentityValid(draft) : step === 1 ? providerConfirmed && !!draft.llmModel.trim() : true
@@ -508,11 +573,36 @@ export function CreateAgentDialog({
   // ⌘↵ / Ctrl↵ is wired by the shell — this is only the "is it submittable"
   // guard the shell asks callers to keep inside their own handler.
   const handleShortcutSubmit = useCallback(() => {
-    if (!valid || submitting) return
+    if (!valid || submitting || unseen) return
     void submit()
-  }, [valid, submitting, submit])
+  }, [valid, submitting, unseen, submit])
 
-  const dirty = agent ? persona !== undefined || JSON.stringify(draft) !== JSON.stringify(baseline) || Object.keys(extra).length > 0 || seatDraft !== null || learningDraft !== null || restrictedDraft !== null : isDraftDirty(draft, baselineCrewSlug) || Object.keys(extra).length > 0 || access.integrationIds.length > 0 || access.channelIds.length > 0 || seatDraft !== null || skillDraft.length > 0
+  const extraChanged = changedSince(savedExtra, extra).length > 0
+  // `edited`: a value put back while another is being saved is unsaved too.
+  const dirty = edited || (agent || created
+    ? persona !== savedPersona || JSON.stringify(draft) !== JSON.stringify(baseline) || unsure.length > 0 || extraChanged || seatDraft !== null || learningDraft !== null || restrictedDraft !== null
+    : isDraftDirty(draft, baselineCrewSlug) || extraChanged || access.integrationIds.length > 0 || access.channelIds.length > 0 || seatDraft !== null || skillDraft.length > 0)
+
+  const finish = useCallback((slug: string) => {
+    onOpenChange(false)
+    onCreated(slug)
+    router.replace(`/crews?agent=${encodeURIComponent(slug)}`)
+  }, [onOpenChange, onCreated, router])
+  // Leaving with the agent already created goes to it, as a finished save does.
+  const leave = () => (created ? finish(created.slug) : onOpenChange(false))
+
+  // A save went through. What was typed while it ran is still here and not
+  // saved: then the form stays, otherwise it is done.
+  useEffect(() => {
+    if (landed === null || submitting) return
+    setLanded(null)
+    if (dirty && open) setLate(true)
+    else finish(landed)
+  }, [landed, submitting, dirty, open, finish])
+
+  const pending = dirty || submitting
+  useEffect(() => { onPendingChange?.(pending) }, [pending, onPendingChange])
+
 
   // On the page, one save bar commits this form with the others.
   usePageSave({
@@ -524,8 +614,9 @@ export function CreateAgentDialog({
     discard: () => {
       if (!baseline) return
       setDraft(baseline)
-      setExtra({})
-      setPersona(undefined)
+      setExtra(savedExtra)
+      setPersona(savedPersona)
+      setUnsure([])
       setSeatDraft(null)
       setLearningDraft(null)
       setRestrictedDraft(null)
@@ -540,7 +631,7 @@ export function CreateAgentDialog({
   return (
       <Surface
         open={open}
-        onOpenChange={onOpenChange}
+        onOpenChange={(next: boolean) => (next ? onOpenChange(true) : leave())}
         size={wizard ? "md" : "xl"}
         className="h-[92dvh] sm:h-[min(85dvh,720px)]"
         dirty={dirty}
@@ -565,13 +656,14 @@ export function CreateAgentDialog({
               : agent ? "Changes are saved together when you choose Save changes." : WIZARD_HINTS[step]
           }
           onBack={pickerOpen ? () => setPickerOpen(false) : undefined}
-          onClose={() => onOpenChange(false)}
+          onClose={leave}
         />}
         {wizard && !pickerOpen && (
           <WizardSteps
             steps={NEW_AGENT_STEPS.map((st) => st.label)}
             current={step}
-            onStepChange={setStep}
+            // Account and skills are spent by the save, so they hold still while it runs.
+            onStepChange={submitting ? undefined : setStep}
             freeNavigation
             className="shrink-0 border-b border-border px-5 py-2.5"
           />
@@ -924,7 +1016,8 @@ WORK STYLE: …`}
             </CreateSurfaceSection>
           </EditorPanel>
           <EditorPanel active={show("access")}>
-            {!agent && (
+            {created && <p className="text-sm text-muted-foreground">{created.name} exists now. Its account, skills and integrations change on its page, under Tools and access.</p>}
+            {!agent && !created && (
               <CreateSurfaceSection title="Pays with" icon={CreditCard} hint="the provider account its runs are charged to">
                 {draft.llmProvider === "AWS_BEDROCK"
                   ? <p className="text-sm text-muted-foreground">{seatDraft ? `Pays with ${seatDraft.name}, chosen under Model.` : "The Amazon Bedrock account is chosen under Model."}</p>
@@ -932,18 +1025,18 @@ WORK STYLE: …`}
                 <p className="text-xs text-muted-foreground">Left alone, it uses the account shared with {crewName ?? "the workspace"}. Assigned right after the agent is created.</p>
               </CreateSurfaceSection>
             )}
-            {!agent && (
+            {!agent && !created && (
               <CreateSurfaceSection title="Skills" icon={Wrench} accent="amber">
                 <p className="text-sm text-muted-foreground">Crewship Craft is included. You can remove it later under Tools and access.</p>
                 <SkillChips workspaceId={workspaceId} value={skillDraft} onChange={setSkillDraft} enabled={open && show("access")} />
               </CreateSurfaceSection>
             )}
-            {!agent && <AgentAccessSection catalog={accessCatalog} selection={access} onChange={setAccess} />}
+            {!agent && !created && <AgentAccessSection catalog={accessCatalog} selection={access} onChange={setAccess} />}
             {agent && <CreateSurfaceSection title="Provider account" icon={CreditCard}><p className="text-xs text-muted-foreground">The account changes with the rest when you choose Save changes.</p>{draft.llmProvider === "AWS_BEDROCK" ? <p className="text-sm text-muted-foreground">{seatDraft ? `Pays with ${seatDraft.name}, chosen under Model.` : "The Amazon Bedrock account is chosen under Model."}</p> : draft.cliAdapter !== agent.cli_adapter || draft.llmProvider !== agent.llm_provider ? <p className="text-sm text-muted-foreground">Save the new provider and runner first, then choose its account here.</p> : <PaysWithRow workspaceId={workspaceId} agentId={agent.id} agentName={agent.name} cliAdapter={agent.cli_adapter} llmProvider={agent.llm_provider} llmModel={agent.llm_model ?? ""} paysWith={agent.pays_with ?? null} pending={seatDraft} onPick={setSeatDraft} />}</CreateSurfaceSection>}
             {agent && <p className="text-sm text-muted-foreground">Manage this agent&apos;s assigned skills, credentials and integrations under Tools and access.</p>}
           </EditorPanel>
           <EditorPanel active={show("chat")}>
-            {wizard && (
+            {wizard && !created && (
               <CreateSurfaceSection title="What Create agent does" icon={ArrowRight}>
                 <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1.5 text-sm" data-testid="new-agent-summary">
                   <dt className="text-muted-foreground">Agent</dt>
@@ -970,26 +1063,27 @@ WORK STYLE: …`}
         {wizard && <CreateSurfaceFooter
           // The step counter always stays; what blocks Continue / Create sits beside it.
           hint={(() => {
-            const reason = step === NEW_AGENT_STEPS.length - 1 ? validationHint : stepHint
+            const reason = step === NEW_AGENT_STEPS.length - 1 ? unseen ?? validationHint : stepHint
             return (
               <>
                 <span data-testid="new-agent-step">Step {step + 1} of {NEW_AGENT_STEPS.length}</span>
+                {late && <> · <span>{LATE_HINT}</span></>}
                 {reason && <> · <span className="text-warn">{reason}</span></>}
               </>
             )
           })()}
           lead={<span className="text-xs text-muted-foreground sm:hidden">Step {step + 1} of {NEW_AGENT_STEPS.length}</span>}
-          onCancel={() => onOpenChange(false)}
-          secondary={step > 0 ? <Button type="button" variant="ghost" size="sm" onClick={() => setStep((n) => n - 1)}>Back</Button> : undefined}
-          primaryLabel={step < NEW_AGENT_STEPS.length - 1 ? "Continue" : submitting ? "Saving…" : "Create agent"}
+          onCancel={leave}
+          secondary={step > 0 ? <Button type="button" variant="ghost" size="sm" disabled={submitting} onClick={() => setStep((n) => n - 1)}>Back</Button> : undefined}
+          primaryLabel={step < NEW_AGENT_STEPS.length - 1 ? "Continue" : submitting ? "Saving…" : created ? "Save changes" : "Create agent"}
           primaryIcon={ArrowRight}
-          primaryDisabled={step < NEW_AGENT_STEPS.length - 1 ? !stepReady : !valid || !providerConfirmed}
+          primaryDisabled={step < NEW_AGENT_STEPS.length - 1 ? !stepReady : !valid || !providerConfirmed || unseen !== null}
           busy={submitting}
           onPrimary={() => (step < NEW_AGENT_STEPS.length - 1 ? setStep((n) => n + 1) : void submit())}
         />}
         {!inline && !wizard && <CreateSurfaceFooter
-          hint={validationHint ? <span className="text-warn">{validationHint}</span> : undefined}
-          onCancel={() => onOpenChange(false)}
+          hint={validationHint ? <span className="text-warn">{validationHint}</span> : late ? LATE_HINT : undefined}
+          onCancel={leave}
           primaryLabel={submitting ? "Saving…" : agent ? "Save changes" : !providerConfirmed ? "Choose provider" : "Create agent"}
           primaryIcon={ArrowRight}
           primaryDisabled={!valid || (!agent && !providerConfirmed && section === "model")}

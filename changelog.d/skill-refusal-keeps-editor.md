@@ -1,0 +1,1 @@
+- **A generated skill stays open when its name, icon or domain could not be saved.** The refusal is shown and what you typed can be saved again.

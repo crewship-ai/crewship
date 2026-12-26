@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { RoutineRecurrenceFields } from "./routine-recurrence-fields"
+import { changedSince, useLateEdits } from "@/hooks/use-late-edits"
 import { describeCron } from "@/lib/cron-describe"
 import { cn } from "@/lib/utils"
 import type { PipelineSchedule, SchedulePatchBody, SchedulePreview } from "@/hooks/use-pipeline-schedules"
@@ -47,7 +48,9 @@ export interface RoutineScheduleEditorDialogProps {
   headVersion?: number | null
   submitting?: boolean
   onCancel: () => void
-  onSave: (body: SchedulePatchBody) => void
+  /** Resolves true once saved. The dialog then closes itself, unless something
+   *  was typed while the save was running. */
+  onSave: (body: SchedulePatchBody) => Promise<boolean>
   onPreview: (cronExpr: string, timezone: string, count?: number) => Promise<SchedulePreview>
 }
 
@@ -64,6 +67,19 @@ const CATCHUP_OPTIONS: Array<{ value: "skip" | "once" | "all"; label: string; hi
   { value: "once", label: "Once (default)", hint: "Fire once for the whole backlog." },
   { value: "all", label: "All (capped)", hint: "Fire once per missed occurrence, oldest first." },
 ]
+
+/** The form's fields as the server has them. */
+const fieldsOf = (schedule: PipelineSchedule) => ({
+  name: schedule.name,
+  cronExpr: schedule.cron_expr,
+  timezone: schedule.timezone || "UTC",
+  enabled: schedule.enabled,
+  catchup: (schedule.catchup_policy as "skip" | "once" | "all") || "once",
+  maxFailures: String(schedule.max_consecutive_failures || 5),
+  wakeSlug: schedule.wake_pipeline_slug || "",
+  wakeFailClosed: !!schedule.wake_fail_closed,
+  pinVersion: schedule.target_pipeline_version ? String(schedule.target_pipeline_version) : "",
+})
 
 export function RoutineScheduleEditorDialog({
   schedule,
@@ -91,21 +107,35 @@ export function RoutineScheduleEditorDialog({
   // must not overwrite the later result. Bumped on every request; a
   // response is applied only if it's still the most recent one in flight.
   const previewSeqRef = useRef(0)
+  const form = { name, cronExpr, timezone, enabled, catchup, maxFailures, wakeSlug, wakeFailClosed, pinVersion }
+  const { sending, settled, edited } = useLateEdits(form)
+  // What the server has: the schedule as opened, then what was last saved.
+  const [stored, setStored] = useState<typeof form | null>(null)
+  const dirty = edited || (stored !== null && changedSince(stored, form).length > 0)
+  // Saved, but with edits made while it was saving: those are not saved yet.
+  const [late, setLate] = useState(false)
+  // Counts openings, so a save that lands after a close leaves the next one alone.
+  const opening = useRef(0)
 
   useEffect(() => {
+    opening.current++
     if (!schedule) return
-    setName(schedule.name)
-    setCronExpr(schedule.cron_expr)
-    setTimezone(schedule.timezone || "UTC")
-    setEnabled(schedule.enabled)
-    setCatchup((schedule.catchup_policy as "skip" | "once" | "all") || "once")
-    setMaxFailures(String(schedule.max_consecutive_failures || 5))
-    setWakeSlug(schedule.wake_pipeline_slug || "")
-    setWakeFailClosed(!!schedule.wake_fail_closed)
-    setPinVersion(schedule.target_pipeline_version ? String(schedule.target_pipeline_version) : "")
+    const fields = fieldsOf(schedule)
+    setName(fields.name)
+    setCronExpr(fields.cronExpr)
+    setTimezone(fields.timezone)
+    setEnabled(fields.enabled)
+    setCatchup(fields.catchup)
+    setMaxFailures(fields.maxFailures)
+    setWakeSlug(fields.wakeSlug)
+    setWakeFailClosed(fields.wakeFailClosed)
+    setPinVersion(fields.pinVersion)
+    setStored(fields)
+    settled()
     setPreview(null)
     setPreviewError(null)
-  }, [schedule])
+    setLate(false)
+  }, [schedule, settled])
 
   const runPreview = useCallback(async () => {
     if (!cronExpr.trim()) return
@@ -138,7 +168,7 @@ export function RoutineScheduleEditorDialog({
 
   const isDraft = schedule.activation === "draft"
 
-  const submit = () => {
+  const submit = async () => {
     const body: SchedulePatchBody = {
       name,
       cron_expr: cronExpr,
@@ -150,7 +180,14 @@ export function RoutineScheduleEditorDialog({
       wake_fail_closed: wakeSlug.trim() ? wakeFailClosed : undefined,
       target_pipeline_version: pinVersion.trim() ? parseInt(pinVersion, 10) : null,
     }
-    onSave(body)
+    const { sent, changed } = sending()
+    const opened = opening.current
+    const saved = await onSave(body)
+    if (!saved || opening.current !== opened) return
+    setStored(sent)
+    settled()
+    if (changed().length > 0) setLate(true)
+    else onCancel()
   }
 
   return (
@@ -158,8 +195,10 @@ export function RoutineScheduleEditorDialog({
       open
       onOpenChange={(open) => !open && onCancel()}
       size="sm"
+      dirty={dirty}
+      discardLabel="the changes that are not saved yet"
       onSubmit={() => {
-        if (!submitting && cronExpr.trim()) submit()
+        if (!submitting && cronExpr.trim()) void submit()
       }}
     >
         <CreateSurfaceHeader
@@ -303,9 +342,9 @@ export function RoutineScheduleEditorDialog({
 
         <CreateSurfaceFooter
           onCancel={onCancel}
-          guardCancel={false}
+          hint={late && dirty ? "Saved. What you changed meanwhile is not saved yet." : undefined}
           primaryLabel={submitting ? "Saving…" : "Save"}
-          onPrimary={submit}
+          onPrimary={() => void submit()}
           primaryDisabled={!cronExpr.trim()}
           busy={submitting}
         />

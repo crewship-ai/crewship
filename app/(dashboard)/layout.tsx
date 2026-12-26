@@ -43,7 +43,7 @@ export default function DashboardLayout({
   children: React.ReactNode
 }) {
   const { status, data: session } = useSession()
-  const { signOut, unreachable, retryNow } = useAuth()
+  const { signOut, signedOut, unreachable, retryNow } = useAuth()
   useLayoutEffect(() => {
     if (status !== "loading") bindWorkspaceSession(status === "authenticated" ? session?.user.id ?? null : null)
   }, [status, session?.user.id])
@@ -100,9 +100,9 @@ export default function DashboardLayout({
     // it is the bare not-found state, not a detour through the login page.
     if (status === "unauthenticated" && !unknownPath) {
       // Immediate redirect — no spinner, no delay
-      window.location.replace(loginRedirectUrl(window.location.pathname, window.location.search, hadSession.current))
+      window.location.replace(loginRedirectUrl(window.location.pathname, window.location.search, signedOut || hadSession.current))
     }
-  }, [status, unknownPath])
+  }, [status, signedOut, unknownPath])
 
   if (status === "unauthenticated" && unknownPath) return <BareNotFound />
   // The backend cannot be reached while the app opens (#3787): there is no

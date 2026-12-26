@@ -1,0 +1,1 @@
+- **Closing a form while it is being saved asks before it drops what you changed meanwhile.** Schedules, webhooks, agents, skills, folders, imports and crew defaults now all do, also when you put the old value back.

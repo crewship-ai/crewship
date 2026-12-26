@@ -1051,13 +1051,20 @@ export function PageEditor({
     })
   }
 
+  // A new page that exists already opens when its editor closes, also when only
+  // what was typed after it was created is thrown away.
+  const close = () => {
+    if (created !== null) onSaved?.(created)
+    onClose()
+  }
+
   const title = mode === "create" ? created ?? "New page" : `Edit ${page?.slug ?? "page"}`
 
   return (
     <CreateSurface
       open
       onOpenChange={(next) => {
-        if (!next) onClose()
+        if (!next) close()
       }}
       dirty={guardedDirty}
       discardLabel="this document"
@@ -1084,7 +1091,7 @@ export function PageEditor({
         concept="pages"
         context="Pages"
         title={title}
-        onClose={onClose}
+        onClose={close}
         meta={
           <>
             {/* The document, named. Three doors onto it (§10b.1), and the other
@@ -1247,7 +1254,7 @@ export function PageEditor({
       )}
 
       <CreateSurfaceFooter
-        onCancel={onClose}
+        onCancel={close}
         primaryLabel={
           save.isPending ? (
             <>

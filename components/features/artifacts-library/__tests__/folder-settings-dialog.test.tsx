@@ -490,3 +490,42 @@ it.each(["PUT", "DELETE", "agents", "unknown"])("reconciles an uncertain %s befo
   expect(rows[0]?.can_write).toBe(false)
   expect(agent).toBe("none")
 })
+
+it("keeps a later permission change open until a second Save and sends only that change", async () => {
+  flags.mock = false
+  const acl = {
+    folder: "design", conditional_writes: true, acl_version: 2,
+    acl: ["ann", "bo"].map((name, i) => ({
+      subject_type: "user", subject_id: "u" + (i + 2), label: name + "@example.test", can_read: true, can_write: false,
+    })),
+  }
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const writes: string[] = []
+  flags.fetch.mockImplementation(async (_, init) => {
+    if (init?.method === "PUT") {
+      const body = JSON.parse(String(init.body))
+      writes.push(body.subject_id)
+      await pending
+      acl.acl.find(entry => entry.subject_id === body.subject_id)!.can_write = body.can_write
+      acl.acl_version++
+    }
+    return new Response(JSON.stringify(acl), { status: 200 })
+  })
+  const close = vi.fn()
+  renderDialog(close)
+  await screen.findByRole("list", { name: "Folder access" })
+  const save = () => screen.getByRole("button", { name: "Save" })
+  change("Level for ann@example.test", "write")
+  fireEvent.click(save())
+  await waitFor(() => expect(writes).toEqual(["u2"]))
+  change("Level for bo@example.test", "write")
+  release()
+  await waitFor(() => expect(save()).toBeEnabled())
+  expect(close).not.toHaveBeenCalled()
+  expect(screen.getByRole("combobox", { name: "Level for bo@example.test" })).toHaveValue("write")
+  expect(writes).toEqual(["u2"])
+  fireEvent.click(save())
+  await waitFor(() => expect(close).toHaveBeenCalledWith(false))
+  expect(writes).toEqual(["u2", "u3"])
+})

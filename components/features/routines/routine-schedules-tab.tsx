@@ -138,14 +138,15 @@ export function RoutineSchedulesTab({
   const [editing, setEditing] = useState<PipelineSchedule | null>(null)
   const [editSaving, setEditSaving] = useState(false)
   const saveEdit = async (body: SchedulePatchBody) => {
-    if (!editing) return
+    if (!editing) return false
     setEditSaving(true)
     try {
       await update(editing.id, body)
       toast.success("Schedule saved")
-      setEditing(null)
+      return true
     } catch (e) {
       toast.error("Update failed", { description: e instanceof Error ? e.message : String(e) })
+      return false
     } finally {
       setEditSaving(false)
     }

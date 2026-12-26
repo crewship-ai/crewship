@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react"
 import { ImportRoutineDialog, definitionAgents } from "../routine-import-dialog"
 
 const h = vi.hoisted(() => ({ fetcher: vi.fn() }))
@@ -85,5 +85,137 @@ describe("<ImportRoutineDialog>", () => {
     fireEvent.change(screen.getByLabelText("Or paste it"), { target: { value: "not json" } })
     expect(screen.getByText(/This is not valid JSON/)).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Import as draft" })).toBeDisabled()
+  })
+
+  describe("editing while it imports", () => {
+    const later = bundle.replace("Weekly scan", "Later scan").replaceAll("weekly-scan", "later-scan")
+    const setup = () => {
+      let land!: () => void
+      let gate: Promise<void> | null = new Promise<void>((resolve) => { land = resolve })
+      const sent: Record<string, unknown>[] = []
+      h.fetcher.mockImplementation(async (_url: string, init?: RequestInit) => {
+        if (init?.method !== "POST") return json([])
+        const body = JSON.parse(String(init.body))
+        sent.push(body)
+        await gate
+        gate = null
+        return json({ ...body, id: "d1", revision: body.revision + 1 })
+      })
+      const calls = { onImported: vi.fn(), onSaved: vi.fn(), onClose: vi.fn() }
+      const view = render(<ImportRoutineDialog workspaceId="ws" crews={crews} defaultCrewId="crew_ops" {...calls} />)
+      fireEvent.change(screen.getByLabelText("Or paste it"), { target: { value: bundle } })
+      fireEvent.click(screen.getByRole("button", { name: "Import as draft" }))
+      return { ...calls, sent, view, land: () => act(async () => { land(); await new Promise((r) => setTimeout(r, 0)) }) }
+    }
+
+    it("closing asks before it drops a bundle cleared during the import", async () => {
+      const { sent, land, onClose } = setup()
+      await waitFor(() => expect(sent).toHaveLength(1))
+      fireEvent.change(screen.getByLabelText("Or paste it"), { target: { value: "" } })
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })
+      expect(await screen.findByText("Discard this bundle?")).toBeInTheDocument()
+      expect(onClose).not.toHaveBeenCalled()
+      await land()
+    })
+
+    it("closing asks before it drops the first bundle put back while a newer one is saved", async () => {
+      const { sent, land, onImported } = setup()
+      await waitFor(() => expect(sent).toHaveLength(1))
+      const field = () => screen.getByLabelText("Or paste it")
+      fireEvent.change(field(), { target: { value: later } })
+      await land()
+      let finish!: () => void
+      const gate = new Promise<void>((resolve) => { finish = resolve })
+      h.fetcher.mockImplementation(async (_url: string, init?: RequestInit) => {
+        if (init?.method !== "POST") return json([])
+        const body = JSON.parse(String(init.body))
+        sent.push(body)
+        await gate
+        return json({ ...body, revision: body.revision + 1 })
+      })
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+      await waitFor(() => expect(sent).toHaveLength(2))
+      fireEvent.change(field(), { target: { value: bundle } })
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })
+      expect(await screen.findByText("Discard this bundle?")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
+      await act(async () => { finish(); await new Promise((r) => setTimeout(r, 0)) })
+      expect(onImported).not.toHaveBeenCalled()
+      expect(field()).toHaveValue(bundle)
+    })
+
+    it("keeps a newer bundle and saves it into the same draft", async () => {
+      const { sent, land, onImported, onSaved } = setup()
+      await waitFor(() => expect(sent).toHaveLength(1))
+      fireEvent.change(screen.getByLabelText("Or paste it"), { target: { value: later } })
+      await land()
+      expect(onImported).not.toHaveBeenCalled()
+      expect(onSaved).toHaveBeenCalledTimes(1)
+      expect(screen.getByLabelText("Or paste it")).toHaveValue(later)
+
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+      await waitFor(() => expect(onImported).toHaveBeenCalledWith("later-scan"))
+      expect(sent[1]).toMatchObject({ id: "d1", revision: 1, slug: "later-scan", document: { slug: "later-scan", name: "Later scan" } })
+    })
+
+    it("sends a draft no further when the answer to its second save broke off", async () => {
+      const { sent, land, onImported } = setup()
+      await waitFor(() => expect(sent).toHaveLength(1))
+      fireEvent.change(screen.getByLabelText("Or paste it"), { target: { value: later } })
+      await land()
+      let posts = 0
+      h.fetcher.mockImplementation(async (_url: string, init?: RequestInit) => {
+        if (init?.method !== "POST") return json([])
+        posts++
+        return { ...json(null), json: async () => { throw new SyntaxError("cut off") } }
+      })
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+      expect(await screen.findByText(/open the draft to check it/)).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled()
+      expect(screen.getByLabelText("Or paste it")).toHaveValue(later)
+      expect(posts).toBe(1)
+      expect(onImported).not.toHaveBeenCalled()
+    })
+
+    it("opens the imported draft when the newer bundle is thrown away", async () => {
+      const { sent, land, onImported, onClose } = setup()
+      await waitFor(() => expect(sent).toHaveLength(1))
+      fireEvent.change(screen.getByLabelText("Or paste it"), { target: { value: later } })
+      await land()
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+      fireEvent.click(await screen.findByRole("button", { name: "Discard" }))
+      await waitFor(() => expect(onImported).toHaveBeenCalledWith("weekly-scan"))
+      expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it("opens nothing when the dialog was closed before the import finished", async () => {
+      const { sent, land, onImported, onSaved, view } = setup()
+      await waitFor(() => expect(sent).toHaveLength(1))
+      view.unmount()
+      await land()
+      expect(onSaved).toHaveBeenCalledTimes(1)
+      expect(onImported).not.toHaveBeenCalled()
+    })
+  })
+
+  it("does not import a second draft, nor take one over, when the answer broke off", async () => {
+    let posts = 0
+    h.fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") { posts++; return { ...json(null), json: async () => { throw new SyntaxError("cut off") } } }
+      if (String(url).endsWith("/weekly-scan/draft")) return json({ id: "d1", slug: "weekly-scan", revision: 1, document: {} })
+      return json([])
+    })
+    const imported = vi.fn()
+    render(<ImportRoutineDialog workspaceId="ws" crews={crews} defaultCrewId="crew_ops" onClose={() => {}} onImported={imported} />)
+    fireEvent.change(screen.getByLabelText("Or paste it"), { target: { value: bundle } })
+    fireEvent.click(screen.getByRole("button", { name: "Import as draft" }))
+    expect(await screen.findByText(/Check the list of routines before creating it again/)).toBeInTheDocument()
+    // Another ID would make a second draft: it is not offered either.
+    fireEvent.change(screen.getByLabelText(/^ID/), { target: { value: "another-id" } })
+    expect(screen.getByRole("button", { name: "Import as draft" })).toBeDisabled()
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter", metaKey: true })
+    expect(imported).not.toHaveBeenCalled()
+    expect(screen.getByLabelText("Or paste it")).toHaveValue(bundle)
+    expect(posts).toBe(1)
   })
 })

@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Webhook } from "lucide-react"
 import {
   CreateSurface,
@@ -12,6 +12,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
+import { changedSince, useLateEdits } from "@/hooks/use-late-edits"
 import type { PipelineWebhook, WebhookUpdateBody } from "@/hooks/use-pipeline-webhooks"
 
 /**
@@ -27,8 +28,19 @@ export interface RoutineWebhookEditorDialogProps {
   webhook: PipelineWebhook | null
   submitting?: boolean
   onCancel: () => void
-  onSave: (body: WebhookUpdateBody) => void
+  /** Resolves true once saved. The dialog then closes itself, unless something
+   *  was changed while the save was running. */
+  onSave: (body: WebhookUpdateBody) => Promise<boolean>
 }
+
+/** The form's fields as the server has them. */
+const fieldsOf = (webhook: PipelineWebhook) => ({
+  name: webhook.name,
+  rateLimit: String(webhook.rate_limit_per_min || 60),
+  inputsTemplateJson: JSON.stringify(webhook.inputs_template ?? {}, null, 2),
+  enabled: webhook.enabled,
+  rotateSecret: false,
+})
 
 export function RoutineWebhookEditorDialog({
   webhook,
@@ -45,18 +57,47 @@ export function RoutineWebhookEditorDialog({
   // The body waiting on the rotation confirmation; null while not asking.
   const [pendingRotation, setPendingRotation] = useState<WebhookUpdateBody | null>(null)
 
+  const form = { name, rateLimit, inputsTemplateJson, enabled, rotateSecret }
+  const { sending, settled, edited } = useLateEdits(form)
+  // What the server has: the webhook as opened, then what was last saved.
+  const [stored, setStored] = useState<typeof form | null>(null)
+  const dirty = edited || (stored !== null && changedSince(stored, form).length > 0)
+  // Saved, but with edits made while it was saving: those are not saved yet.
+  const [late, setLate] = useState(false)
+  // Counts openings, so a save that lands after a close leaves the next one alone.
+  const opening = useRef(0)
+
   useEffect(() => {
+    opening.current++
     if (!webhook) return
-    setName(webhook.name)
-    setRateLimit(String(webhook.rate_limit_per_min || 60))
-    setInputsTemplateJson(JSON.stringify(webhook.inputs_template ?? {}, null, 2))
-    setEnabled(webhook.enabled)
-    setRotateSecret(false)
+    const fields = fieldsOf(webhook)
+    setName(fields.name)
+    setRateLimit(fields.rateLimit)
+    setInputsTemplateJson(fields.inputsTemplateJson)
+    setEnabled(fields.enabled)
+    setRotateSecret(fields.rotateSecret)
+    setStored(fields)
+    settled()
     setJsonError(null)
     setPendingRotation(null)
-  }, [webhook])
+    setLate(false)
+  }, [webhook, settled])
 
   if (!webhook) return null
+
+  const save = async (body: WebhookUpdateBody) => {
+    const { sent, changed } = sending()
+    const opened = opening.current
+    const saved = await onSave(body)
+    if (!saved || opening.current !== opened) return
+    // A secret is rotated once per request: the next Save must not do it again,
+    // and switching it off after the fact leaves nothing to save.
+    if (sent.rotateSecret) setRotateSecret(false)
+    setStored({ ...sent, rotateSecret: false })
+    settled()
+    if (changed().some((field) => field !== "rotateSecret" || !sent.rotateSecret)) setLate(true)
+    else onCancel()
+  }
 
   const submit = () => {
     let inputsTemplate: Record<string, unknown>
@@ -79,7 +120,7 @@ export function RoutineWebhookEditorDialog({
       setPendingRotation({ ...body, rotate_secret: true })
       return
     }
-    onSave(body)
+    void save(body)
   }
 
   return (
@@ -88,6 +129,8 @@ export function RoutineWebhookEditorDialog({
       open
       onOpenChange={(open) => !open && onCancel()}
       size="sm"
+      dirty={dirty}
+      discardLabel="the changes that are not saved yet"
       onSubmit={() => {
         if (!submitting) submit()
       }}
@@ -148,7 +191,7 @@ export function RoutineWebhookEditorDialog({
 
         <CreateSurfaceFooter
           onCancel={onCancel}
-          guardCancel={false}
+          hint={late && dirty ? "Saved. What you changed meanwhile is not saved yet." : undefined}
           primaryLabel={submitting ? "Saving…" : "Save"}
           onPrimary={submit}
           busy={submitting}
@@ -166,7 +209,7 @@ export function RoutineWebhookEditorDialog({
       confirmLabel="Rotate and save"
       destructive
       onConfirm={() => {
-        if (pendingRotation) onSave(pendingRotation)
+        if (pendingRotation) void save(pendingRotation)
       }}
     />
     </>

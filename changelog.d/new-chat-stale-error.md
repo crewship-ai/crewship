@@ -1,0 +1,1 @@
+- **New chat no longer shows an old sending error.** "Couldn't reach the server" goes away once the connection is back, and any sending error once the message changes. The text stays.

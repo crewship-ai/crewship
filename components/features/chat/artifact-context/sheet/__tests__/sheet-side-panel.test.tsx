@@ -177,7 +177,7 @@ describe("SheetSidePanel", () => {
   })
 
   it.each([
-    [{ phase: "saved", savedVersion: "3" }, "Saved · version 3"], [{ phase: "saving" }, "Saving…"], [{ dirty: true }, "Not saved yet"],
+    [{ phase: "saved", savedVersion: "3" }, "Saved · version 3"], [{ phase: "saving" }, "Saving…"], [{ dirty: true }, "Not saved yet"], [{ dirty: true, notKept: true }, /^Not saved$/],
     [{ phase: "uncertain" }, "Save not confirmed"], [{ editing: false }, "Viewing"], [{ editing: false, version: "7" }, "Viewing · version 7"],
   ])("says whether the work is saved (%#), in one line that keeps its place", (over, text) => {
     renderPanel()

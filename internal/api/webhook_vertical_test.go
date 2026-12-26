@@ -223,6 +223,16 @@ func newVerticalRig(t *testing.T) *verticalRig {
 	return buildVerticalRig(t, setupTestDB(t))
 }
 
+// Set up the database before yielding: setupTestDB resets a process-wide
+// cache. Each dispatcher then uses its own listener, ledger and agent ID.
+func newParallelVerticalRig(t *testing.T) *verticalRig {
+	t.Helper()
+	setTestEncryptionKeyParallelSafe(t)
+	db := setupTestDB(t)
+	t.Parallel()
+	return buildVerticalRig(t, db)
+}
+
 func newObservedVerticalRig(t *testing.T) *verticalRig {
 	t.Helper()
 	setTestEncryptionKey(t)
@@ -780,7 +790,7 @@ func TestVerticalServer_CancelDuringARunStopsThatRuntime(t *testing.T) {
 // the shipped StopGrace is wired to the shipped escalation, not that some test
 // value is.
 func TestVerticalServer_AStopThatDoesNotTakeIsNotCalledCancelled(t *testing.T) {
-	rig := newVerticalRig(t)
+	rig := newParallelVerticalRig(t)
 	rig.proc.hold = make(chan struct{})
 	rig.proc.refuseStop = true
 	rig.startDispatcher()

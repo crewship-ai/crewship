@@ -1,5 +1,7 @@
 "use client"
 
+import { useFormDraft } from "@/hooks/use-form-draft"
+
 /**
  * The Pages editor's card library — who reaches this page, and what this
  * page is.
@@ -1271,12 +1273,11 @@ export function WebhooksCard({
   React.useEffect(() => {
     setPanel((current) => (current && panelIDs.includes(current) ? current : (panelIDs[0] ?? "")))
   }, [panelIDs])
-  const [name, setName] = React.useState("")
+  const { value: name, change: setName, busy: minting, submit: mint, clearIfSent } = useFormDraft(["webhook", workspaceId, slug], "")
 
   const create = usePageWebhookCreate(workspaceId, slug, {
     onOk: (wh) => {
       setWriteRefusal(null)
-      setName("")
       setMinted(wh.url ?? null)
       toast.success("Token minted", { description: `It writes ${wh.panel} and nothing else.` })
     },
@@ -1412,13 +1413,18 @@ export function WebhooksCard({
             <Button
               size="sm"
               className="h-8 gap-1.5 px-3 text-xs"
-              disabled={create.isPending || !panel}
+              disabled={minting || !panel}
               onClick={() => {
                 setWriteRefusal(null)
-                create.mutate({ panel, name: name.trim() || undefined })
+                void mint(async () => {
+                  try {
+                    const result = await create.mutateAsync({ panel, name: name.trim() || undefined })
+                    if (result.kind === "ok") clearIfSent(name)
+                  } catch { /* onRefused displays the error. */ }
+                })
               }}
             >
-              {create.isPending ? <Spinner className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+              {minting ? <Spinner className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
               Mint
             </Button>
           </div>

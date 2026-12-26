@@ -3,6 +3,7 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { createdUnseen, readAnswer, savedUnseen, UnconfirmedWrite } from "@/lib/uncertain-write"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import type {
   ProposedSkill,
@@ -164,10 +165,15 @@ export function useGenerateSkill(workspaceId: string | null | undefined) {
         body: JSON.stringify({ slug, prompt }),
       })
       if (!res.ok) throw new Error(await skillsErrorMessage(res, "Could not write the skill"))
-      return (await res.json()) as { skill_id: string; slug: string; content: string }
+      const made = await readAnswer<{ skill_id: string; slug: string; content: string }>(res)
+      if (made?.skill_id) return made
+      throw createdUnseen("skill", "the Skills page")
     },
     onSuccess: () => {
       if (workspaceId) void queryClient.invalidateQueries({ queryKey: skillsKeys.all(workspaceId) })
+    },
+    onError: (e) => {
+      if (workspaceId && e instanceof UnconfirmedWrite) void queryClient.invalidateQueries({ queryKey: skillsKeys.all(workspaceId) })
     },
   })
 }
@@ -183,17 +189,27 @@ export function useGenerateSkill(workspaceId: string | null | undefined) {
 export function useImportSkill(workspaceId: string | null | undefined) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async ({ content, allowUnsafeLicense }: { content: string; allowUnsafeLicense?: boolean }) => {
+    mutationFn: async ({ content, exists, allowUnsafeLicense }: {
+      content: string
+      /** The skill is there already: after a broken-off answer it is only saved again. */
+      exists?: boolean
+      allowUnsafeLicense?: boolean
+    }) => {
       const res = await apiFetch(`/api/v1/workspaces/${encodeURIComponent(workspaceId!)}/skills/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(allowUnsafeLicense ? { content, allow_unsafe_license: true } : { content }),
       })
       if (!res.ok) throw new Error(await skillsErrorMessage(res, "Could not save the skill"))
-      return (await res.json()) as { skill_id: string; slug: string; name: string; created: boolean }
+      const stored = await readAnswer<{ skill_id: string; slug: string; name: string; created: boolean }>(res)
+      if (stored?.skill_id) return stored
+      throw exists ? savedUnseen() : createdUnseen("skill", "the Skills page")
     },
     onSuccess: () => {
       if (workspaceId) void queryClient.invalidateQueries({ queryKey: skillsKeys.all(workspaceId) })
+    },
+    onError: (e) => {
+      if (workspaceId && e instanceof UnconfirmedWrite) void queryClient.invalidateQueries({ queryKey: skillsKeys.all(workspaceId) })
     },
   })
 }

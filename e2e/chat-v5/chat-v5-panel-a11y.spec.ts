@@ -50,7 +50,11 @@ async function openChat(page: Page, chat: FakeChat, viewport = { width: 1440, he
 /** Start from a closed panel, whatever this browser remembered. */
 async function closedPanel(page: Page): Promise<void> {
   await expect(page.getByTestId("v5-rail")).toBeVisible({ timeout: 20_000 })
-  if (await panel(page).isVisible()) await panel(page).getByRole("button", { name: "Close side panel" }).click()
+  if (await panel(page).isVisible()) {
+    await panel(page).getByRole("button", { name: "Close side panel" }).click()
+    // Closing hands the focus to the rail a frame later; a test that moved it before that would lose it.
+    await expect(page.getByTestId("v5-rail").locator(":focus")).toHaveCount(1)
+  }
   await expect(panel(page)).toBeHidden()
 }
 

@@ -134,7 +134,8 @@ beforeEach(()=>{
      wire.onmessage?.({data:{type:'gridcraft:merged-adopted',requestId:m.requestId,code:adoptRefusal,error:'late edit'}})
     }
     else if(m.type==='gridcraft:adopt-merged')wire.onmessage?.({data:{type:'gridcraft:merged-adopted',requestId:m.requestId,captureId:m.captureId,document:'doc',revision:'4',savedRevision:'saved-4',version:m.version,dirty:false}})
-    else if(m.type==='gridcraft:adopt-version')wire.onmessage?.({data:{type:'gridcraft:version-adopted',requestId:m.requestId,...(adoptVersionRefusal?.(m.version as string)?{code:adoptVersionRefusal(m.version as string),error:'kept'}:{document:'doc',revision:'9',savedRevision:'saved-9',dirty:adoptVersionDirty})}})
+    // Revisions only grow: the person's cells kept on top are the newest one.
+    else if(m.type==='gridcraft:adopt-version'){if(adoptVersionDirty)revision='9';wire.onmessage?.({data:{type:'gridcraft:version-adopted',requestId:m.requestId,...(adoptVersionRefusal?.(m.version as string)?{code:adoptVersionRefusal(m.version as string),error:'kept'}:{document:'doc',revision:'9',savedRevision:'saved-9',dirty:adoptVersionDirty})}})}
     else if(m.type==='gridcraft:execute'&&m.keep==='human'&&cellOpenNow!==undefined)wire.onmessage?.({data:{type:'gridcraft:executed',requestId:m.requestId,code:cellOpenNow?'busy':'not_replayable',error:'kept'}})
     else if(m.type==='gridcraft:execute'&&executed){
      if(laterEditors&&typeof executed.revision==='string'){revision=executed.revision;wire.onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}})}
@@ -701,7 +702,8 @@ describe('a Sheet stored as its workbook file',()=>{
     expect(screen.getByRole('button',{name:'Restore my changes'})).toBeEnabled()
    })
   })
-  it('keeps a chart under the person\'s unsaved cells, not as a refused save',async()=>{
+  // A second after the change this browser has a copy of it: that is no save, and the chart is taken all the same.
+  it.each([0,1400,4000])('keeps a chart under the person\'s unsaved cells, not as a refused save (%s ms after the change)',async later=>{
    entries.touched=['Data!B2'];adoptVersionDirty=true
    await mount('xlsx',undefined,'chat-1','1')
    serve(['chart'])
@@ -712,11 +714,43 @@ describe('a Sheet stored as its workbook file',()=>{
    })
    revision='2'
    act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+   if(later)await settle(later)
+   expect(sent.filter(m=>m.type==='gridcraft:save-request'),'the copy, and no save yet').toHaveLength(later?1:0)
+   expect(client.save).not.toHaveBeenCalled()
    orders.stream('4','chart')
    await settle(4000)
    expect(sent.filter(m=>m.type==='gridcraft:adopt-version')).toHaveLength(1)
    expect(client.save.mock.calls.map(call=>call[0].baseVersion)).toEqual(['4'])
    expect(screen.queryByRole('button',{name:'Load the latest version'})).toBeNull()
+   expect(document.querySelector('iframe'),'the save was confirmed to the editor').not.toHaveAttribute('inert')
+  })
+  it('takes a chart after a few seconds when the editor does not answer the copy\'s export, and lives through its late answer',async()=>{
+   entries.touched=['Data!B2'];adoptVersionDirty=true
+   await mount('xlsx',undefined,'chat-1','1')
+   serve(['chart'])
+   client.save.mockImplementation(async(request:NativeSaveRequest)=>{
+    if(request.baseVersion==='3')return refused()
+    const {bytes: _bytes,attemptId: _attempt,...scope}=request
+    return {...scope,version:String(Number(request.baseVersion)+1),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'}
+   })
+   // Within the time a workbook of this size has for its export (20 s).
+   let exports=0
+   saveDelay=()=>exports++===0?15000:0
+   try{
+    revision='2'
+    act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+    await settle(1400)
+    orders.stream('4','chart')
+    await settle(1500)
+    expect(sent.filter(m=>m.type==='gridcraft:adopt-version'),'it waits for the copy first').toHaveLength(0)
+    await settle(4000)
+    expect(sent.filter(m=>m.type==='gridcraft:adopt-version')).toHaveLength(1)
+    expect(client.save.mock.calls.map(call=>call[0].baseVersion)).toEqual(['4'])
+    await settle(30000)
+    expect(screen.queryByRole('button',{name:'Load the latest version'})).toBeNull()
+    expect(document.querySelector('iframe')).not.toHaveAttribute('inert')
+    expect(client.save).toHaveBeenCalledTimes(1)
+   }finally{saveDelay=undefined}
   })
  })
  it.each([
@@ -1488,9 +1522,84 @@ describe('saving a workbook file',()=>{
   expect(asked(),'the same revision is not asked again').toBe(once)
   refuse=null
   await change();await settle(11000)
-  expect(asked()).toBe(once+1)
+  // A newer revision: once for the copy in this browser, once for the save.
+  expect(asked()).toBe(once+2)
   expect(client.save).toHaveBeenCalledTimes(1)
   expect(screen.queryByText(/Saving here would drop parts/)).toBeNull()
+ })
+ it('a broken browser storage: sends nothing, says Not saved and why, asks before leaving, and saves by itself once it works again',async()=>{
+  const sentence='This browser can\'t keep your changes. Keep this page open.'
+  await editing()
+  const journal=await mock.journal.mock.results.at(-1)!.value as {persist:ReturnType<typeof vi.fn>}
+  journal.persist.mockRejectedValue(Object.assign(new Error('refused'),{name:'AbortError'}))
+  await change();await settle(1500)
+  const banner=()=>document.querySelector('[data-craft-banner="not-kept"]'),state=()=>document.querySelector('[data-slot=craft-status-text]')
+  const said=()=>{expect(banner()).toHaveTextContent(sentence);expect(state()).toHaveTextContent(/^Not saved$/)}
+  said()
+  // Neither typing on nor the save that cannot go out takes it away in between.
+  await change();said()
+  await settle(500);said()
+  await settle(11000);said()
+  await settle(60000);said()
+  expect(client.save).not.toHaveBeenCalled()
+  const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave)
+  expect(leave.defaultPrevented,'the browser asks before the page is left').toBe(true)
+  journal.persist.mockResolvedValue(undefined)
+  await settle(61000)
+  expect(client.save).toHaveBeenCalledTimes(1)
+  expect(banner()).toBeNull()
+  expect(state()).toHaveTextContent(/^Editing/)
+ })
+ it('a full browser storage: saves on the server without a copy, and says there is none until that is confirmed',async()=>{
+  await editing()
+  const journal=await mock.journal.mock.results.at(-1)!.value as {persist:ReturnType<typeof vi.fn>}
+  journal.persist.mockRejectedValue(Object.assign(new Error('refused'),{name:'QuotaExceededError'}))
+  await change();await settle(2000)
+  const state=()=>document.querySelector('[data-slot=craft-status-text]')
+  expect(state()).toHaveTextContent(/^Editing.* · no copy in this browser$/)
+  expect(document.querySelector('[data-craft-banner="not-kept"]'),'no line that comes and goes with every save').toBeNull()
+  expect(client.save).not.toHaveBeenCalled()
+  await settle(9000)
+  expect(client.save).toHaveBeenCalledTimes(1)
+  expect(state()).toHaveTextContent(/^Editing · saved/)
+  expect(state()).not.toHaveTextContent('no copy')
+ })
+ it.each([['before the save',0],['with a save without a copy on its way',10_100]])('without room for a copy handing over is refused and can be done again once there is (%s)',async(_,typedBefore)=>{
+  await editing()
+  const journal=await mock.journal.mock.results.at(-1)!.value as {persist:ReturnType<typeof vi.fn>}
+  journal.persist.mockRejectedValue(Object.assign(new Error('refused'),{name:'QuotaExceededError'}))
+  if(typedBefore){const store=client.save.getMockImplementation()!;client.save.mockImplementationOnce(async(...args)=>{await new Promise(resolve=>setTimeout(resolve,2000));return store(...args)})}
+  await change();if(typedBefore)await settle(typedBefore)
+  expect(client.save).toHaveBeenCalledTimes(typedBefore?1:0)
+  await act(async()=>client.events.mock.calls[0][1]('lease',{...owned,handoff_requested_by:[{actor_id:'user:other',request_id:'request',display_name:'Jana',kind:'human'}]}))
+  const handOver=()=>screen.getByRole('button',{name:/^(Hand over to Jana|Pass editing to Jana)$/}),handed=()=>client.leaseAction.mock.calls.filter(call=>call[0]==='handoff').length
+  fireEvent.click(handOver());await settle(4000)
+  expect(handed()).toBe(0)
+  expect(document.querySelector('iframe'),'the person can go on').not.toHaveAttribute('inert')
+  expect(handOver()).toBeEnabled()
+  journal.persist.mockResolvedValue(undefined)
+  fireEvent.click(handOver());await settle(4000)
+  expect(handed()).toBe(1)
+  expect(client.save,'the work is saved once').toHaveBeenCalledTimes(1)
+ })
+ it('a conflict without a copy in this browser: loading the latest version is not offered, it would lose the work',async()=>{
+  await editing()
+  const journal=await mock.journal.mock.results.at(-1)!.value as {persist:ReturnType<typeof vi.fn>}
+  journal.persist.mockRejectedValue(Object.assign(new Error('refused'),{name:'QuotaExceededError'}))
+  client.save.mockRejectedValue(new NativeSaveError('conflict'))
+  await change();await settle(11000)
+  const banner=()=>document.querySelector('[data-craft-banner="not-kept"]')
+  expect(document.querySelector('[data-slot=craft-status-text]')).toHaveTextContent(/^Not saved$/)
+  expect(banner()).toHaveTextContent('This browser has no room to keep your changes. Keep this page open and free some space.')
+  expect(screen.getByRole('button',{name:'Download my changes'})).toBeEnabled()
+  expect(screen.queryByRole('button',{name:'Load the latest version'})).toBeNull()
+  const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave)
+  expect(leave.defaultPrevented,'the browser asks before the page is left').toBe(true)
+  // Space again: the copy is made without a further change, and the button is back.
+  journal.persist.mockResolvedValue(undefined)
+  await settle(61000)
+  expect(screen.getByRole('button',{name:'Load the latest version'})).toBeEnabled();expect(banner()).toBeNull()
+  expect(client.save).toHaveBeenCalledTimes(1)
  })
  it('after a refusal says truthfully where the changes are, and asks before the page is left or reloaded',async()=>{
   // The editor gave no file, so nothing reached the draft journal: only the open editor holds the change.

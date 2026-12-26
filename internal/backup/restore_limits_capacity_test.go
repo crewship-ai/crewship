@@ -119,6 +119,8 @@ func TestRestoreBudgetMillionEntries(t *testing.T) {
 	for i := range archives {
 		archives[i].path = capacityArchive(t, archives[i].count, header)
 	}
+	// The finished archives are read-only. Each case opens its own file
+	// and keeps its own budget, including the two passes that share one.
 	for _, replay := range []bool{false, true} {
 		mode := "compressed"
 		if replay {
@@ -126,6 +128,7 @@ func TestRestoreBudgetMillionEntries(t *testing.T) {
 		}
 		for _, archive := range archives {
 			t.Run(mode+"/"+archive.name, func(t *testing.T) {
+				t.Parallel()
 				r := capacityReader(t, archive.path, budgetContext(DefaultRestoreLimits()), replay)
 				readCapacityEntries(t, r, million)
 				_, err := r.Next()
@@ -140,6 +143,7 @@ func TestRestoreBudgetMillionEntries(t *testing.T) {
 		}
 	}
 	t.Run("shared_compressed_and_replay", func(t *testing.T) {
+		t.Parallel()
 		ctx := budgetContext(DefaultRestoreLimits())
 		first := capacityReader(t, archives[0].path, ctx, false)
 		readCapacityEntries(t, first, million/2)

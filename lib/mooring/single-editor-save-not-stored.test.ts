@@ -142,7 +142,7 @@ describe.each([["a Sheet beside a chat", true], ["a workbook edited alone", fals
     await s.controller.close()
   })
 
-  it("removes the copy only once a save with the last change is confirmed, then copies no more", async () => {
+  it("removes the copy only once a save with the last change is confirmed", async () => {
     const s = sheet(realtime)
     await refused(s)
     s.answers("ok")
@@ -153,10 +153,9 @@ describe.each([["a Sheet beside a chat", true], ["a workbook edited alone", fals
     expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
     expect(s.left()).toBeUndefined()
     expect(s.retired).toEqual(["A1,A2,A3,A4"])
-    // Healthy again: an edit waits for its own save, as before.
+    // With nothing to copy, nothing is exported.
     const before = s.captures()
-    s.type("A5")
-    await wait(LOCAL_CAPTURE_MS * 2)
+    await wait(IDLE_MS)
     expect(s.captures()).toBe(before)
     await s.controller.close()
   })

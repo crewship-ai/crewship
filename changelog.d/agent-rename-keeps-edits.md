@@ -1,0 +1,1 @@
+- **Text typed on an agent page while its slug is being saved stays there.** The address follows the new slug at once, without loading the page anew.

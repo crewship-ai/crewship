@@ -1,0 +1,1 @@
+- **A browser without free space no longer holds up saving.** When there is no room for the local copy of your Word or Sheet changes, they are now saved on the server all the same, and until then the document says that there is no copy in this browser. Only when the server cannot take them either does it say "Not saved" and ask you to keep the page open and free some space.

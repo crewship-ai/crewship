@@ -135,3 +135,10 @@ it("retries a schedule once after a lost response, keeping changed schedules sep
     expect(keys[2]).toBe(keys[0]);
     expect(keys[3]).not.toBe(keys[0]);
 });
+it("says a saved change is not confirmed when its answer broke off, and reads the list again", async () => {
+    fetch.mockResolvedValueOnce(reply([{ id: "one", name: "Old" }])).mockResolvedValueOnce(new Response('{"id":"on')).mockResolvedValueOnce(reply([{ id: "one", name: "First" }]));
+    const { result } = renderHook(() => usePipelineSchedules("ws"));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => { await expect(result.current.update("one", { name: "First" })).rejects.toThrow(/couldn’t confirm the save/); });
+    expect(result.current.schedules).toEqual([{ id: "one", name: "First" }]);
+});

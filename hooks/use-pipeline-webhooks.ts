@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 import { toApiError } from "@/lib/api-error"
+import { createdUnseen, readAnswer, savedUnseen } from "@/lib/uncertain-write"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 
 // PipelineWebhook mirrors the wire shape returned by /pipeline-webhooks.
@@ -159,8 +160,9 @@ export function usePipelineWebhooks(workspaceId: string | null | undefined) {
       if (!res.ok) {
         throw await toApiError(res, `create webhook: HTTP ${res.status}`)
       }
-      const out: PipelineWebhook = await res.json()
+      const out = await readAnswer<PipelineWebhook>(res)
       await refresh()
+      if (!out) throw createdUnseen("webhook", "the list of triggers")
       return out
     },
     [workspaceId, refresh],
@@ -177,8 +179,9 @@ export function usePipelineWebhooks(workspaceId: string | null | undefined) {
       if (!res.ok) {
         throw await toApiError(res, `update webhook: HTTP ${res.status}`)
       }
-      const out: PipelineWebhook = await res.json()
+      const out = await readAnswer<PipelineWebhook>(res)
       await refresh()
+      if (!out) throw savedUnseen()
       return out
     },
     [workspaceId, refresh],

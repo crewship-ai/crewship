@@ -12,6 +12,7 @@ import { getModelLabel } from "@/lib/cli-adapters"
 import { Input } from "@/components/ui/input"
 import { Segmented } from "@/components/ui/segmented"
 import { useSessionSafe } from "@/hooks/use-auth"
+import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { useIssuePeople } from "@/hooks/use-issue-people"
 import { parseSuggestedPrompts } from "@/lib/agent-suggestions"
 import { cn } from "@/lib/utils"
@@ -211,6 +212,14 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   const [text, setText] = useState("")
   const [files, setFiles] = useState<File[]>([])
   const [error, setError] = useState<string | null>(null)
+  // What `error` says of a failed send stands until the connection is back, when
+  // it was lost, or the text changes. A note about what was kept stays.
+  const failed = useRef<"unreachable" | "refused" | null>(null)
+  const forgetFailure = () => {
+    if (failed.current) setError(null)
+    failed.current = null
+  }
+  useRealtimeEventSafe("realtime.reconnected", () => { if (failed.current === "unreachable") forgetFailure() })
   const [sending, setSending] = useState(false)
   // A second click lands before React re-renders the disabled button; this latch holds it off.
   const busy = useRef(false)
@@ -289,6 +298,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   const changeRecipient = (next: V5Recipient) => {
     if (sending) return
     setRecipient(next)
+    failed.current = null
     setError(null)
     firstSend.current.reset()
     roomSend.current.reset()
@@ -342,6 +352,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
     if (!ready || busy.current) return
     busy.current = true
     setSending(true)
+    failed.current = null
     setError(null)
     try {
       if (recipient === "agent" && agent) {
@@ -374,6 +385,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
         return
       }
       // The text and files stay; the next Send resumes with the same key.
+      failed.current = e instanceof TypeError || (e instanceof ChatStartError && e.code === "network") ? "unreachable" : "refused"
       setError(recipient === "agent" ? firstSendFailure(e) : e instanceof Error && e.message ? e.message : "The conversation could not be started. Try again.")
     } finally {
       busy.current = false
@@ -446,7 +458,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
        <div className="relative flex flex-col gap-2 rounded-xl border border-control-border bg-card p-2 shadow-sm focus-within:ring-2 focus-within:ring-ring">
         {channelMentionMembers.length > 0 && <MentionAutocomplete text={text} textareaRef={composer} members={channelMentionMembers} onPick={pickMention} />}
         <label className="sr-only" htmlFor="v5-new-chat-composer">Message</label>
-        <textarea id="v5-new-chat-composer" ref={composer} value={text} rows={3} onChange={(e) => setText(e.target.value)}
+        <textarea id="v5-new-chat-composer" ref={composer} value={text} rows={3} onChange={(e) => { setText(e.target.value); forgetFailure() }}
           placeholder={recipient === "agent" && agent ? `Ask ${agent.name} anything · drop files or paste a screenshot` : "Write a message…"}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() } }}
           onPaste={recipient === "agent" ? (e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); addFiles(e.clipboardData.files) } } : undefined}
