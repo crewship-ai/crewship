@@ -228,3 +228,51 @@ it.each([401, 403, 404])("removes the saved draft editor after a draft GET %i", 
   expect(writes).toHaveBeenCalledTimes(1)
   expect(read).toHaveBeenCalledTimes(1)
 })
+
+async function edited() {
+  render(<RoutinesLayout workspaceId="ws" />)
+  const purpose = await screen.findByLabelText("Purpose")
+  await waitFor(() => expect(purpose).toBeEnabled())
+  fireEvent.change(purpose, { target: { value: "Edited" } })
+}
+function browserBack(url: string) {
+  window.history.replaceState(null, "", url)
+  act(() => { window.dispatchEvent(new PopStateEvent("popstate")) })
+}
+
+it("a view chosen from the keyboard asks before it closes the routine", async () => {
+  await edited()
+  fireEvent.keyDown(window, { key: "2" })
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Stay" }))
+  expect(window.location.search).toContain("slug=daily")
+  expect(screen.getByLabelText("Purpose")).toHaveValue("Edited")
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+  fireEvent.keyDown(window, { key: "2" })
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }))
+  await waitFor(() => expect(window.location.search).not.toContain("slug="))
+})
+
+it("browser Back asks when it leaves the routine, not between its tabs", async () => {
+  await edited()
+  browserBack("/routines?slug=daily")
+  expect(screen.queryByRole("alertdialog")).toBeNull()
+  browserBack("/routines?slug=daily&tab=settings")
+  expect(await screen.findByLabelText("Purpose")).toHaveValue("Edited")
+  browserBack("/routines")
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Leave with 1 unsaved change?")
+  fireEvent.click(screen.getByRole("button", { name: "Stay" }))
+  expect(screen.getByLabelText("Purpose")).toHaveValue("Edited")
+})
+
+it("browser Back asks for a routine opened by an older ?routine= link too", async () => {
+  window.history.replaceState(null, "", "/routines?routine=daily&tab=settings")
+  await edited()
+  browserBack("/routines?routine=daily")
+  expect(screen.queryByRole("alertdialog")).toBeNull()
+  browserBack("/routines?routine=daily&tab=settings")
+  expect(await screen.findByLabelText("Purpose")).toHaveValue("Edited")
+  browserBack("/routines")
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Leave with 1 unsaved change?")
+  fireEvent.click(screen.getByRole("button", { name: "Stay" }))
+  expect(screen.getByLabelText("Purpose")).toHaveValue("Edited")
+})

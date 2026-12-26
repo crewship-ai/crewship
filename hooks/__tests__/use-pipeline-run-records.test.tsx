@@ -29,11 +29,11 @@ it("falls back on 503 and returns to records after recovery", async () => {
     await act(async () => result.current.refresh());
     expect(result.current).toMatchObject({ legacy: false, error: null, records: [{ id: "recovered" }] });
 });
-it.each([{}, null])("tolerates malformed collection %j", async (body) => {
+it.each([[{}, "run-records: unexpected response"], [null, null]])("reads %j as no records with error %j", async (body, error) => {
     fetch.mockResolvedValue(reply(body));
     const { result } = renderHook(() => usePipelineRunRecords("ws", "slug"));
     await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.records).toEqual([]);
+    expect(result.current).toMatchObject({ records: [], error });
 });
 it("retains known records on HTTP errors and clears legacy mode", async () => {
     fetch.mockResolvedValueOnce(reply([{ id: "known" }])).mockResolvedValueOnce(reply({}, 403));

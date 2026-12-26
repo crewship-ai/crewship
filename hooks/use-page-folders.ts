@@ -42,6 +42,7 @@ import { useCallback, useMemo } from "react"
 import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import { apiErrorMessage } from "@/lib/api-error"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import {
@@ -392,7 +393,7 @@ export function usePageFolders(workspaceId: string | null | undefined, enabled =
       const res = await apiFetch(`${FOLDERS}${ws(workspaceId!)}`, { signal })
       if (res.status === 404) return { supported: false, folders: [] as WirePageFolder[] }
       const body = await judge(res, "folders")
-      return { supported: true, folders: normalizeFolderList(body) }
+      return { supported: true, folders: listAnswer<WirePageFolder>(body, "folders", "folders", "rows", "items", "data") }
     },
     enabled: Boolean(workspaceId) && enabled,
     retry: false,

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import { apiWindows } from "@/lib/calendar/model"
 import type { CalendarEntry } from "@/lib/routine-calendar-groups"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
@@ -54,11 +55,12 @@ export function useCalendarEvents(workspaceId: string | null, from: Date, to: Da
               { signal: controller.signal },
             )
             if (!res.ok) throw new Error(`calendar ${res.status}`)
-            return (await res.json()) as { events?: CalendarEntry[]; truncated?: boolean }
+            const body = (await res.json()) as { truncated?: boolean }
+            return { events: listAnswer<CalendarEntry>(body, "calendar", "events"), truncated: body?.truncated }
           }),
         )
         if (controller.signal.aborted) return
-        setEvents(pages.flatMap((p) => p.events ?? []))
+        setEvents(pages.flatMap((p) => p.events))
         setTruncated(pages.some((p) => !!p.truncated))
       } catch {
         if (!controller.signal.aborted) setError(true)

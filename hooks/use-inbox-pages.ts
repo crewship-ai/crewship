@@ -4,6 +4,7 @@ import { useCallback, useMemo } from "react"
 import { useInfiniteQuery } from "@tanstack/react-query"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import type { InboxItem, InboxListResponse, InboxSpaceCounts } from "@/hooks/use-inbox"
 
 // The key sits under ["inbox", workspaceId], the prefix hooks/use-inbox.ts
@@ -39,7 +40,8 @@ export function useInboxPages(workspaceId: string | null | undefined, params: In
       if (pageParam) search.set("cursor", pageParam)
       const res = await apiFetch(`/api/v1/inbox?${search.toString()}`, { signal })
       if (!res.ok) throw new Error(`inbox: ${res.status}`)
-      return (await res.json()) as InboxListResponse
+      const body = (await res.json()) as InboxListResponse
+      return { ...body, rows: listAnswer<InboxItem>(body, "inbox", "rows") }
     },
     getNextPageParam: (last) => (last.has_more && last.next_cursor ? last.next_cursor : undefined),
   })

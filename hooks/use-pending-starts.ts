@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
 import { pendingStartStatus, type PendingStart } from "@/lib/routine-pending-starts"
 
@@ -37,8 +38,7 @@ export function usePendingStarts(workspaceId: string | null | undefined) {
       if (ctrl.signal.aborted) return
       if (!res.ok) throw new Error("Could not load scheduled starts")
       const body: unknown = await res.json()
-      // A body that is not a list (an older or a broken server) is no starts, not a crash.
-      const rows: PendingStart[] = Array.isArray(body) ? body : []
+      const rows = listAnswer<PendingStart>(body, "scheduled starts")
       if (ctrl.signal.aborted) return
       setStarts(rows)
       setError(null)

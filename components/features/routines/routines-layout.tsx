@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from "motion/react"
 import { Workflow, Plus, Upload, List, HelpCircle } from "lucide-react"
 import { SubBar, SubBarPrimary, SubBarSecondary } from "@/components/layout/sub-bar"
 import type { PageSaveGuardRef } from "@/components/ui/page-save-bar"
+import { guardNavigation } from "@/hooks/use-navigation-guard"
 import { Button } from "@/components/ui/button"
 import { useAppStore } from "@/lib/store"
 import { apiFetch } from "@/lib/api-fetch"
@@ -205,7 +206,9 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
     [folderParam, crewParam],
   )
   const [tabParam] = useUrlSelection("tab")
-  const [depthPref] = useUserPreference<DetailDepth>(DETAIL_DEPTH_PREF, "simple")
+  // Owned here, for the panel's sections and the page's switch alike: with a
+  // copy each, Full detail did not add Versions to the panel until a reload.
+  const [depthPref, setDepthPref] = useUserPreference<DetailDepth>(DETAIL_DEPTH_PREF, "simple")
   const [importDialogOpen, setImportDialogOpen] = useState(false)
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
   const [drafts, setDrafts] = useState<RoutineDraftListEntry[] | null>(null)
@@ -245,7 +248,8 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkedDraft, linkedDraftId, linkedWorkspace])
 
-  const showView = (view: RoutinesView, nextPlace: RoutinePlace | null = null) => {
+  // Each of these closes the open routine, and its unsaved edits with it.
+  const showView = (view: RoutinesView, nextPlace: RoutinePlace | null = null) => guardNavigation(() => {
     // A new folder or crew is a step Back returns from: one history entry for the whole change
     // (the current address is kept as the entry to return to, the writes below then replace).
     const placeChanged = (nextPlace?.kind ?? null) !== (place?.kind ?? null) || (nextPlace?.id ?? null) !== (place?.id ?? null)
@@ -258,14 +262,14 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
     setCrewParam(nextPlace?.kind === "crew" ? nextPlace.id : null, { replace: true })
     setViewParam(view === "overview" ? null : view, placeChanged ? { replace: true } : undefined)
     closePanelSheet()
-  }
-  const openRoutine = (slug: string, tab?: "steps") => {
+  })
+  const openRoutine = (slug: string, tab?: "steps") => guardNavigation(() => {
     setSelectedRun(null, { replace: true })
     clearRoutineView()
     setSelectedSlug(slug)
     if (tab) setTabParam(tab, { replace: true })
     closePanelSheet()
-  }
+  })
 
   const openRun = (slug: string, runId: string) => {
     clearRoutineView()
@@ -325,7 +329,7 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
 
   // The data of the one quiet list (v81): the newest runs for each row's
   // strip and last runs, a decision to approve in the row, this month's spend.
-  const { runs: recordedRuns, loading: runsLoading } = usePipelineRuns(workspaceId, "all", 200)
+  const { runs: recordedRuns, loading: runsLoading, error: runsError, refresh: refreshRuns } = usePipelineRuns(workspaceId, "all", 200)
   const listRuns = useMemo(() => withActiveRuns(recordedRuns, activeRuns), [recordedRuns, activeRuns])
   const { decide } = useWorkspaceWaitpoints(workspaceId)
   const { summary: spendSummary } = useBudgetSummary(workspaceId)
@@ -525,14 +529,15 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
                       slug={selectedSlug}
                       onClose={leaveRoutine}
                       onChanged={changed}
-                      onRunStarted={setSelectedRun}
+                      onRunStarted={(runId) => guardNavigation(() => setSelectedRun(runId))}
+                      depth={{ value: depthPref, onChange: setDepthPref }}
                       crewName={crewName}
                       routines={pipelines}
                       actionsInBar
-                      onOpenRoutine={(slug) => {
+                      onOpenRoutine={(slug) => guardNavigation(() => {
                         clearRoutineView()
                         setSelectedSlug(slug)
-                      }}
+                      })}
                     />
                   </div>
                 </motion.div>
@@ -547,6 +552,8 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
                       <RoutineRunsQuietList
                         runs={place || search || routineFiltersActive(filters) ? listRuns.filter((r) => listed.some((p) => p.slug === r.pipeline_slug)) : listRuns}
                         loading={runsLoading}
+                        error={runsError}
+                        onRetry={() => void refreshRuns()}
                         label="All runs"
                         limit={50}
                         onOpenRun={openRun}
@@ -561,6 +568,9 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
                         filter={listView}
                         runs={listRuns}
                         active={activeRuns}
+                        // Later reads keep the rows as they are: the feed is read every few seconds while a run is active.
+                        runsLoading={runsLoading && recordedRuns.length === 0}
+                        runsFailed={!!runsError}
                         index={panelIndex}
                         crewName={crewNameOf}
                         folderName={folderName}

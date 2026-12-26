@@ -273,7 +273,7 @@ export interface CreateSurfaceProps {
 }
 
 /** Phone sheet that fills the viewport (CreateSurface `phoneHeight="full"`). */
-const SHELL_SHEET_FULL = "max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none max-sm:in-data-typing:h-[calc(100dvh-var(--keyboard-inset,0px))]"
+const SHELL_SHEET_FULL = "max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none max-sm:in-data-typing:h-[calc(100dvh-var(--keyboard-inset,0px))] max-sm:in-data-typing:max-h-[calc(100dvh-var(--keyboard-inset,0px))]"
 
 export function CreateSurface({
   open,

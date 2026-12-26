@@ -75,7 +75,7 @@ export function usePipelineRunRecords(
   before?: string,
 ) {
   const [records, setRecords] = useState<PipelineRunRecord[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(!!workspaceId && !!slug)
   const [error, setError] = useState<string | null>(null)
   // legacy=true means the server returned 503 (no runStore wired);
   // callers fall back to /runs without surfacing this as an error.
@@ -116,9 +116,14 @@ export function usePipelineRunRecords(
         setError(`run-records: ${res.status}`)
         return
       }
-      const data: PipelineRunRecord[] = await res.json()
+      const data: PipelineRunRecord[] | null = await res.json()
       if (ctrl.signal.aborted) return
-      setRecords(Array.isArray(data) ? data : [])
+      // Only null or a list is an answer; anything else must not read as "no runs".
+      if (data !== null && !Array.isArray(data)) {
+        setError("run-records: unexpected response")
+        return
+      }
+      setRecords(data ?? [])
     } catch (e) {
       if (ctrl.signal.aborted) return
       setLegacy(false)

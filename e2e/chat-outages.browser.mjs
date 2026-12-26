@@ -25,7 +25,7 @@ class Server {
   chats = new Map()
   starts = new Map()
   sockets = new Set()
-  /** What happens to the next message: "save" | "save-then-cut" | "save-then-reply-cut" | "cut" | "hold" | "no-space" | "expired" */
+  /** What happens to the next message: "save" | "save-without-ack" | "save-then-cut" | "save-then-reply-cut" | "cut" | "hold" | "no-space" | "expired" */
   next = []
   /** New chats are saved, but every answer is lost (a browser may repeat a cut request by itself). */
   startAnswersLost = false
@@ -79,6 +79,7 @@ class Server {
     if (known) return say("message_accepted", { session_id: chat, duplicate: true, status: "saved", message_id: known.id, client_message_id: known.client })
     const message = { id: `m${Math.random()}`, role: "user", content: p.content, ts: new Date().toISOString(), author_user_id: "fixture-human", client: p.client_message_id }
     this.messages(chat).push(message)
+    if (step === "save-without-ack") return
     if (step === "save-then-cut") return this.cut()
     toAll("user_message", p.content, { author_user_id: "fixture-human", message_id: message.id, client_message_id: message.client })
     if (step === "save-then-reply-cut") { toAll("text", "Half an ans"); return setTimeout(() => this.cut(), 100) }
@@ -286,6 +287,60 @@ try {
       await send(page)
       await once(server, page)
     },
+    ...Object.fromEntries(["reopened tab", "second tab"].map((where) => [`browser storage full, same draft in a ${where}`, async ({ server, open }) => {
+      const first = await open("?chat=c1"); await online(first)
+      await write(first, where === "second tab" ? TEXT : ` ${TEXT} `)
+      await until("stored draft", () => first.evaluate((text) => localStorage.getItem("crewship-composer")?.includes(text), TEXT))
+      const days = where === "second tab" ? 29 : 1
+      const original = await first.evaluate((age) => {
+        const saved = JSON.parse(localStorage.getItem("crewship-composer"))
+        const attempt = Object.values(saved.ids)[0]
+        attempt[1] -= age * 86_400_000
+        localStorage.setItem("crewship-composer", JSON.stringify(saved))
+        return attempt[0]
+      }, days)
+      const second = where === "second tab" ? await open("?chat=c1") : null
+      if (second) { await online(second); await until("shared draft", async () => await box(second).inputValue() === TEXT) }
+      await fill(first)
+      server.next = ["save-without-ack"]
+      await send(first)
+      await until("saved without confirmation", () => server.saved("c1").length === 1)
+      const sent = server.messages("c1")[0].client
+      assert.equal(sent === original, days === 1)
+      assert.equal(await first.evaluate(() => Object.values(JSON.parse(localStorage.getItem("crewship-composer")).ids)[0][0]), sent)
+      if (!second) await first.close()
+      const page = second ?? await open("?chat=c1")
+      await online(page)
+      await until("draft still available", async () => (await box(page).inputValue()).trim() === TEXT)
+      await send(page)
+      await once(server, page)
+      await page.reload(); await online(page)
+      await once(server, page)
+      // Typing the same words after confirmation starts a different message.
+      await write(page, TEXT); await send(page)
+      await until("deliberate second send", () => server.saved("c1").length === 2)
+      assert.deepEqual(server.saved("c1"), [TEXT, TEXT])
+    }])),
+    ...Object.fromEntries(["available", "full"].map((space) => [`browser storage ${space}, legacy draft without an id`, async ({ server, open }) => {
+      const page = await open("?chat=c1"); await online(page)
+      await write(page, TEXT)
+      await page.evaluate(() => {
+        const saved = JSON.parse(localStorage.getItem("crewship-composer"))
+        delete saved.ids
+        localStorage.setItem("crewship-composer", JSON.stringify(saved))
+      })
+      if (space === "full") await fill(page)
+      await page.reload(); await online(page)
+      let asked = false
+      page.once("dialog", async (dialog) => { asked = true; await dialog.dismiss() })
+      await send(page)
+      assert.equal(asked, space === "full")
+      if (!asked) return once(server, page)
+      assert.equal(await box(page).inputValue(), TEXT)
+      assert.deepEqual(server.saved("c1"), [])
+      page.once("dialog", (dialog) => dialog.accept())
+      await send(page); await once(server, page)
+    }])),
     "browser storage full after writing": async ({ server, open }) => {
       const page = await open("?chat=c1"); await online(page)
       const stored = () => page.evaluate(() => localStorage.getItem("crewship-composer") ?? "")

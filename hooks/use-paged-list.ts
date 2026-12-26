@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { bareOrKeyedListAnswer } from "@/lib/list-answer"
 
 /**
  * The client half of the S1 paging convention (docs/ux/README.md §2):
@@ -38,11 +39,7 @@ export interface UsePagedListOptions<T> {
 }
 
 function defaultSelect<T>(body: unknown): T[] {
-  if (Array.isArray(body)) return body as T[]
-  if (body && typeof body === "object" && Array.isArray((body as { data?: unknown }).data)) {
-    return (body as { data: T[] }).data
-  }
-  return []
+  return bareOrKeyedListAnswer<T>(body, "list", "data")
 }
 
 export function readTotalCount(headers: Headers): number | null {
@@ -80,7 +77,7 @@ export function usePagedList<T>({ url, limit = 100, select = defaultSelect, relo
           setError(`Could not load (HTTP ${res.status})`)
           return
         }
-        const body = await res.json().catch(() => null)
+        const body = await res.json()
         if (id !== reqRef.current) return
         const rows = selectRef.current(body)
         setTotal(readTotalCount(res.headers))

@@ -59,6 +59,14 @@ export function navigationAllowed(retry: () => void): boolean {
 }
 
 /**
+ * Run `go` now, or once the person agreed to leave their unsaved edits. For a
+ * move that is not a router push: a selection kept in the address or in state.
+ */
+export function guardNavigation(go: () => void): void {
+  if (navigationAllowed(go)) go()
+}
+
+/**
  * A router whose `push` asks the same question a link click does.
  *
  * The capture listener only sees anchors, and the dashboard chrome the editor

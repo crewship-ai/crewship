@@ -750,6 +750,15 @@ describe("CreateSurface — blocking, full-height phone sheet, header without ×
     expect(dialog.className).toContain("max-sm:in-data-typing:transition-none")
   })
 
+  it("a full-height sheet stays full height above the keyboard while a field has focus", () => {
+    render(<CreateSurface open onOpenChange={() => {}} phoneHeight="full"><CreateSurfaceHeader title="New thing" /></CreateSurface>)
+    const { className } = screen.getByRole("dialog", { name: "New thing" })
+    expect(className).toContain("max-sm:in-data-typing:h-[calc(100dvh-var(--keyboard-inset,0px))]")
+    expect(className).toContain("max-sm:in-data-typing:max-h-[calc(100dvh-var(--keyboard-inset,0px))]")
+    // The other sheets' cap would shrink it to 92% as soon as a field is tapped.
+    expect(className).not.toContain("92dvh")
+  })
+
   it("by default the surface is dismissible, keeps its grabber and grows with the content", () => {
     const onOpenChange = vi.fn()
     render(

@@ -149,7 +149,7 @@ export function createUnconfirmedSends(otherCopy?: OtherCopy) {
     try { localStorage.setItem(keyOf(send), JSON.stringify(trace)) } catch { /* the open tabs were told */ }
   }
 
-  const forget = (send: UnconfirmedSend): void => {
+  const forget = (send: UnconfirmedSend, confirmed = false): void => {
     // Written in another tab, or stopped in one: that tab does not see this answer.
     const elsewhere = send.stopped || !mine.has(keyOf(send))
     mine.delete(keyOf(send))
@@ -157,7 +157,7 @@ export function createUnconfirmedSends(otherCopy?: OtherCopy) {
     toReturn.delete(keyOf(send))
     inBox.delete(keyOf(send))
     over.set(keyOf(send), send.at)
-    if (send.userId) channel?.postMessage({ over: keyOf(send), at: send.at })
+    if (send.userId) channel?.postMessage({ over: keyOf(send), at: send.at, confirmed })
     // One this old is not sent by any tab.
     if (elsewhere && Date.now() - send.at <= FORGET_AFTER_MS) leaveTrace(send)
     else try { localStorage.removeItem(keyOf(send)) } catch { /* storage unavailable */ }
@@ -222,9 +222,14 @@ export function createUnconfirmedSends(otherCopy?: OtherCopy) {
       mayReturn = then
       const open = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(TABS)
       channel = open
-      if (open) open.onmessage = ({ data }: MessageEvent<{ ask?: string; waits?: string; over?: string; at?: number; handed?: string; dedupe?: boolean } | null>) => {
+      if (open) open.onmessage = ({ data }: MessageEvent<{ ask?: string; waits?: string; over?: string; confirmed?: boolean; at?: number; handed?: string; dedupe?: boolean } | null>) => {
         // Only ids are said here, never what a message says.
-        if (data?.over && typeof data.at === "number") over.set(data.over, Math.max(data.at, over.get(data.over) ?? data.at))
+        if (data?.over && typeof data.at === "number") {
+          over.set(data.over, Math.max(data.at, over.get(data.over) ?? data.at))
+          // Another tab confirmed the draft this tab still holds for lack of room.
+          const local = mine.get(data.over)
+          if (data.confirmed && local && local.at <= data.at) otherCopy?.release(data.over)
+        }
         const handed = data?.handed ? mine.get(data.handed) : undefined
         if (handed) {
           delete handed.unsent
@@ -340,7 +345,7 @@ export function createUnconfirmedSends(otherCopy?: OtherCopy) {
     isMine: (send: UnconfirmedSend): boolean => mine.has(keyOf(send)),
     /** The server answered for the send with this receipt or id. */
     settle(userId: string | undefined, sessionId: string, ids: readonly (string | undefined)[]): void {
-      for (const send of list(userId, sessionId)) if (answers(send, ids)) forget(send)
+      for (const send of list(userId, sessionId)) if (answers(send, ids)) forget(send, true)
     },
   }
 }

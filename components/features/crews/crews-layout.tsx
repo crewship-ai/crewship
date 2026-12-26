@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import type { PageSaveGuardRef } from "@/components/ui/page-save-bar"
+import { guardNavigation } from "@/hooks/use-navigation-guard"
 import { Users } from "lucide-react"
 
 import { CrewsPanel, usePanelUrlState, viewLabel } from "@/components/features/crews/crews-panel"
@@ -242,8 +243,8 @@ export function CrewsLayout({
         openCrewId={openCrewId}
         selectedCrewId={selectedCrew?.id ?? null}
         selectedAgentId={selectedAgent?.id ?? null}
-        onCrewSelect={(slug) => { closePanelSheet(); selectCrew(slug) }}
-        onAgentSelect={({ slug, crewSlug }) => { closePanelSheet(); update({ agent: slug, crew: crewSlug }) }}
+        onCrewSelect={(slug) => { closePanelSheet(); guardNavigation(() => selectCrew(slug)) }}
+        onAgentSelect={({ slug, crewSlug }) => { closePanelSheet(); guardNavigation(() => update({ agent: slug, crew: crewSlug })) }}
         onNewCrew={() => newCrew("suggest")}
         crewsTotal={crewsTotal}
         hasMore={hasMore}
@@ -264,13 +265,13 @@ export function CrewsLayout({
         // Through the selection, not router.replace: it reads the URL once,
         // so a navigation left the auto-opened crew on the canvas.
         onRefresh()
-        selectCrew(slug)
+        guardNavigation(() => selectCrew(slug))
       }}
       onAgentCreated={(slug) => {
         onRefresh()
         if (slug !== selectedAgentSlug) {
           const a = agents.find((x) => x.slug === slug)
-          update({ agent: slug, crew: a?.crew_id ? crews.find((c) => c.id === a.crew_id)?.slug ?? null : selectedCrewSlug })
+          guardNavigation(() => update({ agent: slug, crew: a?.crew_id ? crews.find((c) => c.id === a.crew_id)?.slug ?? null : selectedCrewSlug }))
         }
       }}
     >
@@ -329,7 +330,7 @@ export function CrewsLayout({
                   }
                   onRefresh()
                 }}
-                onSelectCrew={(slug) => selectCrew(slug)}
+                onSelectCrew={(slug) => guardNavigation(() => selectCrew(slug))}
               />
             ) : selectedCrewSlug ? (
               <CrewCanvas
@@ -344,7 +345,7 @@ export function CrewsLayout({
                 onCrewChanged={onRefresh}
                 onSelectAgent={(slug, agentTab) => {
                   const a = agents.find((x) => x.slug === slug)
-                  update({ agent: slug, crew: a?.crew_id ? crews.find((c) => c.id === a.crew_id)?.slug ?? selectedCrewSlug : selectedCrewSlug, tab: agentTab ? tabParam(agentTab) : null })
+                  guardNavigation(() => update({ agent: slug, crew: a?.crew_id ? crews.find((c) => c.id === a.crew_id)?.slug ?? selectedCrewSlug : selectedCrewSlug, tab: agentTab ? tabParam(agentTab) : null }))
                 }}
                 onOpenTerminal={openTerminal}
                 onOpenFiles={openFiles}

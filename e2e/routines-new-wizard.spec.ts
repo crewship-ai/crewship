@@ -89,9 +89,12 @@ test("F03 build a weekly routine with one agent step, test and turn on; it appea
     await expect(page.getByText(new RegExp(`${name} is live · first start`))).toBeVisible({ timeout: TIMEOUT })
     await expect(dialog).toBeHidden()
 
-    // In the panel, and its page opens.
-    await page.getByRole("button", { name: new RegExp(name) }).first().click()
+    // In the list, and its page opens and says Live.
+    const list = page.getByTestId("routines-quiet-list")
+    await list.locator("[data-slot=quiet-row] > button").filter({ hasText: name }).click()
+    await list.getByTestId("routine-row-detail").getByRole("button", { name: "Open routine" }).click()
     await expect(page).toHaveURL(new RegExp(`slug=${slug}`))
+    await expect(page.getByTestId("routine-state-line")).toContainText("Live", { timeout: TIMEOUT })
   } finally {
     await cleanup(page, slug)
   }
@@ -131,8 +134,8 @@ test.describe("F03 phone 390", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
   test("the wizard is a full-height sheet with 1 / 5 progress and ≥44 px targets", async ({ page }) => {
     const dialog = await openWizard(page)
-    const box = await dialog.boundingBox()
-    expect(box!.height).toBeGreaterThanOrEqual(840)
+    // The sheet slides in: measure it once it stands.
+    await expect.poll(async () => (await dialog.boundingBox())!.height).toBeGreaterThanOrEqual(840)
     await expect(dialog.getByRole("navigation", { name: "Steps" })).toContainText("1 / 5")
     for (const name of ["Continue", "Cancel", "Close"]) {
       const b = await dialog.getByRole("button", { name, exact: true }).boundingBox()

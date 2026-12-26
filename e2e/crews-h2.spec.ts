@@ -182,7 +182,9 @@ test.describe("desktop", () => {
     await expect(page.getByRole("tabpanel", { name: "Files panel" })).toBeVisible()
     const agent = await firstAgentOf(page, crew)
     await page.goto(`/crews?agent=${agent}&crew=${crew}`)
-    await expect(dockTabs).toHaveText(["Terminal", "Files", "Logs"])
+    // An agent has the same dock; a run's log is read on its record in Activity.
+    await expect(dockTabs).toHaveText(["Terminal", "Files"])
+    await expect(page.locator("header").first().getByRole("link", { name: "Activity" })).toHaveAttribute("href", /walk=agent%3A/)
   })
 
   test("K17 ?new=crew opens New crew (M 640, phone bottom sheet) and strips the param", async ({ page }) => {
@@ -455,14 +457,29 @@ for (const vp of [{ name: "1440", width: 1440, height: 1000 }, { name: "1024", w
       else await expect(head).toBeHidden()
     })
 
-    test(`CR-05 Team never offers Release now; a live hire offers Extend`, async ({ page }) => {
+    test(`CR-05 Team offers Extend and Release now for a live hire only`, async ({ page }) => {
       const crew = await firstCrew(page)
+      const answer = page.waitForResponse((r) => {
+        const url = new URL(r.url())
+        return url.pathname === "/api/v1/agents" && url.searchParams.has("crew_id")
+      })
       await page.goto(`/crews?crew=${crew}&tab=team`)
-      await expect(page.getByTestId("crew-temporary-hires")).toBeVisible()
-      await expect(page.getByRole("button", { name: /Release now/ })).toHaveCount(0)
+      const response = await answer
+      expect(response.status(), "reading the crew's agents").toBe(200)
+      const agents = (await response.json()) as { ephemeral?: boolean; expired_at?: string | null; status: string }[]
+      expect(Array.isArray(agents), "the answer is a list of agents").toBe(true)
+      const whole = agents.every((a) => typeof a?.ephemeral === "boolean" && typeof a.status === "string" && (a.expired_at === null || typeof a.expired_at === "string"))
+      expect(whole, "every agent says whether it is a hire, its status and when it expired").toBe(true)
+      const hires = agents.filter((a) => a.ephemeral)
+      const card = page.getByTestId("crew-temporary-hires")
+      await expect(card.locator("[data-hire-state]")).toHaveCount(hires.length)
       await expect(page.getByText("Planned", { exact: true })).toHaveCount(0)
-      const live = page.locator('[data-hire-state="active"]').first()
-      test.skip(!(await live.count()), "no live temporary hire in the seed")
+      const working = hires.filter((a) => !a.expired_at && a.status !== "PENDING_REVIEW").length
+      await expect(page.getByRole("button", { name: "Release now" })).toHaveCount(working)
+      // Skips only when the server has no live hire and the card says the same.
+      if (hires.length === 0) await expect(card.getByText(/^No temporary agents\./)).toBeVisible()
+      test.skip(working === 0, "no live temporary hire in the seed")
+      const live = card.locator('[data-hire-state="active"]').first()
       const extend = live.getByRole("button", { name: "Extend" })
       await expect(extend).toBeVisible()
       await extend.click()

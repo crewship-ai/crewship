@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 
 /**
  * One row of the delivery log — the answer to "why didn't my notification
@@ -89,7 +90,7 @@ export function useNotificationDeliveries(
       const body = await res.json()
       if (ctrl.signal.aborted) return
       setForbidden(false)
-      setDeliveries(Array.isArray(body?.deliveries) ? body.deliveries : [])
+      setDeliveries(listAnswer(body, "deliveries", "deliveries"))
       setError(null)
     } catch (e) {
       if (ctrl.signal.aborted) return

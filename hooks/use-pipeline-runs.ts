@@ -55,7 +55,7 @@ export interface PipelineRun {
 type StatusFilter = "all" | "active" | "completed" | "failed"
 
 interface ListResponse {
-  rows: PipelineRun[]
+  rows: PipelineRun[] | null
   count: number
 }
 
@@ -80,7 +80,8 @@ export function usePipelineRuns(
   { poll = true }: { poll?: boolean } = {},
 ) {
   const [runs, setRuns] = useState<PipelineRun[]>([])
-  const [loading, setLoading] = useState(false)
+  // Loading from the first render: until the first answer an empty list is not "no runs".
+  const [loading, setLoading] = useState(!!workspaceId)
   const [error, setError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
@@ -118,9 +119,15 @@ export function usePipelineRuns(
         setLoading(false)
         return
       }
-      const data: ListResponse = await res.json()
+      const data: ListResponse | null = await res.json()
       if (ctrl.signal.aborted) return
-      setRuns(data.rows ?? [])
+      // Only null or a list is an answer; anything else must not read as "no runs".
+      const rows = data?.rows
+      if (rows !== null && !Array.isArray(rows)) {
+        setError("runs: unexpected response")
+        return
+      }
+      setRuns(rows ?? [])
     } catch (e) {
       if (ctrl.signal.aborted) return
       setError(e instanceof Error ? e.message : String(e))

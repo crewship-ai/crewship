@@ -42,11 +42,15 @@ export class NativeSaveError extends Error {
 export const LOCAL_CAPTURE_MS = 1000
 /** With a healthy server the draft is copied to this browser as well, as often as the document is cheap to
  * export: the editor stands still meanwhile. An export up to QUICK_EXPORT_MS is copied LOCAL_CAPTURE_MS after
- * the last change, one up to SLOW_EXPORT_MS later, and a slower one only when no save can carry the change. */
+ * the last change, one up to SLOW_EXPORT_MS later. A slower one waits for the save, up to its limit below. */
 const QUICK_EXPORT_MS = 150, SLOW_EXPORT_MS = 1000
 export const SLOWER_CAPTURE_MS = 3000
 /** Somebody who types without a pause gets a copy this long after the first change that has none. */
 export const MAX_UNCOPIED_MS = 5000, SLOWER_MAX_UNCOPIED_MS = 10_000
+/** The save of a slow export waits for a pause that may never come. Its limit grows with the export, so copying
+ * takes at most one twentieth of the time somebody types. */
+export const SLOW_MAX_UNCOPIED_MS = 30_000
+const SLOW_EXPORT_SHARE = 20
 /** Until an export was timed, the size of the opened document says how often. */
 const QUICK_DOCUMENT_BYTES = 1 << 20
 /** An agent's version waits this long for a copy being made, then goes first: a large workbook may take minutes to export. */
@@ -185,7 +189,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // What a restored draft changed before this editor opened it; gone with the first receipt.
   let carried = workbook && options.carried && validNativeVersion(options.carried.base) && BigInt(options.carried.base) <= BigInt(options.baseVersion) ? { ...options.carried } : undefined
   // The browser says it is offline: no save can go out, so the draft is kept at once.
-  let offline = false, localTimer: ReturnType<typeof setTimeout> | undefined, keptReported: boolean | undefined
+  let offline = false, localTimer: ReturnType<typeof setTimeout> | undefined, slowTimer: ReturnType<typeof setTimeout> | undefined, keptReported: boolean | undefined
   // What the last fidelity refusal named.
   let refusedParts: NativeRefusedPart[] | undefined
   // While access is being confirmed, input cannot be seen by whoever types it, so it
@@ -284,23 +288,42 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // An edit is written to the journal shortly after it, so a closed, crashed or reloaded page still
   // offers it. Only a capture: nothing is sent from here.
   function keepSoon(delay?: number) {
-    clearTimeout(localTimer); localTimer = undefined
+    stopCopyTimers()
+    if (!needsCopy()) return
     const pace = exportPace()
-    if (!needsCopy() || pace === "slow" && !noSaveSoon()) return
+    if (pace === "slow" && !noSaveSoon()) {
+      slowTimer = setTimeout(() => {
+        slowTimer = undefined
+        if (!needsCopy()) return
+        // Saving stopped working, or an export meanwhile took longer than the ones before.
+        if (noSaveSoon() || uncopiedLeft() > 0) { keepSoon(); return }
+        uncopiedSince = Date.now()
+        copyAside()
+      }, uncopiedLeft())
+      return
+    }
     if (delay === undefined) {
       delay = options.localCaptureMs ?? LOCAL_CAPTURE_MS
       if (pace === "slower" && !noSaveSoon()) delay = Math.max(delay, SLOWER_CAPTURE_MS)
       // Every change puts the copy off, so typing without a pause needs a limit.
-      if (pace !== "slow") delay = Math.min(delay, Math.max(0, uncopiedSince + (pace === "quick" ? MAX_UNCOPIED_MS : SLOWER_MAX_UNCOPIED_MS) - Date.now()))
+      delay = Math.min(delay, uncopiedLeft())
     }
     localTimer = setTimeout(() => {
       localTimer = undefined
       if (!needsCopy()) return
+      if (!noSaveSoon() && exportPace() === "slow") { keepSoon(); return }
       // Counted from this try: storage that refuses is not asked again at every key.
       uncopiedSince = Date.now()
       if (noSaveSoon()) void save(undefined, undefined, false, true).catch(() => {})
-      else if (exportPace() !== "slow") copyAside()
+      else copyAside()
     }, delay)
+  }
+  function stopCopyTimers() { clearTimeout(localTimer); clearTimeout(slowTimer); localTimer = slowTimer = undefined }
+  /** How long the first change without a copy may still wait for one. */
+  function uncopiedLeft(): number {
+    const pace = exportPace()
+    const limit = pace === "quick" ? MAX_UNCOPIED_MS : pace === "slower" ? SLOWER_MAX_UNCOPIED_MS : Math.max(SLOW_MAX_UNCOPIED_MS, (exportMs ?? 0) * SLOW_EXPORT_SHARE)
+    return Math.max(0, uncopiedSince + limit - Date.now())
   }
   // The copy made while saving works. It leaves the autosave, its timer and the shown state alone; when it
   // fails, the change only does not count as kept, and the save that follows reports what is wrong.
@@ -379,7 +402,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   let readRevoked = false
   const stop = (phase: "stopped" | "revoked" = "stopped") => {
     if (!active) return
-    active = false; stopAutosave(); clearTimeout(reconcileTimer); clearTimeout(localTimer); clearTimeout(storageTimer); lifetime.abort(); pending?.abort.abort()
+    active = false; stopAutosave(); clearTimeout(reconcileTimer); stopCopyTimers(); clearTimeout(storageTimer); lifetime.abort(); pending?.abort.abort()
     latest = undefined; unconfirmed = undefined; confirmed = undefined; owedReceipt = undefined
     if (phase === "revoked") emit("revoked", "read_revoked"); else emit("stopped")
   }
@@ -1217,7 +1240,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     captureLocal() { return active && writable && dirty && !held ? save(undefined, undefined, false, true).catch(() => {}) : Promise.resolve() },
     hold() {
       if (!writable || held) return
-      stopAutosave(); clearTimeout(localTimer)
+      stopAutosave(); stopCopyTimers()
       if (!dirty) keptEdits = edits
       // In this turn, ahead of any key: save() refuses once the hold is on.
       preReturn = keptEdits < edits || dirty && copyOutdated ? save(undefined, ++nextAutosave, false, true).catch(() => {}) : Promise.resolve()

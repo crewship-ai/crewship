@@ -67,7 +67,9 @@ const BAR: Record<string, string> = {
 }
 
 /** The last 12 runs, oldest first, as a strip of small bars (the only colour besides the dot). */
-export function RunStrip({ runs }: { runs: readonly PipelineRun[] }) {
+export function RunStrip({ runs, loading, failed }: { runs: readonly PipelineRun[]; loading?: boolean; failed?: boolean }) {
+  if (runs.length === 0 && loading) return <span className="w-[86px] whitespace-nowrap text-right text-label text-muted-foreground-soft">Loading…</span>
+  if (runs.length === 0 && failed) return <span className="w-[86px] whitespace-nowrap text-right text-label text-muted-foreground-soft">Not loaded</span>
   if (runs.length === 0) return <span className="w-[86px] whitespace-nowrap text-right text-label text-muted-foreground-soft">No runs yet</span>
   const last = runs.slice(0, 12).reverse()
   return (
@@ -112,6 +114,10 @@ export interface RoutinesQuietListProps {
   /** The newest runs of the workspace (history plus live). */
   runs: PipelineRun[]
   active: PipelineRun[]
+  /** The runs could not be read: a row without any says so instead of "No runs yet". */
+  runsFailed?: boolean
+  /** The runs were not answered yet: a row without any says "Loading…". */
+  runsLoading?: boolean
   index: RoutinePanelIndex
   crewName: (id?: string) => string | undefined
   folderName: (id?: string) => string | undefined
@@ -400,7 +406,7 @@ export function RoutinesQuietList(props: RoutinesQuietListProps) {
                         {[props.crewName(r.author_crew_id), props.folderName(r.folder_id)].filter(Boolean).join(" · ")}
                       </>
                     }
-                    aside={<RunStrip runs={rr} />}
+                    aside={<RunStrip runs={rr} loading={props.runsLoading} failed={props.runsFailed} />}
                     who={who}
                     time={<span className="inline-block w-[88px] text-right">{r.status === "disabled" ? "off" : next ? shortWhen(next) : "—"}</span>}
                     open={isOpen(r.slug)}
@@ -630,6 +636,8 @@ export interface QuietRun {
 export function RoutineRunsQuietList({
   runs,
   loading,
+  error,
+  onRetry,
   showRoutine = true,
   label = "Runs",
   onOpenRun,
@@ -637,6 +645,9 @@ export function RoutineRunsQuietList({
 }: {
   runs: QuietRun[]
   loading?: boolean
+  /** The last read failed; with no rows to keep, that is said instead of "No runs yet". */
+  error?: string | null
+  onRetry?: () => void
   showRoutine?: boolean
   label?: string
   onOpenRun: (slug: string, runId: string) => void
@@ -645,6 +656,7 @@ export function RoutineRunsQuietList({
   const { toggle, isOpen } = useQuietOpen()
   const [shown, setShown] = React.useState(limit ?? Infinity)
   if (loading && runs.length === 0) return <PageLoading />
+  if (error && runs.length === 0) return <PageError title="Runs could not load" description="Try again in a moment." onRetry={onRetry} />
   if (runs.length === 0) return <PageEmpty icon={List} title="No runs yet" description="Every run shows here, newest first." />
   const list = runs.slice(0, shown)
   return (

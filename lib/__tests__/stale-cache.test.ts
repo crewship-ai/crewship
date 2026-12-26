@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { clearStaleCache, invalidate, readThrough } from "../stale-cache"
+import { clearStaleCache, expire, invalidate, readThrough } from "../stale-cache"
 
 beforeEach(() => {
   clearStaleCache()
@@ -129,4 +129,28 @@ it('does not let an invalidated pending request overwrite the new entry', async 
   settle('old')
   await first.fresh
   expect(await readThrough('generation-test', async () => 'unexpected').fresh).toBe('new')
+})
+
+describe("expire", () => {
+  it("refetches on the next read but keeps serving the known value until then", async () => {
+    await readThrough("expire:a", async () => "old").fresh
+    expire("expire:")
+    const failed = readThrough("expire:a", async () => { throw new Error("down") })
+    expect(failed.value).toBe("old")
+    await expect(failed.fresh).rejects.toThrow("down")
+    const next = readThrough("expire:a", async () => "new")
+    expect(next.value).toBe("old")
+    await expect(next.fresh).resolves.toBe("new")
+    expect(readThrough("expire:a", async () => "unused").value).toBe("new")
+  })
+  it("does not take an answer that was on its way before", async () => {
+    await readThrough("expire:b", async () => "old", 0).fresh
+    let late!: (value: string) => void
+    const before = readThrough("expire:b", () => new Promise<string>((resolve) => { late = resolve }), 0)
+    expire("expire:b")
+    await readThrough("expire:b", async () => "new").fresh
+    late("before the write")
+    await before.fresh
+    expect(readThrough("expire:b", async () => "unused").value).toBe("new")
+  })
 })

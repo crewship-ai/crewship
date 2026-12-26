@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
 
 export type InboxAttentionClass = "decision" | "input" | "review" | "repair"
@@ -392,7 +393,8 @@ export function useInbox(
         if (state !== "all") params.set("state", state)
         const res = await apiFetch(`/api/v1/inbox?${params.toString()}`, { signal: sig })
         if (!res.ok) throw new Error(`inbox: ${res.status}`)
-        return (await res.json()) as InboxListResponse
+        const body = (await res.json()) as InboxListResponse
+        return { ...body, rows: listAnswer<InboxItem>(body, "inbox", "rows") }
       }
       const first = await fetchPage(0, loadAll ? INBOX_FIRST_PAGE_SIZE : 100, signal)
       const firstRows = first.rows ?? []
