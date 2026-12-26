@@ -1080,7 +1080,7 @@ it.each(["share", "folder"] as const)("says that the %s dialog is loading and wh
   const said = vi.spyOn(toast, "error").mockImplementation(() => "")
   try {
     if (name === "folder") {
-      state.folders = [{ slug: "sales", name: "Sales" }]
+      state.folders = [{ id: "f1", slug: "sales", name: "Sales", pageCount: 1 }]
       state.pages = [wire({ slug: "site", id: "page-site", name: "Pricing site", artifact_kind: "project", folder: "sales" } as Partial<WirePage>)]
     }
     renderLibrary()
