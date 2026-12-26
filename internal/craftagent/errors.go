@@ -107,9 +107,13 @@ type reasonInfo struct {
 	retry   Retry
 }
 
+// NotBoundHint is the same whether the document does not exist or is not this
+// run's: it must never tell the agent which.
+const NotBoundHint = "List the documents with craft_documents. If the one the person means is not there, tell them to open it in Artifacts, choose Share and give you Edit, then ask again. Never work on a copy of the file with another tool."
+
 var reasonText = map[string]reasonInfo{
 	ReasonFeatureOff:      {403, "Agent tools for this Craft application are turned off.", "Tell the person; an administrator can turn them on.", RetryNever},
-	ReasonNotBound:        {404, "No such document is available to this run.", "List the documents with craft_documents. Never work on a copy of the file with another tool.", RetryNever},
+	ReasonNotBound:        {404, "No such document is available to this run.", NotBoundHint, RetryNever},
 	ReasonConsent:         {403, "The person has not allowed agent edits to this document.", "Ask the person to attach it with Allow agent edits turned on, or to give you Edit in Share, then send the message again.", RetryAskPerson},
 	ReasonConsentStale:    {409, "The person changed the document after allowing your edits.", "Ask the person to allow your edits again.", RetryAskPerson},
 	ReasonAgentPolicy:     {403, "This workspace does not let this agent change documents.", "Tell the person.", RetryNever},

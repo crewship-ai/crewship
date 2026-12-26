@@ -286,3 +286,14 @@ describe("<RoutinesExplorer> folders (ODCH-RT-01)", () => {
   })
 
 })
+
+it("says that the folders could not be loaded and reads them again", () => {
+  const onRetry = vi.fn()
+  renderPanel({ folders: { list: [], onRetry } })
+  expect(screen.getByRole("alert")).toHaveTextContent("Folders could not be loaded.")
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(onRetry).toHaveBeenCalledOnce()
+  cleanup()
+  renderPanel({ folders: { list: [] } })
+  expect(screen.queryByRole("alert")).toBeNull()
+})

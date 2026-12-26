@@ -138,7 +138,7 @@ export interface RoutinesQuietListProps {
     onTurnOff: (slugs: string[]) => Promise<void> | void
   }
   /** Folders a routine can be moved to; `onMove` absent below Manager. */
-  folders?: { list: PanelFolder[]; onMove?: (slugs: string[], folderId: string | null) => Promise<string | null> }
+  folders?: { list: PanelFolder[]; /** The folders could not be read. */ failed?: boolean; onMove?: (slugs: string[], folderId: string | null) => Promise<string | null> }
 }
 
 /** "Move to folder…": the folders by path, then No folder. Resolves the move and says how it went. */
@@ -178,7 +178,7 @@ export function MoveToFolderMenu({
       <DropdownMenuContent align="start" className="w-56">
         <DropdownMenuLabel>Move to folder</DropdownMenuLabel>
         {folders.list.length === 0 && (
-          <DropdownMenuItem disabled>No folders yet · New folder is in the panel</DropdownMenuItem>
+          <DropdownMenuItem disabled>{folders.failed ? "Folders could not be loaded · Retry is in the panel" : "No folders yet · New folder is in the panel"}</DropdownMenuItem>
         )}
         {[...folders.list]
           .sort((a, b) => folderPath(byId, a.id).localeCompare(folderPath(byId, b.id)))

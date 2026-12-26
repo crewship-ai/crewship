@@ -50,8 +50,11 @@ browser that can't run the editor, the page says *Sheets and Word documents open
 in Chrome or Edge on a computer. Open this page there.* The same is true on a phone: what this
 guide says about phones applies where the phone's browser can run the editor.
 
-For a **Sheet**, people who can open the editor also get **Download as Excel
-file** there. A Word document and the published preview have no such download.
+People who can open the editor also get the file there: **Download as Word
+file** for a Word document, **Download as Excel file** for a Sheet. The
+published preview has no such download. Crewship checks your access when the
+download starts and again just before it sends the file: if your access was
+removed meanwhile, you don't get it.
 
 ## Create a Word document or a Sheet
 
@@ -94,8 +97,12 @@ The editor's controls sit where every artifact keeps them:
   document as context and changes nothing.
 - A waiting proposal or a recovered draft appears as a banner above the editor
   with its actions.
-- **…** holds **Publish preview** and, for a Sheet, **Download as .xlsx** (and
-  **Download the original** for an uploaded workbook).
+- **…** holds **Publish preview** and the download: **Download as .docx** for a
+  Word document, **Download as .xlsx** for a Sheet (and **Download the
+  original** for an uploaded workbook). You get the last saved version. Changes
+  that are not saved yet are not in the file, and the menu says so. If something
+  was left out of a Word file when it was opened here, such as tracked changes to
+  table rows, the download doesn't have it either and says so.
 - The editor's own ribbon, sheet tabs and export stay inside the editor.
 - **On a phone**, a Word document that you are not editing shows as read-only,
   reflowed text. To edit, open **…** and choose **Edit**; the editor replaces
@@ -353,6 +360,9 @@ every route: not the latest save, not older versions and not agent proposals.
 Until you publish, people with Read or Comment see *The shared preview is not
 published yet.* **Share** says so, and also when they see an older version than
 the latest one. A document owned by a crew can't be published.
+
+Publishing doesn't change who can open the document. A private Word document or
+Sheet stays private after it, and can't be shared with people yet.
 
 Publishing selects an already saved version. If the save can't be confirmed
 first, nothing is published, and the editor says so.

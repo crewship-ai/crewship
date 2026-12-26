@@ -438,3 +438,46 @@ it("does not ask for a Guest's name, which the invitation would drop", () => {
   fireEvent.click(screen.getByLabelText("Guest access"))
   expect(screen.getByLabelText(/^Name/)).toHaveValue("Ada")
 })
+
+describe("what the person who invites should know", () => {
+  const guestForm = async (setup: unknown) => {
+    cleanup(); apiFetch.mockReset()
+    apiFetch.mockImplementation(async (url: string) => jsonResponse(url.includes("/system/setup-status") ? setup : []))
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><InviteMemberDialog workspaceId="ws1" /></QueryClientProvider>)
+    fireEvent.click(screen.getByRole("button", { name: "Add member" }))
+    const asked = () => apiFetch.mock.calls.some(([url]) => String(url).includes("/system/setup-status"))
+    expect(asked()).toBe(false)
+    fireEvent.click(await screen.findByLabelText("Guest access"))
+    await waitFor(() => expect(asked()).toBe(true))
+  }
+
+  it("warns that a new Guest can't sign up where sign-up is closed", async () => {
+    await guestForm({ needs_bootstrap: false, allow_signup: false })
+    expect(await screen.findByText(/Sign-up is closed on this server/)).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText("Guest access"))
+    expect(screen.queryByText(/Sign-up is closed on this server/)).toBeNull()
+  })
+
+  it.each([[{ needs_bootstrap: false, allow_signup: true }], [[]]])("says nothing when sign-up is open or unknown (%j)", async (setup) => {
+    await guestForm(setup)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText(/Sign-up is closed/)).toBeNull()
+  })
+
+  it.each([
+    ["https://crew.example.com", false],
+    ["http://crew.example.com:8080", true],
+    ["http://192.168.1.5:8080", true],
+    ["http://localhost:8080", false],
+    ["http://127.0.0.1:8080", false],
+  ])("says who issues a new link, and what http means, for %s: %s", async (origin, warns) => {
+    cleanup(); apiFetch.mockReset()
+    const link = `${origin}/reset-password?token=abc123`
+    apiFetch.mockResolvedValue(jsonResponse({ setup_url: link, created_user: true, email: "new@example.com" }, 201))
+    await submit()
+    // The link itself is never rewritten.
+    expect(await screen.findByDisplayValue(link)).toBeInTheDocument()
+    expect(screen.getByText(/a server administrator can issue a new one in Admin, People & workspaces/)).toBeInTheDocument()
+    expect(screen.queryByText(/This link starts with http/) !== null).toBe(warns)
+  })
+})

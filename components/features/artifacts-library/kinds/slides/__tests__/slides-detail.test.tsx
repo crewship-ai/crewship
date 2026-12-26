@@ -20,6 +20,12 @@ const state = vi.hoisted(() => ({
   snapshot: null as ArtifactProjectSnapshot | null, comment: vi.fn(), restore: vi.fn(), share: vi.fn(), download: vi.fn(), viewing: [] as (number | undefined)[],
 }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: state.me } } }) }))
+// The question itself has its own tests in the library: here only what follows from the answer.
+const privacy = vi.hoisted(() => ({ on: false }))
+vi.mock("@/components/features/artifacts-library/sharing/private-artifact", () => ({
+  usePrivateArtifact: () => ({ isPrivate: privacy.on, known: true, asking: false }),
+  WhilePrivate: ({ children }: { children: React.ReactNode }) => privacy.on ? children : null,
+}))
 vi.mock("@/hooks/use-artifact-agent-dispatch", () => ({ useArtifactAgentDispatch: () => ({ ready: true, dispatch: vi.fn(async () => true) }) }))
 vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-project-data", () => ({
   useArtifactProjectSnapshot: (_workspace: string, _slug: string, version?: number) => { state.viewing.push(version); return { data: state.snapshot, error: null, refetch: vi.fn() } },
@@ -172,6 +178,16 @@ describe("Slides in the artifact frame", () => {
     fireEvent.click(screen.getByRole("button", { name: "Share v2" }))
     expect(state.share).toHaveBeenCalledWith({ base_version: 2, version: 2 }, expect.anything())
     list.mockRestore()
+  })
+
+  it("offers the version already marked as shared from History only while the artifact is private", async () => {
+    render(<QueryClientProvider client={new QueryClient()}><ProjectVersionHistoryInFrame /></QueryClientProvider>)
+    expect(await screen.findAllByRole("button", { name: "Share…" })).toHaveLength(1)
+    cleanup(); privacy.on = true
+    try {
+      render(<QueryClientProvider client={new QueryClient()}><ProjectVersionHistoryInFrame /></QueryClientProvider>)
+      expect(await screen.findAllByRole("button", { name: "Share…" })).toHaveLength(2)
+    } finally { privacy.on = false }
   })
 
   it("says an unsupported deck is unsupported", async () => {

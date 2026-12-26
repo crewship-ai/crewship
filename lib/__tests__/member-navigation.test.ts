@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { RESTRICTED_SURFACE_PATHS, restrictedHome, restrictedLegacyPath, restrictedPathAllowed, restrictedSurfacesOf } from "../restricted-surfaces"
+import { nothingToOpen, RESTRICTED_SURFACE_PATHS, restrictedHome, restrictedLegacyPath, restrictedPathAllowed, restrictedSurfacesOf } from "../restricted-surfaces"
 import { visibleItems } from "../nav-sections"
 
 describe("restricted member navigation", () => {
@@ -21,6 +21,12 @@ describe("restricted member navigation", () => {
     expect(restrictedPathAllowed("/routines", ["account_security"])).toBe(false)
     expect(restrictedHome(["account_security"])).toBe("/settings")
     expect(restrictedHome(["chat", "account_security"])).toBe("/chat")
+  })
+  it("knows a Guest with nothing to open from a missing answer", () => {
+    expect(nothingToOpen(["account_security"])).toBe(true)
+    expect(nothingToOpen(["chat", "account_security"])).toBe(false)
+    expect(nothingToOpen([])).toBe(false)
+    expect(nothingToOpen(null)).toBe(false)
   })
   // #5132: the pages surface is the member's Artifacts screen; /pages is only an old address that redirects.
   it("maps the pages surface to /artifacts and keeps /pages only as a redirect address", () => {

@@ -45,7 +45,7 @@ interface Move {
 
 type CloseRequest = {
   requestCloseRef?: Ref<(afterClose: () => void) => void>
-  /** Asked whether to leave without saving, the person chose to stay: whatever was to open instead is off. */
+  /** Asked whether to leave without saving, the person chose to stay: whatever was to open instead is off, and the document has to be seen. */
   onStayed?: () => void
 }
 
@@ -348,7 +348,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       {/* Under the cover nothing of the editor is seen, so the keyboard and a screen reader don't reach it either. */}
       {!(pageId && reading) && <div inert={covering} aria-hidden={covering || undefined} data-testid="chat-attachment-editor" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
         {pageId
-          ? <ArtifactNativeEditor key={opening} workspaceId={workspaceId} pageId={pageId} fileName={att && isCraftFileApp(app.id) ? att.filename : undefined} fallback={null} onStatus={setStatus} leaveRef={leaveRef}
+          ? <ArtifactNativeEditor key={opening} workspaceId={workspaceId} pageId={pageId} fileName={att && isCraftFileApp(app.id) ? att.filename : undefined} fallback={null} onStatus={setStatus} leaveRef={leaveRef} onStayed={onStayed}
               onAvailability={cover.onAvailability}
               onSaved={version => { if (version !== "1") setSavedHere(true); cover.onSaved(version); if (att) announceChatAttachments(chatId) }} />
           : <OpeningLabel label={app.label} className="p-4 text-sm text-muted-foreground" />}

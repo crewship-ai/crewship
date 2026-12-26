@@ -9,6 +9,8 @@ import { SkillsLayout } from "../skills-layout"
 const h = vi.hoisted(() => ({
   mobile: false,
   pagePath: undefined as undefined | { label: string; onClick?: () => void }[],
+  crews: { data: [] } as Record<string, unknown>,
+  proposals: { proposed: [] } as Record<string, unknown>,
   skills: [{ id: "s1", name: "a", slug: "a", display_name: null, description: null, version: null, author: null, category: "CODING", source: "BUNDLED", icon: null }],
 }))
 vi.mock("next/navigation", () => ({
@@ -22,8 +24,8 @@ vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "w
 vi.mock("@/hooks/use-skills", () => ({
   useSkillsList: () => ({ data: h.skills, isLoading: false, isError: false, refetch: vi.fn() }),
   useSkillsAgents: () => ({ data: [] }),
-  useSkillsCrews: () => ({ data: [] }),
-  useProposedSkills: () => ({ proposed: [] }),
+  useSkillsCrews: () => h.crews,
+  useProposedSkills: () => h.proposals,
   useReviewProposedSkill: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useSetSkillLifecycle: () => ({ mutateAsync: vi.fn() }),
 }))
@@ -164,4 +166,24 @@ it("an open skill gets the list's path, and its list crumb closes the skill", ()
   const q = new URLSearchParams(window.location.search)
   expect(q.get("skill")).toBeNull()
   expect(q.get("domain")).toBe("CODING")
+})
+
+it("Proposed says so when the crews or their proposals could not be read, and reads them again", () => {
+  window.history.replaceState(null, "", "/skills?view=proposed")
+  const refetch = vi.fn()
+  const retry = vi.fn()
+  h.crews = { isError: true, refetch }
+  h.proposals = { proposed: [], loading: false, failed: false, retry }
+  const { unmount } = render(<SkillsLayout />)
+  expect(screen.getByText("Proposed skills could not be loaded")).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(refetch).toHaveBeenCalledOnce()
+  unmount()
+  h.crews = { data: [] }
+  h.proposals = { proposed: [], loading: false, failed: true, retry }
+  render(<SkillsLayout />)
+  retry.mockClear()
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(retry).toHaveBeenCalledOnce()
+  h.proposals = { proposed: [] }
 })

@@ -7,6 +7,8 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(h.search),
   usePathname: () => "/crews",
 }))
+const access = vi.hoisted(() => ({ value: { canCreateCrew: true, canCreateAgent: true, loading: false } }))
+vi.mock("@/hooks/use-crew-creation-access", () => ({ useCrewCreationAccess: () => access.value }))
 vi.mock("@/hooks/use-provisioning-status", () => ({ useProvisioningStatus: () => ({ detail: [] }) }))
 vi.mock("@/hooks/use-credential-readiness", () => ({ useCredentialReadiness: () => ({ gapsByCredential: new Map() }) }))
 vi.mock("@/hooks/use-user-preference", () => ({ useUserPreference: (_k: string, d: unknown) => [d, vi.fn(), { ready: true }] }))
@@ -44,7 +46,7 @@ beforeEach(() => {
   h.search = ""
   window.history.replaceState(null, "", "/crews")
 })
-afterEach(cleanup)
+afterEach(() => { cleanup(); access.value = { canCreateCrew: true, canCreateAgent: true, loading: false } })
 
 describe("/crews without a selection (Harbor 4: the first list, no crew opened for you)", () => {
   it("shows All crews as quiet rows on a desktop and opens a crew from the row's detail", async () => {
@@ -78,5 +80,25 @@ describe("/crews after New crew", () => {
     await waitFor(() => expect(screen.getByTestId("crew-canvas").textContent).toBe("h2-new"))
     expect(new URLSearchParams(window.location.search).get("crew")).toBe("h2-new")
     expect(onRefresh).toHaveBeenCalled()
+  })
+})
+
+describe("/crews without a crew", () => {
+  const empty = () => render(<CrewsLayout crews={[]} agents={[]} missions={[]} workspaceId="ws" loaded onRefresh={vi.fn()} />)
+
+  it("offers New crew to a person who may create one", () => {
+    setWidth(1440)
+    empty()
+    expect(screen.getByRole("button", { name: /New crew/ })).toBeInTheDocument()
+    expect(screen.getByText(/crewship crew create/)).toBeInTheDocument()
+  })
+
+  it("tells everybody else who creates the first one", () => {
+    setWidth(1440)
+    access.value = { canCreateCrew: false, canCreateAgent: false, loading: false }
+    empty()
+    expect(screen.getByText(/A workspace owner, admin or manager creates the first one/)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /New/ })).toBeNull()
+    expect(screen.queryByText(/crewship crew create/)).toBeNull()
   })
 })

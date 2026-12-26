@@ -134,6 +134,12 @@ interface ChatComposerProps {
 /** Stable empty list for sessions with nothing attached. */
 const NO_ATTACHMENTS: ComposerAttachment[] = []
 
+/** How long a message waits for the first connection before the person has to send it again. */
+const SEND_ON_CONNECT_MS = 30_000
+
+/** Enter or Send pressed before the chat was connected; `auto` while it goes out by itself. */
+interface UnsentAttempt { auto: boolean; scope: string; text: string; attached: string }
+
 /**
  * The chat input, extracted from ChatPanel so per-keystroke state updates
  * re-render ONLY this component — previously the `input` state lived in the
@@ -453,6 +459,47 @@ export function ChatComposer({
     onSent: handleSent,
   })
 
+  // Enter before the chat is connected is answered at once. On the first
+  // connection the message then goes out by itself, but only the one the person
+  // sent, unchanged, from the window they are still in: the same draft may be
+  // open in another window. After a drop, or a long wait, they press Enter again.
+  const canSend = connectionStatus === "connected" || draftSendable
+  const connectedIn = useRef<string | null>(null)
+  useEffect(() => { if (canSend) connectedIn.current = inputScope }, [canSend, inputScope])
+  const [unsent, setUnsent] = useState<UnsentAttempt | null>(null)
+  // Which files go with it, not how far each one is: an upload may finish, or a workbook open as a Sheet, meanwhile.
+  const attachedIds = sessionAttachments.map((a) => a.id).join(" ")
+  useEffect(() => { setUnsent(null) }, [input, inputScope, attachedIds, createDocument, createArtifact])
+  const goesByItself = unsent?.auto === true
+  const uploading = hasPendingUploads(sessionAttachments)
+  useEffect(() => {
+    if (!goesByItself) return
+    const keep = () => setUnsent((now) => now && { ...now, auto: false })
+    const timer = setTimeout(keep, SEND_ON_CONNECT_MS)
+    window.addEventListener("blur", keep)
+    return () => { clearTimeout(timer); window.removeEventListener("blur", keep) }
+  }, [goesByItself])
+  useEffect(() => {
+    // A file still uploading is part of the message: it goes once that is done too, within the same time.
+    if (!unsent?.auto || !canSend || uploading) return
+    if (isStreaming || unsent.scope !== inputScope || unsent.text !== input || unsent.attached !== attachedIds) {
+      setUnsent({ ...unsent, auto: false })
+      return
+    }
+    setUnsent(null)
+    mentionTextareaRef.current?.form?.requestSubmit()
+  }, [unsent, canSend, uploading, isStreaming, inputScope, input, attachedIds])
+  const unsentText = !unsent ? null
+    : unsent.auto ? `${canSend ? "Uploading…" : "Connecting…"} Your message will be sent once ${canSend ? "" : "the chat is connected"}${uploading ? `${canSend ? "" : " and "}the upload is finished` : ""}. To stop it, change the text.`
+    : canSend && uploading ? "Your message was not sent yet. Press Enter once the upload is finished."
+    : canSend ? "Connected. Your message was not sent yet. Press Enter to send it."
+    : "Not connected. Your message was not sent and stays here. Press Enter again once the chat is connected."
+  useEffect(() => {
+    if (!unsentText) return
+    setAnnouncement(unsentText)
+    return () => setAnnouncement("")
+  }, [unsentText])
+
   /** The textarea's own submit — and the only thing allowed to empty it.
    *
    *  The ask sheet reaches `handleSubmit` too, and it renders ABOVE this
@@ -477,6 +524,12 @@ export function ChatComposer({
         announceBlocked()
         throw new Error("send blocked: attachment not attached")
       }
+      if (!canSend && !isStreaming) {
+        const auto = connectedIn.current !== inputScope && (connectionStatus === "connecting" || connectionStatus === "disconnected")
+        setUnsent({ auto, scope: inputScope, text: latestInput.current.text, attached: attachedIds })
+        throw new Error("send blocked: not connected")
+      }
+      setUnsent(null)
       const revision = editRevision.current
       let outgoing = message
       if (createDocument || createArtifact) {
@@ -507,7 +560,7 @@ export function ChatComposer({
         if (draftKey) clearDraft(draftKey)
       }
     },
-    [handleSubmit, clearDraft, draftKey, composerToken, inputScope, setInput, createDocument, createArtifact, creationScope, sessionAttachments, sendBlocked, announceBlocked],
+    [handleSubmit, clearDraft, draftKey, composerToken, inputScope, setInput, createDocument, createArtifact, creationScope, sessionAttachments, sendBlocked, announceBlocked, canSend, isStreaming, connectionStatus, attachedIds],
   )
 
   /** Submitting a form is submitting a message. Same hook, same guards, same
@@ -557,7 +610,6 @@ export function ChatComposer({
   // breakpoint — that is the point at which the page hands this composer the
   // "mobile" variant, so the variant is the signal rather than a third
   // media query that could disagree with it.
-  const canSend = connectionStatus === "connected" || draftSendable
   const askSheet = renderAskTemplate ? (
     <AskFormSheet
       form={askForm ?? null}
@@ -620,7 +672,8 @@ export function ChatComposer({
   // identity, which would otherwise disable it silently).
   // Same when the only content is a failed or cancelled chip with no caption:
   // `sendBlocked` keeps the button aria-disabled and focusable, with the reason.
-  const submitDisabled = !buttonStreaming && !sendBlocked && (!hasContent || !canSend)
+  // Before the chat is connected Send stays live too: pressing it says what happens to the message.
+  const submitDisabled = !buttonStreaming && !sendBlocked && (!hasContent || (!canSend && isStreaming))
   const blockReason = (
     <>
       {sendBlocked && (
@@ -634,6 +687,7 @@ export function ChatComposer({
       <div role="status" aria-live="polite" className="sr-only">
         {announcement}
       </div>
+      {unsentText && <p data-testid="composer-unsent" className="px-1 pt-1 text-xs text-muted-foreground">{unsentText}</p>}
     </>
   )
   const submitBlockProps = sendBlocked

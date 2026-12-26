@@ -55,7 +55,7 @@ it("switches screens, restores with the latest base and shares only the selected
  expect(state.restore).toHaveBeenCalledWith({ version: 1, base_version: 2 }, expect.objectContaining({ onSuccess: expect.any(Function) }))
  fireEvent.click(screen.getByRole("button", { name: "Share version 1" }))
  expect(await screen.findByText("Includes 1 attached file")).toBeInTheDocument()
- expect(vi.mocked(apiFetch).mock.calls.map(call => call[0])).toEqual(["/api/v1/pages/%40demo/artifact?workspace_id=w&version=1"])
+ expect(vi.mocked(apiFetch).mock.calls.map(call => call[0])).toEqual(["/api/v1/pages/%40demo/artifact?workspace_id=w&version=1", "/api/v1/pages/%40demo?workspace_id=w"])
  expect(state.share).not.toHaveBeenCalled()
  fireEvent.click(screen.getByRole("button", { name: "Share v1" }))
  expect(state.share).toHaveBeenCalledWith({ version: 1, base_version: 2 })

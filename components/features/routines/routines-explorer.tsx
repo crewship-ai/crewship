@@ -104,6 +104,8 @@ interface RoutinesExplorerProps {
   /** Routine folders. `onCreate` is absent when the role cannot create. */
   folders?: {
     list: PanelFolder[]
+    /** Present while the folders could not be read; reads them again. */
+    onRetry?: () => void
     /** A parent makes it a subfolder; resolves to a refusal message or null. */
     onCreate?: (name: string, parentId?: string | null) => Promise<string | { id: string } | null>
     /** File routines in a folder, or out of any with null; resolves to a refusal message or null. */
@@ -442,6 +444,12 @@ function RoutinesList({
             {counts.runs != null && counts.runs > 0 && <span className="text-micro tabular-nums text-muted-foreground-soft">{counts.runs}</span>}
           </SidebarRow>
         </SidebarSection>
+
+        {folders?.onRetry && (
+          <p role="alert" className="px-4 py-2 text-xs text-destructive">
+            Folders could not be loaded. <button type="button" className="underline" onClick={folders.onRetry}>Retry</button>
+          </p>
+        )}
 
         {placeRows.length > 0 && (
           <SidebarSection label={placeRows[0].kind === "folder" ? "Folders" : "Crews"} count={placeRows.length}>

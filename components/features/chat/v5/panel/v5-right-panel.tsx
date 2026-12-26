@@ -146,7 +146,14 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [overlay, open, onOpenChange])
-  useEffect(() => { if (overlay && open) closeRef.current?.focus({ preventScroll: true }) }, [overlay, open])
+  // A panel that was open already and only comes to lie over the thread (the window got narrower, a tablet was turned)
+  // leaves the keyboard in the document the person is typing in.
+  const wasOpen = useRef(false)
+  useEffect(() => {
+    const opened = open && !wasOpen.current
+    wasOpen.current = open
+    if (overlay && open && (opened || !asideRef.current?.contains(document.activeElement))) closeRef.current?.focus({ preventScroll: true })
+  }, [overlay, open])
 
   // The Files button is hidden while its preview is open. Move the keyboard
   // into the reader so Escape and the download link are reachable immediately.

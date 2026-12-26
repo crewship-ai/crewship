@@ -6,6 +6,7 @@ import { fetchShareContents } from "@/components/features/chat/artifact-context/
 import { Button } from "@/components/ui/button"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { fmtSize } from "@/lib/file-format"
+import { usePrivateArtifact } from "./private-artifact"
 
 /** Named at once; the rest is a count that opens. */
 const NAMED = 5
@@ -65,14 +66,16 @@ export function ShareVersionConfirm({ workspaceId, slug, version, pending, onSha
   workspaceId: string; slug: string; version: number; pending: boolean; onShare: () => void; onCancel: () => void
 }) {
   const files = useShareFiles(workspaceId, slug, version)
+  const { isPrivate, known, asking } = usePrivateArtifact(workspaceId, slug)
   // Two quick presses are one share: the mutation reports pending only after a render.
   const [sent, setSent] = useState(false)
   return <div className="grid gap-3 text-sm">
     <p>People with access will see v{version}. Later versions stay private until you share them.</p>
+    {(isPrivate || !known && !asking) && <p data-share-ends-private>{isPrivate ? "This artifact stops being private." : "If this artifact is private, it stops being private."} Everyone with access to it through its folder or earlier sharing can open it. Check who has access after you share.</p>}
     {files.notice}
     <div className="flex justify-end gap-2">
       <Button type="button" size="sm" variant="ghost" className="coarse:min-h-[44px]" onClick={onCancel}>Cancel</Button>
-      <Button type="button" size="sm" className="coarse:min-h-[44px]" disabled={pending || sent || !files.ready} onClick={() => { setSent(true); onShare() }}>Share v{version}</Button>
+      <Button type="button" size="sm" className="coarse:min-h-[44px]" disabled={pending || sent || asking || !files.ready} onClick={() => { setSent(true); onShare() }}>Share v{version}</Button>
     </div>
   </div>
 }

@@ -85,7 +85,7 @@ var craftSheetReasonText = map[string]string{
 	CraftSheetReasonNameDocument:    "There are several documents in this chat. Use craft_documents and craft_call with doc set to the page_id of the one you mean.",
 	CraftSheetReasonFeatureOff:      "Agent access to Sheets is not turned on for this workspace.",
 	CraftSheetReasonAgentPolicy:     "This workspace does not let this agent's crew change artifacts.",
-	CraftSheetReasonNotAttached:     "No Sheet you may use is attached to this message, so nothing was read or changed. For a workbook the person already has, tell them and ask them to attach the Sheet to their message with agent edits turned on, then send it again; do not change a copy of it with another tool. For a new Sheet, create one with craft_create.",
+	CraftSheetReasonNotAttached:     "No Sheet you may use is attached to this message, so nothing was read or changed. For a workbook the person already has, tell them and ask them to attach the Sheet to their message with agent edits turned on, or to give you Edit on it in Share, then send it again; do not change a copy of it with another tool. For a new Sheet, create one with craft_create.",
 	CraftSheetReasonHolderHuman:     "A person is editing this Sheet right now.",
 	CraftSheetReasonProposal:        "This Sheet may only receive a proposal, not a direct change.",
 	CraftSheetReasonStale:           "The Sheet changed since it was read; read it again.",

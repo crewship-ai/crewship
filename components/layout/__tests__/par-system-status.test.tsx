@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   crews: { total: 11, running: 3, error: 0, idle: 8, queued: 0 } as Record<string, number> | null,
   provisioning: null as unknown,
 }))
+vi.mock("@/hooks/use-abilities", () => ({ useAbilities: () => ({ role: "MANAGER" }) }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: vi.fn(async () => ({ ok: true, json: async () => [] })) }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtime: () => ({ status: h.ws }) }))

@@ -22,23 +22,35 @@ vi.mock("../create-agent", () => ({
     open ? <div data-testid="create-agent-dialog" data-crew={defaultCrewSlug ?? ""} /> : null,
 }))
 
-import { CrewsCreateProvider } from "../crews-create"
+const toastError = vi.hoisted(() => vi.fn())
+vi.mock("@/lib/toast", () => ({ toast: { error: toastError } }))
 
-function renderProvider(currentCrewSlug: string | null = null) {
-  return render(
+import { CrewsCreateProvider, CrewsNewMenu } from "../crews-create"
+
+const ALL = { canCreateCrew: true, canCreateAgent: true, loading: false }
+const NONE = { canCreateCrew: false, canCreateAgent: false, loading: false }
+const CREW_MANAGER = { canCreateCrew: false, canCreateAgent: true, loading: false }
+
+function provider(currentCrewSlug: string | null, access = ALL, children?: React.ReactNode) {
+  return (
     <CrewsCreateProvider
       workspaceId="ws-1"
       crews={[{ id: "c1", name: "Ops", slug: "ops" }]}
       currentCrewSlug={currentCrewSlug}
+      access={access}
       onCrewCreated={vi.fn()}
       onAgentCreated={vi.fn()}
-    />,
+    >{children}</CrewsCreateProvider>
   )
+}
+function renderProvider(currentCrewSlug: string | null = null, access = ALL, children?: React.ReactNode) {
+  return render(provider(currentCrewSlug, access, children))
 }
 
 beforeEach(() => {
   h.search = ""
   h.replace.mockClear()
+  toastError.mockClear()
   window.history.replaceState(null, "", "/crews")
 })
 afterEach(cleanup)
@@ -111,5 +123,57 @@ describe("Crews create — keys", () => {
     fireEvent.keyDown(input, { key: "c" })
     expect(screen.queryByTestId("create-crew-dialog")).not.toBeInTheDocument()
     input.remove()
+  })
+})
+
+// The server refuses POST /crews below MANAGER, and POST /agents unless the
+// workspace role or the role in that crew is MANAGER.
+describe("Crews create — only what the server accepts", () => {
+  const openMenu = () => fireEvent.pointerDown(screen.getByRole("button", { name: "New" }), { button: 0, ctrlKey: false })
+  const items = () => screen.getAllByRole("menuitem").map((i) => i.querySelector("b")?.textContent)
+
+  it("a Member gets no New menu and no keys", () => {
+    renderProvider("ops", NONE, <CrewsNewMenu crewName="Ops" crewSlug="ops" />)
+    expect(screen.queryByRole("button", { name: "New" })).toBeNull()
+    fireEvent.keyDown(document.body, { key: "c" })
+    fireEvent.keyDown(document.body, { key: "a" })
+    expect(screen.queryByTestId("create-crew-dialog")).toBeNull()
+    expect(screen.queryByTestId("create-agent-dialog")).toBeNull()
+  })
+
+  it("a Member who manages the open crew gets New agent only", () => {
+    renderProvider("ops", CREW_MANAGER, <CrewsNewMenu crewName="Ops" crewSlug="ops" />)
+    fireEvent.keyDown(document.body, { key: "c" })
+    expect(screen.queryByTestId("create-crew-dialog")).toBeNull()
+    openMenu()
+    expect(items()).toEqual(["New agent"])
+    fireEvent.click(screen.getByRole("menuitem", { name: /New agent/ }))
+    expect(screen.getByTestId("create-agent-dialog")).toHaveAttribute("data-crew", "ops")
+  })
+
+  it("a manager gets the whole menu", () => {
+    renderProvider("ops", ALL, <CrewsNewMenu crewName="Ops" crewSlug="ops" onHire={vi.fn()} />)
+    openMenu()
+    expect(items()).toEqual(["New crew", "Crew from a template", "Import crewship.yaml", "New agent", "Hire a temporary agent"])
+  })
+
+  it.each([["crew", "a crew"], ["agent", "an agent"]])("?new=%s says why nothing opens and is consumed", async (what, named) => {
+    h.search = `new=${what}`
+    window.history.replaceState(null, "", `/crews?new=${what}`)
+    renderProvider(null, NONE)
+    await waitFor(() => expect(h.replace).toHaveBeenCalledWith("/crews", { scroll: false }))
+    expect(toastError).toHaveBeenCalledWith(`You can’t create ${named} here`, { description: "Ask a workspace owner, admin or manager." })
+    expect(screen.queryByTestId(`create-${what}-dialog`)).toBeNull()
+  })
+
+  it("?new=agent waits until the access is known, then opens", async () => {
+    h.search = "new=agent&crew=ops"
+    window.history.replaceState(null, "", "/crews?new=agent&crew=ops")
+    const view = renderProvider("ops", { ...NONE, loading: true })
+    expect(h.replace).not.toHaveBeenCalled()
+    expect(toastError).not.toHaveBeenCalled()
+    view.rerender(provider("ops", CREW_MANAGER))
+    expect(await screen.findByTestId("create-agent-dialog")).toHaveAttribute("data-crew", "ops")
+    expect(toastError).not.toHaveBeenCalled()
   })
 })

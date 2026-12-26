@@ -222,6 +222,12 @@ describe("Craft body in the ArtifactFrame", () => {
     expect(screen.getByTestId("native-host").dataset.editorHidden).toBe("false")
   })
 
+  it("never lays the saved text over changes that are only in the editor", async () => {
+    state.status = host({ dirty: true })
+    await mount("word", "phone")
+    expect(screen.getByTestId("editor-surface")).toBeVisible()
+    expect(screen.queryByText("reflowed text")).toBeNull()
+  })
   it("never swaps a Sheet for a reader on a phone: the grid scrolls inside the editor", async () => {
     await mount("sheet", "phone")
     expect(screen.queryByRole("article")).toBeNull()

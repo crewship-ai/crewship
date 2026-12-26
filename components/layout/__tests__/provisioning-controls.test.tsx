@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ProvisioningCrewState, ProvisioningStatus } from "@/hooks/use-provisioning-status"
 const notices = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 vi.mock("sonner", () => ({ toast: notices }))
+const who = vi.hoisted(() => ({ role: "MANAGER" }))
+vi.mock("@/hooks/use-abilities", () => ({ useAbilities: () => ({ role: who.role }) }))
 vi.mock("@/lib/api-fetch", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api-fetch")>(), apiFetch: vi.fn() }))
 import { apiFetch } from "@/lib/api-fetch"
 import { ProvisioningBadge, ProvisioningRow, ProvisioningChecklist, ProvisioningBuildLog, RecentBuildSummary } from "../app-toolbar-provisioning"
@@ -18,7 +20,7 @@ const navigate = vi.fn()
 const rowProps = { workspaceId: "workspace & one", onNavigate: navigate }
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (value: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 beforeEach(() => { vi.mocked(apiFetch).mockReset().mockResolvedValue(ok()); notices.success.mockReset(); notices.error.mockReset(); navigate.mockReset() })
-afterEach(() => { cleanup(); vi.useRealTimers() })
+afterEach(() => { cleanup(); vi.useRealTimers(); who.role = "MANAGER" })
 
 describe("Provisioning toolbar controls", () => {
   it("hides an empty badge", () => {
@@ -194,4 +196,26 @@ describe("Provisioning toolbar controls", () => {
     expect(notices.success).toHaveBeenCalledWith(restarting ? "2 agents restarted in New crew" : "Building New crew…")
   })
 
+})
+
+describe("Container builds for a role that may not build", () => {
+  it.each([
+    [{ status: "needs_provision" }, "Build now"],
+    [{ status: "failed" }, "Retry"],
+    [{ status: "completed", agentsPendingRestart: 1 }, "Restart agents"],
+  ] satisfies [Partial<ProvisioningCrewState>, string][])("shows %j without its button", (state, label) => {
+    const view = render(<ProvisioningRow {...rowProps} crew={crew(state)} />)
+    expect(screen.getByRole("button", { name: label })).toBeInTheDocument()
+    who.role = "MEMBER"
+    view.rerender(<ProvisioningRow {...rowProps} crew={crew(state)} />)
+    expect(screen.getByRole("link", { name: "Quality" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: label })).toBeNull()
+  })
+  it("says who can build", () => {
+    who.role = "MEMBER"
+    render(<ProvisioningBadge workspaceId="ws" provisioning={summary({ needsProvision: 1, detail: [crew()] })} />)
+    fireEvent.click(screen.getByRole("button", { name: /Crew images/ }))
+    expect(screen.getByText("A workspace owner, admin or manager can build an image or restart its agents.")).toBeInTheDocument()
+    expect(screen.queryByText(/Build button/)).toBeNull()
+  })
 })

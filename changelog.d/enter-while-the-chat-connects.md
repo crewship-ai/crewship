@@ -1,0 +1,1 @@
+- **Enter works while a chat is still connecting.** It used to do nothing. The chat now says that it is connecting and sends your message once it is connected. If you change the text, switch to another window, or the connection was lost, nothing is sent by itself and the chat asks you to press Enter again.

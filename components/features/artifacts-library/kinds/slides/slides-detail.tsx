@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { ShareVersionConfirm } from "../../sharing/share-files"
+import { WhilePrivate } from "../../sharing/private-artifact"
 import { ChevronDown, Download, Film, LayoutGrid, MonitorSpeaker, MousePointerClick, NotebookText, Play, Presentation, Square, ZoomIn, ZoomOut } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -501,6 +502,10 @@ export function ProjectVersionHistory({ data, workspaceId, slug, canWrite, setVi
   const mayShare = canWrite && data.can_share === true
   const fail = (error: { code?: string; message?: string }) => setNotice(error.code === "artifact_version_conflict" ? "This artifact changed meanwhile. Nothing was changed; check the latest version." : error.message || "That did not work. Nothing was changed.")
   const versions = data.versions.length ? [...data.versions].reverse() : [{ version: shown }]
+  const shareEntry = (version: number) => confirmShare === version
+    ? <div className="basis-full"><ShareVersionConfirm key={version} workspaceId={workspaceId} slug={slug} version={version} pending={share.isPending} onCancel={() => setConfirmShare(null)}
+      onShare={() => share.mutate({ base_version: latest, version }, { onSuccess: result => { setConfirmShare(null); setNotice(`Shared v${result.shared_version}`) }, onError: error => { setConfirmShare(null); fail(error) } })} /></div>
+    : <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmShare(version)}>Share…</Button>
   return <ArtifactDrawerSection tab="history" label="History">
     <div className="grid content-start gap-2 p-3.5">
       {shown !== latest && <Button type="button" size="sm" variant="secondary" onClick={() => setViewing(undefined)}>Back to latest · v{latest}</Button>}
@@ -518,10 +523,7 @@ export function ProjectVersionHistory({ data, workspaceId, slug, canWrite, setVi
             {entry.version !== shown && <Button type="button" size="sm" variant="ghost" onClick={() => setViewing(entry.version === latest ? undefined : entry.version)}>View</Button>}
             {mayRestore && entry.version !== latest && <Button type="button" size="sm" variant="ghost" disabled={restore.isPending}
               onClick={() => restore.mutate({ base_version: latest, version: entry.version }, { onSuccess: result => { setNotice(`Restored v${entry.version} as v${result.version} · nothing deleted`); setViewing(undefined) }, onError: fail })}>Restore as new version</Button>}
-            {mayShare && entry.version !== data.shared_version && (confirmShare === entry.version
-              ? <div className="basis-full"><ShareVersionConfirm key={entry.version} workspaceId={workspaceId} slug={slug} version={entry.version} pending={share.isPending} onCancel={() => setConfirmShare(null)}
-                onShare={() => share.mutate({ base_version: latest, version: entry.version }, { onSuccess: result => { setConfirmShare(null); setNotice(`Shared v${result.shared_version}`) }, onError: error => { setConfirmShare(null); fail(error) } })} /></div>
-              : <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmShare(entry.version)}>Share…</Button>)}
+            {mayShare && (entry.version !== data.shared_version ? shareEntry(entry.version) : <WhilePrivate workspaceId={workspaceId} slug={`@${data.page_id}`}>{shareEntry(entry.version)}</WhilePrivate>)}
           </div>
         </li>)}
       </ul>

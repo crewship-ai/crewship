@@ -14,6 +14,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/dockerutil"
+	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"github.com/crewship-ai/crewship/internal/toolchain"
 )
@@ -52,10 +53,12 @@ type EnvironmentRevision struct {
 var provisionSaveBudget = 45 * time.Second
 
 // provisionRetainBudget covers retaining the built image in the engine before
-// the save: waiting for other retentions and one engine-side step of up to 30 s
-// while a rebuild keeps the engine busy. It is separate so a slow engine never
-// eats the database's budget.
-var provisionRetainBudget = 45 * time.Second
+// the save. Preserve bounds its own work on the image from the moment it has
+// the gate; this also has to outlast the wait for that gate, or a slow start of
+// another crew discards a finished build. It fits two others that use up their
+// limit and then the whole limit of this one. It is separate so a slow engine
+// never eats the database's budget.
+var provisionRetainBudget = 3 * dockerprovider.ImageReferencePreserveTimeout
 
 func (h *ProvisioningHandler) publishProvisionResult(crewID, workspaceID string, expected provisionDefinition, result *devcontainer.ProvisionResult) (string, error) {
 	retainCtx, cancelRetain := context.WithTimeout(context.Background(), provisionRetainBudget)

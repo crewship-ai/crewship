@@ -1,0 +1,1 @@
+- **An artifact made private again can be shared again.** **Share** is offered also for the version already marked as shared, and the confirmation says that the artifact stops being private.

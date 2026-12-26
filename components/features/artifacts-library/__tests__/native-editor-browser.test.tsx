@@ -16,7 +16,7 @@ vi.mock("@/lib/mooring/native-document-client", async original => ({ ...await or
 vi.mock("@/components/features/pages/native-craft-editor-host", () => ({ NativeCraftEditorHost: () => <div>host</div> }))
 vi.mock("@/components/features/pages/file-craft-editor-host", () => ({ FileCraftEditorHost: () => <div>file host</div> }))
 vi.mock("@/components/features/pages/native-craft-preview", () => ({ NativeCraftPreview: () => <div>preview</div> }))
-vi.mock("@/components/features/pages/native-craft-reader-history", () => ({ NativeCraftReaderHistory: () => <div>reader history</div> }))
+vi.mock("@/components/features/pages/native-craft-reader-history", () => ({ NativeCraftReaderHistory: ({ mayRestore }: { mayRestore?: boolean }) => <div>{mayRestore ? "author history" : "reader history"}</div> }))
 
 const SAYS = /open in Chrome or Edge on a computer/
 const kept = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "credentialless")!
@@ -30,11 +30,12 @@ it.each(["wordcraft", "gridcraft"])("says where %s opens, shows its picture and 
   render(<ArtifactNativeEditor workspaceId="w" pageId="p" fallback={null} onStatus={onStatus} />)
   expect((await screen.findByRole("alert")).textContent).toMatch(SAYS)
   expect(screen.getByTestId("picture").textContent).toBe("@p")
+  expect(screen.getByText("author history")).toBeTruthy()
   expect(screen.queryByText("host")).toBeNull()
   expect(m.early).not.toHaveBeenCalled()
   expect(m.client).not.toHaveBeenCalled()
   await waitFor(() => expect(onStatus).toHaveBeenLastCalledWith(expect.objectContaining({ ready: false, dirty: false })))
-  expect(Boolean(screen.queryByRole("button", { name: "Download as Excel file" }))).toBe(application === "gridcraft")
+  expect(screen.getAllByRole("button").map(button => button.textContent)).toEqual([application === "gridcraft" ? "Download as Excel file" : "Download as Word file"])
 })
 
 it("does not wait for an editor that is being prepared, and offers the Sheet's file once the server is ready", async () => {
@@ -69,8 +70,8 @@ it("over plain http names https first, which every browser needs", async () => {
   } finally { vi.unstubAllGlobals() }
 })
 
-it("says it to a person who may only look, without a download the server would refuse", async () => {
-  answer({ can_edit: false, enabled: false, application: "gridcraft" })
+it.each(["wordcraft", "gridcraft"])("says it to a person who may only look at %s, without a download the server would refuse", async application => {
+  answer({ can_edit: false, enabled: false, application })
   render(<ArtifactNativeEditor workspaceId="w" pageId="p" fallback={null} />)
   expect((await screen.findByRole("alert")).textContent).toMatch(SAYS)
   expect(screen.queryByText("preview")).toBeNull()
@@ -94,6 +95,30 @@ it("gives the Sheet as a file over a connection of its own, and says when the se
   fireEvent.click(button)
   expect(await screen.findByText("This workbook is too large to download as .xlsx.")).toBeTruthy()
   expect(client.close).toHaveBeenCalledTimes(2)
+})
+
+it("gives Word as a file, says what it lacks, and says when the server refuses", async () => {
+  const session = "b".repeat(64)
+  const files = [
+    () => new Response("PK", { headers: { "X-Craft-Version": "4", "Content-Disposition": 'attachment; filename="Plan.docx"', "X-Craft-Import-Loss": "table-changes" } }),
+    () => new Response("{}", { status: 403 }),
+  ]
+  m.fetch.mockImplementation((url: string) => Promise.resolve(
+    url.includes("/craft/sessions") ? new Response(JSON.stringify({ session_token: session }), { status: 201 })
+      : url.includes("/export.docx") ? files.shift()!()
+        : new Response(JSON.stringify({ enabled: true, preview_enabled: true, applications: { wordcraft: "open", gridcraft: "open" }, can_edit: true, application: "wordcraft" }))))
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:plan")
+  const saved: string[] = []
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { saved.push(this.download) })
+  render(<ArtifactNativeEditor workspaceId="w" pageId="p" fallback={null} />)
+  const button = await screen.findByRole("button", { name: "Download as Word file" })
+  fireEvent.click(button)
+  expect((await screen.findByText(/^Downloaded version 4 as \.docx\./)).textContent).toMatch(/Tracked changes that insert, delete or merge table rows/)
+  expect(saved).toEqual(["Plan.docx"])
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.click(button)
+  expect(await screen.findByText("You can no longer read this document, so it cannot be downloaded.")).toBeTruthy()
+  expect(saved).toHaveLength(1)
 })
 
 it("leaves a PDF to its own host", async () => {

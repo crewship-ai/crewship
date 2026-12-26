@@ -5,9 +5,12 @@ import type { NativeCraftHostStatus } from "@/components/features/pages/native-c
 
 let reportStatus: (status: NativeCraftHostStatus) => void = () => {}
 let editorProps: { toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown; onAvailability?: (state: string) => void } = {}
-vi.mock("@/components/features/artifacts-library/native-editor", () => ({
-  ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void; toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown; onAvailability?: (state: string) => void }) => { reportStatus = props.onStatus ?? (() => {}); editorProps = props; return <div data-testid="editor" /> },
-}))
+let editorOnScreen: boolean | undefined
+vi.mock("@/components/features/artifacts-library/native-editor", async () => {
+  const { useContext } = await import("react"), { DocumentOnScreen } = await import("../../open-document")
+  return {
+  ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void; toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown; onAvailability?: (state: string) => void }) => { editorOnScreen = useContext(DocumentOnScreen); reportStatus = props.onStatus ?? (() => {}); editorProps = props; return <div data-testid="editor" /> },
+} })
 vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: { id: "pg_1", name: "Quarterly plan" } }) }))
 const confirmLeave = vi.fn()
 vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: () => confirmLeave() }))
@@ -119,6 +122,18 @@ describe("SheetSidePanel", () => {
     expect(confirmLeave).toHaveBeenCalledTimes(leaves ? 0 : 2)
   })
 
+  it.each([true, false])("says that the person stayed when leaving the chat was asked about, also while the Sheet is hidden (leaves: %s)", async leaves => {
+    confirmLeave.mockResolvedValue(leaves)
+    const onStayed = vi.fn(), retry = vi.fn()
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} dirtyRef={{ current: false }} prepareLeaveRef={{ current: async () => false }} onStayed={onStayed} />)
+    act(() => reportStatus(status({ dirty: true })))
+    act(() => { navigationAllowed(retry) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(confirmLeave).toHaveBeenCalledOnce()
+    expect(onStayed).toHaveBeenCalledTimes(leaves ? 0 : 1)
+    expect(retry).toHaveBeenCalledTimes(leaves ? 1 : 0)
+  })
+
   it("asks first when something is unsaved, and keeps the Sheet on a no", async () => {
     confirmLeave.mockResolvedValue(false)
     const { onClose, dirtyRef } = renderPanel()
@@ -218,6 +233,13 @@ describe("SheetSidePanel", () => {
     expect(panel).toHaveAttribute("inert"); expect(panel).toHaveAttribute("aria-hidden", "true")
     expect(panel).not.toBeVisible(); expect(panel.className).toContain("pointer-events-none absolute inset-0")
     expect(document.activeElement).toBe(document.body)
+  })
+
+  it("tells its editor that it left the screen, also when another document covers it in the open panel", () => {
+    const panel = (hidden: boolean) => <SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={hidden} drawn expanded={false} onExpandedChange={() => {}} onClose={() => {}} />
+    const view = render(panel(false)); expect(editorOnScreen).toBe(true)
+    view.rerender(panel(true)); expect(editorOnScreen).toBe(false)
+    view.rerender(panel(false)); expect(editorOnScreen).toBe(true)
   })
 
   it("stays mounted but hidden while another pane is shown", () => {

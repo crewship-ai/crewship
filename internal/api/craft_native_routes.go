@@ -273,6 +273,9 @@ func (r *Router) registerCraftNativeRoutes() {
 	// The Sheet as an xlsx download: the document read's authority, audited (craft_native_export.go).
 	// openapi: responses 200,400,401,403,404,409,413,422,500,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/export.xlsx", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.exportXLSX)))))
+	// The Word document as a docx download, under the same rules (craft_native_word_export.go).
+	// openapi: responses 200,400,401,403,404,409,413,422,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/export.docx", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.exportDOCX)))))
 	// openapi: responses 200,400,401,403,409,413,422,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/save", roleSelf, d.saveSnapshot)
 	// openapi: responses 200,400,401,403,409,413,422,503,507

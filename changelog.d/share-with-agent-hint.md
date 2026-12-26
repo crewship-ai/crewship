@@ -1,0 +1,1 @@
+- **An agent that can't reach your document says how to let it in.** It tells you to open Share and give it Edit. **Allow agent edits** gives the same reason for a document you own and opens Share from the chat.

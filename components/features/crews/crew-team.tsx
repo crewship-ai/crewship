@@ -43,10 +43,12 @@ export interface CrewTeamProps {
   hireLimit: number | null
   leadName?: string | null
   onSelectAgent: (slug: string) => void
-  onNewAgent: () => void
-  onHire: () => void
-  onApprove: (agent: AgentSummary) => void
-  onRehire: (agent: AgentSummary) => void
+  /** Absent for a reader who may not add an agent to this crew: no button. */
+  onNewAgent?: () => void
+  /** Hire, Approve and Rehire are absent for a reader who may not hire: no buttons. */
+  onHire?: () => void
+  onApprove?: (agent: AgentSummary) => void
+  onRehire?: (agent: AgentSummary) => void
   /**
    * Give a live hire more time (POST /agents/{id}/rehire on a live agent
    * extends it). Absent for a reader who may not hire: no button.
@@ -100,7 +102,7 @@ export function CrewTeam({
         title="Agents"
         concept="crews"
         count={permanent.length}
-        action={<Button size="sm" onClick={onNewAgent}><Plus className="size-3.5" aria-hidden /> New agent</Button>}
+        action={onNewAgent && <Button size="sm" onClick={onNewAgent}><Plus className="size-3.5" aria-hidden /> New agent</Button>}
       >
         {permanent.length === 0 ? (
           <CrNote>No agents yet. The first agent you add becomes the lead.</CrNote>
@@ -164,13 +166,13 @@ export function CrewTeam({
         title={`Temporary hires · ${inUse}${hireLimit != null ? ` of ${hireLimit}` : ""} in use`}
         concept="crews"
         icon={Clock}
-        action={<Button variant="outline" size="sm" onClick={onHire} disabled={autonomy === "strict"}><Clock className="size-3.5" aria-hidden /> Hire a temporary agent</Button>}
+        action={onHire && <Button variant="outline" size="sm" onClick={onHire} disabled={autonomy === "strict"}><Clock className="size-3.5" aria-hidden /> Hire a temporary agent</Button>}
         data-testid="crew-temporary-hires"
       >
         {temporary.length === 0 ? (
           <CrNote>
             No temporary agents. A lead can hire one for up to 24 hours; in this crew{auto ? ` (${auto})` : ""}{" "}
-            {autonomy === "guided" ? "you approve each hire in the Inbox" : autonomy === "strict" ? "hires are not allowed" : "it happens on its own and you are told"}.
+            {autonomy === "guided" ? (onApprove ? "you approve each hire in the Inbox" : "an owner, admin or manager approves each hire") : autonomy === "strict" ? "hires are not allowed" : "it happens on its own and you are told"}.
           </CrNote>
         ) : temporary.map((a) => {
           const state = hireState(a)
@@ -192,10 +194,10 @@ export function CrewTeam({
                 state === "pending" ? (
                   <>
                     <Button asChild variant="ghost" size="sm"><Link href={entityHref({ kind: "inbox", agentSlug: a.slug })}>Review in Inbox</Link></Button>
-                    <Button size="sm" disabled={busyAgentId === a.id} onClick={() => onApprove(a)}>Approve</Button>
+                    {onApprove && <Button size="sm" disabled={busyAgentId === a.id} onClick={() => onApprove(a)}>Approve</Button>}
                   </>
                 ) : state === "expired" ? (
-                  <Button variant="outline" size="sm" onClick={() => onRehire(a)}><RotateCcw className="size-3.5" aria-hidden /> Rehire</Button>
+                  onRehire && <Button variant="outline" size="sm" onClick={() => onRehire(a)}><RotateCcw className="size-3.5" aria-hidden /> Rehire</Button>
                 ) : onExtend || onRelease ? (
                   <>
                     {onRelease && <Button variant="ghost" size="sm" disabled={busyAgentId === a.id} onClick={() => onRelease(a)}>Release now</Button>}

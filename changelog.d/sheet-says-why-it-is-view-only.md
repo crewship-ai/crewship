@@ -1,0 +1,1 @@
+- **A Sheet that opens only to view says why.** Beside its chat, it now tells you that you may only view it, that an administrator turned off editing Sheets, or that this version of Crewship can't edit it there. It offers to try again only when that can help.

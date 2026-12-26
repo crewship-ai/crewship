@@ -89,7 +89,7 @@ it.each([0, 200, 408, 502])("checks what readers see after an unconfirmed share 
   expect(client.getQueryState(["pages", "w"])?.isInvalidated).toBe(true)
   expect(api.share).toHaveBeenCalledTimes(1)
   if (status === 200) {
-    expect(api.fetch).toHaveBeenCalledTimes(1)
+    expect(api.fetch.mock.calls.filter(call => String(call[0]).includes("/artifact"))).toHaveLength(1)
     await expect(api.share.mock.results[0].value).rejects.toMatchObject({ status: 200, code: "invalid" })
   }
 })
@@ -104,4 +104,11 @@ it("keeps a definite conflict for review without refreshing the snapshot", async
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
   expect(await screen.findByRole("alert")).toHaveTextContent("Nothing was shared")
   expect(client.getQueryState(open)?.isInvalidated).toBe(false)
+})
+
+it("offers the version already marked as shared again while the artifact is private, and says nobody else opens it", async () => {
+  api.fetch.mockImplementation(async () => Response.json({ private_audience: true }))
+  mount({ latest: 5, shared: 5, shown: 5 })
+  expect(await screen.findByRole("button", { name: "Share v5…" })).toBeInTheDocument()
+  expect(screen.getByText("v5 is marked as shared, but the artifact is private, so readers can’t open it.")).toBeInTheDocument()
 })

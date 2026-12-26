@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -100,7 +101,7 @@ func (m *craftNativeHTTP) issue(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 403, "native Craft access denied")
 		return
 	}
-	canWrite := false
+	canWrite, readOnly := false, ""
 	if body.ChatID != "" && source.Kind == AuthKindSession && proof.privateRead && proof.application == craftapps.Sheet && m.agents != nil {
 		if app, ok := m.agents.documents.application(proof.application); ok && app.Store.Format == mooring.NativeFormatWorkbook {
 			linked, linkErr := craftRealtimeChatLinked(ctx, tx, scope, body.ChatID, source.UserID)
@@ -113,7 +114,9 @@ func (m *craftNativeHTTP) issue(w http.ResponseWriter, r *http.Request) {
 				entry.realtimeDeadline = now + 24*time.Hour
 				// The results are looked at below, after the transaction.
 				_, writeErr := m.checkEntry(context.WithValue(ctx, sheetCalculationBypassKey{}, true), tx, entry, true)
-				canWrite = !app.ChatSheetPreviewOnly && writeErr == nil && craftNativePersonalSpace(proof.record, source.UserID) && m.apps.in(tx).allows(ctx, entry.application, craftapps.OpStartEdit)
+				readOnly = craftSheetReadOnlyReason(app.ChatSheetPreviewOnly, writeErr,
+					craftNativePersonalSpace(proof.record, source.UserID), m.apps.in(tx).allows(ctx, entry.application, craftapps.OpStartEdit))
+				canWrite = readOnly == ""
 				entry.realtimeWrite, entry.realtimeRestore = canWrite, canWrite
 			}
 		}
@@ -123,8 +126,15 @@ func (m *craftNativeHTTP) issue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A chat session takes no edit lease, so its Sheet is checked here.
-	if canWrite && m.recalculations.gate(r.Context(), scope, sheetPersonOf(entry)) != nil {
-		canWrite, entry.realtimeWrite = false, false
+	if canWrite {
+		if err := m.recalculations.gate(r.Context(), scope, sheetPersonOf(entry)); err != nil {
+			canWrite, entry.realtimeWrite = false, false
+			readOnly = craftSheetReadOnlyUnconfirmed
+			var waits *sheetNotCalculated
+			if errors.As(err, &waits) {
+				readOnly = craftSheetReadOnlyResults
+			}
+		}
 	}
 	m.mu.Lock()
 	for hash, old := range m.sessionsByHash {
@@ -150,7 +160,7 @@ func (m *craftNativeHTTP) issue(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	out := craftNativeSessionResponse{
 		SessionToken: token, SessionID: id, ApplicationID: proof.application, PageID: scope.ArtifactID,
-		RealtimeSheet: entry.chatID != "", CanWrite: canWrite,
+		RealtimeSheet: entry.chatID != "", CanWrite: canWrite, ReadOnlyReason: readOnly,
 	}
 	if canWrite {
 		out.Generation = craftRealtimeGeneration
@@ -170,6 +180,32 @@ type craftNativeSessionResponse struct {
 	RealtimeSheet bool   `json:"realtime_sheet"`
 	CanWrite      bool   `json:"can_write"`
 	Generation    string `json:"generation,omitempty"`
+	// ReadOnlyReason says why a Sheet opened beside its chat takes no changes.
+	ReadOnlyReason string `json:"read_only_reason,omitempty"`
+}
+
+// Why a chat's Sheet opens only to view. The first two can pass: opening it
+// again may allow editing. The others hold until somebody changes them.
+const (
+	craftSheetReadOnlyResults     = "results"      // its formula results have to be there first
+	craftSheetReadOnlyUnconfirmed = "unconfirmed"  // the server could not tell now
+	craftSheetReadOnlyPreview     = "preview_only" // this release shows it only
+	craftSheetReadOnlyAppOff      = "app_off"      // the administrator turned editing off
+	craftSheetReadOnlyAccess      = "no_access"    // the person may view it, not change it
+)
+
+func craftSheetReadOnlyReason(preview bool, write error, personal, appOn bool) string {
+	switch {
+	case preview:
+		return craftSheetReadOnlyPreview
+	case write != nil && !errors.Is(write, errCraftNativeAccess):
+		return craftSheetReadOnlyUnconfirmed
+	case write != nil || !personal:
+		return craftSheetReadOnlyAccess
+	case !appOn:
+		return craftSheetReadOnlyAppOff
+	}
+	return ""
 }
 
 func craftRealtimeChatLinked(ctx context.Context, tx *sql.Tx, scope mooring.EditLeaseScope, chat, user string) (bool, error) {

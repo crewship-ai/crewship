@@ -326,7 +326,9 @@ describe('leaving a realtime Sheet before editing has started',()=>{
  })
  it('asks and stays when something was typed and editing does not start',async()=>{
   await starting();act(()=>sheet().onEditAttempt('key'));const press=back()
-  await advance(15_000)
+  await advance(9_000);expect(m.confirmLeave).not.toHaveBeenCalled();expect(press.left()).toBe(false)
+  // GridCraft throws them away after 10 s; the person is asked then, not at the end of the whole wait.
+  act(()=>sheet().onHeldInputDropped('timeout'));await advance(500)
   expect(m.confirmLeave).toHaveBeenCalledOnce();expect(press.left()).toBe(false);expect(frame()).not.toBeNull()
  })
  it('asks when the Sheet threw the keys away because it was locked before they went in',async()=>{
@@ -336,9 +338,10 @@ describe('leaving a realtime Sheet before editing has started',()=>{
   await settle(()=>m.confirmLeave.mock.calls.length>0,400)
   expect(m.confirmLeave).toHaveBeenCalledOnce();expect(press.left()).toBe(false)
  })
- it('the person chose to stay, then editing starts: they can go on editing and the key is kept',async()=>{
+ it('the person chose to stay, then editing starts: they can go on editing',async()=>{
   const start=await starting();act(()=>sheet().onEditAttempt('key'));const press=back()
-  await advance(5_000)
+  // GridCraft gives the keys up after 10 s; the person is asked then and stays.
+  await advance(10_000);act(()=>sheet().onHeldInputDropped('timeout'));await advance(500)
   expect(m.confirmLeave).toHaveBeenCalledOnce();expect(press.left()).toBe(false)
   start();await settle(writing);await advance(60)
   editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'))
@@ -429,6 +432,13 @@ describe('leaving a realtime Sheet before editing has started',()=>{
    await advance(120_000);expect(note()).toHaveTextContent(TEXT);expect(document.activeElement).toBe(frame())
    act(()=>sheet().onChanged('doc:3','doc'));expect(note()).toHaveTextContent('')
   })
+  it('does not come back when editing starts again after the Sheet was locked',async()=>{
+   await stays(()=>frame()!.focus());expect(note()).toHaveTextContent(TEXT)
+   act(()=>{window.dispatchEvent(new Event('offline'))});await advance(1_000)
+   expect(statuses.at(-1)?.editing).toBe(false);expect(note()).toHaveTextContent('')
+   server.stall.delete('save');act(()=>{window.dispatchEvent(new Event('online'))})
+   await settle(()=>statuses.at(-1)?.editing===true,900);expect(statuses.at(-1)?.editing).toBe(true);expect(note()).toHaveTextContent('')
+  })
   it('says nothing to somebody who was not in the Sheet',async()=>{
    await stays(()=>{const field=document.body.appendChild(document.createElement('input'));field.focus()})
    expect(document.activeElement).not.toBe(frame());expect(note()).toHaveTextContent('')
@@ -479,6 +489,16 @@ describe('leaving a realtime Sheet before editing has started',()=>{
   expect(statuses.at(-1)).toMatchObject({version:'2',editing:true})
   expect(document.querySelector('[data-take-over-notice="dropped"]')).not.toBeNull()
  })
+ it.each([['typed','x',true],['pressed Tab','Tab',false]] as const)('says so also when it was %s after the old frame went and before the new one stood',async(_,key,told)=>{
+  const server=await calculating();act(()=>document.querySelector('iframe')!.focus())
+  // The new admission takes a moment, as over a network.
+  const inner=m.server;let admit!:()=>void;const admitted=new Promise<void>(resolve=>{admit=resolve})
+  m.server=async(input,init)=>{if(route(String(input),init.method)==='sessions')await admitted;return inner(input,init)}
+  server.done();await settle(()=>!document.querySelector('iframe'),900);expect(document.querySelector('iframe')).toBeNull()
+  fireEvent.keyDown(document.body,{key});admit()
+  await settle(()=>statuses.at(-1)?.version==='2'&&statuses.at(-1)?.editing===true,900);expect(statuses.at(-1)).toMatchObject({version:'2',editing:true})
+  expect(Boolean(document.querySelector('[data-take-over-notice="dropped"]'))).toBe(told)
+ })
  it('opens the calculated version also when the first question about the results got no answer',async()=>{
   const now=await calculating('unanswered');now.done()
   await settle(()=>statuses.at(-1)?.version==='2'&&statuses.at(-1)?.editing===true,900)
@@ -499,6 +519,65 @@ describe('leaving a realtime Sheet before editing has started',()=>{
   m.server=real;fireEvent.click(screen.getByRole('button',{name:'Try again'}))
   await settle(()=>statuses.at(-1)?.editing===true,900)
   expect(statuses.at(-1)?.editing).toBe(true);expect(barText()).not.toContain('only to view')
+ })
+ it.each([['no_access','You can view this Sheet here but not edit it.'],['app_off','An administrator turned off editing Sheets.'],['preview_only','can show a Sheet beside a chat, but not edit it']])('says why a Sheet is only to view (%s): no second opening, no Try again, no question on leaving',async(reason,text)=>{
+  const real=m.server;let opened=0
+  m.server=async(input,init)=>{const name=route(String(input),init.method);if(name==='sessions'){opened++;return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p',realtime_sheet:true,can_write:false,read_only_reason:reason},201)}return name==='lease'?json(readingLease()):real(input,init)}
+  m.confirmLeave.mockResolvedValue(false)
+  render(<DocumentLeaveGuard>{guard=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" leaveRef={guard.leaveRef} onStatus={status=>{statuses.push(status);guard.onStatus(status)}}/>}</DocumentLeaveGuard>)
+  await settle(()=>barText().includes(text));await advance(10_000)
+  expect(barText()).toContain(text);expect(opened).toBe(1);expect(screen.queryByRole('button',{name:'Try again'})).toBeNull()
+  act(()=>sheet().onEditAttempt('key'));const press=back();await advance(100)
+  expect(press.left()).toBe(true);expect(m.confirmLeave).not.toHaveBeenCalled()
+ })
+ it('can be edited once the person gets the right: after coming back to the window, without loading the Sheet again before',async()=>{
+  const real=m.server;let may=false,asked=0,light=0
+  m.server=async(input,init)=>{const name=route(String(input),init.method);if(String(input).includes('/craft/availability')){light++;return json({can_edit:may})}if(name==='sessions'){asked++;if(!may)return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p',realtime_sheet:true,can_write:false,read_only_reason:'no_access'},201)}return name==='lease'&&!may?json(readingLease()):real(input,init)}
+  show();await settle(()=>barText().includes('here but not edit it'));await advance(10_000)
+  const frames=m.port.mock.calls.length;expect(asked).toBe(1)
+  act(()=>{window.dispatchEvent(new Event('focus'))});act(()=>{window.dispatchEvent(new Event('focus'))});await advance(500)
+  expect(light).toBe(1);expect(asked).toBe(1);expect(m.port.mock.calls.length).toBe(frames);expect(barText()).toContain('here but not edit it')
+  await advance(120_000);expect(light).toBe(1) // Nobody came back, nothing asks.
+  may=true;act(()=>{window.dispatchEvent(new Event('focus'))})
+  await settle(()=>statuses.at(-1)?.editing===true,900)
+  expect(statuses.at(-1)?.editing).toBe(true);expect(barText()).not.toContain('not edit it')
+ })
+ it('can be edited as soon as the server says that access changed, and a reader who gained nothing keeps the Sheet as it is',async()=>{
+  const real=m.server;let may=false,asked=0,light=0
+  m.server=async(input,init)=>{const name=route(String(input),init.method);if(String(input).includes('/craft/availability')){light++;return json({can_edit:may})}if(name==='sessions'){asked++;if(!may)return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p',realtime_sheet:true,can_write:false,read_only_reason:'no_access'},201)}return name==='lease'&&!may?json(readingLease()):real(input,init)}
+  const host=(accessChanged:number)=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" accessChanged={accessChanged} onStatus={status=>statuses.push(status)}/>
+  const view=render(host(3));await settle(()=>barText().includes('here but not edit it'));expect(asked).toBe(1)
+  const frames=m.port.mock.calls.length;view.rerender(host(4));await advance(500)
+  expect(light).toBe(1);expect(asked).toBe(1);expect(m.port.mock.calls.length).toBe(frames)
+  may=true;view.rerender(host(5));await settle(()=>statuses.at(-1)?.editing===true,900)
+  expect(statuses.at(-1)?.editing).toBe(true)
+ })
+ /** Somebody who comes back to the window twenty times beside a Sheet they may not change here; answers how many admissions that took. */
+ async function comesBack(right:boolean){
+  const real=m.server;let admissions=0
+  m.server=async(input,init)=>{const name=route(String(input),init.method);if(String(input).includes('/craft/availability'))return json({can_edit:right});if(name==='sessions'){admissions++;return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p',realtime_sheet:true,can_write:false,read_only_reason:'no_access'},201)}return name==='lease'?json(readingLease()):real(input,init)}
+  const host=(accessChanged:number)=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" accessChanged={accessChanged} onStatus={status=>statuses.push(status)}/>
+  const view=render(host(0));await settle(()=>barText().includes('here but not edit it'));expect(admissions).toBe(1)
+  const returns=async()=>{for(let i=0;i<20;i++){await advance(11_000);act(()=>{window.dispatchEvent(new Event('focus'))});await advance(200)}return admissions-1}
+  return {returns,changes:async()=>{view.rerender(host(1));await advance(500);return admissions-1}}
+ }
+ it('takes no admission for a reader who comes back to the window twenty times',async()=>{
+  const reader=await comesBack(false);expect(await reader.returns()).toBe(0);expect(await reader.changes()).toBe(0)
+ })
+ it('tries a right this Sheet cannot use once, and again only after access changed',async()=>{
+  const holder=await comesBack(true);expect(await holder.returns()).toBe(1);expect(await holder.changes()).toBe(2);expect(await holder.returns()).toBe(2)
+ })
+ it('asks at once whether an unconfirmed save landed when the live connection is back',async()=>{
+  const real=m.server;let down=false,asks=0
+  m.server=async(input,init)=>{const url=String(input);if(url.includes('document/reconcile'))asks++;if(down&&route(url,init.method)==='save')throw TypeError('Failed to fetch');return real(input,init)}
+  const host=(reconnected:number)=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" reconnected={reconnected} onStatus={status=>statuses.push(status)}/>
+  const view=render(host(0));await settle(()=>Boolean(m.port.mock.results.length)&&writing()&&contentVisible());await advance(1_000)
+  down=true;editorTouched=["'L'!B2"];act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  // Past the first pauses: the next question by itself is half a minute away.
+  for(let i=0;i<400&&asks<2;i++)await advance(250)
+  await advance(1_000);expect(asks).toBe(2);expect(statuses.at(-1)?.phase).toBe('uncertain')
+  down=false;view.rerender(host(1));await advance(250)
+  expect(asks).toBe(3)
  })
  it('says what to do when nobody answers, and Try again opens the calculated version',async()=>{
   const now=await calculating('unanswered');await advance(60_000)

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { editorBrowserRequirement } from "@/lib/mooring/editor-browser"
 import { createNativeDocumentClient, NativeExportError } from "@/lib/mooring/native-document-client"
+import { downloadWord, saveWordDownload, wordDownloadedText, wordDownloadRefusal, WORD_DOWNLOAD_PREPARING } from "@/lib/word-download"
 import { ContentPreview } from "./content-preview"
 
 function refusal(cause: unknown): string {
@@ -18,8 +19,7 @@ function refusal(cause: unknown): string {
 
 /**
  * Stands where the Word or Sheet editor would be in a browser that can't run it (Firefox, Safari). It says where the
- * document opens, shows the prepared picture of its beginning, and gives a Sheet as a file. Word has no download
- * outside the chat it came from.
+ * document opens, shows the prepared picture of its beginning, and gives the last saved version as a file.
  */
 export function EditorBrowserNotice({ workspaceId, pageId, application, mayDownload, revision, onStatus }: {
   workspaceId: string; pageId: string; application?: string
@@ -63,11 +63,31 @@ export function EditorBrowserNotice({ workspaceId, pageId, application, mayDownl
       if (!signal.aborted) setBusy(false)
     }
   }
+  const downloadDocument = async () => {
+    const signal = lifetime.current?.signal
+    if (busy || !signal) return
+    setBusy(true)
+    setNote({ alert: false, text: WORD_DOWNLOAD_PREPARING })
+    try {
+      const file = await downloadWord({ workspaceId, pageId, signal })
+      if (signal.aborted) return
+      saveWordDownload(file)
+      setNote({ alert: false, text: wordDownloadedText(file) })
+    } catch (cause) {
+      if (!signal.aborted) setNote({ alert: true, text: wordDownloadRefusal(cause) })
+    } finally {
+      if (!signal.aborted) setBusy(false)
+    }
+  }
   const sheet = application === "gridcraft"
+  const word = application === "wordcraft"
   return <div data-testid="editor-browser-notice" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
     <p role="alert" className="text-sm">{editorBrowserRequirement()}</p>
     {sheet && mayDownload && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void download()} className="self-start coarse:min-h-[44px]">
       <Download className="size-4" aria-hidden />Download as Excel file
+    </Button>}
+    {word && mayDownload && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void downloadDocument()} className="self-start coarse:min-h-[44px]">
+      <Download className="size-4" aria-hidden />Download as Word file
     </Button>}
     {note && <p role={note.alert ? "alert" : "status"} className="text-sm text-muted-foreground">{note.text}</p>}
     <ContentPreview workspaceId={workspaceId} pageRef={`@${pageId}`} revision={revision} waiting={null}

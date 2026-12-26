@@ -62,7 +62,7 @@ it.each([new Error("network down"), "network down"])("reports active failures %#
 })
 
 it("keeps conservative completeness flags when response fields are missing", async () => {
-  api.mockResolvedValue(json({}))
+  api.mockResolvedValue(json({ chains: [], automations: [] }))
   const { result } = renderHook(() => useLists("space & slash/"))
   await waitFor(() => expect(result.current.chains.loading).toBe(false))
   await waitFor(() => expect(result.current.rules.loading).toBe(false))

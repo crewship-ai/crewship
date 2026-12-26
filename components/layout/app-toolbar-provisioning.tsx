@@ -16,7 +16,9 @@ import {
   type ProvisionStepState,
   type ProvisioningCrewState,
 } from "@/hooks/use-provisioning-status"
+import { useAbilities } from "@/hooks/use-abilities"
 import { apiFetch } from "@/lib/api-fetch"
+import { isManagerTier } from "@/lib/permissions/tiers"
 
 // Provisioning UI extracted from app-toolbar.tsx — the badge popover
 // driving Build now / Retry / Restart agents from the global toolbar,
@@ -59,6 +61,7 @@ export function ProvisioningPanel({
   onNavigate: () => void
 }) {
   const unhealthy = provisioningNeedingAttention(provisioning)
+  const canBuild = isManagerTier(useAbilities().role)
   return (
     <>
       <div className="px-3 py-2 border-b text-xs font-semibold flex items-center gap-2">
@@ -77,7 +80,9 @@ export function ProvisioningPanel({
         ))}
       </ul>
       <div className="px-3 py-2 border-t bg-muted/30 text-[10px] text-muted-foreground">
-        Build button kicks off provisioning here — no need to open the crew.
+        {canBuild
+          ? "Build button kicks off provisioning here — no need to open the crew."
+          : "A workspace owner, admin or manager can build an image or restart its agents."}
       </div>
     </>
   )
@@ -165,6 +170,8 @@ function ProvisioningRow({
   onNavigate: () => void
   onAcknowledge?: () => void
 }) {
+  // Build, Retry and Restart agents all ask the server for the same role.
+  const canBuild = isManagerTier(useAbilities().role)
   const [busy, setBusy] = useState(false)
   const scopeRef = useRef<AbortController | null>(null)
   useEffect(() => {
@@ -295,7 +302,7 @@ function ProvisioningRow({
         </div>
       )}
 
-      {(crew.status === "needs_provision" || crew.status === "failed" || isPendingRestart) && (
+      {canBuild && (crew.status === "needs_provision" || crew.status === "failed" || isPendingRestart) && (
         <div className="flex justify-end mt-2">
           <button
             type="button"
