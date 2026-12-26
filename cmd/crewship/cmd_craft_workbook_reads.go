@@ -65,7 +65,7 @@ func craftExportWorkbook(cmd *cobra.Command, args []string) error {
 	if ext != ".xlsx" && ext != ".xlsm" {
 		return apiValidation("--output requires an .xlsx or .xlsm file")
 	}
-	r, version, err := craftDownload(cmd, args[0], "export.xlsx", "workbook")
+	r, version, err := craftDownload(cmd, args[0], "/api/v1/pages/"+pagePathEscape(args[0])+"/craft/document/export.xlsx", "workbook")
 	if err != nil {
 		return err
 	}
@@ -111,7 +111,7 @@ func craftExportWord(cmd *cobra.Command, args []string) error {
 	if strings.ToLower(filepath.Ext(output)) != ".docx" {
 		return apiValidation("--output requires a .docx file")
 	}
-	r, version, err := craftDownload(cmd, args[0], "export.docx", "document")
+	r, version, err := craftDownload(cmd, args[0], "/api/v1/pages/"+pagePathEscape(args[0])+"/craft/document/export.docx", "document")
 	if err != nil {
 		return err
 	}
@@ -144,10 +144,10 @@ func craftExportWord(cmd *cobra.Command, args []string) error {
 	return f.Machine(map[string]any{"version": saved, "import_loss": loss, "format": "docx", "bytes": n})
 }
 
-// craftDownload asks for one export of a Craft document under a read-only session.
+// craftDownload asks path for one export of a Craft document under a read-only session.
+// The caller spells the whole path out, so the route contract test can check it.
 // It returns the answer with its body open and the version asked for ("" is the latest).
-func craftDownload(cmd *cobra.Command, page, endpoint, what string) (*http.Response, string, error) {
-	path := "/api/v1/pages/" + pagePathEscape(page) + "/craft/document/" + endpoint
+func craftDownload(cmd *cobra.Command, page, path, what string) (*http.Response, string, error) {
 	version, _ := cmd.Flags().GetString("version")
 	if cmd.Flags().Changed("version") {
 		if !craftPositiveVersion(version) {
