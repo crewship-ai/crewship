@@ -144,13 +144,40 @@ describe("RoomSend (N3, N4)", () => {
   it("makes a public channel with agents, and a private channel with its members and no agents (N4)", async () => {
     const request = vi.fn(async (_w: string, path: string, _body?: unknown) => (path === "conversations" ? { id: "c" } : {}))
     await new RoomSend(request as never).send("w", { kind: "channel", name: "launch", visibility: "public", agentIds: ["a1"] }, "")
-    expect(request.mock.calls[0][2]).toEqual({ title: "launch", kind: "channel", member_ids: [] })
+    expect(request.mock.calls[0][2]).toEqual({ title: "launch", kind: "channel", member_ids: [], client_id: expect.any(String) })
     expect(request.mock.calls[1][1]).toBe("conversations/c/agents")
     expect(request).toHaveBeenCalledTimes(2)
 
     request.mockClear()
     await new RoomSend(request as never).send("w", { kind: "channel", name: " board ", visibility: "private", agentIds: ["a1"], memberIds: ["u2", "u3"] }, "hello")
-    expect(request.mock.calls[0][2]).toEqual({ title: "board", kind: "channel", visibility: "private", member_ids: ["u2", "u3"] })
+    expect(request.mock.calls[0][2]).toEqual({ title: "board", kind: "channel", visibility: "private", member_ids: ["u2", "u3"], client_id: expect.any(String) })
     expect(request.mock.calls.some((c) => String(c[1]).endsWith("/agents"))).toBe(false)
+  })
+
+  const base = { kind: "channel" as const, name: "launch", visibility: "public" as const, agentIds: ["a1"] }
+  it.each([
+    ["visibility", base, { ...base, visibility: "private" as const, agentIds: [], memberIds: [] }],
+    ["name", base, { ...base, name: "board" }],
+    ["agents", base, { ...base, agentIds: [] }],
+    ["members", { ...base, visibility: "private" as const, memberIds: ["u2"] }, { ...base, visibility: "private" as const, memberIds: ["u3"] }],
+    ["kind", base, { kind: "group" as const, title: "Dana", memberIds: ["u2"] }],
+    ["group members", { kind: "group" as const, title: "Dana", memberIds: ["u2"] }, { kind: "group" as const, title: "Eli", memberIds: ["u3"] }],
+    ["person", { kind: "person" as const, userId: "u2" }, { kind: "person" as const, userId: "u3" }],
+  ])("a changed %s after a failed first message goes to a room of its own", async (_what, first, second) => {
+    let rooms = 0
+    let failed = false
+    const request = vi.fn(async (_w: string, path: string, _body?: unknown) => {
+      if (path === "conversations" || path === "conversations/direct") return { id: `room-${++rooms}` }
+      if (path.endsWith("/messages") && !failed) { failed = true; throw new Error("connection lost") }
+      return {}
+    })
+    const rs = new RoomSend(request as never)
+    await expect(rs.send("w", first, "hi")).rejects.toThrow()
+    const key = rs.requestKey
+    await expect(rs.send("w", second, "hi")).resolves.toEqual({ roomId: "room-2", sentMessage: true })
+    expect(rs.requestKey).not.toBe(key)
+    const sent = request.mock.calls.filter((c) => String(c[1]).endsWith("/messages"))
+    expect(sent.map((c) => c[1])).toEqual(["conversations/room-1/messages", "conversations/room-2/messages"])
+    expect((sent[1][2] as { client_id: string }).client_id).toBe(rs.requestKey)
   })
 })

@@ -1898,7 +1898,7 @@ the chat socket: the send runs with the person's authority, not the token's scop
 
 `client_message_id` (1–128 ASCII letters, digits or `.` `_` `:` `-`; the key
 itself when omitted) is the message's own id, as on the socket. The server
-accepts it at most once per chat and sender and remembers it for seven days:
+accepts it at most once per chat and sender and remembers it for at least 30 days:
 a repeat whose send was already accepted answers the original with
 `"duplicate": true` (`200 sent` with its `message_id`, `202 queued` with its
 `item_id`, or `409 queued_removed`) and sends nothing; one whose original is

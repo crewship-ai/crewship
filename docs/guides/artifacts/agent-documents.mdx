@@ -39,7 +39,7 @@ See [Let an agent work with your document](/guides/artifacts/sharing-and-access#
 
 | Document | Reads | Changes |
 | --- | --- | --- |
-| **Word** (`.docx`) | Paragraphs, headings and their formatting | Replaces text, rewrites and adds paragraphs, sets styles, text formatting, lists and page starts, adds tables |
+| **Word** (`.docx`) | Paragraphs, headings, tables and their formatting | Replaces text, fills in a template in one step, rewrites, adds and deletes paragraphs, sets styles, text formatting, lists and page starts, adds and deletes tables, changes table cells, adds and deletes table rows, adds a header, footer or page number |
 | **Sheet** (`.xlsx`, `.xlsm`) | Cells, formulas and the list of sheets | Writes and clears cells and formulas, replaces text in a range, sets column width and row height. In `.xlsx` also adds a sheet or a chart |
 | **PDF** | Text, form fields, comments, bookmarks, signatures and measurements | Adds comments and highlights, fills in and adds form fields, rotates, moves, duplicates and numbers pages, adds bookmarks and measurements, marks text for redaction. Changes to the original content need your confirmation, see below |
 | **CAD** (`.dxf`) | Layers, objects, labels, units, distances and areas | Moves, copies, rotates, scales, mirrors, stretches and erases objects, draws lines, arcs, circles and text, changes labels, layers, dimensions and blocks |
@@ -48,6 +48,22 @@ See [Let an agent work with your document](/guides/artifacts/sharing-and-access#
 
 The server decides which tools a document offers. An agent that has no tool for
 your request should tell you so.
+
+### Tables, deletions and templates in Word
+
+- **Tables.** Ask for a new price, another row or a row less. The agent can make
+  all of these changes to one table in one version. New rows take the look of the
+  row next to them. Totals in a Word table don't recalculate, so ask the agent to
+  correct them too.
+- **Deleting.** The agent can delete paragraphs and whole tables, for example a
+  section that your contract doesn't need. It first has to quote the start of what
+  it is about to delete: the first and last paragraph, or the first cell of a
+  table. If that part also holds something the text doesn't show,
+  such as a picture or a bookmark, the agent has to confirm that it should go too.
+- **Templates.** Give the agent all the details in one message. It can replace up
+  to 100 different fields in one version when the replacements don't interfere
+  with one another. One step back then returns the previous version. The agent is
+  told about each field that it didn't find.
 
 ## When the agent has to ask you first
 
@@ -88,6 +104,9 @@ tells you what stood in the way.
 | **Any document:** the change can't be saved without losing part of it | Refused. The document stays as it is. |
 | **Word:** the original file has content that the editor can't keep | The agent can read it but not change it. |
 | **Word:** a paragraph holds an object or tracked changes | The agent can't rewrite that paragraph. |
+| **Word:** **Track Changes** is on | The agent can only add a table, a header, a footer or a page number. These aren't marked as tracked changes, and the agent is told to say so. Any other change is refused. To let the agent make it, turn **Track Changes** off. |
+| **Word:** a table cell holds a picture, several paragraphs or mixed formatting | The agent can't replace the whole cell. It can still replace a text in it. |
+| **Word:** a table has cells merged across rows | The agent can change its texts but not add or delete rows. |
 | **Sheet:** a sheet or the workbook is protected | What the protection locks stays locked. Only you can lift the protection, in the program that set it. |
 | **Sheet:** the workbook has a digital signature, or a signature on its macros | Refused, because Crewship can't check that the signature would stay valid. |
 | **Sheet:** some formulas have no result | The agent can read the Sheet but not change it. You can open it and choose **Edit anyway**. |

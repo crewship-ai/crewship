@@ -50,10 +50,11 @@ try {
       window.messages.push(event.data)
     })
     const files = [{ path: "styles.css", media_type: "text/css", content: "h1{color:rgb(1, 2, 3);background:url(/bg.png)}" }, { path: "script.js", media_type: "text/javascript", content: 'parent.postMessage("author-ran","*")' }]
-    window.show = selectMode => {
+    window.show = (selectMode, transform = html => html) => {
       document.querySelector("iframe")?.remove()
       const frame = document.createElement("iframe"); frame.sandbox = "allow-scripts"
-      frame.srcdoc = window.buildPreviewDocument(window.inlineProjectAssets(hostile, "index.html", files), { selectMode, screens: ["index.html", "next.html"], path: "index.html" })
+      const html = window.buildPreviewDocument(window.inlineProjectAssets(hostile, "index.html", files), { selectMode, screens: ["index.html", "next.html"], path: "index.html" })
+      frame.srcdoc = transform(html)
       document.body.append(frame); return frame.srcdoc
     }
     return window.show(false)
@@ -104,12 +105,16 @@ try {
   await page.waitForTimeout(500)
   assert.equal((await page.evaluate(() => [...window.messages, ...window.strays])).includes("author-ran"), false, "no author code ran")
   // The policy alone must hold too, should the cleaning ever miss something.
-  await page.evaluate(() => {
-    const clean = window.show(false)
-    const frame = document.querySelector("iframe")
-    frame.srcdoc = clean.replace("</body>", '<script>parent.postMessage("author-ran","*")</script><img src=x onerror="parent.postMessage(\'author-ran\',\'*\')"></body>')
+  // Prepare the probe before mounting the frame so two srcdoc navigations cannot race.
+  await page.evaluate(() => window.show(false, clean => clean.replace("</body>", '<script>parent.postMessage("author-ran","*")</script><img id="policy-probe" src=x onerror="parent.postMessage(\'author-ran\',\'*\')"></body>')))
+  await frame.locator("#title").waitFor()
+  // The frame's load event follows the image error. Queue a message behind any author messages.
+  await frame.locator("#policy-probe").evaluate(() => {
+    const done = () => parent.postMessage("policy-probe-complete", "*")
+    if (document.readyState === "complete") done()
+    else window.addEventListener("load", done, { once: true })
   })
-  await frame.locator("#title").waitFor(); await page.waitForTimeout(500)
+  await page.waitForFunction(() => window.messages.includes("policy-probe-complete"))
   assert.equal((await page.evaluate(() => [...window.messages, ...window.strays])).includes("author-ran"), false, "the document policy blocks author code by itself")
   assert.deepEqual(requests.filter(url => !["/", "/app.js", "/favicon.ico"].includes(url)), [], "nothing was requested")
   console.log(`${engine}: static preview is inert; links and element select work`)

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } fr
 import { History } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useSessionSafe } from "@/hooks/use-auth"
+import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { prepareDocumentEditorCode } from "@/hooks/use-editor-code-ahead"
 import { apiFetch } from "@/lib/api-fetch"
 import { verifyNativeReadLoss } from "@/lib/mooring/native-read-loss"
@@ -54,7 +55,7 @@ type State = "loading" | "enabled" | "preview" | "readonly" | "off" | "disabled"
  */
 export type NativeAvailability = Exclude<State, "off">
 
-export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, onSaved, onAvailability, placeLease, editorHidden, historyPresence, handBackRef, prepareLeaveRef, leaveRef, toolbar, historyHref, realtimeChatId, agentName, agentActive, fileName, revision, application, readFirst, openingText = true }: { workspaceId: string; pageId: string; fallback: ReactNode
+export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, onSaved, onAvailability, placeLease, editorHidden, historyPresence, handBackRef, prepareLeaveRef, leaveRef, toolbar, historyHref, realtimeChatId, agentName, fileName, revision, application, readFirst, openingText = true }: { workspaceId: string; pageId: string; fallback: ReactNode
   /** The file's own name (a chat attachment), shown by the editor when the stored document carries none. For a file application, the name of a download. */
   fileName?: string
   /** The document's Craft application as the library lists it: the availability answer leaves it out for a person with Comment. */
@@ -67,8 +68,6 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   revision?: string
   /** The chat's agent, as a realtime Sheet's conflict notice names it. */
   agentName?: string
-  /** A realtime Sheet: the chat's agent is running a turn that was given this Sheet. */
-  agentActive?: boolean
   /** The panel beside the chat: the host's compact bar renders into this element (see NativeCraftEditorHost). */
   toolbar?: HTMLElement | null
   realtimeChatId?: string
@@ -89,8 +88,8 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   prepareLeaveRef?: MutableRefObject<(() => Promise<boolean>) | null>
   /** Filled by the host with its leave routine, answering what leaving came to (saved, released, kept). */
   leaveRef?: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>
-  /** The server's availability answer (editor, preview, read-only…). */
-  onAvailability?: (state: NativeAvailability) => void }) {
+  /** The server's availability answer (editor, preview, read-only…), and why its editor can't open yet. */
+  onAvailability?: (state: NativeAvailability, wait?: CraftEditorWaitState) => void }) {
   const session = useSessionSafe()
   // Sheet and Word report a confirmed save as a new savedVersion in their status.
   const lastSaved = useRef<string | undefined>(undefined)
@@ -100,7 +99,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   }
   const humanId = session.status === "authenticated" ? session.data?.user?.id ?? null : null
   const scope = humanId ? JSON.stringify([humanId, workspaceId, pageId]) : null
-  const [availability, setAvailability] = useState<{ scope: string; state: State; app?: string; application?: string; wait?: CraftEditorWaitState; early?: EarlyOpen }>()
+  const [availability, setAvailability] = useState<{ scope: string; state: State; app?: string; application?: string; wait?: CraftEditorWaitState; early?: EarlyOpen; /** Access may have changed since: it opens nothing more. */ stale?: boolean }>()
   // The opening that ended, by its attempt: its surface never comes back over the editor.
   const [opened, setOpened] = useState<object>()
   const [noted, setNoted] = useState(false)
@@ -112,14 +111,31 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   waits.current = availability?.scope === scope && availability?.wait !== undefined
   const [attempt, setAttempt] = useState(0)
   const [answered, setAnswered] = useState(0)
+  // The question on its way, while there is one.
+  const asking = useRef<AbortController | null>(null)
+  /**
+   * Access may have changed: an answer on its way, and a yes no editor was opened with yet, are not used any more, and
+   * the server is asked again. An editor that is already open checks its own access and keeps the unsaved work.
+   */
+  const recheck = () => {
+    const unopened = readsFirst.current && availability?.scope === scope && availability.state === "enabled"
+    if (!asking.current && !waits.current && !unopened) return
+    asking.current?.abort()
+    if (unopened) setAvailability(now => now && { ...now, stale: true })
+    setAttempt(n => n + 1)
+  }
+  useRealtimeEventSafe("page.access_recheck", event => { const id = event.payload.page_id; if (id === undefined || id === pageId) recheck() })
+  useRealtimeEventSafe("realtime.reconnected", recheck)
   useEffect(() => {
     if (!scope) return
     const abort = new AbortController()
+    asking.current = abort
+    const ended = () => { if (asking.current === abort) asking.current = null }
     // Anything short of the editor may mean this person lost native read, but
     // says neither way: a draft left here is erased only on proof.
     const proveReadLoss = () => { if (humanId) void verifyNativeReadLoss({ human: humanId, workspace: workspaceId, page: pageId }).catch(() => {}) }
     // While the editor is being prepared, its screen stays until another answer replaces it.
-    setAvailability(now => now?.scope === scope && now.wait ? now : { scope, state: "loading" })
+    setAvailability(now => now?.scope === scope && (now.wait || now.stale && readsFirst.current) ? now : { scope, state: "loading" })
     // The document is read meanwhile; only a host that may open it gets it, any other answer drops it.
     // An editor that is still being prepared opens nothing, so nothing is read for its next question.
     const early = readsFirst.current || waits.current ? undefined : startEarlyOpen({ workspaceId, pageId, chatId: chat.current })
@@ -131,6 +147,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
       const off = nativeAppOff(fields)
       const state: State = off ? "off" : fields.enabled === true && fields.can_edit === true ? "enabled" : fields.preview_enabled === true ? "preview" : fields.enabled === true ? "readonly" : "disabled"
       if (abort.signal.aborted) return
+      ended()
       const application = typeof fields.application === "string" ? fields.application : undefined
       const wait = craftEditorWaitState(fields)
       const opens = !wait && (state === "enabled" || isCraftFileApp(application) && (state === "readonly" || state === "preview"))
@@ -144,20 +161,26 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
     }).catch(() => {
       early?.discard()
       if (abort.signal.aborted) return
+      ended()
       setAnswered(n => n + 1)
-      // A server that restarts meanwhile answers nothing: keep waiting.
-      setAvailability(now => now?.scope === scope && now.wait ? now : { scope, state: "error" })
+      // A server that restarts meanwhile answers nothing: keep waiting, and keep what is read, which checks its own access.
+      setAvailability(now => now?.scope === scope && (now.stale ? readsFirst.current : now.wait) ? now : { scope, state: "error" })
       proveReadLoss()
     })
-    return () => { abort.abort(); early?.discard() }
+    return () => { ended(); abort.abort(); early?.discard() }
   }, [scope, humanId, workspaceId, pageId, attempt])
 
+  // Edit after a new question that failed: the server is asked once more before an editor opens.
+  const mustAsk = !readFirst && availability?.scope === scope && availability.stale === true
+  useEffect(() => { if (mustAsk && !asking.current) setAttempt(n => n + 1) }, [mustAsk])
+
   // A previous person's or document's answer never authorizes this render.
-  const state = availability?.scope === scope ? availability.state : "loading"
+  // Nor does one from before a change of access: what is read stays meanwhile, the editor waits for the new answer.
+  const state = availability?.scope === scope && !(availability.stale && !readFirst) ? availability.state : "loading"
   // The frame treats an application turned off like any read-only answer.
   const wait = availability?.scope === scope ? availability.wait : undefined
   const reported: NativeAvailability = state === "off" || wait && state === "enabled" ? "readonly" : state
-  useEffect(() => { onAvailability?.(reported) }, [reported]) // eslint-disable-line react-hooks/exhaustive-deps -- report each answer once
+  useEffect(() => { onAvailability?.(reported, wait) }, [reported, wait]) // eslint-disable-line react-hooks/exhaustive-deps -- report each answer once
   if (!scope || !humanId) return <>{fallback}</>
   // A file application (PDF, CAD, FigCraft) has its own host: view only without the edit lease. It reports its
   // status and leave routine like Sheet and Word, and its confirmed saves through onSaved itself.
@@ -181,7 +204,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
     <FileCraftEditorHost workspaceId={workspaceId} pageId={pageId} humanId={humanId} applicationId={fileApp} fileName={fileName} onSaved={onSaved} onStatus={next => { reportOpening(next); guard.onStatus(next); onStatus?.(next) }} leaveRef={guard.leaveRef} placeHistory={history} earlyOpen={early} openingShown />}
   </DocumentLeaveGuard>{state === "enabled" && asEditMode(<p className="text-xs text-muted-foreground">{FILE_AGENT_NOTE}</p>, "note")}</>)
   // The host's UI and draft journal are remounted for every person and document.
-  if (state === "enabled") return surface(<DocumentLeaveGuard key={scope} leaveRef={leaveRef} off={Boolean(prepareLeaveRef)}>{guard => <NativeCraftEditorHost workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled realtimeChatId={realtimeChatId} agentName={agentName} agentActive={agentActive} fileName={fileName} earlyOpen={early} openingShown
+  if (state === "enabled") return surface(<DocumentLeaveGuard key={scope} leaveRef={leaveRef} off={Boolean(prepareLeaveRef)}>{guard => <NativeCraftEditorHost workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled realtimeChatId={realtimeChatId} agentName={agentName} fileName={fileName} earlyOpen={early} openingShown
       placeHistory={history} placeAgentStart={asEditMode} onStatus={next => { reportOpening(next); guard.onStatus(next); status(next) }} placeLease={placeLease} editorHidden={editorHidden} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef} leaveRef={guard.leaveRef} toolbar={toolbar} historyHref={historyHref} />}</DocumentLeaveGuard>)
   if (state === "preview") return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden">
     <NativeCraftReaderHistory key={scope} humanId={humanId} workspaceId={workspaceId} pageId={pageId} embedded place={history} />

@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useDrawerStore } from "@/stores/drawer-store"
 import type { V5AttachmentTarget } from "../panel/attachment-preview"
 import { useTopDocument } from "../panel/use-top-document"
@@ -89,4 +89,73 @@ it("keeps the existing attachment editor when Open names its page", () => {
   const editor = api.target
   act(() => api.show({ path: "page:pg_2", name: "Brief", page: { id: "pg_2", chatId: "c1" }, contentType: "", src: "" }))
   expect(api.target).toBe(editor)
+})
+
+describe("a document that finishes closing late", () => {
+  it("leaves a document opened meanwhile in another chat, and is gone from its own", () => {
+    const { rerender } = render(<Host session="A" />)
+    show("a.pdf")
+    const late = api.closed
+    rerender(<Host session="B" />)
+    show("b.pdf")
+    let end: unknown
+    act(() => { end = late() })
+    expect(end).toBe("elsewhere")
+    expect(shown()).toBe("b.pdf")
+    rerender(<Host session="A" />)
+    expect(shown()).toBeNull()
+  })
+
+  it("is gone from its own chat when nothing was opened in the other", () => {
+    const { rerender } = render(<Host session="A" />)
+    show("a.pdf")
+    const late = api.closed
+    rerender(<Host session="B" />)
+    act(() => { late() })
+    rerender(<Host session="A" />)
+    expect(shown()).toBeNull()
+  })
+
+  it.each([["the same document", null, "a.pdf"], ["another document", "c.pdf", "c.pdf"]])("leaves %s of the next visit to the same chat", (_, opened, stays) => {
+    const { rerender } = render(<Host session="A" />)
+    show("a.pdf")
+    const late = api.closed, current = api.current
+    expect(current()).toBe(true)
+    rerender(<Host session="B" />)
+    expect(current()).toBe(false)
+    rerender(<Host session="A" />)
+    if (opened) { act(() => api.clear()); show(opened) }
+    expect(current()).toBe(false)
+    let end: unknown
+    act(() => { end = late() })
+    expect(end).toBe("superseded")
+    expect(shown()).toBe(stays)
+  })
+
+  it("leaves the next opening in the same visit, also of the same file", () => {
+    render(<Host />)
+    show("a.pdf")
+    const late = api.closed
+    act(() => api.clear())
+    show("a.pdf")
+    let end: unknown
+    act(() => { end = late() })
+    // Not noted as closed by the person either.
+    expect(end).toBe("superseded")
+    expect(shown()).toBe("a.pdf")
+  })
+
+  it("leaves the file waiting in another chat in its queue", () => {
+    const { rerender } = render(<Host session="A" />)
+    show("a.pdf")
+    const late = api.closed
+    rerender(<Host session="B" />)
+    show("b.pdf")
+    canClose = false
+    show("c.pdf")
+    act(() => { late() })
+    canClose = true
+    fireEvent.click(screen.getByRole("button"))
+    expect(shown()).toBe("c.pdf")
+  })
 })

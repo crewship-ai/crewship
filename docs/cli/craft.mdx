@@ -25,7 +25,7 @@ crewship craft undo-receipt <page> <operation-id>
 crewship craft calculation <page> [--retry | --calculate-signed]
 crewship craft agent-access <page> --chat <chat-id>
 crewship craft agent-access <page> --chat <chat-id> --edits off
-crewship craft presence <page> [--client ID] [--leave]
+crewship craft presence <page> [--client ID] [--watch | --leave]
 crewship craft connect <page>
 crewship craft initialize <page> [--application word|sheet] --file <file|->
 crewship craft import <page> --file <workbook.xlsx> [--wait 10m]
@@ -35,7 +35,13 @@ crewship craft task instruction|start|status|stop ...
 `presence` sends one heartbeat to `POST /api/v1/pages/{slug}/craft/presence` and
 prints who else has the document open and who edits it now, a person or an
 agent. It takes no lease. Without read access it answers 404. `--leave` removes
-the tab named by `--client`.
+the tab named by `--client` and requires that ID.
+
+Use `crewship craft presence <page> --watch` to follow handoffs. It keeps
+one tab present and prints one update per heartbeat at the server’s interval.
+It stops on a failed request, including loss of access. Ctrl+C requests
+removal of the tab. If that request cannot reach the server, the tab expires
+when its heartbeats stop.
 
 `preview` reads only `GET /api/v1/pages/{slug}/craft/preview` under ordinary
 human authentication, without opening a native admission or acquiring a lease.

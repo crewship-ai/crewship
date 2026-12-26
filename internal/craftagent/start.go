@@ -29,7 +29,7 @@ var startOf = map[string]startTools{
 	"gridcraft": {read: "inspect_workbook", batch: "edit_workbook", first: "edit_workbook", single: []string{"write_range"}, also: []string{"insert_chart"}},
 	"deckcraft": {read: "document.inspect", batch: "slides.insert", single: []string{"command.batch", "slide.new", "text.set"}},
 	"figcraft":  {read: "page.list", batch: "command.batch", also: []string{"node.create"}},
-	"cadcraft":  {read: "drawing.inspect", single: []string{"line", "pline", "circle", "mtext"}},
+	"cadcraft":  {read: "drawing.inspect", batch: "draw_objects", single: []string{"line", "pline", "circle", "mtext"}},
 	"pdfcraft":  {read: "doc_info", single: []string{"page_add_text", "page_insert_blank"}},
 }
 

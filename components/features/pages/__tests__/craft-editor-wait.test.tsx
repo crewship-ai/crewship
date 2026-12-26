@@ -4,6 +4,7 @@ import { ArtifactNativeEditor } from "@/components/features/artifacts-library/na
 
 const m = vi.hoisted(() => ({ fetch: vi.fn(), admin: false }))
 // The parallel read and the surface over the opening have their own tests.
+vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {} }))
 vi.mock("@/components/features/pages/native-early-open", () => ({ startEarlyOpen: () => undefined }))
 vi.mock("@/hooks/use-content-preview", () => ({ useContentPreview: () => ({ state: "none" }) }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ status: "authenticated", data: { user: { id: "human" } } }), useIsInstanceAdmin: () => m.admin }))
@@ -43,6 +44,19 @@ it("says the editor is getting ready, then opens the document by itself", async 
   expect(screen.queryByText(/getting ready/)).toBeNull()
   await minutes(5)
   expect(m.fetch).toHaveBeenCalledTimes(2)
+})
+
+it("tells its surroundings why the editor waits, and when it no longer does", async () => {
+  const onAvailability = vi.fn()
+  answer({ editor_state: "preparing" })
+  await open({ onAvailability })
+  expect(onAvailability).toHaveBeenLastCalledWith("readonly", "preparing")
+  answer({ editor_state: "failed" })
+  await pass(5_000)
+  expect(onAvailability).toHaveBeenLastCalledWith("readonly", "failed")
+  answer({})
+  await pass(60_000)
+  expect(onAvailability).toHaveBeenLastCalledWith("enabled", undefined)
 })
 
 it("asks ever less often", async () => {

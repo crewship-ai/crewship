@@ -13,8 +13,10 @@ import { Button } from "@/components/ui/button"
 import { ArtifactHeader, useArtifactFrame, useFrameMenu, type FrameAction } from "../../frame"
 import { ArtifactNativeEditor, type NativeAvailability } from "../../native-editor"
 import type { LibraryItem } from "../../library-items"
-import { isCraftFileApp } from "@/lib/mooring/craft-apps"
+import { craftApp, isCraftFileApp } from "@/lib/mooring/craft-apps"
 import { hasReadableView, ReadableDocument } from "@/components/features/crew-files/readable-document"
+import { CoverNotice, coverText, useReadCover } from "@/components/features/crew-files/use-read-cover"
+import type { CraftEditorWaitState } from "@/components/features/pages/craft-editor-wait"
 
 /**
  * Word and Sheet (the Craft family) inside the ArtifactFrame, Harbor 2 v87:
@@ -136,17 +138,26 @@ function WordReader({ workspaceId, item, version, onNoText }: { workspaceId: str
 /**
  * A PDF, a drawing, a design or a presentation on a phone: its last saved version, as wide as the screen. The
  * editor's own panels leave it a small part of a narrow one, so it opens on Edit. The header of a phone has no
- * room for tools, so Edit is above the document.
+ * room for tools, so Edit is above the document. After Edit it stays over the editor until that has drawn, and
+ * `opening` stands in place of Edit.
  */
-function FileReader({ workspaceId, item, pageId, applicationId, revision, onEdit }: { workspaceId: string; item: LibraryItem; pageId: string; applicationId: string; revision?: string; onEdit: () => void }) {
-  const [version, setVersion] = React.useState<string>()
-  return <div data-craft-file-reader className="flex min-h-0 flex-1 flex-col">
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5">
-      <span className="text-xs text-muted-foreground">{version ? `Saved version ${version}` : ""}</span>
-      <Button type="button" size="sm" variant="outline" onClick={onEdit} className="coarse:min-h-[44px]"><Pencil aria-hidden />Edit</Button>
+function FileReader({ workspaceId, item, pageId, applicationId, revision, version, onVersion, onEdit, onUnavailable, covering, opening }: { workspaceId: string; item: LibraryItem; pageId: string; applicationId: string; revision?: string
+  version?: string; onVersion: (version?: string) => void; onEdit: () => void; onUnavailable: () => void; covering: boolean; opening?: React.ReactNode }) {
+  return <div data-craft-file-reader className={covering ? "absolute inset-0 z-20 flex flex-col bg-background" : "flex min-h-0 flex-1 flex-col"}>
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 coarse:min-h-[57px]">
+      {covering ? opening : <>
+        <span className="text-xs text-muted-foreground">{version ? `Saved version ${version}` : ""}</span>
+        <Button type="button" size="sm" variant="outline" onClick={onEdit} className="coarse:min-h-[44px]"><Pencil aria-hidden />Edit</Button>
+      </>}
     </div>
-    <ReadableDocument key={pageId} workspaceId={workspaceId} pageId={pageId} applicationId={applicationId} name={item.name} revision={revision} onVersion={setVersion} onUnavailable={onEdit} />
+    <ReadableDocument key={pageId} workspaceId={workspaceId} pageId={pageId} applicationId={applicationId} name={item.name} revision={revision} onVersion={onVersion} onUnavailable={onUnavailable} />
   </div>
+}
+
+/** Stands where the editor would be while the file is read: the body shows the document only where this person's answer allows it. */
+function ReadingAllowed({ onChange }: { onChange: (allowed: boolean) => void }) {
+  React.useLayoutEffect(() => { onChange(true); return () => onChange(false) }, [onChange])
+  return null
 }
 
 export interface CraftBodyProps {
@@ -177,17 +188,30 @@ export function CraftBody({ workspaceId, item, craft, onStatus, onAvailability, 
   // A phone reads a file first. Settled once this person's editor may open: turning the phone or narrowing the window
   // later never closes an editor, nor opens one over what is being read.
   const phone = frame?.layout === "phone"
-  const [settled, setSettled] = React.useState<{ pageId: string | null; reading: boolean }>()
+  const [settled, setSettled] = React.useState<{ pageId: string | null; reading: boolean; covered?: boolean }>()
   const readsFile = item.craftApp !== undefined && hasReadableView(item.craftApp) && (settled?.pageId === pageId ? settled.reading : phone)
-  const available = (state: NativeAvailability) => {
+  const [mayRead, setMayRead] = React.useState(false)
+  const [readVersion, setReadVersion] = React.useState<string>()
+  const cover = useReadCover(craft, readVersion)
+  // A cover belongs to the document it was asked for, never to the next one.
+  const covering = cover.covering && settled?.pageId === pageId && settled.covered === true
+  const available = (state: NativeAvailability, wait?: CraftEditorWaitState) => {
+    cover.onAvailability(state, wait)
     if (state === "enabled") setSettled(now => now?.pageId === pageId ? now : { pageId, reading: phone })
     onAvailability(state)
   }
-  const reader = readsFile ? <FileReader key={pageId} workspaceId={workspaceId} item={item} pageId={item.pageId!} applicationId={item.craftApp!} revision={revision} onEdit={() => setSettled({ pageId, reading: false })} /> : undefined
-  return <div data-craft-body={kind} data-craft-reading={reading ? "" : undefined} className="flex min-h-0 flex-1 flex-col">
+  const openEditor = (keep: boolean) => { setSettled({ pageId, reading: false, covered: keep }); if (keep) cover.start(); else cover.end() }
+  const label = craftApp(item.craftApp)?.label ?? "the editor"
+  return <div data-craft-body={kind} data-craft-reading={reading ? "" : undefined} className="relative flex min-h-0 flex-1 flex-col">
+    {(readsFile && mayRead || covering) && <FileReader key={pageId} workspaceId={workspaceId} item={item} pageId={item.pageId!} applicationId={item.craftApp!} revision={revision} version={readVersion} onVersion={setReadVersion}
+      onEdit={() => openEditor(Boolean(readVersion))} onUnavailable={() => openEditor(false)} covering={covering}
+      opening={cover.waits || cover.stuck ? <CoverNotice cover={cover} application={item.craftApp} label={label} /> : <p role="status" className="text-xs text-muted-foreground">{coverText(cover, label, craft)}</p>} />}
     {reading && <WordReader workspaceId={workspaceId} item={item} version={craft?.version} onNoText={onNoText} />}
-    <ArtifactNativeEditor workspaceId={workspaceId} pageId={item.pageId!} onStatus={onStatus} onAvailability={available} readFirst={reader}
+    {/* Under the cover nothing of the editor is seen, so the keyboard and a screen reader don't reach it either. */}
+    <div inert={covering} aria-hidden={covering || undefined} data-craft-editor className="contents">
+    <ArtifactNativeEditor workspaceId={workspaceId} pageId={item.pageId!} onStatus={onStatus} onAvailability={available} onSaved={cover.onSaved} readFirst={readsFile ? <ReadingAllowed onChange={setMayRead} /> : undefined}
       placeLease={placeLease} revision={revision} application={item.craftApp} fileName={isCraftFileApp(item.craftApp) ? item.name : undefined} editorHidden={reading} fallback={fallback} historyPresence={<HistoryPresence onChange={setHistory} />} />
+    </div>
     <CraftVersion version={craft?.ready ? craft.version : undefined} history={history} />
   </div>
 }

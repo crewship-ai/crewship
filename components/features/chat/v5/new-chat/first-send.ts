@@ -29,6 +29,16 @@ export interface FirstSendResult {
   queuedItemId?: string
   /** Sheets made from workbooks picked before the first message. */
   sheetPageIds: string[]
+  /** An earlier try with other words may be the message the server has: check before dropping these. */
+  mayHoldEarlierText?: boolean
+}
+
+/** A send that may have reached the server; the same key continues it after a reload. */
+export interface FirstSendAttempt {
+  key: string
+  agentId: string
+  /** The message as it was first asked to be sent, or null when only files were. */
+  text: string | null
 }
 
 /** Makes a Sheet from a workbook, tied to the chat from version 1. Returns the Sheet's page id. */
@@ -58,6 +68,8 @@ export class FirstSend {
   private key: string | null = null
   private agentId: string | null = null
   private chatId: string | null = null
+  private asked: string | null = null
+  private resumed = false
   private stored = new Map<string, ChatStartAttachment>()
   private sheets = new Map<string, string>()
   private inflight: Promise<FirstSendResult> | null = null
@@ -71,12 +83,25 @@ export class FirstSend {
   /** The chat a failed send already created, if any. */
   get createdChatId(): string | null { return this.chatId }
 
+  /** The send to continue after a reload, once one was tried. */
+  get attempt(): FirstSendAttempt | null { return this.key && this.agentId && !this.done ? { key: this.key, agentId: this.agentId, text: this.asked } : null }
+  /** Continue a send another page of this tab tried. */
+  resume(attempt: FirstSendAttempt): void {
+    if (this.key) return
+    this.key = attempt.key
+    this.agentId = attempt.agentId
+    this.asked = attempt.text
+    this.resumed = true
+  }
+
   /** Forget everything: a new recipient, or the draft was sent and cleared. */
   reset(): void {
     if (this.inflight) return
     this.key = null
     this.agentId = null
     this.chatId = null
+    this.asked = null
+    this.resumed = false
     this.stored.clear()
     this.sheets.clear()
     this.done = null
@@ -115,6 +140,10 @@ export class FirstSend {
       }
       const attachments = input.files.map((f) => this.stored.get(fileKey(f))).filter((a): a is ChatStartAttachment => !!a)
       const content = composeMessageWithAttachments(input.text, attachments.map((a) => ({ name: a.filename, path: a.path, status: "ready" as const })))
+      // The key sends one message. If an earlier try did arrive, the server answers that one, whatever is asked now.
+      const mayHoldEarlierText = this.asked === null ? this.resumed : this.asked !== content
+      this.asked ??= content
+      const checked = mayHoldEarlierText ? { mayHoldEarlierText } : {}
       let res: ChatStartResult | null = null
       for (let attempt = 0; ; attempt++) {
         try {
@@ -129,9 +158,9 @@ export class FirstSend {
         if (attempt >= RESEND_DELAYS_MS.length) throw new ChatStartError("The message is taking longer than usual to send. Try again.", 202, "in_progress", this.chatId)
         await this.sleep(RESEND_DELAYS_MS[attempt])
       }
-      if (res?.state === "queued" && res.item_id) return { chatId: res.chat_id, messageId: "", notRun: false, queuedItemId: res.item_id, sheetPageIds: [...this.sheets.values()] }
+      if (res?.state === "queued" && res.item_id) return { chatId: res.chat_id, messageId: "", notRun: false, queuedItemId: res.item_id, sheetPageIds: [...this.sheets.values()], ...checked }
       if (!res?.message_id) throw new ChatStartError("The message was not sent. Try again.", 502, "not_sent", this.chatId)
-      return { chatId: res.chat_id, messageId: res.message_id, notRun: res.state === "not_run", sheetPageIds: [...this.sheets.values()] }
+      return { chatId: res.chat_id, messageId: res.message_id, notRun: res.state === "not_run", sheetPageIds: [...this.sheets.values()], ...checked }
     } catch (error) {
       if (error instanceof ChatStartError && error.chatId) this.chatId = error.chatId
       throw error

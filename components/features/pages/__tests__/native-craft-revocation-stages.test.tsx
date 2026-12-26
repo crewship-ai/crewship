@@ -9,7 +9,8 @@ import type {NativeDraftJournal} from '@/lib/mooring/native-draft'
 import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
 import {NATIVE_ADMISSION_DEADLINE_MS,NATIVE_DETECTION_BOUND_MS,NATIVE_REAUTHORIZE_DEADLINE_MS,NATIVE_REAUTHORIZE_INTERVAL_MS} from '@/lib/mooring/native-revocation-bounds'
 import {suspendOtherDocumentDrafts} from '@/lib/document-queue'
-import {NativeCraftEditorHost} from '../native-craft-editor-host'
+import {noteCraftAgentCall} from '@/lib/craft-agent-activity'
+import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-editor-host'
 
 type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn()}))
@@ -28,6 +29,7 @@ vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>true,createEdit
 
 const holder={actor_id:'user:human',display_name:'Pavel',kind:'human'}
 let leaseDurationMs=15_000
+let reported:NativeCraftHostStatus|undefined
 const lease=()=>({can_edit:true,holder,mine:true,generation:'7',can_write:true,acquired_at:new Date().toISOString(),expires_at:new Date(Date.now()+leaseDurationMs).toISOString(),handoff_requested_by:[]})
 const bundle='b'.repeat(64)
 const bytes=btoa('{"body":[]}')
@@ -125,7 +127,7 @@ async function advance(ms:number){let left=ms;while(left>0){const step=Math.min(
 const realTimeout=globalThis.setTimeout
 async function settle(ready:()=>boolean){for(let i=0;i<300&&!ready();i++){await advance(20);await new Promise(resolve=>realTimeout(resolve,5))}}
 async function opened(){
- render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/>)
+ render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled onStatus={next=>{reported=next}}/>)
  await advance(50)
  server.push('lease',lease());await advance(50)
  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
@@ -583,6 +585,23 @@ describe('keeping a draft is not offering it',()=>{
    await advance(5_000)
    await settle(()=>opacity()==='')
    expect(opacity()).toBe('')
+  })
+  it('says nothing of the agent’s step while it asks, from the first moment',async()=>{
+   await dirty()
+   let end=()=>{}
+   act(()=>{end=noteCraftAgentCall('p','c1',{tool:'rewrite_paragraph',params:{paragraph:0},agentName:'Alex'},'w')})
+   expect(document.body.textContent).toContain('Alex is rewriting')
+   server.stall.add('document')
+   await act(async()=>{window.dispatchEvent(new Event('pageshow'))})
+   expect(document.body.textContent).not.toContain('Alex')
+   // The panel around the editor names the step itself, so it is told.
+   expect(reported?.accessAsked).toBe(true)
+   server.stall.delete('document')
+   await act(async()=>{window.dispatchEvent(new Event('pageshow'))})
+   await settle(()=>opacity()==='')
+   expect(reported?.accessAsked).toBeUndefined()
+   expect(document.body.textContent).toContain('Alex is rewriting')
+   act(()=>end())
   })
   it('says why it is empty when the answer takes long, and not on a quick one',async()=>{
    await dirty()

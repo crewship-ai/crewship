@@ -37,7 +37,10 @@ vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 // tested there. This suite is about the shell around them: which door opens,
 // what the address says, and that the rail never blinks.
 vi.mock("@/components/features/pages/editor/section-content", () => ({
-  EditorContentSection: () => <div data-testid="section-content">Content</div>,
+  EditorContentSection: ({ page }: { page: WirePage | null }) => <div data-testid="section-content">
+    Content
+    {page && <input aria-label="Page draft" defaultValue={page.name ?? ""} />}
+  </div>,
 }))
 vi.mock("@/components/features/pages/editor/section-data-actions", () => ({
   EditorDataActionsSection: () => <div data-testid="section-data">Data & actions</div>,
@@ -155,6 +158,28 @@ describe("PagesLayout", () => {
     window.history.replaceState(null, "", "/pages")
   })
   afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
+
+  it("keeps the mounted editor and its draft through a 503, but withdraws it on denial", async () => {
+    window.history.replaceState(null, "", "/pages/fleet-201?mode=edit")
+    const view = renderLayout([FLEET], FLEET.slug!)
+    const field = await screen.findByLabelText("Page draft")
+    fireEvent.change(field, { target: { value: "Not saved yet" } })
+    const refresh = async (status: number) => {
+      view.mockFetch.mockImplementation(async () => status === 200 ? okJSON(FLEET)
+        : new Response(JSON.stringify({ error: "Unavailable" }), { status }))
+      await act(async () => { await view.qc.refetchQueries({ queryKey: pagesKeys.detail("ws-1", FLEET.slug!, identity.id) }) })
+    }
+    await refresh(503)
+    expect(await screen.findByText(/could not refresh this Page/i)).toBeInTheDocument()
+    expect(screen.getByLabelText("Page draft")).toBe(field)
+    expect(field).toHaveValue("Not saved yet")
+    await refresh(200)
+    await waitFor(() => expect(screen.queryByText(/could not refresh this Page/i)).toBeNull())
+    expect(screen.getByLabelText("Page draft")).toBe(field)
+    expect(field).toHaveValue("Not saved yet")
+    await refresh(403)
+    await waitFor(() => expect(screen.queryByLabelText("Page draft")).toBeNull())
+  })
 
   it.each(["project", "dashboard", "slides"] as const)("uses current selected %s metadata inside the guarded shell", async kind => {
     renderLayout([{...FLEET, artifact_kind: kind, has_application: true}], FLEET.slug!)

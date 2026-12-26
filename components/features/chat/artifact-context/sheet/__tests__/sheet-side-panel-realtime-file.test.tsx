@@ -86,11 +86,10 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
     } finally { vi.useRealTimers() }
   })
 
-  it("tells the editor while the agent runs a turn that was given this Sheet", () => {
+  it("keeps the progress line active while the agent runs a turn that was given this Sheet", () => {
     cleanup()
     render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={() => {}}
       realtimeChatId="chat-1" chatFile={file} agentName="Riley" agentRunning />)
-    expect(m.props.agentActive).toBe(true)
     expect(screen.getByTestId("sheet-panel-progress")).toHaveAttribute("data-active", "true")
   })
 

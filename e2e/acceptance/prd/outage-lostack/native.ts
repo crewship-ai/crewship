@@ -35,6 +35,22 @@ export interface NativeRef {
   initVersion: string
 }
 
+// Activation starts background compilation. Only this explicit refusal proves
+// nothing was stored. A lost response must never replay the write.
+async function initialize(api: APIRequestContext, url: string, app: string, bytes: Buffer) {
+  const data = { application_id: app, bytes: bytes.toString("base64") }
+  const deadline = performance.now() + 120_000
+  for (;;) {
+    const timeout = Math.floor(deadline - performance.now())
+    if (timeout <= 0) throw new Error(`${app} engine is still preparing`)
+    const response = await api.post(url, { data, timeout })
+    if (response.status() !== 503 || (await response.json().catch(() => null))?.code !== "craft_engine_preparing") return response
+    const delay = Number(response.headers()["retry-after"] ?? 2) * 1000
+    if (!Number.isFinite(delay) || delay <= 0 || performance.now() + delay >= deadline) return response
+    await new Promise(resolve => setTimeout(resolve, delay))
+  }
+}
+
 /** Creates an empty page and initializes it as a native document; releases the init lease. */
 export async function createNative(api: APIRequestContext, ws: string, app: NativeApp, name: string, initialBytes?: Uint8Array): Promise<NativeRef>
 export async function createNative(api: APIRequestContext, ws: string, app: "cadcraft" | "figcraft", name: string, initialBytes: Uint8Array): Promise<NativeRef>
@@ -44,7 +60,7 @@ export async function createNative(api: APIRequestContext, ws: string, app: Nati
   expect(c.status(), `create page: ${(await c.text()).slice(0, 300)}`).toBe(201)
   const page = (await c.json()) as { id: string }
   const bytes = Buffer.from(initialBytes ?? (app === "wordcraft" ? createEmptyNativeWord() : emptyGridCraftNativeDocument()))
-  const init = await api.post(craft(page.id, ws, "initialize"), { data: { application_id: app, bytes: bytes.toString("base64") }, timeout: 120_000 })
+  const init = await initialize(api, craft(page.id, ws, "initialize"), app, bytes)
   expect(init.status(), `initialize ${app}: ${(await init.text()).slice(0, 300)}`).toBe(201)
   const i = (await init.json()) as { generation: string; session_token: string; version: string }
   const rel = await api.post(craft(page.id, ws, "lease/release"), { data: { generation: i.generation }, headers: { "X-Craft-Session": i.session_token } })
@@ -62,7 +78,7 @@ export async function nativeEnabled(api: APIRequestContext, ws: string): Promise
   if (c.status() !== 201) return { enabled: false, detail: `create page ${c.status()}` }
   const id = ((await c.json()) as { id: string }).id
   const bytes = Buffer.from(createEmptyNativeWord())
-  const init = await api.post(craft(id, ws, "initialize"), { data: { application_id: "wordcraft", bytes: bytes.toString("base64") }, timeout: 120_000 })
+  const init = await initialize(api, craft(id, ws, "initialize"), "wordcraft", bytes)
   if (init.status() !== 201) return { enabled: false, detail: `initialize ${init.status()} ${(await init.text()).slice(0, 120)}` }
   const i = (await init.json()) as { generation: string; session_token: string }
   await api.post(craft(id, ws, "lease/release"), { data: { generation: i.generation }, headers: { "X-Craft-Session": i.session_token } })

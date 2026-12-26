@@ -1,0 +1,1 @@
+- **A document on a phone stays in view while its editor opens.** In Artifacts, **Edit** on a PDF, drawing, design or presentation replaced the document with an empty opening screen. The document you were reading now stays in view while the editor opens, also while the server is still getting the editor ready.

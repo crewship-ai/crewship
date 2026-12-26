@@ -97,7 +97,18 @@ interface UseWebSocketOptions {
    *  to (re)subscribe to channels and resume any in-flight stream after a
    *  reconnect — a fresh socket has no server-side subscriptions. */
   onConnect?: () => void
+  /** Whether the server at the other end recognises a repeated
+   *  client_message_id. Asked with a ping on every connection when given:
+   *  null while it is not known (a new or a lost connection), false when the
+   *  server does not say so within REPEAT_ANSWER_MS. */
+  onRepeatSupport?: (supported: boolean | null) => void
 }
+
+/** How long a server has to say that it recognises repeats. */
+export const REPEAT_ANSWER_MS = 5_000
+
+/** An older server answers the ping with a null payload. */
+const recognisesRepeats = ({ payload }: WSMessage): boolean => typeof payload === "object" && payload.client_message_id_dedupe === true
 
 /** Exponential backoff with jitter: min(base * 2^attempt, max) + random(0, jitter) */
 function backoffDelay(attempt: number): number {
@@ -187,6 +198,7 @@ export function useWebSocket({
   onMessage,
   onStatusChange,
   onConnect,
+  onRepeatSupport,
 }: UseWebSocketOptions) {
   const [status, setStatus] = useState<WSStatus>("disconnected")
   const [reason, setReason] = useState<WSReason | null>(null)
@@ -214,6 +226,14 @@ export function useWebSocket({
   useEffect(() => { onMessageRef.current = onMessage }, [onMessage])
   useEffect(() => { onStatusChangeRef.current = onStatusChange }, [onStatusChange])
   useEffect(() => { onConnectRef.current = onConnect }, [onConnect])
+  const onRepeatSupportRef = useRef(onRepeatSupport)
+  useEffect(() => { onRepeatSupportRef.current = onRepeatSupport }, [onRepeatSupport])
+  const repeatTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const setRepeatSupport = useCallback((supported: boolean | null) => {
+    clearTimeout(repeatTimerRef.current)
+    repeatTimerRef.current = undefined
+    onRepeatSupportRef.current?.(supported)
+  }, [])
   useEffect(() => { getTokenRef.current = getToken }, [getToken])
 
   const updateStatus = useCallback((s: WSStatus, r: WSReason | null = null) => {
@@ -375,9 +395,11 @@ export function useWebSocket({
     const previous = wsRef.current
     wsRef.current = ws
     connectedCredentialRef.current = undefined
+    setRepeatSupport(null)
     if (previous) previous.close()
 
     let awaitingAuth = Boolean(requiredCredential)
+    const awaitedAuth = awaitingAuth
     if (awaitingAuth) openingAuthRef.current = ws
     const connected = () => {
       openingAuthRef.current = null
@@ -385,6 +407,10 @@ export function useWebSocket({
       reconnectAttemptsRef.current = 0
       plannedRestartRef.current = false
       updateStatus("connected")
+      if (onRepeatSupportRef.current && !awaitedAuth) {
+        ws.send(JSON.stringify({ type: "ping" }))
+        repeatTimerRef.current = setTimeout(() => setRepeatSupport(false), REPEAT_ANSWER_MS)
+      }
       // Re-establish subscriptions / resume in-flight streams on every
       // (re)connect — the new socket starts with no server-side state.
       onConnectRef.current?.()
@@ -405,7 +431,7 @@ export function useWebSocket({
       try {
         const parsed = JSON.parse(event.data)
         // The Go hub serializes the heartbeat's empty payload as null.
-        if (awaitingAuth && parsed?.type === "pong" && parsed.payload === null) {
+        if (parsed?.type === "pong" && parsed.payload === null) {
           delete parsed.payload
         }
         const result = wsMessageSchema.safeParse(parsed)
@@ -421,9 +447,11 @@ export function useWebSocket({
           if (result.data.type === "pong") {
             awaitingAuth = false
             connected()
+            setRepeatSupport(recognisesRepeats(result.data))
           }
           return
         }
+        if (result.data.type === "pong") setRepeatSupport(recognisesRepeats(result.data))
         onMessageRef.current?.(result.data)
       } catch {
         // non-JSON message, ignore
@@ -440,6 +468,7 @@ export function useWebSocket({
       wsRef.current = null
       openingAuthRef.current = null
       connectedCredentialRef.current = undefined
+      setRepeatSupport(null)
       onReady?.(false)
 
       if (event.code === CLOSE_CODE_SESSION_REVOKED) {
@@ -451,7 +480,7 @@ export function useWebSocket({
       if (PLANNED_RESTART_CODES.has(event.code)) plannedRestartRef.current = true
       scheduleRetry()
     }
-  }, [url, enabled, updateStatus, scheduleRetry, terminateAuth, terminateUnavailable])
+  }, [url, enabled, updateStatus, setRepeatSupport, scheduleRetry, terminateAuth, terminateUnavailable])
   useEffect(() => { connectRef.current = connect }, [connect])
 
   const disconnect = useCallback(() => {
@@ -466,6 +495,7 @@ export function useWebSocket({
     wsRef.current = null
     openingAuthRef.current = null
     connectedCredentialRef.current = undefined
+    setRepeatSupport(null)
     if (ws) {
       // Detach handlers before closing so a delayed onclose event
       // can't fire auto-reconnect or null out wsRef again after a
@@ -476,7 +506,7 @@ export function useWebSocket({
       ws.onopen = null
       try { ws.close() } catch { /* already closed */ }
     }
-  }, [])
+  }, [setRepeatSupport])
 
   // send() used to no-op silently when the socket wasn't OPEN, which meant
   // a message typed/sent while disconnected just vanished with no signal

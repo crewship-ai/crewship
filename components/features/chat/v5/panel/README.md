@@ -44,8 +44,8 @@ Optional, additive: `workspaceId`, `viewerId`, `workHeader` (decisions waiting f
 - Open/closed and the live tab stay in `useDrawerStore` (`open`, `activeTab`). That keeps the slash palette's
   "Toggle right panel", file previews (`openFilePreview` → Artifacts) and any header switch working:
   the thread header's panel button calls `useDrawerStore.getState().toggle()`.
-- Per-session memory (P15): `useV5PanelMemory` keeps `{ tab, document }` per session (100 newest, localStorage
-  `crewship-chat-v5-panel`). On entering a session its tab comes back; its Sheet opens again once the chat is
+- Memory (P15): `useV5PanelMemory` keeps `{ tab, document, closed }` per user, workspace, agent and chat
+  (`v5PanelMemoryKey`; 100 newest, localStorage `crewship-chat-v5-panel`). On entering a session its tab comes back; its Sheet opens again once the chat is
   verified (`openSheet(pageId, false)`, which does not take the keyboard). Only Sheets are remembered; saved
   documents, linked artifacts and projects open again from their thread card.
 - Width (P4): user preference `chat.v5.panel.width.<user>` through `useUserPreference` (the mechanism of

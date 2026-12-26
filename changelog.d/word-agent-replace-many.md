@@ -1,0 +1,1 @@
+- **An agent fills in a Word template in one step.** Each field of a contract was a call and a saved version of its own, so undo took back one field only. `replace_text` now takes all the replacements at once. It also says which text it did not find; before, a misspelt field came back as "unchanged" with no reason.

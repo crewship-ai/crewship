@@ -1,7 +1,8 @@
 "use client"
 
+import { noteComposerSends, noteOpenComposer } from "@/lib/open-composers"
 import { ARTIFACT_CREW_NOT_ALLOWED, ARTIFACT_CREW_NOT_ALLOWED_MESSAGE, BUSY_NOT_SENT_MESSAGE, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED, SHEET_SEND_UNCONFIRMED_MESSAGE } from "@/lib/artifact-refusal"
-import { useCallback, useContext, useEffect, useId, useImperativeHandle, useRef, useState } from "react"
+import { useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { AlertTriangle, ArrowUp, Square, X } from "lucide-react"
 import { NewArtifactMenu } from "../artifact-context/new-artifact/new-artifact-menu"
 import { availableArtifactKinds } from "../artifact-context/new-artifact/new-artifact-kinds"
@@ -52,7 +53,8 @@ interface ChatComposerProps {
   /** A send the server refused for a typed reason. A new `id` restores the last
    *  typed message and shows the specific reason instead of a generic failure. */
   /** A send the server refused without saving it: the code, and the server's words for it. */
-  sendRefusal?: { id: number; code: string; message?: string } | null
+  /** `returned`: the refused words are already back in the box; the last thing sent from here was something else. */
+  sendRefusal?: { id: number; code: string; message?: string; returned?: boolean } | null
   /** "desktop" wraps the input in AttachmentZone + mention autocomplete +
    *  attachment button; "mobile" renders the bare input, matching the two
    *  historical branches of ChatPanel. */
@@ -232,18 +234,33 @@ export function ChatComposer({
     latestInput.current = { scope: inputScope, text }
     setInputState(latestInput.current)
   }, [inputScope])
+  // This box, in this chat: what it sent is its own to give back while it is here.
+  const composerToken = useMemo(() => ({ inputScope }), [inputScope])
+  useLayoutEffect(() => noteOpenComposer(composerToken, draftKey), [composerToken, draftKey])
   const setDraft = useComposerStore((s) => s.setDraft)
   const updateInput = useCallback((text: string) => {
     setInput(text)
     if (draftKey) setDraft(draftKey, text)
   }, [draftKey, setDraft, setInput])
+  // The same chat open in another tab: what is typed or sent there shows here
+  // too, unless this box holds something of its own. Without it a message sent
+  // from the other tab still stood here, one Enter away from going out twice.
+  useEffect(() => {
+    if (!draftKey) return
+    return useComposerStore.subscribe((next, previous) => {
+      const was = previous.drafts[draftKey] ?? ""
+      const now = next.drafts[draftKey] ?? ""
+      if (now !== was && latestInput.current.scope === inputScope && latestInput.current.text === was) setInput(now)
+    })
+  }, [draftKey, inputScope, setInput])
   // A typed refusal arrives after the optimistic clear: hand the message back
   // (unless the person has already started something new) and say why.
   useEffect(() => {
     if (!sendRefusal || sendRefusal.id === handledRefusal.current) return
     handledRefusal.current = sendRefusal.id
     if (sendRefusal.code !== ARTIFACT_CREW_NOT_ALLOWED && sendRefusal.code !== SEND_REFUSED_BUSY && sendRefusal.code !== SEND_REFUSED && sendRefusal.code !== SHEET_CONSENT_STALE && sendRefusal.code !== SHEET_SEND_UNCONFIRMED) return
-    const sent = lastSent.current
+    const sent = sendRefusal.returned ? null : lastSent.current
+    if (sent) lastSent.current = null // Given back once.
     if (sent && sent.scope === inputScope && !input.trim()) updateInput(sent.text)
     // The files that went with it come back too, unless the person already added others.
     const files = sent?.scope === inputScope ? sent.attachments : undefined
@@ -466,7 +483,12 @@ export function ChatComposer({
           : { document_creation_intent: { submission_id: creationPacket.current.submissionId, drafting: true } }
         outgoing = { ...message, metadata: { ...message.metadata, ...intent } }
       }
-      await handleSubmit(outgoing)
+      const handedOver = draftKey ? noteComposerSends(draftKey, composerToken) : undefined
+      try {
+        await handleSubmit(outgoing)
+      } finally {
+        handedOver?.()
+      }
       if (!sentRef.current) return
       lastSent.current = { scope: inputScope, text: message.text, attachments: sentAttachments.current }
       setRefusalNotice(null)
@@ -479,7 +501,7 @@ export function ChatComposer({
         if (draftKey) clearDraft(draftKey)
       }
     },
-    [handleSubmit, clearDraft, draftKey, inputScope, setInput, createDocument, createArtifact, creationScope, sessionAttachments, sendBlocked, announceBlocked],
+    [handleSubmit, clearDraft, draftKey, composerToken, inputScope, setInput, createDocument, createArtifact, creationScope, sessionAttachments, sendBlocked, announceBlocked],
   )
 
   /** Submitting a form is submitting a message. Same hook, same guards, same

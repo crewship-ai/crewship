@@ -96,7 +96,7 @@ async function settle(ms=500){let remaining=ms;do{const step=Math.min(100,remain
 // The status bar's More menu: Radix opens it on pointer down; the clock is fake.
 async function openMore(){fireEvent.pointerDown(screen.getByRole('button',{name:'More'}),{button:0,ctrlKey:false});await settle(100)}
 async function moreItem(name:string){await openMore();fireEvent.click(screen.getByRole('menuitem',{name}));await settle(100)}
-async function mount(format:'xlsx'|'xlsm'='xlsx',toolbar?:HTMLElement,realtimeChatId?:string, generation?:string, versions?:NativeVersionList,extra:{agentActive?:boolean;agentName?:string}={},canEdit=true){
+async function mount(format:'xlsx'|'xlsm'='xlsx',toolbar?:HTMLElement,realtimeChatId?:string, generation?:string, versions?:NativeVersionList,extra:{agentName?:string}={},canEdit=true){
  client=makeClient(format);mock.client.mockReturnValue(client)
  if(!canEdit)client.lease.mockResolvedValue({...vacant,can_edit:false})
  if(versions)client.versions.mockResolvedValue(versions)
@@ -169,7 +169,7 @@ describe('agent presence in a chat workbook',()=>{
   let end=()=>{}
   try{
    end=noteCraftAgentCall('diagnostic-page','chart',{tool:'insert_chart',params:{},agentName:'Morgan'},'diagnostic-workspace')
-   await mount('xlsx',bar,chat,undefined,undefined,{agentActive:true,agentName:'Morgan'},false)
+   await mount('xlsx',bar,chat,undefined,undefined,{agentName:'Morgan'},false)
    const receive=client.events.mock.calls[0][1]
    const line=bar??screen.getByTestId('agent-line')
    const reader=()=>{
@@ -199,7 +199,7 @@ describe('agent presence in a chat workbook',()=>{
   const read=presenceEvent('read-1','B1:B50','read')
   act(()=>receive('sheet_agent_presence_snapshot',{operations:[write,read]}))
   // A write is said as well as marked, and wins over a read.
-  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is editing…')
+  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is changing cell Data!B8…')
   expect(presenceFrames().at(-1)).toMatchObject({
    actors:[{activityId:'write-1',ranges:[{sheet:'Data',a1:'B8'}]}],
   })
@@ -208,7 +208,7 @@ describe('agent presence in a chat workbook',()=>{
   act(()=>receive('sheet_agent_presence',{...read,phase:'updated',ranges:[{sheet:'Data',a1:'B8'}]}))
   act(()=>receive('sheet_agent_presence',{...read,phase:'ended',ranges:[],ttl_ms:0}))
   expect(presenceFrames()).toHaveLength(paintCount)
-  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is editing…')
+  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is changing cell Data!B8…')
   expect(frame).toHaveFocus()
 
   act(()=>receive('sheet_agent_presence',presenceEvent('write-2','D5','write')))
@@ -225,15 +225,16 @@ describe('agent presence in a chat workbook',()=>{
   expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
  })
 
- it('uses text for legacy presence and clears it and active highlights on read revocation',async()=>{
+ it('says nothing for legacy presence without its kind, and clears text it and active highlights on read revocation',async()=>{
   realtimeCapabilities=true
   await mount('xlsx',undefined,'chat-1','1')
   const receive=client.events.mock.calls[0][1]
   act(()=>receive('sheet_agent_presence',presenceEvent('legacy-1','B8')))
-  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is working…')
+  expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
   expect(presenceFrames().at(-1)).toMatchObject({actors:[]})
   act(()=>receive('sheet_agent_presence',presenceEvent('write-1','D5','write')))
   expect(presenceFrames().at(-1)).toMatchObject({actors:[{activityId:'write-1'}]})
+  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is changing cell Data!D5…')
 
   await act(async()=>receive('session_retired',{delivery:'stopped',draft:'purge',reason:'read_revoked'}))
   act(()=>receive('sheet_agent_presence',presenceEvent('late-1','B8','read')))
@@ -244,21 +245,21 @@ describe('agent presence in a chat workbook',()=>{
 
  it('names the current Craft operation only on its own realtime Sheet',async()=>{
   realtimeCapabilities=true
-  await mount('xlsx',undefined,'chat-1','1',undefined,{agentActive:true,agentName:'Morgan'})
+  await mount('xlsx',undefined,'chat-1','1',undefined,{agentName:'Morgan'})
   const receive=client.events.mock.calls[0][1]
   const label=()=>screen.getByTestId('sheet-agent-presence')
   const call={tool:'insert_chart',params:{},agentName:'Morgan'}
   let end=()=>{},other=()=>{}
   try{
    act(()=>{other=noteCraftAgentCall('other-page','other',call, "diagnostic-workspace")})
-   expect(label()).toHaveTextContent('Morgan is editing…')
+   expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
    act(()=>{end=noteCraftAgentCall('diagnostic-page','chart',call, "diagnostic-workspace")})
    expect(label()).toHaveTextContent('Morgan is adding a chart…')
    act(()=>receive('sheet_agent_presence',presenceEvent('write-1','B8','write')))
    expect(label()).toHaveTextContent('Morgan is adding a chart…')
    expect(presenceFrames().at(-1)).toMatchObject({actors:[{activityId:'write-1'}]})
    act(()=>end())
-   expect(label()).toHaveTextContent('Morgan is editing…')
+   expect(label()).toHaveTextContent('Morgan is changing cell Data!B8…')
    act(()=>{end=noteCraftAgentCall('diagnostic-page','cell',{...call,tool:'set_cell'}, "diagnostic-workspace")})
    expect(label()).toHaveTextContent('Morgan is writing a cell…')
    await act(async()=>receive('session_retired',{delivery:'stopped',draft:'purge',reason:'read_revoked'}))
@@ -266,23 +267,35 @@ describe('agent presence in a chat workbook',()=>{
   }finally{act(()=>{end();other()})}
  })
 
- it('says the agent is editing for the whole run that was given this Sheet, between its writes too',async()=>{
+ it.each([
+  ['read',['B1:B50'],false,'Morgan is reading cells Data!B1:B50…'],
+  ['write',['B8','D5','F1:F3'],false,'Morgan is changing cells Data!B8, Data!D5 and more…'],
+  ['write',['B8'],true,'Morgan is changing cells Data!B8 and more…'],
+  ['write',[],false,undefined],
+ ] as const)('says the cells the server names for a %s of %j, or nothing',async(kind,cells,truncated,text)=>{
   realtimeCapabilities=true
-  const bar=document.createElement('div');document.body.append(bar)
-  const view=await mount('xlsx',bar,'chat-1','1',undefined,{agentActive:true,agentName:'Riley'})
-  // No operation on its way: the run itself is said, in the panel's bar.
-  expect(bar.querySelector('[data-testid="sheet-agent-presence"]')).toHaveTextContent('Riley is editing…')
-  view.rerender(<NativeCraftEditorHost workspaceId="diagnostic-workspace" pageId="diagnostic-page" humanId="diagnostic-human" enabled realtimeChatId="chat-1" toolbar={bar} historyHref="/artifacts/diagnostic-page" agentName="Riley" agentActive={false}/>)
-  await settle(100)
-  expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
-  bar.remove()
+  await mount('xlsx',undefined,'chat-1','1')
+  act(()=>client.events.mock.calls[0][1]('sheet_agent_presence',{...presenceEvent('op-1','A1',kind),ranges:cells.map(a1=>({sheet:'Data',a1})),truncated}))
+  if(text)expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent(text)
+  else expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
+ })
+
+ it.each([
+  ['without characters that turn the text','Mor\u202egan\u2028Lee','Morgan Lee is changing cell Data!B8…'],
+  ['of bounded length','M'.repeat(100),`${'M'.repeat(60)}… is changing cell Data!B8…`],
+  ['that is only such characters','\u202e\u200b','The agent is changing cell Data!B8…'],
+ ])('names an agent %s',async(_,name,text)=>{
+  await mount('xlsx',undefined,'chat-1')
+  const event=presenceEvent('write-1','B8','write')
+  act(()=>client.events.mock.calls[0][1]('sheet_agent_presence',{...event,agent:{...event.agent,name}}))
+  expect(screen.getByTestId('sheet-agent-presence').textContent).toBe(text)
  })
 
  it('keeps write presence visible as text if the editor cannot paint ranges',async()=>{
   await mount('xlsx',undefined,'chat-1')
   const receive=client.events.mock.calls[0][1]
   act(()=>receive('sheet_agent_presence',presenceEvent('write-1','B8','write')))
-  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is editing…')
+  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is changing cell Data!B8…')
   expect(presenceFrames()).toEqual([])
  })
 })
@@ -402,7 +415,8 @@ describe('a Sheet stored as its workbook file',()=>{
   const quiet=()=>{
    expect(screen.queryByRole('button',{name:'Load the latest version'})).toBeNull()
    expect(screen.queryByText('Not saved')).toBeNull()
-   expect(screen.queryByText(/The agent changed/)).toBeNull()
+   // Where the change landed may be said; that it needs the person must not be.
+   expect(screen.queryByText(/The agent changed (?!the workbook in )/)).toBeNull()
    expect(document.querySelectorAll('iframe')).toHaveLength(1)
    expect(document.querySelector('iframe')).not.toHaveAttribute('inert')
    expect(sent.filter(m=>m.type==='gridcraft:set-access').at(-1)).toMatchObject({readOnly:false})
@@ -663,11 +677,12 @@ describe('a Sheet stored as its workbook file',()=>{
     expect(written()).toEqual([[{command:'cell.set',params:{cell:"'Data'!B2",input:'=A2*2'}}]])
     expect(rows().size).toBe(0)
    })
-   it('opens such a workbook in an editor nobody touched without a word',async()=>{
+   it('opens such a workbook in an editor nobody touched and only names the changed cells',async()=>{
     entries.touched=[]
     await start();announce('4');workbook('4',{kind:'addresses',target:'moved'},range)
     await settle(6000)
     quiet();expect(opens()).toBe(2);expect(written()).toEqual([])
+    expect(screen.getByTestId('agent-change-note')).toHaveTextContent('The agent changed the workbook in Costs!A1:B5.')
    })
    it.each([
     ['moved cells',[{kind:'addresses',target:'moved'},range]],
@@ -1647,6 +1662,34 @@ describe('saving a workbook file',()=>{
   expect(screen.queryByRole('alertdialog')).toBeNull()
   expect(client.save).not.toHaveBeenCalled()
  })
+ it('opens the reacquired generation after discarding a refused change',async()=>{
+  await editing()
+  refuse=[FORMULA_RESULT]
+  await change();await settle(11000)
+  mock.confirmStop.mockResolvedValue(true)
+  const fresh={...owned,generation:'3'},before=adapters.length
+  client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue(fresh);return fresh})
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  await settle(2000)
+  expect(adapters.length).toBeGreaterThan(before)
+  expect(sent.filter(m=>m.type==='gridcraft:set-access').at(-1)?.readOnly).toBe(false)
+  expect(document.querySelector('iframe[inert]')).toBeNull()
+  expect(client.save).not.toHaveBeenCalled()
+ })
+ it('reopens on confirmed discard after a lost release reply',async()=>{
+  await editing()
+  refuse=[FORMULA_RESULT]
+  await change();await settle(11000)
+  mock.confirmStop.mockResolvedValue(true)
+  const opens=client.read.mock.calls.length
+  client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue(vacant);throw new TypeError('network')})
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  await settle(2000)
+  expect(mock.confirmStop).toHaveBeenCalledOnce()
+  expect(client.leaseAction.mock.calls.filter(c=>c[0]==='release')).toHaveLength(1)
+  expect(client.read.mock.calls.length).toBeGreaterThan(opens)
+  expect(client.save).not.toHaveBeenCalled()
+ })
  it('asks before Stop editing gives up a change the editor refused to save, and keeps editing unless the person says so',async()=>{
   await editing()
   refuse=[FORMULA_RESULT]
@@ -1661,6 +1704,7 @@ describe('saving a workbook file',()=>{
   expect(screen.getByText(/Not saved: a formula result/)).toBeInTheDocument()
   const opens=client.read.mock.calls.length
   mock.confirmStop.mockResolvedValue(true)
+  client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue(vacant);return vacant})
   fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
   await settle(2000)
   expect(mock.confirmStop).toHaveBeenCalledTimes(2)

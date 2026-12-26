@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Check, Code2, FolderInput, MessagesSquare, Pencil, Star } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { StatusPill } from "@/components/ui/status-pill"
@@ -188,6 +188,11 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   // A legacy Page shows its own content here, with the views Pages draws; `edit` opens its panel editor.
   const pageContent = item.kind === "page" && Boolean(item.pageId)
   const pageEditor = pageContent && editing
+  const pageDone = useRef<(() => void) | null>(null)
+  const finishEditing = () => {
+    if (pageEditor && pageDone.current) pageDone.current()
+    else setEditing(false)
+  }
   // A native Word or Sheet is edited here, in the one Craft editor and its
   // lease; /pages/<slug> sends it back here.
   const nativeEditor = item.native && (item.kind === "word" || item.kind === "sheet" || item.kind === "file") && Boolean(item.pageId)
@@ -222,7 +227,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   const nativeStatus = nativeEditor && availability === "enabled" && craft ? craftFrameStatus(craft)
     : nativeEditor && (availability === "readonly" || availability === "preview") ? { key: "readonly" as const } : null
   const editAction: FrameAction[] = sourceEditor || pageEditor
-    ? [{ id: "done-editing", label: "Done editing", icon: Check, onSelect: () => setEditing(false), separated: true }]
+    ? [{ id: "done-editing", label: "Done editing", icon: Check, onSelect: finishEditing, separated: true }]
     : projectPreview && kindReport?.canWrite ? [{ id: "edit-source", label: "Edit source", icon: Code2, onSelect: () => setEditing(true), separated: true }]
       : pageContent && kindReport?.canWrite ? [{ id: "edit", label: "Edit", icon: Pencil, onSelect: () => setEditing(true), separated: true }]
         : []
@@ -263,7 +268,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   else if (projectPreview) body = <DesignLibraryGate workspaceId={workspaceId} target={target} onBack={onBack} onFrame={setKindFrame}>
     <ProjectKindView workspaceId={workspaceId} target={target} onBack={onBack} onReport={setKindReport} onFrame={setKindFrame} />
   </DesignLibraryGate>
-  else if (pageEditor) body = <FramePageEditor workspaceId={workspaceId} pageId={item.pageId!} onLeave={reason => reason === "deleted" ? onBack() : setEditing(false)} />
+  else if (pageEditor) body = <FramePageEditor doneRef={pageDone} workspaceId={workspaceId} pageId={item.pageId!} onLeave={reason => reason === "deleted" ? onBack() : setEditing(false)} />
   else if (pageContent) body = <ArtifactPageContent workspaceId={workspaceId} pageId={item.pageId!} onBack={onBack} onReport={setKindReport} />
   else if (docsPage) body = <DocsBody workspaceId={workspaceId} item={item} version={version} onFrame={setDocs}
     fallback={documentColumn(<WordPreview workspaceId={workspaceId} item={item} />)} />

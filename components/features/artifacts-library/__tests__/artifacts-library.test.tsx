@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { useEffect } from "react"
+import { useEffect, useImperativeHandle } from "react"
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { toPageView, type PageView, type WirePage } from "@/hooks/use-pages"
 
@@ -36,6 +36,7 @@ vi.mock("@/components/features/chat/artifact-context/viewer/artifact-viewer-pane
     select: { on: false, available: false, toggle: () => {}, hint: null }, canvasRef: { current: null }, waiting: 0,
   })}</div>,
 }))
+vi.mock("@/hooks/use-layout-breakpoint", async original => ({ ...await original<object>(), useLayoutBreakpoint: () => state.mobile ? "phone" : "desktop" }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => state.mobile }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "u1" } } }) }))
 vi.mock("@/hooks/use-document-viewer-read", () => ({
@@ -88,8 +89,11 @@ vi.mock("@/components/features/pages/artifact-project", async () => {
     return <div data-testid="project-view" data-slug={slug} data-version={initialVersion ?? ""} data-read-only={String(host?.readOnly)} data-shared-href={host?.versionHref(2)} />
   } }
 })
-vi.mock("../edit/frame-page-editor", () => ({ FramePageEditor: ({ pageId, onLeave }: { pageId: string; onLeave: (reason: "done" | "deleted") => void }) =>
-  <div data-testid="page-editor" data-page={pageId}><button type="button" onClick={() => onLeave("done")}>Back to view</button></div> }))
+const requestDone = vi.hoisted(() => vi.fn())
+vi.mock("../edit/frame-page-editor", () => ({ FramePageEditor: ({ pageId, onLeave, doneRef }: { pageId: string; onLeave: (reason: "done" | "deleted") => void; doneRef: React.Ref<() => void> }) => {
+  useImperativeHandle(doneRef, () => () => { if (requestDone() !== false) onLeave("done") })
+  return <div data-testid="page-editor" data-page={pageId}><button type="button" onClick={() => onLeave("done")}>Back to view</button></div>
+} }))
 vi.mock("../kinds/legacy/legacy-views", () => ({
   LegacyDeckBody: ({ pageId }: { pageId: string }) => <div data-testid="legacy-deck" data-page={pageId} />,
   LegacyWorkbookBody: ({ pageId }: { pageId: string }) => <div data-testid="legacy-workbook" data-page={pageId} />,
@@ -526,6 +530,23 @@ it.each([true, false])("?edit=1 opens the App source editor inside the frame (pr
   render(withQuery(<ArtifactsLibrary workspaceId="ws1" item="page-site" version={3} onSelect={state.select} edit />))
   expect(screen.getByTestId("project-view").dataset).toMatchObject({ slug: "@page-site", readOnly: "false", version: "3" })
   expect(screen.queryByTestId("viewer-panel")).toBeNull()
+})
+
+it.each([false, true])("Done editing respects the Page editor's decision to stay (mobile %s)", async mobile => {
+  state.mobile = mobile
+  requestDone.mockReset().mockReturnValueOnce(false)
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(mobile ? 390 : 1200)
+  const onEdit = vi.fn()
+  render(withQuery(<ArtifactsLibrary workspaceId="ws1" item="page-weekly" onSelect={state.select} edit onEditChange={onEdit} />))
+  width.mockRestore()
+  const frame = document.querySelector("[data-artifact-frame]")
+  expect(frame).toHaveAttribute("data-layout", mobile ? "phone" : "desktop")
+  expect(frame).toHaveAttribute("data-header-room", mobile ? "least" : "full")
+  await openTitleMenu("Weekly report")
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Done editing/ }))
+  expect(requestDone).toHaveBeenCalled()
+  expect(onEdit).not.toHaveBeenCalled()
+  expect(screen.getByTestId("page-editor")).toBeInTheDocument()
 })
 
 it("?edit=1 opens the panel editor inside the frame, and Done editing returns to the view", async () => {

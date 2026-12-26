@@ -5,6 +5,7 @@ import { Send } from "lucide-react"
 
 import { seedColor } from "@/lib/agent-avatar"
 import { apiFetch } from "@/lib/api-fetch"
+import { RetryKey } from "@/lib/retry-key"
 
 import type { BottomPanelContext } from "./types"
 import { PanelEmptyText, formatRelative } from "./shared"
@@ -56,6 +57,7 @@ export function CommentsTab({ workspaceId, context }: { workspaceId: string; con
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }) }, [comments?.length])
 
+  const retryKey = useRef(new RetryKey())
   const send = async () => {
     if (!base || !draft.trim() || sending) return
     setSending(true)
@@ -64,11 +66,14 @@ export function CommentsTab({ workspaceId, context }: { workspaceId: string; con
       const postUrl = base.split("?")[0] + `?workspace_id=${workspaceId}`
       const r = await apiFetch(postUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "Idempotency-Key": retryKey.current.for(base, draft.trim()) },
         body: JSON.stringify({ body: draft.trim() }),
       })
       if (!r.ok) throw new Error(`HTTP ${r.status}`)
       const created: Comment = await r.json()
+      if (!created?.id) throw new Error("The answer was incomplete. Try again.")
+      // Only now: a cut off answer is tried again as the same comment.
+      retryKey.current.done()
       setComments((prev) => [...(prev ?? []), created])
       setDraft("")
     } catch (err) {

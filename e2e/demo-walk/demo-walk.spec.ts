@@ -2,7 +2,7 @@
 // anything but its content: a refusal, a "not shared yet", an endless wait, a
 // broken picture or an empty canvas. See README.md.
 import { writeFile } from "node:fs/promises"
-import { test as base, expect, type APIRequestContext, type BrowserContext, type Locator, type Page } from "@playwright/test"
+import { test as base, errors, expect, type APIRequestContext, type BrowserContext, type Locator, type Page } from "@playwright/test"
 import { apiAs, loginStorageState, provisionMember } from "../acceptance/prd/auth"
 import { samples, type Kind } from "./catalog"
 
@@ -51,13 +51,25 @@ function watch(page: Page) {
   return seen
 }
 
+// A busy editor can miss the stable frames needed for a locator screenshot.
+// Leave the next measurement to the existing opening deadline.
+async function sampleArea(area: Locator) {
+  try {
+    return (await area.screenshot({ animations: "disabled" })).toString("base64")
+  } catch (error) {
+    if (error instanceof errors.TimeoutError) return undefined
+    throw error
+  }
+}
+
 /**
  * How much of the area stands out from its background, in percent. Read from a
  * real screenshot, so it also sees inside the editors' frames. Colours alone do
  * not tell: the grid of an empty drawing has nine of them.
  */
 async function ink(page: Page, area: Locator, crop: number[]): Promise<number> {
-  const png = (await area.screenshot({ animations: "disabled" })).toString("base64")
+  const png = await sampleArea(area)
+  if (!png) return 0
   return page.evaluate(async ([data, part]) => {
     const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0))
     const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }))
@@ -87,7 +99,8 @@ async function drawn(page: Page, area: Locator, what: string, crop = WHOLE, leas
  * shows the design. The design's tab, after the room for the house, is then lit against the bar.
  */
 async function designOpen(page: Page, frame: Locator): Promise<boolean> {
-  const png = (await frame.screenshot({ animations: "disabled" })).toString("base64")
+  const png = await sampleArea(frame)
+  if (!png) return false
   return page.evaluate(async data => {
     const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: "image/png" }))
     const canvas = new OffscreenCanvas(image.width, image.height), draw = canvas.getContext("2d")!
@@ -96,6 +109,24 @@ async function designOpen(page: Page, frame: Locator): Promise<boolean> {
     return [0, 1, 2].some(channel => Math.abs(tab[channel] - bar[channel]) > 8)
   }, png)
 }
+
+base("drawing checks survive a missing frame and still reject a blank editor", async ({ page }) => {
+  const frame = page.locator("iframe")
+  page.setDefaultTimeout(100)
+  expect(await ink(page, frame, CANVAS)).toBe(0)
+  expect(await designOpen(page, frame)).toBe(false)
+
+  page.setDefaultTimeout(15_000)
+  await page.setContent('<iframe style="border:0;width:400px;height:300px"></iframe>')
+  expect(await ink(page, frame, CANVAS)).toBe(0)
+  expect(await designOpen(page, frame)).toBe(false)
+
+  await page.frameLocator("iframe").locator("body").evaluate(body => {
+    body.style.cssText = "margin:0;height:100vh;background:linear-gradient(to right,black 45%,white 45%)"
+  })
+  await drawn(page, frame, "the document", CANVAS)
+  expect(await designOpen(page, frame)).toBe(true)
+})
 
 async function pictures(area: Locator, what: string) {
   await expect.poll(() => area.locator("img").evaluateAll(all => (all as HTMLImageElement[]).filter(img => img.loading !== "lazy" && !(img.complete && img.naturalWidth > 0)).length),

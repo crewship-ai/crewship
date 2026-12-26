@@ -1,10 +1,12 @@
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
+import { craftCallPlace, craftSavedPlace, craftSavedWhat, nameOf } from "@/lib/craft-agent-place"
 import type { CraftAgentVersionEvent } from "@/lib/mooring/craft-agent-tools"
 
 /**
  * What an agent does to a Craft document, in words, from the tool it really called.
- * A tool without words here says nothing: the caller keeps its general sentence.
+ * A tool without words here says nothing, and neither does the caller: a sentence that names no change is not shown.
  */
+const OPENING = " Opening the new version…"
 type Words = readonly [doing: string, done: string, what: string]
 
 const TOOLS: Record<string, Record<string, Words>> = {
@@ -18,6 +20,8 @@ const TOOLS: Record<string, Record<string, Words>> = {
     format_text: ["formatting", "formatted", "text"],
     set_list: ["formatting", "formatted", "a list"],
     insert_table: ["adding", "added", "a table"],
+    edit_table: ["changing", "changed", "a table"],
+    delete_blocks: ["deleting", "deleted", "paragraphs or tables"],
   },
   gridcraft: {
     write_range: ["writing", "wrote", "cells"],
@@ -57,6 +61,7 @@ const TOOLS: Record<string, Record<string, Words>> = {
     dimaligned: ["adding", "added", "a dimension"],
     dimedit: ["changing", "changed", "a dimension"],
     dimtedit: ["changing", "changed", "a dimension"],
+    draw_objects: ["drawing", "drew", "objects"],
     block: ["making", "made", "a block"],
     insert: ["inserting", "inserted", "a block"],
     set_units: ["changing", "changed", "the drawing units"],
@@ -119,44 +124,59 @@ const TOOLS: Record<string, Record<string, Words>> = {
   },
 }
 
-/** Page and slide numbers are the only places a person can find by their number. */
-const PAGED = new Set(["comment_add", "form_add_field", "page_add_text", "text_edit", "text_replace"])
-const ON_SLIDE = new Set(["text.set", "slide.notes", "insert.picture"])
-const whole = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1
-
 function words(app: string, tool: string): Words | undefined {
   return Object.hasOwn(TOOLS, app) && Object.hasOwn(TOOLS[app], tool) ? TOOLS[app][tool] : undefined
 }
-const named = (name?: string) => name?.trim() || "The agent"
+/** Words that name no part of the document: said only with a place. */
+const GENERAL = new Set(["the workbook", "several changes"])
+const named = (name?: string) => nameOf(name) ?? "The agent"
 
-/** "Alex is adding a comment on page 3…" for a call that runs now; undefined when its tool has no words. */
+/** "Alex is writing cells Sales!B2:D9…" for a call that runs now; undefined when it does not say what it changes. */
 export function craftActivityRunning(app: string, tool: string, params: Record<string, unknown>, agentName?: string): string | undefined {
   const w = words(app, tool)
-  if (!w) return undefined
-  if (app === "wordcraft") {
-    // Word indexes all body blocks from zero, including tables.
-    const after = ["insert_paragraph", "insert_table", "insert_blocks"].includes(tool)
-    const index = after ? params.after : params.paragraph
-    if (typeof index === "number" && Number.isSafeInteger(index + 1) && index >= 0 && tool !== "replace_text") {
-      const block = `block ${index + 1}`
-      const subject = tool === "rewrite_paragraph" ? block : `${w[2]} ${after ? "after" : "in"} ${block}`
-      return `${named(agentName)} is ${w[0]} ${subject}…`
-    }
-  }
-  const place = app === "pdfcraft" && PAGED.has(tool) && whole(params.page) ? ` on page ${params.page}`
-    : app === "deckcraft" && ON_SLIDE.has(tool) && whole(params.slide) ? ` on slide ${params.slide}` : ""
-  return `${named(agentName)} is ${w[0]} ${w[2]}${place}…`
+  const what = w && callWhat(app, tool, params, w)
+  return what && `${named(agentName)} is ${w![0]} ${what}…`
 }
 
-/** "The agent added a paragraph. Opening the new version…" for a version on its way to the editor. */
-export function craftActivitySaved(event: Pick<CraftAgentVersionEvent, "app" | "tool" | "undo">, agentName?: string): string | undefined {
-  if (event.undo) return `${named(agentName)} undid a change. Opening the new version…`
+function callWhat(app: string, tool: string, params: Record<string, unknown>, w: Words): string | undefined {
+  return craftCallPlace(app, tool, params, w[2]) ?? (GENERAL.has(w[2]) ? undefined : w[2])
+}
+
+/**
+ * Between two steps: "Alex wrote cells in Sales!B2:D9 and is still working…". What was done and where is said from the
+ * version that was saved, never from what the call asked for; without one only the tool's own words are left.
+ */
+function craftActivityBetween(app: string | undefined, last: CraftAgentStep | undefined, agentName?: string): string | undefined {
+  if (!app || !last || last.saved && last.saved.app !== app) return undefined
+  const w = words(app, last.tool)
+  const did = last.saved ? savedSentence(last.saved, agentName) : w && !GENERAL.has(w[2]) ? `${named(agentName)} ${w[1]} ${w[2]}` : undefined
+  return did && `${did} and is still working…`
+}
+
+/** "The agent added a paragraph": what a saved version did, without its place. */
+export function craftActivityDid(event: Pick<CraftAgentVersionEvent, "app" | "tool" | "changes">, agentName?: string): string | undefined {
   const w = words(event.app, event.tool)
-  return w && `${named(agentName)} ${w[1]} ${w[2]}. Opening the new version…`
+  if (w) return `${named(agentName)} ${w[1]} ${craftSavedWhat(event) ?? w[2]}`
+  return event.app === "gridcraft" && event.changes[0]?.kind === "cells" ? `${named(agentName)} changed cells` : undefined
+}
+
+/** "The agent wrote cells in Sales!B2:D9. Opening the new version…" for a version on its way to the editor. */
+export function craftActivitySaved(event: Pick<CraftAgentVersionEvent, "app" | "tool" | "undo" | "changes">, agentName?: string): string | undefined {
+  const did = savedSentence(event, agentName)
+  return did && `${did}.${OPENING}`
+}
+
+function savedSentence(event: Pick<CraftAgentVersionEvent, "app" | "tool" | "undo" | "changes">, agentName?: string): string | undefined {
+  if (event.undo) return `${named(agentName)} undid a change`
+  const did = craftActivityDid(event, agentName), place = craftSavedPlace(event)
+  if (!place && GENERAL.has(words(event.app, event.tool)?.[2] ?? "")) return undefined
+  return did && `${did}${place ?? ""}`
 }
 
 // --- The chat beside the document knows the call that runs; the editor of that document shows it. ---
 export interface CraftAgentCall { tool: string; params: Record<string, unknown>; agentName?: string }
+/** A step whose result was confirmed, with the version it saved when the server named it. */
+export interface CraftAgentStep { tool: string; saved?: CraftAgentVersionEvent }
 
 const keyOf = (workspaceId: string | undefined, pageId: string) => JSON.stringify([workspaceId, pageId])
 const running = new Map<string, Map<symbol, CraftAgentCall>>()
@@ -179,12 +199,12 @@ export function noteCraftAgentCall(pageId: string, callId: string, call: CraftAg
 
 /** Between two steps the agent still works on the document; after this long without a step nothing is claimed. */
 export const CRAFT_AGENT_BETWEEN_MS = 20_000
-const between = new Map<string, { agentName?: string }>()
+const between = new Map<string, { agentName?: string; last?: CraftAgentStep }>()
 
 /** The agent's turn goes on and its last step was in this document. Ends with the turn, a step elsewhere, or the time above. */
-export function noteCraftAgentBetween(pageId: string, agentName?: string, workspaceId?: string): () => void {
+export function noteCraftAgentBetween(pageId: string, agentName?: string, workspaceId?: string, last?: CraftAgentStep): () => void {
   pageId = keyOf(workspaceId, pageId)
-  const entry = { agentName }
+  const entry = { agentName, last }
   const end = () => {
     clearTimeout(timer)
     if (between.get(pageId) !== entry) return
@@ -208,19 +228,18 @@ export function useCraftAgentActivity(pageId: string, app: string | undefined, w
   return useSyncExternalStore(subscribe, read, () => undefined)
 }
 
-const OPENING = " Opening the new version…"
 /** How long a finished step stays said, so a series of steps does not make the label blink. */
 export const CRAFT_AGENT_LINGER_MS = 4_000
 
 /**
  * One label for as long as the agent works on the document; only its words change. The running step comes first,
- * then the version on its way (`opening`), then that the agent is between two steps, and at the end what it did last.
+ * then the version on its way (`opening`), then what the agent did before the step it prepares, and at the end what it did last.
  */
 export function useCraftAgentLabel(pageId: string, app: string | undefined, opening: string | undefined, workspaceId?: string): string | undefined {
   const call = useCraftAgentActivity(pageId, app, workspaceId)
   const pausing = useSyncExternalStore(subscribe, useCallback(() => {
     const entry = between.get(keyOf(workspaceId, pageId))
-    return entry && `${named(entry.agentName)} is working on this ${app === "gridcraft" ? "Sheet" : "document"}…`
+    return entry && craftActivityBetween(app, entry.last, entry.agentName)
   }, [workspaceId, pageId, app]), () => undefined)
   const now = call ?? opening ?? pausing
   const last = useRef<string | undefined>(undefined)

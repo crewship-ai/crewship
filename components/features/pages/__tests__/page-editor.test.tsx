@@ -613,6 +613,18 @@ function renderEditor(
 }
 
 describe("<PageEditor>", () => {
+  it("blocks both Save paths in an open document when Edit becomes Read", () => {
+    const props = { mode: "edit" as const, page: { ...FLEET, can_edit: true } }
+    const { calls, refresh } = renderEditor(props, () => okJSON({}))
+    const editor = screen.getByTestId("editor")
+    props.page = { ...props.page, can_edit: false }
+    refresh()
+    expect(screen.getByTestId("editor")).toBe(editor)
+    expect(screen.getByRole("button", { name: /^Save$/ })).toBeDisabled()
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter", metaKey: true })
+    expect(calls.filter(c => c.method === "PATCH")).toHaveLength(0)
+  })
+
   it("blocks button and keyboard after permission loss while preserving the open draft", () => {
     const {calls,refresh}=renderEditor({page:null},()=>okJSON({slug:"new-page"}))
     creationAccess.allowed=false;refresh()

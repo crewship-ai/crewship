@@ -7,10 +7,12 @@ vi.mock("../panel/v5-right-panel", () => ({ V5RightPanel: ({ open }: { open: boo
 vi.mock("../../composer/attachment-zone", () => ({ EnsureChatSessionProvider: ({ children }: { children: React.ReactNode }) => children, useAttachmentUpload: () => ({ upload: vi.fn() }) }))
 
 import { V5ChatPanelRegion } from "../panel/chat-panel-region"
-import { useV5PanelMemory } from "../panel/panel-store"
+import { useV5PanelMemory, v5PanelMemoryKey } from "../panel/panel-store"
 import type { V5PanelDocument } from "../panel/types"
 import { useDrawerStore } from "@/stores/drawer-store"
 
+const keyOf = (sessionId: string) => v5PanelMemoryKey({ userId: "u", workspaceId: "ws", agentId: "a1", sessionId })!
+const S1 = keyOf("s1")
 const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, value: width })
 
 /** ChatPanel's part: a remembered Sheet opens again through restoreDocument. */
@@ -18,12 +20,14 @@ function Host() {
   const [doc, setDoc] = useState<V5PanelDocument | null>(null)
   return <V5ChatPanelRegion sessionId="s1" agentId="a1" agentName="Scout" executionProfile="trusted" workspaceId="ws" viewerId="u" runActive={false}
     openDocument={doc} onCloseDocument={() => setDoc(null)} canRestoreDocument
-    restoreDocument={remembered => setDoc({ id: `sheet:${remembered.pageId}`, title: "Sheet panel", memory: remembered, content: <div /> })} />
+    restoreDocument={remembered => setDoc({ id: "restored", title: "Sheet panel", memory: remembered, content: <div /> })} />
 }
+
+const pageOf = (document: object | null | undefined) => document && "pageId" in document ? document.pageId : undefined
 
 beforeEach(() => {
   seen.open = []
-  useV5PanelMemory.setState({ sessions: { s1: { tab: "artifacts", document: { kind: "sheet", pageId: "p1" } } } })
+  useV5PanelMemory.setState({ sessions: { [S1]: { tab: "artifacts", document: { kind: "sheet", pageId: "p1" } } } })
 })
 afterEach(() => { cleanup(); setWidth(1024) })
 
@@ -34,7 +38,7 @@ describe("entering a chat with a remembered document", () => {
     const first = render(<Host />)
     expect(useDrawerStore.getState().open).toBe(false)
     expect(seen.open.every(open => !open)).toBe(true)
-    expect(useV5PanelMemory.getState().sessions.s1.document?.pageId).toBe("p1")
+    expect(useV5PanelMemory.getState().sessions[S1].document).toEqual({ kind: "sheet", pageId: "p1" })
     first.unmount()
     setWidth(1440)
     render(<Host />)
@@ -52,7 +56,7 @@ describe("entering a chat with a remembered document", () => {
     setWidth(1440)
     useDrawerStore.setState({ open: true, activeTab: "artifacts" })
     const first = render(<Host />)
-    expect(useV5PanelMemory.getState().sessions.s1.document?.pageId).toBe("p1")
+    expect(useV5PanelMemory.getState().sessions[S1].document).toEqual({ kind: "sheet", pageId: "p1" })
     if (action === "close") act(() => useDrawerStore.getState().setOpen(false))
     if (action === "work" || action === "memory") act(() => useDrawerStore.getState().setActiveTab(action))
     first.unmount()
@@ -60,7 +64,7 @@ describe("entering a chat with a remembered document", () => {
     useDrawerStore.setState({ open: false, activeTab: "work" })
     render(<Host />)
     expect(useDrawerStore.getState().open).toBe(action === "visible")
-    expect(useV5PanelMemory.getState().sessions.s1.document?.pageId).toBe(action === "visible" ? "p1" : undefined)
+    expect(pageOf(useV5PanelMemory.getState().sessions[S1].document)).toBe(action === "visible" ? "p1" : undefined)
   })
 })
 
@@ -75,14 +79,14 @@ it.each([[1024, 1440], [1440, 1024]])("uses the layout at delivery after resizin
   useDrawerStore.setState({ open: false, activeTab: "artifacts" })
   const view = render(delayed("s1"))
   view.rerender(delayed("s1", "p1", false))
-  expect(useV5PanelMemory.getState().sessions.s1.document?.pageId).toBe("p1")
+  expect(useV5PanelMemory.getState().sessions[S1].document).toEqual({ kind: "sheet", pageId: "p1" })
   act(() => { setWidth(to); window.dispatchEvent(new Event("resize")) })
   view.rerender(delayed("s1", "p1"))
   expect(useDrawerStore.getState().open).toBe(to === 1440)
   view.rerender(delayed("s1"))
   view.rerender(delayed("s1", "p1"))
   expect(useDrawerStore.getState().open).toBe(to === 1440)
-  expect(useV5PanelMemory.getState().sessions.s1.document?.pageId).toBe("p1")
+  expect(useV5PanelMemory.getState().sessions[S1].document).toEqual({ kind: "sheet", pageId: "p1" })
 })
 
 it.each([["s2", "p1"], ["s1", "p2"]])("does not suppress a different document during restore: %s/%s", (chat, page) => {
@@ -91,5 +95,5 @@ it.each([["s2", "p1"], ["s1", "p2"]])("does not suppress a different document du
   const view = render(delayed("s1"))
   view.rerender(delayed(chat, page))
   expect(useDrawerStore.getState().open).toBe(true)
-  expect(useV5PanelMemory.getState().sessions[chat].document?.pageId).toBe(page)
+  expect(pageOf(useV5PanelMemory.getState().sessions[keyOf(chat)].document)).toBe(page)
 })

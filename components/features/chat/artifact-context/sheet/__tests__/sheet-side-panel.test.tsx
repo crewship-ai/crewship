@@ -12,6 +12,7 @@ vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: { id: "pg_1", name
 const confirmLeave = vi.fn()
 vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: () => confirmLeave() }))
 
+import { noteCraftAgentCall } from "@/lib/craft-agent-activity"
 import { SheetSidePanel } from "../sheet-side-panel"
 
 const status = (over: Partial<NativeCraftHostStatus> = {}): NativeCraftHostStatus =>
@@ -131,10 +132,42 @@ describe("SheetSidePanel", () => {
     expect(state()).toHaveTextContent(/^Saving…$/)
   })
 
-  it("says the agent is editing while the agent holds the lock", () => {
+  it("says only the version while the agent holds the lock and its change is not known", () => {
     renderPanel()
-    act(() => reportStatus(status({ holder: { kind: "agent", name: "Analyst" }, holderIsMe: false })))
-    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent("The agent is changing the Sheet…")
+    act(() => reportStatus(status({ editing: false, version: "3", holder: { kind: "agent", name: "Analyst" }, holderIsMe: false })))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Viewing · version 3$/)
+    expect(screen.getByTestId("sheet-panel-progress")).toHaveAttribute("data-active", "true")
+  })
+
+  it.each([["may not edit", { canEdit: false }], ["can no longer read", { ready: false }], ["is being asked about again", { accessAsked: true }]])("never names the cells to a person who %s", (_, over) => {
+    renderPanel()
+    act(() => reportStatus(status({ editing: false, version: "3", holder: { kind: "agent", name: "Analyst" } })))
+    let end = () => {}
+    act(() => { end = noteCraftAgentCall("pg_1", "c1", { tool: "write_range", params: { range: "Sales!B2:D9" }, agentName: "Analyst" }, "ws1") })
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent("Sales!B2:D9")
+    act(() => reportStatus(status({ editing: false, version: "3", holder: { kind: "agent", name: "Analyst" }, ...over })))
+    expect(screen.getByTestId("sheet-side-panel")).not.toHaveTextContent("Sales")
+    act(() => end())
+  })
+
+  it("never names the cells in a panel that was only for reading from the start", () => {
+    let end = () => {}
+    act(() => { end = noteCraftAgentCall("pg_1", "c1", { tool: "write_range", params: { range: "Sales!B2:D9" }, agentName: "Analyst" }, "ws1") })
+    renderPanel()
+    act(() => reportStatus(status({ canEdit: false, editing: false, version: "3", holder: { kind: "agent", name: "Analyst" } })))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Viewing · version 3$/)
+    expect(screen.getByTestId("sheet-side-panel")).not.toHaveTextContent("Sales")
+    act(() => end())
+  })
+
+  it("says which cells the agent changes while its call runs", () => {
+    renderPanel()
+    act(() => reportStatus(status({ editing: false, version: "3", holder: { kind: "agent", name: "Analyst" }, holderIsMe: false })))
+    let end = () => {}
+    act(() => { end = noteCraftAgentCall("pg_1", "c1", { tool: "write_range", params: { range: "Sales!B2:D9" }, agentName: "Analyst" }, "ws1") })
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent("Analyst is writing cells Sales!B2:D9…")
+    act(() => end())
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Viewing · version 3$/)
   })
 
   it("stays mounted but hidden while another pane is shown", () => {
@@ -178,8 +211,8 @@ describe("SheetSidePanel", () => {
     render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={() => {}} agentPending />)
     act(() => reportStatus(status({ editing: false, version: "3" })))
     expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent("Waiting for the agent…")
-    act(() => reportStatus(status({ editing: false, holder: { kind: "agent", name: "Analyst" }, holderIsMe: false })))
-    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent("The agent is changing the Sheet…")
+    act(() => reportStatus(status({ editing: false, version: "3", holder: { kind: "agent", name: "Analyst" }, holderIsMe: false })))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Viewing · version 3$/)
   })
 
   it("moves the keyboard to the Sheet when it opens from a button, never away from where the person types", () => {

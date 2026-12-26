@@ -859,7 +859,7 @@ describe('native Word host authority and persistence',()=>{
  })
  it('offers old local recovery only for compare or copy and never publishes it on mount or acquire',async()=>{journal.recovery.mockResolvedValueOnce([{draft:{applicationId:'wordcraft',enginePin:'a'.repeat(64),sessionId:'old',generation:'1',baseVersion:'1',editorRevision:'old',bytes:new Uint8Array([99])},actions:['compare','copy']}]);mount();await ready();expect(m.openJournal).not.toHaveBeenCalled();await acquire();await screen.findByRole('button',{name:'Compare'});expect(screen.getByRole('button',{name:'Keep a copy'})).toBeInTheDocument();expect(client.save).not.toHaveBeenCalled();expect(journal.persist).not.toHaveBeenCalled();fireEvent.click(screen.getByRole('button',{name:'Compare'}));const server=await screen.findByRole('textbox',{name:'Server version'});expect(server).toHaveAttribute('readonly');expect(screen.getByRole('textbox',{name:'Local draft'})).toHaveAttribute('readonly');expect(server).toHaveValue('{\"body\":[]}');expect(client.save).not.toHaveBeenCalled()})
  it('does not send a whole version when native engine validation fails',async()=>{mount();await ready();await acquire();ports.at(-1)!.validate.mockRejectedValueOnce(Error('invalid engine state'));act(()=>portOptions.at(-1)!.onChanged('r2','doc'));await waitFor(()=>expect(ports.at(-1)!.validate).toHaveBeenCalledOnce());await screen.findByText('Unsaved draft');expect(client.save).not.toHaveBeenCalled();expect(screen.queryByText('Saved')).not.toBeInTheDocument()})
- it('awaits pending-draft IDB and the applied native read-only ACK before server handoff and journal release',async()=>{mount();await ready();await acquire();const p=ports.at(-1)!,disk=deferred<void>(),guard=deferred<boolean>();journal.persist.mockReturnValueOnce(disk.promise);p.setReadOnly.mockImplementationOnce(()=>guard.promise);client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue({...ownedLease,mine:false,can_write:false,generation:'9007199254740996',holder:{actor_id:'user:other',display_name:'Jana',kind:'human'}});return emptyLease});act(()=>stream?.('lease',{...ownedLease,handoff_requested_by:[{actor_id:'user:other',request_id:'request',display_name:'Jana',kind:'human'}]}));act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'));fireEvent.click(await screen.findByRole('button',{name:/^(Hand over to Jana|Pass editing to Jana)$/}));await waitFor(()=>expect(journal.persist).toHaveBeenCalledOnce());expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(false);expect(document.querySelector('iframe')?.style.pointerEvents).toBe('none');await act(async()=>disk.resolve());await waitFor(()=>expect(p.setReadOnly).toHaveBeenCalledWith(true,expect.any(AbortSignal)));expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(false);await act(async()=>guard.resolve(true));await waitFor(()=>expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(true));expect(journal.revokeRead).not.toHaveBeenCalled();await waitFor(()=>expect(journal.close).toHaveBeenCalled());const handoffIndex=client.leaseAction.mock.calls.findIndex(c=>c[0]==='handoff');expect(client.leaseAction.mock.invocationCallOrder[handoffIndex]).toBeLessThan(journal.close.mock.invocationCallOrder[0]);expect(client.save).toHaveBeenCalledOnce()})
+ it('awaits pending-draft IDB and the applied native read-only ACK before server handoff and journal release',async()=>{mount();await ready();await acquire();const initial=await client.read();client.save.mockImplementationOnce(async(r:NativeSaveRequest)=>{client.read.mockResolvedValue({...initial,version:'2',bytes:r.bytes});return receipt(r)});const p=ports.at(-1)!,disk=deferred<void>(),guard=deferred<boolean>();journal.persist.mockReturnValueOnce(disk.promise);p.setReadOnly.mockImplementationOnce(()=>guard.promise);client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue({...ownedLease,mine:false,can_write:false,generation:'9007199254740996',holder:{actor_id:'user:other',display_name:'Jana',kind:'human'}});return emptyLease});act(()=>stream?.('lease',{...ownedLease,handoff_requested_by:[{actor_id:'user:other',request_id:'request',display_name:'Jana',kind:'human'}]}));act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'));fireEvent.click(await screen.findByRole('button',{name:/^(Hand over to Jana|Pass editing to Jana)$/}));await waitFor(()=>expect(journal.persist).toHaveBeenCalledOnce());expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(false);expect(document.querySelector('iframe')?.style.pointerEvents).toBe('none');await act(async()=>disk.resolve());await waitFor(()=>expect(p.setReadOnly).toHaveBeenCalledWith(true,expect.any(AbortSignal)));expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(false);await act(async()=>guard.resolve(true));await waitFor(()=>expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(true));expect(journal.revokeRead).not.toHaveBeenCalled();await waitFor(()=>expect(journal.close).toHaveBeenCalled());const handoffIndex=client.leaseAction.mock.calls.findIndex(c=>c[0]==='handoff');expect(client.leaseAction.mock.invocationCallOrder[handoffIndex]).toBeLessThan(journal.close.mock.invocationCallOrder[0]);expect(client.save).toHaveBeenCalledOnce()})
  it('commits and acknowledges the last edit before handing custody to another human before idle autosave',async()=>{mount();await ready();await acquire();const p=ports.at(-1)!,saved=new TextEncoder().encode('{"body":[1]}'),initial=await client.read();client.save.mockImplementationOnce(async(r:NativeSaveRequest)=>{client.read.mockResolvedValue({...initial,version:'2',bytes:r.bytes});return receipt(r)});client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue({...ownedLease,mine:false,can_write:false,holder:{actor_id:'user:other',display_name:'Jana',kind:'human'},generation:'9007199254740996'});return emptyLease});act(()=>stream?.('lease',{...ownedLease,handoff_requested_by:[{actor_id:'user:other',request_id:'request',display_name:'Jana',kind:'human'}]}));await screen.findByRole('button',{name:/^(Hand over to Jana|Pass editing to Jana)$/});act(()=>portOptions.at(-1)!.onChanged('last-unflushed-edit','doc'));fireEvent.click(screen.getByRole('button',{name:/^(Hand over to Jana|Pass editing to Jana)$/}));await waitFor(()=>expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(true));expect(client.save).toHaveBeenCalled();expect(p.ack).toHaveBeenCalled();const handoff=client.leaseAction.mock.calls.findIndex(c=>c[0]==='handoff');expect(client.save.mock.invocationCallOrder[0]).toBeLessThan(client.leaseAction.mock.invocationCallOrder[handoff]);expect(p.ack.mock.invocationCallOrder[0]).toBeLessThan(client.leaseAction.mock.invocationCallOrder[handoff]);await waitFor(()=>expect(ports.at(-1)).not.toBe(p));await waitFor(()=>expect(ports.at(-1)!.bootstrap).toHaveBeenCalled());expect(ports.at(-1)!.bootstrap.mock.calls[0][0]).toEqual(saved);expect(ports.at(-1)!.setReadOnly).not.toHaveBeenCalledWith(false,expect.anything());expect(await client.read()).toMatchObject({version:'2',bytes:saved})})
  it('awaits successful editor receipt acknowledgement before transferring custody',async()=>{mount();await ready();await acquire();const acknowledgement=deferred<boolean>(),p=ports.at(-1)!;p.ack.mockReturnValueOnce(acknowledgement.promise);act(()=>stream?.('lease',{...ownedLease,handoff_requested_by:[{actor_id:'user:other',request_id:'request',display_name:'Jana',kind:'human'}]}));act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'));fireEvent.click(await screen.findByRole('button',{name:/^(Hand over to Jana|Pass editing to Jana)$/}));await waitFor(()=>expect(p.ack).toHaveBeenCalledOnce());expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(false);await act(async()=>acknowledgement.resolve(true));await waitFor(()=>expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(true))})
  describe('the first click or keystroke in a Sheet takes over editing',()=>{
@@ -1100,13 +1100,122 @@ describe('native Word host authority and persistence',()=>{
   expect(client.save).not.toHaveBeenCalled()
   expect(screen.queryByText('Couldn’t confirm changes.')).not.toBeInTheDocument()
  })
+ for(const later of ['read','event'] as const)it(`handles late transfer proof from a subsequent ${later}`,async()=>{
+  mount();await ready();await acquire()
+  const writer=ports.at(-1)!
+  writer.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":[]}'),editorRevision:'initial',documentId:'doc'})
+  client.leaseAction.mockImplementationOnce(async()=>{
+   if(later==='read')client.lease.mockResolvedValueOnce(ownedLease).mockResolvedValue(emptyLease)
+   throw new TypeError('network')
+  })
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  if(later==='event'){
+   await screen.findByText('Couldn’t confirm changes.')
+   act(()=>stream?.('lease',emptyLease))
+  }else await waitFor(()=>expect(ports.at(-1)===writer).toBe(false))
+  await waitFor(()=>expect(screen.queryByText('Couldn’t confirm changes.')===null).toBe(true))
+  expect(client.leaseAction.mock.calls.filter(c=>c[0]==='release')).toHaveLength(1)
+ })
+ it('clears the refresh prompt on reading the same confirmed version',async()=>{
+  mount();await ready();await acquire()
+  const writer=ports.at(-1)!
+  writer.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":[]}'),editorRevision:'initial',documentId:'doc'})
+  client.leaseAction.mockImplementationOnce(async()=>{
+   client.lease.mockResolvedValue(emptyLease)
+   client.read.mockRejectedValueOnce(new Error('native_document_unavailable'))
+   return emptyLease
+  })
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  fireEvent.click(await screen.findByRole('button',{name:'Refresh document'}))
+  await waitFor(()=>expect(screen.queryByRole('button',{name:'Refresh document'})).toBeNull())
+  expect(ports.at(-1)).toBe(writer)
+  expect(client.save).not.toHaveBeenCalled()
+ })
+ for(const succeeds of [true,false])it(`opens a reacquired generation through normal admission (success: ${succeeds})`,async()=>{
+  mount();await ready();await acquire()
+  const writer=ports.at(-1)!,fresh={...ownedLease,generation:'9007199254740997'}
+  writer.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":[]}'),editorRevision:'initial',documentId:'doc'})
+  client.leaseAction.mockImplementationOnce(async()=>{
+   client.lease.mockResolvedValue(fresh)
+   if(!succeeds)client.read.mockRejectedValueOnce(new Error('native_document_unavailable'))
+   return fresh
+  }).mockImplementationOnce(async()=>{client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  if(succeeds){
+   await waitFor(()=>expect(ports.at(-1)===writer).toBe(false))
+   await waitFor(()=>expect(ports.at(-1)!.setReadOnly).toHaveBeenCalledWith(false,expect.any(AbortSignal)))
+   expect(portOptions.at(-1)!.scope.generation).toBe(fresh.generation)
+   expect(document.querySelector('iframe[inert]')).toBeNull()
+  }else{
+   await waitFor(()=>expect(screen.getByRole('button',{name:/^(Take over editing|Edit)$/})).toBeEnabled())
+   expect(screen.queryByText('You have editing access again.')).toBeNull()
+   expect(writer.setReadOnly).toHaveBeenLastCalledWith(true,expect.any(AbortSignal))
+  }
+ })
+ for(const failure of ['stale','unavailable'])it(`offers a reader refresh after confirmed transfer when the saved version is ${failure}`,async()=>{
+  mount();await ready();await acquire()
+  const writer=ports.at(-1)!,initial=await client.read()
+  if(failure==='unavailable')client.read.mockRejectedValueOnce(new Error('native_document_unavailable'))
+  client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'))
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  const refresh=await screen.findByRole('button',{name:'Refresh document'})
+  expect(screen.getByRole('alert')).toHaveTextContent('Editing ended, but the latest version could not be displayed.')
+  expect(screen.queryByText('Couldn’t confirm changes.')).toBeNull()
+  expect(ports.at(-1)).toBe(writer)
+  client.read.mockResolvedValue({...initial,version:'2',bytes:client.save.mock.calls[0][0].bytes})
+  fireEvent.click(refresh)
+  await waitFor(()=>expect(ports.at(-1)===writer).toBe(false))
+  await waitFor(()=>expect(ports.at(-1)!.bootstrap).toHaveBeenCalled())
+  expect(client.leaseAction.mock.calls.filter(c=>c[0]==='release')).toHaveLength(1)
+  expect(client.save).toHaveBeenCalledOnce()
+  await waitFor(()=>expect(screen.queryByRole('button',{name:'Refresh document'})).toBeNull())
+ })
+ it('never mounts a reader older than the final save after transfer',async()=>{
+  mount();await ready();await acquire()
+  const writer=ports.at(-1)!,initial=await client.read()
+  client.save.mockImplementationOnce(async(r:NativeSaveRequest)=>{
+   client.read.mockResolvedValueOnce(initial).mockResolvedValue({...initial,version:'2',bytes:r.bytes})
+   return receipt(r)
+  })
+  client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'))
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  await waitFor(()=>expect(ports.at(-1)===writer).toBe(false))
+  await waitFor(()=>expect(ports.at(-1)!.bootstrap).toHaveBeenCalled())
+  expect(ports.at(-1)!.bootstrap.mock.calls[0][0]).toEqual(client.save.mock.calls[0][0].bytes)
+  expect(client.save).toHaveBeenCalledOnce()
+ })
+ for(const action of ['handoff','release'] as const)it(`reopens the reader when the ${action} reply is lost after editing moved`,async()=>{
+  mount();await ready();await acquire()
+  const writer=ports.at(-1)!,initial=await client.read()
+  client.save.mockImplementationOnce(async(r:NativeSaveRequest)=>{
+   client.read.mockResolvedValue({...initial,version:'2',bytes:r.bytes})
+   return receipt(r)
+  })
+  const jana={actor_id:'user:other',display_name:'Jana',kind:'human'}
+  client.leaseAction.mockImplementationOnce(async()=>{
+   client.lease.mockResolvedValue({...ownedLease,mine:false,can_write:false,holder:action==='handoff'?jana:null,generation:'9007199254740996'})
+   throw new TypeError('network')
+  })
+  if(action==='handoff')act(()=>stream?.('lease',{...ownedLease,handoff_requested_by:[{...jana,request_id:'request'}]}))
+  act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'))
+  fireEvent.click(await screen.findByRole('button',{name:action==='release'?/^Stop editing$/:/^(Hand over to Jana|Pass editing to Jana)$/}))
+  await waitFor(()=>expect(ports.at(-1)).not.toBe(writer))
+  await waitFor(()=>expect(ports.at(-1)!.bootstrap).toHaveBeenCalled())
+  expect(ports.at(-1)!.setReadOnly).not.toHaveBeenCalledWith(false,expect.anything())
+  expect(client.save).toHaveBeenCalledOnce()
+  expect(ports.at(-1)!.bootstrap.mock.calls[0][0]).toEqual(client.save.mock.calls[0][0].bytes)
+  expect(client.leaseAction.mock.calls.filter(c=>c[0]===action)).toHaveLength(1)
+  expect(screen.queryByText('Couldn’t confirm changes.')).not.toBeInTheDocument()
+ })
  // The final save is already proven and write is retired, so a failed POST can
  // only be sent again. The other person must not wait for this tab to close.
  for(const action of ['handoff','release'] as const)it(`retries a failed ${action} without saving again`,async()=>{
   mount();await ready();await acquire()
   const p=ports.at(-1)!
   p.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":[]}'),editorRevision:'initial',documentId:'doc'})
-  client.leaseAction.mockRejectedValueOnce(new Error('network'))
+  client.leaseAction.mockRejectedValueOnce(new TypeError('network'))
   const press=async()=>{
    if(action==='handoff'){
     act(()=>stream?.('lease',{...ownedLease,handoff_requested_by:[{actor_id:'user:other',request_id:'request',display_name:'Jana',kind:'human'}]}))

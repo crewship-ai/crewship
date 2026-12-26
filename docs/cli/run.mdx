@@ -258,7 +258,7 @@ crewship run daniel --chat c_abc123 --client-message-id deploy-check-42 "check t
 ```
 
 The server accepts a `--client-message-id` at most once per chat and person
-and remembers it for seven days, also after the message ran and across a
+and remembers it for at least 30 days, also after the message ran and across a
 restart. A repeat starts nothing: when the first send is saved (it ran, runs
 now, or was kept as not run) the command says so and exits `0` without
 streaming (follow the chat with `crewship chat stream <chat-id>`); when it

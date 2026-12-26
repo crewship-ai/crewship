@@ -1,0 +1,1 @@
+- **A document open beside the chat no longer disappears.** It stays in view when you switch the panel's tabs and while its editor opens or is still getting ready. On a computer, a document you left visible in Files or Artifacts opens again when you return to that chat.

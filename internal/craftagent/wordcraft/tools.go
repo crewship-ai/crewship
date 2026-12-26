@@ -3,6 +3,7 @@ package wordcraft
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -68,13 +69,13 @@ const paragraphNote = " Use read_document's index for paragraph or after. Match 
 var tools = map[string]toolSpec{
 	"read_document": {
 		engine:      []string{"document.inspect"},
-		description: "Read body blocks and formatting runs. paragraph_number counts paragraphs from 1, including headings and excluding tables. Pass the corresponding zero-based block index to write tools.",
+		description: "Read body blocks and formatting runs. paragraph_number counts paragraphs from 1, including headings and excluding tables. Pass the corresponding zero-based block index to write tools. A table comes with the texts of its cells in `rows`; row 1 is the first, the header included (edit_table).",
 		schema:      `{"type":"object","properties":{"start":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}`,
 	},
 	"replace_text": {
 		engine:      []string{"edit.replaceAll"},
-		description: "Replace every occurrence of a literal text, in the body, headers, footers, notes and text boxes. Formatting of the surrounding text stays.",
-		schema:      `{"type":"object","required":["find","replace"],"properties":{"find":{"type":"string","minLength":1,"maxLength":1000},"replace":{"type":"string"},"match_case":{"type":"boolean"},"whole_word":{"type":"boolean"}},"additionalProperties":false}`,
+		description: "Replace every occurrence of a literal text, in the body, headers, footers, notes and text boxes. Formatting of the surrounding text stays. To fill in a template or change several texts send them all in one call as `replacements` instead of find and replace. Each is found in the document as it is before the call; texts that overlap, or that another replacement would create, are refused and go in separate calls. An empty replace deletes the text. Name each text once, a template's field whole with its brackets; a replacement is a single line. The answer warns about each text that was not found.",
+		schema:      `{"type":"object","properties":{"find":{"type":"string","minLength":1,"maxLength":1000},"replace":{"type":"string","description":"with find; empty deletes the text"},"replacements":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","required":["find","replace"],"properties":{"find":{"type":"string","minLength":1,"maxLength":1000},"replace":{"type":"string"}},"additionalProperties":false}},"match_case":{"type":"boolean"},"whole_word":{"type":"boolean"}},"additionalProperties":false}`,
 		plan:        planReplace,
 	},
 	"rewrite_paragraph": {
@@ -121,6 +122,20 @@ var tools = map[string]toolSpec{
 		schema:      blocksSchema,
 		plan:        planBlocks,
 	},
+	"edit_table": {
+		engine: []string{"caret.set", "select.range", "text.insert", "text.delete", "table.insertRowAbove", "table.insertRowBelow", "table.deleteRow", "para.style", "para.align"},
+		description: "Change a table that is already in the document: set the text of cells, add rows (lines, items) and delete rows, all in one call. `table` is the table's index in read_document. Rows and columns count from 1, the header row included, as `rows` of read_document lists them; every number means the table as you read it, before this call. A column is the place of the cell in its row's list: a cell merged across columns counts once. " +
+			"Every item needs `first_cell`, the text of the first cell of its row as read, before this call; for a new row that is the row `after`, never a text of the new row. If it differs, nothing is changed and you get the current text. " +
+			"A cell's text is a string on a single line, an amount too (\"1 500\"). A row is changed or deleted, not both. A cell keeps its formatting. A new row goes below row `after` and looks like it; below the header it looks like the next row. Several rows with the same `after` go in the order you send them. `after` can be a row you delete in the same call: the new row takes its place. To add an item above a total row, give the row before the total. Totals are plain text: change them in the same call.",
+		schema: `{"type":"object","required":["table"],"properties":{"table":{"type":"integer","minimum":0},"cells":{"type":"array","maxItems":200,"items":{"type":"object","required":["row","first_cell","column","text"],"properties":{"row":{"type":"integer","minimum":1},"first_cell":{"type":"string","description":"current text of the first cell of this row, as read"},"column":{"type":"integer","minimum":1},"text":{"type":"string","description":"the new text of the cell"}},"additionalProperties":false}},"add_rows":{"type":"array","maxItems":200,"items":{"type":"object","required":["after","first_cell","cells"],"properties":{"after":{"type":"integer","minimum":0,"description":"the row above the new one; 0 puts it first"},"first_cell":{"type":"string","description":"current text of the first cell of row after, or of row 1 when after is 0"},"cells":{"type":"array","minItems":1,"maxItems":63,"items":{"type":"string"},"description":"the texts of the new row"}},"additionalProperties":false}},"delete_rows":{"type":"array","maxItems":200,"items":{"type":"object","required":["row","first_cell"],"properties":{"row":{"type":"integer","minimum":1},"first_cell":{"type":"string","description":"current text of the first cell of this row, as read"}},"additionalProperties":false}}},"additionalProperties":false}`,
+		plan:   planTableEdit,
+	},
+	"delete_blocks": {
+		engine:      []string{"caret.set", "select.range", "text.delete", "table.deleteTable"},
+		description: "Delete (remove) whole paragraphs and tables from the body: the blocks from index `first` to `last` of read_document, both included; leave `last` out for one block. Use it to remove a paragraph, clause, section, list item, picture, table or empty line. What stays keeps its text and style. Send `expect` with the text of the first block as it is now (after an edit of yours, the new text) and, for several blocks, `expect_last` with the text of the last; of a table, the text of its first cell. If they differ, nothing is deleted and you get the current text. Pictures and bookmarks in the blocks are listed and stay until you send `with_objects` true. To delete words inside a paragraph use replace_text, for rows of a table edit_table." + paragraphNote,
+		schema:      `{"type":"object","required":["first","expect"],"properties":{"first":{"type":"integer","minimum":0},"last":{"type":"integer","minimum":0},"expect":{"type":"string","description":"the first block's current text as read (a table: its first cell); empty for an empty paragraph"},"expect_last":{"type":"string","description":"the same for the last block; required when last is after first"},"with_objects":{"type":"boolean","description":"also delete the pictures and bookmarks in the blocks"}},"additionalProperties":false}`,
+		plan:        planDelete,
+	},
 	"insert_table": {
 		engine:      []string{"caret.set", "insert.spreadsheet"},
 		description: "Insert a table filled with the given rows after a paragraph. `header` repeats the first row on each page." + paragraphNote,
@@ -164,25 +179,102 @@ func (m *model) paragraph(i int) (*block, error) {
 
 func pos(block, off int) map[string]int { return map[string]int{"block": block, "off": off} }
 
-func planReplace(_ *model, raw json.RawMessage) (plan, error) {
+// maxReplacements bounds the pairs of one replace_text call.
+const maxReplacements = 100
+
+func planReplace(m *model, raw json.RawMessage) (plan, error) {
+	// replace is a pointer: a call that leaves it out must not delete the text.
+	type pair struct {
+		Find    *string `json:"find"`
+		Replace *string `json:"replace"`
+	}
 	var p struct {
-		Find      string `json:"find"`
-		Replace   string `json:"replace"`
-		MatchCase bool   `json:"match_case"`
-		WholeWord bool   `json:"whole_word"`
+		pair
+		Replacements []pair `json:"replacements"`
+		MatchCase    bool   `json:"match_case"`
+		WholeWord    bool   `json:"whole_word"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
 		return plan{}, err
 	}
-	if !textOK(p.Find, false) || len(p.Find) > maxFind || !textOK(p.Replace, true) {
-		return plan{}, invalid("find must be 1 to 1000 characters and replace a single line of text")
+	pairs := p.Replacements
+	if len(pairs) == 0 {
+		pairs = []pair{p.pair}
+	} else if p.pair != (pair{}) || len(pairs) > maxReplacements {
+		return plan{}, invalid("send either find and replace, or replacements with at most " + strconv.Itoa(maxReplacements) + " pairs")
 	}
-	// special:false takes both texts literally: no ^p/^t codes, wildcards or
-	// regular expressions, and no AutoFormat quote curling.
-	return plan{
-		commands: []command{cmd("edit.replaceAll", map[string]any{"text": p.Find, "with": p.Replace, "matchCase": p.MatchCase, "wholeWord": p.WholeWord, "special": false})},
-		changes:  []craftagent.Change{{Kind: "text", Target: "document"}},
-	}, nil
+	texts := m.texts()
+	out := plan{changes: []craftagent.Change{{Kind: "text", Target: "document"}}}
+	list := make([]replacement, 0, len(pairs))
+	for _, r := range pairs {
+		if r.Find == nil || r.Replace == nil {
+			return plan{}, invalid("find and replace are both required; to delete the text send an empty replace")
+		}
+		find, with := *r.Find, *r.Replace
+		if !textOK(find, false) || len(find) > maxFind || !textOK(with, true) {
+			return plan{}, invalid("find must be 1 to 1000 characters and replace a single line of text")
+		}
+		if slices.ContainsFunc(list, func(o replacement) bool {
+			return o.find == find || !p.MatchCase && strings.EqualFold(o.find, find)
+		}) {
+			return plan{}, invalid(strconv.Quote(cut(find, 80)) + " is there twice; send each text once")
+		}
+		f := newFinder(find, p.MatchCase, p.WholeWord)
+		list = append(list, replacement{find, with, f})
+		if !slices.ContainsFunc(texts, func(t string) bool { return len(f.in(t)) > 0 }) {
+			out.warnings = append(out.warnings, "No text in the document matches "+strconv.Quote(cut(find, 80))+", so nothing was replaced for it. Read the document for the exact words.")
+		}
+		// special:false takes both texts literally: no ^p/^t codes, wildcards or
+		// regular expressions, and no AutoFormat quote curling.
+		out.commands = append(out.commands, cmd("edit.replaceAll", map[string]any{"text": find, "with": with, "matchCase": p.MatchCase, "wholeWord": p.WholeWord, "special": false}))
+	}
+	if len(list) > 1 {
+		for _, t := range texts {
+			if err := conflict(t, list, maxTracedText); err != nil {
+				return plan{}, err
+			}
+		}
+	}
+	return out, nil
+}
+
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}
+
+// texts are the texts of every paragraph of the document: the body, tables,
+// headers, footers, notes and text boxes, without tracked deletions.
+func (m *model) texts() []string {
+	var out []string
+	var walk func(any)
+	walk = func(x any) {
+		switch t := x.(type) {
+		case map[string]any:
+			for k, v := range t {
+				if s, ok := v.(string); ok && k == "text" {
+					out = append(out, liveText(s, t["runs"]))
+					continue
+				}
+				walk(v)
+			}
+		case []any:
+			for _, v := range t {
+				walk(v)
+			}
+		}
+	}
+	for _, key := range []string{"body", "parts"} {
+		if v, err := semantic(m.top[key]); err == nil {
+			walk(v)
+		}
+	}
+	return out
 }
 
 func planRewrite(m *model, raw json.RawMessage) (plan, error) {
@@ -556,8 +648,9 @@ func parseRead(raw json.RawMessage) (readParams, error) {
 // readResult cuts the engine's inspect output to the blocks asked for, with
 // only the fields an agent needs to name a paragraph.
 // readResult shapes inspect's output for the agent; runs are the formatting
-// runs of paragraphs whose runs differ (rewrite_paragraph's runs).
-func readResult(inspected []byte, p readParams, dropped []mooring.WordDroppedMarkup, runs map[int][]map[string]any) (json.RawMessage, error) {
+// runs of paragraphs whose runs differ (rewrite_paragraph's runs), tables the
+// texts of the tables.
+func readResult(inspected []byte, p readParams, dropped []mooring.WordDroppedMarkup, runs map[int][]map[string]any, tables map[int]*readTable, tracked bool) (json.RawMessage, error) {
 	var doc struct {
 		Blocks []struct {
 			Index int    `json:"index"`
@@ -580,6 +673,7 @@ func readResult(inspected []byte, p readParams, dropped []mooring.WordDroppedMar
 		Text            string           `json:"text"`
 		Truncated       bool             `json:"truncated,omitempty"`
 		Runs            []map[string]any `json:"runs,omitempty"`
+		*readTable                       // a table's rows
 	}
 	blocks := []outBlock{}
 	// Count across the entire document, even on a later page of results.
@@ -606,6 +700,7 @@ func readResult(inspected []byte, p readParams, dropped []mooring.WordDroppedMar
 		if !o.Truncated {
 			o.Runs = runs[b.Index]
 		}
+		o.readTable = tables[b.Index]
 		blocks = append(blocks, o)
 	}
 	out := map[string]any{"total": len(doc.Blocks), "pages": doc.Pages, "comments": doc.Comments, "blocks": blocks}
@@ -613,6 +708,9 @@ func readResult(inspected []byte, p readParams, dropped []mooring.WordDroppedMar
 		// Said before the agent plans a change it would be refused.
 		out["import_dropped"] = importDroppedDetail(dropped)
 		out["writable"] = false
+	}
+	if tracked {
+		out["track_changes"] = "on: an edit of the text would be recorded as a tracked change, which an agent can't save yet, and is refused. What saves, without being marked as a change: a table with insert_table, and page_header, page_footer and page_number of insert_blocks sent without blocks. For any other change tell the person first; they can turn Track Changes off on the Review tab and save."
 	}
 	return json.Marshal(out)
 }

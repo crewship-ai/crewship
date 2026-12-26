@@ -167,14 +167,25 @@ function fullChromium(prd: Prd, cleanup: Array<() => Promise<void>>): Contexts {
   return async (state) => {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "draft-revocation-profile-"))
     const chrome = spawn(executable!, [
-      "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--no-sandbox", "--window-size=1460,1150",
+      "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--no-sandbox",
+      // On macOS the profile's cookie key would otherwise wait for a permission dialog, and with it every request.
+      "--use-mock-keychain", "--window-size=1460,1150",
       "--enable-unsafe-swiftshader", "--disable-features=ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes", "about:blank",
     ], { stdio: ["ignore", "ignore", "pipe"] })
-    const stopped = new Promise((resolve) => chrome.once("exit", resolve))
-    cleanup.push(async () => { chrome.kill(); await stopped; fs.rmSync(profile, { recursive: true, force: true }) })
+    const stopped = new Promise((resolve) => { chrome.once("exit", resolve); chrome.once("error", resolve) })
+    cleanup.push(async () => {
+      chrome.kill()
+      // A browser that does not end by itself must not outlive the case.
+      const force = setTimeout(() => chrome.kill("SIGKILL"), 5_000)
+      await stopped
+      clearTimeout(force)
+      // Its helpers may still be writing for a moment.
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    })
     const endpoint = await new Promise<string>((resolve, reject) => {
       let output = ""
       const timer = setTimeout(() => reject(new Error("full Chromium did not start")), 30_000)
+      void stopped.then(() => { clearTimeout(timer); reject(new Error(`full Chromium ended: ${output}`)) })
       chrome.stderr.on("data", (chunk: Buffer) => {
         output += chunk.toString()
         const found = /DevTools listening on (ws:\S+)/.exec(output)?.[1]

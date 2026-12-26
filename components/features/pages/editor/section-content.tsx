@@ -497,7 +497,8 @@ function PageIdentityCard({
         <Input
           id="page-name"
           value={form.name}
-          disabled={!mayEdit}
+          readOnly={!mayEdit && dirty}
+          disabled={!mayEdit && !dirty}
           onChange={(e) => change({ name: e.target.value })}
         />
         {nameEmpty && (
@@ -513,7 +514,8 @@ function PageIdentityCard({
           id="page-description"
           rows={2}
           value={form.description}
-          disabled={!mayEdit}
+          readOnly={!mayEdit && dirty}
+          disabled={!mayEdit && !dirty}
           onChange={(e) => change({ description: e.target.value })}
         />
       </div>

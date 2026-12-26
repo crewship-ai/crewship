@@ -112,9 +112,11 @@ Server responds with:
 ```json
 {
   "type": "pong",
-  "payload": null
+  "payload": { "client_message_id_dedupe": true }
 }
 ```
+
+`client_message_id_dedupe` says that this server recognises a repeated `client_message_id`. Repeat an unconfirmed `send_message` by yourself only when it is `true` on the current connection, and was on the server that got the message first. A server without it answers `"payload": null` and saves a repeat as a second message.
 
 ### send_message
 
@@ -144,7 +146,7 @@ the behaviour described above, unchanged.
 | `defer_on_missing_credential` | In a private chat whose agent has no model credential, the message is saved, marked not run and recorded as waiting; it runs once, automatically, after a credential that pays for the agent's model is added. The `error` event and the not-run note carry `metadata.waiting_for_credential: true` only when that wait was recorded. |
 | `native_attachments` | Files named in the message's attachment block also go to the runtime as native arguments where it supports them (Codex `--image` for images, OpenCode `--file` up to 10 MiB). The paths stay in the text either way. |
 | `stream_reasoning` | Runtimes that stream reasoning only behind a flag (OpenCode `--thinking`) get it. |
-| `client_message_id` | String, 1–128 ASCII letters, digits or `.` `_` `:` `-`. The sender's own stable id for the composed message; send the same id again when retrying it. The server accepts an id at most once per chat and sender and remembers it for seven days, also after the message ran and across a restart: a repeat is answered with the original outcome (see [Safe retry](#safe-retry-of-a-send)) and nothing is saved, queued or run again. The same id from another sender, or in another chat, is another message. A malformed id is refused with an `error` (`invalid client_message_id`), never trimmed. |
+| `client_message_id` | String, 1–128 ASCII letters, digits or `.` `_` `:` `-`. The sender's own stable id for the composed message; send the same id again when retrying it. The server accepts an id at most once per chat and sender and remembers it for at least 30 days, also after the message ran and across a restart: a repeat is answered with the original outcome (see [Safe retry](#safe-retry-of-a-send)) and nothing is saved, queued or run again. The same id from another sender, or in another chat, is another message. A malformed id is refused with an `error` (`invalid client_message_id`), never trimmed. |
 
 A client may also send `client_message_id`, its own id for the composed
 message: 1 to 128 ASCII letters, digits, `.`, `_`, `:` or `-`. Send the same id
@@ -245,7 +247,7 @@ the other waits until the first is saved or queued and gets the duplicate
 answer, or runs as the send if the first was refused before anything was
 saved. If the first does not settle within 30 seconds the copy is refused
 with an `error` (`This message is still being sent`) and can be sent again
-with the same id. The id is remembered for seven days.
+with the same id. The id is remembered for at least 30 days.
 
 A queue that is full (20 messages per chat) answers with an ordinary `error`
 frame on the session channel and saves nothing.

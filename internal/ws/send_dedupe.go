@@ -10,7 +10,7 @@ import (
 // Safe retry of a send (send_message.client_message_id, POST …/chats/start).
 //
 // The server accepts a client message id at most once per chat and sender
-// and remembers it for seven days, also after the message ran and across a
+// and remembers it for at least 30 days, also after the message ran and across a
 // restart. A send that repeats an accepted id is answered with the original
 // outcome and starts nothing:
 //
@@ -75,6 +75,24 @@ var ErrSendInProgress = errors.New("a send with this client_message_id is still 
 type SendReserver interface {
 	ReserveSend(ctx context.Context, userID, chatID, clientMessageID string) (reservation string, duplicate *MessageAlreadyAccepted, err error)
 	ReleaseSend(reservation string)
+}
+
+// SendDeduplicator is an optional refinement of SendReserver: a handler that
+// implements it says whether it can recognise a repeat as it is set up now.
+type SendDeduplicator interface {
+	DeduplicatesSends() bool
+}
+
+// pong answers a client's ping. It promises to recognise a repeated
+// client_message_id only when the handler really does.
+func (h *Hub) pong() []byte {
+	if _, ok := h.chatHandler.(SendReserver); !ok {
+		return pongMessageBytes
+	}
+	if d, ok := h.chatHandler.(SendDeduplicator); ok && !d.DeduplicatesSends() {
+		return pongMessageBytes
+	}
+	return pongDedupeMessageBytes
 }
 
 // reserveSend claims a send's client message id through the handler. ok is

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { act, renderHook } from "@testing-library/react"
+import { useEffect } from "react"
 
 // Safe retry (handoff §5.2): an unconfirmed send goes again on reconnect with
 // the same client_message_id, and the server's duplicate answer settles it as
@@ -8,11 +9,15 @@ const transport = vi.hoisted(() => ({
   send: vi.fn(),
   status: "connected" as string,
   onMessage: undefined as undefined | ((message: unknown) => void),
+  repeats: false,
 }))
 vi.mock("@/hooks/use-websocket", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/hooks/use-websocket")>(),
-  useWebSocket: (options: { onMessage?: (message: unknown) => void }) => {
+  useWebSocket: (options: { onMessage?: (message: unknown) => void; onRepeatSupport?: (supported: boolean | null) => void }) => {
     transport.onMessage = options.onMessage
+    const { onRepeatSupport } = options
+    const { status } = transport
+    useEffect(() => { onRepeatSupport?.(status === "connected" ? transport.repeats : null) }, [status, onRepeatSupport])
     return { status: transport.status, send: transport.send, retry: vi.fn() }
   },
 }))
@@ -31,6 +36,18 @@ const accepted = (payload: Record<string, unknown>) =>
 beforeEach(() => {
   transport.send.mockReset()
   transport.status = "connected"
+  transport.repeats = true
+})
+
+it("goes only once when the server that comes back does not recognise a repeat", () => {
+  const { result, rerender } = start()
+  act(() => { result.current.sendMessage("hello") })
+  transport.status = "disconnected"
+  rerender()
+  transport.status = "connected"
+  transport.repeats = false
+  rerender()
+  expect(sends()).toHaveLength(1)
 })
 
 describe("a send whose answer was lost in a reconnect", () => {

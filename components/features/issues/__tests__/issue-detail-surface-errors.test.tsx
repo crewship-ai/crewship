@@ -88,4 +88,65 @@ describe("IssueDetailSurface — failures are not empties", () => {
     expect(await screen.findByText(/no issue is called ENG-404/i)).toBeInTheDocument()
     expect(screen.getByRole("link", { name: /back to issues/i })).toHaveAttribute("href", "/issues")
   })
+
+  it("keeps a comment whose answer was lost and sends it again as the same one", async () => {
+    commentsStatus = 200
+    const answers = vi.mocked(global.fetch).getMockImplementation()!
+    const keys: string[] = []
+    let lost = true
+    vi.mocked(global.fetch).mockImplementation((input, init) => {
+      if (init?.method !== "POST" || !String(input).includes("/comments?")) return answers(input, init)
+      keys.push(new Headers(init.headers).get("Idempotency-Key") ?? "")
+      return lost ? Promise.reject(new TypeError("Failed to fetch")) : jsonResponse(201, { id: "c1" })
+    })
+    render(<IssueDetailSurface workspaceId="ws-1" identifier="ENG-1" editable />)
+    const box = await screen.findByPlaceholderText(/Write a comment/, {}, { timeout: 5000 })
+    const post = async (n: number) => {
+      fireEvent.change(box, { target: { value: "Paid." } })
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }))
+      await waitFor(() => expect(keys).toHaveLength(n))
+      await waitFor(() => expect(screen.getByPlaceholderText(/Write a comment/)).toHaveValue(lost ? "Paid." : ""))
+    }
+    await post(1)
+    lost = false
+    await post(2)
+    await post(3)
+    expect(keys[0]).not.toBe("")
+    expect(keys[1]).toBe(keys[0])
+    // Said again on purpose: a new comment.
+    expect(keys[2]).not.toBe(keys[0])
+  })
+
+  it.each([
+    ["the connection drops", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["the server refuses", () => jsonResponse(500, { detail: "boom" })],
+    ["the answer is cut off", () => Promise.resolve(new Response('[{"id":', { status: 200 }))],
+  ])("takes a comment as saved when only showing it fails: %s", async (_what, reload) => {
+    commentsStatus = 200
+    const answers = vi.mocked(global.fetch).getMockImplementation()!
+    let posted = 0
+    let down = false
+    vi.mocked(global.fetch).mockImplementation((input, init) => {
+      if (!String(input).includes("/comments?")) return answers(input, init)
+      if (init?.method === "POST") {
+        posted++
+        down = true
+        return jsonResponse(201, { id: "c1" })
+      }
+      return down ? reload() : answers(input, init)
+    })
+    render(<IssueDetailSurface workspaceId="ws-1" identifier="ENG-1" editable />)
+    const box = await screen.findByPlaceholderText(/Write a comment/, {}, { timeout: 5000 })
+    fireEvent.change(box, { target: { value: "Paid." } })
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }))
+    // Nothing left to send again, and the page says what is out of date.
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not load comments/i)
+    expect(screen.getByPlaceholderText(/Write a comment/)).toHaveValue("")
+    expect(posted).toBe(1)
+
+    down = false
+    fireEvent.click(screen.getByRole("button", { name: /try again/i }))
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
+    expect(posted).toBe(1)
+  })
 })

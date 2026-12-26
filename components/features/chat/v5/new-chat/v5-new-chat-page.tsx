@@ -19,6 +19,12 @@ import type { ChatTreeAgent } from "@/components/features/chat/chat-tree-data"
 import { isWorkbookName } from "@/components/features/chat/artifact-context/sheet/workbook-file"
 
 import { FirstSend, firstSendFailure, type FirstSendResult, type WorkbookImporter } from "./first-send"
+import { leaveInRoomBox } from "@/components/features/conversations/room-draft"
+import { forgetNewChatDraft, newChatDraftKey, readNewChatDraft, writeNewChatDraft } from "./new-chat-draft"
+import { encodeApiPathSegment } from "@/lib/api-path-segment"
+import { loadChatHistory } from "@/hooks/use-chat-history"
+import { composerDraftKey, useComposerStore } from "@/stores/composer-store"
+import { toast } from "@/lib/toast"
 import { ChatStartError } from "@/lib/chat-v5-api"
 import { greetingFor, helpLine } from "./greeting"
 import { RoomSend, mentionedChannelAgents, roomTargetValid, type RoomTarget } from "./room-send"
@@ -148,6 +154,16 @@ function AgentChip({ agent, roster, onPick }: { agent: V5NewChatAgent | null; ro
   </Popover>
 }
 
+/** Whether the chat's saved message holds this text. False also when it could not be read. */
+async function savedAs(workspaceId: string, chatId: string, messageId: string, text: string): Promise<boolean> {
+  const sessionSegment = encodeApiPathSegment(chatId)
+  if (!messageId || !sessionSegment) return false
+  const read = await loadChatHistory({ sessionSegment, workspaceId, sourceWasConfirmed: () => true, isCancelled: () => false, attempts: 1 })
+  const saved = read?.kind === "ok" ? read.messages.find((m) => m.id === messageId)?.content : undefined
+  // Attached files follow the text after a blank line.
+  return saved === text.trim() || !!saved?.startsWith(`${text.trim()}\n\n`)
+}
+
 /**
  * The New chat page (PRD 6.3, N1–N8). Nothing is created until Send; Send
  * does the whole first step and keeps the text and files on failure.
@@ -200,6 +216,41 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
   const busy = useRef(false)
   const firstSend = useRef(new FirstSend())
   const roomSend = useRef(new RoomSend())
+  // What is written here survives a reload and a new sign-in (new-chat-draft.ts).
+  const draftKey = me ? newChatDraftKey(me, workspaceId, wanted) : null
+  const restoredKey = useRef<string | null>(null)
+  useEffect(() => {
+    if (!draftKey || restoredKey.current === draftKey) return
+    restoredKey.current = draftKey
+    const draft = readNewChatDraft(draftKey)
+    if (!draft || text.trim()) return
+    setText(draft.text)
+    // The recipient comes back too: words meant for a person must not go to an agent.
+    if (RECIPIENTS.some((r) => r.value === draft.recipient)) setRecipient(draft.recipient as V5Recipient)
+    if (draft.agentId) { pickedAgent.current = true; setAgentId(draft.agentId) }
+    if (draft.attempt) firstSend.current.resume(draft.attempt)
+    if (draft.room) {
+      setPersonId(draft.room.personId)
+      setMembers(draft.room.members)
+      setChannelName(draft.room.channelName)
+      setVisibility(draft.room.visibility)
+      setChannelAgents(draft.room.channelAgents)
+      setChannelMembers(draft.room.channelMembers)
+    }
+    if (draft.roomAttempt) roomSend.current.resume(draft.roomAttempt)
+    if (draft.fileNames.length > 0) setError(`Your message was kept, but its files were not. Attach again: ${draft.fileNames.join(", ")}.`)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per draft; `text` only says whether typing came first
+  }, [draftKey])
+  const started = useRef(false)
+  useEffect(() => {
+    if (!draftKey || restoredKey.current !== draftKey || started.current) return
+    writeNewChatDraft(draftKey, { text, recipient, agentId: pickedAgent.current ? agentId : null, fileNames: files.map((f) => f.name), attempt: firstSend.current.attempt,
+      room: recipient === "agent" ? null : { personId, members, channelName, visibility, channelAgents, channelMembers }, roomAttempt: roomSend.current.attempt })
+  }, [draftKey, text, recipient, agentId, files, sending, personId, members, channelName, visibility, channelAgents, channelMembers])
+  const forgetDraft = () => {
+    started.current = true
+    if (draftKey) forgetNewChatDraft(draftKey)
+  }
   const composer = useRef<HTMLTextAreaElement>(null)
   // A public channel's first message can @mention the agents added to it (C7): the same picker as the room thread.
   const channelMentionMembers = useMemo<CrewMember[]>(() => recipient === "channel" && visibility === "public"
@@ -287,15 +338,28 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
     setError(null)
     try {
       if (recipient === "agent" && agent) {
-        const result = await firstSend.current.send({ workspaceId, agentId: agent.id, text, files, importWorkbook })
+        const { mayHoldEarlierText, ...result } = await firstSend.current.send({ workspaceId, agentId: agent.id, text, files, importWorkbook })
+        // Changed after a try whose answer was lost: if that try is what arrived, the new words wait in the chat's box.
+        if (mayHoldEarlierText && me && !(await savedAs(workspaceId, result.chatId, result.messageId, text))) {
+          useComposerStore.getState().setDraft(composerDraftKey(me, result.chatId), text)
+          toast.warning("Your first version of this message had already been sent. The new one is in the message box.")
+        }
+        forgetDraft()
         onStarted({ ...result, agentId: agent.id })
       } else if (target) {
         const asked = target.kind === "channel" ? mentionedChannelAgents(text, roster.filter((a) => target.agentIds.includes(a.id))) : []
         const result = await roomSend.current.send(workspaceId, target, text, asked)
+        // Same as above: the room holds the first version, the new words wait in its box.
+        if (result.earlierText && me) {
+          leaveInRoomBox(workspaceId, me, result.roomId, text)
+          toast.warning("Your first version of this message had already been sent. The new one is in the message box.")
+        }
+        forgetDraft()
         onOpenRoom(result.roomId)
       }
     } catch (e) {
       if (recipient === "agent" && agent && props.onRestrictedMember && e instanceof ChatStartError && e.code === "restricted_member") {
+        forgetDraft()
         props.onRestrictedMember({ agentId: agent.id, text, files })
         return
       }

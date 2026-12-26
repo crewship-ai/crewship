@@ -8,6 +8,8 @@ package cadcrafttest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -214,6 +216,94 @@ func entityText(dxf []byte, h string) string {
 	return rest
 }
 
+// DimensionedLine edits a line with a dimension linked to it, and the
+// dimension itself: each edit is saved and keeps or erases what it names.
+func DimensionedLine(t *testing.T, e craftengine.Engine, blank []byte) {
+	h := newHarness(e, blank)
+	n := int64(1)
+	write := func(tool, params string) string {
+		t.Helper()
+		out := h.call(true, tool, params, n, fmt.Sprintf("d-%d", n))
+		if out.Status != craftagent.StatusSaved {
+			t.Fatalf("%s %s: %+v", tool, params, out.Refusal)
+		}
+		n++
+		for _, c := range out.Changes {
+			if c.Kind == "entity_added" {
+				return c.Target
+			}
+		}
+		return ""
+	}
+	line := write("line", `{"points":[[0,0],[1000,0]]}`)
+	dim := write("dimlinear", `{"object":"`+line+`","at":[500,-300]}`)
+	write("move", `{"handles":["`+line+`"],"delta":[50,50]}`)
+	write("rotate", `{"handles":["`+line+`"],"base":[0,0],"angle":10}`)
+	write("stretch", `{"window":[[900,0],[1200,400]],"delta":[100,0]}`)
+	// The engine also reads these, though its descriptions leave them out.
+	write("move", `{"handle":"`+line+`","from":[0,0],"to":[10,10]}`)
+	number, err := strconv.ParseUint(line, 16, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("move", fmt.Sprintf(`{"handles":[%d],"delta":[-10,-10]}`, number))
+	write("pline", `{"points":[[0,2000],[1000,2000]]}`)
+	// A dimension linked to nothing follows a stretch through its own points,
+	// and one the area only crosses is drawn anew too.
+	write("dimaligned", `{"p1":[5000,5000],"p2":[6000,5000],"at":[5500,5300]}`)
+	write("stretch", `{"window":[[5900,4900],[6100,5400]],"from":[0,0],"to":[100,0]}`)
+	write("line", `{"points":[[5400,5100],[5450,5100]]}`)
+	write("stretch", `{"window":[[5430,5050],[5470,5400]],"delta":[10,0]}`)
+	// A fence moves what it crosses whole.
+	write("stretch", `{"fence":[[5200,5200],[5200,5400]],"delta":[0,10]}`)
+	write("textedit", `{"handle":"`+dim+`","text":"about 1 m"}`)
+	write("move", `{"handles":["`+dim+`"],"delta":[0,-50]}`)
+	write("erase", `{"handles":["`+line+`"]}`)
+	write("erase", `{"handles":["`+dim+`"]}`)
+}
+
+// RoomInOneCall draws a room of 4 × 3 m with its label and dimensions, each on
+// its own layer, in one version; the layer that was current stays current.
+func RoomInOneCall(t *testing.T, e craftengine.Engine, blank []byte) {
+	h := newHarness(e, blank)
+	out := h.call(true, "draw_objects", `{"layers":[{"name":"WALLS","color":1}],"objects":[
+		{"draw":"pline","vertices":[[0,0],[4000,0],[4000,3000],[0,3000]],"closed":true,"layer":"WALLS"},
+		{"draw":"text","at":[1500,1500],"text":"Kitchen","height":150},
+		{"draw":"dimlinear","p1":[0,0],"p2":[4000,0],"at":[2000,-400],"layer":"DIMS"},
+		{"draw":"dimlinear","p1":[4000,0],"p2":[4000,3000],"at":[4400,1500],"layer":"DIMS"}]}`, 1, "room")
+	if out.Status != craftagent.StatusSaved || out.Version != 2 {
+		t.Fatalf("%s %+v", out.Status, out.Refusal)
+	}
+	for layer, n := range map[string]int{"WALLS": 1, "0": 1, "DIMS": 2} {
+		var got struct {
+			Count int `json:"count"`
+		}
+		read := h.call(false, "entities", `{"layer":"`+layer+`"}`, 0, "")
+		if json.Unmarshal(read.Result, &got) != nil || got.Count != n {
+			t.Errorf("layer %s: %s", layer, read.Result)
+		}
+	}
+	var drawing struct {
+		CurrentLayer string `json:"currentLayer"`
+	}
+	if read := h.call(false, "drawing.inspect", "{}", 0, ""); json.Unmarshal(read.Result, &drawing) != nil || drawing.CurrentLayer != "0" {
+		t.Errorf("current layer %q", drawing.CurrentLayer)
+	}
+	// Every other object, with lines that become several entities.
+	out = h.call(true, "draw_objects", `{"objects":[
+		{"draw":"line","points":[[0,0],[10,0],[10,0],[10,10]],"closed":true},{"draw":"circle","center":[0,0],"radius":5},
+		{"draw":"line","points":[[0,0],[10,0],[0,0]],"closed":true},{"draw":"arc","p1":[0,0],"p2":[5,5],"p3":[10,0]},
+		{"draw":"pline","vertices":[{"x":0,"y":0,"bulge":1},[10,0]],"width":2},{"draw":"mtext","at":[0,0],"text":"Two\\nlines","width":100},
+		{"draw":"dimaligned","p1":[0,0],"p2":[100,100],"at":[0,50]}]}`, 2, "others")
+	if out.Status != craftagent.StatusSaved || out.Version != 3 {
+		t.Fatalf("%s %+v", out.Status, out.Refusal)
+	}
+	out = h.call(true, "draw_objects", `{"objects":[{"draw":"circle","center":[0,0],"radius":5},{"draw":"circle","center":[0,0]}]}`, 3, "bad")
+	if out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonInvalid || len(h.store.Versions) != 3 {
+		t.Errorf("one object that can't be drawn: %s %+v, %d versions", out.Status, out.Refusal, len(h.store.Versions))
+	}
+}
+
 // Exercise independent changes on the sample. References use the sample's
 // door line 117, label 12F and dimension 132. Only insert, layer.set and
 // rename need the result of a previous command.
@@ -235,7 +325,8 @@ func individualCommands(t *testing.T, e craftengine.Engine, apartment []byte) {
 		"dimlinear": `{"p1":[0,0],"p2":[200,0],"at":[0,100]}`, "dimaligned": `{"p1":[0,0],"p2":[200,200],"at":[0,100]}`,
 		"dimedit": `{"handles":["132"],"mode":"new","text":"Length"}`, "dimtedit": `{"handles":["132"],"at":[300,400]}`,
 		"block": `{"handles":["117"],"name":"QA_BLOCK","base":[0,0]}`, "insert": `{"name":"QA_BLOCK","at":[200,200]}`,
-		"set_units": `{"insunits":6}`,
+		"set_units":    `{"insunits":6}`,
+		"draw_objects": `{"objects":[{"draw":"line","points":[[0,0],[100,100]],"layer":"A-WALL"},{"draw":"text","at":[0,0],"text":"Note","height":40}]}`,
 	}
 	count := 0
 	for _, pt := range craftagent.MustPolicy(craftapps.CAD).Tools {

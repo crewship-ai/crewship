@@ -475,7 +475,7 @@ describe("attachment job lifecycle", () => {
       expect(base.sendMessage).not.toHaveBeenCalled()
       // (the composer's text box is per-person too, so it is empty for the
       // unknown identity; the draft is kept under A and comes back below)
-      expect(screen.getAllByRole("status").map((e) => e.textContent).join()).toMatch(/Waiting for sign-in/)
+      await waitFor(() => expect(screen.getAllByRole("status").map((e) => e.textContent).join()).toMatch(/Waiting for sign-in/))
 
       confirm("user-a") // same person confirmed
       rerender(tree("desktop"))

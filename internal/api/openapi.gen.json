@@ -9575,7 +9575,7 @@
       "ChatStartRequest": {
         "properties": {
           "client_message_id": {
-            "description": "The sender's own id for this message (send_message.client_message_id); defaults to client_request_id. The server accepts an id at most once per chat and sender and remembers it for seven days: a repeat answers the original (duplicate true) and sends nothing.",
+            "description": "The sender's own id for this message (send_message.client_message_id); defaults to client_request_id. The server accepts an id at most once per chat and sender and remembers it for at least 30 days: a repeat answers the original (duplicate true) and sends nothing.",
             "pattern": "^[A-Za-z0-9._:-]{1,128}$",
             "type": "string"
           },
@@ -33682,6 +33682,10 @@
       "WorkspaceConversationCreateRequest": {
         "additionalProperties": false,
         "properties": {
+          "client_id": {
+            "description": "Optional stable retry identity of one creator in this workspace, at most 128 UTF-8 bytes, spaces included. Repeating a creation with the same value and the same set of people (the creator included, in any order) returns the room it made (200); another kind or visibility is refused (409); both return 404 when the creator can no longer open that room. A different set of people names another creation. A blank value is ignored.",
+            "type": "string"
+          },
           "kind": {
             "enum": [
               "channel",
@@ -92377,6 +92381,16 @@
           }
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceConversation"
+                }
+              }
+            },
+            "description": "OK"
+          },
           "201": {
             "content": {
               "application/json": {
@@ -92386,6 +92400,24 @@
               }
             },
             "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -92422,6 +92454,42 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           }
         },
         "security": [

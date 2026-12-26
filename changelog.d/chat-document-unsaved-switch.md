@@ -1,0 +1,2 @@
+- **Unsaved changes in a PDF, drawing or Word file are kept when something else opens beside the chat.** A document card, an App result or an agent file replaced the open editor without saving it. It now saves first, and stays open with the reason when it cannot.
+- **A document you closed no longer takes another one with it.** When its save finished after you had moved to another chat, it closed the document you had opened there.

@@ -296,7 +296,16 @@ func TestNoRawFileWritesOutsideDurableHelper(t *testing.T) {
 	// memory content left that the append+fsync shape is right for, so
 	// the next O_APPEND to appear here should be argued for rather than
 	// inherited.
-	appendLines := map[string]string{}
+	appendLines := map[string]string{
+		`../conversation/torn_tail.go|f, err := root.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)`: "torn_tail.go: keepIncomplete adds the cut-off end of a transcript to its .incomplete file and fsyncs the file and its directory before the transcript is shortened.",
+	}
+
+	// appendDelegatedLines opens the file for a helper that does every write
+	// and fsyncs it. The value names that helper: it must be called with the
+	// handle in the opening function and must itself contain the f.Sync().
+	appendDelegatedLines := map[string]string{
+		`../conversation/torn_tail.go|f, err := root.OpenFile("conversations/"+sessionID+".jsonl", os.O_APPEND|os.O_RDWR, 0)`: "settleTail",
+	}
 
 	// appendStreamLines is the third recognised shape, added by #1999
 	// when this guard was widened past the memory packages.
@@ -410,6 +419,12 @@ func TestNoRawFileWritesOutsideDurableHelper(t *testing.T) {
 						}
 						continue
 					}
+					if helper, ok := appendDelegatedLines[key]; ok {
+						if !delegatesToSyncingHelper(lines, i, helper) {
+							t.Errorf("%s:%d: O_APPEND write %q is allowlisted as written by %s, but that helper is not called with the handle or has no f.Sync()", f, i+1, line, helper)
+						}
+						continue
+					}
 					if reason, ok := appendStreamLines[key]; ok {
 						_ = reason
 						// The stream-log shape trades the per-record
@@ -470,6 +485,21 @@ func closeSyncsFile(lines []string) bool {
 			if strings.Contains(lines[j], ".Sync()") {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// delegatesToSyncingHelper reports whether the function that opened f hands it
+// to helper, and helper, in the same file, fsyncs it.
+func delegatesToSyncingHelper(lines []string, openIdx int, helper string) bool {
+	called := false
+	for i := openIdx + 1; i < len(lines) && !strings.HasPrefix(lines[i], "func "); i++ {
+		called = called || (strings.Contains(lines[i], "."+helper+"(") && strings.Contains(lines[i], ", f)"))
+	}
+	for i, line := range lines {
+		if called && strings.HasPrefix(line, "func ") && strings.Contains(line, ") "+helper+"(") {
+			return enclosingFuncSyncsFile(lines, i)
 		}
 	}
 	return false

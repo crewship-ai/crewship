@@ -225,3 +225,14 @@ describe("V5Turn", () => {
     })
   })
 })
+
+it("offers to take a message that was not confirmed back, and says nothing on an ordinary one", () => {
+  const onTakeBack = vi.fn()
+  const own = t({ id: "own", role: "user", parts: [part({ id: "p", type: "text", content: "hello" })], unconfirmed: true })
+  const view = render(<V5Turn {...base} turn={own} onTakeBack={onTakeBack} />)
+  expect(screen.getByRole("status")).toHaveTextContent("Not confirmed")
+  fireEvent.click(screen.getByRole("button", { name: "Move to message box" }))
+  expect(onTakeBack).toHaveBeenCalledWith("own")
+  view.rerender(<V5Turn {...base} turn={{ ...own, unconfirmed: undefined }} onTakeBack={onTakeBack} />)
+  expect(screen.queryByText("Not confirmed")).toBeNull()
+})

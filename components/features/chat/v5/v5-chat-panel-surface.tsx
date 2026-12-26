@@ -68,6 +68,8 @@ export interface V5ChatPanelSurfaceProps {
   onAnswerAgain?: () => void
   /** V9: edit the person's last message (ChatPanel's editAndResend over the edit-last route); absent, no message can be edited. */
   onEditLast?: (turnId: string, content: string) => void
+  /** Moves a message that was not confirmed as sent back into the box. */
+  onTakeBack?: (turnId: string) => void
   onContinue?: () => void
   /** useRunState over the server's run state (F0): Stopped, interrupted, Continue, "Everything above is saved." */
   runView: RunStateView
@@ -157,7 +159,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const {
     agentId, agentSlug, agentName, agentMeta, sessionId, sessionKind, sessionTitle, onSessionRenamed, workspaceId, currentUserId, canChat,
     isPrivate, executionProfile, turns, turnKeys, isStreaming: runActive, stopping, historyLoading, virtual, pinNonce, lastUserTurnId,
-    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onContinue, runView, onOpenAttachment, onFileClick, onOpenDocument,
+    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onTakeBack, onContinue, runView, onOpenAttachment, onFileClick, onOpenDocument,
     renderEntityCards, cards: chatCards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
     onNewConversation, onCommands, onExport, rightPanel, modelRetry, contextReport, queue, onRunHeld, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
     recovery, hideComposer = false, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
@@ -291,6 +293,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       onCopy={onCopy}
       onAnswerAgain={idx === turns.length - 1 && newest && (turn.role === "assistant" || (turn.role === "system" && turn.parts[0]?.type === "error")) ? onAnswerAgain : undefined}
       onEditMessage={onEditLast && live.role === "user" && live.id === lastUserId ? (content) => onEditLast(live.id, content) : undefined}
+      onTakeBack={onTakeBack}
       onContinue={onContinue}
       runView={newest ? runView : undefined}
       stopping={stopping}

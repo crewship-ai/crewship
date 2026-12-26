@@ -155,6 +155,15 @@ describe("a busy agent bounced a message the server did not save", () => {
     await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue("Doplň Loan ID"))
     expect(screen.getByRole("alert")).toHaveTextContent("Not sent: The Sheet changed after you allowed it. Allow it again. Your message is back here.")
   })
+  it("does not give back the last message when an earlier one was refused and is already in the box", async () => {
+    const view = render(<ChatComposer {...props} />)
+    submit("The last one")
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue(""))
+    view.rerender(<ChatComposer {...props} sendRefusal={{ id: 1, code: "refused", message: "Refused.", returned: true }} />)
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Not sent: Refused."))
+    expect(screen.getByRole("textbox")).toHaveValue("")
+  })
   it("gives the attachments back too", async () => {
     const key = "human-a::ws-test::chat-a"
     const view = render(<ChatComposer {...props} />)

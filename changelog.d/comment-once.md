@@ -1,0 +1,1 @@
+- **A comment is saved once, even when the connection drops.** Trying again after a lost answer on an issue or in the crew panel returns the comment already saved instead of adding a second and asking a mentioned agent twice.

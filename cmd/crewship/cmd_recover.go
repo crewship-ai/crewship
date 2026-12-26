@@ -167,6 +167,8 @@ sent, no webhook called and no model run paid for.
 
 Then it checks what a real recovery would be judged on:
   attachments_open    every attachment row's file exists with the right content
+  chats_open          every chat with messages has a readable transcript that
+                      holds every message in the search index
   memory_loads        every memory version's content is readable
   credentials_unlock  every sealed value decrypts with the recovery kit's keys
                       (or this machine's ENCRYPTION_KEY… with --env-keys)
