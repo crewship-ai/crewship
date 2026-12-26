@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useCallback, useRef } from "react"
 import { useMutation, useQueryClient, type QueryKey } from "@tanstack/react-query"
 
@@ -184,20 +185,6 @@ interface Click<TVariables> {
   idempotencyKey: string
 }
 
-/** Same fallback `hooks/use-chat.ts`'s `uuid()` uses: `crypto.randomUUID`
- *  is unavailable in non-secure (HTTP) contexts, so a plain-dev HTTP
- *  origin still gets a usable — if not cryptographically random —
- *  v4-shaped id rather than a thrown exception on every click. */
-function newIdempotencyKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID()
-  }
-  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0
-    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16)
-  })
-}
-
 /** Tolerates an empty body (204, or a 202 with none) instead of letting
  *  `res.json()` throw a parse error over a response that was already a
  *  legitimate success. */
@@ -344,7 +331,7 @@ export function useApiMutation<TVariables = void, TData = unknown>(
   )
 
   const mutateAsync = useCallback(
-    (variables: TVariables) => run({ variables, idempotencyKey: newIdempotencyKey() }),
+    (variables: TVariables) => run({ variables, idempotencyKey: randomUUIDv4() }),
     [run],
   )
 

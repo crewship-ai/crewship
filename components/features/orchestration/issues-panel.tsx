@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useMemo } from "react"
 import { AlertTriangle, Bot, CheckCircle2, Copy, ExternalLink, Inbox, Layers, MessageSquare, MoreHorizontal, Plus, Repeat, Star, User, UserRound } from "lucide-react"
 import { useGuardedRouter as useRouter } from "@/hooks/use-navigation-guard"
@@ -321,7 +322,7 @@ export function IssuesPanel({
                     <DropdownMenuItem
                       onSelect={() => {
                         const url = fullLink(`/issues?project=${encodeURIComponent(p.id)}`)
-                        navigator.clipboard?.writeText(url).then(() => toast.success("Link copied"), () => toast.error("Could not copy the link"))
+                        writeClipboard(url).then(() => toast.success("Link copied"), () => toast.error("Could not copy the link"))
                       }}
                     >
                       <Copy className="size-3.5" /> Copy link

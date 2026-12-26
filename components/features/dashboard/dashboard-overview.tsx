@@ -380,7 +380,7 @@ export function upNextTime(iso: string, now: Date = new Date()): string {
 
 const FAILED_STATUS = new Set(["failed", "error", "timeout"])
 
-export function DashboardUpNext({ schedules, now }: { schedules: PipelineSchedule[]; now?: Date }) {
+export function DashboardUpNext({ schedules, error, onRetry, now }: { schedules: PipelineSchedule[]; error?: string | null; onRetry?: () => void; now?: Date }) {
   const upcoming = React.useMemo(() => {
     const t = (now ?? new Date()).getTime()
     return schedules
@@ -393,7 +393,11 @@ export function DashboardUpNext({ schedules, now }: { schedules: PipelineSchedul
     // "Calendar" names where the link will go; until the Calendar page ships
     // it opens the routines calendar tab.
     <DashCard title="Up next" icon={CalendarDays} link={{ label: "Calendar", href: "/calendar" }}>
-      {upcoming.length === 0 ? (
+      {upcoming.length === 0 && error ? (
+        <DashNote tone="error" action={<Button size="xs" variant="outline" onClick={onRetry} className="coarse:min-h-[44px]">Retry</Button>}>
+          Could not load the schedules
+        </DashNote>
+      ) : upcoming.length === 0 ? (
         <DashNote action={<Link href="/routines" className={TEXT_LINK}>Add a trigger</Link>}>Nothing scheduled.</DashNote>
       ) : (
         upcoming.map((schedule) => {

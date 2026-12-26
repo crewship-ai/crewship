@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import dynamic from "next/dynamic"
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react"
 import { AlertCircle, ArrowDown, ArrowUp, Bot, Check, ChevronRight, Copy, Download, Expand, File, Folder, FolderInput, FolderOpen, FolderPlus, Link2, Lock, MessageSquare, MoreHorizontal, Pencil, Plus, RefreshCw, RotateCcw, Search, Share2, SlidersHorizontal, Trash2, Upload, Users, type LucideIcon } from "lucide-react"
@@ -724,7 +725,7 @@ export function CrewFiles(props: CrewFilesProps) {
         rename: () => startRename(menu.item),
         move: () => setDialog({ kind: "move", item: menu.item }),
         duplicate: () => duplicate(menu.item),
-        copyPath: () => { void navigator.clipboard?.writeText(crewContentPath(crewId, menu.item.path) ?? menu.item.path); say("Path copied.") },
+        copyPath: () => { void writeClipboard(crewContentPath(crewId, menu.item.path) ?? menu.item.path).then(() => say("Path copied."), () => say("Couldn’t copy the path.", "failed")) },
         share: () => setDialog({ kind: "share", item: menu.item }),
         trash: () => void trashOne(menu.item),
         copyHome: props.agentSlug ? () => void copyTo(menu.item, `${crewId}/${props.agentSlug}`, `${props.agentName || props.agentSlug}’s home`) : undefined,

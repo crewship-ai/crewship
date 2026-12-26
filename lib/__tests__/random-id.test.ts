@@ -79,3 +79,12 @@ describe("randomUUIDv4", () => {
     expect(() => randomUUIDv4()).toThrow(/crypto/i)
   })
 })
+
+// Runs on every page after sign-in. On a server opened at http://<its address> its direct
+// crypto.randomUUID call left only the error screen.
+it("registers the sound presence on a page served over plain http", async () => {
+  const real = globalThis.crypto
+  restore = withCrypto({ getRandomValues: real.getRandomValues.bind(real) })
+  const { registerSoundPresence } = await import("../notification-sound-coordinator")
+  expect(() => registerSoundPresence("workspace")()).not.toThrow()
+})

@@ -101,8 +101,10 @@ describe("mutation response and retry boundaries", () => {
     expect(keys[1]).toBe(keys[0])
   })
 
-  it.each([undefined, {}])("keeps non-secure origins usable without randomUUID (%s)", async (cryptoValue) => {
-    vi.stubGlobal("crypto", cryptoValue)
+  // Over plain http the browser leaves out randomUUID and keeps getRandomValues.
+  it("keeps non-secure origins usable without randomUUID", async () => {
+    const real = globalThis.crypto
+    vi.stubGlobal("crypto", { getRandomValues: real.getRandomValues.bind(real) })
     vi.mocked(apiFetch).mockImplementation(async () => new Response(null, { status: 204 }))
     const { result } = renderHook(() => useApiMutation({ request }), { wrapper: Wrapper })
     await act(async () => { await result.current.mutateAsync(undefined); await result.current.retryAsync(); await result.current.mutateAsync(undefined) })

@@ -44,7 +44,7 @@ vi.mock("@/hooks/use-dashboard-data", () => ({
   useInvalidateDashboard: (ws: string) => ws === "a" ? state.invalidateA : state.invalidateB,
 }))
 vi.mock("@/hooks/use-active-routine-runs", () => ({ useActiveRoutineRuns: () => ({ runs: [], recentDashboardRuns: [], loading: false, error: null, refresh: state.routineRefresh }) }))
-vi.mock("@/hooks/use-pipeline-schedules", () => ({ usePipelineSchedules: () => ({ schedules: state.schedules }) }))
+vi.mock("@/hooks/use-pipeline-schedules", () => ({ usePipelineSchedules: () => ({ schedules: state.schedules, error: null, refresh: vi.fn() }) }))
 vi.mock("@/hooks/use-credential-readiness", () => ({ useCredentialReadiness: () => ({ gapsByCredential: state.gaps }) }))
 vi.mock("@/hooks/use-inbox", () => ({ useInbox: () => state.inbox }))
 vi.mock("@/components/features/dashboard/dashboard-overview", async (importActual) => ({
@@ -427,4 +427,30 @@ it.each(["connecting", "unavailable"] as const)("%s realtime never dims the dash
   act(() => vi.advanceTimersByTime(10_000))
   expect(view.container.querySelector('[data-state="offline"]')).toBeNull()
   expect(view.container.querySelector(".page-stale")).toBeNull()
+})
+
+it("crews that did not load are an error with Retry, not a new workspace", async () => {
+  state.crews.data = undefined; state.crews.isError = true
+  render(<DashboardPage />)
+  await screen.findByText("The dashboard could not load")
+  expect(screen.queryByText("Your workspace is ready")).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: /try again|retry/i }))
+  expect(state.crews.refetch).toHaveBeenCalledOnce()
+})
+
+it("crews already shown stay when the next read fails", async () => {
+  state.crews.isError = true
+  render(<DashboardPage />)
+  await loaded()
+  expect(screen.getByTestId("fleet")).toHaveTextContent("Crew one")
+})
+
+it("agents that did not load do not make the crews look empty", async () => {
+  state.agents.isError = true
+  render(<DashboardPage />)
+  await loaded()
+  expect(screen.queryByTestId("fleet")).not.toBeInTheDocument()
+  expect(screen.getByText("Could not load the agents")).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(state.agents.refetch).toHaveBeenCalledOnce()
 })

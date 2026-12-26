@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useMemo } from "react"
 import Link from "next/link"
 import { Copy, FileSearch } from "lucide-react"
@@ -36,7 +37,7 @@ export function RunEvidencePanel({ workspaceId, run }: Props) {
 
   async function copy(value: string, label: string) {
     try {
-      await navigator.clipboard.writeText(value)
+      await writeClipboard(value)
       toast.success(`${label} copied`)
     } catch {
       toast.error(`Could not copy ${label.toLowerCase()}`)

@@ -539,9 +539,12 @@ function RoutineRowDetail({
       )}
       <dl className="grid max-w-[780px] grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-label">
         <dt className="text-muted-foreground">Starts</dt>
-        <dd>{triggers.length ? triggers.map((t) => ROUTINE_TRIGGER_KINDS.find((k) => k.id === t)?.label ?? t).join(" · ") : "Only when someone presses Run"}</dd>
+        <dd>
+          {triggers.length ? triggers.map((t) => ROUTINE_TRIGGER_KINDS.find((k) => k.id === t)?.label ?? t).join(" · ") : index.retryTriggers ? null : "Only when someone presses Run"}
+          {index.retryTriggers && <p role="alert" className="text-destructive">Some could not be loaded. <button type="button" className="underline" onClick={index.retryTriggers}>Retry</button></p>}
+        </dd>
         <dt className="text-muted-foreground">Next run</dt>
-        <dd>{next ? shortWhen(next) : "—"}</dd>
+        <dd>{next ? shortWhen(next) : index.retryTriggers ? "unknown" : "—"}</dd>
         {(routine.author_agent_name || crewName(routine.author_crew_id)) && (
           <>
             <dt className="text-muted-foreground">Runs as</dt>

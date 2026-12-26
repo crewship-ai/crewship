@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "@/lib/random-id"
 import { createLocalDraftCipher, forgetLocalDraftPage, isSealedLocalDraft, LocalDraftReadRevoked, type LocalDraftCipher, type LocalDraftScope } from "./local-draft-seal"
 import { noAnswer } from "./draft-storage-wait"
 import { captureDocumentDrafts, removeCapturedDocumentDrafts, type CapturedDocumentDraft } from "./document-queue"
@@ -140,7 +141,7 @@ const indexedDbStore: ArtifactDraftStore = {
     const found = await transact<{ text?: unknown } | undefined>("readonly", store => store.get(row))
     return typeof found?.text === "string" ? found.text : undefined
   },
-  async put(row, text, revision = crypto.randomUUID()) { await transact("readwrite", store => store.put({ key: row, text, revision })) },
+  async put(row, text, revision = randomUUIDv4()) { await transact("readwrite", store => store.put({ key: row, text, revision })) },
   async delete(row) { await transact("readwrite", store => store.delete(row)) },
   migrate: putIfUnchanged,
   putIfAbsent: (row, text, revision) => putIfUnchanged(row, undefined, text, revision, () => true),
@@ -156,7 +157,7 @@ const indexedDbStore: ArtifactDraftStore = {
         const row = cursor.result; if (!row) return
         const value = row.value
         if (Array.isArray(value.key) && value.key[0] === human && (!workspace || value.key[2] === workspace) && (!page || value.key[3] === page) && typeof value.text === "string") {
-          const revision = typeof value.revision === "string" ? value.revision : crypto.randomUUID()
+          const revision = typeof value.revision === "string" ? value.revision : randomUUIDv4()
           if (!value.revision) row.update({...value, revision})
           rows.push({row: value.key, revision})
         }
@@ -263,7 +264,7 @@ function rememberRead(key: string, text: string, revision: string, raw?: string)
   successfulWrites.set(key, { text, revision })
 }
 async function persist(row: Row, text: string, seq: number): Promise<void> {
-  const key = JSON.stringify(row), revision = crypto.randomUUID()
+  const key = JSON.stringify(row), revision = randomUUIDv4()
   // Admission happened in writeArtifactDraft. Already admitted writes must
   // finish before identity retirement; later writes are rejected at the call.
   let sealed = ""
@@ -447,7 +448,7 @@ function runMerge(key: string, row: Row, merge: (existing: string) => string, co
       // stored is opened or replaced; the owner's next load combines them.
       if (existing.append.length >= MAX_PARTS) throw new Error("Artifact draft storage is unavailable.")
       const sealed = await (await cipherFor(key, row)).seal(merge(""), row[1])
-      await durable()!.put(row, JSON.stringify({ format: BUNDLE, parts: [...existing.append, sealed] }), crypto.randomUUID())
+      await durable()!.put(row, JSON.stringify({ format: BUNDLE, parts: [...existing.append, sealed] }), randomUUIDv4())
       successfulWrites.delete(key)
       stored(key, seq)
       current.failed = false
@@ -560,7 +561,7 @@ export async function loadArtifactDraft(key: string, combine?: (parts: string[])
       }
       if (failed || !store?.migrate) return recover(new Error("Artifact draft storage is unavailable."))
       const sealed = isSealedLocalDraft(raw) ? raw : await cipher.seal(text, row[1])
-      const revision = "migration:" + crypto.randomUUID()
+      const revision = "migration:" + randomUUIDv4()
       const expected = stored === undefined ? undefined : { text: stored, revision: persistedRevision }
       let migrated: boolean
       try { migrated = await store.migrate(row, expected, sealed, revision, unchanged) }
@@ -683,7 +684,7 @@ export async function adoptSlugArtifactDraft(found: SlugArtifactDraft, pageKey: 
   if (legacyGet(row) !== undefined) return "kept-existing"
   const sealed = await (await cipherFor(pageKey, row)).seal(text, row[1])
   if (retired(row)) throw retiredError()
-  const revision = crypto.randomUUID()
+  const revision = randomUUIDv4()
   if (!(await store.putIfAbsent(row, sealed, revision))) return "kept-existing"
   rememberRead(pageKey, text, revision)
   removeCapturedLegacyLocalDrafts([{ key: found.key, text: found.text }])

@@ -3,9 +3,11 @@ package mooring
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -29,7 +31,21 @@ var wordRegeneratedNamespaces = map[string]bool{"http://schemas.microsoft.com/of
 const (
 	ignorableMaxParts     = 20000
 	ignorableMaxPartBytes = 64 << 20
+	ignorableMaxDepth     = 256 // nested elements
 )
+
+// ctxReader stops a read of a part once the request or its time is over.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
 
 type xmlNamespaceScan struct{ declared, used, ignorable map[string]bool }
 
@@ -62,6 +78,9 @@ func scanXMLNamespaces(r io.Reader) (s xmlNamespaceScan, ok bool) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if len(depth) >= ignorableMaxDepth {
+				return s, false
+			}
 			depth = append(depth, len(scope))
 			for _, a := range t.Attr {
 				prefix, ok := "", false
@@ -116,7 +135,7 @@ func openPackage(data []byte) (*zip.Reader, bool) {
 	return z, true
 }
 
-func readPart(f *zip.File) (xmlNamespaceScan, bool) {
+func readPart(ctx context.Context, f *zip.File) (xmlNamespaceScan, bool) {
 	if f.UncompressedSize64 > ignorableMaxPartBytes {
 		return xmlNamespaceScan{}, false
 	}
@@ -125,12 +144,12 @@ func readPart(f *zip.File) (xmlNamespaceScan, bool) {
 		return xmlNamespaceScan{}, false
 	}
 	defer r.Close()
-	return scanXMLNamespaces(io.LimitReader(r, ignorableMaxPartBytes))
+	return scanXMLNamespaces(ctxReader{ctx, io.LimitReader(r, ignorableMaxPartBytes)})
 }
 
 // wordIgnorableAtRisk is, per XML part of source, the ignorable namespaces the
 // part uses (but the regenerated identifiers): what an import could leave out.
-func wordIgnorableAtRisk(source []byte) map[string][]string {
+func wordIgnorableAtRisk(ctx context.Context, source []byte) map[string][]string {
 	z, ok := openPackage(source)
 	if !ok {
 		return nil
@@ -140,7 +159,7 @@ func wordIgnorableAtRisk(source []byte) map[string][]string {
 		if !strings.HasSuffix(f.Name, ".xml") {
 			continue
 		}
-		s, ok := readPart(f)
+		s, ok := readPart(ctx, f)
 		if !ok {
 			continue
 		}
@@ -161,8 +180,8 @@ func wordIgnorableAtRisk(source []byte) map[string][]string {
 // wordIgnoredMarkup is the markup of source at risk that written (the package
 // written from the document imported from source) no longer declares, part by
 // part in part-name order.
-func wordIgnoredMarkup(source, written []byte) []WordDroppedMarkup {
-	risk := wordIgnorableAtRisk(source)
+func wordIgnoredMarkup(ctx context.Context, source, written []byte) []WordDroppedMarkup {
+	risk := wordIgnorableAtRisk(ctx, source)
 	if len(risk) == 0 {
 		return nil
 	}
@@ -170,26 +189,40 @@ func wordIgnoredMarkup(source, written []byte) []WordDroppedMarkup {
 	if z, ok := openPackage(written); ok {
 		for _, f := range z.File {
 			if _, at := risk[f.Name]; at {
-				if s, ok := readPart(f); ok {
+				if s, ok := readPart(ctx, f); ok {
 					declared[f.Name] = s.declared
 				}
 			}
 		}
 	}
-	var out []WordDroppedMarkup
+	lost := map[string][]string{}
 	for part, namespaces := range risk {
-		var lost []string
 		for _, ns := range namespaces {
 			if !declared[part][ns] {
-				lost = append(lost, ns)
+				lost[part] = append(lost[part], ns)
 			}
 		}
-		if len(lost) > 0 {
-			out = append(out, WordDroppedMarkup{Part: part, Namespaces: lost})
-		}
+	}
+	return droppedByPart(lost)
+}
+
+// droppedByPart is one record per part, in part-name order.
+func droppedByPart(lost map[string][]string) []WordDroppedMarkup {
+	var out []WordDroppedMarkup
+	for part, names := range lost {
+		out = append(out, WordDroppedMarkup{Part: part, Namespaces: names})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Part < out[j].Part })
 	return out
+}
+
+// joinDropped is both records as one, still with one entry per part.
+func joinDropped(a, b []WordDroppedMarkup) []WordDroppedMarkup {
+	parts := map[string][]string{}
+	for _, d := range slices.Concat(a, b) {
+		parts[d.Part] = append(parts[d.Part], d.Namespaces...)
+	}
+	return droppedByPart(parts)
 }
 
 // withImportDropped records dropped on a native document (importDropped), as

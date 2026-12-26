@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import * as Y from "yjs"
@@ -244,7 +245,7 @@ export function useDesign(workspaceId: string, slug: string, selectedVersion?: n
    canvasQueued = false
    carried = edits
    const record = parseDesignDraft(existing)
-   tabId.current ||= crypto.randomUUID()
+   tabId.current ||= randomUUIDv4()
    record[tabId.current] = { state: encodeDraft(Y.encodeStateAsUpdate(document)), baseline: currentBaseline }
    return serializeDesignDraft(record)
   }

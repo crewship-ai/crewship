@@ -10,6 +10,7 @@
 // properties already carry Routine and Parent), Take over and Hand off
 // (Work & control carries them, with their revision contract).
 
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import { Archive, Copy, FolderKanban, Link2, MoreHorizontal, Trash2 } from "lucide-react"
 
@@ -73,7 +74,7 @@ export function IssueOptionsMenu({
 
   const copyLink = () => {
     const link = fullLink(`/issues/${encodeURIComponent(id)}`)
-    navigator.clipboard?.writeText(link).then(() => toast.success("Link copied"), () => toast.error("Could not copy the link"))
+    writeClipboard(link).then(() => toast.success("Link copied"), () => toast.error("Could not copy the link"))
   }
 
   const patch = async (body: Record<string, unknown>, done: string) => {

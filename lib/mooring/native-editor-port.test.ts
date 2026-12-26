@@ -1,6 +1,6 @@
 import { webcrypto } from "node:crypto"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { createNativeEditorPort, type NativeEditorPortOptions, type NativeStructuredPort } from "./native-editor-port"
+import { createNativeEditorPort, nativeWriteAccessMs, type NativeEditorPortOptions, type NativeStructuredPort } from "./native-editor-port"
 import { createSingleEditorSave, type NativeSaveRequest } from "./single-editor-save"
 
 beforeEach(() => vi.stubGlobal("crypto", webcrypto))
@@ -334,10 +334,30 @@ it("bounds access transitions and retires a timed-out unlock", async () => {
   const request = latest(r)
   await expect(r.adapter.setReadOnly(true, signal())).rejects.toThrow("native_access_unavailable")
   expect(latest(r)).toBe(request)
-  await vi.advanceTimersByTimeAsync(10_001)
+  await vi.advanceTimersByTimeAsync(30_001)
   await expect(changing).rejects.toThrow("native_access_unconfirmed")
   expect(r.options.onError).toHaveBeenCalledWith("native_access_unconfirmed")
   expect(r.port.close).toHaveBeenCalled()
+})
+it.each(["wordcraft", "gridcraft"] as const)("waits for a slow computer to make %s writable, and locks it on the short deadline", async app => {
+  const r = rig(app); await bootstrap(r)
+  r.receive({ type: `${app}:ready`, version: "1", accessProtocol: 1, readOnly: true })
+  vi.useFakeTimers()
+  const unlocking = r.adapter.setReadOnly(false, signal()); void unlocking.catch(() => {})
+  await vi.advanceTimersByTimeAsync(29_000)
+  expect(r.options.onError).not.toHaveBeenCalled()
+  r.receive({ type: `${app}:access`, requestId: latest(r).requestId, readOnly: false })
+  await expect(unlocking).resolves.toBe(false)
+  const locking = r.adapter.setReadOnly(true, signal()); void locking.catch(() => {})
+  await vi.advanceTimersByTimeAsync(10_001)
+  await expect(locking).rejects.toThrow("native_access_unconfirmed")
+  expect(r.port.close).toHaveBeenCalled()
+})
+it("gives an editor time to turn writable by what its document may take to open and by what it took", () => {
+  expect(nativeWriteAccessMs(30_000, 800)).toBe(30_000)
+  expect(nativeWriteAccessMs(30_000, 20_000)).toBe(60_000)
+  expect(nativeWriteAccessMs(90_000, 2_000)).toBe(90_000)
+  expect(nativeWriteAccessMs(360_000, 300_000)).toBe(180_000)
 })
 it("keeps a Word manual save ticket when a failure message exceeds the native UTF-8 limit", async () => {
   const r = rig(); await bootstrap(r)

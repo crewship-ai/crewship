@@ -1,5 +1,6 @@
 /** C1 parent transport. Each request uses normal current auth; no socket lease,
  * new authority, optimistic native mutation, or automatic mutation retry. */
+import { randomUUIDv4 } from "../random-id"
 import { apiFetch } from "@/lib/api-fetch"
 import { getAuthMode } from "@/lib/server-base"
 import { record } from "./channel"
@@ -119,7 +120,7 @@ export function createCommandSession(workspace: string, page: string, opened: Co
         // DATA; it never maintains a second command catalog or accepts actor,
         // author, clock, source or permission from the child.
         if (!record(proposal) || !exactCommandKeys(proposal, ["registry_id", "command", "params", "target"]) || !commandID(proposal.registry_id) || !commandID(proposal.command)) throw new Error("invalid_command")
-        const op = `${current.generation}:${crypto.randomUUID()}`
+        const op = `${current.generation}:${randomUUIDv4()}`
         if (!commandID(op)) throw new Error("invalid_identity")
         const raw = commandCanonicalJSON({ op_id: op, generation: current.generation, participant: opened.actor, base_revision: current.revision, target: proposal.target, command: proposal.command, params: proposal.params })
         if (bytes(raw) > COMMAND_INPUT_BYTES) throw new Error("command_too_large")

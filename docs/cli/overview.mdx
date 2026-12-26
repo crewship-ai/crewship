@@ -238,13 +238,14 @@ Piped stdin is the prompt when no prompt argument is given (`echo hi | crewship 
 
 #### `crewship run list`
 
-List recent runs across all agents. See also `crewship history` for a friendlier view with optional prompt previews.
+List recent runs across all agents. Use `--page` to select a page (default 1). See also `crewship history` for a friendlier view with optional prompt previews.
 
 ```bash
 crewship run list
+crewship run list --page 2
 ```
 
-**Output columns:** ID, AGENT, STATUS, TRIGGER, CREATED, FINISHED
+**Output columns:** ID, AGENT, STATUS, KIND, TRIGGER, CREATED, FINISHED
 
 ### `crewship ask`
 
@@ -674,6 +675,9 @@ mutation that hands you back something the next command needs (see
 ```bash
 crewship agent list -f json | jq '.[].slug'
 ```
+
+List commands send `more results` hints to stderr to keep JSON or YAML on stdout
+parseable, and an incomplete catalog exits with a nonzero status.
 
 The guarantee is uniform: commands that emit structured output honor all three machine
 formats (`json`, `yaml`, `ndjson`) equivalently on stdout, and under a machine format

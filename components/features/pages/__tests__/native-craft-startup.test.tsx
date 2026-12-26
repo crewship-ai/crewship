@@ -17,7 +17,7 @@ vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>mock.frames,cre
 const {createNativeEditorPort}=await vi.importActual<typeof import('@/lib/mooring/native-editor-port')>('@/lib/mooring/native-editor-port')
 const bytes=new TextEncoder().encode('{"diagnostic":"synthetic document, no user content"}')
 let client:ReturnType<typeof makeClient>
-let requests:string[],received:string[],engineReady:boolean,delay:number,stallAt:number|undefined
+let requests:string[],received:string[],engineReady:boolean,delay:number,stallAt:number|undefined,unlockDelay:number|undefined
 let closed=vi.fn<()=>void>()
 let hashes:Promise<ArrayBuffer>[]
 let stream:Parameters<NativeDocumentClient['events']>[1]|undefined
@@ -45,7 +45,7 @@ async function mount(applicationId:'wordcraft'|'gridcraft'){
 beforeEach(()=>{
  vi.useFakeTimers();vi.stubGlobal('crypto',webcrypto);hashes=[]
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{if(hangDigest)return new Promise<ArrayBuffer>(()=>{});const hash=digest(algorithm,data);hashes.push(hash);return hash})
- requests=[];received=[];closed=vi.fn<()=>void>();engineReady=true;delay=8000;stallAt=undefined;stream=undefined;adapters=[];optionsSeen=[];hangBootstrap=false;readyDelay=0;hangDigest=false;openError=undefined;exportSize=undefined;exportError=undefined;mock.journal.mockResolvedValue(journal())
+ requests=[];received=[];closed=vi.fn<()=>void>();engineReady=true;delay=8000;stallAt=undefined;unlockDelay=undefined;stream=undefined;adapters=[];optionsSeen=[];hangBootstrap=false;readyDelay=0;hangDigest=false;openError=undefined;exportSize=undefined;exportError=undefined;mock.journal.mockResolvedValue(journal())
  mock.port.mockImplementation((options:NativeEditorPortOptions)=>{
   const app=options.applicationId;optionsSeen.push(options)
   let document='welcome'
@@ -58,7 +58,7 @@ beforeEach(()=>{
     else if(request.type===`${app}:open`){document='imported';wire.onmessage?.({data:{type:`${app}:opened`,requestId:request.requestId,document,revision:'1'}})}
     else if(document==='imported'&&exportError!==undefined)wire.onmessage?.({data:{type:app==='wordcraft'?'wordcraft:snapshot-result':'gridcraft:native-exported',requestId:request.requestId,error:exportError}})
     else wire.onmessage?.({data:{type:app==='wordcraft'?'wordcraft:snapshot-result':'gridcraft:native-exported',requestId:request.requestId,document,revision:'1',bytes:document==='imported'&&exportSize!==undefined?new ArrayBuffer(exportSize):bytes.slice().buffer}})
-   },requests.length===stallAt?10001:delay)
+   },requests.length===stallAt?10001:request.type===`${app}:set-access`&&request.readOnly===false?unlockDelay??delay:delay)
   }}
   // Synthetic engine transport; real adapter, RPC deadlines, import barrier,
   // document identity verification and host lifecycle run without modification.
@@ -80,6 +80,12 @@ describe('a browser without isolated frames',()=>{
   // Nothing was lost: no red status above the sentence that says what to do.
   expect(screen.queryByText('Not connected')).not.toBeInTheDocument()
   expect(document.querySelector('iframe')).toBeNull();expect(client.leaseAction).not.toHaveBeenCalled()
+ })
+ it.each(['wordcraft','gridcraft'] as const)('over plain http says that %s needs https, and opens no editor',async app=>{
+  vi.stubGlobal('crypto',{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)});await mount(app)
+  expect(screen.getByRole('alert')).toHaveTextContent('Sheets and Word documents need a secure address (https). Ask your administrator to turn on https for this server.')
+  expect(document.querySelector('iframe')).toBeNull();expect(client.leaseAction).not.toHaveBeenCalled()
+  expect(screen.queryAllByRole('button',{name:'Download as Excel file'})).toHaveLength(app==='gridcraft'?1:0)
  })
  it('still gives the Sheet as a file, over a connection of its own',async()=>{
   mock.frames=false;await mount('gridcraft');const first=client
@@ -212,6 +218,29 @@ describe('authority and cancellation throughout slow initialization',()=>{
   expect(adapters.flatMap(port=>vi.mocked(port.setReadOnly).mock.calls).some(([readOnly])=>readOnly===false)).toBe(false)
   expect(client.lease).toHaveBeenCalled();expect(screen.getByRole('alert')).toBeInTheDocument()
   expect(client.save).not.toHaveBeenCalled();expect(screen.queryByText(/^Saved/)).not.toBeInTheDocument()
+ })
+ // The editor opened slowly and is still busy when it is asked to turn writable: together
+ // longer than the 60 s the take-over has, though every step kept its own limit.
+ it.each([['answers late',28000,true],['never answers',10*60_000,false]] as const)('an editor that %s to the switch to writing',async(_label,late,opens)=>{
+  delay=9900;await mount('wordcraft');await tick(29700)
+  const renewed=()=>{const proof=owned();client.lease.mockImplementation(async()=>owned());return proof}
+  client.leaseAction.mockImplementation(async()=>renewed());unlockDelay=late
+  const unlocks=()=>adapters.flatMap(port=>vi.mocked(port.setReadOnly).mock.calls).filter(([readOnly])=>readOnly===false).length
+  const serverRenews=async(ms:number)=>{for(let past=0;past<ms;past+=1000){act(()=>stream?.('lease',owned()));await tick(1000)}}
+  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
+  for(let second=0;second<60&&!unlocks();second++)await serverRenews(1000)
+  expect(unlocks()).toBe(1)
+  await serverRenews(27000)
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();expect(document.querySelector('iframe')).not.toBeNull()
+  await serverRenews(5000)
+  if(opens){
+   expect(screen.queryByRole('alert')).not.toBeInTheDocument();expect(screen.getByText('Ready to edit')).toBeInTheDocument()
+  }else{
+   // Three times the 29.7 s it took to open, then it counts as dead.
+   await serverRenews(60000)
+   expect(screen.getByRole('alert')).toHaveTextContent('The connection to the editor ended');expect(screen.queryByText('Ready to edit')).not.toBeInTheDocument()
+  }
+  expect(client.save).not.toHaveBeenCalled()
  })
  it('ignores save/change signals until import and current authority both finish',async()=>{
   await mount('wordcraft');await tick(16000)

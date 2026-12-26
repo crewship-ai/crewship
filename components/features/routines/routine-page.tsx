@@ -256,7 +256,7 @@ function RoutinePageBody({
         onTest={() => void runTestDraft()}
         onPublish={openPublish}
       />
-      <RoutineTabRow slug={routine.slug} tab={tab} depth={depth} triggers={draftOnly ? undefined : triggers.length} runs={draftOnly ? undefined : routine.invocation_count} onTab={setTab} onDepth={setDepth} />
+      <RoutineTabRow slug={routine.slug} tab={tab} depth={depth} triggers={draftOnly || triggers.unread ? undefined : triggers.rows.length} runs={draftOnly ? undefined : routine.invocation_count} onTab={setTab} onDepth={setDepth} />
 
       <div role="tabpanel" aria-label={tab} className="min-w-0">
         {tab === "overview" && (
@@ -266,7 +266,9 @@ function RoutinePageBody({
             depth={depth}
             records={records}
             recordsState={recordsState}
-            triggers={triggers}
+            triggers={triggers.rows}
+            triggersUnread={triggers.unread}
+            onRetryTriggers={triggers.retry}
             files={files}
             canRun={canRun && !draftOnly && lifecycle === "active"}
             onRun={onRun}
@@ -279,7 +281,7 @@ function RoutinePageBody({
           <RoutineStepsTab routine={routine} workspaceId={workspaceId} editor={editor} canEdit={canEdit} depth={depth} files={files} routines={routines} onTest={canEdit ? (draftOnly ? () => void runTestDraft() : onTest) : undefined} />
         )}
         {tab === "triggers" && (
-          <RoutineTriggersTab workspaceId={workspaceId} routine={routine} lifecycle={lifecycle} depth={depth} rows={triggers} onOpenRun={onOpenRun} onSettings={() => setTab("settings")} />
+          <RoutineTriggersTab workspaceId={workspaceId} routine={routine} lifecycle={lifecycle} depth={depth} rows={triggers.rows} unread={triggers.unread} onRetry={triggers.retry} onOpenRun={onOpenRun} onSettings={() => setTab("settings")} />
         )}
         {tab === "settings" && (
           <RoutineSettingsTab

@@ -146,6 +146,9 @@ func loginPairs(l *credLogin) [][]string {
 // the paginated {credentials, next_cursor} envelope (#1033), so the command
 // works against any server version.
 func decodeCredentialListPage(raw []byte) ([]credRow, *string, error) {
+	if _, err := listValue(raw, "", "credentials"); err != nil {
+		return nil, nil, err
+	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) > 0 && trimmed[0] == '[' {
 		var rows []credRow
@@ -257,19 +260,16 @@ every page. --search and --tag filter server-side.`,
 			return "/api/v1/credentials?" + q.Encode()
 		}
 
-		// maxAllPages bounds --all's cursor-follow loop. Combined with the
-		// non-advancing-cursor check below, this guarantees the loop always
-		// terminates even against a buggy or malicious server.
-		const maxAllPages = 200
-
 		var creds []credRow
 		var lastNext *string
 		var lastResp *http.Response
+		seen := map[string]bool{}
 		cur := cursor
 		for pageNum := 0; ; pageNum++ {
-			if pageNum >= maxAllPages {
-				return fmt.Errorf("--all stopped after %d pages without reaching the end — this looks like a server bug; re-run without --all or with an explicit --cursor", maxAllPages)
+			if pageNum >= maxListPages {
+				return fmt.Errorf("--all stopped after %d pages with more results remaining; no results printed", maxListPages)
 			}
+			seen[cur] = true
 			resp, err := client.Get(buildURL(cur))
 			if err != nil {
 				return err
@@ -278,13 +278,20 @@ every page. --search and --tag filter server-side.`,
 				return err
 			}
 			lastResp = resp
-			var raw json.RawMessage
-			if err := cli.ReadJSON(resp, &raw); err != nil {
+			raw, err := readServerDocument(resp)
+			if err != nil {
 				return err
 			}
 			rows, next, err := decodeCredentialListPage(raw)
 			if err != nil {
 				return err
+			}
+			if !offsetSet && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+				meta := readListMeta(resp)
+				if meta.Known && meta.Total > len(rows) && all {
+					return fmt.Errorf("server returned only %d of %d credentials without a cursor", len(rows), meta.Total)
+				}
+				warnListRemainder(meta, len(rows))
 			}
 			creds = append(creds, rows...)
 			lastNext = next
@@ -293,7 +300,7 @@ every page. --search and --tag filter server-side.`,
 			if !all || next == nil || *next == "" {
 				break
 			}
-			if *next == cur {
+			if seen[*next] {
 				return fmt.Errorf("--all aborted: the server returned the same cursor twice (%q) — no progress", *next)
 			}
 			cur = *next
@@ -605,7 +612,7 @@ var credRotationsCmd = &cobra.Command{
 			OldValueGone bool    `json:"old_value_gone" yaml:"old_value_gone"`
 			CancelledAt  *string `json:"cancelled_at,omitempty" yaml:"cancelled_at,omitempty"`
 		}
-		if err := cli.ReadJSON(resp, &rotations); err != nil {
+		if err := readListJSON(resp, &rotations); err != nil {
 			return err
 		}
 
@@ -679,10 +686,11 @@ var credAuditCmd = &cobra.Command{
 			ActorID   string `json:"actor_id" yaml:"actor_id"`
 			ActorName string `json:"actor_name" yaml:"actor_name"`
 		}
-		if err := cli.ReadJSON(resp, &events); err != nil {
+		if err := readListJSON(resp, &events); err != nil {
 			return err
 		}
 
+		warnHistoryLimit(len(events), limit, 500)
 		f := newFormatter()
 		headers := []string{"TIME", "EVENT", "ACTOR", "WHO", "IP"}
 		var rows [][]string

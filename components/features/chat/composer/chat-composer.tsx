@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { noteComposerSends, noteOpenComposer } from "@/lib/open-composers"
 import { ARTIFACT_CREW_NOT_ALLOWED, ARTIFACT_CREW_NOT_ALLOWED_MESSAGE, BUSY_NOT_SENT_MESSAGE, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED, SHEET_SEND_UNCONFIRMED_MESSAGE } from "@/lib/artifact-refusal"
 import { useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react"
@@ -481,7 +482,7 @@ export function ChatComposer({
       if (createDocument || createArtifact) {
         const content = composeMessageWithAttachments(message.text, sessionAttachments)
         if (creationPacket.current?.scope !== creationScope || creationPacket.current.content !== content) {
-          creationPacket.current = { scope: creationScope, content, submissionId: crypto.randomUUID() }
+          creationPacket.current = { scope: creationScope, content, submissionId: randomUUIDv4() }
         }
         const intent = createArtifact
           ? { artifact_project_intent: { submission_id: creationPacket.current.submissionId } }

@@ -32,12 +32,17 @@ function useChatCommandIds(workspaceId: string | null | undefined): string[] {
 /** Triggers, next start and spend for the Routines panel, composed from the
  *  schedule, webhook, budget and chat command lists (lib/routine-panel-index). */
 export function useRoutinePanelIndex(workspaceId: string, routines: Pipeline[]): RoutinePanelIndex {
-  const { schedules } = usePipelineSchedules(workspaceId)
-  const { webhooks } = usePipelineWebhooks(workspaceId)
+  const { schedules, error: schedulesError, refresh: refreshSchedules } = usePipelineSchedules(workspaceId)
+  const { webhooks, error: webhooksError, refresh: refreshWebhooks } = usePipelineWebhooks(workspaceId)
   const { summary } = useBudgetSummary(workspaceId)
   const chatCommandIds = useChatCommandIds(workspaceId)
-  return useMemo(
+  const index = useMemo(
     () => buildRoutinePanelIndex({ routines, schedules, webhooks, chatCommandIds, spend: summary }),
     [routines, schedules, webhooks, chatCommandIds, summary],
+  )
+  const unread = Boolean(schedulesError || webhooksError)
+  return useMemo(
+    () => (unread ? { ...index, retryTriggers: () => { void refreshSchedules(); void refreshWebhooks() } } : index),
+    [index, unread, refreshSchedules, refreshWebhooks],
   )
 }

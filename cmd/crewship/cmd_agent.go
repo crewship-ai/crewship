@@ -66,7 +66,7 @@ var agentListCmd = &cobra.Command{
 		}
 
 		var agents []agentListItem
-		if err := cli.ReadJSON(resp, &agents); err != nil {
+		if err := readListJSON(resp, &agents); err != nil {
 			return err
 		}
 

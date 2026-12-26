@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useQuery } from "@tanstack/react-query"
@@ -43,7 +44,7 @@ function HumanInbox({ workspaceId, agentId, agentSlug, crewId, user }: { workspa
   const [busy, setBusy] = useState(false)
   const alive = useRef(true)
   const request = useRef<AbortController | null>(null)
-  const clientId = useRef(crypto.randomUUID())
+  const clientId = useRef(randomUUIDv4())
   // The task on its way: what was sent and under which key, until it has started. A retry repeats exactly
   // that, so a create whose answer was lost is not made twice, whatever was typed since.
   const task = useRef<{ key: string; title: string; text: string; issue: string | null } | null>(null)
@@ -124,7 +125,7 @@ function HumanInbox({ workspaceId, agentId, agentSlug, crewId, user }: { workspa
       }
       if (!alive.current) return
       const started = task.current?.issue
-      clientId.current = crypto.randomUUID(); task.current = null
+      clientId.current = randomUUIDv4(); task.current = null
       // Only what was sent goes. Text written meanwhile is nowhere else.
       if (changedSince(sent, now.current).length === 0) { setMode(null); setText(""); setTitle("") }
       else setNotice(started
@@ -143,10 +144,10 @@ function HumanInbox({ workspaceId, agentId, agentSlug, crewId, user }: { workspa
     <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={busy || Boolean(issue)} onClick={() => setMode("message")}>Send message</Button><Button variant="outline" size="sm" disabled={!crewId || busy} onClick={() => setMode("task")}>Assign task</Button><Button asChild size="sm" variant="ghost"><Link href={`/chat/${encodeURIComponent(agentSlug)}?new=1&${qs}`}>Private chat</Link></Button></div>
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {mode && <form className="space-y-2" onSubmit={e => { e.preventDefault(); void submit() }}>
-      {mode === "message" ? <label className="block text-sm">Workspace channel<select aria-label="Workspace channel" value={room} onChange={e => { setRoom(e.target.value); clientId.current = crypto.randomUUID() }} className="block w-full rounded border bg-background p-2"><option value="">Choose an existing channel</option>{rooms.data?.conversations.filter(c => c.kind === "channel").map(c => <option key={c.id} value={c.id}>{c.title}</option>)}</select><span className="text-xs text-muted-foreground">The agent must already be joined to this channel. Its existing audience can read the message.</span></label> : <Input aria-label="Task title" placeholder="Task title" value={title} disabled={!busy && Boolean(issue)} onChange={e => { setTitle(e.target.value); clientId.current = crypto.randomUUID() }} />}
-      <Textarea aria-label={mode === "message" ? "Message" : "Task instructions"} value={text} disabled={!busy && Boolean(issue)} onChange={e => { setText(e.target.value); clientId.current = crypto.randomUUID() }} />
+      {mode === "message" ? <label className="block text-sm">Workspace channel<select aria-label="Workspace channel" value={room} onChange={e => { setRoom(e.target.value); clientId.current = randomUUIDv4() }} className="block w-full rounded border bg-background p-2"><option value="">Choose an existing channel</option>{rooms.data?.conversations.filter(c => c.kind === "channel").map(c => <option key={c.id} value={c.id}>{c.title}</option>)}</select><span className="text-xs text-muted-foreground">The agent must already be joined to this channel. Its existing audience can read the message.</span></label> : <Input aria-label="Task title" placeholder="Task title" value={title} disabled={!busy && Boolean(issue)} onChange={e => { setTitle(e.target.value); clientId.current = randomUUIDv4() }} />}
+      <Textarea aria-label={mode === "message" ? "Message" : "Task instructions"} value={text} disabled={!busy && Boolean(issue)} onChange={e => { setText(e.target.value); clientId.current = randomUUIDv4() }} />
       {error && <p role="alert">{error}{issue && ` Issue ${issue} was created; retry checks or starts that same issue.`}</p>}
-      <Button type="submit" disabled={busy}>{busy ? "Sending…" : mode === "task" ? "Create and start" : "Send"}</Button><Button type="button" variant="ghost" disabled={busy} onClick={() => { setMode(null); task.current = null; clientId.current = crypto.randomUUID() }}>Cancel</Button>
+      <Button type="submit" disabled={busy}>{busy ? "Sending…" : mode === "task" ? "Create and start" : "Send"}</Button><Button type="button" variant="ghost" disabled={busy} onClick={() => { setMode(null); task.current = null; clientId.current = randomUUIDv4() }}>Cancel</Button>
     </form>}
     {items.error ? <CrNote tone="error">Human inbox could not be loaded.</CrNote> : items.isPending ? <CrNote>Loading human messages…</CrNote> : !items.data?.items.length ? <CrNote>No visible human messages or assigned tasks.</CrNote> : <ul className="space-y-3">{items.data.items.map(e => <li key={`${e.kind}:${e.id}`}><Link href={e.href} className="text-sm underline">{e.content.slice(0, 240)}</Link><p className="text-xs text-muted-foreground">{e.kind === "issue" ? "Task" : "Message"} · {e.state} · {e.read_at ? `Agent read ${e.read_at}` : "Agent read not yet verified"}</p></li>)}</ul>}
   </CrCard>

@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import { CheckCircle2, Circle } from "lucide-react"
@@ -169,13 +170,12 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false)
   async function handleCopy() {
     try {
-      await navigator.clipboard.writeText(text)
+      await writeClipboard(text)
       setCopied(true)
       toast.success("Copied", { description: text })
       window.setTimeout(() => setCopied(false), 1500)
     } catch {
-      // Clipboard API can fail in non-secure contexts or when permission
-      // is denied. Drop the visual feedback rather than throwing.
+      toast.error("Couldn’t copy. Select the text and copy it by hand.")
     }
   }
   return (

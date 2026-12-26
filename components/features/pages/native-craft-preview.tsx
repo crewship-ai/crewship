@@ -1,4 +1,5 @@
 "use client"
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useLongWait } from "@/hooks/use-long-wait"
 
 import { EDITOR_CODE_ARRIVAL_MS } from '@/lib/mooring/editor-code'
@@ -12,7 +13,7 @@ import {createNativeEditorPort,type NativeEditorPort} from '@/lib/mooring/native
 import {downloadNativeExport} from '@/lib/mooring/native-export-download'
 import {nativeCraftFrameURL,nativeOpenBudget} from './native-craft-editor-host'
 import {createEditorFrame,editorFrameSupported} from './workbook-editor-host'
-import {EDITOR_BROWSER_REQUIREMENT,EditorBrowserUnsupportedError} from '@/lib/mooring/editor-browser'
+import {EditorBrowserUnsupportedError,requireEditorBrowser} from '@/lib/mooring/editor-browser'
 import {EmptyState} from '@/components/layout/empty-state'
 import {Button} from '@/components/ui/button'
 import {FileLock2} from 'lucide-react'
@@ -63,7 +64,7 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
    if(dead)return
    dead=true;abort.abort();clearTimeout(readDeadline);clearInterval(poll);dropOutgoing();clearFrame();setVersion(undefined);setLegacy(false)
    if(!reader.current&&cause instanceof NativePreviewError&&cause.status===404){setUnshared(true);return}
-   setError(cause instanceof EditorBrowserUnsupportedError?EDITOR_BROWSER_REQUIREMENT:`${label} is not available. Access was not confirmed.`)
+   setError(cause instanceof EditorBrowserUnsupportedError?cause.says:`${label} is not available. Access was not confirmed.`)
   }
   const unregister=registerDocumentDraftWriter(humanId,async()=>fail())
   function show(snapshot:NativePreviewSnapshot){
@@ -87,7 +88,7 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
    }
    const src=nativeCraftFrameURL({...documentSnapshot,...(format?{format}:{}),quota:{usedBytes:'0',limitBytes:'0',warning:false,retention:'shared-version-only'}},window.location.origin)
    if(!src)throw Error('isolated_native_preview_unavailable')
-   if(!editorFrameSupported())throw new EditorBrowserUnsupportedError()
+   requireEditorBrowser(editorFrameSupported())
    let codeArrival:(arriving:boolean)=>void=()=>{}
    frame=createEditorFrame(document,src,()=>{if(frame===mountedFrame)port?.loaded()},arriving=>codeArrival(arriving))??undefined
    if(!frame)throw Error('isolated_native_preview_unavailable')
@@ -101,7 +102,7 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
    // This is only an ephemeral port binding, never a server admission/lease.
    // No draft journal, write transition, save API, or custody callback exists.
    const budget=format?nativeOpenBudget(snapshot.bytes.byteLength,"file"):undefined
-   const ownPort=createNativeEditorPort({applicationId:snapshot.applicationId as "wordcraft"|"gridcraft",workbookFormat:format,enginePin:snapshot.enginePin,bundle:snapshot.editorBundle,frame:frame.contentWindow,scope:{workspaceId,pageId,baseVersion:snapshot.version,generation:'1',sessionId:`preview:${crypto.randomUUID()}`},requireAccessProtocol:true,
+   const ownPort=createNativeEditorPort({applicationId:snapshot.applicationId as "wordcraft"|"gridcraft",workbookFormat:format,enginePin:snapshot.enginePin,bundle:snapshot.editorBundle,frame:frame.contentWindow,scope:{workspaceId,pageId,baseVersion:snapshot.version,generation:'1',sessionId:`preview:${randomUUIDv4()}`},requireAccessProtocol:true,
     onChanged(){if(frame===mountedFrame&&ready)fail()},
     onSaveRequest(request){if(frame===mountedFrame&&request.requestId)port?.saveFailed(request.requestId,`${label} is read-only.`)},
     onExport(file){if(!dead&&frame===mountedFrame)try{downloadNativeExport(file,Boolean(budget))}catch{fail()}},

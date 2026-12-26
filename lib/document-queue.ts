@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "@/lib/random-id"
 import { isSignOutRow, pendingSignOutRoots, signOutRowKey } from "./document-draft-sign-out"
 import { noAnswer } from "./draft-storage-wait"
 import { isSealedLocalDraft, MAX_SEALED_WORKBOOK } from "./local-draft-seal"
@@ -167,7 +168,7 @@ export async function openDocumentDrafts(human: string, workspace: string, page:
       const serialized = JSON.stringify(draft)
       if (serialized.length > maxDraftBytes || (options?.maxDraftBytes !== undefined && new TextEncoder().encode(serialized).byteLength > maxDraftBytes)) throw new DocumentStorageError(message)
       const key: [string,string] = [owner,JSON.stringify([draft.schema,draft.epoch,draft.id])]
-      const revision = crypto.randomUUID(), row = JSON.stringify(key)
+      const revision = randomUUIDv4(), row = JSON.stringify(key)
       if (!how?.final) {
         ownRoots.set(row, revision)
         await transaction("readwrite", store => store.put({ key, draft, revision }))
@@ -369,7 +370,7 @@ export function captureDocumentDrafts(human: string, workspace?: string, page?: 
       try {
         const owner = JSON.parse(value.key[0])
         if (owner[0] === human && (!workspace || owner[1] === workspace) && (!page || owner[2] === page) && value.draft) {
-          const revision = typeof value.revision === "string" ? value.revision : crypto.randomUUID()
+          const revision = typeof value.revision === "string" ? value.revision : randomUUIDv4()
           if (!value.revision) row.update({...value, revision})
           rows.push({key:value.key, revision, root: value.finalRoot ?? revision})
         }

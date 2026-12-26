@@ -28,6 +28,7 @@ import { subscribeAgentVersions } from "@/lib/mooring/native-agent-version"
 import { fileCraftAgentStep } from "@/lib/mooring/file-craft-agent-handoff"
 import { NativeCraftVersionHistory } from "./native-craft-version-history"
 import { AGENT_LEASE_HOLD_OFF_MS, decideCraftAgentLeaseWanted, subscribeCraftAgentLeaseWanted, type CraftAgentLeaseKept, type CraftAgentLeaseWanted } from "@/lib/mooring/craft-agent-tools"
+import { needsSecureAddress, secureAddressMissing } from "@/lib/secure-address"
 
 /**
  * The editor of a Craft file application (PDF, CAD, FigCraft). Each version is the application's
@@ -266,6 +267,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
 
   React.useEffect(() => {
     if (!app || app.format !== "file" || !host.current) { setFatal("This application cannot be opened here."); return }
+    if (secureAddressMissing()) { setFatal(needsSecureAddress(`${app.label} documents`)); return }
     // Without such a frame the server refuses the editor and the page would connect forever.
     if (!editorFrameSupported()) { setFatal(`${app.label} documents open in Chrome or Edge on a computer. Open this page there.`); return }
     setTransferNote(undefined); setAgentChanged(undefined)

@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useFormDraft } from "@/hooks/use-form-draft"
 
 /**
@@ -945,7 +946,7 @@ export function OneTimeSecret({ url: address, onDone }: { url: string; onDone: (
           className="h-7 gap-1.5 px-2.5 text-xs"
           onClick={async () => {
             try {
-              await navigator.clipboard.writeText(url)
+              await writeClipboard(url)
               setCopyState("copied")
             } catch {
               // Not a toast: the value is still on screen above and the reader

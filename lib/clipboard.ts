@@ -12,29 +12,37 @@ export function legacyCopy(text: string): boolean {
   ta.setAttribute("readonly", "")
   ta.setAttribute("aria-hidden", "true")
   ta.className = "fixed -top-[1000px] left-0 opacity-0"
-  document.body.appendChild(ta)
+  // An open dialog sends focus back into itself, and the browser then copies nothing yet reports
+  // success. So the text goes inside the dialog, and only a field that kept focus counts.
+  const before = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const host = before?.closest('[role="dialog"], [role="alertdialog"]') ?? document.body
+  host.appendChild(ta)
+  ta.focus({ preventScroll: true })
   ta.select()
   ta.setSelectionRange(0, text.length)
   try {
-    return document.execCommand("copy") === true
+    return document.activeElement === ta && document.execCommand("copy") === true
   } catch {
     return false
   } finally {
-    document.body.removeChild(ta)
+    ta.remove()
+    before?.focus({ preventScroll: true })
   }
 }
 
-/** Copies `text`, preferring the async clipboard API in a secure context. Resolves true only once the copy is confirmed. */
+/** Copies `text`. Resolves true only once the copy is confirmed. A page served over plain http has
+ *  no clipboard API, except on localhost, and copies the old way. */
 export async function copyToClipboard(text: string): Promise<boolean> {
-  const modern = typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function" &&
-    typeof window !== "undefined" && window.isSecureContext
-  if (modern) {
+  if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
     try {
       await navigator.clipboard.writeText(text)
       return true
-    } catch {
-      return legacyCopy(text)
-    }
+    } catch { /* Refused: the old way may still be allowed. */ }
   }
   return legacyCopy(text)
+}
+
+/** `navigator.clipboard.writeText` for the whole app, over plain http too: rejects when nothing was copied. */
+export async function writeClipboard(text: string): Promise<void> {
+  if (!await copyToClipboard(text)) throw new Error("clipboard_unavailable")
 }

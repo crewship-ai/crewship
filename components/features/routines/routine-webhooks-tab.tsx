@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { formatRoutineTime } from "@/lib/routine-time"
 
 import { useEffect, useMemo, useState } from "react"
@@ -361,10 +362,10 @@ export function CreatedReveal({
   const url = fullLink(`/api/v1/webhooks/${webhook.token}${webhook.ingress_profile === "github" ? "/github-pull-request" : ""}`)
 
   const copy = (val: string, key: string) => {
-    navigator.clipboard.writeText(val).then(() => {
+    writeClipboard(val).then(() => {
       setCopied(key)
       setTimeout(() => setCopied(null), 1500)
-    })
+    }, () => toast.error("Couldn’t copy. Select the text and copy it by hand."))
   }
 
   return (

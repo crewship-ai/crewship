@@ -12,7 +12,7 @@ tag: Stable
 
 ```bash
 crewship run <agent-slug> [prompt] [flags]
-crewship run list
+crewship run list [--page <number>]
 crewship run insights
 ```
 
@@ -303,6 +303,10 @@ crewship run daniel "generate ADR for sidecar isolation" --save adr.md
 Saved bytes are sanitised — any ANSI / OSC sequences a tool result emitted are stripped before they hit the file, so `cat adr.md` is safe.
 
 ### List recent runs
+
+The command shows one page at a time, starting at page 1. The server defaults
+to 50 runs per page. Use `crewship run list --page 2` for the next page.
+The `--page` flag accepts integers from 1 to 1,000,000.
 
 ```bash
 crewship run list

@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { toast } from "@/lib/toast"
+import { copyToClipboard } from "@/lib/clipboard"
 import { Copy, Link2 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
@@ -107,12 +108,8 @@ export function PersonLabel({ person, sub }: { person: Person; sub?: React.React
 /** A freshly issued setup link: shown once, copied, never stored. */
 export function SetupLinkBox({ url, expiresAt, onDone }: { url: string; expiresAt: string; onDone?: () => void }) {
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(url)
-      toast.success("Setup link copied")
-    } catch {
-      toast.error("Copy it by hand; the clipboard is not available here")
-    }
+    if (await copyToClipboard(url)) toast.success("Setup link copied")
+    else toast.error("Couldn’t copy the link. Select it and copy it by hand.")
   }
   return (
     <div className="mx-4 my-3 flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-primary/45 bg-primary/[0.06] px-3 py-2" data-slot="setup-link">

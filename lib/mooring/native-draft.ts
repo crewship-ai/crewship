@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "../random-id"
 import { openProtectedDocumentDrafts as openDocumentDrafts } from "../protected-document-drafts"
 import { sheetRanges, SHEET_MERGE_RANGE_LIMIT, type SheetRange } from "./sheet-realtime"
 import { GRIDCRAFT_DRAFT_FILE, GRIDCRAFT_MAX_FILE_BYTES } from "./gridcraft-draft-file"
@@ -188,7 +189,7 @@ export function recoveryIndex(journal: NativeDraftJournal) {
 export async function openNativeDraftJournal(scope: { human: string; workspace: string; page: string; applicationId: string }, options?: { signal?: AbortSignal }): Promise<NativeDraftJournal> {
   scope = { ...scope }
   if (![scope.human, scope.workspace, scope.page, scope.applicationId].every(identifier)) throw fail()
-  const id = `native:${crypto.randomUUID()}`
+  const id = `native:${randomUUIDv4()}`
   let active = true, closed = false, closing = false, revoking = false
   // `current`: this mount's row as stored (with its time); `currentDraft`: the same row without it, as `confirm` encodes it.
   let current: string | undefined, currentDraft: string | undefined
@@ -272,7 +273,7 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
     archiveConflict(draft, ranges) {
       const overlap = sheetRanges(ranges, SHEET_MERGE_RANGE_LIMIT)
       if (!active || draft.applicationId !== scope.applicationId || draft.applicationId !== "gridcraft" || !draft.format || !overlap?.length) return Promise.reject(fail())
-      const archiveId = `native:conflict:${crypto.randomUUID()}`
+      const archiveId = `native:conflict:${randomUUIDv4()}`
       const encoded = encode(draft, overlap)
       const workbook = new Blob([draft.bytes as BlobPart])
       const digest = nativeDraftDigest(draft.bytes)

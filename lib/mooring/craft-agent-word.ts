@@ -145,12 +145,39 @@ export function wordDroppedList(list: unknown): WordDroppedMarkup[] {
   return out
 }
 
-/** The notice for a document whose import left markup out. */
+/** Tracked table rows and cells as importDropped lists them (internal/mooring/native_word_table_marks.go). */
+const TABLE_MARKS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main#"
+const TABLE_MARK_TEXT: Record<string, string> = {
+  "trPr/ins": "inserted table rows",
+  "trPr/del": "deleted table rows",
+  "tcPr/cellIns": "inserted table cells",
+  "tcPr/cellDel": "deleted table cells",
+  "tcPr/cellMerge": "merged or split table cells",
+  unchecked: "tracked table rows and cells not checked",
+}
+
+/** One entry of a part's list in words, where it has any. */
+export const wordDroppedName = (name: string) =>
+  name.startsWith(TABLE_MARKS) ? TABLE_MARK_TEXT[name.slice(TABLE_MARKS.length)] ?? name : name
+
+/** The notice for a document whose import left markup out, or could not tell. */
 export function wordImportDroppedText(dropped: readonly WordDroppedMarkup[]): { title: string; detail: string } {
-  const parts = dropped.map(d => d.part)
+  const names = dropped.flatMap(d => d.namespaces)
+  const unchecked = names.includes(`${TABLE_MARKS}unchecked`)
+  const marks = names.some(n => n.startsWith(TABLE_MARKS) && n !== `${TABLE_MARKS}unchecked`)
+  const parts = dropped.filter(d => !d.namespaces.every(n => n.startsWith(TABLE_MARKS))).map(d => d.part)
+  const extension = parts.length > 0
   const where = parts.length <= 2 ? parts.join(" and ") : `${parts.slice(0, 2).join(", ")} and ${parts.length - 2} more`
+  const said: string[] = []
+  if (marks) said.push("The editor can't keep tracked changes that insert, delete or merge table rows or cells. The rows and cells are still here, but nobody can accept or reject those changes any more.")
+  if (extension) said.push(`Extension markup in ${where} was left out when the file was opened.`)
+  if (marks || extension) said.push("No version of this document has it; the original file still does.")
+  if (unchecked) said.push("We couldn't check the whole file for tracked changes that insert, delete or merge table rows or cells. If it had any, this document doesn't keep them.")
+  said.push("The agent won't edit this document.")
+  // Extension markup is left out of a new upload too, and a file that can't be checked stays so: the agent stays out of both.
+  if (marks) said.push(`To keep the result of those changes, accept or reject them in Word and attach the file to a chat again.${extension || unchecked ? "" : " The agent can edit the new document."}`)
   return {
-    title: "The original file had content this editor can't keep.",
-    detail: `Extension markup in ${where} was left out when the file was opened. It is not in this document or its downloads; version 1's original upload still has it. The agent won't edit this document.`,
+    title: marks || extension ? "The original file had content this editor can't keep." : "The original file may have had content this editor can't keep.",
+    detail: said.join(" "),
   }
 }

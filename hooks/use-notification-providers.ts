@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import type {
   NotificationProvider,
   NotificationProviderCategory,
@@ -53,10 +54,13 @@ export function useNotificationProviders(workspaceId: string | null | undefined)
         { signal: controller.signal },
       )
       if (controller.signal.aborted) return
-      if (!res.ok) throw new Error(`load providers: ${res.status}`)
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403 || res.status === 404) setProviders([])
+        throw new Error(`load providers: ${res.status}`)
+      }
       const body = await res.json()
       if (controller.signal.aborted) return
-      setProviders(Array.isArray(body?.providers) ? body.providers : [])
+      setProviders(listAnswer<NotificationProvider>(body, "providers", "providers"))
       // An older server sends no `categories`; keep the built-in order rather
       // than collapsing every provider into one unnamed section.
       setCategories(
@@ -68,7 +72,6 @@ export function useNotificationProviders(workspaceId: string | null | undefined)
     } catch (e) {
       if (controller.signal.aborted) return
       setError(e instanceof Error ? e.message : "failed to load providers")
-      setProviders([])
     } finally {
       if (!controller.signal.aborted) setLoading(false)
     }

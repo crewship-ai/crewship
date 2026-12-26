@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
 	"strconv"
 
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -87,8 +88,15 @@ func newRoutineSharedRunsCommand() *cobra.Command {
 			return newFormatter().Auto(item, append(columns, "OUTPUT", "STEP OUTPUTS"), [][]string{append(row(item.SharedRoutineRun), string(output), string(steps))})
 		}
 		items := []SharedRoutineRun{}
-		if err = cli.ReadJSON(response, &items); err != nil {
+		if err = readListJSON(response, &items); err != nil {
 			return err
+		}
+		next, err := nextListOffset(response, offset)
+		if err != nil {
+			return err
+		}
+		if next != 0 {
+			fmt.Fprintf(os.Stderr, "more results: --offset %d\n", next)
 		}
 		rows := [][]string{}
 		for _, item := range items {

@@ -85,6 +85,15 @@ it("uses a distinct fresh reader admission after writer denial and never enables
   expect(f.frame.isConnected).toBe(true)
 })
 
+it("over plain http says that Word documents need https, and opens no session", async () => {
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) })
+  try {
+    render(<WordCraftCommandEditorHost workspaceId="ws" pageId="page" />)
+    expect(await screen.findByRole("alert")).toHaveTextContent("Word documents need a secure address (https). Ask your administrator to turn on https for this server.")
+    expect(mocks.open).not.toHaveBeenCalled()
+  } finally { vi.unstubAllGlobals() }
+})
+
 it("explains unsupported isolation before opening a command session or mounting an editor", async () => {
   delete (HTMLIFrameElement.prototype as { credentialless?: unknown }).credentialless
   render(<WordCraftCommandEditorHost workspaceId="ws" pageId="page" />)

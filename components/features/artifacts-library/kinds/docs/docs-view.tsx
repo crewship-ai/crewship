@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import * as React from "react"
 import { EditorContent, useEditorState } from "@tiptap/react"
 import { Download, FileText, GitPullRequestArrow, History, LayoutGrid, ListTree, MessageSquare, PanelLeft, Send, X } from "lucide-react"
@@ -214,7 +215,7 @@ function DocsWorkspace(props: DocumentWorkspaceProps & { pin: VersionPin; onFram
     const result = await enableCanvas(target, enabling.id)
     if (result.status !== "done") {
       // A changed document needs a fresh read and a fresh decision; an unknown outcome is retried as the same request.
-      setEnabling(result.status === "unknown" ? { id: enabling.id, target, error: upgradeFailure(result) } : { id: crypto.randomUUID(), error: upgradeFailure(result) })
+      setEnabling(result.status === "unknown" ? { id: enabling.id, target, error: upgradeFailure(result) } : { id: randomUUIDv4(), error: upgradeFailure(result) })
       if (result.status === "denied") sync.deny()
       throw new Error(result.status)
     }
@@ -225,7 +226,7 @@ function DocsWorkspace(props: DocumentWorkspaceProps & { pin: VersionPin; onFram
   // Losing Canvas (schema or access changed) returns to the Page for good, never back on its own.
   React.useEffect(() => { if (!canvasReady) setMode("page") }, [canvasReady])
   // The person's own transaction origin for Canvas writes: saved like every local change, never mixed with remote ones.
-  const canvasOrigin = React.useMemo(() => "canvas:" + crypto.randomUUID(), [])
+  const canvasOrigin = React.useMemo(() => "canvas:" + randomUUIDv4(), [])
   const openInPage = (blockId: string) => {
     setMode("page")
     requestAnimationFrame(() => {
@@ -282,7 +283,7 @@ function DocsWorkspace(props: DocumentWorkspaceProps & { pin: VersionPin; onFram
   const modeTab = (value: "page" | "canvas", Icon: typeof FileText, label: string) => <button type="button" role="tab" aria-selected={view === value}
     id={`docs-mode-${value}`} aria-controls={view === value ? `docs-view-${value}` : undefined}
     aria-haspopup={value === "canvas" && !canvasReady ? "dialog" : undefined}
-    onClick={() => { if (value === "canvas" && !canvasReady) setEnabling({ id: crypto.randomUUID(), error: null }); else setMode(value) }} data-docs-mode={value}
+    onClick={() => { if (value === "canvas" && !canvasReady) setEnabling({ id: randomUUIDv4(), error: null }); else setMode(value) }} data-docs-mode={value}
     className={cn("inline-flex h-[30px] items-center gap-1.5 rounded-[var(--radius-row)] px-2.5 text-sm font-medium coarse:min-h-[44px]",
       view === value ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground")}>
     <Icon aria-hidden className="size-4" />{label}

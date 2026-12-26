@@ -1,0 +1,1 @@
+- **An uploaded workbook no longer stays read-only when its totals are ready early.** Crewship calculates a workbook right after it is first opened. When that finished before the editor asked about it, the Sheet beside the chat stayed on version 1 with no way to edit it until it was opened again. It now opens on the calculated version by itself.

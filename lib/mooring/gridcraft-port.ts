@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "../random-id"
 import { isSheetStructureField } from "./sheet-fidelity"
 import { SHEET_ADOPT_VERSION_CAPABILITY, SHEET_HEAD_RANGES_CAPABILITY, SHEET_PRESENCE_TRUNCATED_CAPABILITY, SHEET_SUPPORTED_CAPABILITIES, type MergedSheetSave, type SheetPresence, type SheetRealtimeCapability } from "./sheet-realtime"
 import type { SheetMergedAdopted } from "./native-editor-port"
@@ -9,7 +10,7 @@ import type { SheetMergedAdopted } from "./native-editor-port"
 // workbook: the text never leaves this file.
 import { sheetTouched, type SheetTouched } from "./gridcraft-replay"
 import { verifyEditorHello, transferEditorPort, record, type CapabilityWindow, type WindowEnvelope } from "./channel"
-import { engineBuildToken, savedRevisionToken, NATIVE_EXECUTE_COMMANDS, NATIVE_EXECUTE_MAX_BYTES, NATIVE_EXECUTE_MAX_COMMANDS, NATIVE_HELD_INPUT_DROPPED, type NativeEditAttempt, type NativeExecuteCommand, type NativeExecuteConflict, type NativeExecuteOptions, type NativeExecuteResult, NATIVE_EXECUTE_MAX_CONFLICTS, validExecuteLabel, type NativeHeldInputDropped, type NativeStructuredPort } from "./native-editor-port"
+import { engineBuildToken, nativeWriteAccessMs, savedRevisionToken, NATIVE_EXECUTE_COMMANDS, NATIVE_EXECUTE_MAX_BYTES, NATIVE_EXECUTE_MAX_COMMANDS, NATIVE_HELD_INPUT_DROPPED, type NativeEditAttempt, type NativeExecuteCommand, type NativeExecuteConflict, type NativeExecuteOptions, type NativeExecuteResult, NATIVE_EXECUTE_MAX_CONFLICTS, validExecuteLabel, type NativeHeldInputDropped, type NativeStructuredPort } from "./native-editor-port"
 
 export const GRIDCRAFT_PROTOCOL = 2
 /** The engine's own bound (upstream MAX_OPEN_BYTES); the server keeps a smaller upload limit. */
@@ -57,6 +58,8 @@ export interface GridcraftPort {
   ack(requestId: string, version: string): boolean
   saveFailed(requestId: string, code: GridcraftSaveFailure): boolean
   setReadOnly(readOnly: boolean, signal: AbortSignal): Promise<boolean>
+  /** As in the native port: how long the editor has to turn writable. */
+  readonly writeAccessMs: number
   adoptMerged(save: MergedSheetSave, captureId: string, signal: AbortSignal, timeoutMs?: number): Promise<SheetMergedAdopted>
   /**
    * Adopt the next version the server saved from the editor's saved one with an official structural
@@ -159,6 +162,7 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
   if (!options.frame || !/^[a-f0-9]{64}$/.test(options.bundle)) throw new Error("invalid_native_port")
   const timeoutMs = options.timeoutMs ?? 10_000
   if (!deadline(timeoutMs)) throw new Error("invalid_native_deadline")
+  let writeAccessMs = timeoutMs
   const pending = new Map<string, Pending>()
   // Saves the editor started (save-request seen, file not yet), and files waiting for ack or failure.
   const tickets = new Map<string, string>(), unanswered = new Map<string, GridcraftSavedFile>()
@@ -181,7 +185,7 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
   }
   function rpc(kind: Pending["kind"], message: Record<string, unknown>, signal: AbortSignal, ms: number, transfer?: Transferable[], readOnly?: boolean): Promise<unknown> {
     if (closed || !port || signal.aborted || pending.size >= 8) return Promise.reject(new Error("native_port_unavailable"))
-    const id = crypto.randomUUID()
+    const id = randomUUIDv4()
     return new Promise((resolve, reject) => {
       const expire = () => {
         // A late import or access change cannot be undone: end the port rather than guess.
@@ -336,6 +340,7 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
     close("native_port_protocol")
   }
   return {
+    get writeAccessMs() { return writeAccessMs },
     get document() { return bound },
     loaded() { if (++loads > 1) close("native_editor_reloaded") },
     handleWindowMessage(event) {
@@ -360,7 +365,12 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
       if (typeof openOptions?.calculate !== "boolean" || typeof openOptions.autoFit !== "boolean") throw new Error("invalid_native_open")
       const copy = file.bytes.slice()
       opening = true
-      try { return await rpc("open", { type: "gridcraft:open", name: file.name, bytes: copy.buffer, calculate: openOptions.calculate, autoFit: openOptions.autoFit }, signal, ms, [copy.buffer]) as GridcraftOpened }
+      const started = Date.now()
+      try {
+        const opened = await rpc("open", { type: "gridcraft:open", name: file.name, bytes: copy.buffer, calculate: openOptions.calculate, autoFit: openOptions.autoFit }, signal, ms, [copy.buffer]) as GridcraftOpened
+        writeAccessMs = nativeWriteAccessMs(Math.max(ms, timeoutMs), Date.now() - started)
+        return opened
+      }
       finally { opening = false }
     },
     async requestSave(signal, ms) {
@@ -385,7 +395,7 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
     async setReadOnly(readOnly, signal) {
       if (closed || !port || !ready || signal.aborted || typeof readOnly !== "boolean" || [...pending.values()].some(request => request.kind === "access")) throw new Error("native_access_unavailable")
       if (!readOnly && bound === undefined) throw new Error("native_open_required")
-      return await rpc("access", { type: "gridcraft:set-access", readOnly }, signal, timeoutMs, undefined, readOnly) as boolean
+      return await rpc("access", { type: "gridcraft:set-access", readOnly }, signal, readOnly ? timeoutMs : writeAccessMs, undefined, readOnly) as boolean
     },
     async adoptMerged(save, captureId, signal, adoptTimeoutMs = timeoutMs) {
       const file = unanswered.get(captureId)

@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { formatRoutineTime } from "@/lib/routine-time"
 
 import { describeStep } from "@/lib/routine-step-describe"
@@ -375,7 +376,7 @@ export function RoutineRunDetail({ workspaceId, runId, actionsInBar, onClose, on
     if (lead) return
     // No lead to hand the prompt to: the reader picks the agent in chat and
     // pastes what we copied.
-    void navigator.clipboard?.writeText(fixPrompt).then(
+    void writeClipboard(fixPrompt).then(
       () => toast.success("Copied the run reference — paste it to the agent you choose."),
       () => toast.error("Could not copy. Open the chat and describe the run by its id."),
     )
@@ -441,7 +442,7 @@ export function RoutineRunDetail({ workspaceId, runId, actionsInBar, onClose, on
       (dsl?.steps ?? []).map((s) => ({ id: s.id, name: describeStep(s, 1).title, type: s.type })),
       (executions.rows ?? []).map((r) => ({ step_id: r.step_id, status: r.status, started_at: r.started_at, ended_at: r.ended_at, attempt: r.attempt, error: r.error })),
     )
-    void navigator.clipboard?.writeText(md).then(
+    void writeClipboard(md).then(
       () => toast.success("Run trace copied as Markdown", { description: "Inputs that look like secrets are left out." }),
       () => toast.error("Could not copy the trace"),
     )

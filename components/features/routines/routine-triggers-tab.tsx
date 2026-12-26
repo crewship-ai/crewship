@@ -67,12 +67,19 @@ const KIND_ICON: Record<TriggerKind, React.ComponentType<{ className?: string }>
 
 const MANAGE_REASON = "Changing triggers needs Owner or Admin"
 
+export interface RoutineTriggers {
+  rows: TriggerRow[]
+  /** Some of the triggers could not be read: the rows are not all of them. */
+  unread: boolean
+  retry: () => void
+}
+
 /** The rows the page counts in the tab label and shows on Overview. */
-export function useRoutineTriggers(workspaceId: string, routine: RoutineDetail, lifecycle: "active" | "proposed" | "disabled"): TriggerRow[] {
-  const { schedules } = usePipelineSchedules(workspaceId)
-  const { webhooks } = usePipelineWebhooks(workspaceId)
-  const { automations } = useAutomations(workspaceId)
-  return React.useMemo(() => {
+export function useRoutineTriggers(workspaceId: string, routine: RoutineDetail, lifecycle: "active" | "proposed" | "disabled"): RoutineTriggers {
+  const { schedules, error: schedulesError, refresh: refreshSchedules } = usePipelineSchedules(workspaceId)
+  const { webhooks, error: webhooksError, refresh: refreshWebhooks } = usePipelineWebhooks(workspaceId)
+  const { automations, failed: automationsFailed, refresh: refreshAutomations } = useAutomations(workspaceId)
+  const rows = React.useMemo(() => {
     const def = isRecord(routine.definition) ? routine.definition : {}
     const slash = isRecord(def.slash) ? (def.slash as { enabled?: boolean; label?: string }) : null
     return routineTriggerRows({
@@ -85,6 +92,12 @@ export function useRoutineTriggers(workspaceId: string, routine: RoutineDetail, 
       formatTime: (iso, tz) => formatRoutineTime(iso, tz),
     })
   }, [schedules, webhooks, automations, routine.id, routine.slug, routine.definition, lifecycle])
+  const retry = React.useCallback(() => {
+    void refreshSchedules()
+    void refreshWebhooks()
+    void refreshAutomations()
+  }, [refreshSchedules, refreshWebhooks, refreshAutomations])
+  return { rows, unread: Boolean(schedulesError || webhooksError || automationsFailed), retry }
 }
 
 interface Receipt {
@@ -138,6 +151,8 @@ export function RoutineTriggersTab({
   lifecycle,
   depth,
   rows,
+  unread = false,
+  onRetry,
   onOpenRun,
   onSettings,
 }: {
@@ -146,14 +161,18 @@ export function RoutineTriggersTab({
   lifecycle: "active" | "proposed" | "disabled"
   depth: DetailDepth
   rows: TriggerRow[]
+  /** The page could not read all of its rows. */
+  unread?: boolean
+  onRetry?: () => void
   onOpenRun: (runId: string) => void
   onSettings: () => void
 }) {
   const { role, capabilities } = useAbilities()
   const permissions = routinePermissions(role, capabilities)
-  const { schedules, create, update, remove, preview } = usePipelineSchedules(workspaceId)
-  const { webhooks, create: createWebhook, update: updateWebhook, remove: removeWebhook } = usePipelineWebhooks(workspaceId)
-  const { starts, refresh: refreshStarts } = usePendingStarts(workspaceId)
+  const { schedules, error: schedulesError, refresh: refreshSchedules, create, update, remove, preview } = usePipelineSchedules(workspaceId)
+  const { webhooks, error: webhooksError, refresh: refreshWebhooks, create: createWebhook, update: updateWebhook, remove: removeWebhook } = usePipelineWebhooks(workspaceId)
+  const { starts, error: startsError, refresh: refreshStarts } = usePendingStarts(workspaceId)
+  const incomplete = Boolean(unread || schedulesError || webhooksError || startsError)
   const ourWebhooks = React.useMemo(
     () => webhooks.filter((w) => w.target_pipeline_id === routine.id || w.target_pipeline_slug === routine.slug),
     [webhooks, routine.id, routine.slug],
@@ -380,7 +399,8 @@ export function RoutineTriggersTab({
           )
         })}
       </ul>
-      {listed.length === 1 && <p className="text-xs text-muted-foreground">Runs only when someone presses Run.</p>}
+      {incomplete && <p role="alert" className="text-xs text-destructive">Some triggers could not be loaded. <button type="button" className="underline" onClick={() => { onRetry?.(); void refreshSchedules(); void refreshWebhooks(); void refreshStarts() }}>Retry</button></p>}
+      {listed.length === 1 && !incomplete && <p className="text-xs text-muted-foreground">Runs only when someone presses Run.</p>}
 
       <div className="flex flex-wrap items-center gap-3">
         <Button

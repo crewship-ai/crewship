@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { uploadLimitBytes } from "@/lib/upload-limit"
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent } from "react"
 import { AlertCircle, ArrowLeft, CalendarClock, Check, ChevronDown, ChevronRight, CircleDot, Download, Expand, ExternalLink, File as FileIcon, Folder, FolderOpen, FolderPlus, History, Lock, MessageSquare, MoreHorizontal, Play, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload, Workflow, X, type LucideIcon } from "lucide-react"
@@ -982,7 +983,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
         rename: () => setEditing({ kind: "rename", item: menu.item }),
         move: () => setDialog({ kind: "move", item: menu.item }),
         duplicate: () => void duplicate(menu.item),
-        copyPath: () => { void navigator.clipboard?.writeText(crewContentPath(crewId, menu.item.path) ?? menu.item.path); say("Path copied.") },
+        copyPath: () => { void writeClipboard(crewContentPath(crewId, menu.item.path) ?? menu.item.path).then(() => say("Path copied."), () => setStatus({ kind: "failed", text: "Couldn’t copy the path." })) },
         share: () => setDialog({ kind: "share", item: menu.item }),
         trash: () => void trashOne(menu.item),
         copyHome: homeRoot ? () => void copyTo(menu.item, homeRoot, sectionLabel(sections.find(s => s.id === "home")!, props.agentName)) : undefined,

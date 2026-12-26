@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "@/lib/random-id"
 import { MAX_DRAFT_STORE_BYTES, openDocumentDrafts, purgeDocumentDrafts, captureDocumentDrafts, removeCapturedDocumentDrafts, type DocumentDraft, type DocumentDraftStore } from "./document-queue"
 import { createLocalDraftCipher, isSealedLocalDraft, LocalDraftProtectionError, LocalDraftReadRevoked, sealedWorkbookSize } from "./local-draft-seal"
 
@@ -27,7 +28,7 @@ export async function openProtectedDocumentDrafts(human: string, workspace: stri
   const close = () => { cipher.close(); closeRaw() }
   const protect = async (draft: DocumentDraft) => {
     const { workbook, workbookSize: _size, ...metadata } = draft
-    const attachment = workbook ? { id: crypto.randomUUID(), size: workbook.size } : undefined
+    const attachment = workbook ? { id: randomUUIDv4(), size: workbook.size } : undefined
     const text = JSON.stringify({ ...metadata, attachment })
     if (new TextEncoder().encode(text).length > limit) throw new LocalDraftProtectionError("Private draft exceeds its storage limit.")
     return { id: draft.id, schema: draft.schema, epoch: draft.epoch, attempted: false, update: "", snapshot: await cipher.seal(text, purpose(draft)),

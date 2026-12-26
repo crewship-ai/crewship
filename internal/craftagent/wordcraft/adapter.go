@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -319,9 +320,24 @@ func tracksChangesRefusal() error {
 // importDroppedDetail tells the agent why it may not write: which parts of the
 // imported file lost which markup, and that the person decides.
 func importDroppedDetail(dropped []mooring.WordDroppedMarkup) map[string]any {
+	why, advice := "had markup the Word editor here can't keep", ""
+	if mooring.AnyTableMarks(dropped) {
+		advice = " Part of it is tracked changes that insert, delete or merge table rows or cells. Tell the person they can accept or reject those in Word and attach the file to a chat again."
+	}
+	if mooring.OnlyTableMarks(dropped) {
+		advice = " It is tracked changes that insert, delete or merge table rows or cells. Tell the person they can accept or reject those in Word and attach the file to a chat again; you can edit the new document."
+	}
+	if mooring.UncheckedTableMarks(dropped) {
+		if !slices.ContainsFunc(dropped, func(d mooring.WordDroppedMarkup) bool {
+			return !slices.Equal(d.Namespaces, []string{mooring.UncheckedTableMark})
+		}) {
+			why = "could not be checked in full"
+		}
+		advice += " Nobody could check whether it had tracked changes that insert, delete or merge table rows or cells; the editor here can't keep those."
+	}
 	return map[string]any{
 		"import_dropped": dropped,
-		"why":            "The file this document was imported from had extension markup the Word editor here can't keep. The person was told; agent edits are refused on this document.",
+		"why":            "The file this document was imported from " + why + ". The person was told; agent edits are refused on this document." + advice,
 	}
 }
 

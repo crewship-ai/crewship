@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "../random-id"
 import { loadWordCraftReceiptSDK, type WordCraftReceiptSDK } from "./wordcraft-host-session"
 
 interface CreationSDK extends WordCraftReceiptSDK {
@@ -15,7 +16,7 @@ export async function createEmptyWordCraftCheckpoint(prefix: string): Promise<st
   const sdk = await loadWordCraftReceiptSDK(prefix) as CreationSDK
   if (typeof sdk.WordCraftModel !== "function") throw new Error("The WordCraft editor is unavailable.")
   const { WORDCRAFT_EMPTY_NATIVE } = await import("./wordcraft-empty")
-  const model = new sdk.WordCraftModel(WORDCRAFT_EMPTY_NATIVE, JSON.stringify([crypto.randomUUID()]))
+  const model = new sdk.WordCraftModel(WORDCRAFT_EMPTY_NATIVE, JSON.stringify([randomUUIDv4()]))
   try {
     if (model.is_read_only()) throw new Error("The blank WordCraft document cannot be edited.")
     const checkpoint = model.checkpoint()

@@ -27,6 +27,12 @@ it("stores ciphertext without the private text and recovers only after fresh aut
   await expect(b.open(sealed, "source")).resolves.toBe("private unsaved text")
   expect(server.send.mock.calls.map(([, init]) => JSON.parse(String(init.body)).operation)).toEqual(["wrap", "wrap", "unwrap"])
 })
+it("over plain http says that https is needed, and still learns that access was removed", async () => {
+  vi.stubGlobal("window", {}); vi.stubGlobal("crypto", { getRandomValues: webcrypto.getRandomValues.bind(webcrypto), randomUUID: () => "synthetic" })
+  await expect(createLocalDraftCipher(scope)).rejects.toThrow("Unsaved changes can be kept in this browser only over a secure address (https).")
+  readable = false
+  await expect(createLocalDraftCipher(scope)).rejects.toBeInstanceOf(LocalDraftReadRevoked)
+})
 it("refuses cross-Page or cross-purpose ciphertext", async () => {
   const a = await createLocalDraftCipher(scope), sealed = await a.seal("private", "source")
   await expect(a.open(sealed, "comment")).rejects.toThrow()

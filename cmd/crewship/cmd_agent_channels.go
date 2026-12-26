@@ -60,7 +60,7 @@ and of what kind, never where it points. To grant or revoke:
 				Enabled  bool   `json:"enabled" yaml:"enabled"`
 			} `json:"channels" yaml:"channels"`
 		}
-		if err := cli.ReadJSON(resp, &body); err != nil {
+		if err := readListJSON(resp, &body, "channels"); err != nil {
 			return err
 		}
 		f := newFormatter()

@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "../random-id"
 import { readMergedSheetSave, sheetRecord, type MergedSheetSave } from "./sheet-realtime"
 import { compactNativeJson } from "./native-compact"
 import { SaveTraceRun, saveTraceEnabled, traceRequest } from "./save-trace"
@@ -560,8 +561,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // The request's identity without what only a transmission carries.
   function unsent({ bytes: _bytes, attemptId: _attemptId, ...identity }: NativeSaveRequest) { return identity }
   function attemptNonce(): string {
-    if (typeof crypto.randomUUID === "function") return crypto.randomUUID()
-    return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("")
+    return randomUUIDv4()
   }
   function stored(attempt: Prepared, replaced: MergedSheetSave["overlap"] = []) { try { options.onStored?.(attempt.draft, replaced) } catch { /* As with receipts. */ } }
   function deliver(receipt: NativeSaveReceipt, captureId?: string) {

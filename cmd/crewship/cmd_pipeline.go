@@ -225,15 +225,7 @@ var pipelineListCmd = &cobra.Command{
 			}
 			path += sep + "q=" + url.QueryEscape(search)
 		}
-		resp, err := client.Get(path)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-		if err := cli.CheckError(resp); err != nil {
-			return err
-		}
-		raw, err := readServerDocument(resp)
+		docs, truncated, err := fetchListPages[cli.RawJSON](client, path)
 		if err != nil {
 			return err
 		}
@@ -242,23 +234,24 @@ var pipelineListCmd = &cobra.Command{
 		// Re-encoding the typed struct would lose new server fields (#4508).
 		f := newFormatter()
 		if !f.RoutesToHuman() {
-			docs, err := serverRows(raw)
-			if err != nil {
-				return err
-			}
 			for i := range docs {
 				docs[i], err = routineLegacyKeys(docs[i])
 				if err != nil {
 					return err
 				}
 			}
-			return f.Machine(docs)
+			return finishList(truncated, f.Machine(docs))
 		}
-		var rows []pipelineRowJSON
-		if err := json.Unmarshal(raw, &rows); err != nil {
-			return fmt.Errorf("decode response: %w", err)
+		rows := make([]pipelineRowJSON, len(docs))
+		for i, doc := range docs {
+			if err := json.Unmarshal(doc, &rows[i]); err != nil {
+				return fmt.Errorf("decode response: %w", err)
+			}
 		}
 		if len(rows) == 0 {
+			if truncated {
+				return finishList(true, nil)
+			}
 			fmt.Println("No routines registered yet.")
 			fmt.Println("Save one via: crewship routine save --name … --definition file.json --author-crew <crew-slug-or-id>")
 			return nil
@@ -290,7 +283,7 @@ var pipelineListCmd = &cobra.Command{
 			}
 			fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\n", p.Slug, govStatus, p.InvocationCount, lastStatus, authorCrew, desc)
 		}
-		return w.Flush()
+		return finishList(truncated, w.Flush())
 	},
 }
 
@@ -1335,9 +1328,13 @@ var pipelineRunsCmd = &cobra.Command{
 			Summary   string `json:"summary" yaml:"summary"`
 			RunID     string `json:"run_id" yaml:"run_id"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
-			return fmt.Errorf("decode response: %w", err)
+		if err := readListJSON(resp, &rows); err != nil {
+			return err
 		}
+		if limit > 500 {
+			limit = 50
+		}
+		warnHistoryLimit(len(rows), limit, 500)
 		// AutoHuman keeps the hand-crafted tabwriter view byte-identical
 		// for table/quiet/default while routing --format json/yaml/ndjson
 		// to the full (untruncated) rows — the RUN_ID column is clipped

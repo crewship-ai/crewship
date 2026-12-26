@@ -1,9 +1,10 @@
 "use client"
 
 import { useCallback } from "react"
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient, type QueryFunctionContext } from "@tanstack/react-query"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import type { Mission } from "@/lib/types/mission"
 import type {
   AgentSummary, CrewSummary, ProjectSummary, RunsResponse,
@@ -36,7 +37,8 @@ import type {
  * never error the whole page. So these queryFns map non-ok responses
  * to the slice's empty value instead of throwing. Surfaces that render
  * a real error state (use-backups, use-inbox) throw instead — pick per
- * surface.
+ * surface. Agents and crews throw too: an empty list of crews is the page's
+ * "your workspace is new" screen, which a failed read must not show.
  */
 
 /** Dashboard-specific request params. Module-level consts so the
@@ -100,6 +102,17 @@ async function fetchOr<T>(url: string, fallback: T, signal?: AbortSignal): Promi
   }
 }
 
+/** A list whose failure the page shows. React Query keeps the data next to an
+ *  error, which is right after an outage; a refusal also drops what was read. */
+async function readList<T>(url: string, what: string, { client, queryKey, signal }: QueryFunctionContext): Promise<T[]> {
+  const res = await apiFetch(url, { signal })
+  if (!signal.aborted && (res.status === 401 || res.status === 403 || res.status === 404)) {
+    client.getQueryCache().find({ queryKey, exact: true })?.setState({ data: undefined, dataUpdatedAt: 0, status: "pending" })
+  }
+  if (!res.ok) throw new Error(`${what}: ${res.status}`)
+  return listAnswer<T>(await res.json(), what)
+}
+
 // retry: false on every query mirrors the previous single-shot fetch:
 // a network-level failure renders the empty state immediately instead
 // of holding the skeleton through a retry backoff; the WS-driven
@@ -108,8 +121,8 @@ async function fetchOr<T>(url: string, fallback: T, signal?: AbortSignal): Promi
 export function useAgentSummaries(workspaceId: string | null, opts?: DashboardQueryOpts) {
   return useQuery<AgentSummary[]>({
     queryKey: dashboardKeys.agents(workspaceId ?? ""),
-    queryFn: ({ signal }) =>
-      fetchOr(`/api/v1/agents?workspace_id=${encodeURIComponent(workspaceId!)}`, [], signal),
+    queryFn: (query) =>
+      readList<AgentSummary>(`/api/v1/agents?workspace_id=${encodeURIComponent(workspaceId!)}`, "agents", query),
     enabled: Boolean(workspaceId) && (opts?.enabled ?? true),
     retry: false,
   })
@@ -118,8 +131,8 @@ export function useAgentSummaries(workspaceId: string | null, opts?: DashboardQu
 export function useCrewSummaries(workspaceId: string | null, opts?: DashboardQueryOpts) {
   return useQuery<CrewSummary[]>({
     queryKey: dashboardKeys.crews(workspaceId ?? ""),
-    queryFn: ({ signal }) =>
-      fetchOr(`/api/v1/crews?workspace_id=${encodeURIComponent(workspaceId!)}`, [], signal),
+    queryFn: (query) =>
+      readList<CrewSummary>(`/api/v1/crews?workspace_id=${encodeURIComponent(workspaceId!)}`, "crews", query),
     enabled: Boolean(workspaceId) && (opts?.enabled ?? true),
     retry: false,
   })

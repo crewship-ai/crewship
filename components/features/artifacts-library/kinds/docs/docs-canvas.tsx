@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import * as React from "react"
 import * as Y from "yjs"
 import { FileText, Maximize, MessageSquare, Minus, Pencil, Plus, Redo2, StickyNote, Trash2, Undo2, X } from "lucide-react"
@@ -427,7 +428,7 @@ export function DocsCanvas({ doc, editable, origin, onOpenInPage, comments, onOp
   })
   const addNote = () => write(() => {
     const center = toWorld(viewport, { x: size().width / 2 - 100, y: size().height / 2 - 80 })
-    const id = "note-" + crypto.randomUUID()
+    const id = "note-" + randomUUIDv4()
     documentSurface.putItem(doc, id, { kind: "note", x: Math.round(center.x), y: Math.round(center.y), w: 200, h: 160, z: topZ(), text: "", tone: "yellow" }, origin)
     setSelected(id)
   })

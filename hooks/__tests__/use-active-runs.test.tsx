@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { apiFetch } from "@/lib/api-fetch"
 import { useActiveRuns } from "@/hooks/use-active-runs"
 
@@ -66,13 +66,40 @@ describe("useActiveRuns", () => {
     await waitFor(() => expect(result.current.runs.map((r) => r.id)).toEqual(["a1"]))
   })
 
-  it("shows nothing live when the request fails", async () => {
+  it("reports a failed first read instead of an idle workspace", async () => {
     vi.mocked(apiFetch).mockRejectedValue(new Error("offline"))
     const { result } = renderHook(() => useActiveRuns("ws-1"))
 
-    await waitFor(() => expect(apiFetch).toHaveBeenCalled())
-    await waitFor(() => expect(result.current.loading).toBe(false))
+    await waitFor(() => expect(result.current.error).toBe("offline"))
     expect(result.current.runs).toEqual([])
+  })
+
+  it.each([
+    ["500", { ok: false, status: 500 } as Response],
+    ["a body without a list", okJSON({})],
+  ])("keeps the running agents on %s and recovers with the next answer", async (_name, answer) => {
+    mockRuns([{ id: "a1", status: "RUNNING", agent_slug: "casey" }])
+    const { result } = renderHook(() => useActiveRuns("ws-1"))
+    await waitFor(() => expect(result.current.count).toBe(1))
+
+    vi.mocked(apiFetch).mockResolvedValue(answer)
+    await act(async () => { await result.current.refresh() })
+    expect(result.current.error).toBeTruthy()
+    expect(result.current.count).toBe(1)
+
+    mockRuns([])
+    await act(async () => { await result.current.refresh() })
+    expect(result.current).toMatchObject({ count: 0, error: null })
+  })
+
+  it("drops the runs once the server refuses them", async () => {
+    mockRuns([{ id: "a1", status: "RUNNING", agent_slug: "casey" }])
+    const { result } = renderHook(() => useActiveRuns("ws-1"))
+    await waitFor(() => expect(result.current.count).toBe(1))
+
+    vi.mocked(apiFetch).mockResolvedValue({ ok: false, status: 403 } as Response)
+    await act(async () => { await result.current.refresh() })
+    expect(result.current.count).toBe(0)
   })
 
   it("encodes agent slugs that need escaping", async () => {
@@ -98,5 +125,23 @@ describe("useActiveRuns", () => {
     // headed — the conversation index — instead of sideways onto the agent
     // roster. Same click count to the thread, and it is the same surface.
     expect(agent!.href).toBe("/chat")
+  })
+
+  it("a request from before two switches does not free the guard of the newer one", async () => {
+    const answers: ((r: Response) => void)[] = []
+    vi.mocked(apiFetch).mockImplementation(() => new Promise<Response>((resolve) => { answers.push(resolve) }))
+    const { result, rerender } = renderHook(({ ws }) => useActiveRuns(ws), { initialProps: { ws: "a" } })
+    rerender({ ws: "b" })
+    rerender({ ws: "a" })
+    expect(answers).toHaveLength(3)
+
+    await act(async () => { answers[0](okJSON({ data: [{ id: "old", status: "RUNNING", agent_slug: "casey" }] })) })
+    expect(result.current).toMatchObject({ count: 0, loading: true })
+    await act(async () => { void result.current.refresh() })
+    expect(answers).toHaveLength(3)
+
+    await act(async () => { answers[2](okJSON({ data: [{ id: "new", status: "RUNNING", agent_slug: "casey" }] })) })
+    expect(result.current.runs.map((r) => r.id)).toEqual(["new"])
+    expect(result.current.loading).toBe(false)
   })
 })

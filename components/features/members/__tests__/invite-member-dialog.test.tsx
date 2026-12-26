@@ -37,6 +37,7 @@ describe("InviteMemberDialog", () => {
     toastError.mockReset()
     // navigator.clipboard is getter-only in happy-dom, so it has to be
     // redefined rather than assigned.
+    vi.stubGlobal("isSecureContext", true)
     writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText }, configurable: true, writable: true,
@@ -86,6 +87,26 @@ describe("InviteMemberDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /copy/i }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(SETUP_URL))
+  })
+
+  // Over plain http the browser has no clipboard API; the only link the person gets must still leave the dialog.
+  it("copies the link on a server that runs over http, and says so when the browser refuses", async () => {
+    vi.stubGlobal("isSecureContext", false)
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true, writable: true })
+    const execCommand = vi.fn().mockReturnValue(false)
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true, writable: true })
+    try {
+      apiFetch.mockResolvedValue(jsonResponse({ setup_url: SETUP_URL, created_user: true, email: "new@example.com" }, 201))
+      await submit()
+      const field = await screen.findByDisplayValue<HTMLInputElement>(SETUP_URL)
+      fireEvent.click(screen.getByRole("button", { name: /copy/i }))
+      expect(await screen.findByText("Couldn’t copy the link. Select it and copy it by hand.")).toBeVisible()
+      expect([field.selectionStart, field.selectionEnd]).toEqual([0, SETUP_URL.length])
+      execCommand.mockReturnValue(true)
+      fireEvent.click(screen.getByRole("button", { name: /copy/i }))
+      await waitFor(() => expect(screen.queryByText(/Couldn’t copy the link/)).toBeNull())
+      expect(execCommand).toHaveBeenLastCalledWith("copy")
+    } finally { vi.unstubAllGlobals(); Reflect.deleteProperty(document, "execCommand") }
   })
 
   // `created_user` and `setup_url` answer different questions, and this

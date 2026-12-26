@@ -1,4 +1,5 @@
 "use client"
+import { writeClipboard } from "@/lib/clipboard"
 import { useAppPublishing } from "../projects/app-activity"
 import dynamic from "next/dynamic"
 import Link from "next/link"
@@ -175,7 +176,7 @@ function NoAccess({ slug }: { slug: string }) {
     const { pathname, search, hash } = window.location
     const link = fullLink(pathname + search + hash)
     try {
-      await navigator.clipboard.writeText(`Could you give me access to the artifact ${slug}? ${link}`.trim())
+      await writeClipboard(`Could you give me access to the artifact ${slug}? ${link}`.trim())
       setCopied("copied")
     } catch { setCopied("failed") }
   }
@@ -531,7 +532,7 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
     window.requestAnimationFrame(() => historyRef.current?.focus())
   }
   const copyDraft = async () => {
-    try { await navigator.clipboard.writeText(draft); if (writeAllowed()) setNotice({ text: "Comment copied" }) } catch { if (writeAllowed()) setNotice({ text: "Could not copy the comment" }) }
+    try { await writeClipboard(draft); if (writeAllowed()) setNotice({ text: "Comment copied" }) } catch { if (writeAllowed()) setNotice({ text: "Could not copy the comment" }) }
   }
   const jumpTo = (c: ArtifactComment) => {
     if (render && onSection) onSection(null)

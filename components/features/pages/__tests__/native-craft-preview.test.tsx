@@ -27,6 +27,12 @@ it('says where the document opens in a browser without isolated frames',async()=
   expect(screen.queryByText(/Access was not confirmed/)).toBeNull();expect(document.querySelector('iframe')).toBeNull()
  }finally{m.frames=true}
 })
+it('over plain http says that the document needs https',async()=>{
+ vi.stubGlobal('crypto',{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)})
+ render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p"/>)
+ expect(await screen.findByText(/need a secure address \(https\)/)).toBeInTheDocument()
+ expect(document.querySelector('iframe')).toBeNull()
+})
 it('bootstraps the shared pin readonly without custody or drafts',async()=>{
  render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p"/>);
  await screen.findByText('Shared preview · version 2')

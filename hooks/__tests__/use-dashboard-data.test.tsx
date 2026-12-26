@@ -135,14 +135,37 @@ describe("use-dashboard-data", () => {
       expect(qc.getQueryData(dashboardKeys.agents("ws-1"))).toEqual(agents)
     })
 
-    it("maps a non-ok response to an empty list (best-effort tile, not an error state)", async () => {
+    it.each([
+      ["agents", useAgentSummaries],
+      ["crews", useCrewSummaries],
+    ] as const)("%s: a failed read or a body without a list is an error, and keeps the list", async (_name, useList) => {
       mockFetch.mockResolvedValueOnce(errStatus(500))
+      const { result } = renderHook(() => useList("ws-1"), { wrapper: makeWrapper(qc) })
+      await waitFor(() => expect(result.current.isError).toBe(true))
+      expect(result.current.data).toBeUndefined()
 
-      const { result } = renderHook(() => useAgentSummaries("ws-1"), {
-        wrapper: makeWrapper(qc),
-      })
-      await waitFor(() => expect(result.current.isSuccess).toBe(true))
-      expect(result.current.data).toEqual([])
+      mockFetch.mockResolvedValueOnce(okJSON([{ id: "x" }]))
+      await act(async () => { await result.current.refetch() })
+      mockFetch.mockResolvedValueOnce(okJSON({}))
+      await act(async () => { await result.current.refetch() })
+      await waitFor(() => expect(result.current.isError).toBe(true))
+      expect(result.current.data).toEqual([{ id: "x" }])
+    })
+
+    it.each([
+      ["agents", 401, useAgentSummaries], ["agents", 403, useAgentSummaries], ["agents", 404, useAgentSummaries],
+      ["crews", 401, useCrewSummaries], ["crews", 403, useCrewSummaries], ["crews", 404, useCrewSummaries],
+    ] as const)("%s: %i drops the list, and a later 500 does not bring it back", async (_name, status, useList) => {
+      mockFetch.mockResolvedValueOnce(okJSON([{ id: "x" }]))
+      const { result } = renderHook(() => useList("ws-1"), { wrapper: makeWrapper(qc) })
+      await waitFor(() => expect(result.current.data).toHaveLength(1))
+      for (const code of [status, 500]) {
+        // For every request: a 401 also asks to refresh the session.
+        mockFetch.mockImplementation(async () => errStatus(code))
+        await act(async () => { await result.current.refetch() })
+        await waitFor(() => expect(result.current.isError).toBe(true))
+        expect(result.current.data).toBeUndefined()
+      }
     })
 
     it("percent-encodes the workspace id", async () => {

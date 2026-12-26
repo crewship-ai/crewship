@@ -57,6 +57,8 @@ let refuseFile=false,refuse:Array<{code:string;count:number;part?:string;element
 // What the server says about the formula results; undefined: this server cannot say.
 let calculation:ReturnType<typeof vi.fn<NonNullable<NativeDocumentClient['calculation']>>>|undefined
 let rejectActionOpen=false
+// How long the editor takes to turn writable.
+let unlockDelay=0
 let lineHandler: NativeDocumentClient['sheetAction']
 function makeClient(format:'xlsx'|'xlsm'){
  return {
@@ -119,7 +121,7 @@ beforeEach(()=>{
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{const hash=digest(algorithm,data);hashes.push(hash);return hash})
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
- rejectActionOpen=false;lineHandler=undefined;calculation=undefined;entries.read.mockReset().mockResolvedValue(null);entries.touched=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;cellValues.percent=false;cellValues.of=undefined;cellValues.ids=undefined;cellOpenNow=undefined;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;saveDelay=undefined;laterEditors=false;adoptVersionRefusal=undefined;adoptVersionDirty=false;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
+ rejectActionOpen=false;unlockDelay=0;lineHandler=undefined;calculation=undefined;entries.read.mockReset().mockResolvedValue(null);entries.touched=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;cellValues.percent=false;cellValues.of=undefined;cellValues.ids=undefined;cellOpenNow=undefined;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;saveDelay=undefined;laterEditors=false;adoptVersionRefusal=undefined;adoptVersionDirty=false;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
  mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
@@ -145,7 +147,7 @@ beforeEach(()=>{
     else if(m.type==='gridcraft:save-request')wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,document:'doc',revision,name:'Plan.xlsx',format:'xlsx',bytes:new Uint8Array([0x50,0x4b,3,laterEditors&&wires.indexOf(wire)>0?5:4,Number(revision)]).buffer,...(entries.touched?{touched:entries.touched}:{})}})
     else if(m.type==='gridcraft:open'&&rejectActionOpen)wire.onmessage?.({data:{type:'gridcraft:opened',requestId:m.requestId,code:'open_failed',error:'invalid'}})
     else if(m.type==='gridcraft:open')wire.onmessage?.({data:{type:'gridcraft:opened',requestId:m.requestId,document:'doc',revision:'1',format:(m.name as string).endsWith('.xlsm')?'xlsm':'xlsx',calculated:opened.calculated,warnings:opened.warnings}})
-   },m.type==='gridcraft:adopt-merged'?adoptDelay:m.type==='gridcraft:save-request'?saveDelay?.()??0:0)
+   },m.type==='gridcraft:set-access'&&m.readOnly===false?unlockDelay:m.type==='gridcraft:adopt-merged'?adoptDelay:m.type==='gridcraft:save-request'?saveDelay?.()??0:0)
   }}
   wires.push(wire)
   const frame={postMessage(){queueMicrotask(()=>wire.onmessage?.({data:{type:'gridcraft:ready',version:'diagnostic',accessProtocol:1,readOnly:true,build:ENGINE_BUILD,...(realtimeCapabilities?{capabilities:realtimeCapabilities===true?SHEET_REALTIME_CAPABILITIES:realtimeCapabilities}:{})}}))}}
@@ -1196,6 +1198,25 @@ describe('saving a workbook file',()=>{
  it('suggests only supported browser languages for sorting',()=>{
   expect(['cs-CZ','sk-SK','en-GB','de-DE',''].map(browserSortLanguage)).toEqual(['cs','sk','en','',''])
  })
+ // The server refused the row change, and the editor is asked to turn writable again. That takes a while,
+ // and the server does not answer a question about the lease meanwhile.
+ it.each([['lasts',60000,false],['ran out meanwhile',5900,true]] as const)('a refused row change: when the lease %s, the Sheet ends as it should',async(_name,left,locked)=>{
+  entries.touched=[];opened.calculated=true;realtimeCapabilities=true
+  lineHandler=async(_gen,_signal,request)=>request
+   ?Response.json({error:'changed'},{status:409})
+   :Response.json({version:'3',sheets:['Data'],actions:{insert_rows:{available:true}}})
+  await editing()
+  fireEvent.click(screen.getByRole('button',{name:'Rows & columns'}));await settle()
+  fireEvent.change(screen.getByLabelText('Before row'),{target:{value:'2'}})
+  const access=()=>sent.filter(m=>m.type==='gridcraft:set-access').map(m=>m.readOnly)
+  const before=access().length
+  client.lease.mockImplementation(()=>access().length>before+1?new Promise(()=>{}):Promise.resolve({...owned,expires_at:new Date(Date.now()+left).toISOString()}))
+  unlockDelay=6000
+  fireEvent.click(screen.getByRole('button',{name:'Save and insert'}));await settle(1000)
+  expect(access().slice(before),'locked for the change, then asked to unlock').toEqual([true,false])
+  await settle(5300)
+  expect(access().at(-1)).toBe(locked)
+ })
  it.each(['lease','chat','lost response' ,'newer head','bad hash','protected','refused save','open failed','undo','unsaved cell','delete','sort','large output','later cell'])('personal line action with %s',async scenario=>{
   entries.touched=[];opened.calculated=true;realtimeCapabilities=true
   let version='3'
@@ -2004,5 +2025,37 @@ describe('a Sheet beside the chat, with one bar above the grid',()=>{
   await openMenu()
   expect(screen.getAllByRole('menuitem').length,'the menu opened').toBeGreaterThan(0)
   expect(screen.queryByRole('menuitem',{name:'Publish preview'})).toBeNull()
+ })
+})
+
+describe('a Sheet calculated before anyone asked',()=>{
+ const current={state:'current' as const,canEdit:true,confirmed:false,canRetry:false,canConfirm:false}
+ it('opens again on the calculated version and starts editing, once',async()=>{
+  realtimeCapabilities=true
+  // The calculation ended between the read of version 3 and this question.
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>(async()=>{
+   client.open.mockResolvedValue({sessionId:'diagnostic-session',applicationId:'gridcraft',realtime:{canWrite:true,generation:'1'}})
+   client.lease.mockResolvedValue({realtime_sheet:true,can_edit:true,can_write:true,holder:null,generation:'1'})
+   client.read.mockResolvedValue({...await client.read.mock.results[0].value,version:'4'})
+   return {...current,version:'4'}
+  })
+  await mount('xlsx',document.createElement('div'),'chat-1');await settle(20000)
+  expect(client.open).toHaveBeenCalledTimes(2);expect(client.read).toHaveBeenCalledTimes(2)
+  expect(sent.filter(message=>message.type==='gridcraft:set-access').at(-1)).toMatchObject({readOnly:false})
+ })
+ it('stays open when it already shows that version',async()=>{
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue({...current,version:'3'})
+  await mount('xlsx',document.createElement('div'),'chat-1');await settle(20000)
+  expect(client.open).toHaveBeenCalledOnce()
+ })
+ it('never opens again over somebody editing here, nor twice for one version',async()=>{
+  realtimeCapabilities=true
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue({...current,version:'4'})
+  await mount('xlsx',document.createElement('div'),'chat-1','1');await settle(20000)
+  expect(client.open).toHaveBeenCalledOnce()
+  cleanup()
+  // A read that keeps answering with the older version must not go round in circles.
+  await mount('xlsx',document.createElement('div'),'chat-1');await settle(20000)
+  expect(client.open).toHaveBeenCalledTimes(2)
  })
 })

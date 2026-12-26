@@ -9,6 +9,7 @@
 // read, tested and published like any other change (the old Copy posted to
 // /pipelines/save and put an untested copy live).
 
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import { Copy, Download, Link2, MoreHorizontal, Power, PowerOff, SquareTerminal, Trash2 } from "lucide-react"
 import { toast } from "@/lib/toast"
@@ -175,7 +176,7 @@ export function RoutineActionsMenu({
   }
 
   const copy = (text: string, done: string) => {
-    void navigator.clipboard?.writeText(text).then(
+    void writeClipboard(text).then(
       () => toast.success(done),
       () => toast.error("Could not copy"),
     )

@@ -1,5 +1,7 @@
 "use client"
 
+import { toast } from "@/lib/toast"
+import { writeClipboard } from "@/lib/clipboard"
 import { useEffect, useRef, useState } from "react"
 import { Check, Download, Link2, Lock, MoreHorizontal, PanelRight, Pencil, Plus, SquareSlash } from "lucide-react"
 import { AgentAvatar } from "@/components/ui/agent-avatar"
@@ -43,11 +45,11 @@ function CopyLink() {
       title="Copy link"
       data-testid="v5-copy-link"
       onClick={() => {
-        navigator.clipboard?.writeText(sessionLink(window.location.href)).then(() => {
+        writeClipboard(sessionLink(window.location.href)).then(() => {
           setCopied(true)
           clearTimeout(timer.current)
           timer.current = setTimeout(() => setCopied(false), 1500)
-        }).catch(() => {})
+        }).catch(() => { toast.error("Couldn’t copy the link") })
       }}
     >
       {copied ? <Check className="size-4 text-success" aria-hidden="true" /> : <Link2 className="size-4" aria-hidden="true" />}

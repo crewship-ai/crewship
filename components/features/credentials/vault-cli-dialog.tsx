@@ -1,5 +1,7 @@
 "use client"
 
+import { toast } from "@/lib/toast"
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import { Check, Copy, TerminalSquare } from "lucide-react"
 
@@ -29,7 +31,7 @@ export function CliLines({ commands }: { commands: { cmd: string; what: string }
               size="icon-xs"
               aria-label={`Copy ${c.cmd}`}
               onClick={() => {
-                navigator.clipboard?.writeText(c.cmd).then(() => setCopied(c.cmd), () => setCopied(null))
+                writeClipboard(c.cmd).then(() => setCopied(c.cmd), () => { setCopied(null); toast.error("Couldn’t copy the command. Select it and copy it by hand.") })
               }}
             >
               {copied === c.cmd ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}

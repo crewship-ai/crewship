@@ -47,6 +47,7 @@ func ImportWordDocument(ctx context.Context, engine craftengine.Engine, source [
 	if err := WaitEngineReady(ctx, engine, "wordcraft"); err != nil {
 		return nil, err
 	}
+	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, ValidationTimeout(len(source)))
 	defer cancel()
 	select {
@@ -99,26 +100,50 @@ func ImportWordDocument(ctx context.Context, engine craftengine.Engine, source [
 	if err != nil || len(native) == 0 || native[0] != '{' || !json.Valid(native) {
 		return nil, ErrWordImport
 	}
-	if warned {
-		if dropped, err := WordImportDropped(native); err != nil || !wordImportWarned(stderr.String(), dropped) {
-			return nil, ErrWordImport
-		}
+	dropped, err := WordImportDropped(native)
+	if err != nil || warned && !wordImportWarned(stderr.String(), dropped) {
+		return nil, ErrWordImport
+	}
+	// What the engine left out without a word: ignorable markup, for an engine
+	// without the import-loss record (packages before it, such as v0.1.0-rc.5),
+	// and the marks of tracked table rows and cells. When the file has any, the
+	// document is written back and compared, and what it lost is recorded on it
+	// the way the engine would, so the agent tools refuse to write it and the
+	// editor says so. After a failed write back all ignorable markup counts as
+	// lost and the marks as unchecked.
+	//
+	// The check has time of its own: a slow import must not make the loss look
+	// bigger than it is. A cancelled request ends it, and the import, at once.
+	checkCtx, cancelCheck := context.WithTimeout(caller, ValidationTimeout(max(len(source), len(native))))
+	defer cancelCheck()
+	ignorable := len(dropped) == 0 && len(wordIgnorableAtRisk(checkCtx, source)) > 0
+	var marks tableMarkScan
+	if ext == "docx" {
+		marks = scanTableMarks(checkCtx, source)
+	}
+	if caller.Err() != nil {
+		return nil, ErrWordImport
+	}
+	var written []byte
+	if ignorable || len(marks.marks) > 0 {
+		written, _ = exportWordDocument(checkCtx, engine, native)
+	}
+	var back tableMarkScan
+	if len(marks.marks) > 0 {
+		back = scanTableMarks(checkCtx, written)
+	}
+	lost := lostTableMarks(marks, back)
+	if ignorable {
+		lost = joinDropped(wordIgnoredMarkup(checkCtx, source, written), lost)
+	}
+	if caller.Err() != nil {
+		return nil, ErrWordImport
+	}
+	if len(lost) == 0 {
 		return native, nil
 	}
-	// An engine without the import-loss record (packages before it, such as
-	// v0.1.0-rc.5) leaves ignorable markup out silently. When the file has any,
-	// the document is written back and compared, and what it lost is recorded
-	// on it the way that engine would, so the agent tools refuse to write it
-	// and the editor says so. A write back that fails counts as all of it lost.
-	if dropped, err := WordImportDropped(native); err != nil {
+	if native, err = withImportDropped(native, joinDropped(dropped, lost)); err != nil {
 		return nil, ErrWordImport
-	} else if len(dropped) == 0 && len(wordIgnorableAtRisk(source)) > 0 {
-		written, _ := exportWordDocument(ctx, engine, native)
-		if lost := wordIgnoredMarkup(source, written); len(lost) > 0 {
-			if native, err = withImportDropped(native, lost); err != nil {
-				return nil, ErrWordImport
-			}
-		}
 	}
 	return native, nil
 }

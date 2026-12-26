@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { Copy } from "lucide-react"
 import { toast } from "@/lib/toast"
 import { Button } from "@/components/ui/button"
@@ -22,7 +23,7 @@ export function absolute(path: string) {
 }
 export async function copy(value: string) {
   try {
-    await navigator.clipboard.writeText(value)
+    await writeClipboard(value)
     toast.success("Copied")
   } catch {
     toast.error("Could not copy; select and save the value manually.")

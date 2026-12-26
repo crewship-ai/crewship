@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import { Check, Copy, Eye, Mail, Plus, Send, Webhook } from "lucide-react"
 import { toast } from "@/lib/toast"
@@ -72,6 +73,9 @@ interface AddChannelDialogProps {
   mode: AddChannelMode | null
   onClose: () => void
   providers: NotificationProvider[]
+  /** The services could not be read; Email and Webhook need no list. */
+  providersError?: string | null
+  onRetryProviders?: () => void
   /** false = this visitor may only create personal channels. */
   canCreateWorkspace: boolean
   create: (body: ChannelCreateBody) => Promise<CreatedChannel | null>
@@ -80,7 +84,7 @@ interface AddChannelDialogProps {
   onCreated?: (id: string, webhook: boolean) => void
 }
 
-export function AddChannelDialog({ mode, onClose, providers, canCreateWorkspace, create, sendDraftTest, onCreated }: AddChannelDialogProps) {
+export function AddChannelDialog({ mode, onClose, providers, providersError, onRetryProviders, canCreateWorkspace, create, sendDraftTest, onCreated }: AddChannelDialogProps) {
   if (!mode) return null
   return (
     <AddChannelSurface
@@ -88,6 +92,8 @@ export function AddChannelDialog({ mode, onClose, providers, canCreateWorkspace,
       mode={mode}
       onClose={onClose}
       providers={providers}
+      providersError={providersError}
+      onRetryProviders={onRetryProviders}
       canCreateWorkspace={canCreateWorkspace}
       create={create}
       sendDraftTest={sendDraftTest}
@@ -96,7 +102,7 @@ export function AddChannelDialog({ mode, onClose, providers, canCreateWorkspace,
   )
 }
 
-function AddChannelSurface({ mode, onClose, providers, canCreateWorkspace, create, sendDraftTest, onCreated }: AddChannelDialogProps & { mode: AddChannelMode }) {
+function AddChannelSurface({ mode, onClose, providers, providersError, onRetryProviders, canCreateWorkspace, create, sendDraftTest, onCreated }: AddChannelDialogProps & { mode: AddChannelMode }) {
   const offered = React.useMemo(() => providers.filter((p) => p.enabled), [providers])
   const [step, setStep] = React.useState(mode === "webhook" ? 1 : 0)
   const [kind, setKind] = React.useState<Kind | null>(mode === "webhook" ? { kind: "webhook", label: "Webhook" } : null)
@@ -229,6 +235,7 @@ function AddChannelSurface({ mode, onClose, providers, canCreateWorkspace, creat
             </section>
           )
         })}
+        {providersError && <p role="alert" className="text-body text-destructive">Chat, push and incident services could not be loaded. <button type="button" className="underline" onClick={onRetryProviders}>Retry</button></p>}
         <p className="flex items-center gap-1.5 text-label text-muted-foreground">
           <Webhook className="size-3.5" aria-hidden />
           Sending signed JSON to your own systems? That is a
@@ -427,8 +434,10 @@ function SecretReveal({ secret }: { secret: string }) {
           size="icon-sm"
           aria-label="Copy signing secret"
           onClick={() => {
-            void navigator.clipboard?.writeText(secret)
-            toast.success("Secret copied")
+            void writeClipboard(secret).then(
+              () => toast.success("Secret copied"),
+              () => toast.error("Couldn’t copy the secret. Select it and copy it by hand."),
+            )
           }}
         >
           <Copy className="size-3.5" />
