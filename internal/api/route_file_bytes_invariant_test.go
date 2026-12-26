@@ -100,7 +100,12 @@ var fileBytesExemptHandlers = map[string]string{
 		"is never a per-file read of the crew/agent output tree",
 	"craftNativeDocumentsHTTP.view": "through serveDrawingPDF: the version of a PDF document its reader sees, from artifact_version_blobs, or the PDF the " +
 		"server plotted from that version of a drawing (artifact_drawings); previewReader checks the page on every request and the digest only confirms the version",
-	"craftNativeDocumentsHTTP.exportXLSX": "streams a saved workbook or the engine export of an authorized Sheet after the private read and export audits",
+	"craftNativeDocumentsHTTP.exportXLSX": "through sendNativeExport: the stored workbook of a Sheet version, or the Sheet engine's export of it, read from " +
+		"the artifact's own versions under a Craft session (bind). sendNativeExport authorizes the private read again after the conversion and sends " +
+		"nothing unless both the read and the artifact.sheet_exported audit were written",
+	"craftNativeDocumentsHTTP.exportDOCX": "through sendNativeExport: the .docx the Word engine makes of a Word document's version, read from the artifact's " +
+		"own versions under a Craft session (bind). sendNativeExport authorizes the private read again after the conversion and sends nothing unless " +
+		"both the read and the artifact.word_exported audit were written",
 	"craftNativeDocumentsHTTP.downloadLegacyWorkbook": "loads the exact native Sheet JSON blob from artifact_version_blobs " +
 		"using the authorized Page and workspace, verifies its digest, and applies the private read audit before writing the attachment",
 	"PageHandler.ExportDesign": "renders one immutable Design version as HTML in memory (design.RenderHTML) from the " +
@@ -123,7 +128,7 @@ func (h fileBytesHandler) key() string { return h.receiver + "." + h.method }
 // scanFileBytesHandlers finds every handler method in this package (by
 // CONTENT — filepath.Glob("*.go") over the whole package directory, not a
 // naming convention) whose body sets a Content-Disposition header, itself or
-// through serveArtifactFile.
+// through one of the shared writers (serveArtifactFile, serveDrawingPDF, sendNativeExport).
 func scanFileBytesHandlers(t *testing.T) []fileBytesHandler {
 	t.Helper()
 
@@ -148,8 +153,8 @@ func scanFileBytesHandlers(t *testing.T) []fileBytesHandler {
 			if !ok {
 				t.Fatalf("%s:%d: could not find a matching closing brace for %s", f, i+1, line)
 			}
-			// These two set the header for their callers.
-			if strings.Contains(body, "Content-Disposition") || strings.Contains(body, "h.serveArtifactFile(") || strings.Contains(body, "serveDrawingPDF(") {
+			// These three set the header for their callers.
+			if strings.Contains(body, "Content-Disposition") || strings.Contains(body, "h.serveArtifactFile(") || strings.Contains(body, "serveDrawingPDF(") || strings.Contains(body, ".sendNativeExport(") {
 				found = append(found, fileBytesHandler{file: f, receiver: m[1], method: m[2], line: i + 1})
 			}
 		}
@@ -272,24 +277,26 @@ func TestFileBytesScanFindsKnownHandlers(t *testing.T) {
 			"which would make TestEveryFileBytesHandlerIsClassified pass vacuously", len(handlers), minHandlers)
 	}
 
-	// A call of the shared writer from anywhere but a handler would hide a route.
-	calls, inHandlers := 0, 0
+	// A call of a shared writer from anywhere but a handler would hide a route.
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range files {
-		if !strings.HasSuffix(f, "_test.go") {
-			calls += strings.Count(readPackageFile(t, f), ".serveArtifactFile(")
+	for _, writer := range []string{"serveArtifactFile", "sendNativeExport"} {
+		calls, inHandlers := 0, 0
+		for _, f := range files {
+			if !strings.HasSuffix(f, "_test.go") {
+				calls += strings.Count(readPackageFile(t, f), "."+writer+"(")
+			}
 		}
-	}
-	for _, h := range handlers {
-		if strings.Contains(fileBytesExemptHandlers[h.key()], "through serveArtifactFile") {
-			inHandlers++
+		for _, h := range handlers {
+			if strings.Contains(fileBytesExemptHandlers[h.key()], "through "+writer) {
+				inHandlers++
+			}
 		}
-	}
-	if calls == 0 || calls != inHandlers {
-		t.Errorf("%d calls of serveArtifactFile, %d handlers say that they serve through it", calls, inHandlers)
+		if calls == 0 || calls != inHandlers {
+			t.Errorf("%d calls of %s, %d handlers say that they serve through it", calls, writer, inHandlers)
+		}
 	}
 
 	live := make(map[string]bool, len(handlers))
@@ -309,6 +316,8 @@ func TestFileBytesScanFindsKnownHandlers(t *testing.T) {
 		"PageHandler.GetArtifactDrawing",
 		"PageHandler.GetClientPreviewFile",
 		"PageHandler.GetClientFile",
+		"craftNativeDocumentsHTTP.exportXLSX",
+		"craftNativeDocumentsHTTP.exportDOCX",
 	} {
 		if !live[want] {
 			t.Errorf("expected the scan to find %s (a known Content-Disposition handler) but it did not", want)

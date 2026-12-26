@@ -20,10 +20,14 @@ func addCraftWorkbookReads(craft *cobra.Command) {
 	export.Flags().StringP("output", "o", "", "Destination .xlsx or .xlsm file (replaced on success)")
 	export.Flags().String("version", "", "Saved version to export (default latest)")
 	_ = export.MarkFlagRequired("output")
+	word := &cobra.Command{Use: "export-word <page>", Short: "Save a Word document as a .docx file and report what its import left out", Args: cobra.ExactArgs(1), RunE: craftExportWord}
+	word.Flags().StringP("output", "o", "", "Destination .docx file (replaced on success)")
+	word.Flags().String("version", "", "Saved version to export (default latest)")
+	_ = word.MarkFlagRequired("output")
 	operations := &cobra.Command{Use: "operations <page>", Short: "List workbook changes after a saved version", Args: cobra.ExactArgs(1), RunE: craftOperations}
 	operations.Flags().String("from", "", "Base version, up to 50 versions behind the latest")
 	_ = operations.MarkFlagRequired("from")
-	craft.AddCommand(export, operations, &cobra.Command{Use: "undo-receipt <page> <operation-id>", Short: "Read the saved result of an undo without changing the Sheet", Args: cobra.ExactArgs(2), RunE: craftUndoReceipt})
+	craft.AddCommand(export, word, operations, &cobra.Command{Use: "undo-receipt <page> <operation-id>", Short: "Read the saved result of an undo without changing the Sheet", Args: cobra.ExactArgs(2), RunE: craftUndoReceipt})
 }
 
 func craftOperations(cmd *cobra.Command, args []string) error {
@@ -61,30 +65,11 @@ func craftExportWorkbook(cmd *cobra.Command, args []string) error {
 	if ext != ".xlsx" && ext != ".xlsm" {
 		return apiValidation("--output requires an .xlsx or .xlsm file")
 	}
-	path := "/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/document/export.xlsx"
-	version, _ := cmd.Flags().GetString("version")
-	if cmd.Flags().Changed("version") {
-		if !craftPositiveVersion(version) {
-			return apiValidation("--version requires a positive version number")
-		}
-		path += "?version=" + version
-	}
-	c, token, err := craftReadOnlyAdmission(cmd, args[0])
+	r, version, err := craftDownload(cmd, args[0], "export.xlsx", "workbook")
 	if err != nil {
 		return err
 	}
-	c.HTTPClient = uploadHTTPClient(c)
-	r, err := c.Get(path)
-	if err != nil {
-		return craftTransportError("workbook export request failed")
-	}
 	defer r.Body.Close()
-	if r.StatusCode < 200 || r.StatusCode >= 300 {
-		return craftHTTPError(r, token)
-	}
-	if r.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected workbook export HTTP %d", r.StatusCode)
-	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil {
 		return fmt.Errorf("invalid workbook export media type")
@@ -111,22 +96,98 @@ func craftExportWorkbook(cmd *cobra.Command, args []string) error {
 	default:
 		return fmt.Errorf("invalid workbook calculation status")
 	}
-	if r.ContentLength == 0 || r.ContentLength > craftWorkbookLimit {
-		return fmt.Errorf("invalid workbook export size")
-	}
-	file, err := cli.NewAtomicFile(output)
+	n, err := craftSaveDownload(r, output, craftWorkbookLimit, "workbook")
 	if err != nil {
-		return err
-	}
-	defer file.Close()
-	n, err := io.Copy(file, io.LimitReader(r.Body, craftWorkbookLimit+1))
-	if err != nil || n == 0 || n > craftWorkbookLimit || r.ContentLength >= 0 && n != r.ContentLength {
-		return fmt.Errorf("cannot transfer workbook export")
-	}
-	if err := file.Commit(); err != nil {
 		return err
 	}
 	f := resolvedFormatter(cmd)
 	f.Writer = cmd.OutOrStdout()
 	return f.Machine(map[string]any{"version": saved, "calculation": calculation, "format": format, "bytes": n})
+}
+
+// craftExportWord saves a native Word document as the .docx the Word engine writes.
+func craftExportWord(cmd *cobra.Command, args []string) error {
+	output, _ := cmd.Flags().GetString("output")
+	if strings.ToLower(filepath.Ext(output)) != ".docx" {
+		return apiValidation("--output requires a .docx file")
+	}
+	r, version, err := craftDownload(cmd, args[0], "export.docx", "document")
+	if err != nil {
+		return err
+	}
+	defer r.Body.Close()
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || !strings.EqualFold(media, docExportFormats["docx"].media) {
+		return fmt.Errorf("unexpected document export media type")
+	}
+	saved := r.Header.Get("X-Craft-Version")
+	if !craftPositiveVersion(saved) || version != "" && saved != version {
+		return fmt.Errorf("invalid document export metadata")
+	}
+	// What the import of the original file left out, so this file lacks it too.
+	loss := []string{}
+	for _, kind := range strings.Split(r.Header.Get("X-Craft-Import-Loss"), ",") {
+		switch kind = strings.TrimSpace(kind); kind {
+		case "":
+		case "table-changes", "extension", "unchecked", "unknown":
+			loss = append(loss, kind)
+		default:
+			return fmt.Errorf("invalid document export metadata")
+		}
+	}
+	n, err := craftSaveDownload(r, output, mooring.MaxWordExportBytes, "document")
+	if err != nil {
+		return err
+	}
+	f := resolvedFormatter(cmd)
+	f.Writer = cmd.OutOrStdout()
+	return f.Machine(map[string]any{"version": saved, "import_loss": loss, "format": "docx", "bytes": n})
+}
+
+// craftDownload asks for one export of a Craft document under a read-only session.
+// It returns the answer with its body open and the version asked for ("" is the latest).
+func craftDownload(cmd *cobra.Command, page, endpoint, what string) (*http.Response, string, error) {
+	path := "/api/v1/pages/" + pagePathEscape(page) + "/craft/document/" + endpoint
+	version, _ := cmd.Flags().GetString("version")
+	if cmd.Flags().Changed("version") {
+		if !craftPositiveVersion(version) {
+			return nil, "", apiValidation("--version requires a positive version number")
+		}
+		path += "?version=" + version
+	}
+	c, token, err := craftReadOnlyAdmission(cmd, page)
+	if err != nil {
+		return nil, "", err
+	}
+	c.HTTPClient = uploadHTTPClient(c)
+	r, err := c.Get(path)
+	if err != nil {
+		return nil, "", craftTransportError(what + " export request failed")
+	}
+	if r.StatusCode < 200 || r.StatusCode >= 300 {
+		defer r.Body.Close()
+		return nil, "", craftHTTPError(r, token)
+	}
+	if r.StatusCode != http.StatusOK {
+		_ = r.Body.Close()
+		return nil, "", fmt.Errorf("unexpected %s export HTTP %d", what, r.StatusCode)
+	}
+	return r, version, nil
+}
+
+// craftSaveDownload replaces output only once the whole file has arrived.
+func craftSaveDownload(r *http.Response, output string, limit int64, what string) (int64, error) {
+	if r.ContentLength == 0 || r.ContentLength > limit {
+		return 0, fmt.Errorf("invalid %s export size", what)
+	}
+	file, err := cli.NewAtomicFile(output)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	n, err := io.Copy(file, io.LimitReader(r.Body, limit+1))
+	if err != nil || n == 0 || n > limit || r.ContentLength >= 0 && n != r.ContentLength {
+		return 0, fmt.Errorf("cannot transfer %s export", what)
+	}
+	return n, file.Commit()
 }
