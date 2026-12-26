@@ -72,8 +72,8 @@ func newCraftPresenceCommand() *cobra.Command {
 				return nil
 			}
 			var timing struct {
-				Interval int64 `json:"interval_ms"`
-				TTL      int64 `json:"ttl_ms"`
+				Interval int64 `json:"interval_ms" yaml:"interval_ms"`
+				TTL      int64 `json:"ttl_ms" yaml:"ttl_ms"`
 			}
 			if json.Unmarshal(raw, &timing) != nil || timing.Interval < 1000 || timing.Interval >= timing.TTL || timing.Interval > 60000 {
 				return fmt.Errorf("invalid presence interval")
