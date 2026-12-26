@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
-import { expect, test, type Browser, type Page, type Response } from "@playwright/test"
+import { expect, test, type Browser, type ConsoleMessage, type Page, type Response } from "@playwright/test"
 import { strToU8, unzipSync, zipSync } from "fflate"
 import { sampleResponses } from "./sample-responses"
 import { emptyGridCraftNativeDocument } from "../../lib/mooring/gridcraft-empty"
@@ -43,8 +43,9 @@ test.beforeAll(async () => {
 async function open(browser: Browser, ref: N.NativeRef, log: string[]): Promise<Page> {
   const context = await browser.newContext({ baseURL: ORIGIN, storageState: await loginStorageState(ORIGIN, ACCOUNT), viewport: N.VIEWPORT })
   const page = await context.newPage()
-  page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") log.push(`${m.type()} ${m.text().slice(0, 300)}`) })
-  page.on("pageerror", (e) => log.push(`pageerror ${e.message.slice(0, 300)}`))
+  await page.addInitScript(observeReady)
+  page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") log.push(m.type()) })
+  page.on("pageerror", () => log.push("pageerror"))
   // Only HTTP status codes and elapsed time reach the job log. A zero means
   // this stage had no response before the editor refused or timed out.
   const started = Date.now()
@@ -106,9 +107,57 @@ function edited(status: string, after: string): boolean {
   return saved ? BigInt(saved[1]) > BigInt(after) : /^(Unsaved draft|Saving)/.test(status)
 }
 
+// The archived trace contains action timings only. Report individual milestones as they happen,
+// so even a test deadline leaves evidence. Only fixed stage names, HTTP codes and times go out.
+async function acquireForGate(page: Page, app: N.NativeApp, report = console.info) {
+  const origin = new URL(page.url()).origin
+  const started = Date.now()
+  const mark = (stage: string) => report(`Craft ${app} edit +${Date.now() - started}ms ${stage}`)
+  const observe = (response: Response) => {
+    const url = new URL(response.url())
+    if (url.origin !== origin) return
+    const stage = url.pathname.match(/\/craft\/(lease\/acquire|lease|document|lease\/release)$/)?.[1]
+    if (stage) mark(`${stage} HTTP ${response.status()}`)
+  }
+  const message = (entry: ConsoleMessage) => {
+    const text = entry.text()
+    if (text === `craft-gate:${app}:ready`) mark("editor ready")
+    const failed = text.match(/^native_acquire_failed stage=(lease|read|mount|journal|recovery|final-proof|writable|busy) /)
+    if (failed) mark(`refused at ${failed[1]}`)
+  }
+  page.on("response", observe)
+  page.on("console", message)
+  mark("requesting editing")
+  try {
+    const frame = await N.acquire(page, app)
+    mark("editing")
+    return frame
+  } catch (error) {
+    mark("editing failed")
+    throw error
+  } finally {
+    page.off("response", observe)
+    page.off("console", message)
+  }
+}
+
+// Word starts another editor when a reader becomes a writer. Observe its handshake without
+// starting the port or forwarding the message body.
+function observeReady() {
+  if (window !== window.top) return
+  window.MessageChannel = class extends window.MessageChannel {
+    constructor() {
+      super()
+      this.port1.addEventListener("message", ({ data }) => {
+        if (data?.type === "wordcraft:ready" || data?.type === "gridcraft:ready") console.debug("craft-gate:" + data.type)
+      })
+    }
+  }
+}
+
 /** Takes the lease, types a marker, saves with Ctrl+S and returns the new server version. */
 async function editAndSave(page: Page, app: N.NativeApp, marker: string, cell: string, after: string): Promise<string> {
-  const frame = await N.acquire(page, app)
+  const frame = await acquireForGate(page, app)
   await N.typeMarker(page, frame, app, marker, cell)
   // Save only once the editor has told the host about the edit: the host shows an
   // unsaved draft, a save in progress, or a save newer than `after`.
@@ -146,7 +195,7 @@ test("WordCraft upgrade: old editor stays on its profile across live default act
       const ref = await N.createNative(api, WORKSPACE, "wordcraft", "Retained Word profile", original)
       expect((await N.readHead(api, ref)).hash).toBe(N.sha256(original))
       const page = await open(browser, ref, log)
-      const frame = await N.acquire(page, "wordcraft")
+      const frame = await acquireForGate(page, "wordcraft")
       expect(frame.url()).toContain(`/b/${oldBundle}/index.html`)
       const previewURL = `/api/v1/pages/${encodeURIComponent("@" + ref.pageId)}/craft/preview?workspace_id=${encodeURIComponent(WORKSPACE)}`
       await openMore(page)
@@ -611,4 +660,33 @@ test("Artifacts creates and opens installed CAD, FigCraft and PDF samples in the
   } finally {
     await context.close()
   }
+})
+
+test("taking over a document stops on the editor's refusal without logging document content", async ({ page }) => {
+  const reason = "The editor did not connect safely. The draft was not marked as saved. Reload the page to try again."
+  await page.route("https://gate.invalid/**", route => route.fulfill({ status: 200, contentType: "text/html", body: "" }))
+  await page.addInitScript(observeReady)
+  await page.goto("https://gate.invalid/")
+  await page.setContent(`<section aria-label="WordCraft document">
+    <div role="toolbar" aria-label="Document editing"><button>Edit</button></div>
+    <p role="status">Read-only</p><p role="alert">Unrelated notice</p>
+  </section>`)
+  await page.evaluate(message => {
+    document.querySelector("button")!.onclick = async () => {
+      await fetch("/craft/lease/acquire?private=PRIVATE", { method: "POST" })
+      const channel = new MessageChannel()
+      channel.port1.onmessage = () => {
+        console.warn("native_acquire_failed stage=mount error=PRIVATE")
+        const alert = document.createElement("p")
+        alert.role = "alert"
+        alert.textContent = message + " PRIVATE"
+        document.querySelector("section")!.append(alert)
+      }
+      channel.port2.postMessage({ type: "wordcraft:ready", body: "PRIVATE" })
+    }
+  }, reason)
+  const log: string[] = []
+  await expect(acquireForGate(page, "wordcraft", line => log.push(line))).rejects.toThrow(new Error(reason))
+  expect(log.join(" ")).toMatch(/lease\/acquire HTTP 200.*editor ready.*refused at mount/)
+  expect(log.join(" ")).not.toContain("PRIVATE")
 })

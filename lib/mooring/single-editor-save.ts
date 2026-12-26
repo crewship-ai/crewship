@@ -560,10 +560,11 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   }
   const confirmRow = (draft: NativeDraft) => journalStep(() => options.journal.confirm(draft))
   // The server has this capture. Sent without a copy, it holds what an older row of this editor holds;
-  // left there, that row would be offered over the newer saved work. A newer row stays.
+  // left there, that row would be offered over the newer saved work. A newer row stays, unless it is the same
+  // work: a copy made while the answer was missing.
   async function retireRow(attempt: Prepared) {
     if (!attempt.unkept) { await confirmRow(attempt.draft); if (row?.sequence === attempt.sequence) row = undefined }
-    else if (row && row.sequence <= attempt.sequence) { const { draft } = row; await confirmRow(draft); if (row?.draft === draft) row = undefined }
+    else if (row && (row.sequence <= attempt.sequence || (row.sequence === latest?.sequence && latest.draft.contentHash === attempt.draft.contentHash))) { const { draft } = row; await confirmRow(draft); if (row?.draft === draft) row = undefined }
   }
   // Whether nothing newer than `attempt` was captured or edited since it was prepared.
   const newerThan = (attempt: Prepared) => {
@@ -1165,15 +1166,21 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     return options.journal.revokeRead()
   }
   return {
-    edited(revision?: string) {
-      if (!active) return
+    /** True only when the host should invalidate its last acknowledgement. */
+    edited(revision?: string): boolean {
+      if (!active) return false
+      // Workbook revisions increase within one editor document. An older notification must not
+      // hide a later edit from the receipt, even if a local copy has already moved on too.
+      if (workbook && revision !== undefined && lastRevision !== undefined
+        && revision.slice(0, revision.lastIndexOf(":")) === lastRevision.slice(0, lastRevision.lastIndexOf(":"))
+        && /:\d+$/.test(revision) && /:\d+$/.test(lastRevision) && sheetOrder(revision) < sheetOrder(lastRevision)) return false
       if (held) firstHeldRevision ??= revision
       lastRevision = revision
       // GridCraft can name a revision again that is saved, copied, refused or being copied right now: no new change,
       // so nothing shown and no timer moves. A change of the person always has a revision of its own.
       if (workbook && !held && revision !== undefined && revision === capturedRevision && capturedEdits >= edits) {
         if (timer === undefined && storageTimer === undefined) scheduleIfNeeded()
-        return
+        return false
       }
       const copied = keptEdits >= edits
       if (copied) uncopiedSince = Date.now()
@@ -1184,6 +1191,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       else emit(!writable ? "read-only" : pending && !pending.waitingForWorker ? "saving" : "dirty")
       schedule()
       keepSoon()
+      return true
     },
     /** The browser is offline (or back): offline, unsaved edits are written to the journal at once. */
     setOffline(down: boolean) {

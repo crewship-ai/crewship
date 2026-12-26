@@ -5,7 +5,7 @@
 
 import * as React from "react"
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { fireEvent, render, screen, cleanup, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, cleanup, waitFor } from "@testing-library/react"
 
 import { EditFolderDialog } from "../edit-folder-dialog"
 import type { CredentialFolder } from "@/lib/credentials/folders"
@@ -62,4 +62,51 @@ describe("Edit folder dialog", () => {
     expect(await screen.findByText(/loosen its protection/)).toBeInTheDocument()
     expect(onOpenChange).not.toHaveBeenCalledWith(false)
   })
+})
+
+it.each(["Later", FOLDER.name])("keeps a rename to %s made during Save and sends only that change next", async (later) => {
+  const { onSave, onOpenChange } = dialog(true)
+  let finish!: (folder: CredentialFolder) => void
+  onSave.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const rename = (value: string) => fireEvent.change(screen.getByLabelText("Name"), { target: { value } })
+  rename("First")
+  fireEvent.change(screen.getByLabelText(/Remind to replace/), { target: { value: "30" } })
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(onSave).toHaveBeenCalledWith("prod", { name: "First", remind_after_days: 30 }))
+  rename(later)
+  await act(async () => finish({ ...FOLDER, name: "First", remind_after_days: 30 }))
+  expect(onOpenChange).not.toHaveBeenCalledWith(false)
+  expect(screen.getByLabelText("Name")).toHaveValue(later)
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(onSave).toHaveBeenNthCalledWith(2, "prod", { name: later }))
+})
+
+it("does not close a reopened folder when the previous Save finishes", async () => {
+  let finish!: (folder: CredentialFolder) => void
+  const onSave = () => new Promise<CredentialFolder>(resolve => { finish = resolve })
+  const onOpenChange = vi.fn()
+  const form = (folder: CredentialFolder | null) => <EditFolderDialog folder={folder} onSave={onSave} onOpenChange={onOpenChange} canSetPolicy />
+  const view = render(form(FOLDER))
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "First" } })
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  view.rerender(form(null))
+  view.rerender(form(FOLDER))
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "First" } })
+  await act(async () => finish({ ...FOLDER, name: "First" }))
+  expect(onOpenChange).not.toHaveBeenCalledWith(false)
+  expect(screen.getByRole("button", { name: "Save" })).toBeEnabled()
+})
+
+it("keeps a late rename without reverting the reminder and policy returned by the server", async () => {
+  const { onSave } = dialog(true)
+  let finish!: (folder: CredentialFolder) => void
+  onSave.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "First" } })
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Later" } })
+  await act(async () => finish({
+    ...FOLDER, name: "First", remind_after_days: 30, reveal_policy: "nobody", min_security_level: 3, default_security_level: 3,
+  }))
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(onSave).toHaveBeenNthCalledWith(2, "prod", { name: "Later" }))
 })

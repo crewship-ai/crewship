@@ -22,7 +22,7 @@
 
 import * as React from "react"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 
 /**
  * Records the live subscription for each event type. Last one wins, which is
@@ -293,4 +293,21 @@ describe("IssueDetailSurface — run.outcome and issue.session.state repaint the
     await new Promise((r) => setTimeout(r, 20))
     expect(calls.runs).toBe(before)
   })
+})
+
+it.each([503, 200])("retains a comment through a failed refresh (HTTP %i) and recovery", async (status) => {
+  liveFetch()
+  await openIssue()
+  const box = () => screen.getByPlaceholderText(/Write a comment/)
+  fireEvent.change(box(), { target: { value: "Only in this window" } })
+  const fetch = global.fetch
+  let fail = true
+  global.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+    fail && String(input).includes("/issues/ENG-1?") ? Promise.resolve(new Response("{", { status })) : fetch(input, init))
+  emit("issue.updated", { id: "id-ENG-1" })
+  await screen.findByText("Failed to load issue")
+  fail = false
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+  await screen.findByText("As the reader left it")
+  expect(box()).toHaveValue("Only in this window")
 })

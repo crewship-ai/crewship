@@ -33,6 +33,8 @@ import { IssueWorkDialogs } from "./issue-work-dialogs"
 import { sessionState } from "./issue-session"
 import { useIssueWork, type IssueWork, type IssueWorkflowAction } from "@/hooks/use-issue-work"
 import { apiFetch } from "@/lib/api-fetch"
+import { readAnswer, savedUnseen, writeResponse } from "@/lib/uncertain-write"
+import { remainingEdits } from "./detail-draft"
 import { RetryKey } from "@/lib/retry-key"
 import { LABEL_PRESET_COLORS } from "@/lib/colors"
 import { useRealtimeEvent, type RealtimeEvent } from "@/hooks/use-realtime"
@@ -91,6 +93,7 @@ interface Props {
     onReloaded?: () => void
     conflict?: boolean
     saved?: "PATCH" | "POST"
+    savedRevision?: () => number | undefined
     blocked?: boolean
     patch: (path: string, body: Record<string, unknown>, revision: number | undefined) => Promise<boolean>
     comment: (path: string, body: Record<string, unknown>) => Promise<boolean>
@@ -129,7 +132,11 @@ interface Roster {
 
 const EMPTY_ROSTER: Roster = { agents: [], labels: [], projects: [] }
 
-export function IssueDetailSurface({
+export function IssueDetailSurface(props: Props) {
+  return <IssueDetailDraft key={JSON.stringify([props.workspaceId, props.identifier])} {...props} />
+}
+
+function IssueDetailDraft({
   workspaceId,
   identifier,
   editable = true,
@@ -519,13 +526,35 @@ export function IssueDetailSurface({
     finally { setOlderBusy(false) }
   }
 
+  const [draft, setDraft] = React.useState<Record<string, unknown>>({})
+  const draftRef = React.useRef(draft)
+  draftRef.current = draft
+  // The host can confirm a request twice: directly and through its saved
+  // state. An uncertain request can also be confirmed later by its receipt.
+  // A request recovered on mount cannot have carried any text typed here.
+  const recovering = React.useRef(write?.blocked)
+  const sentPatch = React.useRef<{ body: Record<string, unknown>; done: boolean } | null>(null)
+  const sentComment = React.useRef<string | null>(null)
+  const currentComment = React.useRef(commentDraft)
+  currentComment.current = commentDraft
+  const savedRevision = write?.savedRevision
+  const confirmPatch = React.useCallback(() => {
+    const sent = sentPatch.current
+    if (sent?.done || (!sent && recovering.current)) return
+    if (sent) sent.done = true
+    const rest = sent ? remainingEdits(sent.body, draftRef.current) : {}
+    draftBaseRevision.current = Object.keys(rest).length ? savedRevision?.() : undefined
+    setDraft(rest)
+  }, [savedRevision])
+
   const patch = React.useCallback(
     async (body: Record<string, unknown>): Promise<boolean> => {
       if (!base || rechecking) return false
       if (write) {
         if (!Object.keys(body).every((key) => can(issueFieldAction(key)))) return false
+        sentPatch.current = { body, done: false }
         const saved = await write.patch(`${base}?${qs}`, body, draftBaseRevision.current ?? issue?.revision)
-        if (saved) { setDraft({}); draftBaseRevision.current = undefined; await refresh() }
+        if (saved) { confirmPatch(); await refresh() }
         return saved
       }
       setBusy(true)
@@ -549,7 +578,7 @@ export function IssueDetailSurface({
         setBusy(false)
       }
     },
-    [base, qs, refresh, write, issue?.revision, can, rechecking],
+    [base, qs, refresh, write, issue?.revision, can, rechecking, confirmPatch],
   )
 
   /* ---------------------------------------------------------------- *
@@ -561,29 +590,33 @@ export function IssueDetailSurface({
   // a status used to fire the automations that react to it at once, and the
   // description saved itself mid-sentence. Without a bar (an embed with no
   // provider) edits still PATCH at once, as before.
-  const [draft, setDraft] = React.useState<Record<string, unknown>>({})
-  const draftRef = React.useRef(draft)
-  draftRef.current = draft
-  React.useEffect(() => { setDraft({}); setCommentDraft(""); draftBaseRevision.current = undefined }, [workspaceId, identifier])
   // Read current values for comparison without accepting them as a new base.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   React.useEffect(() => { if (write?.conflict) void fetchIssue() }, [write?.conflict])
   // Only an explicit conflict reload may accept a fresh base revision.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   React.useEffect(() => { if (write?.resetKey) void fetchIssue().then((loaded) => { if (loaded) { draftBaseRevision.current = undefined; write.onReloaded?.() } }) }, [write?.resetKey])
-  React.useEffect(() => { if (write?.saved === "PATCH") { setDraft({}); draftBaseRevision.current = undefined } else if (write?.saved === "POST") setCommentDraft("") }, [write?.saved])
+  React.useEffect(() => {
+    if (write?.saved === "PATCH") confirmPatch()
+    if (write?.saved === "POST") {
+      const sent = sentComment.current
+      if (sent !== null || !recovering.current) setCommentDraft(current => sent === null || current === sent ? "" : current)
+    }
+  }, [write?.saved, confirmPatch])
 
   const stage = React.useCallback(async (body: Record<string, unknown>): Promise<boolean> => {
     if (!issue) return false
     if (draftBaseRevision.current == null) draftBaseRevision.current = issue.revision
-    setDraft((cur) => withoutUnchanged({ ...cur, ...body }, issue))
+    // Even putting the original text back is a change while a PATCH is in flight.
+    const pending = busy || (write && sentPatch.current && !sentPatch.current.done)
+    setDraft((cur) => pending ? { ...cur, ...body } : withoutUnchanged({ ...cur, ...body }, issue))
     return true
-  }, [issue])
+  }, [issue, busy, write])
 
   // The PATCH the bar's Save sends: errors reject, so the bar reports them in
   // its corner toast and keeps the draft.
   const commit = React.useCallback(async (body: Record<string, unknown>) => {
-    if (!base) throw new Error("This issue is still loading.")
+    if (!base || !issue) throw new Error("This issue is still loading.")
     if (write) {
       if (!await patch(body)) throw new Error("The change has not been saved. Your draft is kept.")
       return
@@ -600,22 +633,24 @@ export function IssueDetailSurface({
     setBusy(true)
     try {
       for (const w of writes) {
-        const res = await apiFetch(`${base}?${qs}`, {
+        const res = await writeResponse(apiFetch(`${base}?${qs}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(w),
-        })
+        }))
+        if (!res) throw savedUnseen()
         if (!res.ok) {
           const b = await res.json().catch(() => null)
           throw new Error(b?.detail ?? "The server refused the change.")
         }
+        if ((await readAnswer<{ id: string }>(res))?.id !== issue.id) throw savedUnseen()
       }
-      setDraft({})
       await refresh()
+      setDraft((current) => remainingEdits(body, current))
     } finally {
       setBusy(false)
     }
-  }, [base, qs, refresh, write, patch])
+  }, [base, issue, qs, refresh, write, patch])
 
   // A status that sets something off, or a new assignee, asks first.
   const [confirm, setConfirm] = React.useState<{ body: Record<string, unknown>; done: () => void } | null>(null)
@@ -648,9 +683,12 @@ export function IssueDetailSurface({
       if (!base || rechecking) return false
       if (write) {
         if (!can("comment")) return false
+        sentComment.current = commentDraft
         const saved = await write.comment(`${base}/comments?${qs}`, { body, ...(options?.guestVisible ? { guest_visible: true, expected_project_id: options.expectedProjectId } : {}) })
         if (saved) await refresh()
-        return saved
+        // The composer clears its own field on true. A remounted composer
+        // may already hold a new comment while the first one finishes.
+        return saved && (!currentComment.current || currentComment.current === commentDraft)
       }
       try {
         const comment = { body, ...(options?.guestVisible ? { guest_visible: true, expected_project_id: options.expectedProjectId } : {}) }
@@ -683,7 +721,7 @@ export function IssueDetailSurface({
       setSubFailed((failed) => [...failed.filter((label) => label !== "comments"), ...(Array.isArray(fresh) ? [] : ["comments"])])
       return true
     },
-    [base, qs, write, can, refresh, rechecking],
+    [base, qs, write, can, refresh, rechecking, commentDraft],
   )
 
   const createLabel = React.useCallback(
@@ -1103,8 +1141,8 @@ export function IssueDetailSurface({
       project={project}
       agents={roster.agents}
       onSubmitComment={can("comment") ? postComment : undefined}
-      commentDraft={write ? commentDraft : undefined}
-      onCommentDraft={write ? setCommentDraft : undefined}
+      commentDraft={commentDraft}
+      onCommentDraft={setCommentDraft}
       viewerInitial={viewerInitial}
       edit={edit}
       runActivity={

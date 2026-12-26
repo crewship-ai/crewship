@@ -24,6 +24,7 @@
 // here than one that filters itself.
 
 import * as React from "react"
+import { useLateEdits } from "@/hooks/use-late-edits"
 import {
   CalendarDays,
   Check,
@@ -753,6 +754,7 @@ export function AddRelationPicker({ edit }: { edit: IssueCardEdit }) {
   const [found, setFound] = React.useState<PickableIssue[]>([])
   const inputId = React.useId()
   const search = edit.searchIssues
+  const { sending, settled } = useLateEdits({ target, type })
 
   React.useEffect(() => {
     const q = target.trim()
@@ -774,13 +776,15 @@ export function AddRelationPicker({ edit }: { edit: IssueCardEdit }) {
 
   async function submit() {
     if (!target.trim() || adding) return
+    const { changed } = sending()
     setAdding(true)
     try {
-      if (await edit.addRelation(target.trim(), type)) {
+      if (await edit.addRelation(target.trim(), type) && !changed().length) {
         setTarget("")
         setOpen(false)
       }
     } finally {
+      settled()
       setAdding(false)
     }
   }

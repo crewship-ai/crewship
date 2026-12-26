@@ -109,3 +109,21 @@ it("is saved when the storage has no room for the server's receipt", async () =>
   expect(result.current.state).toBe("saved")
   expect(changed).toHaveBeenCalledOnce()
 })
+
+it("reports the exact revision of the saved issue, never a later refresh", async () => {
+  const { result } = setup()
+  fetch.mockResolvedValueOnce(Response.json({ id: "i", revision: 8 }))
+  await act(async () => { await result.current.submit("/issue", "PATCH", { title: "First", expected_revision: 7 }) })
+  expect(result.current.savedRevision()).toBe(8)
+})
+
+it.each(["PATCH", "POST"] as const)("keeps the original request when a successful %s response breaks off", async method => {
+  const { result } = setup()
+  fetch.mockResolvedValueOnce(new Response("{"))
+  await act(async () => { await result.current.submit("/issue", method, method === "PATCH" ? { title: "First", expected_revision: 7 } : { body: "First" }) })
+  expect(result.current.state).toBe("unknown")
+  fetch.mockResolvedValueOnce(Response.json({ id: "i", revision: 8 }))
+  await act(async () => { await result.current.retry() })
+  expect(fetch.mock.calls[1]).toEqual(fetch.mock.calls[0])
+  expect(result.current.state).toBe("saved")
+})

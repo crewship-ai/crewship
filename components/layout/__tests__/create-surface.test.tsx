@@ -741,6 +741,15 @@ describe("CreateSurface — blocking, full-height phone sheet, header without ×
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument()
   })
 
+  it("on a phone the sheet stands on the keyboard while a field has focus", () => {
+    render(<CreateSurface open onOpenChange={() => {}}><CreateSurfaceHeader title="New thing" /></CreateSurface>)
+    const dialog = screen.getByRole("dialog", { name: "New thing" })
+    expect(dialog.className).toContain("max-sm:in-data-typing:bottom-[var(--keyboard-inset,0px)]")
+    expect(dialog.className).toContain("max-sm:in-data-typing:max-h-[calc(92dvh-var(--keyboard-inset,0px))]")
+    // An animated height would leave the field behind the footer when it is brought back into view.
+    expect(dialog.className).toContain("max-sm:in-data-typing:transition-none")
+  })
+
   it("by default the surface is dismissible, keeps its grabber and grows with the content", () => {
     const onOpenChange = vi.fn()
     render(

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 
@@ -45,6 +46,19 @@ describe("save bars on a phone", () => {
   })
 })
 
+describe("save bar on a desktop", () => {
+  it("tells the toasts how far up it reaches, so they stay above Save", () => {
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ top: window.innerHeight - 102 } as DOMRect)
+    const root = document.documentElement
+    const { unmount } = render(<PageSaveProvider><Dirty /><PageSaveBar /></PageSaveProvider>)
+    expect(root.style.getPropertyValue("--save-bar-reach")).toBe("102px")
+    unmount()
+    expect(root.style.getPropertyValue("--save-bar-reach")).toBe("")
+    rect.mockRestore()
+    expect(readFileSync("app/globals.css", "utf8")).toMatch(/min-width: 768px\) \{\s*:root:has\(\[data-slot="page-save-bar"\]\) \{ --toast-lift: calc\(var\(--save-bar-reach/)
+  })
+})
+
 describe("PhoneKeyboard", () => {
   it("marks the document while a field is focused, and clears it on blur", () => {
     render(<><PhoneKeyboard /><input aria-label="Name" /><button type="button">Plain</button></>)
@@ -72,6 +86,24 @@ describe("PhoneKeyboard", () => {
     vv.height = 740
     act(() => listeners.resize?.())
     expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("0px")
+    if (original) Object.defineProperty(window, "visualViewport", original)
+    else delete (window as { visualViewport?: unknown }).visualViewport
+  })
+
+  it("brings the field with focus back into view when the keyboard opens", () => {
+    const listeners: Record<string, () => void> = {}
+    const vv = { height: 740, offsetTop: 0, addEventListener: (t: string, f: () => void) => { listeners[t] = f }, removeEventListener: vi.fn() }
+    const original = Object.getOwnPropertyDescriptor(window, "visualViewport")
+    Object.defineProperty(window, "visualViewport", { value: vv, configurable: true })
+    render(<><PhoneKeyboard /><input aria-label="Name" /></>)
+    const input = screen.getByRole("textbox", { name: "Name" })
+    input.scrollIntoView = vi.fn()
+    act(() => listeners.resize?.())
+    expect(input.scrollIntoView).not.toHaveBeenCalled()
+    act(() => { input.focus() })
+    vv.height = 400
+    act(() => listeners.resize?.())
+    expect(input.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" })
     if (original) Object.defineProperty(window, "visualViewport", original)
     else delete (window as { visualViewport?: unknown }).visualViewport
   })

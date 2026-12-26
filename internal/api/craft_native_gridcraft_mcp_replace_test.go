@@ -175,7 +175,7 @@ func TestGridCraftMCPReplaceListedOnlyForWriters(t *testing.T) {
 	}
 	for _, write := range []bool{false, true} {
 		var found []json.RawMessage
-		for _, raw := range gridCraftMCPListedTools(engine, write) {
+		for _, raw := range gridCraftMCPListedTools(engine, write, false) {
 			if strings.Contains(string(raw), `"name":"replace_in_range"`) {
 				found = append(found, raw)
 			}

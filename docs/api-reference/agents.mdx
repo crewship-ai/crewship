@@ -2229,7 +2229,9 @@ the chat may make the document.
 found, also for anyone outside the chat's audience; `409` `app_off` (the
 application is not turned on), `preparing` (being made; retry) or
 `source_changed`; `413` larger than 32 MiB; `422` `unsupported` (no Craft
-application opens the file) or `conversion_failed` (Word could not read the
+application opens the file), `chat_documents_limit` (the workspace holds ten
+times its [page limit](/configuration/artifacts#page-limit) in documents opened
+from chats) or `conversion_failed` (Word could not read the
 file: damaged, protected by a password or not a Word document; nothing is
 made); `502` the file could not be read; `503` documents
 unavailable.
@@ -2257,7 +2259,9 @@ formulas Crewship cannot calculate. The decision is recorded in the audit log.
 **Statuses:** `403` `chat_owner_only`; `404` chat, attachment or document not
 found; `409` for a Sheet: `calculating`, `not_calculated` or
 `share_unconfirmed` (repeat with the `version` of the answer to share it
-anyway); `503` documents unavailable.
+anyway); `422` `pages_limit` (a shared document counts as a page and the
+workspace is at its page limit; the document stays in the chat); `503`
+documents unavailable.
 
 ### Craft Agent Confirmation
 

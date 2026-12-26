@@ -5,6 +5,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { fetchWithRetry } from "@/lib/fetch-with-retry"
 import { apiFetch } from "@/lib/api-fetch"
 import { toApiError } from "@/lib/api-error"
+import { readAnswer, savedUnseen } from "@/lib/uncertain-write"
 import { cn } from "@/lib/utils"
 import { usePageSaveGuard } from "@/components/ui/page-save-bar"
 
@@ -159,7 +160,7 @@ export interface UsePatchEntityOptions<T> {
   onChanged: (updated: T) => void
 }
 
-export function usePatchEntity<T>({
+export function usePatchEntity<T extends { id: string }>({
   workspaceId,
   entity,
   patchUrl,
@@ -178,7 +179,9 @@ export function usePatchEntity<T>({
     if (!res.ok) {
       throw await toApiError(res, `HTTP ${res.status}`)
     }
-    const updated: T = await res.json()
+    const updated = await readAnswer<T>(res)
+    // Only this record confirms the save; an empty or another one is no answer to it.
+    if (updated?.id !== entity.id) throw savedUnseen()
     setEntity(updated)
     onChanged(updated)
   }, [entity, workspaceId, patchUrl, setEntity, onChanged])

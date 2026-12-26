@@ -1323,6 +1323,8 @@ as `application/octet-stream`. **Response:** the same object as `GET`.
 The maximum number of pages a workspace may hold, for instance administrators.
 The default is 100. Every page-creating path (pages, Designs, artifact projects,
 Documents, Workbooks, imports) checks this one setting. Archived pages count.
+Documents opened from chats and not shared as an artifact do not; a workspace
+may hold ten times this limit of them (`chat_documents_limit`).
 
 **Auth:** instance administrator. **Request:** no body. **Response:**
 

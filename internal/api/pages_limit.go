@@ -9,8 +9,19 @@ import (
 
 // writePagesLimit renders the one refusal every page-creating path gives when
 // the workspace is at its page cap: 422, kind "cap", code "pages_limit", the
-// sentence stating the limit, and the numbers in detail.
+// sentence stating the limit, and the numbers in detail. The cap of documents
+// opened from chats answers the same way with code "chat_documents_limit",
+// but never says how many there are: most are private to other people.
 func writePagesLimit(w http.ResponseWriter, e *pages.LimitError) {
+	if e.ChatDocuments {
+		writeRejection(w, pageRejection{
+			Kind:    "cap",
+			Code:    "chat_documents_limit",
+			Message: e.Error(),
+			Detail:  map[string]any{"chat_documents_limit": e.Limit},
+		})
+		return
+	}
 	writeRejection(w, pageRejection{
 		Kind:    "cap",
 		Code:    "pages_limit",

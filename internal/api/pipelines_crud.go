@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -778,6 +779,20 @@ func (h *PipelineHandler) assertAuthorAgentInCrew(w http.ResponseWriter, r *http
 	return true
 }
 
+// keepsActingAgent reports whether the routine already saved under slug has an
+// author agent that assertAuthorAgentInCrew would accept if it were named now:
+// a live agent of the crew this save names.
+func (h *PipelineHandler) keepsActingAgent(ctx context.Context, workspaceID, slug, crewID string) (bool, error) {
+	var keeps bool
+	err := h.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pipelines p
+		JOIN agents a ON a.id = p.author_agent_id AND a.workspace_id = p.workspace_id
+		WHERE p.workspace_id = ? AND p.slug = ? AND p.deleted_at IS NULL
+		  AND a.crew_id = ? AND a.deleted_at IS NULL)`,
+		workspaceID, slug, crewID).Scan(&keeps)
+	return keeps, err
+}
+
 // denyNonPrivilegedFlag writes a 403 and returns true when a save escape-hatch
 // flag was set by a caller below OWNER/ADMIN. skip_test_gate and
 // skip_governance_gate both funnel through here so the OWNER/ADMIN allow-list
@@ -889,9 +904,22 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 	// verb requires an acting agent (issue.comment) cannot run on a routine
 	// that names none — the dispatcher has nothing to inject and the internal
 	// route answers "agent_id is required". Knowable here; refused here.
+	// A re-save that does not mention the agent keeps the stored one
+	// (store.Save), so a rename is judged by that agent.
 	if err := pipeline.ValidateCrewshipActingAgent(dsl, body.AuthorAgentID != ""); err != nil {
-		replyError(w, http.StatusUnprocessableEntity, err.Error())
-		return
+		keeps := false
+		if body.AuthorAgentID == "" {
+			var lookupErr error
+			if keeps, lookupErr = h.keepsActingAgent(r.Context(), workspaceID, body.Slug, body.AuthorCrewID); lookupErr != nil {
+				h.logger.Error("pipeline save: read stored author agent", "error", lookupErr, "slug", body.Slug)
+				replyError(w, http.StatusInternalServerError, "Failed to resolve author agent")
+				return
+			}
+		}
+		if !keeps {
+			replyError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
 	}
 	// Draft-aware resolver so a B→A / A→B cycle authored in the wrong order
 	// is caught: the being-saved draft is fed back for its own slug rather

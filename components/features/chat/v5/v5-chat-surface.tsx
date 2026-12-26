@@ -29,21 +29,21 @@ export function V5ChatSurface({ header, notice, thread, composer, rightPanel, ov
 }) {
   const column = useRef<HTMLDivElement>(null)
   // Typing a message can grow the box or scroll the column to the caret: bring
-  // Send back (scrollTop 0 is the column's end in a short window). Other fields
+  // Send back (scrollTop 0 is the column's end in a short window and above a phone's keyboard). Other fields
   // in the column, such as an agent's form, must stay where they are typed in.
   const keepComposerInView = (event: React.FormEvent) => {
-    if (!(event.target instanceof Element) || !event.target.matches("[data-chat-composer-input]") || !window.matchMedia("(max-height: 640px)").matches) return
+    if (!(event.target instanceof Element) || !event.target.matches("[data-chat-composer-input]") || !(window.matchMedia("(max-height: 640px)").matches || document.documentElement.hasAttribute("data-typing"))) return
     requestAnimationFrame(() => { if (column.current) column.current.scrollTop = 0 })
   }
   return (
     <div data-testid="v5-chat-surface" data-design="v5" className="relative flex h-full min-h-0 bg-background">
-      {/* A short window (a phone held sideways, a banner above): the column scrolls and starts at its
+      {/* A short window (a phone held sideways, a phone while typing, a banner above): the column scrolls and starts at its
           end, so the composer stays in view and the header scrolls away. The thread keeps its own scroll. */}
-      <div ref={column} onInputCapture={keepComposerInView} id="chat-conversation-column" data-slot="compact-chat-scroll" className="flex min-w-0 flex-1 flex-col [@media(max-height:640px)]:flex-col-reverse [@media(max-height:640px)]:overflow-y-auto [@media(max-height:640px)]:[overflow-anchor:none]">
-        <div className="flex min-h-0 flex-1 flex-col [@media(max-height:640px)]:min-h-min">
+      <div ref={column} onInputCapture={keepComposerInView} id="chat-conversation-column" data-slot="compact-chat-scroll" className="flex min-w-0 flex-1 flex-col [@media(max-height:640px)]:flex-col-reverse [@media(max-height:640px)]:overflow-y-auto [@media(max-height:640px)]:[overflow-anchor:none] max-md:in-data-typing:flex-col-reverse max-md:in-data-typing:overflow-y-auto max-md:in-data-typing:[overflow-anchor:none]">
+        <div className="flex min-h-0 flex-1 flex-col [@media(max-height:640px)]:min-h-min max-md:in-data-typing:min-h-min">
           {header}
           {notice}
-          <div data-slot="chat-transcript" className="flex min-h-0 flex-1 flex-col overflow-hidden [@media(max-height:640px)]:min-h-24 [@media(max-height:640px)]:basis-0 [@media(max-height:640px)]:[contain:size]">{thread}</div>
+          <div data-slot="chat-transcript" className="flex min-h-0 flex-1 flex-col overflow-hidden [@media(max-height:640px)]:min-h-24 [@media(max-height:640px)]:basis-0 [@media(max-height:640px)]:[contain:size] max-md:in-data-typing:min-h-24 max-md:in-data-typing:basis-0 max-md:in-data-typing:[contain:size]">{thread}</div>
           {composer}
         </div>
       </div>

@@ -83,7 +83,8 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   const doc: V5PanelDocument | null = showsFile ? fileDoc : openDocument ?? null
   const docShown = Boolean(doc && doc.visible !== false && DOCUMENT_TABS.includes(activeTab))
   const docOnScreen = open && docShown
-  const maximized = Boolean(doc?.maximized) && docOnScreen && layout === "desktop"
+  // A phone too: there Expand makes the sheet as tall as the screen. A tablet has no wider panel to offer.
+  const maximized = Boolean(doc?.maximized) && docOnScreen && layout !== "tablet"
   const rowWidth = () => asideRef.current?.parentElement?.getBoundingClientRect().width ?? 0
   const width = drag ? Math.max(V5_PANEL_CLOSE_BELOW, drag.width) : clampV5PanelWidth(savedWidth, rowWidth())
   const title = V5_PANEL_TAB_LABELS[activeTab]
@@ -91,7 +92,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   // A maximised document that is no longer on screen gives the thread its room back.
   const unmaximize = doc?.onMaximizedChange
   useEffect(() => {
-    if (doc?.maximized && (!docOnScreen || layout !== "desktop")) unmaximize?.(false)
+    if (doc?.maximized && (!docOnScreen || layout === "tablet")) unmaximize?.(false)
   }, [doc?.maximized, docOnScreen, layout, unmaximize])
 
   // Maximised, the panel lies over the whole row: what is under it is out of reach for the keyboard too.
@@ -275,7 +276,9 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
 }
 
 function panelPlacement(layout: V5PanelLayout, maximized: boolean, docShown: boolean): string {
-  if (layout === "phone") return "fixed inset-x-0 bottom-0 z-50 h-[min(85dvh,calc(100dvh-3rem))] rounded-t-xl border-t shadow-xl motion-safe:animate-in motion-safe:slide-in-from-bottom-4"
+  // On a phone the sheet stands on the on-screen keyboard, not behind it (--keyboard-inset, layout/phone-keyboard).
+  if (layout === "phone") return cn("fixed inset-x-0 bottom-[var(--keyboard-inset,0px)] z-50 border-t shadow-xl motion-safe:animate-in motion-safe:slide-in-from-bottom-4",
+    maximized ? "h-[calc(100dvh-var(--keyboard-inset,0px))] pt-[env(safe-area-inset-top)]" : "h-[min(85dvh,calc(100dvh-3rem-var(--keyboard-inset,0px)))] rounded-t-xl")
   if (layout === "tablet") return cn("absolute inset-y-0 right-12 z-50 border-l shadow-xl motion-safe:animate-in motion-safe:slide-in-from-right-4", docShown ? "w-[min(640px,92%)]" : "w-[min(440px,88%)]")
   if (maximized) return "absolute inset-0 z-30 w-auto border-l"
   return "relative shrink-0 border-l min-w-[300px] max-w-[calc(100%-380px)]"

@@ -1,6 +1,8 @@
 "use client"
 
 import { useState } from "react"
+import { useLateEdits } from "@/hooks/use-late-edits"
+import { savedUnseen } from "@/lib/uncertain-write"
 import { Wallet, Pencil } from "lucide-react"
 import { toast } from "@/lib/toast"
 import { Card } from "./_shared"
@@ -22,17 +24,19 @@ import { COST_HIDDEN_NOTE, isCostShown } from "@/lib/cost-visibility"
 //   - no budget set: a quiet nudge with just this month's spend
 //   - budget set: a progress bar (amber card + red fill past 90%) plus
 //     the exact $spent / $cap figures
-export function RoutineBudgetCard({
-  workspaceId,
-  slug,
-}: {
-  workspaceId?: string
-  slug: string
-}) {
+type BudgetProps = { workspaceId?: string; slug: string }
+
+export function RoutineBudgetCard(props: BudgetProps) {
+  return <BudgetEditor key={JSON.stringify([props.workspaceId, props.slug])} {...props} />
+}
+
+function BudgetEditor({ workspaceId, slug }: BudgetProps) {
   const { budget, loading, setBudget } = useRoutineBudget(workspaceId, slug)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState("")
   const [saving, setSaving] = useState(false)
+
+  const { sending, settled } = useLateEdits({ draft })
 
   if (loading && !budget) return null
 
@@ -62,14 +66,18 @@ export function RoutineBudgetCard({
       toast.error("Enter a non-negative number")
       return
     }
+    const { changed } = sending()
     setSaving(true)
     try {
-      await setBudget(amount)
+      const saved = await setBudget(amount)
+      if (saved?.slug !== slug) throw savedUnseen()
+      if (changed().length) return
       setEditing(false)
       toast.success(amount === 0 ? "Budget cleared" : `Budget set to $${amount.toFixed(2)}/month`)
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Failed to save budget")
     } finally {
+      settled()
       setSaving(false)
     }
   }

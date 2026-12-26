@@ -1,0 +1,1 @@
+- **You can keep typing while a save finishes.** Later edits to issues, project names, Vault folders and routine budgets stay ready for the next save. Adding an issue link keeps the next one you type, and a failed refresh no longer clears your comment.

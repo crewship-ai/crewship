@@ -405,6 +405,29 @@ export function usePageSave(entry: PageSaveEntry): boolean {
   return api !== null
 }
 
+/** Tells the toasts how far up the bar reaches (--save-bar-reach, globals.css),
+ *  so they never cover Save. It moves with its pane: a dock opened under it lifts it. */
+function useSaveBarReach(shown: boolean) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  React.useLayoutEffect(() => {
+    const bar = ref.current
+    if (!shown || !bar) return
+    const root = document.documentElement
+    const measure = () => root.style.setProperty("--save-bar-reach", `${Math.max(0, Math.round(window.innerHeight - bar.getBoundingClientRect().top))}px`)
+    measure()
+    const watch = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure)
+    watch?.observe(bar)
+    if (bar.offsetParent) watch?.observe(bar.offsetParent)
+    window.addEventListener("resize", measure)
+    return () => {
+      watch?.disconnect()
+      window.removeEventListener("resize", measure)
+      root.style.removeProperty("--save-bar-reach")
+    }
+  }, [shown])
+  return ref
+}
+
 /**
  * The floating bar. Place it once inside the page's content pane (a
  * `relative` box around the scroller); it docks to the phone tab bar below
@@ -420,12 +443,15 @@ export function PageSaveBar({
   saveLabel?: string
 }) {
   const s = React.useContext(PageSaveStateContext)
-  if (!s || (s.count === 0 && !s.saving && !s.justSaved)) return null
+  const shown = !!s && (s.count > 0 || s.saving || s.justSaved)
+  const ref = useSaveBarReach(shown)
+  if (!s || !shown) return null
   const done = s.count === 0 && !s.saving
   return (
     // Green like the success toasts in the corner (--save-bar-* tokens): the
     // edits are one step from done, and the bar must not be overlooked.
     <div
+      ref={ref}
       role="region"
       aria-label="Unsaved changes"
       data-slot="page-save-bar"

@@ -63,6 +63,7 @@ function scriptedServer(){
  const s={
   reachable:true,
   loseReply:false,
+  holdReply:undefined as Promise<void>|undefined,
   accepted:[] as Uint8Array[],
   receipts:new Map<string,unknown>(),
   recoveredReplies:0,
@@ -108,6 +109,7 @@ function scriptedServer(){
    case 'reconcile':{
     const {attemptId}=JSON.parse(String(init.body))
     if(!s.receipts.has(attemptId))return json({error:'absent'},410)
+    if(s.holdReply)await s.holdReply
     s.recoveredReplies++
     return json(s.receipts.get(attemptId))
    }
@@ -153,9 +155,9 @@ function Framed(){
  </ArtifactFrame>
 }
 const chip=()=>screen.queryByRole('button',{name:/^Status: /})?.getAttribute('aria-label')
-function show(framed=false){render(framed?<Framed/>:<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/>)}
-async function edit(framed=false){
- show(framed)
+function show(framed=false,onStatus?:(status:NativeCraftHostStatus)=>void){render(framed?<Framed/>:<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled onStatus={onStatus}/>)}
+async function edit(framed=false,onStatus?:(status:NativeCraftHostStatus)=>void){
+ show(framed,onStatus)
  await advance(50)
  server.push('lease',mineLease());await advance(50)
  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
@@ -217,6 +219,50 @@ beforeEach(()=>{
 afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();delete (window.navigator as {onLine?:boolean}).onLine})
 
 describe('a Sheet through a lost network',()=>{
+ it('keeps the reconciled Sheet version when its late notification arrives after the save acknowledgement',async()=>{
+  let status:NativeCraftHostStatus|undefined
+  await edit(false,next=>{status=next})
+  editorTouched=["'L'!B2"]
+  server.loseReply=true
+  const port=options.at(-1)!
+  act(()=>port.onSaveRequest({documentId:'doc',editorRevision:'doc:2',requestId:'save-2'}))
+  await settle(()=>barText().includes('Saved')&&server.recoveredReplies===1)
+  expect(server.recoveredReplies).toBe(1)
+  expect(status).toMatchObject({version:'2',savedVersion:'2',dirty:false})
+  act(()=>port.onChanged('doc:2','doc'))
+  expect(status).toMatchObject({version:'2',savedVersion:'2',dirty:false})
+  await advance(11_000)
+  expect(saves()).toBe(1)
+  act(()=>port.onChanged('doc:3','doc'))
+  expect(status).toMatchObject({savedVersion:undefined,dirty:true})
+ })
+
+ it.each([['doc:3','doc:2'],['doc:2','doc:3']])('autosaves the later Sheet edit after %s then %s while checking a lost reply',async(first,second)=>{
+  let status:NativeCraftHostStatus|undefined
+  await edit(false,next=>{status=next})
+  const port=options.at(-1)!
+  const later=new Uint8Array([0x50,0x4b,3,4,8])
+  editorTouched=["'L'!B2"]
+  server.loseReply=true
+  let release!:()=>void
+  server.holdReply=new Promise<void>(resolve=>{release=resolve})
+  act(()=>port.onSaveRequest({documentId:'doc',editorRevision:'doc:2',requestId:'save-2'}))
+  await settle(()=>server.count('reconcile')===1)
+  expect(server.count('reconcile')).toBe(1)
+  m.port.mock.results.at(-1)!.value.snapshot.mockResolvedValue({bytes:later,editorRevision:'doc:3',documentId:'doc',format:'xlsx',touched:editorTouched})
+  act(()=>{port.onChanged(first,'doc');port.onChanged(second,'doc')})
+  release()
+  await settle(()=>server.recoveredReplies===1&&status?.phase!=='saving')
+  expect(server.recoveredReplies).toBe(1)
+  expect(status).toMatchObject({phase:'dirty',dirty:true,savedVersion:undefined})
+  await advance(10_000)
+  await settle(()=>status?.savedVersion==='3')
+  expect(server.accepted).toHaveLength(2)
+  expect(server.accepted[1]).toEqual(later)
+  expect(sent[1].base).toBe('2')
+  expect(status).toMatchObject({savedVersion:'3',dirty:false})
+ })
+
  it('D12: offline, the change is written to this browser at once, and only then is it called kept; a reload offers it',async()=>{
   await edit()
   let wrote!:()=>void

@@ -99,10 +99,13 @@ export function V5ThreadHeader({ agent, sessionTitle, isPrivate = false, onNewSe
       <Popover open={cardOpen} onOpenChange={setCardOpen}>
         <PopoverTrigger asChild>
           <button type="button" aria-label={`About ${agent.name}`} title={`About ${agent.name}`} data-testid="v5-header-agent"
-            className="relative inline-flex shrink-0 items-center justify-center rounded-md p-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 coarse:min-h-[44px] coarse:min-w-[44px]">
-            <AgentAvatar seed={agent.avatar_seed || agent.slug} style={agent.avatar_style} avatarUrl={agent.avatar_url} alt="" className="size-8 rounded-md" />
-            {blocked && <span aria-hidden data-testid="v5-header-blocked-dot" className="absolute bottom-0 right-0 size-2.5 rounded-full bg-destructive ring-2 ring-background" />}
-            {running && <span aria-hidden className="agent-active-dot absolute bottom-0 right-0 size-2.5 rounded-full bg-primary ring-2 ring-background motion-reduce:[animation:none]" />}
+            className="inline-flex shrink-0 items-center justify-center rounded-md p-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 coarse:min-h-[44px] coarse:min-w-[44px]">
+            {/* The dot sits on the avatar, also where the button is larger for a finger. */}
+            <span className="relative inline-flex">
+              <AgentAvatar seed={agent.avatar_seed || agent.slug} style={agent.avatar_style} avatarUrl={agent.avatar_url} alt="" className="size-8 rounded-md" />
+              {blocked && <span aria-hidden data-testid="v5-header-blocked-dot" className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-destructive ring-2 ring-background" />}
+              {running && <span aria-hidden className="agent-active-dot absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background motion-reduce:[animation:none]" />}
+            </span>
           </button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-auto p-4">

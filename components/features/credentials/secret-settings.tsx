@@ -21,6 +21,7 @@ import { apiFetch } from "@/lib/api-fetch"
 import { formatDate } from "@/lib/time"
 import { toast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
+import { rebase } from "@/hooks/use-late-edits"
 import type { CredentialCrewRef } from "@/hooks/use-credential-readiness"
 import { BrandPicker } from "./brand-picker"
 import { CliLines } from "./vault-cli-dialog"
@@ -65,11 +66,14 @@ function draftOf(c: SettingsCredential): Draft {
   }
 }
 
+/** Edited by adding and removing: a refresh merges them item by item. */
+const LISTS: (keyof Draft)[] = ["tags", "crewIds"]
+
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i])
 
 /** The PATCH body for what changed — and only that, so an untouched field is never rewritten. */
-export function settingsPatch(c: SettingsCredential, d: Draft, opts: { isLogin: boolean }): Record<string, unknown> {
-  const base = draftOf(c)
+export function settingsPatch(c: SettingsCredential, d: Draft, opts: { isLogin: boolean; base?: Draft }): Record<string, unknown> {
+  const base = opts.base ?? draftOf(c)
   const body: Record<string, unknown> = {}
   if (d.name.trim() !== base.name) body.name = d.name.trim()
   if (d.description !== base.description) body.description = d.description
@@ -127,21 +131,31 @@ function DetailsCard({
 }) {
   const [draft, setDraft] = React.useState<Draft>(() => draftOf(credential))
   const [tagDraft, setTagDraft] = React.useState("")
+  const tagNow = React.useRef(tagDraft)
+  tagNow.current = tagDraft
   const [saving, setSaving] = React.useState(false)
-  // A refreshed credential is the new baseline.
-  const key = JSON.stringify(draftOf(credential))
-  React.useEffect(() => { setDraft(draftOf(credential)) }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
+  // What the server is known to hold: loaded, refreshed or just saved. Edits are what differs from it.
+  const settled = React.useRef({ id: credential.id, draft })
+  const key = JSON.stringify([credential.id, draftOf(credential)])
+  React.useEffect(() => {
+    const next = draftOf(credential)
+    const before = settled.current
+    settled.current = { id: credential.id, draft: next }
+    if (before.id !== credential.id) { setDraft(next); setTagDraft(""); return }
+    setDraft((now) => rebase(before.draft, now, next, LISTS))
+  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A tag still in the field counts as typed: Save keeps it (#2428).
   const pending = tagDraft.trim().toLowerCase()
   const withPending = pending && !draft.tags.includes(pending) && draft.tags.length < 8 ? { ...draft, tags: [...draft.tags, pending] } : draft
-  const patch = settingsPatch(credential, withPending, { isLogin })
+  const patch = settingsPatch(credential, withPending, { isLogin, base: settled.current.draft })
   const count = Object.keys(patch).filter((k) => k !== "crew_ids").length
   const valid = draft.name.trim().length > 0 && (draft.scope === "WORKSPACE" || draft.crewIds.length > 0)
   const set = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }))
 
   const save = async () => {
     setSaving(true)
+    const before = settled.current.draft
     try {
       const res = await apiFetch(`/api/v1/credentials/${encodeURIComponent(credential.id)}?workspace_id=${encodeURIComponent(workspaceId)}`, {
         method: "PATCH",
@@ -153,14 +167,18 @@ function DetailsCard({
         // The save bar turns a rejection into its sticky error toast; the draft stays.
         throw new Error(typeof data?.error === "string" ? data.error : `The server refused (HTTP ${res.status}).`)
       }
-      setTagDraft("")
+      // Only what was sent is saved, unless a refresh brought something newer meanwhile.
+      // What was typed since stays as the next edit; a tag sent from the field is a tag now.
+      settled.current = { id: credential.id, draft: rebase(before, settled.current.draft, withPending) }
+      if (withPending !== draft) setDraft((now) => (now.tags.includes(pending) ? now : { ...now, tags: [...now.tags, pending] }))
+      if (tagNow.current === tagDraft) setTagDraft("")
       onSaved()
     } finally {
       setSaving(false)
     }
   }
 
-  usePageSave({ label: "Settings", count, canSave: valid, saving, save, discard: () => { setDraft(draftOf(credential)); setTagDraft("") } })
+  usePageSave({ label: "Settings", count, canSave: valid, saving, save, discard: () => { setDraft(settled.current.draft); setTagDraft("") } })
 
   const addTag = () => {
     const t = tagDraft.trim().toLowerCase()

@@ -158,22 +158,52 @@ describe("<ImportRoutineDialog>", () => {
       expect(sent[1]).toMatchObject({ id: "d1", revision: 1, slug: "later-scan", document: { slug: "later-scan", name: "Later scan" } })
     })
 
-    it("sends a draft no further when the answer to its second save broke off", async () => {
+    it("saves a draft again under the same ID and revision when the answer to its second save broke off", async () => {
       const { sent, land, onImported } = setup()
       await waitFor(() => expect(sent).toHaveLength(1))
       fireEvent.change(screen.getByLabelText("Or paste it"), { target: { value: later } })
       await land()
-      let posts = 0
-      h.fetcher.mockImplementation(async (_url: string, init?: RequestInit) => {
-        if (init?.method !== "POST") return json([])
-        posts++
-        return { ...json(null), json: async () => { throw new SyntaxError("cut off") } }
+      const urls: string[] = []
+      h.fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (init?.method !== "POST") { urls.push(String(url)); return json([]) }
+        sent.push(JSON.parse(String(init.body)))
+        // The second save went through, so the third finds a newer revision.
+        return sent.length === 2 ? { ...json(null), json: async () => { throw new SyntaxError("cut off") } } : json({ error: "conflict" }, 409)
       })
       fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
-      expect(await screen.findByText(/open the draft to check it/)).toBeInTheDocument()
-      expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled()
+      expect(await screen.findByText(/couldn’t confirm the save.*Save again/)).toBeInTheDocument()
       expect(screen.getByLabelText("Or paste it")).toHaveValue(later)
-      expect(posts).toBe(1)
+
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+      expect(await screen.findByText(/may have gone through. Close this and open the draft/)).toBeInTheDocument()
+      expect(sent.slice(1).map(({ id, revision }) => ({ id, revision }))).toEqual([{ id: "d1", revision: 1 }, { id: "d1", revision: 1 }])
+      expect(urls.filter((url) => url.endsWith("/draft"))).toEqual([])
+      expect(onImported).not.toHaveBeenCalled()
+    })
+
+    // The save may have given the draft another ID: the old one opens nothing, or somebody else's routine.
+    it.each([
+      ["Cancel", "right away"], ["Escape", "right away"], ["Cancel", "after a 409"], ["Escape", "after a 409"],
+    ])("opens nothing when it is closed with %s %s, once a save was not confirmed", async (how, when) => {
+      const { sent, land, onImported, onClose } = setup()
+      await waitFor(() => expect(sent).toHaveLength(1))
+      fireEvent.change(screen.getByLabelText("Or paste it"), { target: { value: later } })
+      await land()
+      h.fetcher.mockImplementation(async (_url: string, init?: RequestInit) => {
+        if (init?.method !== "POST") return json([])
+        sent.push(JSON.parse(String(init.body)))
+        return sent.length === 2 ? { ...json(null), json: async () => { throw new SyntaxError("cut off") } } : json({ error: "conflict" }, 409)
+      })
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+      await screen.findByText(/couldn’t confirm the save.*Save again/)
+      if (when === "after a 409") {
+        fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+        await screen.findByText(/may have gone through/)
+      }
+      if (how === "Cancel") fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+      else fireEvent.keyDown(screen.getByLabelText("Or paste it"), { key: "Escape" })
+      fireEvent.click(await screen.findByRole("button", { name: "Discard" }))
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
       expect(onImported).not.toHaveBeenCalled()
     })
 

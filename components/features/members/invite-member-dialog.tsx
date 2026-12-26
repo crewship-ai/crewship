@@ -7,6 +7,7 @@ import { Check, Copy, TriangleAlert, UserPlus } from "lucide-react"
 import { InitialResourceGrants, type InitialRight } from "./initial-resource-grants"
 import { requireApiPathSegment } from "@/lib/api-path-segment"
 import { inviteMemberSchema } from "@/lib/validations"
+import { useLateEdits } from "@/hooks/use-late-edits"
 import { apiFetch } from "@/lib/api-fetch"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -16,6 +17,7 @@ import {
   CreateSurfaceBody,
   CreateSurfaceFooter,
   CreateSurfaceHeader,
+  useCreateSurfaceClose,
 } from "@/components/layout/create-surface"
 import { CAPABILITY_BUNDLES, Capability, type CapabilityBundle } from "@/lib/capabilities"
 import { ACCESS_PROFILES, ASSIGNABLE_ROLES, ROLE_LABEL, ROLE_SUMMARY_BY_ROLE } from "@/components/features/settings/members/members-model"
@@ -64,6 +66,12 @@ interface ProvisionResult {
 }
 
 
+/** Done asks first when the next person is already typed, like Escape and the X do. */
+function DoneButton({ onDone }: { onDone: () => void }) {
+  const guard = useCreateSurfaceClose()
+  return <Button type="button" onClick={() => guard(onDone)}>Done</Button>
+}
+
 export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: InviteMemberDialogProps) {
   const roleOptions = ASSIGNABLE_ROLES.filter((r) => r !== "ADMIN" || callerRole === "OWNER")
   const [open, setOpen] = useState(false)
@@ -77,6 +85,9 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<ProvisionResult | null>(null)
   const [copied, setCopied] = useState(false)
+  // The next person may be typed while this one is being added.
+  const { sending, settled, edited } = useLateEdits({ email, fullName, role, guest, rights, access })
+  const sent = useRef<{ email: string; fullName: string } | null>(null)
   // Survives reset(), so several additions in one sitting still cost the
   // parent exactly one refresh — on the way out.
   const refreshOnClose = useRef(false)
@@ -90,6 +101,15 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
     // loading, which swaps MembersSection for a skeleton and unmounts this
     // dialog — fine once the admin is finished, fatal on "Add another",
     // where it would tear down the empty form they just asked for.
+    if (next === "again" && edited) {
+      // Keep the form as it stood; only the person just added leaves it.
+      if (email === sent.current?.email) setEmail("")
+      if (fullName === sent.current?.fullName) setFullName("")
+      setResult(null)
+      setCopied(false)
+      settled()
+      return
+    }
     reset()
     if (next === "again") return
     if (refreshOnClose.current) {
@@ -110,10 +130,13 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
     setError(null)
     setResult(null)
     setCopied(false)
+    settled()
   }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
+    // Enter still reaches the form while one is being added.
+    if (status === "saving") return
     setStatus("saving")
     setError(null)
 
@@ -124,6 +147,8 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       return
     }
 
+    sending()
+    sent.current = { email, fullName }
     try {
       const res = await apiFetch(
         `/api/v1/workspaces/${requireApiPathSegment(workspaceId)}/${guest ? "invitations" : "members/provision"}?workspace_id=${encodeURIComponent(workspaceId)}`,
@@ -144,6 +169,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       if (!res.ok) {
         const body = await res.json().catch(() => null)
         setStatus("error")
+        settled()
         if (uncertainWrite(res)) {
           refreshOnClose.current = true
           const reason = res.status === 503 && typeof body?.error === "string" ? body.error + " " : ""
@@ -183,6 +209,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       // until the admin is finished; see dismiss() below.
     } catch {
       setStatus("error")
+      settled()
       refreshOnClose.current = true
       setError("We couldn’t confirm the request. Close to refresh Members before trying again.")
     }
@@ -207,6 +234,9 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
         open={open}
         size="sm"
         restoreOpenerFocus
+        dirty={edited}
+        discardLabel="the next person"
+        discardDescription="You typed somebody else while this person was being added. Closing throws it away. Add another keeps it."
         onOpenChange={(next) => {
           // Covers Escape and the X, not just the buttons — those discard the
           // link too, so the roster still needs refreshing.
@@ -276,9 +306,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
               <Button type="button" variant="outline" onClick={() => dismiss("again")}>
                 Add another
               </Button>
-              <Button type="button" onClick={() => dismiss("close")}>
-                Done
-              </Button>
+              <DoneButton onDone={() => dismiss("close")} />
             </div>
           </CreateSurfaceBody>
         ) : (

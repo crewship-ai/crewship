@@ -202,6 +202,8 @@ const SHELL_SHEET = [
   "max-sm:inset-x-0 max-sm:bottom-0 max-sm:top-auto max-sm:w-full max-sm:max-w-none",
   "max-sm:translate-x-0 max-sm:translate-y-0",
   "max-sm:max-h-[92dvh] max-sm:rounded-b-none max-sm:rounded-t-2xl max-sm:border-x-0 max-sm:border-b-0",
+  // While a field has focus the sheet stands on the on-screen keyboard (layout/phone-keyboard), so its footer stays in reach.
+  "max-sm:in-data-typing:bottom-[var(--keyboard-inset,0px)] max-sm:in-data-typing:max-h-[calc(92dvh-var(--keyboard-inset,0px))] max-sm:in-data-typing:transition-none",
   // Slide up rather than zoom in; cancel the base card's zoom so the two
   // animations do not fight.
   "max-sm:data-[state=open]:slide-in-from-bottom max-sm:data-[state=closed]:slide-out-to-bottom",
@@ -271,7 +273,7 @@ export interface CreateSurfaceProps {
 }
 
 /** Phone sheet that fills the viewport (CreateSurface `phoneHeight="full"`). */
-const SHELL_SHEET_FULL = "max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none"
+const SHELL_SHEET_FULL = "max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none max-sm:in-data-typing:h-[calc(100dvh-var(--keyboard-inset,0px))]"
 
 export function CreateSurface({
   open,

@@ -8,12 +8,14 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
+	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/sheetedit"
 	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
@@ -28,12 +30,50 @@ var gridCraftEditOffered = slices.ContainsFunc(craftagent.MustPolicy(craftapps.S
 	return t.Name == gridCraftEditTool && t.Blocked == ""
 })
 
+// sheetFormat is the file format of a workbook by its name.
+func sheetFormat(name string) string {
+	if strings.HasSuffix(strings.ToLower(name), ".xlsm") {
+		return "xlsm"
+	}
+	return "xlsx"
+}
+
+// sheetAgentWrites: this run may change this workbook.
+func (m *craftNativeAgentManager) sheetAgentWrites(ctx context.Context, e *craftNativeAgentEntry) bool {
+	return !e.chat.viaAgentFiles && m.gridCraftMCPWriteAllowed(ctx, nil, &e.chat.authority) && m.directMandate(ctx, e) == nil && m.chatRunWritable(ctx, e)
+}
+
+// sheetEditEngine is what runs edit_workbook on a workbook of this format, nil
+// where the policy, the server or the workspace does not have it.
+func (m *craftNativeAgentManager) sheetEditEngine(ctx context.Context, workspaceID string, qualified qualifiedNativeDocumentProfile, format string) sheetedit.Engine {
+	tool, _ := craftagent.MustPolicy(craftapps.Sheet).Tool(gridCraftEditTool)
+	if !gridCraftEditOffered || !slices.Contains(tool.Formats, format) || m.config.SheetEdit == nil || m.config.GridCraftMCPStructural == nil ||
+		!(craftagent.DBFlags{DB: m.human.pages.db}).Enabled(ctx, workspaceID, gridCraftStructuralFlagApp) {
+		return nil
+	}
+	return m.config.SheetEdit(qualified.profile)
+}
+
+// sheetEditOffered: craft_tools offers edit_workbook to this run for this
+// workbook. Both routes ask here before they send an agent to it.
+func (m *craftNativeAgentManager) sheetEditOffered(ctx context.Context, e *craftNativeAgentEntry, qualified qualifiedNativeDocumentProfile, format string) bool {
+	workspaceID := e.grant.Scope.WorkspaceID
+	return qualified.application.Store.Format == mooring.NativeFormatWorkbook &&
+		m.sheetEditEngine(ctx, workspaceID, qualified, format) != nil &&
+		(craftagent.DBFlags{DB: m.human.pages.db}).Enabled(ctx, workspaceID, craftapps.Sheet) &&
+		m.sheetAgentWrites(ctx, e)
+}
+
 // What a read of a workbook says of the tool, for one made here and for one from
 // another program.
 const (
 	gridCraftEditNext    = "To change this workbook call edit_workbook once: it writes values, formulas and formats (bold, number formats, colours, widths) and makes charts and sheets in one saved version. Do not write values with another tool first."
 	gridCraftInPlaceNext = "To change formats, colours, borders, column widths, frozen rows or the filter of this workbook call edit_workbook once for all of them; it sorts a list too, in a call of its own. For values use write_range or set_cell."
 )
+
+// gridCraftSortNote ends the description of write_range. An agent that sorts by
+// itself rewrites the whole list, and gets the order of Czech letters wrong.
+const gridCraftSortNote = " Never sort rows with it: call craft_tools with tool=\"edit_workbook\", then craft_call with its sort, which moves whole rows and knows the order of Czech and Slovak letters."
 
 // craftDocumentsStartWait bounds the reading for craft_documents, which
 // answers without it as well.

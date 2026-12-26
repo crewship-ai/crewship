@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
+import { UnconfirmedWrite } from "@/lib/uncertain-write"
+
 /**
  * useDirtyForm — baseline/draft tracking for any card that edits typed-in
  * values (text, numbers, selects) and commits them with an explicit Save.
@@ -22,7 +24,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
  * <SaveFooter
  *   dirty={form.isDirty} status={form.status} error={form.error}
  *   onCancel={form.reset}
- *   onSave={() => form.submit(async (d) => { ...PATCH...  })}
+ *   onSave={() => form.submit(async (d, changed) => { ...PATCH `changed`...; return saved })}
  * />
  * ```
  */
@@ -48,20 +50,20 @@ export interface DirtyForm<T> {
    * baseline (so the form goes clean) and `status` shows "saved" briefly. On
    * failure the draft is kept intact — a failed write must never silently
    * undo what someone typed.
+   *
+   * `changed` holds only the fields the person changed. Send those: the others
+   * are as old as the page, and writing them back undoes what somebody else
+   * saved since. For the same reason `save` may return what the server now
+   * holds. Those values are taken over, except in a field edited while the save
+   * was running. An `UnconfirmedWrite` keeps its fields to be sent again, also
+   * when the old value was typed back.
    */
-  submit: (save: (draft: T) => Promise<void>) => Promise<void>
+  submit: (save: (draft: T, changed: Partial<T>) => Promise<Partial<T> | void>) => Promise<void>
 }
 
 interface Options {
   /** How long "saved" shows before the footer collapses. */
   savedMs?: number
-}
-
-function diffCount<T extends Record<string, unknown>>(a: T, b: T): number {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
-  let n = 0
-  for (const k of keys) if (!Object.is(a[k], b[k])) n++
-  return n
 }
 
 function shallowEqual<T extends Record<string, unknown>>(a: T, b: T): boolean {
@@ -79,14 +81,22 @@ export function useDirtyForm<T extends Record<string, unknown>>(
   const [{ committed, draft }, setForm] = useState<{ committed: T; draft: T }>({ committed: baseline, draft: baseline })
   const [status, setStatus] = useState<SaveStatus>("idle")
   const [error, setError] = useState<string | null>(null)
+  // Fields of a save nobody knows the outcome of: the server may hold either value.
+  const [unsure, setUnsure] = useState<readonly (keyof T)[]>([])
 
-  const isDirty = useMemo(() => !shallowEqual(draft, committed), [draft, committed])
-  const dirtyCount = useMemo(() => diffCount(draft, committed), [draft, committed])
+  const changed = useMemo(() => {
+    const keys = Object.keys(draft) as (keyof T)[]
+    return keys.filter((k) => !Object.is(draft[k], committed[k]) || unsure.includes(k))
+  }, [draft, committed, unsure])
+  const isDirty = changed.length > 0
+  const dirtyCount = changed.length
 
   // Refs the async submit path reads, so it never closes over stale values
   // and never touches state after the card unmounts.
   const draftRef = useRef(draft)
   draftRef.current = draft
+  const changedRef = useRef(changed)
+  changedRef.current = changed
   const inFlight = useRef(false)
   const alive = useRef(true)
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -130,6 +140,7 @@ export function useDirtyForm<T extends Record<string, unknown>>(
 
   const reset = useCallback(() => {
     setForm((f) => ({ ...f, draft: f.committed }))
+    setUnsure([])
     setStatus("idle")
     setError(null)
   }, [])
@@ -142,12 +153,19 @@ export function useDirtyForm<T extends Record<string, unknown>>(
     setError(null)
 
     const sent = draftRef.current
+    const keys = changedRef.current
     try {
-      await save(sent)
+      const saved = await save(sent, Object.fromEntries(keys.map((k) => [k, sent[k]])) as Partial<T>)
       if (!alive.current) return
       // Rebase rather than refetch: the values we just wrote are authoritative
       // until the parent's own query refreshes.
-      setForm((f) => ({ ...f, committed: sent }))
+      const now = { ...sent, ...saved }
+      setForm((f) => {
+        const draft = { ...now }
+        for (const k of Object.keys(f.draft) as (keyof T)[]) if (!Object.is(f.draft[k], sent[k])) draft[k] = f.draft[k]
+        return { committed: now, draft }
+      })
+      setUnsure([])
       setStatus("saved")
       if (savedTimer.current) clearTimeout(savedTimer.current)
       savedTimer.current = setTimeout(() => {
@@ -155,6 +173,7 @@ export function useDirtyForm<T extends Record<string, unknown>>(
       }, savedMs)
     } catch (e) {
       if (!alive.current) return
+      if (e instanceof UnconfirmedWrite) setUnsure(keys)
       setStatus("error")
       setError(e instanceof Error ? e.message : "Save failed")
     } finally {

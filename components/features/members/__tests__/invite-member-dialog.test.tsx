@@ -357,3 +357,36 @@ it("leaves membership unconfirmed after losing the response", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
   expect(refresh).toHaveBeenCalledTimes(1)
 })
+
+describe("the next person typed while one is being added", () => {
+  let answer: (v: unknown) => void
+  beforeEach(async () => {
+    cleanup()
+    apiFetch.mockReset()
+    apiFetch.mockReturnValue(new Promise((r) => { answer = r }))
+    await submit("first@example.com")
+    fireEvent.change(screen.getByLabelText(/email/i), { target: { value: "second@example.com" } })
+  })
+  const added = async () => {
+    answer(jsonResponse({ setup_url: SETUP_URL, created_user: true, email: "first@example.com" }, 201))
+    await screen.findByDisplayValue(SETUP_URL)
+  }
+
+  it("is still in the form after Add another", async () => {
+    await added()
+    fireEvent.click(screen.getByRole("button", { name: "Add another" }))
+    expect(await screen.findByLabelText(/email/i)).toHaveValue("second@example.com")
+  })
+
+  it("is not thrown away by Done without asking", async () => {
+    await added()
+    fireEvent.click(screen.getByRole("button", { name: "Done" }))
+    expect(await screen.findByText(/You typed somebody else/)).toBeInTheDocument()
+  })
+
+  it("is not sent by Enter before the first one is answered", async () => {
+    fireEvent.submit(screen.getByLabelText(/email/i).closest("form")!)
+    await added()
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+  })
+})

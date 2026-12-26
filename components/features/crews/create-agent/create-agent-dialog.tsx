@@ -555,7 +555,9 @@ export function CreateAgentDialog({
         return
       }
       const message = err instanceof UnconfirmedWrite ? err.message : `Could not ${target ? "save" : "create"} agent: ${err instanceof Error ? err.message : String(err)}`
-      toast.error(message)
+      // In the dialog the band above the buttons says it once. On the page the
+      // band may be out of sight of the save bar, so there it is a toast too.
+      if (inline || !(err instanceof UnconfirmedWrite)) toast.error(message)
       setRefusal(message)
     } finally {
       settled()
@@ -1058,12 +1060,12 @@ WORK STYLE: …`}
         </Body>
         </EditorLayout>
 
-        <CreateSurfaceRefusal message={refusal} onDismiss={() => setRefusal(null)} />
+        <CreateSurfaceRefusal message={unseen ?? refusal} onDismiss={unseen ? undefined : () => setRefusal(null)} />
 
         {wizard && <CreateSurfaceFooter
           // The step counter always stays; what blocks Continue / Create sits beside it.
           hint={(() => {
-            const reason = step === NEW_AGENT_STEPS.length - 1 ? unseen ?? validationHint : stepHint
+            const reason = step === NEW_AGENT_STEPS.length - 1 ? validationHint : stepHint
             return (
               <>
                 <span data-testid="new-agent-step">Step {step + 1} of {NEW_AGENT_STEPS.length}</span>

@@ -323,11 +323,8 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 	}
 	var title string
 	_ = m.human.pages.db.QueryRowContext(ctx, `SELECT name FROM pages WHERE id=? AND workspace_id=?`, e.grant.Scope.ArtifactID, e.grant.Scope.WorkspaceID).Scan(&title)
-	format := "xlsx"
-	if strings.HasSuffix(strings.ToLower(title), ".xlsm") {
-		format = "xlsm"
-	}
-	write := !e.chat.viaAgentFiles && m.gridCraftMCPWriteAllowed(ctx, nil, a) && m.directMandate(ctx, e) == nil && m.chatRunWritable(ctx, e)
+	format := sheetFormat(title)
+	write := m.sheetAgentWrites(ctx, e)
 	source := craftagent.SourceAttached
 	if e.chat.shared {
 		source = craftagent.SourceShared
@@ -351,10 +348,8 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 	// their own workspace flag, on top of craft_agent_tools_gridcraft.
 	if m.config.GridCraftMCPStructural != nil && flags.Enabled(ctx, a.WorkspaceID, gridCraftStructuralFlagApp) {
 		adapter.structural = m.config.GridCraftMCPStructural(qualified.profile)
-		if m.config.SheetEdit != nil {
-			adapter.edit = m.config.SheetEdit(qualified.profile)
-		}
 	}
+	adapter.edit = m.sheetEditEngine(ctx, a.WorkspaceID, qualified, format)
 	return svc, b, adapter, nil
 }
 
@@ -472,9 +467,13 @@ func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, doc craftagent.
 		if g.m.sheetMadeHere(ctx, doc.WorkspaceID, doc.PageID) {
 			edit.Description, edit.InputSchema, edit.Next, edit.Whole = sheetedit.Description, json.RawMessage(sheetedit.Schema), gridCraftEditNext, true
 		}
-		if g.editStandsIn(ctx, doc) {
-			for i := range tools {
-				if tools[i].Name == "write_range" {
+		standsIn, offered := g.editStandsIn(ctx, doc), g.m.sheetEditOffered(ctx, g.e, g.qualified, doc.Format)
+		for i := range tools {
+			if tools[i].Name == "write_range" {
+				if offered {
+					tools[i].Description += gridCraftSortNote
+				}
+				if standsIn {
 					tools[i].Description += " Only for values in one range: for values with formats, or in several places, call " + gridCraftEditTool + " once instead."
 				}
 			}

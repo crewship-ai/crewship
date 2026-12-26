@@ -272,6 +272,12 @@ Cleanup attempts all fixture resources even when cancellation, logout or a
 workspace deletion fails. Temporary credential removal runs in `finally`;
 the scenario reports cleanup failures after all attempts.
 
+## Notifications and the save bar
+
+`node e2e/save-bar-toasts.browser.mjs` runs the real save bar, notifications and
+stylesheet in Chromium on desktop and phone sizes and fails when a notification
+covers the bar. It needs no server.
+
 ## Proposal component acceptance
 
 `crewship-heavy node e2e/proposal-card.browser.mjs` bundles the real proposal

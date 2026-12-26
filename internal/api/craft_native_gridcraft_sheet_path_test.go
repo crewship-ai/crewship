@@ -8,6 +8,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/sheetedit"
 )
 
 // The GridCraft path contract names exactly the tools the host accepts, and
@@ -30,6 +31,39 @@ func TestGridCraftSheetPathMatchesTheHostTools(t *testing.T) {
 	}
 }
 
+// An agent asked to sort a list rewrote it with write_range, in the wrong order.
+// Nothing on that route named the sort of edit_workbook: now write_range does,
+// and the search for a sort shows it in the summary.
+func TestGridCraftWriteRangeSendsASortToEditWorkbook(t *testing.T) {
+	engine := []json.RawMessage{
+		json.RawMessage(`{"name":"write_range","description":"Write values.","inputSchema":{"type":"object","properties":{"range":{"type":"string"}}}}`),
+		json.RawMessage(`{"name":"set_cell","description":"Write a cell.","inputSchema":{"type":"object","properties":{"cell":{"type":"string"}}}}`),
+	}
+	seen := false
+	for _, raw := range gridCraftMCPListedTools(engine, true, true) {
+		var tool struct{ Name, Description string }
+		if err := json.Unmarshal(raw, &tool); err != nil {
+			t.Fatal(err)
+		}
+		if tool.Name != "write_range" {
+			if strings.Contains(tool.Description, "Never sort") {
+				t.Errorf("%s: %q", tool.Name, tool.Description)
+			}
+			continue
+		}
+		seen = true
+		if tool.Description != "Write values."+gridCraftSortNote {
+			t.Errorf("write_range: %q", tool.Description)
+		}
+	}
+	if !seen {
+		t.Fatal("write_range is not listed")
+	}
+	if first, _, _ := strings.Cut(sheetedit.InPlaceDescription, "."); !strings.HasPrefix(first, "Sort") {
+		t.Errorf("the summary of edit_workbook hides its sort: %q", first)
+	}
+}
+
 // One GridCraft run end to end: the bridge's choice for one attached Sheet,
 // the instruction it gives, and the tools/list the host serves that run from
 // the engine's catalog, with and without write access.
@@ -49,7 +83,7 @@ func TestGridCraftRunInstructionMatchesItsToolList(t *testing.T) {
 	unconditional, conditional := path.Directions(prompt)
 	for _, writeEnabled := range []bool{false, true} {
 		listed := map[string]json.RawMessage{}
-		for _, raw := range gridCraftMCPListedTools(engine, writeEnabled) {
+		for _, raw := range gridCraftMCPListedTools(engine, writeEnabled, false) {
 			var tool struct{ Name string }
 			_ = json.Unmarshal(raw, &tool)
 			listed[tool.Name] = raw

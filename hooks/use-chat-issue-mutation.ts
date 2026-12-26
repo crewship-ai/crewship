@@ -3,6 +3,7 @@
 import { useCallback, useRef, useState } from "react"
 import { useMutation } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api-fetch"
+import { readAnswer, savedUnseen } from "@/lib/uncertain-write"
 import { randomUUIDv4 } from "@/lib/random-id"
 
 export type CardWriteState = "idle" | "saving" | "saved" | "validation" | "conflict" | "unknown" | "rechecking"
@@ -16,6 +17,10 @@ export function useChatIssueMutation(onChanged: () => void, onUnauthorized: () =
     try { const value = JSON.parse(sessionStorage.getItem(storageKey) ?? "null"); return value?.key && value?.path && value?.body && ["PATCH", "POST"].includes(value.method) ? { ...value, uncertain: true } : null } catch { return null }
   })
   const pending = useRef<Intent | null>(restored)
+  // The submitter can read its own revision immediately, before the next
+  // render or a refresh that might already include someone else's edit.
+  const revision = useRef<number | undefined>(undefined)
+  const savedRevision = useCallback(() => revision.current, [])
   const [savedMethod, setSavedMethod] = useState<Intent["method"]>()
   const persist = useCallback((intent: Intent | null) => {
     if (!storageKey) return
@@ -33,7 +38,12 @@ export function useChatIssueMutation(onChanged: () => void, onUnauthorized: () =
       intent.operationId = response.headers.get("Operation-ID") ?? undefined
       // The change is sent and answered; its record from before stays when this fuller one finds no room.
       try { persist(intent) } catch { /* the receipt is asked for only while this page is open */ }
-      if (response.ok) return "saved" as const
+      if (response.ok) {
+        const answer = await readAnswer<{ revision?: number }>(response)
+        if (!answer) throw savedUnseen()
+        if (intent.method === "PATCH" && Number.isSafeInteger(answer.revision)) revision.current = answer.revision
+        return "saved" as const
+      }
       const body = await response.json().catch(() => null)
       if ([401, 403, 404].includes(response.status)) return "rechecking" as const
       if (response.status === 409) return "conflict" as const
@@ -47,6 +57,7 @@ export function useChatIssueMutation(onChanged: () => void, onUnauthorized: () =
   })
   const execute = useCallback(async (intent: Intent) => {
     if (mutation.isPending) return false
+    revision.current = undefined
     setState("saving"); setMessage("")
     try {
       const result = await mutation.mutateAsync(intent)
@@ -92,5 +103,5 @@ export function useChatIssueMutation(onChanged: () => void, onUnauthorized: () =
     return execute(intent)
   }, [execute, onChanged, onUnauthorized, persist])
   const resolveConflict = useCallback(() => { pending.current = null; persist(null); setState("idle"); onChanged() }, [onChanged, persist])
-  return { state, savedMethod, message, submit, retry, resolveConflict }
+  return { state, savedMethod, savedRevision, message, submit, retry, resolveConflict }
 }
