@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest"
-import { copyToClipboard, writeClipboard } from "../clipboard"
+import { copyToClipboard, legacyCopy, writeClipboard } from "../clipboard"
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); delete (document as unknown as Record<string, unknown>).execCommand })
 const exec = (result: boolean | "throws") => {
@@ -71,4 +71,12 @@ it("rejects a write that copied nothing, so no caller says Copied", async () => 
   await expect(writeClipboard("hello")).resolves.toBeUndefined()
   exec(false)
   await expect(writeClipboard("hello")).rejects.toThrow("clipboard_unavailable")
+})
+
+it("leaves no field with the copied text behind when the browser refuses to focus it", () => {
+  const focus = vi.spyOn(HTMLTextAreaElement.prototype, "focus").mockImplementation(() => { throw new Error("refused") })
+  try {
+    expect(legacyCopy("secret")).toBe(false)
+    expect(document.querySelector("textarea")).toBeNull()
+  } finally { focus.mockRestore() }
 })

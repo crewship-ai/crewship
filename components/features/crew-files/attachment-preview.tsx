@@ -3,7 +3,7 @@ import { useSessionSafe } from "@/hooks/use-auth"
 import { useLongWait } from "@/hooks/use-long-wait"
 
 import { useEffect, useMemo, useState } from "react"
-import { Download, ExternalLink, X } from "lucide-react"
+import { Download, ExternalLink, Maximize2, Minimize2, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { apiFetch } from "@/lib/api-fetch"
@@ -60,6 +60,9 @@ interface ChatAttachmentPreviewProps {
   onClose: () => void
   /** The explicit action that makes the crew's Sheet from a workbook; omitted where it can't be offered. */
   onOpenAsArtifact?: (att: ChatAttachment) => Promise<string | null>
+  /** Set where the panel can take the whole width: the preview then gives the way there and back. */
+  expanded?: boolean
+  onExpandedChange?: (expanded: boolean) => void
   /** Why the file shows here instead of in its Craft application, in one quiet line. */
   notice?: string
 }
@@ -76,7 +79,7 @@ export function ChatAttachmentPreview(props: ChatAttachmentPreviewProps) {
   return <ChatAttachmentPreviewSession key={scope} {...props} />
 }
 
-function ChatAttachmentPreviewSession({ att, workspaceId, agentId, onClose, onOpenAsArtifact, notice }: ChatAttachmentPreviewProps) {
+function ChatAttachmentPreviewSession({ att, workspaceId, agentId, onClose, onOpenAsArtifact, notice, expanded = false, onExpandedChange }: ChatAttachmentPreviewProps) {
   const href = chatAttachmentHref(workspaceId, agentId, att.chatId, att.id)
   const kind = attachmentPreviewKind(att.filename)
   // P1b: a file read here is still the document beside the chat ("this PDF"), its latest version, read only.
@@ -135,6 +138,9 @@ function ChatAttachmentPreviewSession({ att, workspaceId, agentId, onClose, onOp
       <Button asChild size="sm" variant="ghost" className="coarse:min-h-[44px]">
         <AuthenticatedDownload href={href} download={att.filename}><Download className="size-3.5" aria-hidden />Download</AuthenticatedDownload>
       </Button>
+      {onExpandedChange && <Button type="button" size="icon" variant="ghost" aria-pressed={expanded} aria-label={expanded ? "Show chat alongside" : "Expand"} onClick={() => onExpandedChange(!expanded)} className="size-8 coarse:size-[44px]">
+        {expanded ? <Minimize2 className="size-4" aria-hidden /> : <Maximize2 className="size-4" aria-hidden />}
+      </Button>}
       <Button type="button" size="icon" variant="ghost" aria-label="Close preview" onClick={onClose} className="size-8 coarse:size-[44px]"><X className="size-4" aria-hidden /></Button>
     </header>
     {notice && <p role="status" data-testid="chat-attachment-fallback" className="border-b px-3 py-1.5 text-xs text-muted-foreground">{notice}</p>}

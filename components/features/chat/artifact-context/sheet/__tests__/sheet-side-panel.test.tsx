@@ -4,14 +4,15 @@ import { createRef } from "react"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 
 let reportStatus: (status: NativeCraftHostStatus) => void = () => {}
-let editorProps: { toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown } = {}
+let editorProps: { toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown; onAvailability?: (state: string) => void } = {}
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({
-  ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void; toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown }) => { reportStatus = props.onStatus ?? (() => {}); editorProps = props; return <div data-testid="editor" /> },
+  ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void; toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown; onAvailability?: (state: string) => void }) => { reportStatus = props.onStatus ?? (() => {}); editorProps = props; return <div data-testid="editor" /> },
 }))
 vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: { id: "pg_1", name: "Quarterly plan" } }) }))
 const confirmLeave = vi.fn()
 vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: () => confirmLeave() }))
 
+import { navigationAllowed } from "@/hooks/use-navigation-guard"
 import { noteCraftAgentCall } from "@/lib/craft-agent-activity"
 import { SheetSidePanel } from "../sheet-side-panel"
 
@@ -53,6 +54,25 @@ describe("SheetSidePanel", () => {
     expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Conflict$/)
     expect(screen.getByTestId("sheet-panel-state")).toHaveAttribute("data-tone", "warn")
   })
+  // Firefox and Safari: it said "Opening the Sheet…" for as long as the panel stood there.
+  it("does not say it is opening in a browser that can't run the editor", () => {
+    const kept = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "credentialless")!
+    delete (HTMLIFrameElement.prototype as { credentialless?: unknown }).credentialless
+    try {
+      renderPanel()
+      act(() => reportStatus(status({ ready: false, editing: false })))
+      expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Can’t open in this browser$/)
+      expect(screen.getByTestId("sheet-panel-state")).toHaveAttribute("data-quiet", "false")
+      expect(screen.getByTestId("sheet-panel-progress")).toHaveAttribute("data-active", "false")
+      // The body then asks for a retry or for https; another browser would not help.
+      act(() => editorProps.onAvailability?.("error"))
+      expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Access not confirmed$/)
+      act(() => editorProps.onAvailability?.("enabled"))
+      vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) })
+      act(() => reportStatus(status({ ready: false, editing: false })))
+      expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Needs https$/)
+    } finally { vi.unstubAllGlobals(); Object.defineProperty(HTMLIFrameElement.prototype, "credentialless", kept) }
+  })
   // The state says in one sentence what it means, on hover and on keyboard focus.
   it("explains Viewing · version N in one sentence, on keyboard focus", () => {
     renderPanel()
@@ -76,6 +96,27 @@ describe("SheetSidePanel", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close Sheet" })) })
     expect(confirmLeave).not.toHaveBeenCalled()
     expect(onClose).toHaveBeenCalled()
+  })
+
+  // The Sheet keeps what is typed before editing has started: every way out asks the editor first.
+  it.each([true, false])("before editing has started, Close, a link and another document ask the editor first (it can leave: %s)", async leaves => {
+    confirmLeave.mockResolvedValue(false)
+    const prepare = vi.fn(async () => leaves), onClose = vi.fn(), dirtyRef = { current: false }, retry = vi.fn()
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={onClose} dirtyRef={dirtyRef} prepareLeaveRef={{ current: prepare }} realtimeChatId="chat-1" />)
+    act(() => reportStatus(status({ editing: false, starting: true, takesKeys: true })))
+    // Another document: the chat asks this Sheet's leave routine when the ref says so.
+    expect(dirtyRef.current).toBe(true)
+    let left = true
+    act(() => { left = navigationAllowed(retry) })
+    expect(left).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(retry).toHaveBeenCalledTimes(leaves ? 1 : 0)
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(prepare).toHaveBeenCalledTimes(2)
+    expect(onClose).toHaveBeenCalledTimes(leaves ? 1 : 0)
+    expect(confirmLeave).toHaveBeenCalledTimes(leaves ? 0 : 2)
   })
 
   it("asks first when something is unsaved, and keeps the Sheet on a no", async () => {
@@ -168,6 +209,15 @@ describe("SheetSidePanel", () => {
     expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent("Analyst is writing cells Sales!B2:D9…")
     act(() => end())
     expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Viewing · version 3$/)
+  })
+
+  it("stays drawn in a closed panel, so its editor can still save, and takes no focus", () => {
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden drawn expanded={false} onExpandedChange={() => {}} onClose={() => {}} />)
+    const panel = screen.getByTestId("sheet-side-panel")
+    expect(panel.hasAttribute("hidden")).toBe(false)
+    expect(panel).toHaveAttribute("inert"); expect(panel).toHaveAttribute("aria-hidden", "true")
+    expect(panel).not.toBeVisible(); expect(panel.className).toContain("pointer-events-none absolute inset-0")
+    expect(document.activeElement).toBe(document.body)
   })
 
   it("stays mounted but hidden while another pane is shown", () => {

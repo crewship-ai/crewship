@@ -12,13 +12,14 @@ import { FileNeedsEdit } from "./file-needs-edit"
 import { verifyEditorHello } from "@/lib/mooring/channel"
 import { craftApp, craftFileKind } from "@/lib/mooring/craft-apps"
 import { NATIVE_DETECTION_BOUND_MS, NATIVE_REAUTHORIZE_DEADLINE_MS, NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
+import { laterConfirmation, readLimitPassed, RENEW_RETRY_MS, watchReadLimit, type ReadLimit } from "@/lib/mooring/read-limit"
 import { MAX_PROGRESS_DEADLINE_MS, NativeSaveError, type NativeSaveRequest } from "@/lib/mooring/single-editor-save"
 import { createAgentVersionPace } from "./agent-version-pace"
 import { craftActivitySaved, useCraftAgentLabel } from "@/lib/craft-agent-activity"
 import { craftAgentShownNote } from "@/lib/craft-agent-change"
 import type { CraftAgentVersionEvent } from "@/lib/mooring/craft-agent-tools"
 import { createEditorFrame, editorFrameSupported } from "./workbook-editor-host"
-import { nativeCraftFrameURL, type NativeCraftHostStatus, type NativeLeaveOutcome } from "./native-craft-editor-host"
+import { nativeCraftFrameURL, type NativeCraftHostStatus, type NativeLeave, type NativeLeaveOutcome } from "./native-craft-editor-host"
 import { STORAGE_HEADROOM_MESSAGE } from "@/lib/api-error"
 import { useLeaveGuard } from "@/lib/editor-lifecycle/use-leave-guard"
 import { confirmFirstFileSave, confirmStopEditingUnsaved, confirmTakeOverUnsaved } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
@@ -112,6 +113,7 @@ async function contentHash(bytes: Uint8Array): Promise<string> {
   return "sha256:" + Array.from(digest, b => b.toString(16).padStart(2, "0")).join("")
 }
 /** Hands bytes to the person as a file; the name is the app's, so only its last part and safe characters stay. */
+const DOWNLOAD_STOPPED = "Nothing was downloaded, because your access had to be checked again. Try again."
 function downloadFile(name: string, bytes: Uint8Array, mediaType = "application/octet-stream") {
   const url = URL.createObjectURL(new Blob([bytes.slice()], { type: mediaType }))
   const a = document.createElement("a"); a.href = url; a.download = name.replace(/^.*[\\/]/, "").replace(/[\u0000-\u001f:*?"<>|]/g, "_") || "document"; a.click()
@@ -188,7 +190,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
   /** The save and lock state, in the shape Sheet and Word report it. */
   onStatus?: (status: NativeCraftHostStatus) => void
   /** Filled with the leave routine, answering what leaving came to (released, kept…). */
-  leaveRef?: React.MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>
+  leaveRef?: React.MutableRefObject<NativeLeave | null>
   /** Puts the version history in its place, e.g. a drawer tab. Without it the history opens above the editor. */
   placeHistory?: (history: React.ReactNode) => React.ReactNode }) {
   const app = craftApp(applicationId)
@@ -255,10 +257,10 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
   const agentLabel = useCraftAgentLabel(pageId, applicationId, agentSaved, workspaceId, agentChanged)
   const control = React.useRef<{ take: () => void; release: () => void; download: () => void; original: () => void; mine: (file: Uint8Array) => void; present: () => void; endShow: () => void; handOver: () => void; keepEditing: () => void
     versions: (signal: AbortSignal) => ReturnType<NativeDocumentClient["versions"]>; restore: (version: string) => void; downloadVersion: (version: string) => void } | null>(null)
-  const leave = React.useRef<() => Promise<NativeLeaveOutcome>>(async () => ({ state: "left" }))
+  const leave = React.useRef<NativeLeave>(async () => ({ state: "left" }))
   React.useEffect(() => {
     if (!leaveRef) return
-    const ask = () => leave.current()
+    const ask: NativeLeave = (kept, staying) => leave.current(kept, staying)
     leaveRef.current = ask
     return () => { if (leaveRef.current === ask) leaveRef.current = null }
   }, [leaveRef])
@@ -287,9 +289,9 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     const markDirty = (value: boolean) => { unsaved = value; if (!value) { refused = false; setUnsavedFile(undefined) } setDirty(value) }
     const keepUnsaved = () => { refused = true; markDirty(true) }
     // A save or a take-over already on its way finishes before leaving or stopping decides; false when it did not in time.
-    const settled = async () => {
+    const settled = async (staying?: AbortSignal) => {
       const settleBy = Date.now() + LEAVE_SETTLE_MS
-      while (!dead && (saving || taking) && Date.now() < settleBy) await new Promise(resolve => setTimeout(resolve, 100))
+      while (!dead && !staying?.aborted && (saving || taking) && Date.now() < settleBy) await new Promise(resolve => setTimeout(resolve, 100))
       return !saving && !taking
     }
     let stoppingNow = false
@@ -307,8 +309,11 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     // The last proof that the person may read the document. After a cut-off the content stays in view and goes out only
     // so long after it, as in Word and Sheet; an answer that never comes, or says nothing, does not extend that.
     let lastReadAt = Date.now(), hideTimer: ReturnType<typeof setTimeout> | undefined
-    const readConfirmed = (at = Date.now()) => { lastReadAt = Math.max(lastReadAt, at) }
-    const readProven = () => Date.now() < lastReadAt + NATIVE_DETECTION_BOUND_MS
+    // Counted from when the confirming request was sent, never from when its answer arrived.
+    const readConfirmed = (at = client.confirmedAt?.() ?? Date.now()) => { lastReadAt = laterConfirmation(lastReadAt, at); if (covered && readProven()) { covered = false; setCheckingAccess(false) } }
+    const readProven = () => !readLimitPassed(lastReadAt)
+    // The same limit while the connection stands: the content goes unseen until a fresh yes, and the editor stays.
+    let covered = false, limit: ReadLimit | undefined, renew = () => {}, renewRetry: ReturnType<typeof setTimeout> | undefined
     const hideWhenDue = () => {
       clearTimeout(hideTimer)
       if (!cutOff || unclear) return
@@ -318,10 +323,10 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       post({ type: "set-access", requestId: requestId(), readOnly: true })
       checkNow()
     }
-    const mayGiveOut = () => { hideWhenDue(); return !gone && !unclear }
+    const mayGiveOut = () => { hideWhenDue(); limit?.check(); return !gone && !unclear && !covered }
     // Ends the pause between two checks.
     let checkNow = () => {}
-    const onReturn = () => { if (!cutOff || document.visibilityState === "hidden") return; hideWhenDue(); checkNow() }
+    const onReturn = () => { limit?.check(); if (!cutOff || document.visibilityState === "hidden") return; hideWhenDue(); checkNow() }
     window.addEventListener("online", onReturn)
     window.addEventListener("focus", onReturn)
     window.addEventListener("pageshow", onReturn)
@@ -381,7 +386,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       if (dead) { if (access === "retained") giveOut(); return }
       if (!unsaved && !saving && !asking) { stop(reason, hint); return }
       const file = [waiting, saving || asking ? current : undefined].find(f => f?.from === frame)
-      cutOff = dead = true
+      cutOff = dead = true; covered = false
       unclear = access === "unclear" || !readProven()
       keepUnsaved()
       if (file) setUnsavedFile(file.carried === edits ? file.bytes : undefined)
@@ -905,6 +910,25 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         if (admission.applicationId !== applicationId) throw Error("application_mismatch")
         readConfirmed()
         sessionId = admission.sessionId
+        renew = () => {
+          clearTimeout(renewRetry)
+          const asked = Date.now()
+          void client.reauthorize(signal).then(() => {
+            const sent = client.confirmedAt?.() ?? asked
+            readConfirmed(sent)
+            // The answer belonged to a request that was already on its way: ask for this moment too.
+            if (sent < asked && !dead) renew()
+          }).catch(cause => {
+            // Covered or not yet open, it waits for an answer a moment longer: the network may just be waking up.
+            if (!dead && (limit?.asking() || !frame) && cause instanceof NativeMetadataTransportError) { renewRetry = setTimeout(() => { if (!dead) renew() }, RENEW_RETRY_MS); return }
+            end("Editor access was not confirmed.", "", networkFailed(cause) ? "network" : "unclear")
+          })
+        }
+        // From the first yes on, so a slow opening counts too.
+        reauthorize = setInterval(() => renew(), NATIVE_REAUTHORIZE_INTERVAL_MS)
+        limit = watchReadLimit({ confirmedAt: () => lastReadAt, active: () => !dead && !signal.aborted,
+          ask: () => { covered = true; setCheckingAccess(true); closeShow(); renew(); return true },
+          end: () => end("Editor access was not confirmed.", "", "unclear") })
         // Asked together; a refused read is what the person is told, whichever answer comes first.
         const asked = client.lease(signal)
         asked.catch(() => {})
@@ -932,7 +956,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
           }).catch(() => {})
         }).catch(cause => { if (typeof navigator !== "undefined" && navigator.onLine === false) end("Offline · the connection was lost.", "Reload the page when the network is back.", "network")
           else end("The connection was closed.", "Reload the page to continue.", networkFailed(cause) ? "network" : "unclear") })
-        reauthorize = setInterval(() => { const asked = Date.now(); void client.reauthorize(signal).then(() => readConfirmed(asked)).catch(cause => end("Editor access was not confirmed.", "", networkFailed(cause) ? "network" : "unclear")) }, NATIVE_REAUTHORIZE_INTERVAL_MS)
+        limit.check()
         if (!mountFrame()) throw Error("editor_frame")
       } catch (cause) {
         if (!dead && cause instanceof Error && cause.message === "native_private_read_refused") setNeedsEdit(true)
@@ -1055,7 +1079,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         showAsk()
       },
       download: () => {
-        if (!snapshot) return
+        if (!snapshot || !mayGiveOut()) return
         const kind = craftFileKind(app, snapshot.bytes)
         downloadFile(craftDownloadName(nameRef.current, snapshot.fileFormat ?? kind?.extension ?? "bin"), snapshot.bytes, kind?.mediaType)
       },
@@ -1065,16 +1089,23 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", " (my version)"), file, kind?.mediaType)
       },
       original: () => {
+        if (!mayGiveOut()) return
         void client.version("1", signal).then(first => {
           const kind = craftFileKind(app, first.bytes)
-          if (!dead) downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", " (original)"), first.bytes, kind?.mediaType)
+          if (dead) return
+          // The answer may have been on its way since before the computer slept.
+          if (!mayGiveOut()) { setAgentNote(DOWNLOAD_STOPPED); return }
+          downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", " (original)"), first.bytes, kind?.mediaType)
         }).catch(() => { if (!dead) setAgentNote("Version 1 could not be downloaded. Version history may be turned off in this workspace.") })
       },
-      versions: asked => client.versions(asked),
+      versions: asked => client.versions(asked).then(list => { mayGiveOut(); return list }),
       downloadVersion: target => {
+        if (!mayGiveOut()) return
         void client.version(target, signal).then(old => {
           const kind = craftFileKind(app, old.bytes)
-          if (!dead) downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", ` (version ${target})`), old.bytes, kind?.mediaType)
+          if (dead) return
+          if (!mayGiveOut()) { setAgentNote(DOWNLOAD_STOPPED); return }
+          downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", ` (version ${target})`), old.bytes, kind?.mediaType)
         }).catch(() => { if (!dead) setAgentNote(`Version ${target} could not be downloaded. Try again.`) })
       },
       // Brings an old version back as a new one, then opens it. Never over changes the app has not saved.
@@ -1129,14 +1160,17 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     // Back inside Crewship: a save on its way finishes first. Changes the app has not saved keep the editor open,
     // since the app can't be asked to save from here; leaving anyway is the person's choice, and the lease then
     // goes back as the editor unmounts. A clean editor gives the lease back and closes once the server confirmed it.
-    leave.current = async () => {
-      const done = await settled()
+    leave.current = async (kept, staying) => {
+      const done = await settled(staying)
       if (cutOff) return { state: "unsaved", reason: "not-saved-in-app" }
       if (dead) return { state: "left" }
+      // Leaving was given up on while the save went on: the person keeps editing, and the lease.
+      if (staying?.aborted) return { state: "unsaved", reason: "save-unconfirmed" }
       if (!done) return { state: "busy" }
       if (unsaved) return { state: "unsaved", reason: "not-saved-in-app" }
       const generation = lease?.mine ? lease.generation : null
       if (!generation) return { state: "left" }
+      kept?.()
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const view = leaseView(await client.leaseAction("release", { generation }, signal))
@@ -1170,6 +1204,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       window.removeEventListener("pageshow", onReturn)
       document.removeEventListener("visibilitychange", onReturn)
       clearTimeout(hideTimer)
+      clearTimeout(renewRetry)
+      limit?.stop()
       clearTimeout(retakeTimer)
       clearTimeout(swapTimer)
       clearTimeout(drawnTimer)
@@ -1195,7 +1231,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
   if (phase === "failed" && dirty && unsavedFile && !checkingAccess) actions.push({ key: "mine", label: "Download my version", variant: "outline", onClick: () => control.current?.mine(unsavedFile) })
   if (phase === "failed" && (cut || /Reload/.test(error ?? ""))) actions.push({ key: "reload", label: "Reload", variant: "outline", onClick: () => window.location.reload() })
   const history = version && !fatal && !cut ? <NativeCraftVersionHistory embedded={Boolean(placeHistory)} place={placeHistory} refreshKey={`${version}:${unconfirmed}`}
-    load={async signal => control.current?.versions(signal) ?? null} pending={restoring || phase === "saving"}
+    load={async signal => control.current?.versions(signal) ?? null} pending={restoring || phase === "saving"} covered={checkingAccess}
     canRestore={mine && canEdit && !dirty && phase !== "viewing" && phase !== "connecting"}
     restoreHint={dirty ? "Save your changes in the app before you restore a version." : !canEdit ? "You need permission to edit this document to restore a version." : phase === "connecting" ? "You can restore a version when the document is open." : "Choose Edit to restore a version."}
     onRestore={target => control.current?.restore(target)} onDownload={target => control.current?.downloadVersion(target)} /> : null
@@ -1219,9 +1255,9 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       <Button size="sm" variant="ghost" onClick={() => setTransferNote(undefined)}>Dismiss</Button>
     </div>}
     {canEdit && agentNote && !handover && <p role="status" aria-live="polite" data-testid="craft-agent-version-note" className="border-b px-3 py-1.5 text-sm text-muted-foreground">{agentNote}</p>}
-    <CraftStatusBar tone={statusTone(phase, holder)} text={openingShown && phase === "connecting" ? "" : cut ? checkingAccess ? accessCheckText(ended) : connectionEndedText(ended, unsavedFile !== undefined, error) : checking && phase === "saving" ? "Checking the save…" : statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole
+    <CraftStatusBar tone={statusTone(phase, holder)} text={openingShown && phase === "connecting" ? "" : cut ? checkingAccess ? accessCheckText(ended) : connectionEndedText(ended, unsavedFile !== undefined, error) : checkingAccess ? "Checking your access…" : checking && phase === "saving" ? "Checking the save…" : statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole
       className={phase === "failed" ? "[&_[data-slot=craft-status-text]]:whitespace-normal" : undefined}
-      menu={cut ? [] : [{ key: "download", label: dirty ? `Download saved version ${version}, without your unsaved changes` : extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() },
+      menu={cut || checkingAccess ? [] : [{ key: "download", label: dirty ? `Download saved version ${version}, without your unsaved changes` : extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() },
         ...(app?.firstSave && version && version !== "1" ? [{ key: "original", label: "Download the original (version 1)", onSelect: () => control.current?.original() }] : [])]} />
     {history}
     <div ref={stage} data-testid="file-craft-stage" className={presenting ? "fixed inset-0 z-50 flex flex-col bg-black" : "relative flex flex-1 flex-col"}>

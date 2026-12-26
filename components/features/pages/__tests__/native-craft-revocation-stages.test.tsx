@@ -114,11 +114,12 @@ async function editWhileOffline(beforeRetirementWait?:()=>void){
  server.dropStream()
  // Establish the captured-copy state before T0. persist precedes hashing;
  // only this public post-retirement state confirms capture has finished.
- // Stop fake time once the host withdraws the editor, so a deliberately
- // held real hash cannot also trip an unrelated capture deadline.
- for(let elapsed=0;elapsed<NATIVE_REAUTHORIZE_INTERVAL_MS&&contentVisible();elapsed+=250)await advance(250)
+ // An outage is no refusal: the content may stay, read-only, up to the detection bound.
+ // Stop fake time once the host withdraws the draft's offer, the start of retirement,
+ // so a deliberately held real hash cannot also trip an unrelated capture deadline.
+ for(let elapsed=0;elapsed<NATIVE_REAUTHORIZE_INTERVAL_MS&&offered();elapsed+=250)await advance(250)
  beforeRetirementWait?.()
- const captured=()=>screen.getByRole('status').textContent?.includes('Editor disconnected · the captured local copy is kept')===true
+ const captured=()=>screen.getByRole('status').textContent?.includes('Offline · your changes are kept in this browser')===true
  await settle(captured)
  expect(captured(),`offline setup did not finish retirement: ${screen.getByRole('status').textContent}`).toBe(true)
 }
@@ -255,10 +256,10 @@ describe('offline',()=>{
    // missing its public retirement barrier must now settle and be detected.
    await Promise.resolve();await Promise.resolve()
    expect(finished).toBe(false)
-   expect(screen.getByRole('status')).not.toHaveTextContent('Editor disconnected · the captured local copy is kept')
+   expect(screen.getByRole('status')).not.toHaveTextContent('Offline · your changes are kept in this browser')
    release()
    await setup
-   expect(screen.getByRole('status')).toHaveTextContent('Editor disconnected · the captured local copy is kept')
+   expect(screen.getByRole('status')).toHaveTextContent('Offline · your changes are kept in this browser')
   }finally{
    release();hashing.mockRestore()
    await Promise.allSettled([setup])
@@ -728,7 +729,8 @@ describe('a stale proof',()=>{
   expect(contentVisible()).toBe(true);expect(offered()).toBe(true)
   // Read fails again before A lands, so a boolean "readable" guard would pass.
   server.reachable=false;server.dropStream()
-  await advance(30_000)
+  // An outage, not a refusal: hidden by the bound after the last confirmed read.
+  await advance(NATIVE_DETECTION_BOUND_MS)
   expect(contentVisible()).toBe(false)
   await advance(5*60_000)
   expect(journal.revokeRead).not.toHaveBeenCalled();expect(journal.eraseOwnRow).not.toHaveBeenCalled();expect(m.purge).not.toHaveBeenCalled()

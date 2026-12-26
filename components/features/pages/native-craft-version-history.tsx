@@ -29,6 +29,8 @@ export interface NativeCraftVersionHistoryProps {
   /** Why restore is unavailable, shown next to the list when canRestore is false. */
   restoreHint?: string
   pending?: boolean
+  /** The access is being asked about: what is shown goes unseen and takes no input, and comes back as it was. */
+  covered?: boolean
   onRestore?(version: string): void
   /** Gives one saved version to the person as a file. For the file applications, which have no preview of an old version. */
   onDownload?(version: string): void
@@ -72,7 +74,7 @@ type Panel = { kind: "preview" | "compare"; version: string; opener: HTMLElement
  * ever removed. Preview and comparison are read-only and disappear with the
  * list when a reload fails (for example after access is revoked).
  */
-export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, refreshKey, canRestore, restoreHint, pending = false, onRestore, onDownload, embedded = false, place = asIs }: NativeCraftVersionHistoryProps) {
+export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, refreshKey, canRestore, restoreHint, pending = false, covered = false, onRestore, onDownload, embedded = false, place = asIs }: NativeCraftVersionHistoryProps) {
   const [list, setList] = React.useState<NativeVersionList | null>()
   const [failed, setFailed] = React.useState(false)
   const [off, setOff] = React.useState(false)
@@ -87,6 +89,13 @@ export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, r
   const versionLoader = React.useRef(loadVersion)
   versionLoader.current = loadVersion
   const heading = React.useRef<HTMLHeadingElement>(null)
+  const section = React.useRef<HTMLElement>(null)
+  // `inert` drops the focus: whoever read here goes on where they were.
+  React.useLayoutEffect(() => {
+    const focused = document.activeElement
+    if (!covered || !(focused instanceof HTMLElement) || !section.current?.contains(focused)) return
+    return () => { queueMicrotask(() => { if (focused.isConnected && (!document.activeElement || document.activeElement === document.body)) focused.focus() }) }
+  }, [covered])
   const closePanel = React.useCallback(() => {
     setPanel(current => {
       const opener = current?.opener
@@ -143,7 +152,8 @@ export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, r
   const keys = (event: React.KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); closePanel() } }
   const read = panel && loadVersion ? (signal: AbortSignal) => loadVersion(panel.version, signal) : undefined
   const PreviewView = Preview ?? NativeCraftVersionFramePreview
-  return place(<section aria-label="Version history" className={embedded ? "grid content-start gap-1 p-3.5 text-sm" : "border-b px-3 py-2 text-sm"}>
+  // Opacity, not visibility: a hidden preview frame stops rendering (#5060).
+  return place(<section ref={section} aria-label="Version history" inert={covered} aria-hidden={covered || undefined} style={covered ? { opacity: 0 } : undefined} className={embedded ? "grid content-start gap-1 p-3.5 text-sm" : "border-b px-3 py-2 text-sm"}>
     {!embedded && <Button type="button" size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(v => !v)}>
       Version history{list ? ` (${count}${list.truncated ? "+" : ""})` : ""}
     </Button>}

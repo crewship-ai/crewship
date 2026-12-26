@@ -26,13 +26,124 @@ const back = () => {
   return [...window.__crewshipHistoryGuards!].every(guard => guard(new PopStateEvent("popstate")))
 }
 
-it("lets a document with nothing unsaved go at once", () => {
+it("lets a document nobody can type in go at once", () => {
   const leave = vi.fn<LeaveRoutine>()
   opened(leave)
-  act(() => report(clean))
+  act(() => report({ ...clean, editing: false }))
   expect(back()).toBe(true)
   expect(navigationAllowed(vi.fn())).toBe(true)
   expect(leave).not.toHaveBeenCalled()
+})
+
+it("asks an editor that reported nothing yet, and goes without a question when it has nothing new", async () => {
+  const leave = vi.fn<LeaveRoutine>(async () => ({ state: "released" }))
+  opened(leave)
+  act(() => report(clean))
+  const retry = vi.fn()
+  expect(navigationAllowed(retry)).toBe(false)
+  await waitFor(() => expect(retry).toHaveBeenCalledOnce())
+  expect(leave).toHaveBeenCalledOnce()
+  expect(screen.queryByRole("alertdialog")).toBeNull()
+})
+
+it("asks the person when an editor that can be typed in does not answer, and gives the focus back", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    opened(vi.fn<LeaveRoutine>(() => { (document.activeElement as HTMLElement).blur(); return new Promise(() => {}) }))
+    act(() => report(clean))
+    const link = screen.getByRole("link", { name: "Chat" })
+    link.focus()
+    const retry = vi.fn()
+    expect(navigationAllowed(retry)).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(3100) })
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(retry).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(link)
+  } finally { vi.useRealTimers() }
+})
+
+it("does not wait for the edit access once the editor confirmed its save, but does wait for that", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    let kept: (() => void) | undefined
+    opened(vi.fn<LeaveRoutine>(confirmed => { kept = confirmed; return new Promise(() => {}) }))
+    act(() => report(clean))
+    const retry = vi.fn()
+    expect(navigationAllowed(retry)).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    act(() => report({ ...clean, dirty: true, phase: "saving" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000) })
+    expect(retry).not.toHaveBeenCalled()
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    act(() => { report({ ...clean, editing: false }); kept!() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(150) })
+    expect(retry).toHaveBeenCalledOnce()
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+  } finally { vi.useRealTimers() }
+})
+
+it("goes within 200 ms when the editor has nothing to save, although the edit access is slow to go back", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    opened(vi.fn<LeaveRoutine>(kept => { report({ ...clean, editing: false }); kept!(); return new Promise(() => {}) }))
+    act(() => report(clean))
+    const retry = vi.fn()
+    navigationAllowed(retry)
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(retry).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})
+
+it("does not take a locked editor for a saved one: it waits for the read-out, asks once, and a second press does not slip past", async () => {
+  let finish!: (outcome: Awaited<ReturnType<LeaveRoutine>>) => void
+  opened(vi.fn<LeaveRoutine>(() => new Promise(resolve => { finish = resolve })))
+  act(() => report(clean))
+  const retry = vi.fn(), second = vi.fn()
+  act(() => { expect(navigationAllowed(retry)).toBe(false) })
+  // The edit access is lost meanwhile, and the last key has not been reported.
+  act(() => report({ ...clean, editing: false, holderIsMe: false }))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)) })
+  expect(retry).not.toHaveBeenCalled()
+  expect(navigationAllowed(second)).toBe(false)
+  await act(async () => finish({ state: "unsaved", reason: "local-only" }))
+  fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }))
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+  expect(retry).not.toHaveBeenCalled()
+  expect(second).not.toHaveBeenCalled()
+})
+
+it.each([["nothing reported", clean, 3_100], ["a change", { ...clean, dirty: true }, 12_100], ["a save on its way", { ...clean, dirty: true, phase: "saving" }, 90_100]])("tells the routine to stop once it is no longer waited for (%s)", async (_name, status, ms) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    const routine = vi.fn<LeaveRoutine>(() => new Promise(() => {}))
+    opened(routine)
+    act(() => report(status as NativeCraftHostStatus))
+    act(() => { navigationAllowed(vi.fn()) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms - 1_000) })
+    expect(routine.mock.calls[0][1]!.aborted).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_100) })
+    expect(routine.mock.calls[0][1]!.aborted).toBe(true)
+  } finally { vi.useRealTimers() }
+})
+
+it("asks nothing any more once the editor is gone", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    opened(vi.fn<LeaveRoutine>(() => new Promise(() => {})))
+    act(() => report(clean))
+    act(() => { navigationAllowed(vi.fn()) })
+    cleanup()
+    render(<ConfirmHost />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+  } finally { vi.useRealTimers() }
+})
+
+it("holds leaving while an editor that lost its edit access is still read out", () => {
+  opened(vi.fn<LeaveRoutine>(() => new Promise(() => {})))
+  act(() => report({ ...clean, editing: false, holderIsMe: false, retiring: true }))
+  expect(navigationAllowed(vi.fn())).toBe(false)
 })
 
 it.each([["a change not saved yet", { ...clean, dirty: true }], ["a save on its way", { ...clean, phase: "saving" }]])("saves %s before a link leaves, without asking", async (_name, status) => {
@@ -74,4 +185,20 @@ it("stays out of the way where the surface around the editor guards leaving", ()
   opened(vi.fn<LeaveRoutine>(), true)
   act(() => report({ ...clean, dirty: true }))
   expect(back()).toBe(true)
+})
+
+// Last: the confirmation host remembers when it was answered, and this clock runs ahead.
+it.each([["with an unsaved change", { ...clean, dirty: true }, 13_000], ["in the middle of a save", { ...clean, dirty: true, phase: "saving" }, 91_000]])("never keeps the person in an editor that broke down %s: they are asked and can leave", async (_name, status, ms) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] })
+  try {
+    opened(vi.fn<LeaveRoutine>(() => new Promise(() => {})))
+    act(() => report(status as NativeCraftHostStatus))
+    const retry = vi.fn()
+    expect(navigationAllowed(retry)).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    expect(retry).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Leave without saving" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(retry).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
 })

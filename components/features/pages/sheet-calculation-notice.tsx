@@ -7,6 +7,8 @@ import {HintTooltip} from "@/components/ui/hint-tooltip"
 import type {SheetCalculation,SheetCalculationAction} from "@/lib/mooring/sheet-calculation"
 
 const POLL_MS=3000
+/** The pauses before it asks again without an answer: a busy server gets more time each round. */
+const UNANSWERED_MS=[3000,3000,6000,12_000,24_000]
 export interface SheetCalculationSource {
  read(signal:AbortSignal):Promise<SheetCalculation>
  decide(action:SheetCalculationAction,version:string,signal:AbortSignal):Promise<SheetCalculation>
@@ -14,13 +16,17 @@ export interface SheetCalculationSource {
 
 /**
  * Follows the state of a Sheet's formula results. It asks once for every `refreshKey` and again every few
- * seconds while a calculation runs. `onReady` is called when a Sheet that could not be edited now can be.
+ * seconds while a calculation runs. `onReady` is called when a Sheet that could not be edited now can be. `refused`
+ * names a Sheet that was opened only to read and stays so until it is opened again: once its results stand in nobody's
+ * way it is opened anew, once for every version. `stillRefused` when that did not help.
  */
-export function useSheetCalculation({source,active,refreshKey,onReady}:{source:React.RefObject<SheetCalculationSource|null>;active:boolean;refreshKey:string;onReady:(edit:boolean)=>void}){
+export function useSheetCalculation({source,active,refreshKey,refused,onReady}:{source:React.RefObject<SheetCalculationSource|null>;active:boolean;refreshKey:string;refused?:string;onReady:(edit:boolean)=>void}){
  const [state,setState]=React.useState<SheetCalculation>()
- const [busy,setBusy]=React.useState(false),[failed,setFailed]=React.useState(false),[round,setRound]=React.useState(0)
+ const [busy,setBusy]=React.useState(false),[failed,setFailed]=React.useState(false),[round,setRound]=React.useState(0),[unanswered,setUnanswered]=React.useState(false)
  const blocked=React.useRef<SheetCalculation>(undefined),ready=React.useRef(onReady)
  ready.current=onReady
+ const [stillRefused,setStillRefused]=React.useState(false),openedAnew=React.useRef(new Set<string>()),refusal=React.useRef(refused)
+ refusal.current=refused
  // The person chose to edit; the server may first have to prepare the file.
  const wanted=React.useRef(false)
  const take=React.useCallback((next:SheetCalculation,chosen:boolean)=>{
@@ -31,21 +37,39 @@ export function useSheetCalculation({source,active,refreshKey,onReady}:{source:R
   // A file that was only checked is the one on screen: nothing to open again.
   const opened=before&&next.canEdit&&!(before.state==="unchecked"&&before.version===next.version)
   blocked.current=next.canEdit?undefined:next
-  if(opened)ready.current(edit)
+  if(opened){
+   if(refusal.current!==undefined)openedAnew.current.add(`${refusal.current}:${next.version}`)
+   ready.current(edit)
+  }
  },[])
+ // Its right to edit was decided when it was opened, maybe over results that were still missing then.
+ const editable=active&&state?.canEdit?state.version:undefined
+ React.useEffect(()=>{
+  if(refused===undefined||editable===undefined){setStillRefused(false);return}
+  const key=`${refused}:${editable}`
+  if(openedAnew.current.has(key)){setStillRefused(true);return}
+  openedAnew.current.add(key);ready.current(false)
+ },[refused,editable])
  React.useEffect(()=>{
   if(!active)return
   const abort=new AbortController()
-  let timer:ReturnType<typeof setTimeout>|undefined
+  let timer:ReturnType<typeof setTimeout>|undefined,tries=0
+  setUnanswered(false)
   const ask=async()=>{
-   let again=Boolean(blocked.current)
+   let again=false,pause=POLL_MS
    try{
     const next=await source.current?.read(abort.signal)
     if(!next||abort.signal.aborted)return
-    take(next,false)
+    take(next,false);tries=0
     again=(next.state==="pending"||next.state==="unchecked")&&!next.canEdit
-   }catch{/* The next round asks again; a Sheet that is not blocked needs no answer. */}
-   if(again&&!abort.signal.aborted)timer=setTimeout(()=>{void ask()},POLL_MS)
+   }catch{
+    if(abort.signal.aborted)return
+    // Without any answer nobody knows whether the Sheet waits for its results, and one that does would stay read-only.
+    again=Boolean(blocked.current)||tries<UNANSWERED_MS.length
+    pause=UNANSWERED_MS[Math.min(tries++,UNANSWERED_MS.length-1)]
+    if(!again)setUnanswered(true)
+   }
+   if(again&&!abort.signal.aborted)timer=setTimeout(()=>{void ask()},pause)
   }
   void ask()
   return()=>{abort.abort();clearTimeout(timer)}
@@ -62,7 +86,7 @@ export function useSheetCalculation({source,active,refreshKey,onReady}:{source:R
    setBusy(false);setRound(n=>n+1)
   })()
  }
- return {state:active?state:undefined,busy,failed,decide}
+ return {state:active?state:undefined,busy,failed,decide,unanswered:active&&unanswered,stillRefused:active&&stillRefused,ask:()=>setRound(n=>n+1)}
 }
 
 /** Why the Sheet cannot be edited yet, and what the person can do. Nothing once it can be. */
@@ -78,6 +102,15 @@ export function SheetCalculationNotice({state,busy,failed,onDecide,onDownload}:{
    {state.canConfirm&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>onDecide("edit_anyway")}>Edit anyway</Button>}
    {!working&&onDownload&&<Button size="sm" variant="outline" onClick={onDownload}>Download</Button>}
   </div>
+ </div>
+}
+
+/** Why a Sheet that nobody else edits is read-only, and the way to ask again. */
+export function SheetReadOnlyNotice({children,onAsk}:{children:React.ReactNode;onAsk:()=>void}){
+ return <div role="status" data-craft-banner="sheet-read-only" className="flex flex-wrap items-center gap-x-3 gap-y-1 border-y px-3 py-1.5 text-sm">
+  <AlertTriangle aria-hidden className="size-4 shrink-0 text-warn"/>
+  <p className="min-w-0 flex-1 basis-56">{children}</p>
+  <Button size="sm" onClick={onAsk}>Try again</Button>
  </div>
 }
 

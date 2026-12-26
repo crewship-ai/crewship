@@ -17,13 +17,21 @@ import { captureInvitationProof, clearInvitationProof } from "@/lib/invitation-p
 // itself stays in this tab's storage, never in a URL.
 const SIGN_IN_HREF = `/login?redirect=${encodeURIComponent("/join")}`
 
+// The server answers the same for an invitation that ran out, was withdrawn, was used by somebody
+// else or belongs to another address, so the person gets every reason and the two things to try.
+const UNAVAILABLE = "This invitation is unavailable. It may have expired, been withdrawn, or been sent to another address. Check that you’re signed in with the invited address, or ask for a new invitation."
+// No answer, or one that is not the server's own: the invitation may be fine, or even accepted already.
+// Accepting again is safe: the server answers a repeated request from the same person with success
+// until the invitation expires, as long as they are still a member of the workspace.
+const UNCONFIRMED = "We couldn’t confirm the invitation. Check your connection and try again."
+
 export default function JoinPage() {
   const router = useRouter()
   const session = useSessionSafe()
   const [token, setToken] = useState<string | null>(null)
   const [guestConfirmation, setGuestConfirmation] = useState(false)
   const [guestAcknowledged, setGuestAcknowledged] = useState(false)
-  const [failure, setFailure] = useState("This invitation is unavailable. Check the account or ask for a new invitation.")
+  const [failure, setFailure] = useState(UNAVAILABLE)
   const [status, setStatus] = useState<"idle" | "saving" | "signin" | "error" | "retry">("idle")
   const ackId = useId()
   useEffect(() => {
@@ -50,7 +58,7 @@ export default function JoinPage() {
           setStatus("idle")
           return
         }
-        if (typeof body?.error === "string") setFailure(body.error)
+        setFailure(response.status === 404 ? UNAVAILABLE : typeof body?.error === "string" ? body.error : UNCONFIRMED)
         setStatus("error")
         return
       }
@@ -67,6 +75,7 @@ export default function JoinPage() {
       toast.success(`Invitation accepted. You’re in ${workspace.name}.`)
       router.replace("/")
     } catch {
+      setFailure(UNCONFIRMED)
       setStatus("error")
     }
   }

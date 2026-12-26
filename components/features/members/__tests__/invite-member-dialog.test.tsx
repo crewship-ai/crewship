@@ -428,3 +428,13 @@ it("gives a Guest a link with the server's public address", async () => {
     expect(await screen.findByDisplayValue("https://crew.example.com/join#invitation_token=test-token")).toBeInTheDocument()
   } finally { setPublicOrigin("") }
 })
+
+it("does not ask for a Guest's name, which the invitation would drop", () => {
+  cleanup(); apiFetch.mockReset(); apiFetch.mockResolvedValue(jsonResponse([]))
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><InviteMemberDialog workspaceId="ws1" /></QueryClientProvider>); fireEvent.click(screen.getByRole("button", { name: "Add member" }))
+  fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Ada" } })
+  fireEvent.click(screen.getByLabelText("Guest access"))
+  expect(screen.queryByLabelText(/^Name/)).toBeNull()
+  fireEvent.click(screen.getByLabelText("Guest access"))
+  expect(screen.getByLabelText(/^Name/)).toHaveValue("Ada")
+})

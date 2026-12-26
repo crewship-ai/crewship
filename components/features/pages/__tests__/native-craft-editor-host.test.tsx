@@ -5,6 +5,7 @@ import type {NativeDocumentClient} from "@/lib/mooring/native-document-client"
 import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
 import {NativeSaveError,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
 import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeLeaveOutcome} from "../native-craft-editor-host"
+import {mayHoldWork} from "../ask-editor-to-leave"
 import {publishAgentVersion} from "@/lib/mooring/native-agent-version"
 import {noteCraftAgentCall} from "@/lib/craft-agent-activity"
 import {publishCraftAgentVersion,routeCraftAgentStreamEvent} from "@/lib/mooring/craft-agent-tools"
@@ -765,6 +766,16 @@ describe('native Word host authority and persistence',()=>{
  })
 
  it('is default-off and never admits or mounts an editor',()=>{render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human"/>);expect(m.createClient).not.toHaveBeenCalled();expect(document.querySelector('iframe')).toBeNull()})
+ it('says to click in the text when the focus came back to Word from the page, and never on the way in',async()=>{
+  mount();await ready();await acquire()
+  const note=()=>document.querySelector('[data-craft-banner="click-to-type"]'),frame=document.querySelector('iframe')!
+  act(()=>frame.focus());expect(note()).toHaveTextContent('')
+  act(()=>screen.getByRole('button',{name:/^Stop editing$/}).focus());expect(note()).toHaveTextContent('')
+  act(()=>frame.focus());expect(note()).toHaveTextContent('Click or tap in the text to continue typing.');expect(document.activeElement).toBe(frame)
+  // Leaving the frame again, and coming back, says it again.
+  act(()=>screen.getByRole('button',{name:/^Stop editing$/}).focus());expect(note()).toHaveTextContent('')
+  act(()=>frame.focus());fireEvent.click(screen.getByRole('button',{name:'Dismiss'}));expect(note()).toHaveTextContent('')
+ })
  it('opens one shared human session, boots an isolated read-only Word frame and never auto-acquires',async()=>{mount();await ready();expect(client.open).toHaveBeenCalledOnce();expect(m.createClient).toHaveBeenCalledOnce();expect(client.leaseAction).not.toHaveBeenCalled();expect(portOptions[0].requireAccessProtocol).toBe(true);expect(portOptions[0].applicationId).toBe('wordcraft');expect(document.querySelector('iframe')).toHaveAttribute('sandbox','allow-scripts');expect(document.querySelector('iframe')).toHaveAttribute('credentialless');expect(document.querySelector('iframe')?.src).toContain('readonly=1');expect(journal.persist).not.toHaveBeenCalled();expect(client.save).not.toHaveBeenCalled()})
  it('delegates only clipboard writes to the opaque native frame',async()=>{mount();await ready();const frame=document.querySelector('iframe');expect(frame).toHaveAttribute('allow','clipboard-write *');expect(frame).toHaveAttribute('sandbox','allow-scripts');expect(frame).toHaveAttribute('credentialless');expect(frame).toHaveAttribute('referrerpolicy','no-referrer')})
  it('downloads an editor export as a copy without confirming a server save',async()=>{
@@ -2700,6 +2711,61 @@ describe('leaving the editor gives the lease back only after a confirmed save',(
   expect(document.querySelector('[data-save-phase]')?.getAttribute('data-save-phase')).toBe('draft')
  },10000)
  const mountWithOutcome=()=>{const ref:{current:null|(()=>Promise<NativeLeaveOutcome>)}={current:null};const view=render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref} />);return {ref,view}}
+ it('leaving reads the last key out of the editor and saves it, although the editor reported no change',async()=>{
+  const {ref}=mountWithOutcome();await ready();await acquire()
+  ports.at(-1)!.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":[2]}'),editorRevision:'typed',documentId:'doc',nativeState:'revision:typed'})
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(client.save).toHaveBeenCalledOnce()
+  expect(new TextDecoder().decode((client.save.mock.calls[0][0] as NativeSaveRequest).bytes)).toBe('{"body":[2]}')
+  expect(outcome).toEqual({state:'released'})
+ },10000)
+ it.each(['before','after'] as const)('a last key not reported when the edit access is lost %s leaving: never left silently, however long the read-out takes',async(when)=>{
+  rigNativeState='revision:opened'
+  let guarded=false
+  const seen:string[]=[]
+  const ref:{current:null|((kept?:()=>void)=>Promise<NativeLeaveOutcome>)}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref} onStatus={status=>{guarded=mayHoldWork(status);seen.push(`${status.editing}/${status.dirty}/${status.retiring===true}`)}} />)
+  await ready();await acquire()
+  const readOut=deferred<unknown>()
+  ports.at(-1)!.snapshot.mockImplementation(()=>readOut.promise as never)
+  const lose=()=>act(async()=>{stream?.('lease',{...ownedLease,mine:false,can_write:false})})
+  const kept=vi.fn();let outcome:NativeLeaveOutcome|undefined
+  const leave=()=>act(async()=>{void ref.current!(kept).then(value=>{outcome=value})})
+  if(when==='before'){await lose();expect(guarded,seen.join(' ')).toBe(true);await leave()}
+  else{await leave();await lose()}
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,300))})
+  expect(guarded,seen.join(' ')).toBe(true)
+  expect(kept).not.toHaveBeenCalled();expect(outcome).toBeUndefined()
+  await act(async()=>{readOut.resolve({bytes:new TextEncoder().encode('{"body":[2]}'),editorRevision:'typed',documentId:'doc',nativeState:'revision:typed'})})
+  await waitFor(()=>expect(outcome).toBeDefined(),{timeout:5000})
+  expect(outcome).toMatchObject({state:'unsaved'})
+  expect(kept).not.toHaveBeenCalled()
+ },15000)
+ it('says nothing can be lost once the save is confirmed, before the edit access is back',async()=>{
+  const {ref}=mountWithOutcome();await ready();await acquire()
+  const released=deferred<unknown>()
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release'){await released.promise;client.lease.mockResolvedValue(emptyLease)}return emptyLease})
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  const order:string[]=[]
+  client.save.mockImplementation(async(r:NativeSaveRequest)=>{order.push('save');return receipt(r)})
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{void (ref.current as unknown as (kept:()=>void)=>Promise<NativeLeaveOutcome>)(()=>order.push('kept')).then(value=>{outcome=value})})
+  await waitFor(()=>expect(order).toEqual(['save','kept']))
+  expect(outcome).toBeUndefined()
+  await act(async()=>released.resolve(undefined))
+  await waitFor(()=>expect(outcome).toEqual({state:'released'}))
+ },10000)
+ it('leaving an editor with nothing new saves nothing',async()=>{
+  rigNativeState='revision:opened'
+  const {ref}=mountWithOutcome();await ready();await acquire()
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(outcome).toEqual({state:'released'})
+  expect(client.save).not.toHaveBeenCalled()
+ },10000)
  it('S5: a confirmed save whose release fails is retried once, then left to a keepalive release and the lease expiry',async()=>{
   const releaseOnExit=vi.fn(()=>true);Object.assign(client,{releaseOnExit})
   const {ref,view}=mountWithOutcome();await ready();await acquire()
@@ -2818,5 +2884,38 @@ describe('the lease held by the person\'s own editor that ended',()=>{
   attempt()
   expect(await screen.findByText(/another tab/,{selector:'[data-take-over-notice] *'})).toBeInTheDocument()
   expect(acquires()).toBe(0)
+ })
+})
+
+describe.each(['wordcraft','gridcraft'] as const)('the person stays because leaving took too long (%s)',applicationId=>{
+ async function opened(){
+  client.open.mockResolvedValue({sessionId:'private-session',applicationId});const base=await client.read();client.read.mockResolvedValue({...base,applicationId})
+  client.leaseAction.mockImplementation(async(action:string)=>{const next=action==='acquire'?ownedLease:emptyLease;client.lease.mockResolvedValue(next);return next})
+  const ref:{current:null|((kept?:()=>void,staying?:AbortSignal)=>Promise<NativeLeaveOutcome>)}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref}/>);await ready();await acquire()
+  return ref
+ }
+ const locked=()=>ports.at(-1)!.setReadOnly.mock.calls.at(-1)?.[0]===true
+ const inert=()=>document.querySelector('iframe')!.hasAttribute('inert')
+ it('a slow save: typing goes on at once, the save that lands later locks nothing, and leaving again works',async()=>{
+  const ref=await opened(),slow=deferred<ReturnType<typeof receipt>>(),staying=new AbortController()
+  client.save.mockImplementationOnce(()=>slow.promise)
+  act(()=>portOptions.at(-1)!.onChanged('r2','doc'))
+  let outcome:NativeLeaveOutcome|undefined
+  const leaving=ref.current!(undefined,staying.signal).then(o=>{outcome=o})
+  await waitFor(()=>expect(client.save).toHaveBeenCalledOnce());expect(inert()).toBe(true)
+  act(()=>staying.abort());expect(inert()).toBe(false)
+  await act(async()=>{slow.resolve(receipt(client.save.mock.calls[0][0]));await leaving})
+  expect(outcome).toMatchObject({state:'unsaved'});expect(locked()).toBe(false);expect(inert()).toBe(false)
+  expect(client.leaseAction).not.toHaveBeenCalledWith('release',expect.anything(),expect.anything())
+  expect(await act(async()=>ref.current!())).toEqual({state:'released'});expect(locked()).toBe(true)
+ })
+ it('a slow read of a document without a change: it can still be edited',async()=>{
+  const ref=await opened(),staying=new AbortController(),port=ports.at(-1)!,gate=deferred<void>(),answer=port.snapshot.getMockImplementation()!
+  port.snapshot.mockImplementationOnce(async(...args:unknown[])=>{await gate.promise;return (answer as (...a:unknown[])=>unknown)(...args) as never})
+  const leaving=ref.current!(undefined,staying.signal);await waitFor(()=>expect(inert()).toBe(true))
+  act(()=>staying.abort());expect(inert()).toBe(false)
+  await act(async()=>{gate.resolve();await leaving})
+  expect(locked()).toBe(false);expect(inert()).toBe(false)
  })
 })

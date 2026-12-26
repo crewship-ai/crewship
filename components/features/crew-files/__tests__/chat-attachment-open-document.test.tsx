@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { noteCraftAgentCall } from "@/lib/craft-agent-activity"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
@@ -15,6 +15,7 @@ vi.mock("@/components/features/artifacts-library/native-editor", () => ({
 vi.mock("../readable-document", () => ({ hasReadableView: () => m.reading, ReadableDocument: (p: { onVersion(v?: string): void }) => { m.onVersion = p.onVersion; return null } }))
 
 import { ChatAttachmentOpen } from "../chat-attachment-open"
+import { openChatDocument } from "@/lib/crew-files/chat-document"
 import { currentOpenDocument, resetOpenDocumentsForTest, withOpenDocument } from "@/components/features/chat/artifact-context/open-document"
 
 const file = (filename: string) => ({ id: "att-1", chatId: "chat-1", filename, size: 10, contentType: "application/octet-stream", createdAt: "2026-12-17T10:00:00Z", storage: "blob", path: "" })
@@ -73,5 +74,23 @@ describe("a chat file opened from Files is the open document (P1b)", () => {
     // Too large to preview: nothing is fetched, the file is still reported.
     render(<ChatAttachmentOpen att={{ ...file("notes.txt"), size: 1 << 30 }} workspaceId="w" agentId="a" onClose={() => {}} />)
     expect(currentOpenDocument("chat-1")).toEqual({ attachment_id: "att-1", view: "viewing" })
+  })
+
+  it.each(["Brief.docx", "Sales.xlsx"])("shows %s as a preview at once in a browser that can't run its editor, and makes no document", async name => {
+    const kept = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "credentialless")!
+    delete (HTMLIFrameElement.prototype as { credentialless?: unknown }).credentialless
+    vi.mocked(openChatDocument).mockClear()
+    try {
+      const onExpandedChange = vi.fn()
+      // Too large to preview, so nothing of the file is fetched here.
+      render(<ChatAttachmentOpen att={{ ...file(name), size: 1 << 30 }} workspaceId="w" agentId="a" onClose={() => {}} expanded onExpandedChange={onExpandedChange} />)
+      expect(screen.getByText(/opens in Chrome or Edge on a computer — showing a preview you can download/)).toBeInTheDocument()
+      expect(screen.queryByTestId("native-editor")).toBeNull()
+      await act(async () => {})
+      expect(openChatDocument).not.toHaveBeenCalled()
+      // A phone opens it over the whole screen, so the preview has the way back to the chat.
+      fireEvent.click(screen.getByRole("button", { name: "Show chat alongside" }))
+      expect(onExpandedChange).toHaveBeenCalledWith(false)
+    } finally { Object.defineProperty(HTMLIFrameElement.prototype, "credentialless", kept) }
   })
 })

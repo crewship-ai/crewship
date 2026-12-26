@@ -34,6 +34,21 @@ describe("ConfirmHost", () => {
     await expect(no).resolves.toBe(false)
   })
 
+  it("gives the keyboard back to where it was, unless something else took it", async () => {
+    render(<><textarea aria-label="Document" /><input aria-label="Elsewhere" /><ConfirmHost /></>)
+    const field = screen.getByLabelText("Document"), elsewhere = screen.getByLabelText("Elsewhere")
+    field.focus()
+    act(() => { void askConfirm({ title: "Leave?", confirmLabel: "Leave", cancelLabel: "Keep editing" }) })
+    fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }))
+    await waitFor(() => expect(document.activeElement).toBe(field))
+
+    act(() => { void askConfirm({ title: "Leave?", confirmLabel: "Leave", cancelLabel: "Keep editing" }).then(() => elsewhere.focus()) })
+    fireEvent.click(await screen.findByRole("button", { name: "Leave" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+    expect(document.activeElement).toBe(elsewhere)
+  })
+
   /** Asks and keeps what was answered. */
   function ask(title: string, more: Partial<Parameters<typeof askConfirm>[0]> = {}) {
     const asked = { answer: undefined as boolean | undefined }

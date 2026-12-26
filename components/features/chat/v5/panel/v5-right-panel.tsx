@@ -1,12 +1,12 @@
 "use client"
 
-import { DocumentOnScreen } from "../../artifact-context/open-document"
+import { DocumentOnScreen, KeepDrawn } from "../../artifact-context/open-document"
 import { FileWorkspace } from "../../files/file-workspace"
 import { useSheetPanel } from "../../artifact-context/sheet/sheet-panel-context"
 import { isWorkbookName } from "../../artifact-context/sheet/workbook-file"
 import { opensAsChatDocument } from "@/lib/crew-files/chat-document"
 import dynamic from "next/dynamic"
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react"
 import { Activity, Brain, Folder, LayoutGrid, X, type LucideIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -66,6 +66,15 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   const documentVisible = Boolean(openDocument && openDocument.visible !== false)
   const showsFile = !!file && !!workspaceId && activeTab === "files" && !documentVisible
   const closeFile = () => setFilePreview(null)
+  // How many live editors each host holds. Only they have to stay drawn; a preview, a picture or a text is hidden.
+  const [editors, setEditors] = useState({ document: 0, file: 0 })
+  const keepDrawn = useMemo(() => {
+    const keeper = (slot: "document" | "file") => () => {
+      setEditors(now => ({ ...now, [slot]: now[slot] + 1 }))
+      return () => setEditors(now => ({ ...now, [slot]: now[slot] - 1 }))
+    }
+    return { document: keeper("document"), file: keeper("file") }
+  }, [])
   // The previewed file keeps its own host, so another tab or a document over it only hides it.
   const fileDoc: V5PanelDocument | null = file && workspaceId ? {
     id: JSON.stringify(["file", file.crewId, file.path]),
@@ -83,8 +92,8 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   const doc: V5PanelDocument | null = showsFile ? fileDoc : openDocument ?? null
   const docShown = Boolean(doc && doc.visible !== false && DOCUMENT_TABS.includes(activeTab))
   const docOnScreen = open && docShown
-  // A phone too: there Expand makes the sheet as tall as the screen. A tablet has no wider panel to offer.
-  const maximized = Boolean(doc?.maximized) && docOnScreen && layout !== "tablet"
+  // On a phone Expand makes the sheet as tall as the screen; on a tablet and a desktop the panel covers the whole row.
+  const maximized = Boolean(doc?.maximized) && docOnScreen
   const rowWidth = () => asideRef.current?.parentElement?.getBoundingClientRect().width ?? 0
   const width = drag ? Math.max(V5_PANEL_CLOSE_BELOW, drag.width) : clampV5PanelWidth(savedWidth, rowWidth())
   const title = V5_PANEL_TAB_LABELS[activeTab]
@@ -92,8 +101,8 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   // A maximised document that is no longer on screen gives the thread its room back.
   const unmaximize = doc?.onMaximizedChange
   useEffect(() => {
-    if (doc?.maximized && (!docOnScreen || layout === "tablet")) unmaximize?.(false)
-  }, [doc?.maximized, docOnScreen, layout, unmaximize])
+    if (doc?.maximized && !docOnScreen) unmaximize?.(false)
+  }, [doc?.maximized, docOnScreen, unmaximize])
 
   // Maximised, the panel lies over the whole row: what is under it is out of reach for the keyboard too.
   useEffect(() => {
@@ -214,7 +223,11 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
     else commit(final)
   }
 
-  const asideStyle: CSSProperties | undefined = layout === "desktop" && !maximized ? { width } : undefined
+  // A document's editor works only while the browser draws it: with the panel closed it still has to save what was
+  // typed. So a panel with an editor then stays in place unseen, out of the layout and out of reach, instead of being
+  // taken away. Without one it is hidden like anything else.
+  const unseen = !open && (Boolean(openDocument) && editors.document > 0 || Boolean(fileDoc) && editors.file > 0)
+  const asideStyle: CSSProperties | undefined = unseen ? { ...(layout === "desktop" ? { width } : {}), opacity: 0 } : layout === "desktop" && !maximized ? { width } : undefined
   const closing = Boolean(drag && drag.width < V5_PANEL_CLOSE_BELOW)
 
   return <>
@@ -231,8 +244,8 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
       <span aria-hidden className="absolute h-9 w-1 rounded-full bg-primary opacity-0 transition-opacity coarse:opacity-100 group-hover:opacity-100 group-focus-visible:opacity-100" />
     </div>
     <aside ref={asideRef} id={V5_PANEL_ID} data-v5-panel-part="" data-testid="v5-right-panel" data-layout={layout} data-maximized={maximized || undefined}
-      aria-label={docOnScreen && doc ? doc.title : `${title} panel`} hidden={!open} style={asideStyle} onKeyDown={onPanelKeyDown}
-      className={cn("flex min-h-0 flex-col bg-sidebar text-foreground", panelPlacement(layout, maximized, docShown), closing && "opacity-60")}>
+      aria-label={docOnScreen && doc ? doc.title : `${title} panel`} hidden={!open && !unseen} inert={unseen} aria-hidden={unseen || undefined} data-unseen={unseen || undefined} style={asideStyle} onKeyDown={onPanelKeyDown}
+      className={cn("flex min-h-0 flex-col bg-sidebar text-foreground", unseen ? unseenPlacement(layout) : panelPlacement(layout, maximized, docShown), closing && "opacity-60")}>
       <PanelHeader layout={layout} title={title} activeTab={activeTab} runActive={runActive} onSelect={tab => { if (tab !== activeTab) onTabChange(tab) }} onClose={closePanel} closeRef={closeRef} />
       <div className="relative flex min-h-0 flex-1 flex-col">
         {(!docShown || showsFile) && <div hidden={showsFile} className="min-h-0 flex-1 overflow-y-auto" data-testid={`v5-tab-${activeTab}`}>
@@ -244,12 +257,16 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
               onPreviewAttachment={(att, _crewId, opener) => { setFilePreview(null); onOpenAttachment?.(att, opener) }} />}
         </div>}
         {/* A hidden file is no document of the panel: it holds nothing back and closes only by its own button. */}
-        {[{ slot: "document", shown: openDocument, current: !showsFile }, { slot: "file", shown: fileDoc, current: showsFile }].map(({ slot, shown, current }) => shown &&
-          <section key={slot} data-v5-document-host={slot === "document" || current ? "" : undefined} data-v5-file-host={slot === "file" ? "" : undefined} data-testid={current ? "v5-document-host" : `v5-kept-${slot}`}
-            aria-label={shown.title} hidden={!current || !docShown}
-            className="flex min-h-0 flex-1 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1">
-            <DocumentOnScreen.Provider value={current && docOnScreen}>{shown.content}</DocumentOnScreen.Provider>
-          </section>)}
+        {([{ slot: "document", shown: openDocument, current: !showsFile }, { slot: "file", shown: fileDoc, current: showsFile }] as const).map(({ slot, shown, current }) => {
+          if (!shown) return null
+          const away = !current || !docShown, drawn = away && editors[slot] > 0
+          return <section key={slot} data-v5-document-host={slot === "document" || current ? "" : undefined} data-v5-file-host={slot === "file" ? "" : undefined} data-testid={current ? "v5-document-host" : `v5-kept-${slot}`}
+            aria-label={shown.title} hidden={away && !drawn} inert={drawn} aria-hidden={drawn || undefined} data-unseen={drawn || undefined} style={drawn ? { opacity: 0 } : undefined}
+            // Under another tab or a file an editor stays drawn for the same reason, unseen and out of reach.
+            className={cn(drawn ? "pointer-events-none absolute inset-0" : "flex-1", "flex min-h-0 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1")}>
+            <KeepDrawn.Provider value={keepDrawn[slot]}><DocumentOnScreen.Provider value={current && docOnScreen}>{shown.content}</DocumentOnScreen.Provider></KeepDrawn.Provider>
+          </section>
+        })}
       </div>
     </aside>
     <nav data-v5-panel-part="" data-testid="v5-rail" aria-label="Side panel" hidden={!railShown}
@@ -275,10 +292,17 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   </>
 }
 
+/** The same size as when it is open, so nothing in the document moves; never outside the window, where it is not drawn. */
+function unseenPlacement(layout: V5PanelLayout): string {
+  return cn("pointer-events-none -z-10", layout === "phone" ? "fixed inset-x-0 bottom-0 h-[min(85dvh,calc(100dvh-3rem))]" : "absolute inset-y-0 right-12",
+    layout === "tablet" && "w-[min(640px,92%)]", layout === "desktop" && "max-w-[calc(100%-3rem)]")
+}
+
 function panelPlacement(layout: V5PanelLayout, maximized: boolean, docShown: boolean): string {
   // On a phone the sheet stands on the on-screen keyboard, not behind it (--keyboard-inset, layout/phone-keyboard).
   if (layout === "phone") return cn("fixed inset-x-0 bottom-[var(--keyboard-inset,0px)] z-50 border-t shadow-xl motion-safe:animate-in motion-safe:slide-in-from-bottom-4",
     maximized ? "h-[calc(100dvh-var(--keyboard-inset,0px))] pt-[env(safe-area-inset-top)]" : "h-[min(85dvh,calc(100dvh-3rem-var(--keyboard-inset,0px)))] rounded-t-xl")
+  if (layout === "tablet" && maximized) return "absolute inset-0 z-50 w-auto"
   if (layout === "tablet") return cn("absolute inset-y-0 right-12 z-50 border-l shadow-xl motion-safe:animate-in motion-safe:slide-in-from-right-4", docShown ? "w-[min(640px,92%)]" : "w-[min(440px,88%)]")
   if (maximized) return "absolute inset-0 z-30 w-auto border-l"
   return "relative shrink-0 border-l min-w-[300px] max-w-[calc(100%-380px)]"

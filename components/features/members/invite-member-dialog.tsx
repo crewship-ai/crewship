@@ -341,7 +341,8 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
                 required
               />
             </div>
-            <div className="space-y-2">
+            {/* An invitation carries no name: a Guest types their own when they join. */}
+            {!guest && <div className="space-y-2">
               <Label htmlFor="invite-name">
                 Name <span className="text-muted-foreground font-normal">(optional)</span>
               </Label>
@@ -354,7 +355,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
               <p className="text-[11px] text-muted-foreground">
                 They can change this later. Without it the roster shows their email.
               </p>
-            </div>
+            </div>}
             <fieldset className="space-y-2">
               <legend className="mb-2 text-sm font-medium">Role <span className="font-normal text-muted-foreground">· what they manage</span></legend>
               <div role="radiogroup" aria-label="Role" className="space-y-1.5">

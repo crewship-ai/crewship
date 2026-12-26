@@ -1,3 +1,4 @@
+import { drawnTimeout } from "./drawn-timeout"
 import { randomUUIDv4 } from "../random-id"
 import type { MergedSheetSave, SheetPresence, SheetRealtimeCapability } from "./sheet-realtime"
 import { verifyEditorHello, transferEditorPort, record, type CapabilityWindow, type WindowEnvelope } from "./channel"
@@ -32,6 +33,8 @@ export interface NativeEditorPortOptions {
   /** Keys typed while the write was being taken over were thrown away; the host tells the person why. */
   onHeldInputDropped?(reason: NativeHeldInputDropped): void
   timeoutMs?: number
+  /** Whether the browser draws the editor now: no deadline runs while it does not. */
+  drawn?(): boolean
 }
 export type NativeEditAttempt = "pointer" | "key"
 export const NATIVE_HELD_INPUT_DROPPED = ["refused", "timeout", "limit", "pointer", "document", "draft"] as const
@@ -154,8 +157,8 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
     if (closed || !port || signal.aborted || !requestID(id) || pending.has(id) || finished.has(id) || pending.size >= 8 || app === "wordcraft" && [...pending.values()].some(value => value.kind === "snapshot")) return Promise.reject(new Error("native_port_unavailable"))
     return new Promise((resolve, reject) => {
       const abort = () => { if (kind === "access") close("native_access_unconfirmed"); else { request.finish(); reject(new Error("native_request_aborted")) } }
-      const timer = setTimeout(() => { if (kind === "access") close("native_access_unconfirmed"); else { request.finish(); reject(new Error("native_request_timeout")) } }, deadline)
-      const request: PendingRPC = { kind, readOnly, resolve, reject, finish() { clearTimeout(timer); signal.removeEventListener("abort", abort); pending.delete(id); rememberFinished(id) } }
+      const cancel = drawnTimeout(() => { if (kind === "access") close("native_access_unconfirmed"); else { request.finish(); reject(new Error("native_request_timeout")) } }, deadline, options.drawn)
+      const request: PendingRPC = { kind, readOnly, resolve, reject, finish() { cancel(); signal.removeEventListener("abort", abort); pending.delete(id); rememberFinished(id) } }
       pending.set(id, request); signal.addEventListener("abort", abort, { once: true })
       if (signal.aborted) { abort(); return }
       if (kind === "execute") post({ type: "gridcraft:execute", requestId: id, ...execute })

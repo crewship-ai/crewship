@@ -16,11 +16,11 @@ export function legacyCopy(text: string): boolean {
   // success. So the text goes inside the dialog, and only a field that kept focus counts.
   const before = document.activeElement instanceof HTMLElement ? document.activeElement : null
   const host = before?.closest('[role="dialog"], [role="alertdialog"]') ?? document.body
-  host.appendChild(ta)
-  ta.focus({ preventScroll: true })
-  ta.select()
-  ta.setSelectionRange(0, text.length)
   try {
+    host.appendChild(ta)
+    ta.focus({ preventScroll: true })
+    ta.select()
+    ta.setSelectionRange(0, text.length)
     return document.activeElement === ta && document.execCommand("copy") === true
   } catch {
     return false

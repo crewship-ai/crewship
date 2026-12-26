@@ -15,8 +15,11 @@ const editorOf = (target: V5AttachmentTarget | null) => target?.craft?.id ?? tar
 /** Whether the document or Sheet in the panel has changes that are not saved yet. */
 export const panelHasUnsavedWork = () => Boolean(window.document.querySelector('[data-v5-document-host] [data-dirty="true"], [data-testid="sheet-panel-state"][data-dirty="true"]'))
 
-/** Whether the document on top itself has changes that are not saved yet; a Sheet it covers stays mounted anyway. */
-export const topDocumentUnsaved = () => Boolean(window.document.querySelector('[data-v5-document-host] [data-testid="chat-attachment-craft"][data-dirty="true"]'))
+/**
+ * Whether the document on top itself may hold changes that are not saved yet: also while it can be typed in, as the
+ * last key may not be reported. A Sheet it covers stays mounted anyway.
+ */
+export const topDocumentUnsaved = () => Boolean(window.document.querySelector('[data-v5-document-host] [data-testid="chat-attachment-craft"]:is([data-dirty="true"], [data-editing="true"])'))
 
 /** Closes the panel's document through the viewer's own Close, so its unsaved-changes check runs. */
 export function closePanelDocument() {

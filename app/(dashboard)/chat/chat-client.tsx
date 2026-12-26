@@ -33,7 +33,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Button } from "@/components/ui/button"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { navigationAllowed } from "@/hooks/use-navigation-guard"
+import { guardNavigation, navigationAllowed } from "@/hooks/use-navigation-guard"
 import { deriveSessionTitle } from "@/lib/chat-title"
 import { composerDraftKey, useComposerStore } from "@/stores/composer-store"
 import { useArtifactStore } from "@/stores/artifact-store"
@@ -219,20 +219,20 @@ function ChatClientBody() {
   const { abilities } = useAbilities()
   const compactRequested = useChatCompactLayout()
   const [isMobile, setCompactLayout] = useState(compactRequested)
-  const latestCompactRequest = useRef(compactRequested)
-  latestCompactRequest.current = compactRequested
+  // A compact window shows the list and the thread as two steps.
+  const [v5Step, setV5Step] = useState<"list" | "thread">("thread")
+  // Nothing is left here, so nobody is asked: the conversation stays mounted at every width. A window
+  // that gets narrow shows what was on screen, not the list a person went back to before it got wide.
   useEffect(() => {
     if (compactRequested === isMobile) return
-    const apply = () => setCompactLayout(latestCompactRequest.current)
-    if (navigationAllowed(apply)) apply()
+    setCompactLayout(compactRequested)
+    if (compactRequested) setV5Step("thread")
   }, [compactRequested, isMobile])
   // The phone top bar takes over the title below md. The compact chat
   // layout starts wider, at 900 px.
   const isPhone = useIsMobile()
   const [agentSlug, setAgentSlug] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
-  // The phone shows the list and the thread as two steps.
-  const [v5Step, setV5Step] = useState<"list" | "thread">("thread")
   useEffect(() => { if (sessionId || humanConversationId) setV5Step("thread") }, [sessionId, humanConversationId])
   // The New chat page (`?new=1`, `?new=1&agent=<slug>`): nothing is created until its Send.
   const [v5NewChat, setV5NewChat] = useState<{ agent: string | null } | null>(null)
@@ -927,7 +927,7 @@ function ChatClientBody() {
     : null
 
   const conversation =
-    unified?.selectedId ? <UnifiedConversationPanel onBack={() => setV5Step("list")} /> : agent && sessionId && handoffPending && !ownSession ? (
+    unified?.selectedId ? <UnifiedConversationPanel onBack={() => guardNavigation(() => setV5Step("list"))} /> : agent && sessionId && handoffPending && !ownSession ? (
       // The panel reads its prompt once, on mount: wait until it is known whose chat this is.
       <div className="h-full p-6">
         <Skeleton className="h-full w-full rounded-xl" />
@@ -972,14 +972,14 @@ function ChatClientBody() {
           onSessionRunning={onSessionRunning}
           onSessionHeld={onSessionHeld}
           recoveryStates
-          onBackToChats={() => {
+          onBackToChats={() => guardNavigation(() => {
             clearRoom?.()
             setSessionId(null)
             setAgentSlug(null)
             setV5Step("list")
             const workspaceParam = new URLSearchParams(window.location.search).get("workspace_id")
             window.history.pushState(chatHistoryState(), "", workspaceParam ? `/chat?${new URLSearchParams({ workspace_id: workspaceParam })}` : "/chat")
-          }}
+          })}
           sessionTitle={activeThread?.title ?? null}
           onSessionRenamed={() => tree.retryThreads()}
           onNewConversation={() => startConversation(agent)}
@@ -1108,7 +1108,13 @@ function ChatClientBody() {
       description={chatSubbarDescription(agents?.length ?? 0, allSessions)}
       compact={isMobile}
       step={!agent && !unified?.selectedId && !newChatPage ? "list" : v5Step}
-      onStepChange={(step) => { setV5Step(step); if (step === "list") setV5NewChat(null) }}
+      onStepChange={(step) => {
+        const show = () => { setV5Step(step); if (step === "list") setV5NewChat(null) }
+        // The list takes the conversation's place, and an open document leaves with it: it is saved first,
+        // and the person is asked only when it cannot be.
+        if (step === "list") guardNavigation(show)
+        else show()
+      }}
       collapsed={leftCollapsed}
       onCollapsedChange={setLeftCollapsed}
       threadTitle={newChatPage ? "New chat" : agent?.name}

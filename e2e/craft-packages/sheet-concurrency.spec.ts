@@ -637,9 +637,15 @@ for (const transition of ["switch chat", "narrow window"] as const) {
         await conversation(title).click({ timeout: 30_000 })
         await expect(page).toHaveURL(new RegExp(`session=${chat}`))
       } else {
+        // The open Sheet stays at every width, in the same editor: nothing of the chat is mounted again.
         await page.setViewportSize({ width: 600, height: 1000 })
-        await expect(panel).toBeHidden()
+        await expect(page.getByTestId("v5-step-thread")).toBeVisible()
+        await expect(panel).toBeVisible()
+        expect(frame.isDetached(), "the editor stays when the window gets narrow").toBe(false)
         await page.setViewportSize(native.VIEWPORT)
+        await expect(page.getByTestId("v5-step-thread")).toHaveCount(0)
+        await expect(panel).toBeVisible()
+        expect(frame.isDetached(), "the editor stays when the window gets wide again").toBe(false)
       }
 
       // The edit made inside the autosave wait is saved, not left behind as a local draft (P2a): leaving the

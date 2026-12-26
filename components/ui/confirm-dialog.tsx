@@ -61,6 +61,8 @@ export interface ConfirmDialogProps {
    * `onConfirm`.
    */
   children?: React.ReactNode
+  /** Where the keyboard goes after the dialog, for one that no trigger opened. */
+  onCloseAutoFocus?: (event: Event) => void
 }
 
 const TONE_ICON: Record<ConsequenceTone, { Icon: React.ComponentType<{ className?: string }>; className: string }> = {
@@ -83,6 +85,7 @@ export function ConfirmDialog({
   onConfirm,
   closeOnly = false,
   confirmDisabled = false,
+  onCloseAutoFocus,
   children,
 }: ConfirmDialogProps) {
   const cancelLabel = cancelLabelProp ?? (closeOnly ? "Close" : "Cancel")
@@ -102,7 +105,7 @@ export function ConfirmDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent data-testid="confirm-dialog">
+      <AlertDialogContent data-testid="confirm-dialog" onCloseAutoFocus={onCloseAutoFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           {description && <AlertDialogDescription>{description}</AlertDialogDescription>}

@@ -138,6 +138,23 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
     expect(ask.confirm).not.toHaveBeenCalled()
   })
 
+  it("Close asks an editor that reported no change: it saves the last key, or the person is asked", async () => {
+    const onClose = vi.fn()
+    renderPanel(vi.fn(), onClose)
+    act(() => m.report(status()))
+    const refused = hostLeave(false)
+    ask.confirm.mockResolvedValue(false)
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close Sheet" })) })
+    await waitFor(() => expect(ask.confirm).toHaveBeenCalledOnce())
+    expect(refused).toHaveBeenCalledOnce()
+    expect(onClose).not.toHaveBeenCalled()
+    const saves = hostLeave(true)
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close Sheet" })) })
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(saves).toHaveBeenCalledOnce()
+    expect(ask.confirm).toHaveBeenCalledOnce()
+  })
+
   it("Close with a change that can't be saved asks Leave without saving or Keep editing", async () => {
     const onClose = vi.fn()
     renderPanel(vi.fn(), onClose)

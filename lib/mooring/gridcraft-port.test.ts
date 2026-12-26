@@ -404,3 +404,19 @@ it("adopts a structural version only from an editor that says it can, and passes
     await expect(wrong).rejects.toThrow()
   } finally { r.adapter.close() }
 })
+
+it("does not take an editor for dead while the browser does not draw it, and locks it once it does", async () => {
+  vi.useFakeTimers()
+  let drawn = false
+  const r = rig({ timeoutMs: 10_000, drawn: () => drawn }); await open(r)
+  const locking = r.adapter.setReadOnly(true, signal())
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(r.options.onError).not.toHaveBeenCalled(); expect(r.port.close).not.toHaveBeenCalled()
+  drawn = true
+  r.receive({ type: "gridcraft:access", requestId: latest(r).requestId, readOnly: true })
+  await expect(locking).resolves.toBe(true)
+  // Drawn, silence means what it did.
+  const again = r.adapter.setReadOnly(true, signal()).catch((error: Error) => error.message)
+  await vi.advanceTimersByTimeAsync(10_100)
+  expect(await again).toBe("native_access_unconfirmed"); expect(r.port.close).toHaveBeenCalled()
+})

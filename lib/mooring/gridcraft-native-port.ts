@@ -53,7 +53,7 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
     return capture
   }
   const inner = createGridcraftPort({
-    bundle: options.bundle, frame: options.frame, createChannel: options.createChannel, timeoutMs: options.timeoutMs,
+    bundle: options.bundle, frame: options.frame, createChannel: options.createChannel, timeoutMs: options.timeoutMs, drawn: options.drawn,
     onChanged(change) {
       dirty = change.dirty; current = revisionOf(change); options.onChanged(current, change.document)
       // Undone back to what is stored: nothing is left to refuse, and no save would come to say so.

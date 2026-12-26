@@ -141,6 +141,7 @@ import { v5PaletteShortcuts } from "./v5/v5-slots"
 import { skillDraftHref } from "@/components/features/skills/skill-draft-handoff"
 import { artifactDraftsOf } from "./v5/panel/artifact-drafts"
 import { useHeldOpen } from "./v5/panel/use-held-open"
+import { useDocumentExpanded } from "./v5/panel/use-document-expanded"
 import { closePanelDocument, panelHasUnsavedWork, topDocumentUnsaved, useTopDocument } from "./v5/panel/use-top-document"
 import { chatAttachmentHref, listChatAttachments, type ChatAttachment } from "@/lib/crew-files/origins"
 import { V5TopDocument } from "./v5/panel/top-document"
@@ -1657,8 +1658,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }), [])
   const verifiedSheetSession = Boolean(workspaceId && sessionId && currentUserId) && verifiedChatReadScope
   const sheetSession = verifiedSheetSession && !isMobile
-  // The parent changes the compact layout only after the open Sheet finishes
-  // capturing, even if the phone media query has already changed.
+  // An open Sheet stays when the window gets narrow, also below the phone
+  // breakpoint: the conversation around it is not mounted again.
   const sheetTarget = verifiedSheetSession && mobilePanel === undefined && sheet?.scope === artifactScope ? sheet : null
   // A phone opens no Sheet beside the chat: a Sheet of this conversation is picked for the next message instead.
   const phoneSheetSession = Boolean(workspaceId && sessionId && currentUserId) && verifiedChatReadScope && isMobile
@@ -2458,7 +2459,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
 
   // Chat v5 (P4): one panel for the tabs and the opened document. The same viewers as today, hosted by V5RightPanel,
   // which keeps them mounted while hidden (P14) and returns focus to the opener without moving the thread (P15).
-  const v5SheetPanel = design === "v5" && sheetTarget && workspaceId ? <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown || !panelVisible} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)} chatFile={sheetTarget.file} agentName={chatAgent?.name || agentName || undefined} agentRunning={isStreaming && sheetRunPage === sheetTarget.pageId}
+  const v5SheetPanel = design === "v5" && sheetTarget && workspaceId ? <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown || !panelVisible} drawn dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)} chatFile={sheetTarget.file} agentName={chatAgent?.name || agentName || undefined} agentRunning={isStreaming && sheetRunPage === sheetTarget.pageId}
     expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClose={() => {
       if (panelKey) useV5PanelMemory.getState().close(panelKey, sheetTarget.pageId)
       offer.forget()
@@ -2502,15 +2503,15 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         src: chatAttachmentHref(workspaceId, agentId, file.chatId, file.id) }, null, true)
     }).catch(() => {})
   }
-  const [topExpanded, setTopExpanded] = useState(false)
-  useEffect(() => { setTopExpanded(false) }, [topDocument])
+  const [topExpanded, setTopExpanded] = useDocumentExpanded(topDocument, isPhone)
   const v5DocumentVisible = !!v5AttachmentShown || viewerOpen || (executionProfile === "trusted" && artifactOpen)
   const v5Document: V5PanelDocument | null = design === "v5" && executionProfile === "trusted" && (v5DocumentVisible || v5SheetPanel) ? {
     id: v5AttachmentShown ? `attachment:${v5AttachmentShown.path}` : projectTarget ? "project" : linkedTarget ? `linked:${linked?.activation}` : documentTarget ? `document:${documentPreview?.activation}` : sheetShown && sheetTarget ? `sheet:${sheetTarget.pageId}` : artifactOpen ? "artifact" : "kept",
     title: v5AttachmentShown ? v5AttachmentShown.name : projectTarget ? "Artifact viewer" : sheetShown ? "Sheet panel" : viewerOpen ? "Saved document panel" : "Artifact",
     visible: v5DocumentVisible,
     maximized: v5AttachmentShown ? topExpanded : viewerOpen ? documentExpanded : artifactFocus,
-    onMaximizedChange: v5AttachmentShown ? setTopExpanded : viewerOpen ? setDocumentExpanded : (value: boolean) => useArtifactStore.getState().setFocus(value),
+    // Hidden on a phone, the document gives no room back to the thread, so it comes back as large as it was.
+    onMaximizedChange: v5AttachmentShown ? (isPhone ? undefined : setTopExpanded) : viewerOpen ? setDocumentExpanded : (value: boolean) => useArtifactStore.getState().setFocus(value),
     opener: v5AttachmentShown ? topOpener : sheetShown ? sheetOpener.current : viewerOpen ? documentOpener.current : null,
     memory: v5AttachmentShown
       ? v5AttachmentShown.page ? { kind: "page", pageId: v5AttachmentShown.page.id }
@@ -2520,13 +2521,14 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       {/* V15: the attachment lies on top; the viewers under it stay mounted in place (P14). */}
       {v5AttachmentShown && <V5TopDocument target={v5AttachmentShown} workspaceId={workspaceId} agentId={agentId} requestCloseRef={requestTopClose} onClose={closeTopDocument} onHandedOver={topDocumentClosed} onStayed={topDocumentStayed}
         expanded={topExpanded} onExpandedChange={setTopExpanded} />}
-      <div className={v5AttachmentShown ? "hidden" : "flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1"}>
+      <div className={v5AttachmentShown || sheetShown || !(viewerOpen || artifactOpen) ? "hidden" : "flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1"}>
         {sheetShown || !viewerOpen ? null : viewerPanel}
-        {v5SheetPanel}
         <div className={viewerOpen || !artifactOpen ? "hidden" : "flex min-h-0 flex-1 flex-col [&>aside]:!w-full [&>aside]:flex-1 [&>aside]:border-l-0"}>
           <ArtifactPane scopeKey={artifactScope} onAskSelection={askArtifactSelection} agentId={agentId} />
         </div>
       </div>
+      {/* Beside them, not inside: a Sheet covered by another document has to stay drawn to save. */}
+      {v5SheetPanel}
     </>,
   } : null
   const v5Region = design === "v5" ? <V5ChatPanelRegion sessionId={sessionId} agentId={agentId} agentName={chatAgent?.name || agentName || "the agent"} crewName={agentMeta?.crew?.name ?? undefined}

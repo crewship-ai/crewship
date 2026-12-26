@@ -56,7 +56,7 @@ Optional, additive: `workspaceId`, `viewerId`, `workHeader` (decisions waiting f
 | Width | Layout |
 |---|---|
 | ≥ 1100 px | desktop: rail 48 px, panel beside the thread, one resize handle |
-| 768–1099 px | tablet: rail 48 px, panel over the thread beside the rail with a scrim, outside click and Escape close |
+| 768–1099 px | tablet: rail 48 px, panel over the thread beside the rail with a scrim, outside click and Escape close. An expanded document covers the thread and the rail until “Show chat alongside” |
 | < 768 px | phone: bottom sheet, fixed height `min(85dvh, 100dvh − 3rem)`, grab handle (marker only, no drag; owner decision), tabs as chips |
 
 The element tree is the same in every layout; only classes change, so an open editor survives desktop → tablet →

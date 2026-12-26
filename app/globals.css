@@ -2057,8 +2057,9 @@ body {
 
   /* Inline text links inside the form still need a tappable box without
      turning into buttons — padding, not min-height, so the line box is
-     unaffected. */
-  .touch-form a {
+     unaffected. A link drawn as a flex box (a button, AuthLink) already
+     has its height, and inline-block would break its centering. */
+  .touch-form a:not(.inline-flex, .flex) {
     display: inline-block;
     padding-block: 6px;
   }

@@ -3,19 +3,22 @@
 import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react"
 import { History } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { useKeepDrawn } from "@/components/features/chat/artifact-context/open-document"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { prepareDocumentEditorCode } from "@/hooks/use-editor-code-ahead"
 import { apiFetch } from "@/lib/api-fetch"
 import { verifyNativeReadLoss } from "@/lib/mooring/native-read-loss"
 import { appOffText, nativeAppOff } from "@/lib/mooring/native-app-off"
-import { NativeCraftEditorHost, type NativeCraftHandBack, type NativeCraftHostStatus, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
+import { NativeCraftEditorHost, type NativeCraftHandBack, type NativeCraftHostStatus, type NativeLeave } from "@/components/features/pages/native-craft-editor-host"
 import type { PlaceLease } from "@/components/features/pages/native-craft-lease-bar"
 import { NativeCraftPreview } from "@/components/features/pages/native-craft-preview"
 import { FileCraftEditorHost } from "@/components/features/pages/file-craft-editor-host"
 import { DocumentLeaveGuard } from "@/components/features/pages/document-leave-guard"
-import { CraftEditorWait, craftEditorWaitState, type CraftEditorWaitState } from "@/components/features/pages/craft-editor-wait"
+import { CraftEditorWait, craftEditorWaitState, WAIT_LONGEST_MS, type CraftEditorWaitState } from "@/components/features/pages/craft-editor-wait"
 import { startEarlyOpen, type EarlyOpen } from "@/components/features/pages/native-early-open"
+import { EditorBrowserNotice } from "./editor-browser-notice"
+import { editorFrameSupported } from "@/components/features/pages/workbook-editor-host"
 import { FileNeedsEdit } from "@/components/features/pages/file-needs-edit"
 import { craftApp, isCraftFileApp } from "@/lib/mooring/craft-apps"
 import { NativeCraftReaderHistory } from "@/components/features/pages/native-craft-reader-history"
@@ -30,6 +33,12 @@ const inHistory = (node: ReactNode, presence?: ReactNode) => <ArtifactDrawerSect
  * the first time the Agent tab opens, never just because the artifact opened.
  */
 const asEditMode = (form: ReactNode, kind?: "note") => kind === "note" ? <ArtifactAgentNote>{form}</ArtifactAgentNote> : <ArtifactAgentMode mode="edit"><OnceAgentOpened>{form}</OnceAgentOpened></ArtifactAgentMode>
+
+/** Beside the open editor of a document: a side panel that is closed over it keeps drawing it. */
+function StaysDrawn() {
+  useKeepDrawn()
+  return null
+}
 
 function OnceAgentOpened({ children }: { children: ReactNode }) {
   const frame = useArtifactFrame()
@@ -85,9 +94,9 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   onSaved?: (version: string) => void
   /** Filled by the host with the way to give the edit access back. */
   handBackRef?: MutableRefObject<(() => Promise<NativeCraftHandBack>) | null>
-  prepareLeaveRef?: MutableRefObject<(() => Promise<boolean>) | null>
+  prepareLeaveRef?: MutableRefObject<NativeLeave<boolean> | null>
   /** Filled by the host with its leave routine, answering what leaving came to (saved, released, kept). */
-  leaveRef?: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>
+  leaveRef?: MutableRefObject<NativeLeave | null>
   /** The server's availability answer (editor, preview, read-only…), and why its editor can't open yet. */
   onAvailability?: (state: NativeAvailability, wait?: CraftEditorWaitState) => void }) {
   const session = useSessionSafe()
@@ -138,7 +147,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
     setAvailability(now => now?.scope === scope && (now.wait || now.stale && readsFirst.current) ? now : { scope, state: "loading" })
     // The document is read meanwhile; only a host that may open it gets it, any other answer drops it.
     // An editor that is still being prepared opens nothing, so nothing is read for its next question.
-    const early = readsFirst.current || waits.current ? undefined : startEarlyOpen({ workspaceId, pageId, chatId: chat.current })
+    const early = readsFirst.current || waits.current || !editorFrameSupported() ? undefined : startEarlyOpen({ workspaceId, pageId, chatId: chat.current })
     const request = `/api/v1/pages/${encodeURIComponent("@" + pageId)}/craft/availability?${new URLSearchParams({ workspace_id: workspaceId })}`
     void apiFetch(request, { signal: abort.signal, cache: "no-store", redirect: "error" }).then(async response => {
       if (!response.ok) throw Error("native_availability_unconfirmed")
@@ -152,7 +161,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
       const wait = craftEditorWaitState(fields)
       const opens = !wait && (state === "enabled" || isCraftFileApp(application) && (state === "readonly" || state === "preview"))
       if (!opens) early?.discard()
-      if (opens && state === "enabled" && (application === "gridcraft" || application === "wordcraft")) {
+      if (opens && state === "enabled" && editorFrameSupported() && (application === "gridcraft" || application === "wordcraft")) {
         prepareDocumentEditorCode(fields.editor_code)
       }
       setAvailability({ scope, state, app: off ?? undefined, application, wait, early: opens ? early : undefined })
@@ -181,6 +190,16 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   const wait = availability?.scope === scope ? availability.wait : undefined
   const reported: NativeAvailability = state === "off" || wait && state === "enabled" ? "readonly" : state
   useEffect(() => { onAvailability?.(reported, wait) }, [reported, wait]) // eslint-disable-line react-hooks/exhaustive-deps -- report each answer once
+  // This browser can't run the Word and Sheet editors, so there is nothing to wait for while one is being prepared.
+  const known = availability?.application ?? application
+  const noEditorHere = (state === "enabled" || state === "preview") && !editorFrameSupported() && (!wait || wait === "preparing" && (known === "wordcraft" || known === "gridcraft"))
+  // Only the download of a Sheet needs the prepared server: ask again quietly until it is.
+  const asksQuietly = noEditorHere && Boolean(wait)
+  useEffect(() => {
+    if (!asksQuietly) return
+    const timer = setTimeout(() => setAttempt(n => n + 1), WAIT_LONGEST_MS)
+    return () => clearTimeout(timer)
+  }, [asksQuietly, answered])
   if (!scope || !humanId) return <>{fallback}</>
   // A file application (PDF, CAD, FigCraft) has its own host: view only without the edit lease. It reports its
   // status and leave routine like Sheet and Word, and its confirmed saves through onSaved itself.
@@ -189,14 +208,20 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   // A saved PDF is read without its editor; the pictures of the other files come from theirs.
   if (fileApp && state === "enabled" && readFirst && (!wait || fileApp === "pdfcraft")) return <>{readFirst}</>
   // With Comment a file opens only after someone gives Edit, whatever state its editor is in.
-  if (wait && !(state === "preview" && isCraftFileApp(application))) return <CraftEditorWait key={scope} state={wait} application={availability?.application ?? application} answered={answered} onAsk={() => setAttempt(n => n + 1)} />
+  if (wait && !noEditorHere && !(state === "preview" && isCraftFileApp(application))) return <CraftEditorWait key={scope} state={wait} application={availability?.application ?? application} answered={answered} onAsk={() => setAttempt(n => n + 1)} />
   // With Comment there is no session to open the file in, and a file has no published preview.
   if (!fileApp && state === "preview" && isCraftFileApp(application)) return <FileNeedsEdit label={craftApp(application)!.label} />
+  // Say so at once, open no editor, and show what can be had here. A reader keeps the history.
+  if (!fileApp && noEditorHere) return <>
+    {state === "preview" && <NativeCraftReaderHistory key={`history:${scope}`} humanId={humanId} workspaceId={workspaceId} pageId={pageId} embedded place={history} />}
+    <EditorBrowserNotice key={scope} workspaceId={workspaceId} pageId={pageId} application={known} mayDownload={state === "enabled" && !wait} revision={revision} onStatus={onStatus} />
+  </>
   // One surface from the click to the drawn document: the hosts open under it and say when they are done.
   const early = availability?.scope === scope ? availability.early : undefined
   const reportOpening = (next: NativeCraftHostStatus) => { setNoted(next.opening === "noted"); if (!next.opening) setOpened(availability) }
   const surface = (host: ReactNode) => <div data-testid={host && !fileApp ? "native-editor" : undefined} className={editorHidden ? "flex flex-col" : "relative flex min-h-[520px] flex-1 flex-col overflow-hidden"}>
     {host}
+    {host && <StaysDrawn />}
     {(state === "loading" || opened !== availability) && !editorHidden && <OpeningSurface key={scope} workspaceId={workspaceId} pageId={pageId} humanId={humanId} preview={!readFirst} text={openingText && !noted} />}
   </div>
   if (state === "loading") return surface(null)

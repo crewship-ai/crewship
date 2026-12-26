@@ -1,3 +1,4 @@
+import { drawnTimeout } from "./drawn-timeout"
 import { randomUUIDv4 } from "../random-id"
 import { readMergedSheetSave, sheetRecord, type MergedSheetSave } from "./sheet-realtime"
 import { compactNativeJson } from "./native-compact"
@@ -122,6 +123,8 @@ export interface SingleEditorSaveOptions {
   format?: NativeFileFormat
   /** Local steps (draft journal, write retirement) and each status poll of an unconfirmed save. */
   timeoutMs?: number
+  /** Whether the browser draws the editor now: only then can it answer the final capture. */
+  drawn?(): boolean
   /** The deadline of one save request. Unset: `timeoutMs` when that is set, a realtime save's 60 s, or
    * {@link publicationDeadlineMs} of the document's size. */
   publicationTimeoutMs?: number
@@ -1113,17 +1116,17 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       let finished = false
       const finish = (captured: boolean) => {
         if (finished) return
-        finished = true; clearTimeout(deadline); lifetime.signal.removeEventListener("abort", abort)
+        finished = true; cancelDeadline(); lifetime.signal.removeEventListener("abort", abort)
         resolve(captured)
       }
       const abort = () => finish(false)
-      const deadline = setTimeout(() => finish(false), timeoutMs)
+      const cancelDeadline = drawnTimeout(() => finish(false), timeoutMs, options.drawn)
       lifetime.signal.addEventListener("abort", abort, { once: true })
       if (lifetime.signal.aborted) { abort(); return }
       // Lost during a hold, the capture from before it is the draft; the buffer is not.
       void (heldEdits !== undefined ? preReturn : save(undefined, undefined, false, true)).then(async () => {
         const captured = active && (heldEdits !== undefined ? keptEdits >= heldEdits : lastPersistedSequence >= sequence)
-        if (captured && !finished) { clearTimeout(deadline); await proveLost(); await retireUntouched(); await retireOwed() }
+        if (captured && !finished) { cancelDeadline(); await proveLost(); await retireUntouched(); await retireOwed() }
         finish(captured)
       }, () => finish(false))
     })
