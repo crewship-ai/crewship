@@ -477,7 +477,7 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_race_partition_workers_and_complete_evidence_are_required(self):
         ci = self.text('ci.yml')
-        for job, indices in [('go-race', '[0, 1, 2]'), ('go-race-backup', '[0, 1]'), ('go-race-api-shards', '[0, 1, 2, 3, 4, 5]'), ('go-race-cli-shards', '[0, 1, 2]')]:
+        for job, indices in [('go-race', '[0, 1, 2]'), ('go-race-backup', '[0, 1]'), ('go-race-api-shards', '[0, 1, 2, 3, 4, 5, 6, 7]'), ('go-race-cli-shards', '[0, 1, 2]')]:
             worker = self.job(ci, job)
             self.assertIn('fail-fast: false', worker)
             self.assertIn('shard: ' + indices, worker)
@@ -494,11 +494,12 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('needs: [changes, go-race-api-template, go-race-api-shards]', api)
         self.assertIn('test "$BOOTSTRAP_RESULT" = success', api)
         self.assertIn('test "$SHARD_RESULT" = success', api)
-        self.assertIn('api-race-shard.py report .ci-api-shards 6 6477 .ci-api-template', api)
+        self.assertIn('api-race-shard.py report .ci-api-shards 8 6477 .ci-api-template', api)
         self.assertNotIn('merge-multiple: true', api)
         self.assertIn('path: .ci-api-shards/', api)
         self.assertIn('if: always()', api)
         workers = self.job(ci, 'go-race-api-shards')
+        self.assertIn('SHARD_COUNT: "8"', workers)
         self.assertIn('go-race-api-template', re.search(r'^    needs:.*$', workers, re.M).group())
         self.assertIn('api-race-shard.py run "$SHARD_INDEX" "$SHARD_COUNT" "$timeout_s" .ci-api-template .ci-api-binary/api.test', workers)
         self.assertIn('API_BINARY_DIGEST: ${{ needs.go-race-api-template.outputs.binary_digest }}', workers)
@@ -528,9 +529,9 @@ class WorkflowContracts(unittest.TestCase):
         self.assertTrue(env_block.startswith(digest_line))
         env_block = env_block.removeprefix(digest_line)
         alarm = int(re.fullmatch(r'          RACE_COMBINED_ALARM_SECONDS: "(\d+)"\n', env_block).group(1))
-        self.assertRegex(report_step, r'(?m)^        run: python3 scripts/ci/api-race-shard\.py report \.ci-api-shards 6 6477 \.ci-api-template$')
+        self.assertRegex(report_step, r'(?m)^        run: python3 scripts/ci/api-race-shard\.py report \.ci-api-shards 8 6477 \.ci-api-template$')
         self.assertNotIn('shell:', report_step)
-        self.assertEqual((count, report_baseline, alarm), (6, 6477, 10363))
+        self.assertEqual((count, report_baseline, alarm), (8, 6477, 10363))
         self.assertGreater(alarm, report_baseline)
         self.assertEqual(int(re.search(r'timeout-minutes: (\d+)', api).group(1)), 5)
         # Recalibrating the API alarm freezes every neighbouring limit.
@@ -1121,7 +1122,14 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(cache['uses'], released['uses'])
         key = cache['with']['key']
         # What the release packages are made of, and the build command in this workflow itself.
-        self.assertCountEqual(inputs(key), ['.github/workflows/craft-candidate.yml', *inputs(released['with']['key'])])
+        # The candidate workflow conservatively includes the component guide.
+        release_inputs = inputs(released['with']['key'])
+        self.assertIn('tools/craft-components/**', release_inputs)
+        exclusion = '!tools/craft-components/README.md'
+        self.assertIn(exclusion, release_inputs)
+        self.assertLess(release_inputs.index('tools/craft-components/**'), release_inputs.index(exclusion))
+        release_inputs.remove(exclusion)
+        self.assertCountEqual(inputs(key), ['.github/workflows/craft-candidate.yml', *release_inputs])
         for part in ('${{ matrix.app }}', '${{ runner.os }}', '${{ runner.arch }}', '${{ steps.tools.outputs.zstd }}'):
             self.assertIn(part, key)
         self.assertNotIn('restore-keys', cache['with'])

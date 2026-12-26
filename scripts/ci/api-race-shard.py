@@ -30,6 +30,7 @@ RACE_GCFLAGS = os.environ.get('RACE_GCFLAGS', '-gcflags=modernc.org/...=-d=check
 # Linux limits EACH argv string, independently of total ARG_MAX. Leave room
 # for the terminator and fail clearly as the suite grows, never truncate it.
 MAX_PATTERN_BYTES = 120_000
+API_RACE_SHARDS = 8
 BACKUP_PACKAGE = MODULE + '/internal/backup'
 BOOTSTRAP_PACKAGE = MODULE + '/internal/testutil'
 BOOTSTRAP_TEST = 'TestCIRaceTemplateBootstrap'
@@ -367,8 +368,8 @@ def run(index, count, timeout, bootstrap_directory=None, binary=None, *, profile
         env['CREWSHIP_TESTUTIL_IMPORT_BUNDLE'] = str(Path(bootstrap_directory).absolute())
     profile_flags = []
     if profile_directory is not None:
-        if PACKAGE != MODULE + '/internal/api' or count != 6 or bootstrap_directory is None:
-            raise ValueError('profiles require one of six API partitions and a measured bootstrap')
+        if PACKAGE != MODULE + '/internal/api' or count != API_RACE_SHARDS or bootstrap_directory is None:
+            raise ValueError('profiles require one of the measured API race partitions and a measured bootstrap')
         profile_directory = Path(profile_directory).absolute()
         if profile_directory.is_symlink() or not profile_directory.is_dir():
             raise ValueError('profile output must be a real directory')
@@ -380,15 +381,15 @@ def run(index, count, timeout, bootstrap_directory=None, binary=None, *, profile
         raise ValueError('allocations require diagnostic profiling')
     api = PACKAGE == MODULE + '/internal/api'
     if binary is not None:
-        if not api or count != 6 or bootstrap_directory is None or profile_directory is not None:
-            raise ValueError('shared binary requires six measured API race partitions')
+        if not api or count != API_RACE_SHARDS or bootstrap_directory is None or profile_directory is not None:
+            raise ValueError('shared binary requires the measured API race partitions')
         binary = Path(binary).absolute()
         inventory = binary_inventory(binary, env)
     else:
         inventory = subprocess.check_output(['go', 'test', PACKAGE_DIR, '-race', RACE_GCFLAGS, '-list', '.'],
                                             cwd=ROOT, env=env, text=True)
     boundaries = None
-    if api and count == 6:
+    if api and count == API_RACE_SHARDS:
         boundaries = json.loads((ROOT / 'scripts/ci/api-race-cost-boundaries.json').read_text())['upper_starts']
     if PACKAGE == BACKUP_PACKAGE:
         if count != 2:

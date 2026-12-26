@@ -6,7 +6,7 @@ on:
       shard:
         description: Existing API partition to profile (not a new budget sample)
         type: choice
-        options: ['0', '1', '2', '3', '4', '5']
+        options: ['0', '1', '2', '3', '4', '5', '6', '7']
         required: true
         default: '0'
       allocations:

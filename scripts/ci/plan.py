@@ -232,7 +232,10 @@ def craft_workflow_changed(base, head):
 
 
 def craft_changed(paths, base=None, head=None):
-    return (any(path in CRAFT_FILES or path.startswith(CRAFT_PREFIXES) for path in paths)
+    # Match the package cache key. A guide edit must not force a cache hit to rebuild.
+    return (any(path in CRAFT_FILES or
+                (path.startswith(CRAFT_PREFIXES) and path != 'tools/craft-components/README.md')
+                for path in paths)
             or CI_WORKFLOW in paths and craft_workflow_changed(base, head))
 
 
