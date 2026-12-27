@@ -155,3 +155,27 @@ it.each(["Sheet", "Word"])("another surface with unsaved work is still asked bef
     expect(shown()).not.toContain("sheet_2")
   } finally { unregister() }
 })
+
+// Its answer comes later, through the retry it was given: while a Word document still saves, or once the Sheet is gone.
+// Not covered, and broken today: a Word document first and the answer only after it closed. The Sheet does not open then,
+// and has to be asked for again. Nothing is lost.
+it.each([["Sheet", "after"], ["Word", "before"]])("opens the Sheet once when another surface agrees late (%s first, %s it closed)", async (first, when) => {
+  await closing(first)
+  let agree: (() => void) | undefined
+  const other = vi.fn((retry: () => void) => { agree = retry; return false }), unregister = registerNavigationGuard(other)
+  try {
+    press("other Sheet")
+    if (when === "before") { await act(async () => agree!()); expect(shown()).toEqual([PAGES[first]]) }
+    await finish({ state: "released" })
+    if (when === "after") {
+      expect(shown()).not.toContain("sheet_2")
+      await act(async () => agree!())
+      await settle()
+    }
+    await waitFor(() => expect(shown()).toEqual(["sheet_2"]))
+    expect(editors.made, "one editor for each document").toBe(2)
+    expect(other, "asked once").toHaveBeenCalledOnce()
+    expect(editors.leaves.map(leave => leave.page), "saved once").toEqual([PAGES[first]])
+    expect(confirmLeave).not.toHaveBeenCalled()
+  } finally { unregister() }
+})
