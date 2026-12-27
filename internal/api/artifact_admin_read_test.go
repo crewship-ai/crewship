@@ -716,7 +716,7 @@ func TestWorkspaceAdminSheetHistoryIsIndependentOfEditGrant(t *testing.T) {
 	base := liveWorkbook(t, f, ann, "ann", "admin-history")
 	owner := openEditorSession(t, f, ann, base)
 	wantCode(t, f.do(ann, "POST", base+"/edits"+q, cellEdit(owner.SessionID, 1, 1, "B2", "private-draft")), 200, "owner private edit")
-	wantCode(t, f.do(ann, "POST", base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish with bob")
+	wantCode(t, publishWorkbook(f.do, ann, base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish with bob")
 
 	history := func(what string) string {
 		t.Helper()
@@ -768,7 +768,7 @@ func TestWorkspaceAdminReadsSheetPageSpecHistory(t *testing.T) {
 	q := "?workspace_id=ws-old"
 	liveWorkbook(t, f, ann, "ann", "private-spec-book")
 	liveWorkbook(t, f, ann, "ann", "shared-spec-book")
-	wantCode(t, f.do(ann, "POST", "/api/v1/pages/shared-spec-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish with bob")
+	wantCode(t, publishWorkbook(f.do, ann, "/api/v1/pages/shared-spec-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish with bob")
 	for _, id := range []string{"private-spec-book", "shared-spec-book"} {
 		mustExec(t, f.db, `INSERT INTO page_versions(page_id,seq,spec_json,author_user_id,created_at) VALUES(?,1,'{"metadata":{"name":"secret-spec-name"},"spec":{"panels":[]}}','ann','2026-11-01T00:00:00Z')`, id)
 	}
@@ -842,7 +842,7 @@ func TestWorkspaceAdminSheetPageHistoryAuditIgnoresEditorGrant(t *testing.T) {
 			tokens := map[string]string{"wsadmin": f.wsAdmin, "boss": f.boss, "bob": mintTokenFor(t, f.db, "bob", "workbookbob000000000000000")}
 			q := "?workspace_id=ws-old"
 			base := liveWorkbook(t, f, ann, "ann", "edited-spec-book")
-			wantCode(t, f.do(ann, "POST", base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish with bob")
+			wantCode(t, publishWorkbook(f.do, ann, base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish with bob")
 			if tc.namedEditor && tc.reader != "bob" {
 				wantCode(t, f.do(ann, "POST", base+"/editors"+q, `{"editor":"`+tc.reader+`@ex.com"}`), 200, "owner names the administrator editor")
 				if n := gridcraftCount(t, f, `SELECT count(*) FROM page_grants WHERE page_id='edited-spec-book' AND subject_type='user' AND subject_id=? AND level='write'`, tc.reader); n != 1 {

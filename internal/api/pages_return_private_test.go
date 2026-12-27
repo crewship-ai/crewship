@@ -42,7 +42,7 @@ func newReturnPrivateFixture(t *testing.T) *returnPrivateFixture {
 	f.r.RegisterGridCraft(appengine.Options{Enabled: true}, gridcraftFixtureEngine{})
 	q := "?workspace_id=ws-old"
 	wantCode(t, f.do(rf.ann, "POST", "/api/v1/pages/shared-book/workbook/operations"+q, gridcraftImportBody("ann-import", 0, 0)), 200, "owner import")
-	wantCode(t, f.do(rf.ann, "POST", "/api/v1/pages/shared-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish to Bob")
+	wantCode(t, publishWorkbook(f.do, rf.ann, "/api/v1/pages/shared-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish to Bob")
 	mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id,granted_at) VALUES('shared-book-id','user','dave','read','ann','2026-11-01T00:00:00Z')`)
 	mustExec(t, f.db, `INSERT INTO page_public_tokens(id,page_id,token_hash,expires_at,created_by_user_id) VALUES('shared-book-link','shared-book-id',?,'2999-01-01T00:00:00Z','ann')`, hashPagePublicToken("shared-book-public-token"))
 	mustExec(t, f.db, `INSERT INTO gridcraft_intents(workspace_id,page_id,mandate_id,human_user_id,run_id,base_rev,generation,page_version,policy_version,targets_json,payload_hash) VALUES('ws-old','shared-book-id','bob-mandate','bob','bob-run',1,1,0,0,'[]','hash')`)
@@ -214,7 +214,7 @@ func TestReturnPrivateOwnerReturnsSharedWorkbook(t *testing.T) {
 	}
 
 	// Re-sharing is a new publication: the old grants do not come back.
-	wantCode(t, f.do(f.ann, "POST", "/api/v1/pages/shared-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "re-share")
+	wantCode(t, publishWorkbook(f.do, f.ann, "/api/v1/pages/shared-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "re-share")
 	wantCode(t, f.do(f.bob, "GET", book, ""), 200, "re-named editor reads")
 	wantCode(t, f.do(f.dave, "GET", "/api/v1/pages/shared-book"+q, ""), 404, "old grant is not restored")
 	if n := gridcraftCount(t, f.instanceFixture, `SELECT count(*) FROM page_grants WHERE page_id='shared-book-id'`); n != 1 {

@@ -38,10 +38,10 @@ func artifactProjectFeedbackComponents() map[string]any {
 		"artifact_kind": map[string]any{"type": "string", "enum": []string{"slides"}},
 		"interactive":   ref("ArtifactInteractiveRuntime"),
 		"page_id":       str(), "name": str(), "slug": str(), "origin": map[string]any{"oneOf": []any{ref("ArtifactProjectOrigin"), nullOnlySchema()}},
-		"enabled": boolean(), "can_write": boolean(), "can_share": boolean(), "can_restore": boolean(), "can_send_to_agent": boolean(), "can_comment": boolean(), "latest_version": integer(1), "shared_version": integer(0), "manifest": ref("ArtifactProjectManifest"),
+		"enabled": boolean(), "can_write": boolean(), "can_share": boolean(), "can_restore": boolean(), "can_send_to_agent": boolean(), "can_comment": boolean(), "latest_version": integer(1), "shared_version": integer(0), "private_audience": privateNow(), "manifest": ref("ArtifactProjectManifest"),
 		"versions": array(ref("ArtifactProjectVersion")), "attached_files": described(array(ref("ArtifactFile")), "Files attached to the selected version, without their source."), "quota": ref("ArtifactProjectQuota"), "comments": array(ref("ArtifactProjectComment")),
 		"retention_preview": ref("ArtifactProjectRetentionPreview"),
-	}, "page_id", "name", "slug", "origin", "enabled", "can_write", "can_share", "can_restore", "can_send_to_agent", "can_comment", "latest_version", "shared_version", "manifest", "versions", "attached_files", "quota", "comments")
+	}, "page_id", "name", "slug", "origin", "enabled", "can_write", "can_share", "can_restore", "can_send_to_agent", "can_comment", "latest_version", "shared_version", "private_audience", "manifest", "versions", "attached_files", "quota", "comments")
 	schemas["ArtifactInteractiveRuntime"] = object(map[string]any{
 		"runtime_url":             map[string]any{"type": "string", "description": "Fixed Pages runtime bootstrap on a separate site where the Project's scripts run, or empty when this server has no isolating runtime origin for the request host."},
 		"development_same_origin": boolean(),
@@ -62,4 +62,9 @@ func artifactProjectFeedbackComponents() map[string]any {
 	}, "version", "path", "selector", "quote", "text")
 	schemas["ArtifactProjectReplyRequest"] = object(map[string]any{"text": text(10000), "version": integer(1), "needs_clarification": boolean()}, "text", "version")
 	return schemas
+}
+
+// privateNow is whether the page is private, beside the version marked as shared.
+func privateNow() map[string]any {
+	return map[string]any{"type": "boolean", "readOnly": true, "description": "Whether the page is private now, read together with shared_version. True after a return to private even while shared_version still names a version: only the owner and workspace administrators can open it."}
 }

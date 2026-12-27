@@ -16,6 +16,19 @@ function advance() {
   for (const controller of pending.keys()) controller.abort()
   pending.clear()
 }
+let onRefused: (() => void) | null = null
+/** The workspace store reads its membership again when the server says the person is not in the workspace. */
+export function onWorkspaceRefused(check: () => void) { onRefused = check }
+/** The server's code for "not a member", unlike a 403 about a role or one item. */
+const NOT_MEMBER = "not_workspace_member"
+/** Looks at a refusal without using up the caller's body or making the caller wait. */
+export function noticeWorkspaceRefusal(response: Response, captured: number | null) {
+  if (response.status !== 403 || captured === null) return
+  void (async () => {
+    const body = await response.clone().json() as { code?: unknown } | null
+    if (body?.code === NOT_MEMBER) onRefused?.()
+  })().catch(() => { /* no readable reason: an ordinary refusal */ })
+}
 export function setWorkspaceRequestSession(id: string | null) {
   if (sessionId === id) return
   sessionId = id

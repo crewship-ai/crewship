@@ -16,6 +16,7 @@ vi.mock("@/lib/api-fetch",async()=>{
  return {...actual,apiFetch:(...args:Parameters<typeof actual.apiFetch>)=>copying.real?actual.apiFetch(...args):copying.send(...args)}
 })
 const state = vi.hoisted(() => ({ synced: true, arrived: true, restoreResult: "restored" as "restored" | "waiting" | "unconfirmed", live: "connected" as string, comments: [] as unknown[], peerSelection: "" as string, setSelection: vi.fn(), canShare: true, editable: true, doc: null as Y.Doc | null, pageId: "old-private-page", user: false, peerColor: "#2563eb", saveError: null as (Error & { status?: number }) | null, restoreError: null as (Error & { status?: number }) | null, conflicts: [] as unknown[], dismiss: vi.fn(), dirty: false, unsynced: false, readRevoked: false, everRead: true }))
+const privacy = vi.hoisted(() => ({ on: false }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => state.user ? { data: { user: { id: "same-user" } } } : null }))
 vi.mock("@/hooks/use-artifact-agent-dispatch", () => ({ useArtifactAgentDispatch: () => ({ ready: false, dispatch: vi.fn() }) }))
 vi.mock("../use-design", () => ({ useDesign: (_workspaceId: string, _slug: string, selectedVersion?: number) => {
@@ -23,7 +24,7 @@ vi.mock("../use-design", () => ({ useDesign: (_workspaceId: string, _slug: strin
  return {
   query: { data: { page_id: state.pageId, can_edit: state.editable, can_share: state.canShare, can_comment: state.editable, latest_version: 1, comments: [] }, isError: false },
   comments: { data: { comments: state.comments }, isError: false },
-  versions: { data: { versions: [{ version: 1 }], shared_version: 1 }, isError: false },
+  versions: { data: { versions: [{ version: 1 }], shared_version: 1, private_audience: privacy.on }, isError: false },
   doc: state.doc, nodes: designNodes(state.doc!), peers: [{ clientId: 2, name: "Marie", color: state.peerColor, cursor: { x: 12, y: 24 }, ...(state.peerSelection ? { selection: state.peerSelection.split(",") } : {}) }], setSelection: state.setSelection, connection: state.live, editable: state.editable && !selectedVersion && state.live !== "rejected", dirty: state.dirty, unsynced: state.unsynced, draftError: false,
   save: { ...mutation, error: state.saveError }, restore: { ...mutation, error: state.restoreError }, share: mutation, comment: mutation, connectAgent: mutation, setCursor: vi.fn(), conflicts: state.conflicts, synced: state.synced, arrived: state.arrived, restoreConflict: async (conflict: DesignConflict) => { if (state.restoreResult === "restored") { restoreDesignConflict(state.doc!, conflict, true); state.dismiss(conflict) } return state.restoreResult }, dismissConflict: state.dismiss, readRevoked: state.readRevoked, everRead: state.everRead,
  }
@@ -227,6 +228,16 @@ describe("Design editor controls", () => {
   const history = screen.getByLabelText("Version history")
   expect(within(history).getByRole("button", { name: canEdit ? "Live canvas" : "Current view" })).toBeEnabled()
   if (!canEdit) expect(within(history).queryByRole("button", { name: "Live canvas" })).not.toBeInTheDocument()
+ })
+ it.each([[true, "Was shared", "Open the version that was shared: 1"], [false, "Shared", "Open shared version 1"]])("names the shared version in History by whether the design is private: %s", (isPrivate, label, link) => {
+  privacy.on = isPrivate
+  try {
+   render(<DesignEditor workspaceId="workspace" slug="shop" />)
+   fireEvent.click(screen.getByRole("button", { name: /History/ }))
+   const history = screen.getByLabelText("Version history")
+   expect(within(history).getByText(label)).toBeInTheDocument()
+   expect(within(history).getByRole("link", { name: link })).toBeInTheDocument()
+  } finally { privacy.on = false }
  })
  it.each([[true, 1], [false, 0]])("offers Share only when the server says this person may share (%s)", (canShare, buttons) => {
   state.canShare = canShare

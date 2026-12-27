@@ -237,7 +237,14 @@ func TestWorkbookHumanBinary(t *testing.T) {
 	if out := runAs(cfg, true, "", "workbook", "share", "@workbook-binary-page", "--editor", "workbook-peer@example.test"); !strings.Contains(string(out), "publication_required") {
 		t.Fatalf("implicit publication: %s", out)
 	}
-	shared := run("", "workbook", "share", "@workbook-binary-page", "--editor", "workbook-peer@example.test", "--publish")
+	// Who gets in goes to stderr; stdout stays the JSON answer alone.
+	var opens strings.Builder
+	share := command(cfg, "", "workbook", "share", "@workbook-binary-page", "--editor", "workbook-peer@example.test", "--publish", "--yes")
+	share.Stderr = &opens
+	shared, err := share.Output()
+	if err != nil || !strings.Contains(opens.String(), "user workbook-peer@example.test, can edit") {
+		t.Fatalf("share err=%v list %s", err, opens.String())
+	}
 	var sharedOut struct {
 		Published    bool   `json:"published"`
 		EditorUserID string `json:"editor_user_id"`

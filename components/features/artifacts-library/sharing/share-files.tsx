@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { fetchShareContents, type ShareArtifactBody } from "@/components/features/chat/artifact-context/projects/client"
+import { fetchShareContents, type ShareArtifactBody, type SourceFile } from "@/components/features/chat/artifact-context/projects/client"
 import { Button } from "@/components/ui/button"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { fmtSize } from "@/lib/file-format"
@@ -11,17 +11,37 @@ import { useShareOpening } from "./share-opening"
 /** Named at once; the rest is a count that opens. */
 const NAMED = 5
 
-function FileNames({ label, files }: { label: string; files: readonly { path: string; size: number }[] }) {
+/** Characters that are not seen, or that turn the text around, could make one name read as another. */
+const readable = (path: string) => path.replace(/[\p{Cc}\p{Cf}]/gu, char => `\\u{${char.codePointAt(0)!.toString(16)}}`)
+
+function FileNames({ label, files }: { label: string; files: readonly { path: string; size: number; entry?: boolean }[] }) {
   return <ul aria-label={label} className="mt-1.5 grid max-h-40 gap-1 overflow-auto">
     {files.map(file => <li key={file.path} className="flex min-w-0 gap-2">
-      <span className="min-w-0 flex-1 break-all">{file.path}</span>
+      <span className="min-w-0 flex-1 break-all">{readable(file.path)}</span>
+      {file.entry && <span className="shrink-0 text-muted-foreground">opens first</span>}
       <span className="shrink-0 text-muted-foreground">{fmtSize(file.size)}</span>
     </li>)}
   </ul>
 }
 
+/** Every source file of a version: data and other files by name, plain code as a count that opens. */
+function ShareSource({ version, source }: { version: number; source: readonly SourceFile[] }) {
+  const code = source.filter(file => file.code), other = source.filter(file => !file.code)
+  return <div data-share-source className="rounded-md border p-2 text-xs">
+    <p className="font-medium">Readers can download the entire source of v{version}, including files the app never opens.</p>
+    {other.length > 0 && <div className="mt-1.5 text-warn">
+      <p>Data and other files ({other.length}):</p>
+      <FileNames label={`Data and other files of v${version}`} files={other} />
+    </div>}
+    {code.length > 0 && <details className="mt-1.5">
+      <summary className="cursor-pointer text-muted-foreground coarse:py-3.5">{code.length} code {code.length === 1 ? "file" : "files"}, which can contain data too</summary>
+      <FileNames label={`Code files of v${version}`} files={code} />
+    </details>}
+  </div>
+}
+
 /**
- * What readers get with a version: its files, and what they will not see. `ready` is false until the server
+ * What readers get with a version: all its files, and what they will not see. `ready` is false until the server
  * has listed them, so nobody shares files they were not told about. Without a
  * version there is nothing to list.
  */
@@ -35,15 +55,15 @@ export function useShareFiles(workspaceId: string, slug: string, version: number
     retry: false, gcTime: 0, staleTime: Infinity,
   })
   if (!version) return { ready: true, notice: null }
-  if (query.isFetching || query.isPending) return { ready: false, notice: <p role="status" className="text-xs text-muted-foreground">Checking for attached files…</p> }
+  if (query.isFetching || query.isPending) return { ready: false, notice: <p role="status" className="text-xs text-muted-foreground">Listing the files of v{version}…</p> }
   if (query.isError) return { ready: false, notice: <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
-    <span className="min-w-0 flex-1">The attached files of v{version} could not be listed, so it can’t be shared now.</span>
+    <span className="min-w-0 flex-1">The files of v{version} could not be listed, so it can’t be shared now.</span>
     <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={() => void query.refetch()}>Try again</Button>
   </div> }
-  const { files, live, notPictures } = query.data
-  if (!files.length && !live) return { ready: true, notice: null }
+  const { source, files, live, notPictures } = query.data
   return { ready: true, notice: <>
-    {live && <p data-share-live className="text-xs text-muted-foreground">This app shows live data: members always see the current numbers, also in an older version. Guests see v{version} without its data.</p>}
+    <ShareSource version={version} source={source} />
+    {live && <p data-share-live className="text-xs text-muted-foreground">This app shows live data: members always see the current numbers, also in an older version. Guests see v{version} without the live data. Data written in the files of v{version} reaches guests too.</p>}
     {notPictures.length > 0 && <div role="status" className="text-xs text-warn">
       <p>{notPictures.length === 1 ? "This file is not a picture inside, so readers see its description instead:" : "These files are not pictures inside, so readers see their descriptions instead:"}</p>
       <ul className="list-disc pl-4">{notPictures.slice(0, NAMED).map(path => <li key={path} className="break-all">{path}</li>)}</ul>

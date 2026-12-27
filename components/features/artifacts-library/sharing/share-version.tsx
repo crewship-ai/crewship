@@ -5,10 +5,11 @@ import { uncertainWrite } from "@/lib/uncertain-write"
 import { Button } from "@/components/ui/button"
 import { useArtifactProjectMutations } from "@/components/features/chat/artifact-context/projects/use-artifact-project-data"
 import { ShareVersionConfirm } from "./share-files"
-import { usePrivateArtifact } from "./private-artifact"
 
 /** The versions of an open project: `shared` is 0 until one is shared, `shown` is the one on screen. */
 export interface ShareVersionState { latest: number; shared: number; shown: number
+  /** The artifact is private now: nobody opens `shared` until a version is shared again. */
+  isPrivate?: boolean
   /** The latest one waits behind the one on screen, so nobody has seen it here yet. */
   waiting?: boolean }
 
@@ -19,7 +20,7 @@ export interface ShareVersionState { latest: number; shared: number; shown: numb
 export function ShareVersion({ workspaceId, slug, versions }: { workspaceId: string; slug: string; versions: ShareVersionState }) {
   const { latest, shared, shown } = versions
   const { share } = useArtifactProjectMutations(workspaceId, slug)
-  const { isPrivate } = usePrivateArtifact(workspaceId, slug)
+  const isPrivate = versions.isPrivate === true
   const unconfirmed = share.isError && uncertainWrite(share.error)
   const stale = share.error?.code === "stale_review"
   const [asked, setAsked] = useState<number | null>(null)

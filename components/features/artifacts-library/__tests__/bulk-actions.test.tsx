@@ -123,6 +123,22 @@ it("share previews the subject and level per item and leaves grants alone until 
   expect((await mockSharingApi("ws1").access(item("a", "Alpha", { private: false }))).map(e => e.label)).not.toContain("Ann Novak")
 })
 
+it("says before sharing that access to an App includes its whole source, and only then", async () => {
+  const text = "Access to an HTML artifact, App or presentation includes the entire source of its shared version, including files the app never opens."
+  renderBar([item("a", "Alpha"), item("app", "Plan", { kind: "dashboard", projectBacked: true })])
+  fireEvent.click(screen.getByRole("button", { name: "Share…" }))
+  expect(screen.getByText(text)).toBeTruthy()
+  expect(m.dryRuns).toEqual([])
+  fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
+  await impact()
+  expect(screen.getByText(text)).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Share 2" })).toBeTruthy()
+  cleanup()
+  renderBar([item("a", "Alpha")])
+  fireEvent.click(screen.getByRole("button", { name: "Share…" }))
+  expect(screen.queryByText(text)).toBeNull()
+})
+
 it("share skips a private item, says why, and shares only the rest", async () => {
   const { onDone } = renderBar([item("a", "Alpha", { private: true }), item("b", "Beta")])
   fireEvent.click(screen.getByRole("button", { name: "Share…" }))

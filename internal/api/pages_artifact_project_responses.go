@@ -36,11 +36,14 @@ type artifactProjectSnapshotResponse struct {
 	CanWrite       bool                        `json:"can_write"`
 	LatestVersion  int64                       `json:"latest_version"`
 	SharedVersion  int64                       `json:"shared_version"`
-	Manifest       map[string]any              `json:"manifest"`
-	Versions       []map[string]any            `json:"versions"`
-	AttachedFiles  []artifactFileEntry         `json:"attached_files"`
-	Quota          artifacts.VersionQuota      `json:"quota"`
-	Comments       []artifactProjectComment    `json:"comments"`
+	// PrivateAudience is read in the same transaction as SharedVersion, whose
+	// mark stays when the page returns to private.
+	PrivateAudience bool                     `json:"private_audience"`
+	Manifest        map[string]any           `json:"manifest"`
+	Versions        []map[string]any         `json:"versions"`
+	AttachedFiles   []artifactFileEntry      `json:"attached_files"`
+	Quota           artifacts.VersionQuota   `json:"quota"`
+	Comments        []artifactProjectComment `json:"comments"`
 
 	// RetentionPreview is owner-only and report-only: nothing it lists is deleted.
 	RetentionPreview *artifacts.RetentionPreview `json:"retention_preview,omitempty"`

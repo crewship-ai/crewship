@@ -38,7 +38,7 @@ export function AccessTab({ workspaceId, item, onShare }: AccessTabProps) {
       : access.error ? <p role="alert" className="text-xs text-muted-foreground">
         {access.error instanceof SharingError && access.error.status === 403 ? "Only people who can share this artifact see its access list." : sharingMessage(access.error)}
       </p>
-      : groups.length === 0 ? <p className="text-xs text-muted-foreground">Nobody else can open it yet.</p>
+      : groups.length === 0 ? <p className="text-xs text-muted-foreground">Nobody else has been given access. Workspace administrators can open it.</p>
       : groups.map(({ level, entries }) => <div key={level} role="group" aria-label={`${ACCESS_LEVEL_LABEL[level]} access`} data-level={level} className="flex flex-col gap-1">
         <div className="flex items-center gap-2">
           <StatusPill tone={LEVEL_TONE[level]} label={ACCESS_LEVEL_LABEL[level]} />

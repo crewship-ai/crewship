@@ -293,6 +293,37 @@ func TestPageCLI_GrantSurfacesTheServersRefusal(t *testing.T) {
 	}
 }
 
+// Every level opens the artifact, so every grant says what readers can
+// download, on stderr and before the request. The source is never read: who
+// grants may not be allowed to.
+func TestPageCLI_GrantSaysThatAccessIncludesTheWholeSource(t *testing.T) {
+	const note = "this access includes the entire source of its shared version, including files the app never opens."
+	for _, args := range [][]string{
+		{"--user", "u1", "--level", "read"},
+		{"--everyone", "--level", "comment"},
+		{"--crew", "lookout", "--level", "write"},
+		{"--agent", "watcher"},
+		{"--agent", "watcher", "--level", "produce"},
+	} {
+		stub := pageStub(t)
+		said := false
+		var errOut strings.Builder
+		pageGrantCmd.SetErr(&errOut)
+		stub.OnPut(pageGrantsRoute, func(_ *http.Request, _ []byte) (int, []byte, string) {
+			said = strings.Contains(errOut.String(), note)
+			return http.StatusOK, pageGrantStubBody(), "application/json"
+		})
+		out, err := runPageGrantCLI(t, append([]string{"page", "grant", pageGrantSlug}, args...)...)
+		pageGrantCmd.SetErr(nil)
+		if err != nil || !said || strings.Contains(out, note) {
+			t.Errorf("%v: error %v, said before the request: %v\n%s", args, err, said, out)
+		}
+		if n := len(stub.CallsFor("GET", "/api/v1/pages/"+pageGrantSlug+"/artifact")); n != 0 {
+			t.Errorf("%v: read the source %d times", args, n)
+		}
+	}
+}
+
 func TestPageCLI_ReplaceUserGrant(t *testing.T) {
 	for _, tc := range []struct {
 		name           string

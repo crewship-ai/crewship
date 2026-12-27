@@ -8,7 +8,7 @@ import { StatusPill } from "@/components/ui/status-pill"
 import {
   CreateSurface, CreateSurfaceBody, CreateSurfaceFooter, CreateSurfaceHeader, type SurfaceIcon,
 } from "@/components/layout/create-surface"
-import type { LibraryItem } from "../library-items"
+import { opensAsProject, type LibraryItem } from "../library-items"
 import { LevelSelect, SELECT, SubjectSelect, useSubjects, type Subject } from "./share-controls"
 import {
   ACCESS_LEVEL_LABEL, BULK_LIMIT, guardedSharingApi, SESSION_CHANGED, SharingError, useSharingApi, useSharingHuman, useSharingMutation,
@@ -165,6 +165,7 @@ export function BulkPreviewDialog({ workspaceId, action, items, folders, open, o
       <div className="flex flex-col gap-3 text-xs">
         {/* In the body, not the header: the header's description is one truncated line, and this is what the person decides on. */}
         <p className="text-muted-foreground">{description}</p>
+        {action === "share" && !done && items.some(opensAsProject) && <p data-slot="bulk-source" className="text-warn">Access to an HTML artifact, App or presentation includes the entire source of its shared version, including files the app never opens.</p>}
         {tooMany ? <p role="alert" className="text-destructive">{items.length} selected. At most {BULK_LIMIT} artifacts at once; select fewer.</p>
           : applied ? <Outcome action={action} result={applied} nameOf={nameOf} />
           : <>

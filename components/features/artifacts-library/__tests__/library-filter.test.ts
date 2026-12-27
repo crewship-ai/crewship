@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest"
 import { toPageView, type WirePage } from "@/hooks/use-pages"
 import { libraryItems, withLibraryState } from "../library-items"
-import { applyFilters, EMPTY_FILTERS, facetCounts, filtersFromParams, filtersToParams, groupItems, libraryTrail, parseQuery, serverCatalogParams, sortItems, type LibraryFilters } from "../library-filter"
+import { applyFilters, EMPTY_FILTERS, facetCounts, filtersFromParams, filtersToParams, groupItems, libraryTrail, matches, parseQuery, serverCatalogParams, sharedNow, sharedText, sortItems, type LibraryFilters } from "../library-filter"
 import type { LibraryItem } from "../library-items"
+import cases from "./version-filter-cases.json"
 
 const page = (over: Partial<WirePage>): WirePage => ({ id: over.slug ?? "p", slug: "p", name: "P", owner: "user/u1", updated_at: "2026-10-27T10:00:00Z", reach: ["owner"], ...over } as WirePage)
 
@@ -246,4 +247,26 @@ describe("created by an agent", () => {
     expect(filtersFromParams(new URLSearchParams("created_by=person"))).toEqual(EMPTY_FILTERS)
     expect(serverCatalogParams(on, "updated")?.get("created_by_agent")).toBe("only")
   })
+})
+
+it.each([
+  ["shared", { artifact_kind: "project", artifact_shared_version: 2, private_audience: false }, "Shared v2", true],
+  ["returned to private", { artifact_kind: "project", artifact_shared_version: 2, private_audience: true }, "Was shared v2", false],
+  ["a Word shared with a crew, with no shared version", { artifact_kind: "word", private_audience: false }, null, false],
+  ["never shared", { artifact_kind: "project", private_audience: true }, "Not shared", false],
+  ["a private Word with a published preview", { artifact_kind: "word", artifact_shared_version: 2, private_audience: true }, "Not shared", false],
+  ["a shared Word", { artifact_kind: "word", artifact_shared_version: 2, private_audience: false }, "Shared v2", true],
+])("says what is shared now: %s", (_name, over, text, now) => {
+  const [item] = libraryItems([toPageView(page(over as Partial<WirePage>))])
+  expect(sharedText(item)).toBe(text)
+  expect(sharedNow(item)).toBe(now)
+})
+
+// pages_catalog_version_test.go asks the server the same list.
+it.each(["shared", "unshared", "unversioned"] as const)("the version filter keeps what the server keeps: %s", version => {
+  const listed = libraryItems(cases.items.map(item => toPageView(page({ slug: item.slug, name: item.slug, private_audience: item.private, ...(item.kind ? { artifact_kind: item.kind } : {}), ...(item.shared_version ? { artifact_shared_version: item.shared_version } : {}) } as Partial<WirePage>))))
+  const want = cases.items.filter(item => item.version === version).map(item => item.slug).sort()
+  const kept = (over: Partial<LibraryFilters>) => listed.filter(item => matches(item, { ...EMPTY_FILTERS, ...over })).map(item => item.slug).sort()
+  expect(kept({ version: [version] })).toEqual(want)
+  if (version !== "unversioned") expect(kept({ q: `is:${version}` })).toEqual(want)
 })

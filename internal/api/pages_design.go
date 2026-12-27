@@ -590,6 +590,7 @@ func (h *PageHandler) GetDesign(w http.ResponseWriter, r *http.Request) {
 	defer room.mu.Unlock()
 	var result design.Result
 	var version, shared int64
+	private := false
 	canEdit := false
 	canShare := false
 	canComment := false
@@ -633,7 +634,7 @@ func (h *PageHandler) GetDesign(w http.ResponseWriter, r *http.Request) {
 		canEdit = canEditNow && !readOnly
 		// The same rule as ShareDesign: the write actor is the Page's owner.
 		var owner string
-		if e := tx.QueryRowContext(ctx, `SELECT coalesce(owner_user_id,'') FROM pages WHERE id=? AND workspace_id=?`, k.PageID, k.WorkspaceID).Scan(&owner); e != nil {
+		if e := tx.QueryRowContext(ctx, `SELECT coalesce(owner_user_id,''),private_audience FROM pages WHERE id=? AND workspace_id=?`, k.PageID, k.WorkspaceID).Scan(&owner, &private); e != nil {
 			return e
 		}
 		canShare = canEdit && owner != "" && writer == owner
@@ -666,7 +667,7 @@ func (h *PageHandler) GetDesign(w http.ResponseWriter, r *http.Request) {
 		designError(w, err)
 		return
 	}
-	writeJSON(w, 200, designSnapshotResponse{ReadOnly: designReadOnly(r.Context()), AuthorityRevision: authorityRevision, PageID: k.PageID, Origin: origin, CanComment: canComment, Nodes: result.Nodes, Order: result.Order, CanEdit: canEdit, CanShare: canShare, Version: version, LatestVersion: version, SharedVersion: shared, Actor: designActorResponse{ID: actor, Name: displayName}})
+	writeJSON(w, 200, designSnapshotResponse{ReadOnly: designReadOnly(r.Context()), AuthorityRevision: authorityRevision, PageID: k.PageID, Origin: origin, CanComment: canComment, Nodes: result.Nodes, Order: result.Order, CanEdit: canEdit, CanShare: canShare, Version: version, LatestVersion: version, SharedVersion: shared, PrivateAudience: private, Actor: designActorResponse{ID: actor, Name: displayName}})
 }
 
 // A reader synchronizes only the immutable shared snapshot. Live authority
@@ -779,6 +780,7 @@ func (h *PageHandler) DesignVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	readAuth := h.designAuthority(r, k, false)
+	private := false
 	view, err := h.designStore(r.Context()).View(r.Context(), k, func(ctx context.Context, tx *sql.Tx) (string, artifacts.VersionSelection, error) {
 		actor, e := readAuth(ctx, tx)
 		if e != nil {
@@ -788,6 +790,9 @@ func (h *PageHandler) DesignVersions(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return "", artifacts.VersionSelection{}, e
 		}
+		if e := tx.QueryRowContext(ctx, `SELECT private_audience FROM pages WHERE id=? AND workspace_id=?`, k.PageID, k.WorkspaceID).Scan(&private); e != nil {
+			return "", artifacts.VersionSelection{}, e
+		}
 		return actor, artifacts.VersionSelection{SharedOnly: !readLive, IncludeHistory: readLive}, nil
 	})
 	if err != nil {
@@ -795,7 +800,7 @@ func (h *PageHandler) DesignVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	notifyDesignAdminAudit(r)
-	writeJSON(w, 200, designVersionListResponse{Versions: questionVersions(r.Context(), view.Versions), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion})
+	writeJSON(w, 200, designVersionListResponse{Versions: questionVersions(r.Context(), view.Versions), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion, PrivateAudience: private})
 }
 
 func (h *PageHandler) RestoreDesign(w http.ResponseWriter, r *http.Request) {

@@ -4,7 +4,8 @@ import { act, cleanup, render, screen } from "@testing-library/react"
 
 import { MentionAutocomplete } from "../mention-autocomplete"
 
-const members = [{ id: "m1", name: "Riley", slug: "riley" }]
+// "@ri" finds both, "@ril" only Riley, so the list shows which text it was drawn for.
+const members = [{ id: "m1", name: "Riley", slug: "riley" }, { id: "m2", name: "Rita", slug: "rita" }]
 
 function Box({ text, escape = false }: { text: string; escape?: boolean }) {
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -20,7 +21,7 @@ async function open() {
   const box = screen.getByRole<HTMLTextAreaElement>("textbox")
   box.setSelectionRange(3, 3)
   await act(async () => { box.dispatchEvent(new InputEvent("input", { bubbles: true })) })
-  expect(screen.getByRole("listbox")).toBeInTheDocument()
+  expect(screen.getAllByRole("option")).toHaveLength(2)
   return view
 }
 
@@ -30,7 +31,7 @@ describe("the mention picker when its text changes without typing", () => {
   it("follows the new text while it is open", async () => {
     const view = await open()
     await act(async () => { view.rerender(<Box text="@ril" />) })
-    expect(screen.getByRole("listbox")).toBeInTheDocument()
+    expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual([expect.stringContaining("Riley")])
   })
 
   it("stays closed when Escape comes at the same moment", async () => {

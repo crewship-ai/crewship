@@ -773,6 +773,7 @@ export function ChatComposer({
         </div>
         <AttachmentZone agentId={agentId} sessionId={sessionId} showChips={!sheetOwnsChips} chipsBeforeInput chipListClassName="max-h-[16dvh] overflow-y-auto">
           <MentionAutocomplete
+            key={inputScope}
             text={input}
             textareaRef={mentionTextareaRef}
             members={mentionMembers ?? []}
@@ -809,6 +810,7 @@ export function ChatComposer({
     <div className="mx-auto flex w-full max-w-3xl shrink-0 flex-col p-3 md:px-6">
       <AttachmentZone agentId={agentId} sessionId={sessionId} showChips={!sheetOwnsChips} chipListClassName="[@media(max-height:640px)]:order-first [@media(max-height:640px)]:max-h-[16dvh] [@media(max-height:640px)]:overflow-y-auto">
         <MentionAutocomplete
+          key={inputScope}
           text={input}
           textareaRef={mentionTextareaRef}
           members={mentionMembers ?? []}

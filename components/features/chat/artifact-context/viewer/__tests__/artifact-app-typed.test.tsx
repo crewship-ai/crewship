@@ -12,7 +12,7 @@ const request = vi.hoisted(() => vi.fn())
 vi.mock("@/lib/api-fetch", async original => ({ ...await original<object>(), apiFetch: request, tryRefresh: async () => "ok" }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "owner" } }, status: "authenticated" }) }))
 vi.mock("@/hooks/use-artifact-agent-dispatch", () => ({ useArtifactAgentDispatch: () => ({ ready: false }) }))
-vi.mock("../../projects/client", async original => ({ ...await original<object>(), fetchShareContents: async () => ({ files: [], live: false, notPictures: [] }) }))
+vi.mock("../../projects/client", async original => ({ ...await original<object>(), fetchShareContents: async () => ({ source: [], files: [], live: false, notPictures: [] }) }))
 vi.mock("@/lib/local-draft-seal", () => ({
   createLocalDraftCipher: async () => ({ seal: async (text: string) => text, open: async (text: string) => text, close() {} }),
   forgetLocalDraftPage() {}, isSealedLocalDraft: () => true, LocalDraftReadRevoked: class extends Error {},

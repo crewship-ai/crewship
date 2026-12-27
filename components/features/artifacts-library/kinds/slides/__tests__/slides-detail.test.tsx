@@ -20,12 +20,6 @@ const state = vi.hoisted(() => ({
   snapshot: null as ArtifactProjectSnapshot | null, comment: vi.fn(), restore: vi.fn(), share: vi.fn(), download: vi.fn(), viewing: [] as (number | undefined)[],
 }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: state.me } } }) }))
-// The question itself has its own tests in the library: here only what follows from the answer.
-const privacy = vi.hoisted(() => ({ on: false }))
-vi.mock("@/components/features/artifacts-library/sharing/private-artifact", () => ({
-  usePrivateArtifact: () => ({ isPrivate: privacy.on, known: true, asking: false }),
-  WhilePrivate: ({ children }: { children: React.ReactNode }) => privacy.on ? children : null,
-}))
 vi.mock("@/hooks/use-artifact-agent-dispatch", () => ({ useArtifactAgentDispatch: () => ({ ready: true, dispatch: vi.fn(async () => true) }) }))
 vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-project-data", () => ({
   useArtifactProjectSnapshot: (_workspace: string, _slug: string, version?: number) => { state.viewing.push(version); return { data: state.snapshot, error: null, refetch: vi.fn() } },
@@ -169,7 +163,7 @@ describe("Slides in the artifact frame", () => {
   })
 
   it("lists a version's attached files before sharing it from History", async () => {
-    const list = vi.spyOn(projectClient, "fetchShareContents").mockResolvedValue({ live: false, notPictures: [], files: [{ path: "notes.pdf", sha256: "a".repeat(64), size: 5, media_type: "application/pdf", inline: true }] })
+    const list = vi.spyOn(projectClient, "fetchShareContents").mockResolvedValue({ source: [], live: false, notPictures: [], files: [{ path: "notes.pdf", sha256: "a".repeat(64), size: 5, media_type: "application/pdf", inline: true }] })
     vi.spyOn(projectClient, "previewArtifactShare").mockResolvedValue({ endsPrivate: false, version: 2, latestVersion: 2, subjects: [], withheldCrews: false, withheldCanEdit: false, folder: "", folderAgents: "none", publicLinks: [], clientLinks: [], reviewToken: "" })
     render(<QueryClientProvider client={new QueryClient()}><ProjectVersionHistoryInFrame /></QueryClientProvider>)
     fireEvent.click(await screen.findByRole("button", { name: "Share…" }))
@@ -184,11 +178,12 @@ describe("Slides in the artifact frame", () => {
   it("offers the version already marked as shared from History only while the artifact is private", async () => {
     render(<QueryClientProvider client={new QueryClient()}><ProjectVersionHistoryInFrame /></QueryClientProvider>)
     expect(await screen.findAllByRole("button", { name: "Share…" })).toHaveLength(1)
-    cleanup(); privacy.on = true
-    try {
-      render(<QueryClientProvider client={new QueryClient()}><ProjectVersionHistoryInFrame /></QueryClientProvider>)
-      expect(await screen.findAllByRole("button", { name: "Share…" })).toHaveLength(2)
-    } finally { privacy.on = false }
+    cleanup()
+    state.snapshot = { ...state.snapshot!, private_audience: true }
+    render(<QueryClientProvider client={new QueryClient()}><ProjectVersionHistoryInFrame /></QueryClientProvider>)
+    expect(await screen.findAllByRole("button", { name: "Share…" })).toHaveLength(2)
+    expect(screen.getByText("Was shared")).toBeInTheDocument()
+    expect(screen.queryByText("Shared")).toBeNull()
   })
 
   it("says an unsupported deck is unsupported", async () => {

@@ -115,18 +115,14 @@ it("keeps a definite conflict for review without refreshing the snapshot", async
   expect(client.getQueryState(open)?.isInvalidated).toBe(false)
 })
 
-it("offers the version already marked as shared again while the artifact is private, and says nobody else opens it", async () => {
-  api.fetch.mockImplementation(async () => Response.json({ private_audience: true }))
-  mount({ latest: 5, shared: 5, shown: 5 })
-  expect(await screen.findByRole("button", { name: "Share v5…" })).toBeInTheDocument()
+it("offers the version already marked as shared again while the artifact is private, and follows the open project", () => {
+  const versions = { latest: 5, shared: 5, shown: 5 }, client = new QueryClient()
+  const at = (isPrivate: boolean) => <QueryClientProvider client={client}><ShareVersion workspaceId="w" slug="@p1" versions={{ ...versions, isPrivate }} /></QueryClientProvider>
+  const view = render(at(true))
+  expect(screen.getByRole("button", { name: "Share v5…" })).toBeInTheDocument()
   expect(screen.getByText("v5 is marked as shared, but the artifact is private, so readers can’t open it.")).toBeInTheDocument()
-})
-
-it("offers nothing for the shared version once the server says that the artifact is not private", async () => {
-  api.fetch.mockImplementation(async () => Response.json({ private_audience: false }))
-  const client = new QueryClient()
-  mount({ latest: 5, shared: 5, shown: 5 }, client)
-  await waitFor(() => expect(client.getQueryData(["pages", "w", "private-audience", "me", "@p1"])).toBe(false))
+  view.rerender(at(false))
   expect(screen.getByText("Readers see v5, the latest version.")).toBeInTheDocument()
   expect(screen.queryByRole("button")).toBeNull()
+  expect(api.fetch).not.toHaveBeenCalled()
 })

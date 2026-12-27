@@ -7,8 +7,9 @@ import { ArrowDownIcon, Bot } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ConversationEmptyState } from "@/components/ai-elements/conversation"
 import type { ChatTurn } from "@/hooks/use-chat"
+import { MESSAGE_ANCHOR_EVENT } from "@/hooks/use-message-anchor"
 import { TurnRenderer } from "./turn-renderer"
-import { onRevealThreadTurn } from "./v5/thread/v5-thread-window"
+import { onRevealThreadTurn, THREAD_SESSION_ATTR, useAnnounceTurns } from "./v5/thread/v5-thread-window"
 
 /** The virtualized chat list switch. The classic path renders every
  *  turn inside StickToBottom + AnimatePresence, which keeps hundreds of
@@ -219,12 +220,22 @@ export function VirtualConversation({
   // Search asks the thread for a turn it does not draw (V12): scroll it into the viewport.
   const turnsRef = useRef(turns)
   turnsRef.current = turns
-  useEffect(() => onRevealThreadTurn((turnId) => {
+  useEffect(() => onRevealThreadTurn(sessionId, (turnId) => {
     const index = turnsRef.current.findIndex((turn) => turn.id === turnId)
     if (index < 0) return
     following.current = false
     virtuosoRef.current?.scrollToIndex({ index, align: "center" })
-  }), [])
+  }), [sessionId])
+  useAnnounceTurns(sessionId, turns)
+
+  // A link to a message puts it in the middle of the view: stop following, or the next text takes the reader to the end.
+  useEffect(() => {
+    const release = (event: Event) => {
+      if ((event as CustomEvent<{ sessionId?: string }>).detail?.sessionId === sessionId) following.current = false
+    }
+    window.addEventListener(MESSAGE_ANCHOR_EVENT, release)
+    return () => window.removeEventListener(MESSAGE_ANCHOR_EVENT, release)
+  }, [sessionId])
 
   // The way back to the latest: the last turn's end, then the very bottom
   // (the footer under it), once the rows it skipped past are measured. At the
@@ -263,7 +274,7 @@ export function VirtualConversation({
   }
 
   return (
-    <div className="relative flex-1 min-h-0" role="log" data-testid={testId}>
+    <div className="relative flex-1 min-h-0" role="log" data-testid={testId} {...{ [THREAD_SESSION_ATTR]: sessionId }}>
       <Virtuoso
         key={sessionId}
         ref={virtuosoRef}
@@ -275,7 +286,10 @@ export function VirtualConversation({
         atBottomStateChange={onAtBottom}
         scrollerRef={scrollerRef}
         totalListHeightChanged={followBottom}
-        initialTopMostItemIndex={Math.max(0, turns.length - 1)}
+        // Virtuoso goes there a few frames after the rows are measured, so
+        // possibly after followBottom: it has to be the last turn's end, not
+        // its start, or a chat with a long last reply opens at the reply's top.
+        initialTopMostItemIndex={{ index: "LAST", align: "end" }}
         increaseViewportBy={{ top: 600, bottom: 600 }}
         className={scrollerClassName ? `h-full ${scrollerClassName}` : "h-full"}
         context={{ footer, header }}

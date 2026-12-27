@@ -1,4 +1,5 @@
 "use client"
+import { sharedStatus } from "@/components/features/artifacts-library/sharing/shared-label"
 import { useEffect } from "react"
 import { Lock, MessageSquare } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -53,7 +54,7 @@ function StateChips({ snapshot }: { snapshot: ArtifactProjectSnapshot }) {
   return <>
     {/* Draft whenever the newest version is not the shared one, even if an older one is. */}
     {!(shared > 0 && shared === latest) && <StatusPill tone="muted" label="Draft" />}
-    {shared > 0 && <StatusPill tone="success" label={`Shared v${shared}`} />}
+    {shared > 0 && <StatusPill {...sharedStatus(snapshot.private_audience, shared)} />}
     {working && <StatusPill tone="purple" live label="Agent working…" />}
   </>
 }

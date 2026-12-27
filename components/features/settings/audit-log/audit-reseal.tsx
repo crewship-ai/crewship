@@ -11,7 +11,9 @@ import { isAdminTier } from "@/lib/permissions/tiers"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Textarea } from "@/components/ui/textarea"
-import { AppBanner, useAppBannerSlot } from "@/components/layout/app-banners"
+import { AppBanner } from "@/components/layout/app-banner"
+import { useAppBannerSlot } from "@/components/layout/app-banners"
+import { useFirstAnswer } from "@/components/layout/short-room-notices"
 import { CreateSurface, CreateSurfaceBody, CreateSurfaceField, CreateSurfaceFooter, CreateSurfaceHeader, CreateSurfaceNotice } from "@/components/layout/create-surface"
 import { SettingsCard } from "../shared"
 
@@ -232,6 +234,7 @@ export function AuditResealBanner({ workspaceId }: { workspaceId: string | null 
   const pathname = usePathname()
   const onAuditPage = pathname === AUDIT_SETTINGS_PATH
   const wanted = needs(status) && !onAuditPage
+  const first = useFirstAnswer(!!status, needs(status))
   const slot = useAppBannerSlot("audit", wanted)
   if (!slot || !status) return null
   const name = status.workspace_name || "this workspace"
@@ -243,6 +246,7 @@ export function AuditResealBanner({ workspaceId }: { workspaceId: string | null 
       tone="warn"
       icon={ShieldAlert}
       data-state="audit-reseal"
+      first={first}
       action={canOpen ? (
         <Button asChild size="sm" variant="outline" className="page-banner-action">
           <Link href={AUDIT_SETTINGS_PATH}>{canAct ? "Review and fix" : "Open audit log"}</Link>

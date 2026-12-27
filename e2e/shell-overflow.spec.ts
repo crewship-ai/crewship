@@ -179,6 +179,69 @@ test.describe("short chat viewport", () => {
     await expect(newest).toBeInViewport({ ratio: 0.5 })
     await expect(editor).toBeInViewport({ ratio: 0.5 })
   })
+  // With little room two notices share one line: a low window opens with it closed, a phone closes it once somebody writes.
+  for (const { where, viewport, messages, keyboard } of [
+    { where: "in a short window", viewport: { width: 667, height: 575 }, messages: 20, keyboard: 0 },
+    { where: "above a phone's keyboard", viewport: { width: 390, height: 844 }, messages: 2, keyboard: 336 },
+  ]) test(`two notices share one line while a message is written ${where}`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    // The keyboard covers the lower part of the visual viewport; the page keeps its own height.
+    await page.addInitScript(() => {
+      const own = Object.getOwnPropertyDescriptor(VisualViewport.prototype, "height")!.get!
+      Object.defineProperty(window.visualViewport!, "height", { get() { return own.call(this) - Number(document.documentElement?.dataset.testKeyboard ?? 0) } })
+    })
+    await page.addInitScript(() => window.localStorage.setItem("crewship.virtualChat", "0"))
+    await page.route("**/api/v1/system/runtime", route => route.fulfill({ json: { available: false } }))
+    const roster = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === "/api/v1/agents" && url.searchParams.has("workspace_id") && response.ok()
+    })
+    await page.goto("/chat/jordan")
+    const agents = await roster
+    const workspace = new URL(agents.url()).searchParams.get("workspace_id")!
+    const jordan = (await agents.json() as { id: string; slug: string }[]).find(agent => agent.slug === "jordan")
+    expect(jordan).toBeDefined()
+    const session = randomUUID()
+    const created = await page.request.post(`/api/v1/agents/${jordan!.id}/chats?workspace_id=${workspace}`, {
+      data: { session_id: session, origin: "UI" },
+    })
+    expect(created.ok()).toBe(true)
+    await page.route("**/api/v1/chats/*/messages?workspace_id=*", route => route.fulfill({
+      json: {
+        messages: Array.from({ length: messages }, (_, i) => ({
+          id: `plain-chat-message-${i}`,
+          role: i % 2 === 0 ? "user" : "assistant",
+          content: i === messages - 1 ? "Newest reply" : `Earlier chat message ${i + 1}`,
+          ts: new Date(Date.UTC(2026, 10, 24, 9, i)).toISOString(),
+        })),
+      },
+    }))
+    await page.goto(`/chat/jordan?session=${session}`)
+    await expect(page.getByText("Docker is not running.", { exact: true })).toHaveCount(1)
+    // With little room two notices share one line; its button names the one left out.
+    const more = page.getByRole("button", { name: "2 notices: Jordan can’t run yet", exact: true })
+    // A low window opens with the line closed; a phone has room for both until somebody writes.
+    if (keyboard === 0) await expect(more).toHaveAttribute("aria-expanded", "false")
+    else await expect(page.getByTestId("v5-missing-credential")).toHaveCount(1)
+    // While somebody writes, the tab bar is gone and the thread has its smallest height.
+    const editor = page.locator("textarea[data-slot=input-group-control]")
+    await editor.focus()
+    await page.evaluate((height) => {
+      document.documentElement.dataset.testKeyboard = String(height)
+      window.visualViewport!.dispatchEvent(new Event("resize"))
+    }, keyboard)
+    await expect(page.locator('[data-slot="mobile-tab-bar"]')).toBeHidden()
+    await editor.fill("Hello")
+    await expect(more).toHaveAttribute("aria-expanded", "false")
+    await expect(editor).toBeInViewport({ ratio: 0.5 })
+    // Nothing is lost: the button opens both notices in full, from the keyboard too.
+    await more.focus()
+    await page.keyboard.press("Enter")
+    await expect(more).toHaveAttribute("aria-expanded", "true")
+    await expect(more).toBeFocused()
+    await expect(page.getByRole("link", { name: "How to fix", exact: true })).toBeVisible()
+    await expect(page.getByTestId("v5-missing-credential")).toBeVisible()
+  })
 
 })
 

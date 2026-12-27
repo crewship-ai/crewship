@@ -3,7 +3,8 @@
 import { Loader2, WifiOff } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useRealtime } from "@/hooks/use-realtime"
-import { AppBanner, useAppBannerSlot } from "@/components/layout/app-banners"
+import { AppBanner } from "@/components/layout/app-banner"
+import { useAppBannerSlot } from "@/components/layout/app-banners"
 import { outageCopy, realtimeOutage, useAnnouncedOutage } from "@/components/layout/realtime-outage"
 
 /**

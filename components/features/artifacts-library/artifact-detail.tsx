@@ -28,7 +28,7 @@ import { CRAFT_LOCK_RULE, CraftBody, useCraftLeaseTarget } from "./kinds/craft/c
 import { ProjectKindView } from "./kinds/project-kind-view"
 import type { KindReport } from "./kinds/project-parts"
 import { artifactsProjectHref, opensAsProject, type LibraryItem } from "./library-items"
-import { versioned } from "./library-filter"
+import { sharedNow, sharedText, versioned } from "./library-filter"
 import { KINDS, kindOf } from "./kinds"
 import { KindBadge } from "./kind-tile"
 import { DocsBody, type DocsFrameReport } from "./kinds/docs/docs-view"
@@ -127,7 +127,7 @@ function ArtifactInfo({ workspaceId, item, onShare }: { workspaceId: string; ite
   const facts: [string, React.ReactNode][] = [
     ["Kind", <KindBadge key="kind" resolved={resolved} />],
     ["Version", versioned(item)
-      ? item.sharedVersion ? <StatusPill tone="success" label={`Shared v${item.sharedVersion}`} /> : <StatusPill tone="muted" label="Not shared" />
+      ? sharedText(item) === null ? "—" : <StatusPill tone={sharedNow(item) ? "success" : "muted"} label={sharedText(item) ?? ""} />
       : "No versions"],
     ["Owner", item.ownerLabel ?? "Someone else"],
     ...(item.createdByAgent ? [["Created by", "An agent"] as [string, React.ReactNode]] : []),
@@ -288,7 +288,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   return <ArtifactFrame name={item.name} kind={kindFrame?.kind ?? resolved} folder={item.folder?.name ?? null} trail={trail} caps={caps} onHome={onBack}
     href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={onShare} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : craftPresence.peers.length ? <DocsPresence peers={craftPresence.peers} /> : undefined)}
     statusActions={docsPage ? docs?.statusActions : nativeEditor ? craftLease.statusActions : undefined}
-    statusFoot={docsPage && docs?.statusFoot ? docs.statusFoot : item.kind === "word" || item.kind === "sheet" ? CRAFT_LOCK_RULE : `${KINDS[resolved.kind].label}${item.sharedVersion ? ` · shared v${item.sharedVersion}` : ""}${item.ownerLabel ? ` · owned by ${item.ownerLabel}` : ""}`}
+    statusFoot={docsPage && docs?.statusFoot ? docs.statusFoot : item.kind === "word" || item.kind === "sheet" ? CRAFT_LOCK_RULE : `${KINDS[resolved.kind].label}${sharedNow(item) ? ` · shared v${item.sharedVersion}` : ""}${item.ownerLabel ? ` · owned by ${item.ownerLabel}` : ""}`}
     info={<ArtifactInfo workspaceId={workspaceId} item={known} onShare={onShare} />}>
     {body}
     {dialog === "share" && <ShareDialog workspaceId={workspaceId} item={kindFrame?.sharedVersion === undefined ? known : { ...item, sharedVersion: kindFrame.sharedVersion || null }} versions={kindFrame ? kindFrame.share : kindReport?.share} latest={craftVersions?.latest} open onOpenChange={open => { if (!open) setDialog(null) }} />}

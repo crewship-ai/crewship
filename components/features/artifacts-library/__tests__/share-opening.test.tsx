@@ -18,7 +18,7 @@ beforeEach(() => {
   asked = []; session.id = "me"
   reply = () => Response.json(opening())
   request.mockImplementation(async (url: string, init?: RequestInit) => {
-    if (!url.includes("/artifact/share")) return Response.json({ manifest: { version: 2 }, attached_files: [] })
+    if (!url.includes("/artifact/share")) return Response.json({ manifest: { version: 2, entrypoint: "index.html", files: [{ path: "index.html", media_type: "text/html", content: "<h1>x</h1>" }] }, attached_files: [] })
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>
     asked.push(body)
     return reply(body)
@@ -44,7 +44,7 @@ it("lists who gets in and what each may do, and confirms exactly that list", asy
   expect(share()).toBeDisabled()
   await waitFor(() => expect(share()).toBeEnabled())
   expect(screen.getByText("This artifact stops being private.")).toBeInTheDocument()
-  expect(screen.getAllByRole("listitem").map(row => row.textContent)).toEqual(["eva@example.comCan view · through the folder", "jan@example.comCan edit · sees the latest, v3", "Crew designCan comment"])
+  expect(Array.from(list()!.querySelectorAll("li"), row => row.textContent)).toEqual(["eva@example.comCan view · through the folder", "jan@example.comCan edit · sees the latest, v3", "Crew designCan comment"])
   expect(list()).toHaveTextContent("One or more crews you can’t see. Their members can open it and some can edit")
   expect(list()).toHaveTextContent("By the rule of the folder Plans, agents of the folder’s crew can read it and propose changes.")
   fireEvent.click(share()); fireEvent.click(share())

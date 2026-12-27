@@ -25,7 +25,14 @@ func readArtifactShare(body string, send func(string) *httptest.ResponseRecorder
 }
 
 func confirmArtifactShare(body string, seen artifactShareOpening) string {
-	return strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"confirm":true,"review_token":%q,"keep_public_links":%t,"keep_client_links":%t}`, seen.ReviewToken, seen.KeepPublicLinks, seen.KeepClientLinks)
+	body = strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"confirm":true,"review_token":%q`, seen.ReviewToken)
+	if seen.KeepPublicLinks {
+		body += `,"keep_public_links":true`
+	}
+	if seen.KeepClientLinks {
+		body += `,"keep_client_links":true`
+	}
+	return body + "}"
 }
 
 const shareV1 = `{"base_version":1,"version":1}`

@@ -24,7 +24,7 @@
  */
 
 import { observeUploadLimit } from "./upload-limit"
-import { assertWorkspaceRequest, captureWorkspaceRequest, workspaceFetch } from "./workspace-availability"
+import { assertWorkspaceRequest, captureWorkspaceRequest, noticeWorkspaceRefusal, workspaceFetch } from "./workspace-availability"
 import { bodyIsReplayable, inputIsReplayable } from "./fetch-with-retry"
 import { getAuthMode, getBearerToken, getServerOrigin, withServerBase } from "./server-base"
 
@@ -150,6 +150,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: ApiFetchInit): P
   const res = await workspaceFetch(target, initWithCreds)
   observeUploadLimit(res)
   reportBadStatus(target, res)
+  noticeWorkspaceRefusal(res, workspaceRequest)
   // Bearer tokens are long-lived CLI-class credentials: there is no cookie
   // rotation to attempt, so a 401 is terminal for this request. Emit the
   // session-expired signal so the shell can re-pair.
@@ -230,6 +231,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: ApiFetchInit): P
   assertWorkspaceRequest(workspaceRequest)
   const retried = await workspaceFetch(target, initWithCreds)
   observeUploadLimit(retried)
+  noticeWorkspaceRefusal(retried, workspaceRequest)
   return retried
 }
 

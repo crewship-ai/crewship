@@ -1,11 +1,9 @@
 "use client"
 
 import * as React from "react"
-import { X } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import { Button } from "@/components/ui/button"
 
 /**
  * App banners (Harbor 2): the state of the whole app, under the top bar.
@@ -17,7 +15,7 @@ import { Button } from "@/components/ui/button"
  * "Reconnecting…" is never said twice on one screen.
  *
  * Every banner asks for a slot with `useAppBannerSlot(kind, wanted)` and
- * renders only while it holds it. The highest priority wins; two claims of
+ * renders an `AppBanner` (app-banner.tsx) only while it holds it. The highest priority wins; two claims of
  * the same priority keep the order they were made in.
  */
 export type AppBannerKind = "realtime" | "offline" | "runtime" | "audit"
@@ -144,54 +142,6 @@ export function PageBanner({
       <span className="page-banner-text">{children}</span>
       <span className="page-banner-spacer" />
       {action}
-    </div>
-  )
-}
-
-/**
- * The one look of an app banner (v67 `.rt-banner`): tinted strip, icon, a
- * sentence whose first words are bold, then at most one action and an
- * optional ×. On a phone the action wraps under the text.
- */
-export function AppBanner({
-  tone,
-  icon: Icon,
-  children,
-  action,
-  onDismiss,
-  live = "polite",
-  className,
-  ...rest
-}: {
-  tone: AppBannerTone
-  icon: LucideIcon
-  children: React.ReactNode
-  /** One button or link (Retry now, How to fix, Release notes). */
-  action?: React.ReactNode
-  onDismiss?: () => void
-  live?: "polite" | "off"
-  className?: string
-} & Omit<React.ComponentProps<"div">, "children">) {
-  return (
-    <div className="app-banner-slot">
-      <div
-        role="status"
-        aria-live={live}
-        aria-atomic="true"
-        data-tone={tone}
-        className={cn("page-banner", `page-banner-${tone}`, className)}
-        {...rest}
-      >
-        <Icon className="size-4 shrink-0" aria-hidden />
-        <span className="page-banner-text">{children}</span>
-        <span className="page-banner-spacer" />
-        {action}
-        {onDismiss && (
-          <Button variant="ghost" size="icon-sm" onClick={onDismiss} aria-label="Dismiss" className="page-banner-dismiss">
-            <X className="size-3.5" />
-          </Button>
-        )}
-      </div>
     </div>
   )
 }

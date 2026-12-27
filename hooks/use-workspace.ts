@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react"
 
 import { navigationAllowed } from "@/hooks/use-navigation-guard"
-import { setWorkspaceRequestAvailability, setWorkspaceRequestSession } from "@/lib/workspace-availability"
+import { onWorkspaceRefused, setWorkspaceRequestAvailability, setWorkspaceRequestSession } from "@/lib/workspace-availability"
 import { apiFetch } from "@/lib/api-fetch"
 
 export interface WorkspaceData {
@@ -146,7 +146,18 @@ function loadWorkspaces(): Promise<boolean> {
       }
       const data = (await res.json()) as WorkspaceData[]
       if (generation !== storeGeneration) return false
-      const list = Array.isArray(data) ? data : []
+      // An answer that is not a list says nothing about memberships.
+      if (!Array.isArray(data)) {
+        failLoad()
+        return false
+      }
+      let list = data
+      // A guest's list says when it had to leave a workspace out. That is no
+      // removal: keep the row already held for the one on the screen.
+      if (res.headers?.get("X-Workspace-Directory-Complete") === "false" && !list.some(w => w.id === snapshot.currentId)) {
+        const held = snapshot.workspaces.find(w => w.id === snapshot.currentId)
+        if (held) list = [...list, held]
+      }
       const persisted = readPersistedId()
       // A partial directory cannot distinguish outage from removal. Preserve
       // an explicit choice; absence requires retry or a guarded user selection.
@@ -191,6 +202,18 @@ function loadWorkspaces(): Promise<boolean> {
   })()
   return inflight
 }
+
+let membershipCheck: Promise<void> | null = null
+// A page refused as "not a member" asks for the list once, however many requests were refused together.
+// Once the workspace is gone from it, nothing more is sent for it, so this cannot repeat itself.
+onWorkspaceRefused(() => {
+  if (membershipCheck) return
+  membershipCheck = (async () => {
+    // A read already under way may have started before the removal.
+    if (inflight) await inflight
+    await loadWorkspaces()
+  })().finally(() => { membershipCheck = null })
+})
 
 function subscribe(listener: () => void) {
   listeners.add(listener)
@@ -319,6 +342,7 @@ export function _resetWorkspaceStoreForTests() {
   inflight = null
   settingsRefresh = null
   settingsRefreshWanted = false
+  membershipCheck = null
   listeners.clear()
 }
 

@@ -1,6 +1,7 @@
 "use client"
 
 import { useRef } from "react"
+import { closeShortNotices, useChatShortRoom } from "@/components/layout/short-room-notices"
 
 /**
  * The v5 conversation surface's frame (PRD V1/V2): header, the reading
@@ -13,7 +14,11 @@ import { useRef } from "react"
  *   │ composer                          │  panel   │
  *   └───────────────────────────────────┴──────────┘
  */
-export function V5ChatSurface({ header, notice, thread, composer, rightPanel, overlays }: {
+export function V5ChatSurface({ chatKey, loaded = true, header, notice, thread, composer, rightPanel, overlays }: {
+  /** The open chat: another one measures its room for notices anew. */
+  chatKey?: string
+  /** The chat's first load is over: a notice from now on is news. */
+  loaded?: boolean
   header: React.ReactNode
   notice?: React.ReactNode
   thread: React.ReactNode
@@ -28,11 +33,13 @@ export function V5ChatSurface({ header, notice, thread, composer, rightPanel, ov
   overlays?: React.ReactNode
 }) {
   const column = useRef<HTMLDivElement>(null)
+  useChatShortRoom(column, chatKey, loaded)
   // Typing a message can grow the box or scroll the column to the caret: bring
   // Send back (scrollTop 0 is the column's end in a short window and above a phone's keyboard). Other fields
   // in the column, such as an agent's form, must stay where they are typed in.
   const keepComposerInView = (event: React.FormEvent) => {
     if (!(event.target instanceof Element) || !event.target.matches("[data-chat-composer-input]") || !(window.matchMedia("(max-height: 640px)").matches || document.documentElement.hasAttribute("data-typing"))) return
+    closeShortNotices()
     requestAnimationFrame(() => { if (column.current) column.current.scrollTop = 0 })
   }
   return (

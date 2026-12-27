@@ -97,8 +97,8 @@ An artifact needs attention when one of these is true, checked in this order:
 3. **Data is stale**: at least one panel is past its refresh window, and you
    own the artifact.
 
-Archived and test-made items never need attention. "Not shared yet" is not a
-reason. The **Needs attention** view lists all of them. The short list in the
+Archived and test-made items never need attention. Having no shared
+version is not a reason. The **Needs attention** view lists all of them. The short list in the
 side panel shows up to three: drafts first, then failed refreshes, then stale
 data, newest first within each. A proposal waiting for review or another person
 holding the edit lock shows in the open artifact's status chip instead. The
@@ -136,9 +136,10 @@ name contains "sales". If you search from **Clean up**, **Test items**,
    They start folded; click a group's heading to expand it. Kinds are not in
    this block; use the kind chips above the list.
 3. Pick values: **Who can open** has **Everyone with access** and
-   **Private**, **Version** has **Shared version**, **Not shared yet** and
-   **No versions**. The count next to each value is how many items you
-   would see if you picked it. **Version** values with no matching artifact are
+   **Private**, **Version** has **Has a shared version**,
+   **No shared version yet** and **No versions**. It says whether a shared
+   version exists, not who can open the artifact now. The count
+   next to each value is how many items you would see if you picked it. **Version** values with no matching artifact are
    hidden unless you already selected them. **Clear** in the block's header
    drops these filters.
 4. To close the block, press <kbd>Esc</kbd> or click **Filter** again.

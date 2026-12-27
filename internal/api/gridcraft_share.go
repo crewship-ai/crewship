@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/appengine"
+	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -18,6 +19,15 @@ import (
 type gridcraftShare struct {
 	Editor  string `json:"editor"`
 	Publish bool   `json:"publish"`
+	// Ending the privacy is reviewed first, the same way as artifact/share.
+	DryRun      bool   `json:"dry_run"`
+	Confirm     bool   `json:"confirm"`
+	ReviewToken string `json:"review_token"`
+}
+
+// at is the same request in the terms of artifact/share, for revision rev.
+func (p gridcraftShare) at(rev int64) artifactShareRequest {
+	return artifactShareRequest{BaseVersion: &rev, Version: rev, DryRun: p.DryRun, Confirm: p.Confirm, ReviewToken: p.ReviewToken}
 }
 
 type gridcraftShared struct {
@@ -33,10 +43,11 @@ type gridcraftShared struct {
 //
 // The editor is an ordinary page_grants row (user, write) issued by the owner,
 // so `page grants` lists it and `page revoke` withdraws it. A private workbook
-// first needs explicit publication: it ends the private-output audience, revokes
+// first needs explicit publication: the owner reads who can open it then
+// (dry_run) and confirms that list. It ends the private-output audience, revokes
 // every live agent mandate and is audited, all in the same transaction as the
-// grant. Publication is one-way; revoking the last editor does not make the
-// Page private again. Only the current head is shared: earlier revisions,
+// grant, and turns off every earlier link. Revoking the last editor does not make
+// the Page private again; page unshare does. Only the current head is shared: earlier revisions,
 // receipts and operation status of other authorities stay unavailable.
 func (h *gridcraftHTTP) share(w http.ResponseWriter, r *http.Request) {
 	artifactCommentHeaders(w)
@@ -53,7 +64,7 @@ func (h *gridcraftHTTP) share(w http.ResponseWriter, r *http.Request) {
 	var req gridcraftShare
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	raw, err := io.ReadAll(r.Body)
-	if err != nil || appengine.DecodeStrict(raw, &req) != nil || strings.TrimSpace(req.Editor) == "" || len(req.Editor) > 320 {
+	if err != nil || appengine.DecodeStrict(raw, &req) != nil || strings.TrimSpace(req.Editor) == "" || len(req.Editor) > 320 || !req.at(1).valid() {
 		gridcraftError(w, appengine.ErrInvalid)
 		return
 	}
@@ -113,13 +124,38 @@ func (h *gridcraftHTTP) share(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := gridcraftShared{Page: rec.Slug, Editor: editorRef, EditorUserID: editorID}
-	var notifyPublication func()
+	var notifyPublication []func()
+	key := artifacts.VersionKey{WorkspaceID: k.WorkspaceID, PageID: k.PageID}
+	reviewed, links, err := h.pages.workbookShareReview(ctx, tx, key, req.at(rev), user.ID, editorID)
+	if err != nil {
+		gridcraftError(w, err)
+		return
+	}
+	if req.DryRun {
+		writeJSON(w, http.StatusOK, reviewed)
+		return
+	}
 	if rec.PrivateAudience {
 		if !req.Publish {
 			replyError(w, http.StatusConflict, "publication_required: sharing ends this workbook's private audience; the editor sees the full current workbook (every sheet and its revision number, not earlier revisions) and the ordinary Page ACL, which admins also manage, decides who sees its name. Repeat with publish=true")
 			return
 		}
+		if !req.Confirm {
+			replyCode(w, http.StatusConflict, "review_required", "Sharing ends the privacy of this workbook. Read who can open it (dry_run), then confirm with that review_token.")
+			return
+		}
+	}
+	// Also when somebody else ended the privacy meanwhile: what was confirmed is not what is there.
+	if req.Confirm && !validPageReviewToken(req.ReviewToken, reviewed.ReviewToken) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "Who can open this workbook changed. Nothing was shared. Check the list and share again.", "code": "stale_review", "preview": reviewed})
+		return
+	}
+	if rec.PrivateAudience {
 		stamp := tsformat.Format(time.Now())
+		if notifyPublication, err = h.pages.artifactShareEndLinks(ctx, tx, key, req.at(rev), links, user.ID, stamp); err != nil {
+			gridcraftError(w, err)
+			return
+		}
 		if err = execOneRow(ctx, tx, `UPDATE pages SET private_audience=0, updated_at=? WHERE id=? AND workspace_id=? AND private_audience=1`, stamp, rec.ID, k.WorkspaceID); err != nil {
 			gridcraftError(w, err)
 			return
@@ -138,7 +174,7 @@ func (h *gridcraftHTTP) share(w http.ResponseWriter, r *http.Request) {
 			gridcraftError(w, err)
 			return
 		}
-		notifyPublication, err = appendAuthorizationAudit(ctx, tx, h.pages.journal, journal.Entry{
+		published, err := appendAuthorizationAudit(ctx, tx, h.pages.journal, journal.Entry{
 			WorkspaceID: k.WorkspaceID, Type: "artifact.private_output_published", ActorType: journal.ActorUser, ActorID: user.ID,
 			Summary: "Workbook published", Payload: map[string]any{"page_id": rec.ID, "owner_user_id": rec.OwnerUserID, "head_rev": rev, "generation": generation, "revoked_mandates": out.RevokedMandates},
 		})
@@ -146,6 +182,7 @@ func (h *gridcraftHTTP) share(w http.ResponseWriter, r *http.Request) {
 			gridcraftError(w, err)
 			return
 		}
+		notifyPublication = append(notifyPublication, published)
 		rec.PrivateAudience = false
 		out.Published, out.PublishedRev = true, rev
 	}
@@ -159,8 +196,7 @@ func (h *gridcraftHTTP) share(w http.ResponseWriter, r *http.Request) {
 		gridcraftError(w, err)
 		return
 	}
-	if err = execOneRow(ctx, tx, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,panel_ids,granted_by_user_id,granted_at) VALUES(?,?,?,?,NULL,?,?)
-ON CONFLICT(page_id,subject_type,subject_id,level) DO UPDATE SET panel_ids=NULL,granted_by_user_id=excluded.granted_by_user_id,granted_at=excluded.granted_at,retired_at=NULL`, rec.ID, pageSubjectUser, editorID, pageGrantWrite, user.ID, now); err != nil {
+	if err = execOneRow(ctx, tx, workbookEditorGrantSQL, rec.ID, pageSubjectUser, editorID, pageGrantWrite, user.ID, now); err != nil {
 		gridcraftError(w, err)
 		return
 	}
@@ -185,11 +221,53 @@ ON CONFLICT(page_id,subject_type,subject_id,level) DO UPDATE SET panel_ids=NULL,
 		gridcraftError(w, err)
 		return
 	}
-	if notifyPublication != nil {
-		notifyPublication()
+	for _, notify := range notifyPublication {
+		if notify != nil {
+			notify()
+		}
 	}
 	broadcastWorkspaceEvent(h.pages.hub, k.WorkspaceID, "page.updated", map[string]any{})
 	writeJSON(w, http.StatusOK, out)
+}
+
+const workbookEditorGrantSQL = `INSERT INTO page_grants(page_id,subject_type,subject_id,level,panel_ids,granted_by_user_id,granted_at) VALUES(?,?,?,?,NULL,?,?)
+ON CONFLICT(page_id,subject_type,subject_id,level) DO UPDATE SET panel_ids=NULL,granted_by_user_id=excluded.granted_by_user_id,granted_at=excluded.granted_at,retired_at=NULL`
+
+// workbookShareReview is the review of artifact/share for a workbook, with the
+// editor it is about to name already in the list. Only people reach workbook
+// contents (workbookHumanAccess); anybody else the Page ACL admits sees its name.
+func (h *PageHandler) workbookShareReview(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, p artifactShareRequest, owner, editor string) (*artifactShareOpening, artifactShareLinks, error) {
+	out := &artifactShareOpening{Version: p.Version, LatestVersion: p.Version, Subjects: []artifactShareOpeningSubject{}, FolderAgents: folderAgentAccessNone,
+		PublicLinks: []artifactShareLink{}, ClientLinks: []artifactShareLink{}}
+	links, err := h.shareReview(ctx, tx, k, out, owner, shareReviewRules{Operation: "share-private-workbook", Base: *p.BaseVersion, Editor: editor, PeopleOnly: true,
+		Share: func(ctx context.Context) error {
+			at, err := pageGrantIssuedAt(ctx, tx, h.evaluator().Now(), k.PageID, pageSubjectUser, editor, pageGrantWrite, owner)
+			if err != nil {
+				return err
+			}
+			return execOneRow(ctx, tx, workbookEditorGrantSQL, k.PageID, pageSubjectUser, editor, pageGrantWrite, owner, at)
+		},
+		Sees: func(ctx context.Context, rec *pageRecord, user string, knows func(string) bool) (string, bool, error) {
+			// An administrator reads it already, but as the named editor also gets to write.
+			if _, access, err := h.workbookHumanAccess(ctx, k.WorkspaceID, k.PageID, user, true); err == nil && access == workbookEditor {
+				return artifactShareSeesLatest, false, nil
+			} else if err != nil && !errors.Is(err, appengine.ErrForbidden) {
+				return "", false, err
+			}
+			_, access, err := h.workbookHumanAccess(ctx, k.WorkspaceID, k.PageID, user, false)
+			switch {
+			case err != nil && !errors.Is(err, appengine.ErrForbidden):
+				return "", false, err
+			case access == workbookOwner || access == workbookAuditor:
+				return artifactShareSeesAll, false, nil
+			}
+			sees, guest, err := h.artifactShareSees(ctx, tx, k, rec, user, knows)
+			if sees != "" {
+				sees = artifactShareSeesName
+			}
+			return sees, guest, err
+		}})
+	return out, links, err
 }
 
 func execOneRow(ctx context.Context, tx *sql.Tx, query string, args ...any) error {

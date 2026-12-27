@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { ShareVersionConfirm } from "../../sharing/share-files"
-import { WhilePrivate } from "../../sharing/private-artifact"
+import { sharedStatus } from "../../sharing/shared-label"
 import { ChevronDown, Download, Film, LayoutGrid, MonitorSpeaker, MousePointerClick, NotebookText, Play, Presentation, Square, ZoomIn, ZoomOut } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -56,7 +56,7 @@ export function SlidesBody({ workspaceId, slug, version, kind, onFrame }: { work
   const canEdit = Boolean(data && !snapshot.error && data.can_write === true)
   // Only the version on screen is offered to readers, never one still loading behind it.
   const [kept, setKept] = React.useState<number | null>(null)
-  const share = data && canEdit && data.can_share === true ? { latest: data.latest_version, shared: data.shared_version, shown: kept ?? data.manifest.version, ...(kept !== null && { waiting: true }) } : undefined
+  const share = data && canEdit && data.can_share === true ? { latest: data.latest_version, shared: data.shared_version, isPrivate: data.private_audience, shown: kept ?? data.manifest.version, ...(kept !== null && { waiting: true }) } : undefined
   const key = JSON.stringify([status, canEdit, data?.manifest.version, data?.shared_version, share])
   const report = React.useRef(onFrame); report.current = onFrame
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the key holds everything reported
@@ -515,7 +515,7 @@ export function ProjectVersionHistory({ data, workspaceId, slug, canWrite, setVi
           <div className="flex flex-wrap items-center gap-1.5">
             <b className="font-mono font-semibold">v{entry.version}</b>
             {entry.version === latest && <StatusPill tone="muted" label="Latest" />}
-            {entry.version === data.shared_version && <StatusPill tone="success" label="Shared" />}
+            {entry.version === data.shared_version && <StatusPill {...sharedStatus(data.private_audience)} />}
           </div>
           {"message" in entry && entry.message && <p className="mt-1 text-xs text-muted-foreground">{entry.message}</p>}
           {"created_at" in entry && entry.created_at && <p className="mt-0.5 text-xs text-muted-foreground">{new Date(entry.created_at).toLocaleString()}</p>}
@@ -523,7 +523,7 @@ export function ProjectVersionHistory({ data, workspaceId, slug, canWrite, setVi
             {entry.version !== shown && <Button type="button" size="sm" variant="ghost" onClick={() => setViewing(entry.version === latest ? undefined : entry.version)}>View</Button>}
             {mayRestore && entry.version !== latest && <Button type="button" size="sm" variant="ghost" disabled={restore.isPending}
               onClick={() => restore.mutate({ base_version: latest, version: entry.version }, { onSuccess: result => { setNotice(`Restored v${entry.version} as v${result.version} · nothing deleted`); setViewing(undefined) }, onError: fail })}>Restore as new version</Button>}
-            {mayShare && (entry.version !== data.shared_version ? shareEntry(entry.version) : <WhilePrivate workspaceId={workspaceId} slug={`@${data.page_id}`}>{shareEntry(entry.version)}</WhilePrivate>)}
+            {mayShare && (entry.version !== data.shared_version || data.private_audience === true) && shareEntry(entry.version)}
           </div>
         </li>)}
       </ul>
