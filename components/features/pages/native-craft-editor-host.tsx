@@ -2866,7 +2866,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    const r=current,generation=r?.generation
    if(realtimeSheet||dead||!r||!generation||releasedGeneration===generation||!holds(viewNow,generation))return
    const phase=r.phase?.phase
-   if(refusedSave.current||r.blocked||r.capture||r.retiring&&!r.retirementFinished||phase==='saving'||phase==='uncertain'||r.coordinator?.saveUnsettled())return
+   // A copy kept in this browser (r.capture) is the ordinary case here and holds nothing up.
+   if(refusedSave.current||r.blocked||r.retiring&&!r.retirementFinished||phase==='saving'||phase==='uncertain'||r.coordinator?.saveUnsettled())return
    client.endOnExit?.()
   }
   const leavePage=(event:PageTransitionEvent)=>{releaseOnExit();endOnExit(event)}
