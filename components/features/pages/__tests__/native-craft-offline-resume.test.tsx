@@ -8,6 +8,7 @@ import type {NativeDraft,NativeDraftJournal,NativeRecovery} from '@/lib/mooring/
 import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
 import {useState} from 'react'
 import {ArtifactFrame,craftFrameStatus,NO_FRAME_CAPABILITIES} from '@/components/features/artifacts-library/frame'
+import {DocumentOnScreen} from '@/components/features/chat/artifact-context/open-document'
 import {navigationAllowed} from '@/hooks/use-navigation-guard'
 import {DocumentLeaveGuard} from '../document-leave-guard'
 import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-editor-host'
@@ -67,6 +68,8 @@ function scriptedServer(){
   posts:0,
   /** How long the answer to the next renewal is on its way; the server decides when it arrives. */
   renewalTakes:0,
+  /** The same for the next question about the lease. */
+  leaseTakes:0,
   stall:new Set<Route>(),
   calls:[] as Route[],
   stream:undefined as ReadableStreamDefaultController<Uint8Array>|undefined,
@@ -100,7 +103,7 @@ function scriptedServer(){
   switch(name){
    case 'sessions':return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'wordcraft',page_id:'p'},201)
    case 'reauthorize':return json({renewed:false})
-   case 'lease':return json(leaseNow())
+   case 'lease':{const takes=s.leaseTakes;s.leaseTakes=0;if(takes)await new Promise(resolve=>setTimeout(resolve,takes));const value=leaseNow();return value instanceof Response?value:json(value)}
    case 'action':return actionNow(String(input))
    case 'save':{const request=JSON.parse(String(init.body));return json({...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'})}
    case 'proposals':return json({proposals:[]})
@@ -174,8 +177,8 @@ describe('after a reload, in View only',()=>{
  it('says at once that this browser keeps unsaved changes, with when, and offers Restore',async()=>{
   leaseNow=vacant;m.peek.mockResolvedValue([kept()])
   show()
-  await settle(()=>barText().includes('You have unsaved changes from'))
-  expect(barText()).toMatch(/You have unsaved changes from \d{1,2}:\d{2}/)
+  await settle(()=>barText().includes('Copy from'))
+  expect(barText()).toMatch(/Copy from \d{1,2}:\d{2}:\d{2}.*Some of your latest changes may be missing, also ones typed before that time\. The last word or value may be only partly there/)
   expect(screen.getByRole('button',{name:'Restore'})).toBeEnabled()
   expect(screen.getByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
   // Nothing was opened for writing, and nothing erased.
@@ -303,6 +306,79 @@ describe('a lost network',()=>{
   expect(barText()).toMatch(/Saved/);expect(barText()).not.toContain('Offline')
   expect((m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]).toBe(false)
  })
+ it('only offers a copy from before the tab was away when the network goes while access is being checked again',async()=>{
+  await edit()
+  journal.recovery.mockImplementation(async()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()})).slice(-1))
+  server.posts=503
+  act(()=>options.at(-1)!.onChanged('typed','doc'));await settle(()=>journal.persist.mock.calls.length>0)
+  const visibility=vi.spyOn(document,'visibilityState','get').mockReturnValue('hidden')
+  try{
+   act(()=>{document.dispatchEvent(new Event('visibilitychange'))});await advance(500)
+   server.stall.add('document')
+   visibility.mockReturnValue('visible');act(()=>{document.dispatchEvent(new Event('visibilitychange'))})
+   await settle(()=>!contentVisible(),40)
+   expect(contentVisible(),'access is being checked: what is typed now is not kept').toBe(false)
+   const copies=journal.persist.mock.calls.length
+   server.stall.clear();await goOffline();await untilKept()
+   expect(barText()).toContain('Offline · your changes are kept in this browser')
+   expect(journal.persist,'no new copy was made').toHaveBeenCalledTimes(copies)
+   server.posts=0
+   const offlineSaves=saves();leaseNow=vacant
+   await comeBack();leaseNow=mineLease
+   await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore my changes'})),600);await advance(5_000)
+   expect(screen.getByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
+   expect(saves(),'the older copy is not saved by itself').toBe(offlineSaves);expect(server.count('action')).toBe(1)
+  }finally{visibility.mockRestore()}
+ })
+ it('only offers the copy of an editor that was locked before the network went',async()=>{
+  await edit()
+  journal.recovery.mockImplementation(async()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()})).slice(-1))
+  server.posts=503
+  act(()=>options.at(-1)!.onChanged('typed','doc'));await settle(()=>journal.persist.mock.calls.length>0)
+  // Somebody else takes the document over: this editor is captured and locked, well before the loss.
+  leaseNow=jana;server.push('lease',jana())
+  await settle(()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===true);await advance(1_000)
+  const offlineSaves=saves()
+  await goOffline();await advance(20_000)
+  server.posts=0;leaseNow=vacant
+  await comeBack();leaseNow=mineLease
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore my changes'})),600);await advance(5_000)
+  expect(screen.getByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
+  expect(saves(),'the older copy is not saved by itself').toBe(offlineSaves);expect(server.count('action')).toBe(1)
+ })
+ it.each(['refused','taken over','taken over while the copy was being made'])('only offers the copy when the server had answered before the network went (%s)',async(how)=>{
+  await edit()
+  journal.recovery.mockImplementation(async()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()})).slice(-1))
+  server.posts=503
+  act(()=>options.at(-1)!.onChanged('typed','doc'));await settle(()=>journal.persist.mock.calls.length>0)
+  const port=m.port.mock.results.at(-1)!.value as {setReadOnly:Mock;snapshot:Mock},locked=()=>frame()!.hasAttribute('inert')||port.setReadOnly.mock.calls.at(-1)?.[0]===true,asked=server.count('lease')
+  if(how==='refused')leaseNow=()=>json({error:'native Craft access denied'},403)
+  else server.leaseTakes=7_000
+  if(how.endsWith('being made')){const now=port.snapshot.getMockImplementation()!;port.snapshot.mockImplementation(async(...args:unknown[])=>{await new Promise(resolve=>setTimeout(resolve,4_000));return now(...args)})}
+  // The lease lapses, the page asks and stops the input: for the refusal, or because the answer takes too long.
+  await settle(()=>locked(),1_500);expect(locked()).toBe(true);expect(server.count('lease')).toBeGreaterThan(asked)
+  if(how!=='refused'){leaseNow=jana;await advance(2_500)}
+  // The last save may still be asked about while the copy is made; from here on nothing may be written.
+  await goOffline();await advance(20_000);const offlineSaves=saves()
+  server.posts=0;leaseNow=vacant
+  await comeBack();leaseNow=mineLease
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore my changes'})),600);await advance(5_000)
+  expect(screen.getByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
+  expect(saves(),'the older copy is not saved by itself').toBe(offlineSaves);expect(server.count('action')).toBe(1)
+ })
+ it('puts the work back by itself when the lease lapsed only because nothing came back',async()=>{
+  await edit()
+  journal.recovery.mockImplementation(async()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()})).slice(-1))
+  for(const name of ['save','reauthorize','lease','proposals','document'] as const)server.stall.add(name)
+  act(()=>options.at(-1)!.onChanged('typed','doc'));await settle(()=>journal.persist.mock.calls.length>0)
+  const port=m.port.mock.results.at(-1)!.value as {setReadOnly:Mock},locked=()=>frame()!.hasAttribute('inert')||port.setReadOnly.mock.calls.at(-1)?.[0]===true
+  await settle(locked,1_500);expect(locked()).toBe(true)
+  await goOffline();await advance(20_000);const offlineSaves=saves()
+  server.stall.clear();leaseNow=vacant
+  await comeBack();leaseNow=mineLease
+  await settle(()=>saves()>offlineSaves,900)
+  expect(saves()).toBeGreaterThan(offlineSaves)
+ })
  it('says of a Word document, not of a Sheet, that it is hidden after a minute',async()=>{
   await edit();await goOffline();await advance(61_000)
   expect(document.body.textContent).toContain('Offline for over a minute, so the document is hidden until the connection is back.')
@@ -322,7 +398,7 @@ describe('a lost network',()=>{
   expect(screen.getByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
   await advance(5_000)
   expect(saves()).toBe(offlineSaves);expect(journal.discardRecovered).not.toHaveBeenCalled();expect(server.count('action')).toBe(1)
-  expect(barText()).toMatch(/You have unsaved changes from \d{1,2}:\d{2}/);expect(barText()).not.toContain('Offline')
+  expect(barText()).toMatch(/Copy from \d{1,2}:\d{2}:\d{2}.*Some of your latest changes may be missing, also ones typed before that time\. The last word or value may be only partly there/);expect(barText()).not.toContain('Offline')
  })
 })
 describe('the kept copy of changes that went back into the editor',()=>{
@@ -656,6 +732,21 @@ describe('Word after the server was gone and the network was not',()=>{
   down=false;await apiFetch('/api/v1/chats',{})
   expect(await until(saved,60_000)).toBeLessThan(5_000)
  })
+ it.each([['a server that never names itself','bare'],['the server itself, which names itself','own']])('only offers the copy when the 503 may be or is the word of %s',async(_,kind)=>{
+  landed=false;const answer=m.server;let down=false
+  m.server=async(input,init)=>{
+   if(down)return kind==='own'?json({error:'busy'},503):new Response('starting',{status:503})
+   const response=await answer(input,init);if(kind==='bare')response.headers.delete('X-Crewship-Server-Version');return response
+  }
+  await edit()
+  down=true;type();await settle(()=>journal.persist.mock.calls.length>0);server.dropStream();await advance(OUTAGE_MS)
+  const before=writes.filter(write=>!write.ask).length;expect(barText()).not.toMatch(/Saved/)
+  leaseNow=vacant;down=false;await (await import('@/lib/api-fetch')).apiFetch('/api/v1/chats',{});await advance(1_000);leaseNow=mineLease
+  // Without its header the page cannot tell that the server is back, and only asks again at its own pace.
+  await until(()=>Boolean(screen.queryByRole('button',{name:'Restore my changes'})),90_000);await advance(5_000)
+  expect(screen.getByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
+  expect(writes.filter(write=>!write.ask).length,'the copy is not saved by itself').toBe(before);expect(server.count('action')).toBe(1)
+ })
  it('shows and saves nothing when the access was taken away meanwhile',async()=>{
   await edit()
   type();server.reachable=false;server.dropStream();await advance(OUTAGE_MS)
@@ -676,6 +767,39 @@ describe('Word after the server was gone and the network was not',()=>{
    visibility.mockReturnValue('visible');act(()=>{document.dispatchEvent(new Event('visibilitychange'))})
    expect(await until(saved,60_000)).toBeLessThan(10_000)
   }finally{visibility.mockRestore()}
+ })
+})
+
+describe('an editor that goes out of sight while somebody types in it',()=>{
+ let place:(next:{seen?:boolean;hidden?:boolean})=>void
+ function Placed(){
+  const [at,setAt]=useState<{seen?:boolean;hidden?:boolean}>({});place=setAt
+  return <DocumentOnScreen.Provider value={at.seen!==false}><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled editorHidden={at.hidden}/></DocumentOnScreen.Provider>
+ }
+ async function typing(){
+  render(<Placed/>);await advance(50);server.push('lease',mineLease());await advance(50)
+  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
+  await settle(()=>contentVisible()&&server.count('action')>0&&!screen.queryByRole('button',{name:/^(Take over editing|Edit)$/}))
+  act(()=>frame()!.focus());expect(document.activeElement).toBe(frame())
+  act(()=>options.at(-1)!.onChanged('typed','doc'))
+ }
+ it.each([['its panel is closed',{seen:false}],['only the text is shown',{hidden:true}]] as const)('takes no more keys when %s, and what was typed is saved',async(_,away)=>{
+  await typing();const typedIn=frame(),before=saves()
+  act(()=>place(away))
+  expect(frame()).toBe(typedIn);expect(document.activeElement).toBe(document.body)
+  await settle(()=>saves()>before,600);expect(saves()).toBe(before+1)
+  // Shown again, it waits for a click like any other part of the page.
+  act(()=>place({}));await advance(500);expect(frame()).toBe(typedIn);expect(document.activeElement).toBe(document.body)
+ })
+ it('leaves the keyboard in another field alone',async()=>{
+  await typing();const field=document.body.appendChild(document.createElement('input'))
+  try{act(()=>field.focus());act(()=>place({seen:false}));expect(document.activeElement).toBe(field)}finally{field.remove()}
+ })
+ it('does not get the keyboard back after an outage while it is out of sight',async()=>{
+  await typing();await goOffline();await untilKept()
+  act(()=>place({seen:false}))
+  leaseNow=vacant;await comeBack();leaseNow=mineLease;await settle(()=>server.count('action')>1&&/Saved/.test(barText()),600)
+  expect(document.activeElement).not.toBe(frame())
  })
 })
 

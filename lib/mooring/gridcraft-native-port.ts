@@ -35,7 +35,7 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
   type Capture = { file: GridcraftSavedFile; checkpoint: number; hash?: string }
   const files = new Map<string, Capture>()
   let checkpoint = 0
-  let lastAcknowledged = BigInt(scope.baseVersion), dirty = false, opened = false
+  let lastAcknowledged = BigInt(scope.baseVersion), dirty = false, opened = false, waiting = false
   // The editor's current revision, and the one it refused to save (fidelity_loss holds per revision).
   let current: string | undefined, refused: { revision: string; error: GridcraftSaveRefused } | undefined
   let openedFormat: GridcraftFormat | undefined, calculated = false
@@ -72,6 +72,8 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
     onReady: (version, build, capabilities) => capabilities ? options.onReady?.(version, build, capabilities) : build === undefined ? options.onReady?.(version) : options.onReady?.(version, build),
     onEditAttempt: kind => options.onEditAttempt?.(kind),
     onHeldInputDropped: reason => options.onHeldInputDropped?.(reason),
+    onUnwritten: text => options.onUnwritten?.(text),
+    onInput: value => { waiting = value; options.onInput?.(value) },
   })
   // The editor's file of an unedited workbook is not the stored file byte for byte, so the
   // coordinator compares the editor's revision instead (its nativeState, mounted at open).
@@ -119,6 +121,13 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
       try { file = await inner.requestSave(signal, saveTimeoutMs) }
       catch (error) { if (error instanceof GridcraftSaveRefused && error.code === "fidelity_loss" && asked !== undefined) refuse(asked, error); throw error }
       return snapshotOf(remember(file))
+    },
+    get copies() { return opened && inner.copies },
+    async copy(signal) {
+      if (refused && refused.revision === current) throw refused.error
+      const { document, revision, complete, ...file } = await inner.requestCopy(signal, saveTimeoutMs)
+      const editorRevision = `${document}:${revision}`
+      return { ...file, editorRevision, revision: editorRevision, documentId: document, nativeState: editorRevision, complete }
     },
     async validate() { if (!opened) throw new Error("native_validation_unavailable") },
     async adoptMerged(save, captureId, signal, timeoutMs) {
@@ -182,7 +191,7 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
     get writeAccessMs() { return inner.writeAccessMs },
     setReadOnly: (readOnly, signal) => inner.setReadOnly(readOnly, signal),
     rebind(next) {
-      if (!opened || dirty || !next || next.sessionId !== scope.sessionId) return false
+      if (!opened || dirty || waiting || !next || next.sessionId !== scope.sessionId) return false
       if (!validNativeVersion(next.generation) || next.generation === "0" || BigInt(next.generation) <= BigInt(scope.generation)) return false
       if (!validNativeVersion(next.baseVersion) || BigInt(next.baseVersion) < lastAcknowledged) return false
       scope.generation = next.generation; scope.baseVersion = next.baseVersion; lastAcknowledged = BigInt(next.baseVersion)

@@ -3,7 +3,7 @@
 import { useCallback, useRef, useState, type MutableRefObject, type ReactNode } from "react"
 import { confirmLeaveUnsavedSheet } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
 import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
-import { askEditorToLeave, mayHoldWork, useLeaving } from "./ask-editor-to-leave"
+import { askEditorToLeave, keepTyping, mayHoldWork, useLeaving } from "./ask-editor-to-leave"
 import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave } from "./native-craft-editor-host"
 
 export type LeaveRoutine = NativeLeave
@@ -44,7 +44,7 @@ export function DocumentLeaveGuard({ leaveRef, off = false, onStayed, children }
     return { leaves: Boolean(outcome && nativeLeaveCloses(outcome)),
       ask: async () => {
         const leaves = await confirmLeaveUnsavedSheet("document", outcome?.state === "unsaved" && outcome.reason === "save-unconfirmed")
-        if (!leaves) stayed.current?.()
+        if (!leaves) { stayed.current?.(); keepTyping(routine.current?.focusEditor) }
         return leaves
       } }
   }, [routine]))

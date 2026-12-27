@@ -8,7 +8,7 @@ import { usePage } from "@/hooks/use-pages"
 import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
 import { useLongWait } from "@/components/features/artifacts-library/opening-surface"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
-import { askEditorToLeave, mayHoldWork, useLeaving } from "@/components/features/pages/ask-editor-to-leave"
+import { askEditorToLeave, keepTyping, mayHoldWork, useLeaving } from "@/components/features/pages/ask-editor-to-leave"
 import type { NativeLeave, NativeCraftHandBack, NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { editorFrameSupported } from "@/components/features/pages/workbook-editor-host"
 import { secureAddressMissing } from "@/lib/secure-address"
@@ -19,7 +19,7 @@ import { useCraftAgentActivity } from "@/lib/craft-agent-activity"
 import { announceChatAttachments } from "@/lib/crew-files/live-events"
 import { shareChatDocument } from "@/lib/crew-files/chat-document"
 import { cn } from "@/lib/utils"
-import { DocumentOnScreen, useReportOpenDocument, versionNumber } from "../open-document"
+import { DocumentOnScreen, UNSEEN_OPACITY, useReportOpenDocument, versionNumber } from "../open-document"
 
 /** After this long without the editor being ready, say that a large Sheet takes a while. */
 const SLOW_MS = 5000
@@ -106,9 +106,9 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   // be saved is the person asked (Leave without saving or Keep editing), never left behind as a silent draft.
   const [saveOrAsk, leaving] = useLeaving(useCallback(async () => ({ leaves: await askEditor(), ask: async () => {
     const leaves = await confirmLeaveUnsavedSheet()
-    if (!leaves) stayed.current?.()
+    if (!leaves) { stayed.current?.(); keepTyping(prepareLeaveRef.current?.focusEditor) }
     return leaves
-  } }), [askEditor]))
+  } }), [askEditor, prepareLeaveRef]))
   useUnsavedNavigationGuard(leaving || Boolean(status?.holderIsMe) || mayHoldWork(status), "", saveOrAsk)
   useEffect(() => { if (dirtyRef) dirtyRef.current = mayHoldWork(status) }, [dirtyRef, status])
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
@@ -133,8 +133,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
       let saved = false
       try { saved = await askEditor() } finally { setClosing(false) }
       if (saved) { onClose(); return }
-      if (!(await confirmLeaveUnsavedSheet())) return
-    } else if (status?.dirty && !(await confirmLeaveUnsavedSheet())) return
+      if (!(await confirmLeaveUnsavedSheet())) { keepTyping(prepareLeaveRef.current?.focusEditor); return }
+    } else if (status?.dirty && !(await confirmLeaveUnsavedSheet())) { keepTyping(prepareLeaveRef.current?.focusEditor); return }
     onClose()
   }, [closing, status, onClose, askEditor, prepareLeaveRef, realtimeChatId])
   // A large Sheet takes long to open: say so once it has, and keep the panel alive.
@@ -219,7 +219,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   const noCopy = status?.noCopy === true
   const hint = noCopy ? NO_COPY_HINT : realtime ? undefined : stateHint(status, state)
   const tone = noEditor ? "plain" : realtime && status?.offlineText ? "warn" : !ready || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
-  return <section aria-label="Sheet editor" hidden={hidden && !drawn} inert={hidden && drawn} aria-hidden={hidden && drawn || undefined} data-unseen={hidden && drawn || undefined} style={hidden && drawn ? { opacity: 0 } : undefined} data-testid="sheet-side-panel" data-expanded={expanded} data-version={status?.ready ? status.version ?? "" : ""}
+  return <section aria-label="Sheet editor" hidden={hidden && !drawn} inert={hidden && drawn} aria-hidden={hidden && drawn || undefined} data-unseen={hidden && drawn || undefined} style={hidden && drawn ? { opacity: UNSEEN_OPACITY } : undefined} data-testid="sheet-side-panel" data-expanded={expanded} data-version={status?.ready ? status.version ?? "" : ""}
     className={cn("flex h-full min-w-0 flex-col overflow-hidden border-l bg-background", hidden && drawn && "pointer-events-none absolute inset-0")}
     onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !status?.dirty) { event.preventDefault(); event.stopPropagation(); void close() } }}>
     {/* Two rows that never get wider than the panel: close, name, save state (in words, readable without

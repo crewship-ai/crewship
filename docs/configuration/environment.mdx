@@ -97,6 +97,16 @@ catalog. For Word documents tied to an earlier offline build, configure the
 retained Word pin and keep its archive before switching releases. Reverting
 packages does not revert document versions.
 
+Update Crewship itself as well when you can. A server that does not know the new
+Sheet package still opens, edits and saves Sheets with it, but the actions that
+insert or delete rows and columns are unavailable, and a Sheet next to a chat
+opens only as a preview.
+
+Crewship 0.1.0-rc.5 and earlier cannot open Sheets with a newer Sheet package.
+They can take one only through `CREWSHIP_CRAFT_COMPONENT_PINS`, and every Sheet
+then shows "The editor did not connect safely." Update Crewship first. If you
+already set the new pin, remove it and restart; the documents are unchanged.
+
 ## Mooring session profile
 
 | Variable | Default | Description |

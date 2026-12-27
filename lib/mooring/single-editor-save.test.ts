@@ -496,7 +496,7 @@ it("still journals newer edits after an unknown ACK without automatically retryi
   await r.controller.save()
   r.engine.snapshot.mockResolvedValueOnce({ bytes: new Uint8Array([3]), editorRevision: "doc:newer:opaque" })
   r.controller.edited()
-  await vi.waitFor(() => expect(r.journal.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "doc:newer:opaque", bytes: new Uint8Array([3]) })))
+  await vi.waitFor(() => expect(r.journal.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "doc:newer:opaque", bytes: new Uint8Array([3]) }), undefined, expect.any(Number)))
   expect(r.transport.save).toHaveBeenCalledOnce()
   await r.controller.close()
 })
@@ -512,7 +512,7 @@ it("returns an awaitable write-retirement barrier only after the fresh native dr
     expect(r.journal.persist).not.toHaveBeenCalled()
     complete({ bytes: new Uint8Array([4]), editorRevision: "last-unblurred-draft" })
     await expect(retiring).resolves.toBe(true)
-    expect(r.journal.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "last-unblurred-draft", bytes: new Uint8Array([4]) }))
+    expect(r.journal.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "last-unblurred-draft", bytes: new Uint8Array([4]) }), undefined, expect.any(Number))
     expect(r.transport.save).not.toHaveBeenCalled()
   } finally { await r.controller.close() }
 })

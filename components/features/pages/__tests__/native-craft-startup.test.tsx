@@ -191,8 +191,12 @@ describe('authority and cancellation throughout slow initialization',()=>{
   const frame=document.querySelector('iframe')!
   expect(frame).toHaveStyle({opacity:'0'});expect(frame).toHaveAttribute('inert')
   act(()=>stream?.('session_retired',right==='read'?{draft:'purge',reason:'authority_changed'}:{draft:'retain',reason:'write_revoked'}))
-  await tick(16000)
+  await tick(900)
   expect(document.querySelector('iframe')).toBeNull();expect(client.open).toHaveBeenCalledOnce()
+  await tick(15100)
+  // Without read nothing opens again. With read, only a new opening may: the ended import never shows the document.
+  expect(client.open).toHaveBeenCalledTimes(right==='read'?1:2);expect(frame.isConnected).toBe(false)
+  if(right==='read')expect(document.querySelector('iframe')).toBeNull()
   expect(client.leaseAction).not.toHaveBeenCalled();expect(client.save).not.toHaveBeenCalled();expect(mock.journal).not.toHaveBeenCalled()
   expect(screen.queryByText(/^Saved/)).not.toBeInTheDocument()
  })
@@ -298,8 +302,13 @@ describe('startup limits and fail-closed admission',()=>{
  })
  it('retires a generic admission during import without reviving it on late completion',async()=>{
   await mount('wordcraft');await tick(8000)
-  act(()=>stream?.('session_retired',{draft:'retain',reason:'authority_changed'}));await tick(16000)
+  const ended=document.querySelector('iframe'),admissions=mock.client.mock.calls.length
+  act(()=>stream?.('session_retired',{draft:'retain',reason:'authority_changed'}));await tick(900)
   expect(document.querySelector('iframe')).toBeNull();expect(client.close).toHaveBeenCalled()
+  // Only a new admission may show the document again; the ended import never does.
+  await tick(15100)
+  expect(mock.client.mock.calls.length).toBe(admissions+1)
+  expect(ended).not.toBeNull();expect(ended!.isConnected).toBe(false)
   expect(screen.queryByText(/draft kept/i)).not.toBeInTheDocument();expect(client.save).not.toHaveBeenCalled()
  })
  it('retires a refused metadata stream before importing or exposing a document',async()=>{

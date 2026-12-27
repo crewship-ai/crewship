@@ -548,7 +548,7 @@ for (const scenario of SCENARIOS) {
           out.editorAfterFinalReload = editorBack
           check(editorBack, "the editor did not come back after the final reload")
           await page.waitForTimeout(25_000)
-          const offers = await page.getByText("Local draft", { exact: false }).count().catch(() => -1)
+          const offers = await page.getByText(/^(Local draft|Incomplete copy|Copy) .*· version/).count().catch(() => -1)
           out.draftOffersAfterRelease = offers
           check(offers === 0, `draft offered after a release of a saved document: ${offers}`)
           headAfterReload = (await N.readHead(api, ref)).version

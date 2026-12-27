@@ -19,6 +19,8 @@ const NOTICE = { reading: "Checking for unsaved changes…", saving: "Saving you
 /** Once the editor confirmed that nothing can be lost, it only gives its edit access back: no longer waited for. */
 export const KEPT_MS = 100
 const STEP_MS = 20
+/** Longer than the question takes to fade out: until then it takes the focus back. */
+const KEEPS_MS = 500
 
 type Status = Pick<NativeCraftHostStatus, "dirty" | "phase" | "editing" | "retiring" | "takesKeys"> | undefined
 
@@ -70,6 +72,47 @@ export async function askEditorToLeave<T>(leave: (kept: () => void, staying: Abo
       if (total >= NOTICE_MS[changed ? "changed" : "unchanged"] && says !== said) { said = says; shown = toast.loading(says, shown === undefined ? undefined : { id: shown }) }
     }
   } finally { if (shown !== undefined) toast.dismiss(shown) }
+}
+
+/** How long the editor may take to give the edit access back before the keyboard stays where it is. */
+export const BACK_TO_TYPING_MS = 3_000
+/** Where the keyboard is after it was put into the document. "locked": the document can't be typed in now, or isn't seen. */
+export type EditorFocus = "document" | "elsewhere" | "locked"
+const NOT_YET = "You can’t type yet. Getting your edit access back…"
+
+/**
+ * The person chose to keep editing: once the document can be typed in, the next key belongs to it, not to the link or
+ * button they were about to leave with. The question holds the focus until it is gone, and the editor may still be
+ * getting its edit access back, so this goes on until the document has kept the keyboard for a moment. A wait is said.
+ * Whatever the person presses or picks meanwhile comes first, and a page that was put away is left as it is: its
+ * timers stop, and what the person returns to is not theirs to type in before the access is checked again.
+ */
+export function keepTyping(focusEditor: (() => EditorFocus) | undefined): void {
+  if (!focusEditor) return
+  // The clock, not a count of ticks: a paused page's ticks come late.
+  const began = performance.now()
+  let since: number | undefined, shown: string | number | undefined
+  const stop = () => {
+    clearInterval(timer)
+    if (shown !== undefined) toast.dismiss(shown)
+    document.removeEventListener("pointerdown", stop, true); document.removeEventListener("keydown", moves, true); document.removeEventListener("visibilitychange", away)
+  }
+  const moves = (event: KeyboardEvent) => { if (event.key === "Tab" || event.key === "Enter" || event.key === "Escape") stop() }
+  const away = () => { if (document.visibilityState !== "visible") stop() }
+  const attempt = () => {
+    const now = performance.now()
+    if (now - began >= BACK_TO_TYPING_MS || document.visibilityState !== "visible") { stop(); return }
+    const focus = focusEditor()
+    if (focus !== "locked" && shown !== undefined) { toast.dismiss(shown); shown = undefined }
+    if (focus === "locked" && shown === undefined && now - began >= NOTICE_MS.changed) shown = toast.loading(NOT_YET)
+    if (focus !== "document") since = undefined
+    else if (now - (since ??= now) >= KEEPS_MS) stop()
+  }
+  const timer = setInterval(attempt, STEP_MS)
+  document.addEventListener("pointerdown", stop, true)
+  document.addEventListener("keydown", moves, true)
+  document.addEventListener("visibilitychange", away)
+  attempt()
 }
 
 /**

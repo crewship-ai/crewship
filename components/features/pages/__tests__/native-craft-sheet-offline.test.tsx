@@ -291,8 +291,8 @@ describe('a Sheet through a lost network',()=>{
   cleanup();leaseNow=vacant;m.peek.mockResolvedValue([row])
   online=true;server.reachable=true
   show()
-  await settle(()=>barText().includes('You have unsaved changes from'))
-  expect(barText()).toMatch(/You have unsaved changes from \d{1,2}:\d{2}/)
+  await settle(()=>barText().includes('Copy from'))
+  expect(barText()).toMatch(/Copy from \d{1,2}:\d{2}:\d{2}.*Some of your latest changes may be missing, also ones typed before that time\. The last word or value may be only partly there/)
  })
  it('inside the Artifacts frame the header says it is not saved, then that this browser keeps it',async()=>{
   await edit(true)

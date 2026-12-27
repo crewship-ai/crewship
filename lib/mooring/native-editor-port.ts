@@ -32,6 +32,10 @@ export interface NativeEditorPortOptions {
   onEditAttempt?(kind: NativeEditAttempt): void
   /** Keys typed while the write was being taken over were thrown away; the host tells the person why. */
   onHeldInputDropped?(reason: NativeHeldInputDropped): void
+  /** Typed input waits to go into the document (a Sheet that counts it), or none does any more. */
+  onInput?(waiting: boolean): void
+  /** Typed text that could not be written after a lock (gridcraft only). */
+  onUnwritten?(text: string): void
   timeoutMs?: number
   /** Whether the browser draws the editor now: no deadline runs while it does not. */
   drawn?(): boolean
@@ -46,6 +50,10 @@ export interface NativeEditorPort {
    * document's import, recalculation and first export take longer than an edit. Later requests keep the port's. */
   bootstrap(bytes: Uint8Array, signal: AbortSignal, timeoutMs?: number): Promise<NativeEditorSnapshot>
   snapshot(signal: AbortSignal, manualRequestId?: string): Promise<NativeEditorSnapshot>
+  /** The editor gives out copies between saves, also of a document that typed input is still going into. */
+  readonly copies?: boolean
+  /** Only for a local copy, never a save: nothing to acknowledge. `complete`: no typed input is missing in it. */
+  copy?(signal: AbortSignal): Promise<NativeEditorSnapshot & { complete: boolean }>
   validate(draft: NativeDraft, signal: AbortSignal): Promise<void>
   adoptMerged?(save: MergedSheetSave, captureId: string, signal: AbortSignal, timeoutMs?: number): Promise<SheetMergedAdopted>
   /** GridCraft: adopt the next saved version (an agent's structural change) under the person's unsaved cells. */

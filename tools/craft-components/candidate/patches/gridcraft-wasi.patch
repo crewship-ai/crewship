@@ -555,7 +555,7 @@ index e59295bc..f8250e78 100644
 +    std::fs::remove_dir_all(d).unwrap();
 +}
 diff --git a/apps/gridcraft-web/Cargo.toml b/apps/gridcraft-web/Cargo.toml
-index 2b27a5d9..272e8c9c 100644
+index 2b27a5d9..32769723 100644
 --- a/apps/gridcraft-web/Cargo.toml
 +++ b/apps/gridcraft-web/Cargo.toml
 @@ -23,6 +23,7 @@ craft-web-host = { git = "https://github.com/storytold/craft-libs", rev = "8fa4d
@@ -571,7 +571,7 @@ index 2b27a5d9..272e8c9c 100644
  wasm-bindgen-futures = "0.4"
  js-sys = "0.3"
 -web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Event", "EventTarget", "HtmlElement", "HtmlCanvasElement", "HtmlAnchorElement", "HtmlIFrameElement", "Blob", "BlobPropertyBag", "Url", "Location", "CssStyleDeclaration", "Clipboard", "ClipboardItem", "Navigator", "MessageEvent", "UrlSearchParams", "AddEventListenerOptions", "Storage", "CustomEvent", "CustomEventInit"] }
-+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Event", "EventTarget", "HtmlElement", "HtmlCanvasElement", "HtmlAnchorElement", "HtmlIFrameElement", "Blob", "BlobPropertyBag", "Url", "Location", "CssStyleDeclaration", "Clipboard", "ClipboardItem", "Navigator", "MessageEvent", "MessagePort", "UrlSearchParams", "AddEventListenerOptions", "Storage", "CustomEvent", "CustomEventInit"] }
++web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Event", "EventTarget", "HtmlElement", "KeyboardEvent", "FocusOptions", "Node", "HtmlCanvasElement", "HtmlAnchorElement", "HtmlIFrameElement", "Blob", "BlobPropertyBag", "Url", "Location", "CssStyleDeclaration", "Clipboard", "ClipboardItem", "Navigator", "MessageEvent", "MessagePort", "UrlSearchParams", "AddEventListenerOptions", "Storage", "CustomEvent", "CustomEventInit"] }
 +
 +[dev-dependencies]
 +zip = { workspace = true }
@@ -707,6 +707,98 @@ index 00000000..d11f59ea
 +        assert_eq!(revisions.revision(), "0");
 +    }
 +}
+diff --git a/apps/gridcraft-web/src/frames.rs b/apps/gridcraft-web/src/frames.rs
+new file mode 100644
+index 00000000..2969637f
+--- /dev/null
++++ b/apps/gridcraft-web/src/frames.rs
+@@ -0,0 +1,86 @@
++//! Frames for a page that gets none.
++//!
++//! A browser calls `requestAnimationFrame` about once a second, or never, for a frame that is transparent, covered or
++//! scrolled away, while the document still counts as visible. The editor takes typed input frame by frame, so it would
++//! stand still with it. A timer therefore stands in for a picture that does not come. Both ask for one and the same
++//! job: whichever is first runs it and calls the other off.
++
++/// The timer runs the job when the picture is later than this. It says nothing about who is looking: a slow
++/// computer is as late.
++const LATE_MS: f64 = 100.0;
++
++mod page {
++    use std::cell::{Cell, RefCell};
++    use std::collections::HashMap;
++    use std::rc::Rc;
++
++    use wasm_bindgen::closure::Closure;
++    use wasm_bindgen::{JsCast as _, JsValue};
++
++    use super::LATE_MS;
++
++    /// One asked-for frame: the browser's request, the timer beside it and what both would run.
++    struct Asked {
++        frame: i32,
++        timer: i32,
++        _run: Closure<dyn FnMut()>,
++    }
++
++    /// Puts the timer behind this page's `requestAnimationFrame`. Call before anything asks for a frame.
++    pub fn keep_coming() {
++        let Some(window) = web_sys::window() else { return };
++        let get = |name: &str| js_sys::Reflect::get(&window, &name.into()).ok()?.dyn_into::<js_sys::Function>().ok();
++        let (Some(request), Some(cancel)) = (get("requestAnimationFrame"), get("cancelAnimationFrame")) else { return };
++        let asked: Rc<RefCell<HashMap<i32, Asked>>> = Rc::default();
++        let next = Rc::new(Cell::new(0_i32));
++
++        let call_off = {
++            let (asked, window) = (Rc::clone(&asked), window.clone());
++            move |id: i32| {
++                let gone = asked.borrow_mut().remove(&id)?;
++                let _ = cancel.call1(&window, &gone.frame.into());
++                window.clear_timeout_with_handle(gone.timer);
++                Some(gone)
++            }
++        };
++        let ask = {
++            let (window, call_off) = (window.clone(), call_off.clone());
++            Closure::<dyn FnMut(js_sys::Function) -> i32>::new(move |job: js_sys::Function| {
++                let id = next.get().wrapping_add(1).max(1);
++                next.set(id);
++                let run = {
++                    let call_off = call_off.clone();
++                    Closure::<dyn FnMut()>::new(move || {
++                        let now = gridcraft_ui_egui::monotonic_ms();
++                        // Dropped at the end: it is the closure that runs now.
++                        let Some(_asked) = call_off(id) else { return };
++                        if let Err(error) = job.call1(&JsValue::NULL, &now.into()) {
++                            log::error!("a frame failed: {error:?}");
++                        }
++                    })
++                };
++                let js: &js_sys::Function = run.as_ref().unchecked_ref();
++                let frame = request.call1(&window, js).ok().and_then(|id| id.as_f64()).unwrap_or_default() as i32;
++                let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(js, LATE_MS as i32).unwrap_or_default();
++                asked.borrow_mut().insert(id, Asked { frame, timer, _run: run });
++                id
++            })
++        };
++        let forget = Closure::<dyn FnMut(i32)>::new(move |id: i32| drop(call_off(id)));
++        for (name, function) in [("requestAnimationFrame", ask.as_ref()), ("cancelAnimationFrame", forget.as_ref())] {
++            if let Err(error) = js_sys::Reflect::set(&window, &name.into(), function) {
++                log::warn!("{name} stays the browser's own: {error:?}");
++            }
++        }
++        // Both live as long as the page.
++        ask.forget();
++        forget.forget();
++    }
++
++    /// The browser hides the page: another tab, a minimised window.
++    pub fn hidden() -> bool {
++        web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden())
++    }
++}
++
++pub use page::{hidden, keep_coming};
 diff --git a/apps/gridcraft-web/src/held_input.rs b/apps/gridcraft-web/src/held_input.rs
 new file mode 100644
 index 00000000..52d15f96
@@ -1409,10 +1501,10 @@ index 00000000..52d15f96
 +}
 diff --git a/apps/gridcraft-web/src/host_access.rs b/apps/gridcraft-web/src/host_access.rs
 new file mode 100644
-index 00000000..8d499b6a
+index 00000000..8beb3edb
 --- /dev/null
 +++ b/apps/gridcraft-web/src/host_access.rs
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,93 @@
 +//! Fail-closed private-port access state. Replies describe the applied state.
 +
 +pub struct Request {
@@ -1450,6 +1542,11 @@ index 00000000..8d499b6a
 +        }
 +        self.pending = Some(Request { request_id, read_only });
 +        Ok(())
++    }
++
++    /// The pending request takes the edit away.
++    pub fn locks(&self) -> bool {
++        self.pending.as_ref().is_some_and(|request| request.read_only)
 +    }
 +
 +    pub fn take(&mut self) -> Option<Request> {
@@ -1502,7 +1599,7 @@ index 00000000..8d499b6a
 +    }
 +}
 diff --git a/apps/gridcraft-web/src/main.rs b/apps/gridcraft-web/src/main.rs
-index a321bb93..fe3342b6 100644
+index a321bb93..51ca9580 100644
 --- a/apps/gridcraft-web/src/main.rs
 +++ b/apps/gridcraft-web/src/main.rs
 @@ -10,7 +10,8 @@
@@ -1515,12 +1612,14 @@ index a321bb93..fe3342b6 100644
  //! own document (no iframe) with `data-host="page"` on the canvas, talking over DOM `CustomEvent`s
  //! on the canvas. `&author=` names the user for notes and comments in either host mode.
  //! `window.gridcraft` (`craft-web-api`) is the page command API in every mode: `request`,
-@@ -23,13 +24,30 @@
+@@ -23,13 +24,32 @@
  
  #[cfg(any(target_arch = "wasm32", test))]
  mod api;
 +#[cfg(any(target_arch = "wasm32", test))]
 +mod draft_state;
++#[cfg(target_arch = "wasm32")]
++mod frames;
 +#[cfg(any(target_arch = "wasm32", test))]
 +mod held_input;
  #[cfg(target_arch = "wasm32")]
@@ -2626,10 +2725,10 @@ index 00000000..55f4931c
 +}
 diff --git a/apps/gridcraft-web/src/port_host.rs b/apps/gridcraft-web/src/port_host.rs
 new file mode 100644
-index 00000000..6d0620b9
+index 00000000..9b32891a
 --- /dev/null
 +++ b/apps/gridcraft-web/src/port_host.rs
-@@ -0,0 +1,405 @@
+@@ -0,0 +1,445 @@
 +//! `?host=port&parent_origin=<canonical HTTP(S) origin>`: a sandboxed, opaque editor frame
 +//! bound to its embedding page over one private `MessagePort` (mooring protocol 2).
 +//!
@@ -2682,11 +2781,15 @@ index 00000000..6d0620b9
 +    session: PortSession,
 +}
 +
++/// Runs a job on the app between frames.
++type WithApp = Box<dyn Fn(&mut dyn FnMut(&mut SheetApp))>;
++
 +#[derive(Clone)]
 +pub struct PortBridge {
 +    state: Rc<RefCell<Port>>,
 +    /// Saves the user asked for since the last frame (File › Save, Ctrl+S).
 +    editor_saves: Rc<Cell<u32>>,
++    app: Rc<RefCell<Option<WithApp>>>,
 +    window: web_sys::Window,
 +    parent: web_sys::Window,
 +}
@@ -2711,7 +2814,7 @@ index 00000000..6d0620b9
 +        let path = window.location().pathname().ok()?;
 +        let bundle = bundle_from_path(&path)?.to_string();
 +        let port = Port { handshake: Handshake::new(parent_origin.to_string(), bundle), channel: None, session: PortSession::default() };
-+        Some(Self { state: Rc::new(RefCell::new(port)), editor_saves: Rc::default(), window, parent })
++        Some(Self { state: Rc::new(RefCell::new(port)), editor_saves: Rc::default(), app: Rc::default(), window, parent })
 +    }
 +
 +    /// Files the editor would download go to the host as exports; nothing opens other pages.
@@ -2741,6 +2844,29 @@ index 00000000..6d0620b9
 +        app.set_read_only(true);
 +    }
 +
++    /// Lets a copy be answered between frames: a page that is being hidden may never draw another one.
++    pub fn reach_app(&self, with_app: WithApp) {
++        *self.app.borrow_mut() = Some(with_app);
++    }
++
++    /// Counts typed input as the browser brings it, in front of eframe, which keeps it until the next frame.
++    pub fn count_input(&self) {
++        let bridge = self.clone();
++        let on_input = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
++            if event.dyn_ref::<web_sys::KeyboardEvent>().is_some_and(|key| !crate::port_protocol::key_types(&key.key(), key.ctrl_key() || key.meta_key())) {
++                return;
++            }
++            let out = bridge.state.borrow_mut().session.input_arrived();
++            bridge.post_all(&out);
++        });
++        for kind in ["keydown", "input", "paste", "cut", "compositionupdate"] {
++            if let Err(error) = self.window.add_event_listener_with_callback_and_bool(kind, on_input.as_ref().unchecked_ref(), true) {
++                log::warn!("{kind} is not counted: {error:?}");
++            }
++        }
++        on_input.forget(); // Lives as long as the page.
++    }
++
 +    /// The content-free announcement on the window channel.
 +    pub fn post_hello(&self) {
 +        let mut state = self.state.borrow_mut();
@@ -2767,8 +2893,10 @@ index 00000000..6d0620b9
 +    }
 +
 +    /// Called before every input, logic and UI phase, never when a request arrives.
-+    pub fn apply_access(&self, app: &mut SheetApp, ctx: &egui::Context) {
-+        let (out, applied) = self.state.borrow_mut().session.apply_access(app, gridcraft_ui_egui::monotonic_ms());
++    /// `fresh`: the browser brought input that no frame has seen yet.
++    pub fn apply_access(&self, app: &mut SheetApp, ctx: &egui::Context, fresh: bool) {
++        let typing = fresh || app.input_unsettled(ctx);
++        let (out, applied) = self.state.borrow_mut().session.apply_access(app, gridcraft_ui_egui::monotonic_ms(), typing);
 +        if !applied {
 +            return;
 +        }
@@ -2791,6 +2919,7 @@ index 00000000..6d0620b9
 +            let host_read_only = state.channel.is_some() && state.session.access.read_only();
 +            state.session.held.capture(app, ctx, raw, host_read_only, gridcraft_ui_egui::monotonic_ms())
 +        };
++        self.state.borrow_mut().session.input_taken();
 +        self.post_all(&crate::port_session::notices(&notices));
 +    }
 +
@@ -2876,6 +3005,16 @@ index 00000000..6d0620b9
 +                return;
 +            }
 +        };
++        if let port_protocol::Inbound::CopyRequest { request_id } = &message
++            && let Some(with_app) = self.app.borrow().as_ref()
++        {
++            let mut answer = None;
++            with_app(&mut |app| answer = Some(self.state.borrow_mut().session.copy(app, request_id)));
++            if let Some(answer) = answer {
++                self.post(&answer);
++                return;
++            }
++        }
 +        let out = self.state.borrow_mut().session.receive(message, || copy_bytes(data));
 +        self.post_all(&out);
 +    }
@@ -3037,10 +3176,10 @@ index 00000000..6d0620b9
 +}
 diff --git a/apps/gridcraft-web/src/port_protocol.rs b/apps/gridcraft-web/src/port_protocol.rs
 new file mode 100644
-index 00000000..9be06562
+index 00000000..5a909e13
 --- /dev/null
 +++ b/apps/gridcraft-web/src/port_protocol.rs
-@@ -0,0 +1,710 @@
+@@ -0,0 +1,735 @@
 +//! Mooring protocol 2 on the private port: the exact shape of every message a host sends,
 +//! checked before anything acts on it, and the editor's ledger of saves awaiting the host.
 +//!
@@ -3090,6 +3229,10 @@ index 00000000..9be06562
 +    Open { request_id: String, name: String, bytes: usize, calculate: bool, auto_fit: bool },
 +    SetAccess { request_id: String, read_only: bool },
 +    SaveRequest { request_id: String },
++    /// The workbook as it is now, for the host's local copy only: answered at once, never acknowledged.
++    CopyRequest { request_id: String },
++    /// The host understands `input` and `copy`. Without this the editor never sends them.
++    FollowInput,
 +    SaveAck { request_id: String, document: String, revision: String, version: String },
 +    SaveFailed { request_id: String, code: String },
 +    /// `keep: "human"` with its `label` gives `keep_human: Some(label)`: the commands are replayed
@@ -3126,6 +3269,12 @@ index 00000000..9be06562
 +    Version,
 +}
 +
++/// Whether a key pressed in the browser may change a cell by itself. Moving about does not, and a shortcut is answered
++/// within a frame.
++pub fn key_types(key: &str, command: bool) -> bool {
++    !command && (key.chars().count() == 1 || matches!(key, "Backspace" | "Delete"))
++}
++
 +/// The keys of each message type besides `type`: (key, kind, required).
 +fn shape(kind: &str) -> Option<&'static [(&'static str, Kind, bool)]> {
 +    use Kind::*;
@@ -3141,7 +3290,8 @@ index 00000000..9be06562
 +        ],
 +        "gridcraft:open" => &[("requestId", Str, true), ("name", Str, true), ("bytes", Bytes, true), ("calculate", Bool, true), ("autoFit", Bool, true)],
 +        "gridcraft:set-access" => &[("requestId", Str, true), ("readOnly", Bool, true)],
-+        "gridcraft:save-request" => &[("requestId", Str, true)],
++        "gridcraft:save-request" | "gridcraft:copy-request" => &[("requestId", Str, true)],
++        "gridcraft:follow-input" => &[],
 +        "gridcraft:save-ack" => &[("requestId", Str, true), ("document", Str, true), ("revision", Str, true), ("version", Version, true)],
 +        "gridcraft:save-failed" => &[("requestId", Str, true), ("code", Str, true), ("error", Str, true)],
 +        "gridcraft:execute" => &[
@@ -3201,6 +3351,9 @@ index 00000000..9be06562
 +        }
 +        return Ok(Inbound::Presence { document, actors, reduced_motion: b("reducedMotion") });
 +    }
++    if kind == "gridcraft:follow-input" {
++        return Ok(Inbound::FollowInput);
++    }
 +    let request_id = s("requestId");
 +    if !is_request_id(&request_id) {
 +        return Err(format!("{kind}: requestId must match [A-Za-z0-9_-]{{1,64}}."));
@@ -3242,6 +3395,7 @@ index 00000000..9be06562
 +        }
 +        "gridcraft:set-access" => Inbound::SetAccess { request_id, read_only: b("readOnly") },
 +        "gridcraft:save-request" => Inbound::SaveRequest { request_id },
++        "gridcraft:copy-request" => Inbound::CopyRequest { request_id },
 +        "gridcraft:save-ack" => {
 +            let (document, revision, version) = (s("document"), s("revision"), s("version"));
 +            if !is_decimal(&document) || !is_decimal(&revision) || version.is_empty() || version.len() > 128 {
@@ -3556,6 +3710,16 @@ index 00000000..9be06562
 +    }
 +
 +    #[test]
++    fn a_host_may_follow_input_and_ask_for_copies() {
++        assert_eq!(parse(&msg(&[("type", s("gridcraft:follow-input"))])), Ok(Inbound::FollowInput));
++        assert_eq!(parse(&msg(&[("type", s("gridcraft:copy-request")), ("requestId", s("c1"))])), Ok(Inbound::CopyRequest { request_id: "c1".into() }));
++        assert!(parse(&msg(&[("type", s("gridcraft:copy-request"))])).is_err());
++        for (key, command, types) in [("a", false, true), ("ř", false, true), (" ", false, true), ("Backspace", false, true), ("z", true, false), ("Enter", false, false), ("ArrowUp", false, false), ("Shift", false, false)] {
++            assert_eq!(key_types(key, command), types, "{key}");
++        }
++    }
++
++    #[test]
 +    fn request_ids_codes_and_revisions_are_checked() {
 +        for id in ["", "has space", "ü", &"x".repeat(65)] {
 +            assert!(parse(&msg(&[("type", s("gridcraft:save-request")), ("requestId", s(id))])).is_err(), "{id:?}");
@@ -3753,10 +3917,10 @@ index 00000000..9be06562
 +}
 diff --git a/apps/gridcraft-web/src/port_session.rs b/apps/gridcraft-web/src/port_session.rs
 new file mode 100644
-index 00000000..4d31ecc0
+index 00000000..4fb29f60
 --- /dev/null
 +++ b/apps/gridcraft-web/src/port_session.rs
-@@ -0,0 +1,1641 @@
+@@ -0,0 +1,2272 @@
 +//! The editor's side of mooring protocol 2 on the private port, apart from JavaScript: what
 +//! each host message does to the app and what the editor answers. `port_host` only moves these
 +//! messages across the `MessagePort`.
@@ -3852,7 +4016,8 @@ index 00000000..4d31ecc0
 +    AdoptVersion { request_id: String, document: String, version: String, bytes: Vec<u8> },
 +    ExecuteAgent { request_id: String, commands: String, base_revision: String, capture_revision: Option<u64> },
 +    Open { request_id: String, name: String, bytes: Vec<u8>, calculate: bool, auto_fit: bool },
-+    Save { request_id: String, announce: bool },
++    /// `since`: when the page's request began to wait for typed input.
++    Save { request_id: String, announce: bool, since: Option<f64> },
 +    Ack { request_id: String, document: String, revision: String, version: String },
 +    Failed { request_id: String },
 +    Execute { request_id: String, commands: String, saved: bool, base_revision: Option<String>, keep_human: Option<String> },
@@ -3897,7 +4062,32 @@ index 00000000..4d31ecc0
 +    pending_presence: Option<(String, Vec<port_protocol::PresenceActor>, bool)>,
 +    reported_dirty: Option<bool>,
 +    reported_revision: Option<(u64, u64)>,
++    /// Since when a lock waits for typed input.
++    lock_since: Option<f64>,
++    /// Since when queued requests other than saves wait for typed input.
++    queue_since: Option<f64>,
++    input: Input,
 +}
++
++/// Typed input, counted: the host may call the document saved only when all of it is in the workbook. A host that did
++/// not ask for the count (`follow-input`) never gets it.
++#[derive(Default)]
++struct Input {
++    followed: bool,
++    /// Counted as the browser brings it, before any frame.
++    arrived: u64,
++    /// Given to a frame.
++    taken: u64,
++    /// In the workbook or the open cell, or found to change nothing.
++    settled: u64,
++    reported: (u64, u64),
++}
++
++/// A lock or a request that can be refused waits at most this long for input typed before it.
++const TYPED_INPUT_MS: f64 = 1_000.0;
++/// A save is never made without that input. One the host asked for is refused after this long: the
++/// host does not repeat a refused save by itself, and an answer after its own deadline ends the port.
++const SAVE_INPUT_MS: f64 = 15_000.0;
 +
 +impl PortSession {
 +    pub fn ready(&self) -> Out {
@@ -3916,7 +4106,10 @@ index 00000000..4d31ecc0
 +    /// A parsed host message. `bytes` copies an open's workbook out of JavaScript; it is called
 +    /// only once its size is allowed. Answers that need no frame come back at once.
 +    pub fn receive(&mut self, message: Inbound, bytes: impl FnOnce() -> Vec<u8>) -> Vec<Out> {
-+        let full = self.queue.len() >= MAX_QUEUED;
++        // Saves that wait for typed input leave room for everything else, above all the host's answers.
++        let saves = self.queue.iter().filter(|item| matches!(item, Queued::Save { .. })).count();
++        let page_saves = self.queue.iter().filter(|item| matches!(item, Queued::Save { announce: false, .. })).count();
++        let full = self.queue.len() - saves >= MAX_QUEUED;
 +        match message {
 +            Inbound::AdoptMerged { request_id, capture_id, document, capture_revision, version, content_hash, bytes: size, agent_ranges, head_ranges } => {
 +                if full || self.queue.iter().any(|event| matches!(event, Queued::Adopt { .. })) {
@@ -3969,11 +4162,14 @@ index 00000000..4d31ecc0
 +                }
 +            }
 +            Inbound::SaveRequest { request_id } => {
-+                if full {
++                if page_saves >= MAX_QUEUED {
 +                    return vec![Out::error("save", &request_id, "busy", "The request queue is full.")];
 +                }
-+                self.queue.push_back(Queued::Save { request_id, announce: false });
++                self.queue.push_back(Queued::Save { request_id, announce: false, since: None });
 +            }
++            // Answered by `copy`, which needs the app.
++            Inbound::CopyRequest { request_id } => return vec![Out::error("copy", &request_id, "busy", "The workbook is not available now.")],
++            Inbound::FollowInput => self.input.followed = true,
 +            Inbound::SaveAck { request_id, document, revision, version } if !full => self.queue.push_back(Queued::Ack { request_id, document, revision, version }),
 +            Inbound::SaveFailed { request_id, .. } if !full => self.queue.push_back(Queued::Failed { request_id }),
 +            Inbound::SaveAck { .. } | Inbound::SaveFailed { .. } => log::warn!("host save answer dropped: the request queue is full"),
@@ -3992,23 +4188,73 @@ index 00000000..4d31ecc0
 +
 +    /// The user's Save (Ctrl+S, File › Save): the editor starts a save with its own id.
 +    pub fn request_editor_save(&mut self) -> Result<(), String> {
-+        if self.queue.len() >= MAX_QUEUED {
-+            return Err("The request queue is full.".into());
++        // One that is still queued saves what is there when its turn comes.
++        if self.queue.iter().any(|item| matches!(item, Queued::Save { announce: true, .. })) {
++            return Ok(());
 +        }
 +        self.editor_saves = self.editor_saves.wrapping_add(1);
-+        self.queue.push_back(Queued::Save { request_id: format!("editor-{}", self.editor_saves), announce: true });
++        self.queue.push_back(Queued::Save { request_id: format!("editor-{}", self.editor_saves), announce: true, since: None });
 +        Ok(())
 +    }
 +
-+    /// Applies a pending access change before the frame's input, logic and UI.
-+    pub fn apply_access(&mut self, app: &mut SheetApp, now: f64) -> (Vec<Out>, bool) {
++    /// The browser brought input that may change the workbook. The host hears of the first at once: until a frame has
++    /// handled it, nothing else says that there is unsaved work.
++    pub fn input_arrived(&mut self) -> Vec<Out> {
++        if self.access.read_only() {
++            return Vec::new();
++        }
++        self.input.arrived += 1;
++        if self.input.reported.0 > self.input.reported.1 { Vec::new() } else { self.report_input() }
++    }
++
++    /// A frame begins with everything the browser brought so far.
++    pub fn input_taken(&mut self) {
++        self.input.taken = self.input.arrived;
++    }
++
++    fn report_input(&mut self) -> Vec<Out> {
++        let now = (self.input.arrived, self.input.settled);
++        let Some(bound) = self.bound.as_ref().filter(|_| self.input.followed && self.input.reported != now) else { return Vec::new() };
++        self.input.reported = now;
++        vec![Out::new("input", vec![("document", s(&bound.document.to_string())), ("typed", s(&now.0.to_string())), ("settled", s(&now.1.to_string()))])]
++    }
++
++    /// Typed input is still going in, in whatever stage: brought by the browser, waiting, in a step of the frame
++    /// being worked on, or kept by a lock. Another author's version or change waits for it.
++    fn typing(&self, app: &SheetApp) -> bool {
++        self.held.replaying() || app.has_typed_input() || self.input.taken != self.input.arrived
++    }
++
++    /// Applies a pending access change before the frame's input, logic and UI. `typing`: input typed
++    /// before it is not in the workbook yet. A lock lets that in first.
++    pub fn apply_access(&mut self, app: &mut SheetApp, now: f64, typing: bool) -> (Vec<Out>, bool) {
++        if typing && self.access.locks() && !app.is_read_only() && now - *self.lock_since.get_or_insert(now) < TYPED_INPUT_MS {
++            return (Vec::new(), false);
++        }
 +        let Some(request) = self.access.take() else { return (Vec::new(), false) };
++        self.lock_since = None;
 +        let mut out = notices(&self.held.before_access(app, now));
++        let locks = request.read_only;
++        if locks {
++            app.hold_typed_input();
++        }
 +        app.set_read_only(request.read_only);
 +        let reply = self.access.applied(request, app.is_read_only());
 +        out.push(Out::new("access", vec![("requestId", s(&reply.request_id)), ("readOnly", Value::Bool(reply.read_only))]));
 +        // After the reply: the host knows the access before anything the replay changes.
 +        out.extend(notices(&self.held.after_access(app)));
++        // What the earlier lock kept from being written goes on in the same cell only.
++        if !locks
++            && !app.is_read_only()
++            && let Err(text) = app.resume_typed_input()
++            && let Some(document) = app.session.active().map(|doc| doc.uid)
++        {
++            out.extend(notices(&[crate::held_input::Notice::Dropped(document, crate::held_input::Reason::Document)]));
++            // The person gets the text back to paste it themselves.
++            if self.input.followed && !text.trim().is_empty() && text.len() <= crate::held_input::MAX_BYTES {
++                out.push(Out::new("unwritten", vec![("document", s(&document.to_string())), ("text", s(&text))]));
++            }
++        }
 +        (out, true)
 +    }
 +
@@ -4019,14 +4265,38 @@ index 00000000..4d31ecc0
 +
 +    /// After each frame: runs the queued requests and reports changes.
 +    pub fn sync(&mut self, app: &mut SheetApp) -> Vec<Out> {
++        self.sync_at(app, gridcraft_ui_egui::monotonic_ms())
++    }
++
++    fn sync_at(&mut self, app: &mut SheetApp, now: f64) -> Vec<Out> {
 +        self.revisions.observe(app);
 +        let mut out = Vec::new();
-+        while let Some(request) = self.queue.pop_front() {
++        let typing = app.input_waiting();
++        let others = self.queue.iter().any(|request| !matches!(request, Queued::Save { .. }));
++        if !(typing && others) {
++            self.queue_since = None;
++        }
++        let others_wait = typing && others && now - *self.queue_since.get_or_insert(now) < TYPED_INPUT_MS;
++        // What does not wait any longer goes ahead of a save that does; edits refuse themselves then.
++        let mut waiting = VecDeque::new();
++        while let Some(mut request) = self.queue.pop_front() {
++            if typing && let Queued::Save { request_id, announce, since } = &mut request {
++                if *announce || now - *since.get_or_insert(now) < SAVE_INPUT_MS {
++                    waiting.push_back(request);
++                } else {
++                    out.push(Out::error("save", request_id, "busy", "Typed input is still going into the workbook."));
++                }
++                continue;
++            }
++            if others_wait {
++                waiting.push_back(request);
++                continue;
++            }
 +            match request {
 +                Queued::Open { request_id, name, bytes, calculate, auto_fit } => {
 +                    out.push(self.open(app, &request_id, &name, &bytes, calculate, auto_fit))
 +                }
-+                Queued::Save { request_id, announce } => out.extend(self.save(app, &request_id, announce)),
++                Queued::Save { request_id, announce, .. } => out.extend(self.save(app, &request_id, announce)),
 +                Queued::Adopt { request_id, capture_id, document, capture_revision, version, content_hash, bytes, agent_ranges, head_ranges } => {
 +                    out.push(self.adopt(app, &request_id, &capture_id, &document, &capture_revision, &version, &content_hash, bytes, &agent_ranges, &head_ranges));
 +                }
@@ -4063,6 +4333,7 @@ index 00000000..4d31ecc0
 +                }
 +            }
 +        }
++        self.queue = waiting;
 +        if let Some((document, actors, reduced_motion)) = self.pending_presence.take()
 +            && let Some(bound) = self.bound.as_ref()
 +            && document == bound.document.to_string()
@@ -4114,7 +4385,56 @@ index 00000000..4d31ecc0
 +            }
 +            self.reported_revision = revision;
 +        }
++        // Behind `changed`: what the input did is known before it counts as settled.
++        if !app.has_typed_input() {
++            self.input.settled = self.input.taken;
++        }
++        if self.input.settled == self.input.arrived || self.input.reported.0 <= self.input.reported.1 {
++            out.extend(self.report_input());
++        }
 +        out
++    }
++
++    /// The workbook with the input handled so far, for the host's local copy. It needs no frame, is no save (nothing
++    /// is acknowledged) and changes neither the saves nor the typed input that waits. `complete`: no input is missing.
++    pub fn copy(&mut self, app: &mut SheetApp, request_id: &str) -> Out {
++        let Some(bound) = self.bound.as_ref().filter(|b| app.session.active().is_some_and(|doc| doc.uid == b.document)) else {
++            return Out::error("copy", request_id, "not_open", "No hosted workbook is open.");
++        };
++        if bound.needs_reload {
++            return Out::error("copy", request_id, "stale_base", "Reopen the committed workbook before copying.");
++        }
++        let (name, format) = (bound.name.clone(), bound.format);
++        let encoded = match app.native_snapshot_bytes_as(format) {
++            Ok(result) => result,
++            Err(error) => return Out::error("copy", request_id, "save_failed", &error),
++        };
++        self.revisions.observe(app);
++        if encoded.get("parts").and_then(|parts| parts.as_array()).is_some_and(|parts| !parts.is_empty()) {
++            return Out::error("copy", request_id, "fidelity_loss", "The file would lack parts of the workbook.");
++        }
++        let Some(bytes) = encoded.get("base64").and_then(|value| value.as_str()).and_then(gridcraft_engine::io::base64_decode) else {
++            return Out::error("copy", request_id, "save_failed", "The engine did not encode the workbook.");
++        };
++        let Some(doc) = app.session.active() else { return Out::error("copy", request_id, "not_open", "No hosted workbook is open.") };
++        let touched = match crate::native_execute::touched(&doc.wb, &doc.saved) {
++            Some(cells) => Value::Addresses(cells),
++            None => s("unknown"),
++        };
++        let complete = !app.has_typed_input() && self.input.taken == self.input.arrived;
++        Out::new(
++            "copy",
++            vec![
++                ("requestId", s(request_id)),
++                ("document", s(&doc.uid.to_string())),
++                ("revision", s(&self.revisions.revision())),
++                ("name", s(&name)),
++                ("format", s(format)),
++                ("bytes", Value::Bytes(bytes)),
++                ("touched", touched),
++                ("complete", Value::Bool(complete)),
++            ],
++        )
 +    }
 +
 +    fn open(&mut self, app: &mut SheetApp, request_id: &str, name: &str, bytes: &[u8], calculate: bool, auto_fit: bool) -> Out {
@@ -4280,7 +4600,7 @@ index 00000000..4d31ecc0
 +        if !port_protocol::is_workbook_package(&bytes) || content_hash != workbook_hash(&bytes) {
 +            return refuse("invalid");
 +        }
-+        if self.held.replaying() {
++        if self.typing(app) {
 +            return refuse("busy");
 +        }
 +        let update = match crate::realtime::adopt(app, &bound.name, bytes, &capture.package, agent_ranges, head_ranges) {
@@ -4333,7 +4653,7 @@ index 00000000..4d31ecc0
 +        if version_number == 0 || bound.acknowledged.is_some_and(|old| version_number <= old) {
 +            return Err("stale_base");
 +        }
-+        if self.held.replaying() || self.saves.len() != 0 {
++        if self.typing(app) || self.saves.len() != 0 {
 +            return Err("busy");
 +        }
 +        let update = crate::realtime::adopt_version(app, &bound.name, bytes)?;
@@ -4356,7 +4676,7 @@ index 00000000..4d31ecc0
 +        }) else {
 +            return refuse("stale_base");
 +        };
-+        if self.held.replaying() || self.saves.len() != 0 {
++        if self.typing(app) || self.saves.len() != 0 {
 +            return refuse("busy");
 +        }
 +        if let Some(capture_revision) = capture_revision {
@@ -4406,7 +4726,7 @@ index 00000000..4d31ecc0
 +            return Out::error("executed", request_id, "stale_base", "Replay the published edit over the saved workbook.");
 +        }
 +        // Keys typed before the unlock are still going in: the same as an open draft.
-+        if self.held.replaying() {
++        if self.typing(app) {
 +            return Out::error("executed", request_id, "busy", "A cell or text box is being edited.");
 +        }
 +        match crate::native_execute::execute(app, commands, self.access.read_only(), saved) {
@@ -4448,7 +4768,7 @@ index 00000000..4d31ecc0
 +        if base.as_deref() != Some(bound.saved_revision.as_str()) {
 +            return Out::error("executed", request_id, "stale_base", "The saved version changed since the host's base.");
 +        }
-+        if self.held.replaying() {
++        if self.typing(app) {
 +            return Out::error("executed", request_id, "busy", "A cell or text box is being edited.");
 +        }
 +        let clean = app.session.active().is_some_and(|doc| !doc.is_dirty());
@@ -4825,6 +5145,481 @@ index 00000000..4d31ecc0
 +        assert!(crate::draft_state::dirty(&app), "C2 is still unsaved");
 +    }
 +
++    /// One frame as `WebShell` runs it.
++    fn frame(port: &mut PortSession, app: &mut SheetApp, ctx: &egui::Context, events: Vec<egui::Event>, now: f64) -> Vec<Out> {
++        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
++        let mut raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
++        let fresh = !raw.events.is_empty();
++        let mut out = port.apply_access(app, now, fresh || app.input_unsettled(ctx)).0;
++        out.extend(notices(&port.held.capture(app, ctx, &mut raw, port.access.read_only(), now)));
++        app.raw_input_hook(ctx, &mut raw);
++        port.held.emitted(ctx, &raw);
++        let mut full = ctx.run_ui(raw, |ui| {
++            let typing = app.input_unsettled(ui.ctx());
++            out.extend(port.apply_access(app, now, typing).0);
++            app.logic(ui.ctx());
++            app.ui(ui);
++            out.extend(port.sync_at(app, now));
++        });
++        full.textures_delta.clear();
++        out
++    }
++
++    /// An unlocked workbook on screen, and three values typed within one frame: `11`, `22`, `33`.
++    fn typed_at_once(rows: usize) -> (PortSession, SheetApp, egui::Context, Vec<egui::Event>) {
++        let ctx = egui::Context::default();
++        ctx.set_fonts(gridcraft_ui_egui::theme::pinned_font_definitions());
++        gridcraft_ui_egui::theme::apply(&ctx, false);
++        let (mut port, mut app) = (PortSession::default(), app());
++        app.use_prepared_fonts();
++        let bytes = stale_xlsx();
++        assert!(open(&mut port, &mut app, "b.xlsx", bytes, true).get("error").is_none());
++        port.receive(Inbound::SetAccess { request_id: "edit".into(), read_only: false }, Vec::new);
++        for _ in 0..6 {
++            frame(&mut port, &mut app, &ctx, Vec::new(), 0.0);
++        }
++        assert!(!app.is_read_only());
++        let mut events = Vec::new();
++        for row in 1..=rows {
++            let digit = char::from(b'0' + u8::try_from(row % 10).unwrap());
++            let key = egui::Key::from_name(&digit.to_string()).unwrap();
++            for key in [key, key, egui::Key::Enter] {
++                for pressed in [true, false] {
++                    events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
++                    if pressed && key != egui::Key::Enter {
++                        events.push(egui::Event::Text(digit.to_string()));
++                    }
++                }
++            }
++        }
++        (port, app, ctx, events)
++    }
++
++    fn inputs(app: &SheetApp) -> Vec<String> {
++        let sheet = app.session.active().unwrap().wb.active().unwrap();
++        ["A1", "A2", "A3"].map(|a| sheet.cell(gridcraft_engine::core::CellRef::parse(a).unwrap()).map(|c| c.input_text()).unwrap_or_default().to_string()).to_vec()
++    }
++
++    #[test]
++    fn a_save_asked_for_while_typed_input_waits_holds_all_of_it() {
++        let (mut port, mut app, ctx, events) = typed_at_once(3);
++        port.receive(Inbound::SaveRequest { request_id: "leave".into() }, Vec::new);
++        let mut saved = None;
++        for step in 0..40 {
++            let out = frame(&mut port, &mut app, &ctx, if step == 0 { events.clone() } else { Vec::new() }, f64::from(step) * 16.0);
++            if out.iter().any(|o| o.kind == "save") {
++                saved = Some((step, inputs(&app)));
++                break;
++            }
++        }
++        let (step, at_save) = saved.expect("the save is answered");
++        assert_eq!(at_save, ["11", "22", "33"], "saved in frame {step}");
++    }
++
++    /// The save's first answer, `waited` ms after it began to wait for 40 rows typed at once.
++    fn save_after(waited: f64, own: bool) -> (Out, Vec<String>, PortSession, SheetApp, egui::Context) {
++        let (mut port, mut app, ctx, events) = typed_at_once(40);
++        if own {
++            port.request_editor_save().unwrap();
++        } else {
++            port.receive(Inbound::SaveRequest { request_id: "leave".into() }, Vec::new);
++        }
++        frame(&mut port, &mut app, &ctx, events, 0.0);
++        for step in 0..400 {
++            let mut out = frame(&mut port, &mut app, &ctx, Vec::new(), waited + f64::from(step));
++            if let Some(at) = out.iter().position(|o| o.kind == "save") {
++                let cells = column_a(&app);
++                return (out.swap_remove(at), cells, port, app, ctx);
++            }
++        }
++        panic!("the save is answered");
++    }
++
++    fn first_save(port: &mut PortSession, app: &mut SheetApp, ctx: &egui::Context, from: f64) -> Out {
++        (0..400)
++            .find_map(|step| frame(port, app, ctx, Vec::new(), from + f64::from(step)).into_iter().find(|o| o.kind == "save"))
++            .expect("the save is answered")
++    }
++
++    #[test]
++    fn the_time_a_ctrl_s_waited_is_not_taken_from_the_page_that_saves_and_closes() {
++        let (mut port, mut app, ctx, events) = typed_at_once(40);
++        port.request_editor_save().unwrap();
++        frame(&mut port, &mut app, &ctx, events, 0.0);
++        frame(&mut port, &mut app, &ctx, Vec::new(), 15_500.0);
++        port.receive(Inbound::SaveRequest { request_id: "close".into() }, Vec::new);
++        let mut answers = Vec::new();
++        for step in 0..400 {
++            answers.extend(frame(&mut port, &mut app, &ctx, Vec::new(), 15_501.0 + f64::from(step)).into_iter().filter(|o| o.kind == "save"));
++        }
++        assert_eq!(answers.iter().map(|o| (str_of(o, "requestId"), o.get("bytes").is_some())).collect::<Vec<_>>(), [("editor-1", true), ("close", true)]);
++        assert_eq!(column_a(&app), typed_rows());
++    }
++
++    #[test]
++    fn many_ctrl_s_while_input_waits_are_one_save_and_lose_no_answer_of_the_host() {
++        let (mut port, mut app, ctx, events) = typed_at_once(40);
++        app.run("cell.set", json!({"cell": "C1", "input": "one"})).unwrap();
++        port.receive(Inbound::SaveRequest { request_id: "sent".into() }, Vec::new);
++        let sent = first_save(&mut port, &mut app, &ctx, 0.0);
++        frame(&mut port, &mut app, &ctx, events, 1_000.0);
++        for _ in 0..10 {
++            port.request_editor_save().unwrap();
++        }
++        for request in 0..MAX_QUEUED {
++            assert!(port.receive(Inbound::SaveRequest { request_id: format!("page-{request}") }, Vec::new).is_empty());
++        }
++        port.receive(
++            Inbound::SaveAck { request_id: "sent".into(), document: str_of(&sent, "document").into(), revision: str_of(&sent, "revision").into(), version: "2".into() },
++            Vec::new,
++        );
++        let mut saved = Vec::new();
++        for step in 0..400 {
++            for save in frame(&mut port, &mut app, &ctx, Vec::new(), 2_500.0 + f64::from(step)).into_iter().filter(|o| o.kind == "save") {
++                saved.push((str_of(&save, "requestId").to_string(), save.get("bytes").is_some()));
++            }
++        }
++        assert_eq!(port.bound.as_ref().unwrap().acknowledged, Some(2), "the host's answer went in");
++        assert_eq!(saved.iter().filter(|(id, _)| id.starts_with("editor-")).collect::<Vec<_>>(), [&("editor-1".to_string(), true)]);
++        assert_eq!(saved.iter().find(|(id, _)| id == "page-0"), Some(&("page-0".to_string(), true)));
++        assert_eq!(column_a(&app), typed_rows());
++    }
++
++    fn typed_rows() -> Vec<String> {
++        // `00` is the number 0.
++        (1..=40).map(|row: usize| (row % 10 * 11).to_string()).collect()
++    }
++
++    #[test]
++    fn a_save_never_gives_out_the_workbook_without_the_input_that_waits() {
++        for (waited, own) in [(0.0, false), (1_500.0, false), (14_000.0, false), (1_500.0, true), (60_000.0, true)] {
++            let (save, cells, ..) = save_after(waited, own);
++            assert!(save.get("bytes").is_some(), "{waited} {own} {save:?}");
++            assert_eq!(cells, typed_rows(), "{waited} {own}");
++        }
++    }
++
++    #[test]
++    fn a_save_that_cannot_wait_longer_is_refused_and_the_next_one_has_everything() {
++        let (save, cells, mut port, mut app, ctx) = save_after(15_000.0, false);
++        assert_eq!((save.get("code"), save.get("bytes").is_some()), (Some(&s("busy")), false));
++        assert_ne!(cells, typed_rows());
++        assert!(port.saves.len() == 0 && port.queue.is_empty() && crate::draft_state::dirty(&app));
++        // Asked again at once: it has its own time.
++        port.receive(Inbound::SaveRequest { request_id: "again".into() }, Vec::new);
++        let save = first_save(&mut port, &mut app, &ctx, 15_001.0);
++        assert!(save.get("bytes").is_some(), "{save:?}");
++        assert_eq!(column_a(&app), typed_rows());
++    }
++
++    #[test]
++    fn a_waiting_save_does_not_hold_up_the_requests_behind_it() {
++        let (mut port, mut app, ctx, events) = typed_at_once(40);
++        let base = port.bound.as_ref().unwrap().saved_revision.clone();
++        port.receive(Inbound::SaveRequest { request_id: "leave".into() }, Vec::new);
++        port.receive(
++            Inbound::ExecuteAgent {
++                request_id: "agent".into(),
++                commands: r#"[{"command":"cell.set","params":{"cell":"'Sheet1'!C5","input":"agent"}}]"#.into(),
++                base_revision: base,
++                capture_revision: None,
++            },
++            Vec::new,
++        );
++        let out = frame(&mut port, &mut app, &ctx, events, 0.0);
++        assert!(out.iter().all(|o| o.kind != "save" && o.kind != "executed"), "both wait first");
++        let out = frame(&mut port, &mut app, &ctx, Vec::new(), 1_500.0);
++        assert_eq!(out.iter().find(|o| o.kind == "executed").unwrap().get("code"), Some(&s("busy")));
++        assert!(out.iter().all(|o| o.kind != "save") && port.queue.len() == 1);
++    }
++
++    #[test]
++    fn a_locked_workbook_gives_out_no_file_while_it_holds_typed_input() {
++        let (mut port, mut app, ctx) = locked_midway(5);
++        port.receive(Inbound::SaveRequest { request_id: "draft".into() }, Vec::new);
++        let out = frame(&mut port, &mut app, &ctx, Vec::new(), 1_020.0);
++        let save = out.iter().find(|o| o.kind == "save").unwrap();
++        assert_eq!((save.get("code"), save.get("bytes").is_some()), (Some(&s("save_failed")), false));
++        assert!(app.has_typed_input() && crate::draft_state::dirty(&app), "an unlock can still let it in");
++    }
++
++    /// The numbers of the `input` messages in `out`.
++    fn counts(out: &[Out]) -> Vec<(&str, &str)> {
++        out.iter().filter(|o| o.kind == "input").map(|o| (str_of(o, "typed"), str_of(o, "settled"))).collect()
++    }
++
++    /// Column A of a copy's own file, read back.
++    fn copied(copy: &Out) -> Vec<String> {
++        let Some(Value::Bytes(bytes)) = copy.get("bytes") else { panic!("no file: {:?}", copy.get("error")) };
++        let (workbook, _) = gridcraft_engine::io::open_bytes("copy.xlsx", bytes).unwrap();
++        let sheet = workbook.active().unwrap();
++        (1..=40).map(|row| sheet.cell(gridcraft_engine::core::CellRef::parse(&format!("A{row}")).unwrap()).map(|c| c.input_text()).unwrap_or_default().to_string()).collect()
++    }
++
++    #[test]
++    fn a_host_that_did_not_ask_hears_nothing_new() {
++        let (mut port, mut app, ctx, events) = typed_at_once(3);
++        assert!(port.input_arrived().is_empty());
++        port.input_taken();
++        for step in 0..40 {
++            let out = frame(&mut port, &mut app, &ctx, if step == 0 { events.clone() } else { Vec::new() }, f64::from(step) * 16.0);
++            assert!(out.iter().all(|o| o.kind != "input" && o.kind != "copy"), "{:?}", out.iter().map(|o| o.kind).collect::<Vec<_>>());
++        }
++        assert_eq!(inputs(&app), ["11", "22", "33"]);
++    }
++
++    #[test]
++    fn typed_input_is_reported_at_once_and_settled_only_in_the_workbook() {
++        let (mut port, mut app, ctx, events) = typed_at_once(3);
++        port.receive(Inbound::FollowInput, Vec::new);
++        frame(&mut port, &mut app, &ctx, Vec::new(), 0.0);
++        assert_eq!(counts(&port.input_arrived()), [("1", "0")], "before any frame");
++        assert!(port.input_arrived().is_empty(), "it is known already");
++        port.input_taken();
++        let mut later = None;
++        for step in 0..40 {
++            let out = frame(&mut port, &mut app, &ctx, if step == 0 { events.clone() } else { Vec::new() }, f64::from(step) * 16.0);
++            if step == 0 {
++                assert!(app.input_waiting() && counts(&out).is_empty(), "nothing is settled while input waits");
++                // More arrives while the first is being handled: that is not settled with it.
++                assert!(port.input_arrived().is_empty());
++            }
++            if !counts(&out).is_empty() {
++                later = Some(step);
++                break;
++            }
++            if !app.input_waiting() && step > 0 {
++                port.input_taken();
++            }
++        }
++        assert!(later.is_some());
++        assert_eq!(port.input.reported, (3, 3));
++        assert_eq!(inputs(&app), ["11", "22", "33"]);
++    }
++
++    #[test]
++    fn a_copy_between_frames_has_the_handled_part_and_disturbs_nothing() {
++        let (mut port, mut app, ctx, events) = typed_at_once(40);
++        port.receive(Inbound::FollowInput, Vec::new);
++        port.input_arrived();
++        assert_eq!(port.copy(&mut app, "early").get("complete"), Some(&Value::Bool(false)), "the browser's input has no frame yet");
++        port.input_taken();
++        let want: Vec<String> = (1..=40).map(|row| (row % 10 * 11).to_string()).collect();
++        let (mut before, mut partial) = (0, 0);
++        for step in 0..400 {
++            frame(&mut port, &mut app, &ctx, if step == 0 { events.clone() } else { Vec::new() }, f64::from(step) * 16.0);
++            let waiting = app.input_waiting();
++            let copy = port.copy(&mut app, "copy");
++            assert_eq!(copy.get("complete"), Some(&Value::Bool(!waiting)), "step {step}");
++            let cells = copied(&copy);
++            let have = cells.iter().take_while(|cell| !cell.is_empty()).count();
++            assert!(have >= before, "a later copy has at least what an earlier one had");
++            // The last one may be the open cell, half typed.
++            for row in 0..have.saturating_sub(1) {
++                assert_eq!(cells[row], want[row], "A{} in step {step}", row + 1);
++            }
++            before = have;
++            partial += u32::from(waiting && have > 0);
++            if !waiting {
++                assert_eq!(cells, want);
++                break;
++            }
++        }
++        assert!(partial > 0, "some copies were made on the way");
++        assert_eq!(column_a(&app)[..2], want[..2]);
++        assert_eq!(port.saves.len(), 0, "a copy is no save");
++    }
++
++    #[test]
++    fn a_copy_holds_the_open_cell_and_leaves_it_open() {
++        let (mut port, mut app, ctx, events) = typed_at_once(1);
++        frame(&mut port, &mut app, &ctx, events.into_iter().take(3).collect(), 0.0);
++        for step in 1..6 {
++            frame(&mut port, &mut app, &ctx, Vec::new(), f64::from(step) * 16.0);
++        }
++        assert_eq!(app.editor.as_ref().map(|edit| edit.text.as_str()), Some("1"));
++        assert_eq!(copied(&port.copy(&mut app, "copy"))[0], "1");
++        assert_eq!(app.editor.as_ref().map(|edit| edit.text.as_str()), Some("1"), "the person goes on typing");
++    }
++
++    #[test]
++    fn waiting_input_is_unsaved_work_and_survives_a_blur() {
++        let (mut port, mut app, ctx, mut events) = typed_at_once(3);
++        assert!(!crate::draft_state::dirty(&app));
++        events.push(egui::Event::WindowFocused(false));
++        let out = frame(&mut port, &mut app, &ctx, events, 0.0);
++        assert!(app.input_waiting() && app.has_pending_drafts() && app.has_unsaved_drafts());
++        assert_eq!(out.iter().find(|o| o.kind == "dirty").unwrap().get("dirty"), Some(&Value::Bool(true)));
++        for step in 1..40 {
++            frame(&mut port, &mut app, &ctx, Vec::new(), f64::from(step) * 16.0);
++        }
++        assert_eq!(inputs(&app), ["11", "22", "33"]);
++    }
++
++    #[test]
++    fn a_remote_change_waits_for_typed_input_and_keeps_it() {
++        let (mut port, mut app, ctx, events) = typed_at_once(3);
++        let base = port.bound.as_ref().unwrap().saved_revision.clone();
++        frame(&mut port, &mut app, &ctx, events, 0.0);
++        port.receive(
++            Inbound::ExecuteAgent {
++                request_id: "agent".into(),
++                commands: r#"[{"command":"cell.set","params":{"cell":"'Sheet1'!C5","input":"agent"}}]"#.into(),
++                base_revision: base,
++                capture_revision: None,
++            },
++            Vec::new,
++        );
++        let mut done = None;
++        for step in 1..40 {
++            let out = frame(&mut port, &mut app, &ctx, Vec::new(), f64::from(step) * 16.0);
++            if let Some(reply) = out.iter().find(|o| o.kind == "executed") {
++                done = Some((reply.get("code").cloned(), inputs(&app)));
++                break;
++            }
++        }
++        let (code, cells) = done.expect("the agent's change is answered");
++        assert_eq!(code, None);
++        assert_eq!(cells, ["11", "22", "33"]);
++        assert_eq!(typed_cell(&app, "C5"), gridcraft_engine::core::Value::text("agent"));
++    }
++
++    #[test]
++    fn a_lock_asked_for_while_typed_input_waits_lets_it_in_first() {
++        let (mut port, mut app, ctx, events) = typed_at_once(3);
++        port.receive(Inbound::SetAccess { request_id: "lock".into(), read_only: true }, Vec::new);
++        let mut at_lock = None;
++        for step in 0..40 {
++            let out = frame(&mut port, &mut app, &ctx, if step == 0 { events.clone() } else { Vec::new() }, f64::from(step) * 16.0);
++            assert!(out.iter().all(|o| o.kind != "held-input-dropped"));
++            if at_lock.is_none() && out.iter().any(|o| o.kind == "access") {
++                at_lock = Some(inputs(&app));
++            }
++        }
++        assert_eq!(at_lock.expect("the lock is answered"), ["11", "22", "33"]);
++        assert!(app.is_read_only());
++    }
++
++    /// 40 rows typed in one frame, `frames` frames of them handled, then a lock whose second is over.
++    fn locked_midway(handled: usize) -> (PortSession, SheetApp, egui::Context) {
++        let (mut port, mut app, ctx, events) = typed_at_once(40);
++        frame(&mut port, &mut app, &ctx, events, 0.0);
++        for _ in 0..handled {
++            frame(&mut port, &mut app, &ctx, Vec::new(), 5.0);
++        }
++        port.receive(Inbound::SetAccess { request_id: "lock".into(), read_only: true }, Vec::new);
++        assert!(frame(&mut port, &mut app, &ctx, Vec::new(), 10.0).iter().all(|o| o.kind != "access"));
++        let out = frame(&mut port, &mut app, &ctx, Vec::new(), 1_011.0);
++        assert!(out.iter().any(|o| o.kind == "access") && out.iter().all(|o| o.kind != "held-input-dropped"));
++        assert!(app.is_read_only() && !app.input_waiting());
++        (port, app, ctx)
++    }
++
++    fn column_a(app: &SheetApp) -> Vec<String> {
++        let sheet = app.session.active().unwrap().wb.active().unwrap();
++        (1..=40).map(|row| sheet.cell(gridcraft_engine::core::CellRef::parse(&format!("A{row}")).unwrap()).map(|c| c.input_text()).unwrap_or_default().to_string()).collect()
++    }
++
++    #[test]
++    fn input_left_when_a_lock_cannot_wait_is_kept_unwritten_and_goes_on_after_the_unlock() {
++        // `00` is the number 0.
++        let all: Vec<String> = (1..=40).map(|row: usize| (row % 10 * 11).to_string()).collect();
++        for handled in 0..8 {
++            let (mut port, mut app, ctx) = locked_midway(handled);
++            let at_lock = column_a(&app);
++            for step in 0..20 {
++                frame(&mut port, &mut app, &ctx, Vec::new(), 1_020.0 + f64::from(step));
++            }
++            assert_eq!(column_a(&app), at_lock, "a locked workbook does not change");
++            assert_ne!(at_lock, all);
++            assert!(crate::draft_state::dirty(&app) && app.has_pending_drafts(), "the rest is still unsaved work");
++            port.receive(Inbound::SetAccess { request_id: "edit again".into(), read_only: false }, Vec::new);
++            let mut out = Vec::new();
++            for step in 0..200 {
++                out.extend(frame(&mut port, &mut app, &ctx, Vec::new(), 2_000.0 + f64::from(step)));
++            }
++            assert_eq!(column_a(&app), all, "{handled} frames before the lock");
++            assert!(out.iter().all(|o| o.kind != "held-input-dropped"));
++        }
++    }
++
++    #[test]
++    fn held_input_never_goes_to_another_place_and_that_is_said() {
++        let (mut port, mut app, ctx) = locked_midway(5);
++        let at_lock = column_a(&app);
++        app.session.active_mut().unwrap().selection.active = gridcraft_engine::core::CellRef::parse("C9").unwrap();
++        port.receive(Inbound::SetAccess { request_id: "edit again".into(), read_only: false }, Vec::new);
++        let mut out = Vec::new();
++        for step in 0..60 {
++            out.extend(frame(&mut port, &mut app, &ctx, Vec::new(), 2_000.0 + f64::from(step)));
++        }
++        assert_eq!(out.iter().filter(|o| o.kind == "held-input-dropped" && o.get("reason") == Some(&s("document"))).count(), 1);
++        assert!(!app.has_typed_input());
++        assert!(out.iter().all(|o| o.kind != "unwritten"), "this host did not ask to follow input");
++        assert_eq!(column_a(&app)[7..], at_lock[7..]);
++        let sheet = app.session.active().unwrap().wb.active().unwrap();
++        assert!(sheet.cell(gridcraft_engine::core::CellRef::parse("C9").unwrap()).is_none_or(|c| c.input_text().is_empty()));
++    }
++
++    #[test]
++    fn typed_text_that_can_no_longer_be_written_is_given_back() {
++        for other_author in [false, true] {
++            let (mut port, mut app, ctx) = locked_midway(5);
++            port.receive(Inbound::FollowInput, Vec::new);
++            if other_author {
++                // The place is the same, the workbook is not.
++                app.set_read_only(false);
++                app.session.execute("cell.set", json!({"cell": "D9", "input": "agent"})).unwrap();
++                app.set_read_only(true);
++            } else {
++                app.session.active_mut().unwrap().selection.active = gridcraft_engine::core::CellRef::parse("C9").unwrap();
++            }
++            let at_lock = column_a(&app);
++            port.receive(Inbound::SetAccess { request_id: "edit again".into(), read_only: false }, Vec::new);
++            let mut out = Vec::new();
++            for step in 0..60 {
++                out.extend(frame(&mut port, &mut app, &ctx, Vec::new(), 2_000.0 + f64::from(step)));
++            }
++            let kinds: Vec<_> = out.iter().map(|o| o.kind).filter(|kind| matches!(*kind, "access" | "held-input-dropped" | "unwritten")).collect();
++            assert_eq!(kinds, ["access", "held-input-dropped", "unwritten"]);
++            let text = str_of(out.iter().find(|o| o.kind == "unwritten").unwrap(), "text");
++            assert!(text.ends_with("88\n99\n00\n"), "{text:?}");
++            assert_eq!(column_a(&app), at_lock, "nothing of it is written, other author: {other_author}");
++        }
++    }
++
++    #[test]
++    fn a_lock_between_two_runs_of_a_long_queue_writes_nothing_more() {
++        let (mut port, mut app, ctx, events) = typed_at_once(40);
++        frame(&mut port, &mut app, &ctx, events, 0.0);
++        let mut locked: Option<Vec<String>> = None;
++        for step in 0..60 {
++            if step == 1 {
++                port.receive(Inbound::SetAccess { request_id: "lock".into(), read_only: true }, Vec::new);
++            }
++            // The right ran out: the lock's second is over at once.
++            let out = frame(&mut port, &mut app, &ctx, Vec::new(), f64::from(step) * 1_500.0);
++            if locked.is_none() && out.iter().any(|o| o.kind == "access") {
++                locked = Some(column_a(&app));
++            }
++        }
++        assert_eq!(Some(column_a(&app)), locked);
++        assert!(app.is_read_only());
++    }
++
++    #[test]
++    fn another_authors_change_waits_for_input_no_frame_has_taken() {
++        let (mut port, mut app, _ctx, _events) = typed_at_once(1);
++        assert!(!port.typing(&app));
++        port.input_arrived();
++        assert!(port.typing(&app));
++        let commands = r#"[{"command":"cell.set","params":{"cell":"D1","input":"7"}}]"#;
++        let refused = port.execute(&mut app, "agent", commands, false, None);
++        assert_eq!(refused.get("code"), Some(&s("busy")));
++        port.input_taken();
++        assert!(!port.typing(&app));
++    }
++
 +    #[test]
 +    fn a_refused_save_leaves_the_document_dirty_and_frees_its_slot() {
 +        let mut app = app();
@@ -4865,7 +5660,7 @@ index 00000000..4d31ecc0
 +        assert_eq!(port.ready().get("build").is_some(), option_env!("CRAFT_PATCH_SHA256").is_some());
 +        port.receive(Inbound::SetAccess { request_id: "a1".into(), read_only: false }, Vec::new);
 +        assert!(app.is_read_only(), "nothing changes before the frame applies it");
-+        let (out, applied) = port.apply_access(&mut app, 0.0);
++        let (out, applied) = port.apply_access(&mut app, 0.0, false);
 +        assert!(applied && !app.is_read_only());
 +        assert_eq!(out.iter().find(|o| o.kind == "access").unwrap().get("readOnly"), Some(&Value::Bool(false)));
 +        port.receive(Inbound::SetAccess { request_id: "a2".into(), read_only: true }, Vec::new);
@@ -5400,7 +6195,7 @@ index 00000000..4d31ecc0
 +}
 diff --git a/apps/gridcraft-web/src/realtime.rs b/apps/gridcraft-web/src/realtime.rs
 new file mode 100644
-index 00000000..18bf3704
+index 00000000..f5f0a8c7
 --- /dev/null
 +++ b/apps/gridcraft-web/src/realtime.rs
 @@ -0,0 +1,356 @@
@@ -5487,7 +6282,7 @@ index 00000000..18bf3704
 +}
 +
 +fn protect_draft(app: &SheetApp, doc: &DocState, scopes: &RangeScopes<'_>) -> Result<(), &'static str> {
-+    if app.text_box_draft().is_some() {
++    if app.text_box_draft().is_some() || app.has_typed_input() {
 +        return Err("busy");
 +    }
 +    if let Some(draft) = app.cell_draft() {
@@ -5761,10 +6556,10 @@ index 00000000..18bf3704
 +    stage_local(doc, &doc.saved, Arc::new(baseline), bytes.into(), &scopes, false, 0)
 +}
 diff --git a/apps/gridcraft-web/src/web.rs b/apps/gridcraft-web/src/web.rs
-index 428772f3..9984cf9d 100644
+index 428772f3..7f47805a 100644
 --- a/apps/gridcraft-web/src/web.rs
 +++ b/apps/gridcraft-web/src/web.rs
-@@ -42,8 +42,13 @@ pub fn start() {
+@@ -42,9 +42,28 @@ pub fn start() {
          // there is no parent, so that URL on its own stays the normal app with downloads.
          // `data-host="page"` on the canvas opts a page in instead: it runs GridCraft in its own
          // document and talks over DOM `CustomEvent`s on the canvas.
@@ -5775,11 +6570,27 @@ index 428772f3..9984cf9d 100644
 +        let port = if port_mode { query_param("parent_origin").and_then(|origin| crate::port_host::PortBridge::new(&origin)) } else { None };
 +        let bridge = if port_mode { None } else { crate::host::Bridge::detect(&canvas) };
          let app_bridge = bridge.clone();
+-        let result = eframe::WebRunner::new()
 +        let app_port = port.clone();
-         let result = eframe::WebRunner::new()
++        if port_mode {
++            keep_keyboard(canvas.clone());
++            crate::frames::keep_coming();
++        }
++        let runner = eframe::WebRunner::new();
++        if let Some(port) = &port {
++            port.count_input();
++            let runner = runner.clone();
++            port.reach_app(Box::new(move |job| {
++                if let Some(mut shell) = runner.app_mut::<WebShell>() {
++                    job(&mut shell.app);
++                }
++            }));
++        }
++        let result = runner
              .start(
                  canvas,
-@@ -53,7 +58,7 @@ pub fn start() {
+                 options,
+@@ -53,7 +72,7 @@ pub fn start() {
                      let inbox: Inbox = Inbox::default();
                      let mut session = Session::new();
                      // In host mode the host sends the workbook to edit; no sample meanwhile.
@@ -5788,7 +6599,7 @@ index 428772f3..9984cf9d 100644
                      if let Some(name) = q.split(['?', '&']).find_map(|kv| kv.strip_prefix("sample=")) {
                          let _ = session.execute("file.new", serde_json::json!({"sample": name}));
                      } else if q.contains("sample") {
-@@ -63,7 +68,16 @@ pub fn start() {
+@@ -63,7 +82,16 @@ pub fn start() {
                      if let Some(bridge) = &app_bridge {
                          bridge.connect(&mut services, inbox.clone(), cc.egui_ctx.clone());
                      }
@@ -5805,7 +6616,7 @@ index 428772f3..9984cf9d 100644
                      app.ui.system_theme = true;
                      // `?chrome=none|notitlebar|nofiletab`: a host that embeds the sheet in its own window and owns the files
                      // can leave the title bar and/or the File tab undrawn (`Chrome`, #1877). An unknown value keeps
-@@ -100,14 +114,24 @@ pub fn start() {
+@@ -100,14 +128,24 @@ pub fn start() {
                          }
                          bridge.post_ready();
                      }
@@ -5831,7 +6642,34 @@ index 428772f3..9984cf9d 100644
          if let Some(el) = document.get_element_by_id(LOADING_ID) {
              match result {
                  Ok(()) => el.remove(),
-@@ -129,6 +153,7 @@ struct WebShell {
+@@ -117,6 +155,26 @@ pub fn start() {
+     });
+ }
+ 
++/// Once the page around the frame takes the focus, the browser forgets the focused element inside, and focusing the frame
++/// again brings only the frame back: every key is lost until a click. So a focused frame hands the keys to the canvas,
++/// unless an element inside has them. eframe passes them on to its text input.
++fn keep_keyboard(canvas: web_sys::HtmlCanvasElement) {
++    let Some(window) = web_sys::window() else { return };
++    let on_focus = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
++        let Some(document) = canvas.owner_document() else { return };
++        if document.active_element().is_none_or(|element| element.tag_name().eq_ignore_ascii_case("body")) {
++            let options = web_sys::FocusOptions::new();
++            options.set_prevent_scroll(true);
++            if let Err(error) = canvas.focus_with_options(&options) {
++                log::warn!("the canvas did not take the focus: {error:?}");
++            }
++        }
++    });
++    if window.add_event_listener_with_callback("focus", on_focus.as_ref().unchecked_ref()).is_ok() {
++        on_focus.forget(); // Lives as long as the page.
++    }
++}
++
+ fn query() -> String {
+     web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()
+ }
+@@ -129,6 +187,7 @@ struct WebShell {
      app: SheetApp,
      inbox: Inbox,
      bridge: Option<crate::host::Bridge>,
@@ -5839,12 +6677,17 @@ index 428772f3..9984cf9d 100644
      prefs: crate::prefs::PrefsSync,
  }
  
-@@ -143,8 +168,15 @@ fn stored(key: &str) -> Option<String> {
+@@ -142,9 +201,20 @@ fn stored(key: &str) -> Option<String> {
+ }
  
  impl eframe::App for WebShell {
++    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
++        Some(self)
++    }
++
      fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
 +        if let Some(port) = &self.port {
-+            port.apply_access(&mut self.app, ctx);
++            port.apply_access(&mut self.app, ctx, false);
 +        }
          let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
 -        for f in dropped {
@@ -5856,24 +6699,33 @@ index 428772f3..9984cf9d 100644
              let inbox = self.inbox.clone();
              let ctx = ctx.clone();
              wasm_bindgen_futures::spawn_local(async move {
-@@ -178,15 +210,28 @@ impl eframe::App for WebShell {
+@@ -178,15 +248,37 @@ impl eframe::App for WebShell {
  
      /// Forwards a browser frame's raw input to the shared app before eframe handles it.
      fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
 +        if let Some(port) = &self.port {
-+            port.apply_access(&mut self.app, ctx);
++            port.apply_access(&mut self.app, ctx, !raw.events.is_empty());
 +            port.capture_input(&mut self.app, ctx, raw);
 +        }
++        let hidden = self.port.is_some() && crate::frames::hidden();
++        self.app.set_hidden(hidden);
          self.app.raw_input_hook(ctx, raw);
 +        if let Some(port) = &self.port {
 +            port.input_emitted(ctx, raw);
++        }
++        // eframe lays nothing out in a background tab. Typed input needs the layout, so it gets one.
++        if hidden
++            && (!raw.events.is_empty() || self.app.input_waiting())
++            && let Some(view) = raw.viewports.get_mut(&egui::ViewportId::ROOT)
++        {
++            (view.minimized, view.occluded) = (Some(false), Some(false));
 +        }
          self.app.before_input(ctx);
      }
  
      fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
 +        if let Some(port) = &self.port {
-+            port.apply_access(&mut self.app, ui.ctx());
++            port.apply_access(&mut self.app, ui.ctx(), false);
 +        }
          self.app.ui(ui);
          if let Some(bridge) = &self.bridge {
@@ -6952,7 +7804,7 @@ index 94ab1504..7e7048fa 100644
                  match cell {
                      Some(cell) => sh.set_cell(c, cell),
 diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
-index 1887b06a..ec430e36 100644
+index 1887b06a..55ecdf71 100644
 --- a/crates/engine/src/cmd/file.rs
 +++ b/crates/engine/src/cmd/file.rs
 @@ -8,10 +8,10 @@ use crate::{DocState, EngineError};
@@ -9548,7 +10400,7 @@ index e38c3d19..5b423119 100644
              macros: crate::macros::Macros::default(),
              macros_read: vec![],
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
-index e5480eb5..db879291 100644
+index e5480eb5..7385dc87 100644
 --- a/crates/ui-egui/src/app.rs
 +++ b/crates/ui-egui/src/app.rs
 @@ -11,6 +11,7 @@ use super::{
@@ -9559,7 +10411,7 @@ index e5480eb5..db879291 100644
  mod clipboard;
  mod commands;
  mod editing;
-@@ -20,6 +21,8 @@ mod files;
+@@ -20,9 +21,12 @@ mod files;
  mod fonts;
  mod input;
  mod keys;
@@ -9568,7 +10420,11 @@ index e5480eb5..db879291 100644
  mod prefs;
  mod print;
  mod quit;
-@@ -35,12 +38,15 @@ impl SheetApp {
++pub(crate) mod typing_order;
+ mod view;
+ 
+ impl SheetApp {
+@@ -35,15 +39,19 @@ impl SheetApp {
              views: HashMap::new(),
              editor: None,
              text_box_editor: None,
@@ -9584,12 +10440,24 @@ index e5480eb5..db879291 100644
              printing: Default::default(),
              print_feedback_seen: None,
              synthetic: Default::default(),
++            typing: Default::default(),
+             ctrl_wheel: false,
+             synthetic_pending: false,
+             synthetic_injected_at_pass: None,
+@@ -297,6 +305,7 @@ impl SheetApp {
+             self.synthetic_pending = false;
+             self.synthetic_injected_at_pass = None;
+         }
++        self.go_on_typing(&ctx);
+     }
+ 
+     /// Current selection's top-left cell text as A1 (for the Name Box).
 diff --git a/crates/ui-egui/src/app/access.rs b/crates/ui-egui/src/app/access.rs
 new file mode 100644
-index 00000000..e86f0583
+index 00000000..21468e2c
 --- /dev/null
 +++ b/crates/ui-egui/src/app/access.rs
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,211 @@
 +use super::{Json, SheetApp, editor, grid, text_box};
 +use crate::HeldDrafts;
 +
@@ -9662,11 +10530,12 @@ index 00000000..e86f0583
 +    }
 +
 +    pub fn has_pending_drafts(&self) -> bool {
-+        self.cell_draft().is_some() || self.text_box_draft().is_some() || self.parked.values().any(|window| window.has_pending_drafts())
++        // Typed input that waits for its frame is unsaved work too.
++        self.has_typed_input() || self.cell_draft().is_some() || self.text_box_draft().is_some() || self.parked.values().any(|window| window.has_pending_drafts())
 +    }
 +
 +    pub fn has_unsaved_drafts(&self) -> bool {
-+        self.cell_draft().is_some_and(|edit| edit.original.as_ref().is_none_or(|original| original != &edit.text))
++        self.has_typed_input() || self.cell_draft().is_some_and(|edit| edit.original.as_ref().is_none_or(|original| original != &edit.text))
 +            || self.text_box_draft().is_some_and(|edit| edit.is_modified())
 +            || self.parked.values().any(|window| window.has_unsaved_drafts())
 +    }
@@ -10002,6 +10871,35 @@ index 3cd9f9eb..44683e59 100644
          self.session.mode = gridcraft_engine::Mode::Ready;
      }
  
+diff --git a/crates/ui-egui/src/app/input.rs b/crates/ui-egui/src/app/input.rs
+index 45a7c5f4..421d6ba2 100644
+--- a/crates/ui-egui/src/app/input.rs
++++ b/crates/ui-egui/src/app/input.rs
+@@ -10,6 +10,7 @@ impl SheetApp {
+         let geometry = control::CaptureGeometry::from_raw_input(raw, ctx);
+         control::note_capture_geometry(self, geometry);
+         self.capture_geometry_from_raw = true;
++        self.keep_typing_order(ctx, raw);
+         // One unapplied gesture step at a time. eframe retains an unconsumed `RawInput` for the
+         // next pass and for a hidden logic-only tick, so the batch is offered once and survives
+         // until a `ui` pass applies it (which pops it). Press and release stay distinct batches.
+@@ -19,7 +20,8 @@ impl SheetApp {
+         // `cumulative_pass_nr` only advances when a pass ends, so a newer value with the batch
+         // still pending means exactly that, and the step is offered again for the next real pass.
+         let offer_batch = !self.synthetic_pending || self.synthetic_injected_at_pass.is_some_and(|pass| ctx.cumulative_pass_nr() > pass);
+-        if offer_batch && let Some(batch) = self.synthetic.front() {
++        // Synthetic input goes behind what the person typed before it.
++        if offer_batch && self.typing.lock().is_empty() && let Some(batch) = self.synthetic.front() {
+             raw.events.extend(batch.iter().cloned());
+             self.synthetic_pending = true;
+             self.synthetic_injected_at_pass = Some(ctx.cumulative_pass_nr());
+@@ -29,5 +31,6 @@ impl SheetApp {
+         if cfg!(all(unix, not(target_vendor = "apple"))) {
+             crate::grid::end_stuck_ctrl_wheel(&mut raw.events, &mut self.ctrl_wheel);
+         }
++        self.typing.lock().emitted(ctx, raw);
+     }
+ }
 diff --git a/crates/ui-egui/src/app/managed_document.rs b/crates/ui-egui/src/app/managed_document.rs
 new file mode 100644
 index 00000000..0a1ff184
@@ -10301,6 +11199,412 @@ index 00000000..2122f496
 +        self.after_engine();
 +        Ok(())
 +    }
++}
+diff --git a/crates/ui-egui/src/app/typing_order.rs b/crates/ui-egui/src/app/typing_order.rs
+new file mode 100644
+index 00000000..1c79f26b
+--- /dev/null
++++ b/crates/ui-egui/src/app/typing_order.rs
+@@ -0,0 +1,400 @@
++//! Keeps fast typing in order. One frame can hold several keystrokes, and a key such as Enter
++//! closes the cell editor only once that frame is drawn: text behind it in the same frame would
++//! still reach the old cell. So a frame's input is given to the app up to the point where another
++//! widget takes over the keyboard, and the rest waits, in order, for the next pass.
++//!
++//! What a step needs is a layout pass, not a picture. So plain typing goes on in further passes of the
++//! same frame ([`TypingPasses`] hands each its step) until the frame's time is used up; only the last
++//! pass is painted. Whatever is answered between frames ends the frame's run: shortcuts, Escape, the
++//! clipboard, the mouse and an input method.
++
++use std::collections::VecDeque;
++use std::num::NonZeroUsize;
++use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
++
++use egui::{Event, Key, Modifiers};
++use gridcraft_engine::core::CellRef;
++
++use super::SheetApp;
++
++/// Frames that input waits for the grid or a cell editor that just opened to take the keyboard.
++const MAX_FOCUS_WAIT: u32 = 8;
++
++/// Passes in a row that wait for the keyboard within one frame. A cell editor has it one pass after it opened; what
++/// takes longer (an input method, another window) needs time and not passes.
++const MAX_WAITS_IN_FRAME: u32 = 2;
++/// Time for typing in one frame: a few keys leave the frame rate alone, a long queue may cost frames as long as the
++/// caret still moves (about 50 ms with painting). Only a page the browser hides has nobody waiting for an answer: a
++/// frame that comes late may as well be a slow computer's.
++const FRAME_MS: f64 = 8.0;
++const LONG_QUEUE_MS: f64 = 40.0;
++const LONG_QUEUE: usize = 32;
++const HIDDEN_MS: f64 = 500.0;
++/// A second bound beside the time, should something else ask to repeat each pass.
++const MAX_PASSES: usize = 1024;
++
++/// Workbook, sheet, active cell and the cell whose editor is open.
++type Place = (u64, u64, CellRef, Option<CellRef>);
++
++struct Held {
++    place: Place,
++    /// The workbook's revision at the lock: over another author's change the rest is not written.
++    revision: u64,
++    events: VecDeque<Event>,
++}
++
++#[derive(Default)]
++pub(crate) struct TypingOrder {
++    held: Option<Held>,
++    waiting: VecDeque<Event>,
++    waited: u32,
++    /// The widget with the keyboard and the pass at which it was first seen with it.
++    owner: Option<(egui::Id, u64)>,
++    editing: bool,
++    /// The pass number and event count last handed to egui. eframe keeps a `RawInput` that no pass
++    /// consumed (a hidden tab) and offers it again in front of newer events.
++    emitted: Option<(u64, usize)>,
++    /// Those events change something.
++    acting: bool,
++    /// The app at the end of its last pass; nothing changes it before the next one.
++    cells: Cells,
++    /// When this frame stops taking typed input, and whether it goes on in one more pass.
++    until: f64,
++    again: bool,
++    waits: u32,
++    /// The step just handed out ends the frame's run.
++    last_step: bool,
++    /// The browser hides the page.
++    hidden: bool,
++    /// The passes a frame may take without this.
++    usual_passes: Option<NonZeroUsize>,
++}
++
++#[derive(Clone, Copy, Default)]
++struct Cells {
++    covered: bool,
++    editing: bool,
++    grid: Option<egui::Rect>,
++}
++
++/// The queue, shared by the app and the hook that runs before every pass.
++#[derive(Clone, Default)]
++pub(crate) struct Typing(Arc<Mutex<TypingOrder>>);
++
++impl Typing {
++    pub(crate) fn lock(&self) -> MutexGuard<'_, TypingOrder> {
++        self.0.lock().unwrap_or_else(PoisonError::into_inner)
++    }
++}
++
++/// Gives each further pass of a frame its step. Registered before the UI runtime's own hook, which has to see the keys.
++#[derive(Default)]
++pub(crate) struct TypingPasses(Option<Typing>);
++
++impl egui::Plugin for TypingPasses {
++    fn debug_name(&self) -> &'static str {
++        "gridcraft typing"
++    }
++
++    fn input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
++        let Some(typing) = &self.0 else { return };
++        let mut typing = typing.lock();
++        if raw.viewport_id == egui::ViewportId::ROOT && std::mem::take(&mut typing.again) {
++            typing.next_step(ctx, raw, false);
++            typing.emitted(ctx, raw);
++        }
++    }
++}
++
++impl TypingOrder {
++    pub(crate) fn is_empty(&self) -> bool {
++        self.waiting.is_empty()
++    }
++
++    fn watch_owner(&mut self, ctx: &egui::Context, pass: u64, editing: bool) {
++        let owner = ctx.memory(|m| m.focused());
++        // Every cell editor has the same id: one that follows another counts from when it opened.
++        if self.owner.map(|(id, _)| id) != owner || self.editing != editing {
++            self.editing = editing;
++            self.owner = owner.map(|id| (id, pass));
++        }
++    }
++
++    /// Leaves in `raw` only what can be handled in the coming pass without changing its order.
++    fn next_step(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, first: bool) {
++        self.last_step = false;
++        let pass = ctx.cumulative_pass_nr();
++        let unread = self.emitted.filter(|(at, _)| *at == pass).map_or(0, |(_, count)| count.min(raw.events.len()));
++        self.waiting.extend(raw.events.drain(unread..));
++        self.watch_owner(ctx, pass, self.cells.editing);
++        if self.is_empty() {
++            return;
++        }
++        if unread > 0 {
++            ctx.request_repaint();
++            return;
++        }
++        if !self.cells.own_keyboard(ctx) {
++            raw.events.extend(self.waiting.drain(..));
++            self.last_step = true;
++            return;
++        }
++        // A widget claims Tab, Escape and the arrows once it is drawn with the keyboard. In the pass before that
++        // egui would still move the focus with them.
++        let drawn = self.owner.filter(|(_, since)| pass > *since).map(|(id, _)| id);
++        let ready = if self.cells.editing {
++            drawn.is_some_and(is_cell_editor)
++        } else {
++            drawn.is_some() || !self.waiting.iter().find(|event| acts(event)).is_some_and(leaves)
++        };
++        if ready {
++            self.waited = 0;
++            self.waits = 0;
++        } else if self.waited < MAX_FOCUS_WAIT {
++            // Counted in frames: the passes of one frame are over before anything outside could answer.
++            self.waited += u32::from(first);
++            self.waits += 1;
++            ctx.request_repaint();
++            return;
++        }
++        let count = step_len(self.waiting.make_contiguous(), self.cells.editing);
++        self.last_step = !self.waiting.iter().take(count).all(plain);
++        raw.events.extend(self.waiting.drain(..count));
++        if !self.is_empty() {
++            ctx.request_repaint();
++        }
++    }
++
++    fn goes_on(&self, now: f64) -> bool {
++        !self.last_step
++            && now < self.until
++            && self.waits < MAX_WAITS_IN_FRAME
++            && self.waiting.iter().any(acts)
++            // A step stops in front of what it cannot take, so the first event decides.
++            && self.waiting.iter().find(|event| acts(event)).is_some_and(plain)
++    }
++
++    /// Call once every event of this frame is in `raw`.
++    pub(crate) fn emitted(&mut self, ctx: &egui::Context, raw: &egui::RawInput) {
++        self.emitted = Some((ctx.cumulative_pass_nr(), raw.events.len()));
++        self.acting = raw.events.iter().any(acts);
++    }
++}
++
++impl SheetApp {
++    /// Input of the person that no frame has handled yet. A save now would miss it.
++    pub fn input_waiting(&self) -> bool {
++        self.typing.lock().waiting.iter().any(acts)
++    }
++
++    /// As [`Self::input_waiting`], or the frame that is being drawn holds some.
++    pub fn input_unsettled(&self, ctx: &egui::Context) -> bool {
++        let typing = self.typing.lock();
++        typing.waiting.iter().any(acts) || (typing.acting && typing.emitted.is_some_and(|(pass, _)| pass == ctx.cumulative_pass_nr()))
++    }
++
++    /// Typed input that is not in a workbook yet, waiting or held by a lock: unsaved work.
++    pub fn has_typed_input(&self) -> bool {
++        self.input_waiting() || self.typing.lock().held.is_some()
++    }
++
++    /// A lock came before all typed input was handled: keeps the rest, without writing it, for the
++    /// same cell of the same workbook.
++    pub fn hold_typed_input(&mut self) {
++        if !self.input_waiting() {
++            return;
++        }
++        let (Some(place), Some(revision)) = (self.typing_place(), self.session.active().map(|doc| doc.revision)) else { return };
++        let mut typing = self.typing.lock();
++        let events = std::mem::take(&mut typing.waiting);
++        match &mut typing.held {
++            Some(held) => held.events.extend(events),
++            None => typing.held = Some(Held { place, revision, events }),
++        }
++    }
++
++    /// After an unlock: held input goes on where it was typed. When that place is gone or no longer
++    /// selected, or the workbook changed meanwhile, nothing is written: the typed text is the error.
++    pub fn resume_typed_input(&mut self) -> Result<(), String> {
++        let Some(mut held) = self.typing.lock().held.take() else { return Ok(()) };
++        if self.typing_place() != Some(held.place) || self.session.active().is_none_or(|doc| doc.revision != held.revision) {
++            return Err(typed_text(&held.events));
++        }
++        {
++            let mut typing = self.typing.lock();
++            held.events.append(&mut typing.waiting);
++            typing.waiting = held.events;
++        }
++        // The editor that was open at the lock comes back without the keyboard.
++        if let Some(editor) = &mut self.editor {
++            editor.request_focus = true;
++        }
++        Ok(())
++    }
++
++    fn typing_place(&self) -> Option<Place> {
++        let doc = self.session.active()?;
++        Some((doc.uid, doc.wb.active()?.uid.get(), doc.selection.active, self.cell_draft().map(|draft| draft.cell)))
++    }
++
++    fn cells(&self) -> Cells {
++        let covered = self.dialog.is_some() || self.message.is_some() || self.backstage.is_some() || self.text_box_editor.is_some() || self.name_box.is_some();
++        Cells { covered, editing: self.editor.is_some(), grid: self.grid.rect }
++    }
++
++    /// Whether the browser hides the page. Its frames take typed input for longer.
++    pub fn set_hidden(&mut self, hidden: bool) {
++        self.typing.lock().hidden = hidden;
++    }
++
++    /// The first step of a frame.
++    pub(super) fn keep_typing_order(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
++        ctx.with_plugin(|passes: &mut TypingPasses| {
++            passes.0.get_or_insert_with(|| self.typing.clone());
++        });
++        let cells = self.cells();
++        let mut typing = self.typing.lock();
++        typing.cells = cells;
++        (typing.again, typing.waits) = (false, 0);
++        typing.next_step(ctx, raw, true);
++        let long = typing.waiting.len() >= LONG_QUEUE;
++        let time = if typing.hidden { HIDDEN_MS } else if long { LONG_QUEUE_MS } else { FRAME_MS };
++        typing.until = crate::monotonic_ms() + time;
++        // egui reads its limit before the first pass of a frame.
++        let usual = *typing.usual_passes.get_or_insert_with(|| ctx.options(|o| o.max_passes));
++        let passes = if typing.is_empty() { usual } else { usual.max(NonZeroUsize::new(MAX_PASSES).unwrap_or(usual)) };
++        ctx.options_mut(|o| o.max_passes = passes);
++    }
++
++    /// The last thing in a pass: plain typing still waits and the frame has time for it.
++    pub(super) fn go_on_typing(&mut self, ctx: &egui::Context) {
++        let cells = self.cells();
++        let mut typing = self.typing.lock();
++        typing.cells = cells;
++        if ctx.viewport_id() == egui::ViewportId::ROOT && typing.goes_on(crate::monotonic_ms()) {
++            typing.again = true;
++            ctx.request_discard("typed input goes on in the next pass");
++        }
++    }
++}
++
++/// How many of `events` the app can take at once. `editing`: a cell editor is open.
++fn step_len(events: &[Event], editing: bool) -> usize {
++    let mut editing = editing;
++    // An edit that began in this step has no editor on screen yet: only its own text joins it.
++    let mut opened = false;
++    let mut typed = false;
++    for (index, event) in events.iter().enumerate() {
++        let rest = &events[index + 1..];
++        match event {
++            Event::PointerButton { .. } => {
++                if typed {
++                    return index;
++                }
++                if rest.iter().any(acts) {
++                    return index + 1;
++                }
++            }
++            Event::Key { pressed: false, .. } => {}
++            Event::Text(_) if !editing || opened => {
++                (editing, opened, typed) = (true, true, true);
++            }
++            _ if !acts(event) => {}
++            Event::Key { key, modifiers, .. } if opened && types(*key, *modifiers) => {}
++            _ if opened => return index,
++            _ if leaves(event) => {
++                // The editor reads Shift as it is at the end of the frame, so its release waits too.
++                if if editing { rest.iter().any(|e| acts(e) || matches!(e, Event::ModifiersChanged(_))) } else { rest.iter().any(writes) } {
++                    return index + 1;
++                }
++                typed = true;
++            }
++            // Its command runs before the next frame: what is typed behind it must not meet the cell as it was.
++            Event::Key { key, modifiers, .. } if (modifiers.ctrl || modifiers.command) && !types(*key, *modifiers) => {
++                if rest.iter().any(acts) {
++                    return index + 1;
++                }
++                typed = true;
++            }
++            Event::Key { key: Key::Backspace | Key::F2, .. } | Event::Ime(egui::ImeEvent::Commit(_)) if !editing => {
++                // The grid opens the editor with these and reads nothing behind them.
++                if rest.iter().any(acts) {
++                    return index + 1;
++                }
++                (editing, opened, typed) = (true, true, true);
++            }
++            _ => typed = true,
++        }
++    }
++    events.len()
++}
++
++/// A key that can end an edit or move to another cell.
++/// What a person can paste back: the text, with the keys that go to the next row or column.
++fn typed_text(events: &VecDeque<Event>) -> String {
++    let mut text = String::new();
++    for event in events {
++        match event {
++            Event::Text(typed) | Event::Paste(typed) | Event::Ime(egui::ImeEvent::Commit(typed)) => text.push_str(typed),
++            Event::Key { key: Key::Enter, pressed: true, .. } => text.push('\n'),
++            Event::Key { key: Key::Tab, pressed: true, .. } => text.push('\t'),
++            _ => {}
++        }
++    }
++    text
++}
++
++fn leaves(event: &Event) -> bool {
++    matches!(
++        event,
++        Event::Key { key: Key::Enter | Key::Tab | Key::Escape | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight, pressed: true, .. }
++    )
++}
++
++/// Input that does something by itself: not a release, a move or a repaint.
++pub(crate) fn acts(event: &Event) -> bool {
++    matches!(
++        event,
++        Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut | Event::Ime(_) | Event::PointerButton { .. }
++    )
++}
++
++/// Typing that needs nothing but the next pass. Everything else gets a frame of its own: its answer comes from
++/// outside the pass.
++fn plain(event: &Event) -> bool {
++    match event {
++        Event::Text(_) => true,
++        Event::Key { key: Key::Escape, .. } => false,
++        Event::Key { key: Key::Backspace | Key::Delete | Key::F2, modifiers, .. } => !modifiers.any(),
++        Event::Key { key, pressed: true, modifiers, .. } => types(*key, *modifiers) || leaves(event) && !(modifiers.ctrl || modifiers.command || modifiers.alt),
++        _ => !acts(event),
++    }
++}
++
++/// Input that changes a cell when the grid has the keyboard.
++fn writes(event: &Event) -> bool {
++    matches!(
++        event,
++        Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Ime(_) | Event::Key { key: Key::Delete | Key::Backspace | Key::F2, pressed: true, .. }
++    )
++}
++
++/// The key press belongs to text that follows it.
++fn types(key: Key, modifiers: Modifiers) -> bool {
++    !modifiers.ctrl && !modifiers.command && !modifiers.alt && crate::grid::typing_key(key)
++}
++
++impl Cells {
++    /// The grid or its cell editor handles the keyboard now; dialogs, menus and other fields do not.
++    fn own_keyboard(self, ctx: &egui::Context) -> bool {
++        !self.covered
++            && match ctx.memory(|m| m.focused()) {
++                None => true,
++                Some(id) => is_cell_editor(id) || ctx.read_response(id).is_some_and(|response| Some(response.rect) == self.grid),
++            }
++    }
++}
++
++fn is_cell_editor(id: egui::Id) -> bool {
++    id == egui::Id::unique("gridcraft.cell_editor") || id == egui::Id::unique("gridcraft.formula_bar")
 +}
 diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
 index 01484423..138a5584 100644
@@ -10733,11 +12037,31 @@ index 00ebf6ce..6664cdb3 100644
      EditorInfo { lines, caret }
  }
  
+diff --git a/crates/ui-egui/src/framework.rs b/crates/ui-egui/src/framework.rs
+index 3bcbf971..85bc048f 100644
+--- a/crates/ui-egui/src/framework.rs
++++ b/crates/ui-egui/src/framework.rs
+@@ -43,6 +43,7 @@ fn ui_fonts() -> UiFonts<'static> {
+ }
+ 
+ fn install_with(ctx: &egui::Context, shell: ShellInfo, windows: Arc<dyn WindowSystem>) -> Result<(), String> {
++    ctx.add_plugin(crate::app::typing_order::TypingPasses::default());
+     let spec = craft_ui::InstallSpec::new(shell, windows).app_id(APP_ID);
+     embed::install(ctx, spec, &ui_fonts()).map(drop).map_err(|error| format!("the UI runtime could not be installed: {error}"))
+ }
 diff --git a/crates/ui-egui/src/grid.rs b/crates/ui-egui/src/grid.rs
-index ee1413ec..109c14e1 100644
+index ee1413ec..058268b8 100644
 --- a/crates/ui-egui/src/grid.rs
 +++ b/crates/ui-egui/src/grid.rs
-@@ -296,8 +296,24 @@ pub struct ListPickerItems {
+@@ -32,6 +32,7 @@ pub(crate) mod editor;
+ mod geo;
+ mod interact;
+ mod keyboard;
++pub(crate) use keyboard::typing_key;
+ mod menus;
+ mod quadrant;
+ mod selection;
+@@ -296,8 +297,24 @@ pub struct ListPickerItems {
      pub source: gridcraft_engine::cmd::data::ListSource,
  }
  
@@ -10877,7 +12201,7 @@ index fdf30393..91a48420 100644
          LinkKind::Refused(why) => app.message = Some(("Hyperlink".into(), why)),
      }
 diff --git a/crates/ui-egui/src/grid/keyboard.rs b/crates/ui-egui/src/grid/keyboard.rs
-index 393ae68b..22ebfe60 100644
+index 393ae68b..ac44d111 100644
 --- a/crates/ui-egui/src/grid/keyboard.rs
 +++ b/crates/ui-egui/src/grid/keyboard.rs
 @@ -42,19 +42,15 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
@@ -10985,7 +12309,7 @@ index 393ae68b..22ebfe60 100644
 +    })
 +}
 +
-+fn typing_key(key: egui::Key) -> bool {
++pub(crate) fn typing_key(key: egui::Key) -> bool {
 +    use egui::Key;
 +    key.name().chars().count() == 1
 +        || matches!(
@@ -11188,7 +12512,7 @@ index f2689f71..ac86416c 100644
 +    assert!(app.session.active().unwrap().wb.active().unwrap().autofilter.is_none());
 +}
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index cee822bb..ae90268e 100644
+index cee822bb..67208060 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -242,6 +242,15 @@ pub struct Perf {
@@ -11216,7 +12540,7 @@ index cee822bb..ae90268e 100644
      pub dialog: Option<dialogs::Dialog>,
      /// The File tab's Backstage view, when open (UI-only; replaces the ribbon, grid and tabs).
      pub backstage: Option<backstage::Backstage>,
-@@ -260,6 +271,7 @@ pub struct SheetApp {
+@@ -260,10 +271,13 @@ pub struct SheetApp {
      /// Dismissible info bar under the ribbon (open-time notices).
      pub notice: Option<Notice>,
      pub services: Services,
@@ -11224,6 +12548,12 @@ index cee822bb..ae90268e 100644
      pub printing: printing::State,
      print_feedback_seen: Option<printing::Feedback>,
      /// Synthetic input from agents, one batch per step (drags need several steps).
+     pub synthetic: std::collections::VecDeque<Vec<egui::Event>>,
++    /// Fast typing that waits for its cell (see `app::typing_order`).
++    pub(crate) typing: app::typing_order::Typing,
+     /// The current wheel touch has seen Ctrl/Cmd (see `grid::end_stuck_ctrl_wheel`).
+     ctrl_wheel: bool,
+     /// The front synthetic batch was injected into `RawInput` but no `ui` pass has applied it
 diff --git a/crates/ui-egui/src/ribbon/automate.rs b/crates/ui-egui/src/ribbon/automate.rs
 index f2546658..7983208f 100644
 --- a/crates/ui-egui/src/ribbon/automate.rs
@@ -11751,11 +13081,342 @@ index 38c6ea25..db51c84b 100644
 +    }
 +    assert!(h.state().session.commands().into_iter().any(|c| c.id == "edit.paste"), "engine introspection remains intact");
 +}
+diff --git a/crates/ui-egui/tests/it/fast_typing.rs b/crates/ui-egui/tests/it/fast_typing.rs
+new file mode 100644
+index 00000000..fea30c1d
+--- /dev/null
++++ b/crates/ui-egui/tests/it/fast_typing.rs
+@@ -0,0 +1,294 @@
++//! Fast typing: a frame can hold several keystrokes, and the next key can arrive before the cell
++//! editor has the keyboard. However the same input is spread over frames, it ends in the same cells.
++
++use egui::{Event, ImeEvent, Key, Modifiers, PointerButton};
++use gridcraft_engine::Session;
++use gridcraft_engine::core::CellRef;
++use gridcraft_ui_egui::{SheetApp, grid::Geo};
++use serde_json::json;
++
++type Harness = egui_kittest::Harness<'static, SheetApp>;
++
++fn sheet() -> Harness {
++    let mut session = Session::new();
++    session.new_workbook();
++    let mut h = crate::support::harness(session, 4);
++    for (cell, input) in [("B1", "old b1"), ("A2", "old a2"), ("C3", "old c3")] {
++        h.state_mut().run("cell.set", json!({"cell": cell, "input": input})).unwrap();
++    }
++    h.run_steps(2);
++    h
++}
++
++fn press(key: Key) -> Vec<Event> {
++    [true, false].map(|pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::NONE }).to_vec()
++}
++
++fn letter(key: Key, text: &str) -> Vec<Event> {
++    let mut events = press(key);
++    events.insert(1, Event::Text(text.into()));
++    events
++}
++
++fn click(h: &Harness, cell: &str) -> Vec<Event> {
++    let app = h.state();
++    let sheet = app.session.active().unwrap().wb.active().unwrap();
++    let pos = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll).cell_rect(sheet, CellRef::parse(cell).unwrap()).center();
++    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
++    vec![Event::PointerMoved(pos), button(true), button(false)]
++}
++
++/// The cells A1 to C3, the active cell and any draft still open.
++fn outcome(h: &Harness) -> String {
++    let doc = h.state().session.active().unwrap();
++    let sheet = doc.wb.active().unwrap();
++    let cells = ["A1", "B1", "C1", "A2", "B2", "A3", "C3"]
++        .map(|a| format!("{a}={:?}", sheet.cell(CellRef::parse(a).unwrap()).map(|c| c.input_text()).unwrap_or_default()));
++    format!("{} at {} draft {:?}", cells.join(" "), doc.selection.active.a1(), h.state().cell_draft().map(|d| d.text.clone()))
++}
++
++/// Runs `n` frames as the shells do: the app sees each frame's raw input first.
++fn frames(h: &mut Harness, n: usize) {
++    for _ in 0..n {
++        let ctx = h.ctx.clone();
++        let mut raw = h.input_mut().clone();
++        h.state_mut().raw_input_hook(&ctx, &mut raw);
++        *h.input_mut() = raw;
++        h.step();
++    }
++}
++
++/// Gives the keystrokes to the app split into frames at the bits of `cuts`, then settles.
++fn play(keys: &[Vec<Event>], cuts: u32, gap: usize) -> String {
++    let mut h = sheet();
++    for (i, key) in keys.iter().enumerate() {
++        h.input_mut().events.extend(key.iter().cloned());
++        if cuts & (1 << i) != 0 {
++            frames(&mut h, gap);
++        }
++    }
++    frames(&mut h, 24);
++    outcome(&h)
++}
++
++/// Every way to spread `keys` over frames must end as when each key has its own quiet frames.
++fn assert_any_timing(name: &str, keys: &[Vec<Event>]) -> Vec<String> {
++    let slow = play(keys, u32::MAX, 6);
++    println!("SLOW {name}: {slow}");
++    let all = 1u32 << (keys.len() - 1);
++    let mut bad = Vec::new();
++    for cuts in 0..all {
++        let got = play(keys, cuts, 1);
++        if got != slow {
++            bad.push(format!("{name} cuts {cuts:0w$b}: {got}", w = keys.len() - 1));
++        }
++    }
++    println!("RESULT {name}: {} of {all} timings differ", bad.len());
++    for line in bad.iter().take(6) {
++        println!("  {line}");
++    }
++    bad
++}
++
++fn check(cases: Vec<(&str, Vec<Vec<Event>>)>) {
++    let bad: Vec<String> = cases.iter().flat_map(|(name, keys)| assert_any_timing(name, keys)).collect();
++    assert!(bad.is_empty(), "{} timings lose or misplace input, first: {}", bad.len(), bad[0]);
++}
++
++fn a() -> Vec<Event> {
++    letter(Key::A, "a")
++}
++fn b() -> Vec<Event> {
++    letter(Key::B, "b")
++}
++fn c() -> Vec<Event> {
++    letter(Key::C, "c")
++}
++fn d() -> Vec<Event> {
++    letter(Key::D, "d")
++}
++
++#[test]
++fn text_after_a_committing_key_goes_to_the_next_cell_at_any_speed() {
++    check(vec![
++        ("enter", vec![a(), b(), press(Key::Enter), c(), d(), press(Key::Enter)]),
++        ("tab", vec![a(), b(), press(Key::Tab), c(), d(), press(Key::Tab)]),
++        ("down", vec![a(), b(), press(Key::ArrowDown), c(), d(), press(Key::Enter)]),
++        ("right", vec![a(), b(), press(Key::ArrowRight), c(), d(), press(Key::Enter)]),
++        ("escape", vec![a(), b(), press(Key::Escape), c(), d(), press(Key::Enter)]),
++        ("two enters", vec![a(), press(Key::Enter), b(), press(Key::Enter), c(), press(Key::Enter)]),
++    ]);
++}
++
++#[test]
++fn key_and_text_events_may_be_split_anywhere() {
++    let one = |events: Vec<Event>| events.into_iter().map(|e| vec![e]).collect::<Vec<_>>();
++    let keys = [one(a()), one(press(Key::Enter)), one(b()), one(c())].concat();
++    check(vec![("single events", keys)]);
++}
++
++#[test]
++fn paste_delete_and_composition_after_enter_keep_their_cell() {
++    let paste = || vec![Event::Paste("pasted".into())];
++    let ime = || vec![Event::Ime(ImeEvent::Commit("ě".into()))];
++    check(vec![
++        ("paste", vec![a(), press(Key::Enter), paste(), press(Key::Enter), b(), press(Key::Enter)]),
++        ("delete", vec![a(), press(Key::Enter), press(Key::Delete), b(), press(Key::Enter)]),
++        ("backspace", vec![a(), press(Key::Enter), b(), c(), press(Key::Backspace), press(Key::Enter)]),
++        ("clear first", vec![a(), press(Key::Enter), press(Key::Backspace), b(), press(Key::Enter)]),
++        ("composition", vec![a(), press(Key::Enter), ime(), b(), press(Key::Enter)]),
++    ]);
++}
++
++#[test]
++fn text_after_a_click_goes_to_the_clicked_cell() {
++    let h = sheet();
++    check(vec![("click", vec![a(), b(), click(&h, "C3"), c(), d(), press(Key::Enter)])]);
++}
++
++/// The keystrokes of `text`, as a keyboard sends them.
++fn typed(text: &str) -> Vec<Vec<Event>> {
++    text.chars()
++        .map(|ch| match ch {
++            '\n' => press(Key::Enter),
++            '\t' => press(Key::Tab),
++            '+' => letter(Key::Plus, "+"),
++            '=' => letter(Key::Equals, "="),
++            _ => letter(Key::from_name(&ch.to_uppercase().to_string()).unwrap(), &ch.to_string()),
++        })
++        .collect()
++}
++
++/// Plays `keys` with `per_frame` keystrokes in a frame and returns the inputs of `cells`.
++fn cells_after(keys: &[Vec<Event>], per_frame: usize, cells: &[&str]) -> Vec<String> {
++    let mut h = sheet();
++    for group in keys.chunks(per_frame) {
++        h.input_mut().events.extend(group.iter().flatten().cloned());
++        frames(&mut h, 1);
++    }
++    frames(&mut h, 60);
++    let sheet = h.state().session.active().unwrap().wb.active().unwrap();
++    cells.iter().map(|a| sheet.cell(CellRef::parse(a).unwrap()).map(|c| c.input_text()).unwrap_or_default().to_string()).collect()
++}
++
++#[test]
++fn numbers_and_formulas_typed_without_a_pause_are_stored_as_typed() {
++    let mut wrong = Vec::new();
++    for per_frame in [1, 2, 3, 5, 8, 40] {
++        for (text, cells, want) in [
++            ("710000\n710010\n710020\n710030\n", ["A1", "A2", "A3", "A4"], ["710000", "710010", "710020", "710030"]),
++            ("12\t34\t56\t78\t", ["A1", "B1", "C1", "D1"], ["12", "34", "56", "78"]),
++            ("7\n=a1+1\n=a2+1\n9\n", ["A1", "A2", "A3", "A4"], ["7", "=A1+1", "=A2+1", "9"]),
++        ] {
++            let got = cells_after(&typed(text), per_frame, &cells);
++            println!("RESULT numbers {per_frame} per frame {text:?}: {got:?}");
++            if got != want {
++                wrong.push(format!("{per_frame} per frame: {got:?} instead of {want:?}"));
++            }
++        }
++    }
++    assert!(wrong.is_empty(), "{}: {}", wrong.len(), wrong[0]);
++}
++
++#[test]
++fn shift_enter_moves_up_although_shift_is_already_released() {
++    let shift_enter = || {
++        let enter = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::SHIFT };
++        vec![Event::ModifiersChanged(Modifiers::SHIFT), enter(true), enter(false), Event::ModifiersChanged(Modifiers::NONE)]
++    };
++    for per_frame in [1, 2, 3, 20] {
++        let keys = [typed("5\n"), typed("61"), vec![shift_enter()], typed("72\n")].concat();
++        let got = cells_after(&keys, per_frame, &["A1", "A2", "A3"]);
++        println!("RESULT shift+enter {per_frame} per frame: {got:?}");
++        assert_eq!(got, ["72", "61", ""], "{per_frame} per frame");
++    }
++}
++
++#[test]
++fn more_input_than_a_long_pause_can_gather_still_keeps_its_order() {
++    let mut h = sheet();
++    let text: String = (1..=300).map(|row| format!("{}\n", 7000 + row)).collect();
++    h.input_mut().events.extend(typed(&text).into_iter().flatten());
++    frames(&mut h, 1300);
++    let sheet = h.state().session.active().unwrap().wb.active().unwrap();
++    for row in 1..=300 {
++        let got = sheet.cell(CellRef::parse(&format!("A{row}")).unwrap()).map(|c| c.input_text()).unwrap_or_default().to_string();
++        assert_eq!(got, (7000 + row).to_string(), "A{row}");
++    }
++}
++
++fn number(n: usize) -> Vec<Event> {
++    let keys = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
++    let mut events: Vec<Event> = n.to_string().bytes().flat_map(|d| letter(keys[usize::from(d - b'0')], &char::from(d).to_string())).collect();
++    events.extend(press(Key::Enter));
++    events
++}
++
++/// 300 numbers that are all there at once need layout passes, not 900 pictures.
++#[test]
++fn a_long_queue_needs_few_frames() {
++    let mut h = sheet();
++    for n in 0..300 {
++        h.input_mut().events.extend(number(1000 + n));
++    }
++    h.state_mut().set_hidden(true);
++    let start = std::time::Instant::now();
++    let mut count = 0;
++    while count == 0 || h.state().input_waiting() {
++        frames(&mut h, 1);
++        count += 1;
++        assert!(count < 60, "{count} frames and typed input still waits");
++    }
++    println!("RESULT 300 numbers: {count} frames, {} ms", start.elapsed().as_millis());
++    let sheet = h.state().session.active().unwrap().wb.active().unwrap();
++    for row in 1..=300 {
++        let cell = CellRef::parse(&format!("A{row}")).unwrap();
++        assert_eq!(sheet.cell(cell).map(|c| c.input_text()).as_deref(), Some((999 + row).to_string().as_str()), "A{row}");
++    }
++    assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "A301");
++}
++
++/// A slow computer draws late as well, and its person still waits for a click to be answered.
++#[test]
++fn a_visible_page_answers_between_short_runs_however_late_its_frames_come() {
++    let mut h = sheet();
++    let late = || std::thread::sleep(std::time::Duration::from_millis(120));
++    for _ in 0..2 {
++        late();
++        frames(&mut h, 1);
++    }
++    for n in 0..300 {
++        h.input_mut().events.extend(number(1000 + n));
++    }
++    let (mut count, mut longest) = (0, 0);
++    while count == 0 || h.state().input_waiting() {
++        late();
++        let start = std::time::Instant::now();
++        frames(&mut h, 1);
++        longest = longest.max(start.elapsed().as_millis());
++        count += 1;
++        assert!(count < 200, "{count} frames and typed input still waits");
++    }
++    println!("RESULT late frames: {count}, the longest took {longest} ms");
++    assert!(longest < 250, "one frame took {longest} ms");
++    let sheet = h.state().session.active().unwrap().wb.active().unwrap();
++    for row in 1..=300 {
++        let cell = CellRef::parse(&format!("A{row}")).unwrap();
++        assert_eq!(sheet.cell(cell).map(|c| c.input_text()).as_deref(), Some((999 + row).to_string().as_str()), "A{row}");
++    }
++}
++
++/// The commands of a shortcut run before the next frame: what is typed behind it must not overtake them.
++#[test]
++fn shortcuts_clipboard_and_composition_end_a_frames_run() {
++    let ctrl = |key| [true, false].map(|pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::COMMAND }).to_vec();
++    let compose = |text: &str| {
++        vec![Event::Ime(ImeEvent::Preedit { text: text.into(), active_range_chars: None }), Event::Ime(ImeEvent::Commit(text.into()))]
++    };
++    check(vec![
++        ("undo", vec![a(), press(Key::Enter), b(), press(Key::Enter), ctrl(Key::Z), c(), press(Key::Enter)]),
++        ("czech", vec![a(), press(Key::Enter), compose("ř"), b(), press(Key::Enter), compose("á"), press(Key::Enter)]),
++        ("composition first", vec![compose("ěš"), press(Key::Enter), a(), compose("čř"), press(Key::Enter), b(), press(Key::Enter)]),
++        ("paste between keys", vec![a(), vec![Event::Paste("x".into())], b(), press(Key::Enter), c(), press(Key::Enter)]),
++    ]);
++}
 diff --git a/crates/ui-egui/tests/it/file_menu.rs b/crates/ui-egui/tests/it/file_menu.rs
-index d17f943c..9685f1cb 100644
+index d17f943c..17872fff 100644
 --- a/crates/ui-egui/tests/it/file_menu.rs
 +++ b/crates/ui-egui/tests/it/file_menu.rs
-@@ -767,3 +767,266 @@ fn control_requests_route_to_a_window_and_list_windows() {
+@@ -332,6 +332,12 @@ fn request_window_close(h: &mut egui_kittest::Harness<'static, SheetApp>) -> Vec
+     step_commands(h)
+ }
+ 
++/// Whether the window's close went on. On macOS the shared runtime ends the app through the system instead, and keeps
++/// the window until then (`craft_quit::quit`), so there the app itself must not have asked anything.
++fn close_goes_on(h: &egui_kittest::Harness<'static, SheetApp>, sent: &[egui::ViewportCommand]) -> bool {
++    h.state().dialog.is_none() && sent.contains(&egui::ViewportCommand::CancelClose) == cfg!(target_os = "macos")
++}
++
+ /// Runs a few frames and gathers the commands sent to the window.
+ fn step_commands(h: &mut egui_kittest::Harness<'static, SheetApp>) -> Vec<egui::ViewportCommand> {
+     let mut out = Vec::new();
+@@ -371,7 +377,7 @@ fn closing_the_window_asks_about_every_unsaved_workbook() {
+     let sent = click_commands(&mut h, "Don't Save");
+     assert!(sent.contains(&egui::ViewportCommand::Close), "once every workbook is answered the window closes: {sent:?}");
+     let sent = request_window_close(&mut h);
+-    assert!(!sent.contains(&egui::ViewportCommand::CancelClose), "the close that follows is let through");
++    assert!(close_goes_on(&h, &sent), "the close that follows is let through: {sent:?}");
+ }
+ 
+ #[test]
+@@ -383,7 +389,7 @@ fn closing_the_window_can_save_first_and_a_saved_workbook_closes_at_once() {
+     h.state_mut().run("file.save", serde_json::json!({"path": &path})).unwrap();
+     h.run_steps(2);
+     let sent = request_window_close(&mut h);
+-    assert!(!sent.contains(&egui::ViewportCommand::CancelClose), "nothing unsaved: the window just closes");
++    assert!(close_goes_on(&h, &sent), "nothing unsaved: the window just closes: {sent:?}");
+     assert!(h.state().dialog.is_none());
+ 
+     // A cell still being typed is an unsaved change too.
+@@ -767,3 +773,266 @@ fn control_requests_route_to_a_window_and_list_windows() {
      let r = call(&mut h, "engine.execute", serde_json::json!({"command": "cell.get", "params": {"cell": "A1"}, "window": 999}));
      assert_eq!(r["ok"], false, "{r}");
  }
@@ -12062,7 +13723,7 @@ index 56bfc1b7..cb19ac76 100644
 +    assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "F9");
 +}
 diff --git a/crates/ui-egui/tests/it/interaction.rs b/crates/ui-egui/tests/it/interaction.rs
-index 20f251f9..175c43a3 100644
+index 20f251f9..85f9dd4d 100644
 --- a/crates/ui-egui/tests/it/interaction.rs
 +++ b/crates/ui-egui/tests/it/interaction.rs
 @@ -1812,3 +1812,325 @@ fn header_footer_dialog_opens_on_the_saved_header_and_footer() {
@@ -12168,23 +13829,21 @@ index 20f251f9..175c43a3 100644
 +
 +#[test]
 +fn managed_lifecycle_hides_new_workbook_from_the_actual_title_more_popup() {
-+    fn more(h: &mut egui_kittest::Harness<'static, SheetApp>, x: f32) {
-+        let pos = egui::pos2(x, 19.0);
-+        h.input_mut().events.push(Event::PointerMoved(pos));
-+        for pressed in [true, false] {
-+            h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-+            h.run_steps(2);
-+        }
++    // By its name: where the title bar's buttons are differs between macOS and the other systems.
++    fn more(h: &mut egui_kittest::Harness<'static, SheetApp>) {
++        h.get_by_label("More commands").click();
++        h.run_steps(3);
 +    }
 +    let mut h = harness(blank());
-+    more(&mut h, 270.0);
++    more(&mut h);
 +    assert!(h.query_by_label("New Workbook").is_some(), "calibration opens the standalone popup");
 +    key(&mut h, Key::Escape, Modifiers::NONE);
 +    h.state_mut().set_managed_document_save(Some(Box::new(|| Ok(()))));
 +    h.run_steps(3);
-+    more(&mut h, 173.0);
-+    assert!(h.query_by_label("Open…").is_some(), "managed popup really opened");
++    more(&mut h);
++    assert!(h.query_by_label("Save As…").is_some(), "managed popup really opened");
 +    assert!(h.query_by_label("New Workbook").is_none());
++    assert!(h.query_by_label("Open…").is_none(), "the host opens documents");
 +}
 +
 +#[test]
@@ -12387,10 +14046,24 @@ index 20f251f9..175c43a3 100644
 +    h.state_mut().set_managed_document_save(Some(Box::new(|| Ok(()))));
 +    let visible: Vec<_> = ["data.scenarioManager", "data.dataTable"].into_iter().filter(|id| offered(&mut h, id)).collect();
 +    assert!(visible.is_empty(), "unsupported managed search actions still offered: {visible:?}");
-+    for id in ["file.open", "file.saveAs", "data.solver", "formulas.calculateNow"] {
++    // The host opens documents, not the editor.
++    assert!(!offered(&mut h, "file.open"));
++    for id in ["file.saveAs", "data.solver", "formulas.calculateNow"] {
 +        assert!(offered(&mut h, id), "functional palette action remains: {id}");
 +    }
 +}
+diff --git a/crates/ui-egui/tests/it/main.rs b/crates/ui-egui/tests/it/main.rs
+index b3d966b1..49d5d61a 100644
+--- a/crates/ui-egui/tests/it/main.rs
++++ b/crates/ui-egui/tests/it/main.rs
+@@ -36,6 +36,7 @@ mod dialog_move;
+ mod drag_cursor;
+ mod equation_editor;
+ mod error_checking_menu;
++mod fast_typing;
+ mod file_menu;
+ mod fill_handle_double_click;
+ mod fill_handle_right_drag;
 diff --git a/crates/xlsx/Cargo.toml b/crates/xlsx/Cargo.toml
 index 8e2f42cb..a3926f6a 100644
 --- a/crates/xlsx/Cargo.toml
@@ -14363,168 +16036,6 @@ index 00000000..ffa47414
 +        assert_eq!(write_package_cells(&original, &base, &edited, "xlsx").unwrap_err().code, "package_edit");
 +    }
 +}
-diff --git a/crates/xlsx/src/package_edit/sheets.rs b/crates/xlsx/src/package_edit/sheets.rs
-new file mode 100644
-index 00000000..3d9dbf56
---- /dev/null
-+++ b/crates/xlsx/src/package_edit/sheets.rs
-@@ -0,0 +1,156 @@
-+use super::*;
-+use std::sync::Arc;
-+
-+const BOOK: &str = "xl/workbook.xml";
-+const EMPTY: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
-+const BAD: EditRefusal = EditRefusal::unsupported("workbook", "workbook", "non_cell_change");
-+
-+fn text(package: &mut Package<'_>, part: &str) -> Result<String> {
-+    String::from_utf8(package.read_limited(part, 8 << 20).map_err(|_| BAD)?.ok_or(BAD)?).map_err(|_| BAD)
-+}
-+
-+fn append(xml: &mut String, end: &str, value: &str) -> Result<()> {
-+    let pos = xml.rfind(end).ok_or(BAD)?;
-+    if !xml[pos + end.len()..].trim().is_empty() {
-+        return Err(BAD);
-+    }
-+    xml.insert_str(pos, value);
-+    Ok(())
-+}
-+
-+// Only a new, empty worksheet. All existing sheets must be unchanged.
-+// Scoped names use zero-based positions, unlike the stable sheetId.
-+pub(super) fn insert(package: &mut Package<'_>, before: &Workbook, after: &Workbook) -> Result<charts::Writes> {
-+    if before.protected_structure || after.sheets.len() != before.sheets.len() + 1 {
-+        return Err(BAD);
-+    }
-+    let i = before.sheets.iter().zip(&after.sheets).position(|(a, b)| a.name != b.name).unwrap_or(before.sheets.len());
-+    let name = &after.sheets[i].name;
-+    before.check_sheet_name(name, None).map_err(|_| BAD)?;
-+    if name.contains(['&', '<', '>', '"', '\''])
-+        || name.contains("_x")
-+        || name.encode_utf16().count() > 31
-+        || name.trim().is_empty()
-+        || name.chars().any(char::is_control)
-+    {
-+        return Err(BAD);
-+    }
-+    let mut expected = before.clone();
-+    expected.sheets.insert(i, Arc::new(Sheet::new(name.clone())));
-+    for n in &mut expected.names {
-+        if let Some(sc) = n.scope.as_mut()
-+            && *sc >= i
-+        {
-+            *sc += 1;
-+        }
-+    }
-+    expected.active_sheet = after.active_sheet.clone();
-+    for (a, b) in expected.sheets.iter_mut().zip(&after.sheets) {
-+        if !Arc::ptr_eq(a, b) {
-+            let a = Arc::make_mut(a);
-+            a.view_active = b.view_active;
-+            a.view_top_left = b.view_top_left;
-+        }
-+    }
-+    if &expected != after {
-+        return Err(BAD);
-+    }
-+    let map = sheet_parts(package)?;
-+    if map.len() != before.sheets.len() {
-+        return Err(BAD);
-+    }
-+    let id = map.keys().map(|k| k.0).max().ok_or(BAD)?.checked_add(1).ok_or(BAD)?;
-+    let rid = format!("rIdCrewSheet{id}");
-+    let target = format!("worksheets/sheet{id}.xml");
-+    let path = format!("xl/{target}");
-+    let mut book = text(package, BOOK)?;
-+    let mut rels = text(package, WORKBOOK_RELS)?;
-+    let mut types = text(package, TYPES_PART)?;
-+    if package.has(&path) || rels.contains(&rid) || types.contains(&path) {
-+        return Err(BAD);
-+    }
-+    let mut offsets = Vec::new();
-+    let mut edits = Vec::new();
-+    let mut reader = Reader::from_reader(book.as_bytes());
-+    loop {
-+        let start = reader.buffer_position() as usize;
-+        match reader.read_event().map_err(|_| BAD)? {
-+            Event::Start(el) | Event::Empty(el) => {
-+                if el.name().as_ref() == b"sheet" {
-+                    offsets.push(start);
-+                }
-+                for key in ["localSheetId", "activeTab", "firstSheet"] {
-+                    if let Some(value) = attr(&el, key.as_bytes())? {
-+                        let n = value.parse::<usize>().map_err(|_| BAD)?;
-+                        if n >= i {
-+                            let old = format!(" {key}=\"{value}\"");
-+                            let tag = &book[start..reader.buffer_position() as usize];
-+                            let pos = start + tag.find(&old).ok_or(BAD)?;
-+                            edits.push((pos..pos + old.len(), format!(" {key}=\"{}\"", n.checked_add(1).ok_or(BAD)?)));
-+                        }
-+                    }
-+                }
-+            }
-+            Event::End(el) if el.name().as_ref() == b"sheets" => offsets.push(start),
-+            Event::Eof => break,
-+            Event::DocType(_) => return Err(BAD),
-+            _ => {}
-+        }
-+    }
-+    if offsets.len() != after.sheets.len() {
-+        return Err(BAD);
-+    }
-+    let at = offsets[i];
-+    edits.push((at..at, format!(r#"<sheet name="{name}" sheetId="{id}" r:id="{rid}"/>"#)));
-+    edits.sort_by_key(|e| e.0.start);
-+    for (range, replacement) in edits.into_iter().rev() {
-+        book.replace_range(range, &replacement);
-+    }
-+    append(
-+        &mut rels,
-+        "</Relationships>",
-+        &format!(
-+            r#"<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="{target}"/>"#
-+        ),
-+    )?;
-+    append(
-+        &mut types,
-+        "</Types>",
-+        &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#),
-+    )?;
-+    let mut writes = charts::Writes::default();
-+    for (part, xml) in [(BOOK, book), (WORKBOOK_RELS, rels), (TYPES_PART, types)] {
-+        writes.changed.insert(normalize(part), xml.into_bytes());
-+    }
-+    writes.added.insert(path, EMPTY.as_bytes().to_vec());
-+    Ok(writes)
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+    #[test]
-+    fn insert_and_reopen() {
-+        let mut b = Workbook::new();
-+        b.sheets.push(Arc::new(Sheet::new("B")));
-+        let src = crate::write_xlsx(&b).unwrap();
-+        let (before, _) = crate::read_xlsx(&src).unwrap();
-+        let mut after = before.clone();
-+        after.sheets.insert(1, Arc::new(Sheet::new("Graf")));
-+        let out = write_package_cells(&src, &before, &after, "xlsx").unwrap();
-+        let (read, _) = crate::read_xlsx(&out).unwrap();
-+        assert_eq!(read.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Sheet1", "Graf", "B"]);
-+        // Immediately editing the new sheet must also work in the live
-+        // session, before a reload supplies its persisted file_id.
-+        let mut edited = after.clone();
-+        let a1 = CellRef::parse("A1").unwrap();
-+        edited.sheet_mut(1).unwrap().set_value(a1, Value::Number(42.0));
-+        let next = write_package_cells(&out, &after, &edited, "xlsx").unwrap();
-+        let (read, _) = crate::read_xlsx(&next).unwrap();
-+        assert_eq!(read.sheet(1).unwrap().value(a1), Value::Number(42.0));
-+        assert!(write_package_edits(&src, &before, &after, "xlsx", Allow::CELLS).is_err());
-+        assert!(write_package_cells(&src, &before, &edited, "xlsx").is_err());
-+        Arc::make_mut(&mut after.sheets[2]).name = "changed".into();
-+        assert!(write_package_cells(&src, &before, &after, "xlsx").is_err());
-+    }
-+}
 diff --git a/crates/xlsx/src/package_edit/charts.rs b/crates/xlsx/src/package_edit/charts.rs
 new file mode 100644
 index 00000000..92bc1c58
@@ -15514,6 +17025,168 @@ index 00000000..0b4675cc
 +        after.sheet_mut(0).unwrap().cols.insert(5, width(100.0));
 +        let refused = write_package_edits(&bad, &base, &after, "xlsx", Allow::STRUCTURAL).unwrap_err();
 +        assert_eq!(refused.detail.map(|d| d.check), Some("order"));
++    }
++}
+diff --git a/crates/xlsx/src/package_edit/sheets.rs b/crates/xlsx/src/package_edit/sheets.rs
+new file mode 100644
+index 00000000..3d9dbf56
+--- /dev/null
++++ b/crates/xlsx/src/package_edit/sheets.rs
+@@ -0,0 +1,156 @@
++use super::*;
++use std::sync::Arc;
++
++const BOOK: &str = "xl/workbook.xml";
++const EMPTY: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
++const BAD: EditRefusal = EditRefusal::unsupported("workbook", "workbook", "non_cell_change");
++
++fn text(package: &mut Package<'_>, part: &str) -> Result<String> {
++    String::from_utf8(package.read_limited(part, 8 << 20).map_err(|_| BAD)?.ok_or(BAD)?).map_err(|_| BAD)
++}
++
++fn append(xml: &mut String, end: &str, value: &str) -> Result<()> {
++    let pos = xml.rfind(end).ok_or(BAD)?;
++    if !xml[pos + end.len()..].trim().is_empty() {
++        return Err(BAD);
++    }
++    xml.insert_str(pos, value);
++    Ok(())
++}
++
++// Only a new, empty worksheet. All existing sheets must be unchanged.
++// Scoped names use zero-based positions, unlike the stable sheetId.
++pub(super) fn insert(package: &mut Package<'_>, before: &Workbook, after: &Workbook) -> Result<charts::Writes> {
++    if before.protected_structure || after.sheets.len() != before.sheets.len() + 1 {
++        return Err(BAD);
++    }
++    let i = before.sheets.iter().zip(&after.sheets).position(|(a, b)| a.name != b.name).unwrap_or(before.sheets.len());
++    let name = &after.sheets[i].name;
++    before.check_sheet_name(name, None).map_err(|_| BAD)?;
++    if name.contains(['&', '<', '>', '"', '\''])
++        || name.contains("_x")
++        || name.encode_utf16().count() > 31
++        || name.trim().is_empty()
++        || name.chars().any(char::is_control)
++    {
++        return Err(BAD);
++    }
++    let mut expected = before.clone();
++    expected.sheets.insert(i, Arc::new(Sheet::new(name.clone())));
++    for n in &mut expected.names {
++        if let Some(sc) = n.scope.as_mut()
++            && *sc >= i
++        {
++            *sc += 1;
++        }
++    }
++    expected.active_sheet = after.active_sheet.clone();
++    for (a, b) in expected.sheets.iter_mut().zip(&after.sheets) {
++        if !Arc::ptr_eq(a, b) {
++            let a = Arc::make_mut(a);
++            a.view_active = b.view_active;
++            a.view_top_left = b.view_top_left;
++        }
++    }
++    if &expected != after {
++        return Err(BAD);
++    }
++    let map = sheet_parts(package)?;
++    if map.len() != before.sheets.len() {
++        return Err(BAD);
++    }
++    let id = map.keys().map(|k| k.0).max().ok_or(BAD)?.checked_add(1).ok_or(BAD)?;
++    let rid = format!("rIdCrewSheet{id}");
++    let target = format!("worksheets/sheet{id}.xml");
++    let path = format!("xl/{target}");
++    let mut book = text(package, BOOK)?;
++    let mut rels = text(package, WORKBOOK_RELS)?;
++    let mut types = text(package, TYPES_PART)?;
++    if package.has(&path) || rels.contains(&rid) || types.contains(&path) {
++        return Err(BAD);
++    }
++    let mut offsets = Vec::new();
++    let mut edits = Vec::new();
++    let mut reader = Reader::from_reader(book.as_bytes());
++    loop {
++        let start = reader.buffer_position() as usize;
++        match reader.read_event().map_err(|_| BAD)? {
++            Event::Start(el) | Event::Empty(el) => {
++                if el.name().as_ref() == b"sheet" {
++                    offsets.push(start);
++                }
++                for key in ["localSheetId", "activeTab", "firstSheet"] {
++                    if let Some(value) = attr(&el, key.as_bytes())? {
++                        let n = value.parse::<usize>().map_err(|_| BAD)?;
++                        if n >= i {
++                            let old = format!(" {key}=\"{value}\"");
++                            let tag = &book[start..reader.buffer_position() as usize];
++                            let pos = start + tag.find(&old).ok_or(BAD)?;
++                            edits.push((pos..pos + old.len(), format!(" {key}=\"{}\"", n.checked_add(1).ok_or(BAD)?)));
++                        }
++                    }
++                }
++            }
++            Event::End(el) if el.name().as_ref() == b"sheets" => offsets.push(start),
++            Event::Eof => break,
++            Event::DocType(_) => return Err(BAD),
++            _ => {}
++        }
++    }
++    if offsets.len() != after.sheets.len() {
++        return Err(BAD);
++    }
++    let at = offsets[i];
++    edits.push((at..at, format!(r#"<sheet name="{name}" sheetId="{id}" r:id="{rid}"/>"#)));
++    edits.sort_by_key(|e| e.0.start);
++    for (range, replacement) in edits.into_iter().rev() {
++        book.replace_range(range, &replacement);
++    }
++    append(
++        &mut rels,
++        "</Relationships>",
++        &format!(
++            r#"<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="{target}"/>"#
++        ),
++    )?;
++    append(
++        &mut types,
++        "</Types>",
++        &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#),
++    )?;
++    let mut writes = charts::Writes::default();
++    for (part, xml) in [(BOOK, book), (WORKBOOK_RELS, rels), (TYPES_PART, types)] {
++        writes.changed.insert(normalize(part), xml.into_bytes());
++    }
++    writes.added.insert(path, EMPTY.as_bytes().to_vec());
++    Ok(writes)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn insert_and_reopen() {
++        let mut b = Workbook::new();
++        b.sheets.push(Arc::new(Sheet::new("B")));
++        let src = crate::write_xlsx(&b).unwrap();
++        let (before, _) = crate::read_xlsx(&src).unwrap();
++        let mut after = before.clone();
++        after.sheets.insert(1, Arc::new(Sheet::new("Graf")));
++        let out = write_package_cells(&src, &before, &after, "xlsx").unwrap();
++        let (read, _) = crate::read_xlsx(&out).unwrap();
++        assert_eq!(read.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Sheet1", "Graf", "B"]);
++        // Immediately editing the new sheet must also work in the live
++        // session, before a reload supplies its persisted file_id.
++        let mut edited = after.clone();
++        let a1 = CellRef::parse("A1").unwrap();
++        edited.sheet_mut(1).unwrap().set_value(a1, Value::Number(42.0));
++        let next = write_package_cells(&out, &after, &edited, "xlsx").unwrap();
++        let (read, _) = crate::read_xlsx(&next).unwrap();
++        assert_eq!(read.sheet(1).unwrap().value(a1), Value::Number(42.0));
++        assert!(write_package_edits(&src, &before, &after, "xlsx", Allow::CELLS).is_err());
++        assert!(write_package_cells(&src, &before, &edited, "xlsx").is_err());
++        Arc::make_mut(&mut after.sheets[2]).name = "changed".into();
++        assert!(write_package_cells(&src, &before, &after, "xlsx").is_err());
 +    }
 +}
 diff --git a/crates/xlsx/src/pivot.rs b/crates/xlsx/src/pivot.rs

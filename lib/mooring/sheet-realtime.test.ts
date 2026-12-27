@@ -201,7 +201,7 @@ it("automatically retries explicit worker contention with the original capture a
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(5), { timeout: 7_000 })
     // The later edit gets a copy in this browser; the capture being sent keeps its ticket.
     expect(r.snapshot).toHaveBeenCalledTimes(2)
-    expect(r.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "doc:5" }))
+    expect(r.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "doc:5" }), undefined, expect.any(Number))
     expect(r.discard.mock.calls).toEqual([["capture-5"]])
     busy = false
     await expect(saving).resolves.toBe(true)
@@ -227,7 +227,7 @@ it("persists and releases a newer local draft while the original save keeps retr
     r.edit()
     await vi.waitFor(() => expect(r.discard).toHaveBeenCalledWith("capture-5"))
     expect(r.discard).not.toHaveBeenCalledWith("capture-4")
-    expect(r.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "doc:5", bytes: Uint8Array.of(80, 75, 3, 4, 5) }))
+    expect(r.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "doc:5", bytes: Uint8Array.of(80, 75, 3, 4, 5) }), undefined, expect.any(Number))
     await vi.waitFor(() => expect(save.mock.calls.length).toBeGreaterThan(1))
     for (const [request] of save.mock.calls) expect(request).toBe(save.mock.calls[0][0])
     expect(r.snapshot).toHaveBeenCalledTimes(2)
@@ -274,7 +274,7 @@ it.each(["save", "proactive"] as const)("keeps the captured overlap before adopt
   try {
     if (mode === "save") await r.controller.save("manual")
     else expect(await r.controller.catchUp("3")).toBe(true)
-    expect(r.archiveConflict).toHaveBeenCalledWith(expect.objectContaining({ editorRevision: "doc:4", bytes: submitted.bytes }), overlap)
+    expect(r.archiveConflict).toHaveBeenCalledWith(expect.objectContaining({ editorRevision: "doc:4", bytes: submitted.bytes }), overlap, expect.any(Number))
     expect(r.archiveConflict.mock.invocationCallOrder[0]).toBeLessThan(r.adoptMerged.mock.invocationCallOrder[0])
     expect(r.onConflict).toHaveBeenCalledWith(expect.objectContaining({ overlap }))
     expect(r.confirm).toHaveBeenCalledOnce()
@@ -336,7 +336,7 @@ it.each(["head_range_conflict", "stale_base", "too_large"])("protects edits ente
   try {
     expect(await r.controller.catchUp("3")).toBe(false)
     expect(save).toHaveBeenCalledOnce()
-    expect(r.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "doc:5", bytes: Uint8Array.of(80, 75, 3, 4, 5) }))
+    expect(r.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "doc:5", bytes: Uint8Array.of(80, 75, 3, 4, 5) }), undefined, expect.any(Number))
     expect(r.confirm).not.toHaveBeenCalled()
     expect(r.onReceipt).not.toHaveBeenCalled()
     expect(r.controller.currentBase()).toBe("1")

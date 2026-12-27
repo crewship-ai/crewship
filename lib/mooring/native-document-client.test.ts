@@ -169,6 +169,25 @@ describe("native authorized metadata stream",()=>{
    const refused=client.reauthorize(signal());refused.catch(()=>{});await vi.advanceTimersByTimeAsync(0);answer(new Response('{}',{status:403}));await expect(refused).rejects.toThrow();expect(client.confirmedAt!()).toBe(sent)
   }finally{vi.useRealTimers()}
  })
+ it.each([[true,1],[false,2]])("takes a 503 without the server's header for silence only after that server showed it (%s)",async(named,heard)=>{
+  const opened=admission();if(named)opened.headers.set('X-Crewship-Server-Version','1.0')
+  const send=vi.fn<typeof fetch>().mockResolvedValueOnce(opened).mockResolvedValueOnce(new Response('starting',{status:503})).mockResolvedValueOnce(new Response('{}',{status:503,headers:{'X-Crewship-Server-Version':'1.0'}}))
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send});await client.open(signal());expect(client.heard!()).toBe(1)
+  await expect(client.lease(signal())).rejects.toThrow();expect(client.heard!()).toBe(heard)
+  // The server's own 503 always counts.
+  await expect(client.lease(signal())).rejects.toThrow();expect(client.heard!()).toBe(heard+1)
+ })
+ it("counts what arrived: a refusal, a broken answer and an event, but not a request nothing came back for",async()=>{
+  const body=new ReadableStream<Uint8Array>({start(c){c.enqueue(new TextEncoder().encode(': alive\n\nevent: lease\ndata: {}\n\n'))}})
+  const send=vi.fn<typeof fetch>().mockResolvedValueOnce(admission()).mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(new Response('{}',{status:403})).mockResolvedValueOnce(new Response('<html>')).mockResolvedValueOnce(new Response(body,{headers:{'Content-Type':'text/event-stream'}}))
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send});expect(client.heard!()).toBe(0)
+  await client.open(signal());expect(client.heard!()).toBe(1)
+  await expect(client.lease(signal())).rejects.toThrow();expect(client.heard!()).toBe(1)
+  await expect(client.lease(signal())).rejects.toThrow();expect(client.heard!()).toBe(2)
+  await expect(client.lease(signal())).rejects.toThrow();expect(client.heard!()).toBe(3)
+  const stop=new AbortController(),seen=vi.fn(),stream=client.events(stop.signal,seen);stream.catch(()=>{})
+  await vi.waitFor(()=>expect(seen).toHaveBeenCalled());expect(client.heard!()).toBe(5);stop.abort()
+ })
  it("reauthorizes explicitly without creating or replacing the mounted session",async()=>{
   const send=vi.fn().mockResolvedValueOnce(admission()).mockResolvedValueOnce(new Response('{"renewed":true}'))
   const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send});await client.open(signal());await expect(client.reauthorize(signal())).resolves.toBe(true)

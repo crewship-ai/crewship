@@ -152,7 +152,7 @@ for (const { application, label } of APPLICATIONS) {
           if (close) {
             page = await profile.newPage()
             await page.goto(doc.editorPath)
-            const compare = page.getByText(/^Local draft · version/).locator("..").getByRole("button", { name: "Compare", exact: true })
+            const compare = page.getByText(/^(Local draft|Incomplete copy|Copy) .*· version/).locator("..").getByRole("button", { name: "Compare", exact: true })
             await expect(compare.first()).toBeVisible()
             await shot("reopened")
             await compare.first().click()
@@ -164,7 +164,7 @@ for (const { application, label } of APPLICATIONS) {
               bytes = Buffer.from(await draft.inputValue())
             } else {
               // The workbook comparison displays hashes. Read the actual local copy.
-              const copy = page.getByText(/^Local draft · version/).first().locator("..").getByRole("button", { name: "Keep a copy" })
+              const copy = page.getByText(/^(Local draft|Incomplete copy|Copy) .*· version/).first().locator("..").getByRole("button", { name: "Keep a copy" })
               const [download] = await Promise.all([page.waitForEvent("download"), copy.click()])
               const parts: Buffer[] = []
               for await (const part of await download.createReadStream()) parts.push(Buffer.from(part))

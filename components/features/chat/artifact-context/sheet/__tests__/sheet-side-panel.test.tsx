@@ -122,6 +122,19 @@ describe("SheetSidePanel", () => {
     expect(confirmLeave).toHaveBeenCalledTimes(leaves ? 0 : 2)
   })
 
+  it.each(["Close", "a link"])("puts the keyboard back into the Sheet after Keep editing, asked by %s", async by => {
+    confirmLeave.mockResolvedValue(false)
+    const focusEditor = vi.fn(() => "document" as const)
+    const prepareLeaveRef = { current: Object.assign(async () => false, { focusEditor }) }
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} dirtyRef={{ current: false }} prepareLeaveRef={prepareLeaveRef} realtimeChatId="chat-1" />)
+    act(() => reportStatus(status({ editing: true, dirty: true })))
+    if (by === "Close") fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    else act(() => { navigationAllowed(vi.fn()) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(confirmLeave).toHaveBeenCalledOnce()
+    expect(focusEditor).toHaveBeenCalled()
+  })
+
   it.each([true, false])("says that the person stayed when leaving the chat was asked about, also while the Sheet is hidden (leaves: %s)", async leaves => {
     confirmLeave.mockResolvedValue(leaves)
     const onStayed = vi.fn(), retry = vi.fn()
@@ -231,7 +244,7 @@ describe("SheetSidePanel", () => {
     const panel = screen.getByTestId("sheet-side-panel")
     expect(panel.hasAttribute("hidden")).toBe(false)
     expect(panel).toHaveAttribute("inert"); expect(panel).toHaveAttribute("aria-hidden", "true")
-    expect(panel).not.toBeVisible(); expect(panel.className).toContain("pointer-events-none absolute inset-0")
+    expect(Number(panel.style.opacity)).toBeGreaterThan(0); expect(Number(panel.style.opacity)).toBeLessThan(0.002); expect(panel.className).toContain("pointer-events-none absolute inset-0")
     expect(document.activeElement).toBe(document.body)
   })
 
