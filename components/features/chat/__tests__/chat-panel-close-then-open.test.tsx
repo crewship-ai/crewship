@@ -7,7 +7,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 // document viewer and their real leave guards: only the editor's frame is a stand-in. With a stand-in for the Sheet
 // panel nothing guarded the way out, and the next document that never opened went unseen.
 vi.mock("../virtual-conversation", () => ({ virtualChatEnabled: () => false, VirtualConversation: ({ footer }: { footer?: ReactNode }) => <>{footer}</> }))
-vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
+const screenWidth = vi.hoisted(() => ({ narrow: false }))
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => screenWidth.narrow }))
 const chat = vi.hoisted(() => ({
   turns: [{ id: "turn", role: "assistant", parts: [], timestamp: new Date() }],
   resendNotRun: vi.fn(), sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(),
@@ -87,7 +88,7 @@ import { installMemoryStorage } from "../artifact-context/sheet/__tests__/memory
 installMemoryStorage()
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } })
 beforeEach(() => {
-  editors.made = 0; editors.leaves.length = 0; lookup.wait = undefined; lookup.asked = 0; editors.clean = false
+  editors.made = 0; editors.leaves.length = 0; lookup.wait = undefined; lookup.asked = 0; editors.clean = false; screenWidth.narrow = false
   confirmLeave.mockReset().mockResolvedValue(false)
   useV5PanelMemory.setState({ sessions: {} })
   useDrawerStore.setState({ open: true, activeTab: "artifacts" })
@@ -310,7 +311,8 @@ describe("the panel is closed while a chat file waits for the document before it
     let found!: () => void, fails!: (reason: Error) => void
     /** The file is on top and still being looked up; what was open before it, if anything stayed, is under it. */
     async function lookingUp(first: "Sheet" | "Word") {
-      render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+      const chatPanel = () => <ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />
+      const view = render(chatPanel())
       await screen.findByText(`Open ${first}`)
       press(first)
       await waitFor(() => expect(shown()).toEqual([PAGES[first]]))
@@ -324,6 +326,7 @@ describe("the panel is closed while a chat file waits for the document before it
       }
       await waitFor(() => expect(lookup.asked).toBe(1))
       await settle()
+      return { resize: async (narrow: boolean) => { screenWidth.narrow = narrow; view.rerender(chatPanel()); await settle() } }
     }
     const late = async (end: () => void) => { await act(async () => end()); await settle() }
     it.each([["with changes", false], ["without a change", true]])("a Sheet %s is untouched and nothing is asked when the page comes late", async (_, clean) => {
@@ -337,6 +340,18 @@ describe("the panel is closed while a chat file waits for the document before it
       expect(editors.leaves, "the Sheet was not asked to leave").toHaveLength(0); expect(confirmLeave).not.toHaveBeenCalled()
       expect(shown()).toEqual(["sheet_1"]); expect(instance(), "the same editor").toBe(before); expect(waiting()).toBeNull()
       expect(open()).toBe(false); expect(document.activeElement, "the keyboard stays in the chat").toBe(thread)
+    })
+    it.each([["once it is wide again", true], ["while it is narrow", false]])("closed in a window made narrow, the page comes %s: the Sheet is not asked about", async (_, wideFirst) => {
+      const { resize } = await lookingUp("Sheet")
+      const before = instance()
+      await resize(true)
+      close()
+      await settle()
+      if (wideFirst) await resize(false)
+      await late(found)
+      if (!wideFirst) await resize(false)
+      expect(editors.leaves).toHaveLength(0); expect(confirmLeave).not.toHaveBeenCalled()
+      expect(shown()).toEqual(["sheet_1"]); expect(instance()).toBe(before); expect(waiting()).toBeNull(); expect(open()).toBe(false)
     })
     it("a file that waited for a Word document opens nothing, and the panel stays closed", async () => {
       await lookingUp("Word")

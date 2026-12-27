@@ -59,13 +59,14 @@ export function registerNavigationGuard(guard: NavigationGuard, closer?: object 
  * with the others that are registered by then, and `retry` itself runs only
  * after the last one agreed. Whoever agreed is not asked again.
  *
- * `closer`: the document that `retry` closes through its own Close, see `DocumentCloser`.
+ * `closers`: whose guards are not asked: the document that `retry` closes through its own Close, see `DocumentCloser`,
+ * and one that `retry` only shows again.
  */
-export function navigationAllowed(retry: () => void, closer?: object | null): boolean {
+export function navigationAllowed(retry: () => void, ...closers: (object | null | undefined)[]): boolean {
   const agreed = new Set<object>()
   const ask = (): boolean => {
     for (const entry of Array.from(guards)) {
-      if (agreed.has(entry) || !guards.has(entry) || closer && entry.closer === closer) continue
+      if (agreed.has(entry) || !guards.has(entry) || entry.closer && closers.includes(entry.closer)) continue
       try {
         if (!entry.guard(() => { agreed.add(entry); if (ask()) retry() })) return false
       } catch {

@@ -966,7 +966,7 @@ it("keeps a dirty Sheet mounted until its draft is protected before opening anot
   await act(async () => { finishCapture(false) })
   expect(shown()).toHaveAttribute("data-page-id", "pg_1")
   // The editor answered in time that it could not save: that is known.
-  expect(word.confirm.mock.calls).toEqual([["Sheet", false]])
+  expect(word.confirm.mock.calls).toEqual([["Sheet", false, expect.any(AbortSignal)]])
   openSecond()
   await waitFor(() => expect(capture).toHaveBeenCalledTimes(2))
   await act(async () => { finishCapture(true) })
@@ -1055,7 +1055,7 @@ it.each([["is confirmed", true], ["is refused", false]])("gives a Sheet back who
     openSecond()
     await act(async () => { await vi.advanceTimersByTimeAsync(100_000) })
     // It may still be saved, so it is not called unsaved; the editor is told that the person stays.
-    expect(word.confirm.mock.calls).toEqual([["Sheet", true]])
+    expect(word.confirm.mock.calls).toEqual([["Sheet", true, expect.any(AbortSignal)]])
     expect(staying!.aborted).toBe(true)
     expect(focusEditor).toHaveBeenCalled()
     await act(async () => { finish(saved); await vi.advanceTimersByTimeAsync(1_000) })
