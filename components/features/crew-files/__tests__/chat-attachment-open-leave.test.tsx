@@ -203,6 +203,21 @@ describe("the back arrow of a chat-opened Craft document", () => {
     expect(screen.queryByTestId("chat-attachment-kept")).toBeNull()
   })
 
+  it("leaves the only Try again to the editor while the editor offers one", async () => {
+    m.leave.mockResolvedValue({ state: "unsaved", reason: "save-unconfirmed" })
+    m.confirm.mockResolvedValue(false)
+    const onClose = await opened()
+    act(() => m.status?.({ ...editing, phase: "draft", dirty: true, offersRetry: true }))
+    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+    await waitFor(() => expect(m.confirm).toHaveBeenCalledOnce())
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
+    // The editor has nothing to offer once the outcome is unknown: this notice speaks again.
+    act(() => m.status?.({ ...editing, phase: "uncertain", dirty: true }))
+    expect(screen.getByTestId("chat-attachment-kept")).toHaveTextContent("not confirmed as saved")
+    expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1)
+  })
+
   it("says Not saved when the editor refused the change, not that it is unconfirmed", async () => {
     m.leave.mockResolvedValue({ state: "unsaved", reason: "save-refused" })
     m.confirm.mockResolvedValue(false)

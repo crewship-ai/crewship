@@ -263,6 +263,8 @@ export interface NativeCraftHostStatus {/** Not shown as editing yet, but what i
  notKept?:boolean
  /** The same while a save is still to come. */
  noCopy?:boolean
+ /** The editor itself says that the last save was not stored and offers to try it again. */
+ offersRetry?:boolean
  /** The server holds everything typed; only the copy in this browser could not be removed. `dirty` stays for the leave guard. */
  unretired?:boolean
  /** Whether the person may still read and edit is being asked again: nothing of the content is told meanwhile. */
@@ -557,7 +559,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   * outlives the account it was typed under or the right to read. */
  const [unwritten,setUnwritten]=React.useState<{scope:string;text:string;/** More came than is kept. */full?:true}>()
  const [takeNotice,setTakeNotice]=React.useState<'taking'|'taken'|'held'|'viewer'|'dropped'|'reconnecting'>()
- const [saveTrace,setSaveTrace]=React.useState<{phase:string;reason?:string;parts?:NativeRefusedPart[];mergeBlocked?:boolean}>()
+ const [saveTrace,setSaveTrace]=React.useState<{phase:string;reason?:string;parts?:NativeRefusedPart[];mergeBlocked?:boolean;retrying?:boolean}>()
  // D15: back after a lost network, this tab is taking its editing back by itself (resumeAfterOutage).
  const [resuming,setResuming]=React.useState(false)
  const [handoffRequest,setHandoffRequest]=React.useState<{generation:string;holder:string}>()
@@ -611,7 +613,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  resultsAwaited.current=resultsWait===true
  const takesKeys=readVerified&&!connectionRetired&&!ownsEditor&&!hostBlocked&&(applicationId==='gridcraft'?editsLater:wordUnlocking)
  const unretired=saveTrace?.phase==='draft'&&saveTrace.reason==='unretired'&&!fidelityLoss
- React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,...(!readVerified&&!connectionRetired&&!browserUnsupported&&error===undefined?{opening:largeOpen?'noted' as const:true}:{}),phase:fidelityLoss?'draft':saveTrace?.phase,savedVersion,dirty:dirty||!!fidelityLoss,canEdit:view.can_edit===true,editing:ownsEditor,...(hostRetiring?{retiring:true}:{}),holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{}),...(notKept?{notKept:true}:{}),...(noCopyText?{noCopy:true}:{}),...(unretired?{unretired}:{}),...(resumingShown?{resuming:true}:{}),...(starting?{starting}:{}),...(takesKeys?{takesKeys}:{}),...(accessCheck||offerWithdrawn?{accessAsked:true}:{}),...(calculationStatus?{calculation:calculationStatus}:{})})},[takesKeys,calculationStatus,readVerified,connectionRetired,fidelityLoss,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,hostRetiring,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText,notKept,noCopyText,unretired,resumingShown,starting,accessCheck,offerWithdrawn,browserUnsupported,error,largeOpen])
+ const offersRetry=saveTrace?.phase==='draft'&&(saveTrace.reason==='server_timeout'||saveTrace.reason==='busy')&&!connectionRetired
+ React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,...(!readVerified&&!connectionRetired&&!browserUnsupported&&error===undefined?{opening:largeOpen?'noted' as const:true}:{}),phase:fidelityLoss?'draft':saveTrace?.phase,savedVersion,dirty:dirty||!!fidelityLoss,canEdit:view.can_edit===true,editing:ownsEditor,...(hostRetiring?{retiring:true}:{}),holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{}),...(notKept?{notKept:true}:{}),...(noCopyText?{noCopy:true}:{}),...(offersRetry?{offersRetry}:{}),...(unretired?{unretired}:{}),...(resumingShown?{resuming:true}:{}),...(starting?{starting}:{}),...(takesKeys?{takesKeys}:{}),...(accessCheck||offerWithdrawn?{accessAsked:true}:{}),...(calculationStatus?{calculation:calculationStatus}:{})})},[takesKeys,calculationStatus,readVerified,connectionRetired,fidelityLoss,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,hostRetiring,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText,notKept,noCopyText,offersRetry,unretired,resumingShown,starting,accessCheck,offerWithdrawn,browserUnsupported,error,largeOpen])
  React.useEffect(()=>{
   if(!enabled||!humanId||!workspaceId||!pageId)return
   setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);setArrayFormulas(null);if(entrySheet.current!==identityKey){entrySheet.current=identityKey;setEntries(null);entryDates.current=datesTold()}fidelity.current={warnings:0,accepted:false};refusedSave.current=false;refusalHold.current={held:false,quietUntil:0};setRefusalAsk(false)
@@ -810,20 +813,22 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   const display=(r:Runtime)=>{
    if(!live(r))return
    if(quietCatchUp===r&&r.phase?.phase==='draft'){if(waitsForCell){setLabel('Unsaved draft');setDirty(true);setSaveTrace({phase:'dirty',reason:undefined,mergeBlocked:false})}return}
-   const phase=r.phase?.phase
+   // A refusal that stands is what the person reads, also while it is tried again. Whoever waits for a save asks r.phase.
+   const shown=r.phase?.standing?{...r.phase,phase:'draft' as const,reason:r.phase.standing}:r.phase
+   const phase=shown?.phase
    setUncertain(phase==='uncertain')
    setHostBlocked(r.blocked)
-   setDirty(r.phase?.dirty??false)
+   setDirty(shown?.dirty??false)
    const saved=phase==='saved'&&r.ackedVersion!==undefined&&r.writable&&!r.blocked
    setSavedVersion(saved?r.ackedVersion:undefined)
    if(saved&&r.format&&r.ackedVersion!==r.lineVersion)void refreshLineOffer(r)
-   setQuotaFull(phase==='draft'&&r.phase?.reason==='quota')
+   setQuotaFull(phase==='draft'&&shown?.reason==='quota')
    // Phase and reason only (never content): a stalled save is diagnosable from the page (#4852).
    // "unretired": the server committed exactly the editor's content, only the
    // local recovery copy could not be removed yet. It stays dirty (leave guard,
    // no native ACK) but is not called unsaved (#4870).
-   setSaveTrace(phase?{phase,reason:r.phase?.reason,mergeBlocked:r.coordinator?.mergeBlocked(),...(r.phase?.parts?{parts:r.phase.parts}:{})}:undefined)
-   setLabel(saved?'Saved':phase==='uncertain'?'Result not confirmed':phase==='saving'?(r.phase?.reason==='preparing'?`Preparing ${sessionApplication==='gridcraft'?'GridCraft':'WordCraft'}… saving when it is ready`:'Saving…'):r.blocked?'The draft stays in this editor':r.phase?.dirty?(phase==='draft'&&r.phase.reason==='unretired'?'Saved on the server · the local copy stays in this browser for now':phase==='draft'&&r.phase.reason==='storage'?'Unsaved draft · browser storage did not respond':'Unsaved draft'):r.writable?'Ready to edit':'Read-only')
+   setSaveTrace(phase?{phase,reason:shown?.reason,mergeBlocked:r.coordinator?.mergeBlocked(),...(shown?.retrying?{retrying:true}:{}),...(shown?.parts?{parts:shown.parts}:{})}:undefined)
+   setLabel(saved?'Saved':phase==='uncertain'?'Result not confirmed':phase==='saving'?(shown?.reason==='preparing'?`Preparing ${sessionApplication==='gridcraft'?'GridCraft':'WordCraft'}… saving when it is ready`:'Saving…'):r.blocked?'The draft stays in this editor':shown?.dirty?(phase==='draft'&&shown.reason==='unretired'?'Saved on the server · the local copy stays in this browser for now':phase==='draft'&&shown.reason==='storage'?'Unsaved draft · browser storage did not respond':'Unsaved draft'):r.writable?'Ready to edit':'Read-only')
    // Anything that waited for the person's work to be saved is handled now.
    deliverStreamedAgentVersion()
    agentQueue.settled()
@@ -1823,7 +1828,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // On reconnect, query whether the uncertain save landed. Leave retries to the user.
   // A connection being retried after a lost network is tried again at once (D3).
   const backOnline=()=>{
-   setNetworkDown(false);current?.coordinator?.setOffline(false);if(!offlineHold)editingAtLoss=undefined;reconcile.current();checkOnReturn()
+   setNetworkDown(false);current?.coordinator?.setOffline(false);if(!offlineHold)editingAtLoss=undefined;reconcile.current();current?.coordinator?.trySoon();checkOnReturn()
    if(offlineHold&&!dead&&!authSuspended&&!readOpening&&metadataRetry!==undefined){clearTimeout(metadataRetry);metadataRetry=undefined;metadataDelay=METADATA_RETRY_MS;networkRetired=false;void reopenReadOnly().catch(retryMetadata)}
   }
   // The server went and came back while the browser stayed online. What waits for its next retry goes now: the question
@@ -1832,7 +1837,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   const saveUnknown=()=>{const r=current;return Boolean(r&&live(r)&&r.writable&&r.phase?.phase==='uncertain')}
   const admissionWaits=()=>metadataOnly&&networkRetired&&metadataRetry!==undefined&&!readOpening
   const usableHost=()=>!closed&&!dead&&!authSuspended
-  const unwatchSave=watchServerBack({waiting:()=>usableHost()&&saveUnknown(),ask:()=>reconcile.current()})
+  const saveWaits=()=>{const r=current;return Boolean(r&&live(r)&&r.writable&&r.coordinator?.waitsForServer())}
+  const unwatchSave=watchServerBack({waiting:()=>usableHost()&&(saveUnknown()||saveWaits()),ask:()=>{reconcile.current();if(saveWaits())current?.coordinator?.trySoon()}})
   const unwatchAdmission=watchServerBack({maxGapMs:METADATA_RETRY_MAX_MS,waiting:()=>usableHost()&&admissionWaits(),ask:()=>{
    clearTimeout(metadataRetry);metadataRetry=undefined;networkRetired=false;void reopenReadOnly().catch(retryMetadata)
   }})
@@ -1853,7 +1859,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(document.activeElement!==r.frame)r.frame.focus({preventScroll:true})
    return document.activeElement===r.frame?'document':'elsewhere'
   }
-  const backVisible=()=>{if(document.visibilityState==='visible')checkOnReturn();else void current?.coordinator?.captureNow()}
+  const backVisible=()=>{if(document.visibilityState==='visible'){current?.coordinator?.trySoon();checkOnReturn()}else void current?.coordinator?.captureNow()}
   document.addEventListener('visibilitychange',backVisible)
   window.addEventListener('pageshow',checkOnReturn)
   // Only the editor frame's own window may speak. Its sandbox gives it the opaque
@@ -3496,7 +3502,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    <div className="flex flex-wrap gap-2"><Button disabled={busy} onClick={()=>publishPreview.current(shareAsk.version)}>Share anyway</Button><Button variant="outline" disabled={busy} onClick={()=>setShareAsk(undefined)}>Cancel</Button></div>
   </div>}
   {notKept&&!connectionRetired&&<div role="alert" data-craft-banner="not-kept" className="border-y px-3 py-2 text-sm">{notKept==='full'?'This browser has no room to keep your changes. Keep this page open and free some space.':'This browser can\'t keep your changes. Keep this page open.'}</div>}
-  {saveTrace?.reason==='storage_headroom'&&<div role="alert" className="border-y px-3 py-2">{STORAGE_HEADROOM_MESSAGE} Your draft stays in this editor.</div>}
+  {saveTrace?.reason==='storage_headroom'&&<div role="alert" className="border-y px-3 py-2">{STORAGE_HEADROOM_MESSAGE} Your draft stays in this editor.{saveTrace.retrying?' Crewship keeps trying.':''}</div>}
   {saveTrace?.reason==='document_too_large'&&<div role="alert" className="space-y-2 border-y px-3 py-2"><p><b>The {applicationId==='gridcraft'?'workbook':'document'} exceeds the save limit. Your changes have not been saved on the server.</b> Your changes stay in this editor. Do not close the tab; {applicationId==='gridcraft'?'remove data or split the workbook':'remove content or split the document'}, or download it as a file.</p></div>}
   {/* One sentence and two actions; the detail folded, so the grid keeps its room. */}
   {conflictShown&&!compareResolves&&<div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 border-y px-3 py-1.5 text-sm">
@@ -3509,10 +3515,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {fidelityLoss&&refusalAsk&&ownsEditor&&!connectionRetired&&<SheetRefusedSaveDialog hint={refusedChange} busy={busy} onUndo={()=>goBackToUndo.current()} onDiscard={()=>{if(view.generation)control.current('release',{generation:view.generation})}}/>}
   {saveTrace?.phase==='saving'&&saveTrace.reason==='slow_server'&&!connectionRetired&&<p role="status" className="border-y px-3 py-2 text-sm">This is taking longer than usual.</p>}
   {saveTrace?.phase==='draft'&&saveTrace.reason==='server_timeout'&&!connectionRetired&&<div role="alert" className="flex flex-wrap items-center gap-2 border-y px-3 py-2 text-sm">
-   <p>Not saved. The server took too long.</p>
+   <p>Not saved. The server took too long.{saveTrace.retrying?' Crewship keeps trying.':''}</p>
    <Button variant="outline" onClick={()=>retrySave.current()}>Try again</Button>
   </div>}
-  {saveTrace?.phase==='draft'&&saveTrace.reason==='busy'&&!connectionRetired&&<div role="alert" className="flex flex-wrap items-center gap-2 border-y px-3 py-2 text-sm"><p>{applicationId==='gridcraft'?'The Sheet':'The document'} engine is still busy. Your draft stays in this {onlyHere?'editor':'browser'}.</p><Button size="sm" onClick={()=>retrySave.current()}>Save again</Button></div>}
+  {saveTrace?.phase==='draft'&&saveTrace.reason==='busy'&&!connectionRetired&&<div role="alert" className="flex flex-wrap items-center gap-2 border-y px-3 py-2 text-sm"><p>{applicationId==='gridcraft'?'The Sheet':'The document'} engine is still busy. Your draft stays in this {onlyHere?'editor':'browser'}.{saveTrace.retrying?' Crewship keeps trying.':''}</p><Button size="sm" onClick={()=>retrySave.current()}>Save again</Button></div>}
   {saveTrace?.phase==='draft'&&saveTrace.reason==='fidelity_loss'&&!connectionRetired&&<p role="alert" data-craft-banner="save-refused" className="border-y px-3 py-2 text-sm">{refusedSaveText(saveTrace.parts,!onlyHere)}</p>}
   {quotaFull&&<div role="alert" className="space-y-2 border-y px-3 py-2"><p><b>Storage is full, so nothing more can be saved. Your changes are not saved on the server yet.</b> The editor keeps them{onlyHere?', but this browser has no copy':' and the draft stays in this browser'}. All earlier versions stay.</p><p className="text-sm text-muted-foreground">Do not close the editor. As soon as space is free, choose Save again (or Ctrl+S). To be safe, download your work as a file.</p><div className="flex flex-wrap gap-2"><Button onClick={()=>retrySave.current()}>Save again</Button><Button variant="outline" onClick={()=>downloadDraft.current()}>Download draft</Button></div></div>}
   {editorLost&&readVerified&&<div role="group" aria-label="Editor stopped" data-craft-banner="editor-lost" className="space-y-2 border-y px-3 py-2 text-sm">

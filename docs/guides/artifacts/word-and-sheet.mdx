@@ -500,6 +500,24 @@ editor then shows *Read access was removed*.
 The same browser-copy rules as for Docs apply; see
 [Document save state](/guides/document-drafts).
 
+## When the server can't store a save
+
+If a save doesn't get through because the server took too long, the Sheet
+engine is still busy or the server is short of space, an alert says so and adds
+*Crewship keeps trying.* Keep the editor open and go on working: the save is
+tried again after a few seconds, then less and less often, up to about once a
+minute. If the server is short of space, or the document is larger than 8 MiB,
+the first new try comes after a minute too. The alert goes away once your work is
+stored. While the browser is offline nothing is tried.
+
+If a save was sent and its answer got lost, Crewship first asks the server
+whether it was stored. Nothing is sent a second time until the server answers
+that. If it doesn't, the editor says *Result not confirmed* and keeps asking.
+
+To try at once, press Ctrl+S, or the button in the alert if it has one. If the document
+changed on the server meanwhile, nothing is overwritten: the editor stops and
+offers the newer version, as after any conflict.
+
 ## When the history is full
 
 Every saved version is kept. Each Word document or Sheet has its own history

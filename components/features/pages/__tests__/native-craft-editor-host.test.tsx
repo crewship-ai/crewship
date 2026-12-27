@@ -8,6 +8,7 @@ const KNOWN_WORD="e".repeat(64)
 vi.mock("@/lib/wordcraft-keyboard-builds",()=>({takesKeyboard:(bundle?:string)=>bundle==="e".repeat(64)}))
 import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
 import {NativeSaveError,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
+import {observeServer} from "@/lib/server-back"
 import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeCraftHostStatus,type NativeLeave,type NativeLeaveOutcome} from "../native-craft-editor-host"
 import {mayHoldWork,saveUnknown} from "../ask-editor-to-leave"
 import {DocumentLeaveGuard} from "../document-leave-guard"
@@ -1851,11 +1852,57 @@ describe('full native history',()=>{
    await waitFor(()=>expect(client.save).toHaveBeenCalledTimes(2))
    expect(screen.getByText('This is taking longer than usual.')).toBeVisible()
    await act(async()=>vi.advanceTimersByTimeAsync(60100))
-   expect(screen.getByText('Not saved. The server took too long.')).toBeVisible()
+   expect(screen.getByText('Not saved. The server took too long. Crewship keeps trying.')).toBeVisible()
    expect(client.save).toHaveBeenCalledTimes(2)
    fireEvent.click(screen.getByRole('button',{name:'Try again'}))
    await screen.findByText('Saved')
    expect(client.save).toHaveBeenCalledTimes(3)
+  }finally{vi.useRealTimers()}
+ })
+ it('keeps one notice standing through its own tries, and takes it away once one is stored',async()=>{
+  mount();await ready();await acquire()
+  vi.useFakeTimers({shouldAdvanceTime:true})
+  try{
+   client.save.mockImplementation(()=>new Promise(()=>{}))
+   client.reconcile.mockRejectedValue(new NativeSaveError('absent'))
+   act(()=>portOptions.at(-1)!.onChanged('slow-edit','doc'))
+   await waitFor(()=>expect(client.save).toHaveBeenCalledOnce())
+   await act(async()=>vi.advanceTimersByTimeAsync(15010))
+   await waitFor(()=>expect(client.save).toHaveBeenCalledTimes(2))
+   await act(async()=>vi.advanceTimersByTimeAsync(60100))
+   const text='Not saved. The server took too long. Crewship keeps trying.',notice=screen.getByText(text)
+   for(let i=0;i<30;i++){
+    await act(async()=>vi.advanceTimersByTimeAsync(5000))
+    // The very same element with the same words: a screen reader has nothing new to read.
+    expect(screen.getByText(text)).toBe(notice)
+    expect(screen.getAllByRole('button',{name:'Try again'})).toHaveLength(1)
+    expect(screen.queryByText('This is taking longer than usual.')).toBeNull()
+   }
+   expect(client.save.mock.calls.length).toBeGreaterThan(3)
+   client.save.mockImplementation(async(request:NativeSaveRequest)=>receipt(request))
+   for(let i=0;i<30&&screen.queryByText(text);i++)await act(async()=>vi.advanceTimersByTimeAsync(5000))
+   expect(screen.queryByText(text)).toBeNull()
+   await screen.findByText('Saved')
+  }finally{vi.useRealTimers()}
+ })
+ it.each([['busy',false],['server_timeout',true]] as const)('after %s another service that answers again brings the next try forward: %s',async(reason,sooner)=>{
+  mount();await ready();await acquire()
+  vi.useFakeTimers({shouldAdvanceTime:true})
+  try{
+   if(reason==='busy')client.save.mockRejectedValue(new NativeSaveError('busy'))
+   else{client.save.mockImplementation(()=>new Promise(()=>{}));client.reconcile.mockRejectedValue(new NativeSaveError('absent'))}
+   act(()=>portOptions.at(-1)!.onChanged('edit-while-down','doc'))
+   const said=/Crewship keeps trying/
+   // Until the wait is long: 30 s after the third try that ended.
+   const tries=reason==='busy'?3:4
+   for(let i=0;i<400&&client.save.mock.calls.length<tries;i++)await act(async()=>vi.advanceTimersByTimeAsync(1000))
+   if(reason==='server_timeout')await act(async()=>vi.advanceTimersByTimeAsync(61000))
+   expect(client.save).toHaveBeenCalledTimes(tries)
+   expect(screen.getByText(said)).toBeVisible()
+   await act(async()=>vi.advanceTimersByTimeAsync(4000))
+   await act(async()=>{await observeServer(async()=>new Response(null,{status:503}));await observeServer(async()=>new Response('{}'))})
+   await act(async()=>vi.advanceTimersByTimeAsync(9000))
+   expect(client.save).toHaveBeenCalledTimes(sooner?tries+1:tries)
   }finally{vi.useRealTimers()}
  })
  it('keeps the changes and saves them with "Save again" once space is free',async()=>{

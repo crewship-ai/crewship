@@ -373,7 +373,8 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       </Button>}
     </header>
     {message && <p role="alert" className="border-b px-3 py-2 text-xs text-muted-foreground">{message}</p>}
-    {kept && <div role="status" data-testid="chat-attachment-kept" className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground">
+    {/* The editor's own notice says the same, with its own Try again: one of each is enough. */}
+    {kept && !status?.offersRetry && <div role="status" data-testid="chat-attachment-kept" className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground">
       <span className="min-w-0 flex-1">{kept === ONLY_HERE && (status?.notKept || status?.noCopy) ? NOWHERE_ELSE : kept}</span>
       <Button type="button" size="xs" variant="outline" disabled={leaving} onClick={() => void back()} className="coarse:min-h-[44px]">Try again</Button>
     </div>}
