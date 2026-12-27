@@ -57,7 +57,7 @@ import {handoverRequest,createWordCraftAgentTarget,wordImportDropped,WORD_AGENT_
 import {SheetNotCalculatedError,SheetShareUnconfirmedError,type SheetCalculation} from "@/lib/mooring/sheet-calculation"
 import {SheetCalculationMark,SheetCalculationNotice,SheetReadOnlyNotice,useSheetCalculation,type SheetCalculationSource} from "./sheet-calculation-notice"
 import {HandoverBar,WordImportDroppedNotice} from "./native-craft-word-notices"
-import {takesKeyboard} from "@/lib/mooring/wordcraft-keyboard-builds"
+import {takesKeyboard} from "@/lib/wordcraft-keyboard-builds"
 import {LEASE_LABELS,NativeCraftLeaseBar,TAKE_OVER_HINT,useNativeLeaseStatus,type LeaseEdit,type NativeCraftLeaseAction,type NativeCraftLeaseView,type PlaceLease} from "./native-craft-lease-bar"
 import {CraftStatusBar,type CraftStatusMenuItem,type CraftStatusTone} from "./craft-status-bar"
 import {DocumentOnScreen} from "@/components/features/chat/artifact-context/open-document"
