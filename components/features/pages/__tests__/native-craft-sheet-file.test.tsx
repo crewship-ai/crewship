@@ -1005,7 +1005,7 @@ describe('a Sheet stored as its workbook file',()=>{
   const PAUSED='Saving changes. Typing is paused.',frame=document.querySelector('iframe')!,at=frame.parentElement!
   revision='2';act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
   expect(screen.queryByText(PAUSED)).toBeNull()
-  if(how==='leaving')act(()=>{void leaveRef.current!()});else fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  if(how==='leaving')act(()=>{void leaveRef!.current!()});else fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
   for(let i=0;i<20&&!frame.hasAttribute('inert');i++)await settle(10)
   expect(frame.hasAttribute('inert')).toBe(true);expect(screen.getByText(PAUSED)).toBeInTheDocument()
   await settle(5_000);expect(screen.getByText(PAUSED)).toBeInTheDocument()
