@@ -10,7 +10,7 @@ import { useDocumentsAvailability } from "@/hooks/use-documents-availability"
 import { usePage } from "@/hooks/use-pages"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
 import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
-import { askEditorToLeave, keepTyping, saveUnknown, stillLeaving } from "@/components/features/pages/ask-editor-to-leave"
+import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, stillLeaving } from "@/components/features/pages/ask-editor-to-leave"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import { confirmLeaveUnsavedSheet, confirmShareUncalculated } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
@@ -332,7 +332,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       else setMessage(shared.error || null)
     } finally { setSharing(false) }
   }
-  return <section aria-label={`${name} in ${app.label}`} data-testid="chat-attachment-craft" data-dirty={dirty ? "true" : "false"} data-app={app.id} data-page={pageId ?? ""}
+  return <section aria-label={`${name} in ${app.label}`} data-testid="chat-attachment-craft" data-dirty={dirty ? "true" : "false"} data-holds-work={mayHoldWork(status) ? "true" : "false"} data-app={app.id} data-page={pageId ?? ""}
     data-view={reading ? "reading" : "editor"} data-version={readerShown ? readVersion ?? "" : status?.ready ? status.version ?? "" : ""} data-editing={status?.ready && status.editing ? "true" : "false"}
     className="flex min-h-0 flex-1 flex-col bg-background">
     <header className="flex h-12 shrink-0 items-center gap-1.5 border-b px-2">

@@ -75,7 +75,7 @@ vi.mock("../turn-renderer", async () => {
 })
 vi.mock("../v5/v5-chat-panel-surface", async () => {
   const { useSheetPanel } = await import("../artifact-context/sheet/sheet-panel-context")
-  return { V5ChatPanelSurface: ({ composer, aboveComposer, rightPanel, onOpenDocument, sendAgain, cards }: { cards?: { onOpenDocument?: (target: unknown, opener: HTMLElement) => void }; sendAgain?: { label?: string; run: () => void }; onOpenDocument: (att: ChatAttachment) => void; composer: ReactNode; aboveComposer: ReactNode; rightPanel: ReactNode }) => {
+  return { V5ChatPanelSurface: ({ composer, aboveComposer, rightPanel, onOpenDocument, sendAgain, cards, threadFooter }: { threadFooter?: ReactNode; cards?: { onOpenDocument?: (target: unknown, opener: HTMLElement) => void }; sendAgain?: { label?: string; run: () => void }; onOpenDocument: (att: ChatAttachment) => void; composer: ReactNode; aboveComposer: ReactNode; rightPanel: ReactNode }) => {
     const panel = useSheetPanel()
     return <><button onClick={() => onOpenDocument({ id: "att-2", chatId: "sess-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "", storage: "output", path: "attachments/att-2" })}>Open the workbook at any width</button>
     {panel?.openDocument && <>
@@ -89,7 +89,7 @@ vi.mock("../v5/v5-chat-panel-surface", async () => {
       <button onClick={() => panel.openDocument?.("word_3")}>Open other Word</button>
       <button onClick={event => cards?.onOpenDocument?.({ workspaceId: "ws-test", pageId: "doc_9", type: "document", mode: "latest" }, event.currentTarget)}>Open document card</button>
       <button onClick={() => panel.noteProject?.("app-1")}>Agent made an App</button>
-    </>}{sendAgain && <button onClick={sendAgain.run}>{sendAgain.label || "Send again"}</button>}{aboveComposer}{composer}{rightPanel}</>
+    </>}{sendAgain && <button onClick={sendAgain.run}>{sendAgain.label || "Send again"}</button>}{linkedItems.on && threadFooter}{aboveComposer}{composer}{rightPanel}</>
   } }
 })
 vi.mock("../v5/panel/chat-panel-region", async original => {
@@ -103,6 +103,15 @@ vi.mock("../v5/panel/chat-panel-region", async original => {
 })
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ gridcraftWorkbook: true, wordcraftNative: true, ...(saved.on ? { data: true } : {}) }) }))
 const saved = vi.hoisted(() => ({ on: false }))
+/** Artifacts linked to the conversation, which open in the same place as the document. */
+const linkedItems = vi.hoisted(() => ({ on: false }))
+vi.mock("../artifact-context/use-artifact-context-enabled", async original => {
+  const real = await original<typeof import("../artifact-context/use-artifact-context-enabled")>()
+  return { ...real, useArtifactContextEnabled: () => { const enabled = real.useArtifactContextEnabled(); return linkedItems.on || enabled } }
+})
+vi.mock("../artifact-context/artifact-context-cards", () => ({ ArtifactContextCards: ({ onOpen }: { onOpen: (target: unknown, title: string, opener: HTMLElement | null) => void }) =>
+  <button onClick={event => onOpen({ workspaceId: "ws-test", pageId: "linked_1", type: "document", mode: "latest" }, "Linked", event.currentTarget)}>Open linked artifact</button> }))
+vi.mock("../artifact-context/linked-artifact-panel", () => ({ LinkedArtifactPanel: () => <p>Linked artifact is open</p> }))
 vi.mock("../artifacts/saved-document-panel", () => ({ SavedDocumentPanel: ({ target }: { target: unknown }) => target ? <p data-testid="saved-document">Saved document</p> : null }))
 vi.mock("@/components/features/artifacts-library/kinds/chat-artifact-panel", () => ({ ChatArtifactPanel: () => <p>App is open</p> }))
 /** Each reading of the chat's files, which a remembered attachment waits for. */
@@ -118,7 +127,7 @@ vi.mock("@/lib/crew-files/origins", async original => {
 vi.mock("@/lib/crew-files/chat-document", async original => ({
   ...await original<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: async () => ({ pageId: "pg_2" }),
 }))
-const word = vi.hoisted(() => ({ leave: vi.fn(), confirm: vi.fn(), dirty: true }))
+const word = vi.hoisted(() => ({ leave: vi.fn(), confirm: vi.fn(), dirty: true, /** What else the editor says of itself. */ says: {} as Record<string, unknown> }))
 vi.mock("../artifact-context/sheet/confirm-unsaved-sheet", async original => ({
   ...await original<typeof import("../artifact-context/sheet/confirm-unsaved-sheet")>(), confirmLeaveUnsavedSheet: word.confirm,
 }))
@@ -129,7 +138,7 @@ vi.mock("@/components/features/artifacts-library/native-editor", async () => {
   const Editor = ({ leaveRef, onStatus, onStayed }: { onStayed?: () => void; leaveRef: { current: unknown }; onStatus: (value: unknown) => void }) => {
     useEffect(() => {
       leaveRef.current = word.leave
-      onStatus({ ...opened, version: "5", dirty: word.dirty })
+      onStatus({ ...opened, version: "5", dirty: word.dirty, ...word.says })
     }, []) // eslint-disable-line react-hooks/exhaustive-deps -- one opening
     return <p>Word is open<button onClick={onStayed}>Stay in Word</button></p>
   }
@@ -155,7 +164,9 @@ beforeEach(() => {
   lists.length = 0
   viewer.id = "user-1"
   word.dirty = true
+  word.says = {}
   saved.on = false
+  linkedItems.on = false
   word.leave.mockReset().mockResolvedValue({ state: "released" })
   word.confirm.mockReset().mockResolvedValue(false)
   useV5PanelMemory.setState({ sessions: {} })
@@ -1071,12 +1082,14 @@ it("opens the drawer when the person opens the same Sheet again", async () => {
 describe("something else opened over a document with unsaved changes", () => {
   const openWord = async () => {
     saved.on = true
+    linkedItems.on = true
     render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
     fireEvent.click(await screen.findByText("Open Word"))
     await screen.findByText("Word is open")
   }
   const ways = [
     ["a document's card", async () => { fireEvent.click(screen.getByText("Open document card")) }, () => screen.queryByTestId("saved-document")],
+    ["a linked artifact", async () => { fireEvent.click(await screen.findByText("Open linked artifact")) }, () => screen.queryByText("Linked artifact is open")],
     ["Open App result", async () => { fireEvent.click(screen.getByText("Agent made an App")); fireEvent.click(await screen.findByText("Open App result")) }, () => screen.queryByText("App is open")],
   ] as const
 
@@ -1116,6 +1129,26 @@ describe("something else opened over a document with unsaved changes", () => {
     expect(shown()).toBeInTheDocument()
     expect(screen.queryByText("Word is open")).toBeNull()
     expect(word.leave).not.toHaveBeenCalled()
+  })
+
+  // Word takes keys from the moment it is unlocked, a while before the page shows Editing and hears of the first change.
+  it.each([
+    ...ways.map(way => ["was just unlocked and does not say Editing yet", { takesKeys: true }, ...way] as const),
+    ...ways.map(way => ["can be typed in and has reported nothing", { editing: true }, ...way] as const),
+    ...ways.map(way => ["is being read out for the last time", { retiring: true }, ...way] as const),
+  ])("a document that %s (%o) is asked first by %s", async (_, says, _way, press, shown) => {
+    word.dirty = false
+    word.says = says
+    await openWord()
+    let finish!: () => void
+    word.leave.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ state: "released" }) }))
+    await press()
+    await waitFor(() => expect(word.leave).toHaveBeenCalledOnce())
+    expect(screen.getByText("Word is open")).toBeInTheDocument()
+    expect(shown()).toBeNull()
+    await act(async () => finish())
+    await waitFor(() => expect(shown()).toBeInTheDocument())
+    expect(screen.queryByText("Word is open")).toBeNull()
   })
 
   it("a file of the agent opened from anywhere: waits for the save too, and never unmounts what can't be saved", async () => {

@@ -16,14 +16,14 @@ type Entry = Wanted & { opening: number }
 /** What an editor on top holds: a chat file's document or a page. Undefined for a plain preview. */
 const editorOf = (target: V5AttachmentTarget | null) => target?.craft?.id ?? target?.page?.id
 
-/** Whether the document or Sheet in the panel has changes that are not saved yet. */
-export const panelHasUnsavedWork = () => Boolean(window.document.querySelector('[data-v5-document-host] [data-dirty="true"], [data-testid="sheet-panel-state"][data-dirty="true"]'))
+// What is drawn as `data-holds-work` is `mayHoldWork`, the one rule for whether an editor is asked before it goes:
+// unsaved changes, and every moment it can be typed in, from its unlocking on, as the last key may not be reported.
 
-/**
- * Whether the document on top itself may hold changes that are not saved yet: also while it can be typed in, as the
- * last key may not be reported. A Sheet it covers stays mounted anyway.
- */
-export const topDocumentUnsaved = () => Boolean(window.document.querySelector('[data-v5-document-host] [data-testid="chat-attachment-craft"]:is([data-dirty="true"], [data-editing="true"])'))
+/** Whether the document or Sheet in the panel may hold changes that are not saved yet. */
+export const panelHasUnsavedWork = () => Boolean(window.document.querySelector('[data-v5-document-host] [data-holds-work="true"], [data-testid="sheet-panel-state"][data-holds-work="true"]'))
+
+/** Whether the document on top itself may hold changes that are not saved yet. A Sheet it covers stays mounted anyway. */
+export const topDocumentUnsaved = () => Boolean(window.document.querySelector('[data-v5-document-host] [data-testid="chat-attachment-craft"][data-holds-work="true"]'))
 
 /** Closes the panel's document through the viewer's own Close, so its unsaved-changes check runs. */
 export function closePanelDocument() {
