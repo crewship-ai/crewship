@@ -102,7 +102,8 @@ import { ConversationSheetLinks } from "./artifact-context/sheet/conversation-sh
 import { conversationSheets, rememberConversationSheet } from "./artifact-context/sheet/conversation-sheets"
 import { conversationRefsKey, useConversationSheets } from "./artifact-context/sheet/use-conversation-sheets"
 import { useSheetAgentAccess } from "./artifact-context/sheet/use-sheet-agent-access"
-import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
+import { askEditorToLeave, keepTyping, saveUnknown } from "@/components/features/pages/ask-editor-to-leave"
+import type { NativeCraftHostStatus, NativeLeave } from "@/components/features/pages/native-craft-editor-host"
 import { SheetIntakeProvider, sheetReplacesAttachment, splitForSheets, withdrawSheetAttachment, type SheetOffer } from "./artifact-context/sheet/sheet-intake"
 import { SheetSidePanel } from "./artifact-context/sheet/sheet-side-panel"
 import { useDocumentOffer } from "./artifact-context/use-document-offer"
@@ -1791,7 +1792,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     return attach
   }, [artifactScope, sheetIntakeOn, ensureSessionForSend, documentsAvailability.gridcraftWorkbook])
   const sheetDirty = useRef(false)
-  const prepareSheetLeave = useRef<(() => Promise<boolean>) | null>(null)
+  const prepareSheetLeave = useRef<NativeLeave<boolean> | null>(null)
+  const sheetStatusNow = useRef(sheetStatus)
+  sheetStatusNow.current = sheetStatus
   const currentTop = useRef(v5AttachmentShown)
   currentTop.current = v5AttachmentShown
   const sheetCurrent = useRef<string | null>(null)
@@ -1847,11 +1850,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       // A newer document owns its own Close, even if this save finishes later.
       const current = () => currentTop.current === v5AttachmentShown && sheetCurrent.current === previous && prepareSheetLeave.current === prepare
       return (async () => {
-        const saved = await prepare?.().catch(() => false)
+        // A save that never ends keeps nobody in: they are asked, and go on typing when they stay.
+        const answer = prepare ? await askEditorToLeave(prepare, () => sheetStatusNow.current, saved => !saved) : undefined
         if (!current()) return "superseded" as const
-        const leave = saved || await confirmLeaveUnsavedSheet()
+        const leave = answer === true || answer === "kept" || await confirmLeaveUnsavedSheet("Sheet", saveUnknown(prepare, answer, sheetStatusNow.current))
         if (!current()) return "superseded" as const
         if (leave) show()
+        else keepTyping(prepare?.focusEditor)
         return "close" as const
       })()
     }

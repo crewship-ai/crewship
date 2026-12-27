@@ -936,13 +936,45 @@ it("keeps a dirty Sheet mounted until its draft is protected before opening anot
   const shown = () => screen.getByTestId("sheet-editor")
   const openSecond = () => fireEvent.click(screen.getByRole("button", { name: "Open second workbook" }))
   openSecond()
-  expect(capture).toHaveBeenCalledTimes(1)
+  // The last key may still be on its way from the editor: it is asked a moment later.
+  await waitFor(() => expect(capture).toHaveBeenCalledTimes(1))
   expect(shown()).toHaveAttribute("data-page-id", "pg_1")
   await act(async () => { finishCapture(false) })
   expect(shown()).toHaveAttribute("data-page-id", "pg_1")
+  // The editor answered in time that it could not save: that is known.
+  expect(word.confirm.mock.calls).toEqual([["Sheet", false]])
   openSecond()
+  await waitFor(() => expect(capture).toHaveBeenCalledTimes(2))
   await act(async () => { finishCapture(true) })
   expect(shown()).toHaveAttribute("data-page-id", "pg_2")
+})
+
+it.each([["is confirmed", true], ["is refused", false]])("gives a Sheet back whose save never ends when another is opened over it, and opens nothing when it %s late", async (_, saved) => {
+  let finish!: (saved: boolean) => void, staying: AbortSignal | undefined
+  const focusEditor = vi.fn(() => "document")
+  const prepare = vi.fn((_kept?: () => void, signal?: AbortSignal) => { staying = signal; return new Promise<boolean>(resolve => { finish = resolve }) })
+  editor.dirty = true
+  editor.prepareLeave = Object.assign(prepare, { focusEditor })
+  await openSheet()
+  const sheet = screen.getByTestId("sheet-editor"), openSecond = () => fireEvent.click(screen.getByRole("button", { name: "Open second workbook" }))
+  vi.useFakeTimers()
+  try {
+    openSecond()
+    await act(async () => { await vi.advanceTimersByTimeAsync(100_000) })
+    // It may still be saved, so it is not called unsaved; the editor is told that the person stays.
+    expect(word.confirm.mock.calls).toEqual([["Sheet", true]])
+    expect(staying!.aborted).toBe(true)
+    expect(focusEditor).toHaveBeenCalled()
+    await act(async () => { finish(saved); await vi.advanceTimersByTimeAsync(1_000) })
+    expect(screen.getByTestId("sheet-editor")).toBe(sheet)
+    expect(sheet).toHaveAttribute("data-page-id", "pg_1")
+    expect(word.confirm).toHaveBeenCalledOnce()
+    // Whoever leaves anyway gets the other Sheet.
+    word.confirm.mockResolvedValue(true)
+    openSecond()
+    await act(async () => { await vi.advanceTimersByTimeAsync(100_000) })
+    expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_2")
+  } finally { vi.useRealTimers() }
 })
 
 it("opens the drawer when the person opens the same Sheet again", async () => {
