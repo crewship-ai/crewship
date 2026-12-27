@@ -59,7 +59,7 @@ import {handoverRequest,createWordCraftAgentTarget,wordImportDropped,WORD_AGENT_
 import {SheetNotCalculatedError,SheetShareUnconfirmedError,type SheetCalculation} from "@/lib/mooring/sheet-calculation"
 import {SheetCalculationMark,SheetCalculationNotice,SheetReadOnlyNotice,useSheetCalculation,type SheetCalculationSource} from "./sheet-calculation-notice"
 import {HandoverBar,WordImportDroppedNotice} from "./native-craft-word-notices"
-import {takesKeyboard} from "@/lib/wordcraft-keyboard-builds"
+import {announcesInput,takesKeyboard} from "@/lib/wordcraft-keyboard-builds"
 import {LEASE_LABELS,NativeCraftLeaseBar,TAKE_OVER_HINT,useNativeLeaseStatus,type LeaseEdit,type NativeCraftLeaseAction,type NativeCraftLeaseView,type PlaceLease} from "./native-craft-lease-bar"
 import {CraftStatusBar,type CraftStatusMenuItem,type CraftStatusTone} from "./craft-status-bar"
 import {DocumentOnScreen} from "@/components/features/chat/artifact-context/open-document"
@@ -327,6 +327,8 @@ export type NativeLeave<T=NativeLeaveOutcome>=((kept?:()=>void,staying?:AbortSig
 export const nativeLeaveCloses=(outcome:NativeLeaveOutcome)=>outcome.state==='left'||outcome.state==='released'||outcome.state==='release-unconfirmed'
 /** How long leaving waits for an acquire or another access change to finish: a whole save and one status poll. */
 const LEAVE_SETTLE_MS=70_000
+/** How long leaving waits for Word to say whether the last key changed the document. Then the work counts as unsaved. */
+export const INPUT_SETTLE_MS=5_000
 /** A realtime Sheet that finished leaving and is still here after this opens again: what was to take its place did not
  * come (another document stayed open, Back was refused), and it has no button to start editing. */
 export const LEFT_STAYS_MS=2_000
@@ -1654,6 +1656,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     onReady(_version?:string,build?:string,capabilities?:readonly SheetRealtimeCapability[]){if(!r||!liveMount())return;r.editorBuild=build;r.capabilities=capabilities;clearTimeout(timer);void(async()=>{
      const mounted=await port.bootstrap(snapshot.bytes,abort.signal,budget.stepMs)
      if(!r||!liveMount())throw Error('native_startup_canceled')
+     if(announcesInput(r.editorBundle))port.watchInput?.()
      r.savedRevision=mounted.editorRevision
      if(outgoing){await nextPaint();if(!liveMount())throw Error('native_startup_canceled')}
      // The original admission checks the current credential, Page authority and
@@ -1966,6 +1969,15 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      while(live(r)&&!staying()&&Date.now()<r.replayUntil!)await new Promise(resolve=>setTimeout(resolve,20))
      if(staying())return stays
      r.replayUntil=undefined
+    }
+    // A key that reached Word but not its document yet: the save would be one without it. An arrow or a copy ends
+    // here without a change. Without an answer nobody knows, so the document is not left as if nothing had happened.
+    if(r.writable&&!leaveOptions.keepLocal&&r.port.inputPending){
+     const given=new AbortController(),stay=()=>given.abort()
+     leaveOptions.staying?.addEventListener('abort',stay)
+     const outcome=await r.port.settleInput!(given.signal,INPUT_SETTLE_MS).finally(()=>leaveOptions.staying?.removeEventListener('abort',stay))
+     if(staying())return stays
+     if(outcome==='unclear')return dead?{state:'left'}:{state:'unsaved',reason:'local-only'}
     }
     // Leaving inside Crewship finishes the save first: the lease goes back only after the server confirmed it.
     // A save that fails keeps the lease, the editor and its local draft, and the save state says why.

@@ -5,11 +5,11 @@ import {beforeEach,afterEach,describe,it,expect,vi} from "vitest"
 import type {NativeDocumentClient} from "@/lib/mooring/native-document-client"
 // Which editors the release knows is checked in lib/wordcraft-keyboard-builds.test.ts.
 const KNOWN_WORD="e".repeat(64)
-vi.mock("@/lib/wordcraft-keyboard-builds",()=>({takesKeyboard:(bundle?:string)=>bundle==="e".repeat(64)}))
+vi.mock("@/lib/wordcraft-keyboard-builds",()=>({takesKeyboard:(bundle?:string)=>bundle==="e".repeat(64),announcesInput:(bundle?:string)=>bundle==="e".repeat(64)}))
 import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
 import {NativeSaveError,type NativeRefusedPart,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
 import {observeServer} from "@/lib/server-back"
-import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,refusedRetryText,type NativeCraftHandBack,type NativeCraftHostStatus,type NativeLeave,type NativeLeaveOutcome} from "../native-craft-editor-host"
+import {INPUT_SETTLE_MS,NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,refusedRetryText,type NativeCraftHandBack,type NativeCraftHostStatus,type NativeLeave,type NativeLeaveOutcome} from "../native-craft-editor-host"
 import {mayHoldWork,saveUnknown} from "../ask-editor-to-leave"
 import {DocumentLeaveGuard} from "../document-leave-guard"
 import {ConfirmHost} from "@/components/ui/confirm-host"
@@ -3157,6 +3157,57 @@ describe('leaving the editor gives the lease back only after a confirmed save',(
   expect(new TextDecoder().decode((client.save.mock.calls[0][0] as NativeSaveRequest).bytes)).toBe('{"body":[2]}')
   expect(outcome).toEqual({state:'released'})
  },10000)
+ it('leaving waits until Word has dealt with the last key, and saves only then',async()=>{
+  const {ref}=mountWithOutcome();await ready();await acquire()
+  const dealt=deferred<'settled'|'unclear'>(),port=Object.assign(ports.at(-1)!,{inputPending:true,settleInput:vi.fn(()=>dealt.promise)})
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  let leaving!:Promise<NativeLeaveOutcome>
+  await act(async()=>{leaving=ref.current!();await Promise.resolve()})
+  await waitFor(()=>expect(port.settleInput).toHaveBeenCalledWith(expect.any(AbortSignal),INPUT_SETTLE_MS))
+  expect(client.save).not.toHaveBeenCalled()
+  port.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":[2]}'),editorRevision:'typed',documentId:'doc',nativeState:'revision:typed'})
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{dealt.resolve('settled');outcome=await leaving})
+  expect(client.save).toHaveBeenCalledOnce()
+  expect(new TextDecoder().decode((client.save.mock.calls[0][0] as NativeSaveRequest).bytes)).toBe('{"body":[2]}')
+  expect(outcome).toEqual({state:'released'})
+ },10000)
+ it('a key Word does not answer for is never left behind silently',async()=>{
+  const {ref}=mountWithOutcome();await ready();await acquire()
+  Object.assign(ports.at(-1)!,{inputPending:true,settleInput:vi.fn(async()=>'unclear' as const)})
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(outcome).toEqual({state:'unsaved',reason:'local-only'})
+  // The editor is still there with the text, and still writable.
+  expect(document.querySelector('iframe')).not.toBeNull();expect(screen.getByRole('button',{name:/^Stop editing$/})).toBeEnabled()
+ },10000)
+ it('input alone, without a change: no copy stays, no save, and the document closes without a question',async()=>{
+  rigNativeState='revision:opened'
+  render(<><ConfirmHost/><DocumentLeaveGuard>{g=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled {...g}/>}</DocumentLeaveGuard></>)
+  await ready();await acquire()
+  const port:ReturnType<typeof portRig>&{inputPending?:boolean}=ports.at(-1)!,settleInput=vi.fn(async()=>{port.inputPending=false;return "settled" as const});Object.assign(port,{inputPending:true,settleInput})
+  const copies=port.snapshot.mock.calls.length
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,1500))})
+  expect(port.snapshot.mock.calls.length).toBe(copies);expect(journal.persist).not.toHaveBeenCalled()
+  const retry=vi.fn();act(()=>{expect(navigationAllowed(retry)).toBe(false)})
+  await waitFor(()=>expect(retry).toHaveBeenCalledOnce(),{timeout:4000})
+  expect(settleInput).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('alertdialog')).toBeNull();expect(client.save).not.toHaveBeenCalled()
+  // Leaving reads the document out and keeps that as a copy only until it is known to be the version on the server.
+  const last=(call:typeof journal.persist)=>call.mock.invocationCallOrder.at(-1)??0
+  expect(last(journal.confirm)).toBeGreaterThan(last(journal.persist))
+  // The very copy that was kept: what was added on the way is only where it belongs and the hash of these bytes.
+  const persisted=journal.persist.mock.calls.at(-1)![0],confirmed=journal.confirm.mock.calls.at(-1)![0]
+  expect(confirmed.editorRevision).toBe(persisted.editorRevision);expect([...confirmed.bytes]).toEqual([...persisted.bytes])
+  expect(confirmed.contentHash).toBe(`sha256:${Buffer.from(await webcrypto.subtle.digest('SHA-256',persisted.bytes)).toString('hex')}`)
+  expect(confirmed).toMatchObject(persisted)
+ },15000)
+ it.each([[KNOWN_WORD,1],[undefined,0]] as const)('a Word that announces input is asked to, any other one is not (%s)',async(bundle,times)=>{
+  const watchInput=vi.fn(),create=m.createPort.getMockImplementation()!
+  m.createPort.mockImplementation((options:NativeEditorPortOptions)=>Object.assign(create(options),{watchInput}))
+  if(bundle){const read=client.read.getMockImplementation()!;client.read.mockImplementation(async(...at:Parameters<typeof read>)=>({...await read(...at),editorBundle:bundle,editorURL:`https://native.example/b/${bundle}/index.html`}))}
+  mount();await ready();expect(watchInput).toHaveBeenCalledTimes(times)
+ })
  it.each(['before','after'] as const)('a last key not reported when the edit access is lost %s leaving: never left silently, however long the read-out takes',async(when)=>{
   rigNativeState='revision:opened'
   let guarded=false

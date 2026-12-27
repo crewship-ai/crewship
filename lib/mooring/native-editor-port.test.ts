@@ -727,3 +727,67 @@ it("a very late answer about the keyboard keeps the connection, a malformed one 
   const next = r.adapter.confirmKeyboard!(signal(), 1_000); r.receive({ type: "wordcraft:keyboard", requestId: latest(r).requestId }); expect(await next).toBe(true)
   r.receive({ type: "wordcraft:keyboard", requestId: lateId, extra: true }); expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol")
 })
+const input = (r: ReturnType<typeof rig>, sequence: unknown, done = false) => r.receive({ type: done ? "wordcraft:input-done" : "wordcraft:input", document: "bound", sequence })
+const sent = (r: ReturnType<typeof rig>) => r.port.postMessage.mock.calls.map(call => call[0])
+async function watched() { const r = rig(); await bootstrap(r); r.adapter.watchInput!(); return r }
+it("asks Word once to announce input, and only after the document is open", async () => {
+  const r = rig(); r.adapter.loaded(); r.adapter.handleWindowMessage(r.hello)
+  r.adapter.watchInput!(); expect(sent(r)).not.toContainEqual({ type: "wordcraft:watch-input" }); r.adapter.close()
+  const open = await watched(); open.adapter.watchInput!()
+  expect(sent(open)).toEqual([{ type: "wordcraft:watch-input" }]); open.adapter.close()
+  const sheet = rig("gridcraft"); await bootstrap(sheet); sheet.adapter.watchInput!()
+  expect(sheet.port.postMessage).not.toHaveBeenCalled(); sheet.adapter.close()
+})
+it("an arrow, a copy or a cancelled composition reaches Word and ends without a change", async () => {
+  const r = await watched()
+  input(r, 1); expect(r.adapter.inputPending).toBe(true)
+  const settled = r.adapter.settleInput!(signal(), 1000)
+  input(r, 1, true); expect(await settled).toBe("settled")
+  expect(r.adapter.inputPending).toBe(false)
+  expect(r.options.onChanged).not.toHaveBeenCalled(); expect(r.options.onSaveRequest).not.toHaveBeenCalled()
+  // Neither a snapshot nor a copy was asked for.
+  expect(r.port.postMessage).toHaveBeenCalledTimes(1); r.adapter.close()
+})
+it("typed, pasted or deleted text is reported as a change before its input is settled", async () => {
+  const r = await watched(), order: string[] = []
+  vi.mocked(r.options.onChanged).mockImplementation(() => { order.push("changed") })
+  input(r, 1)
+  const settled = r.adapter.settleInput!(signal(), 1000).then(outcome => order.push(outcome))
+  r.receive({ type: "wordcraft:changed", document: "bound", revision: "r2" }); input(r, 1, true)
+  await settled; expect(order).toEqual(["changed", "settled"]); r.adapter.close()
+})
+it("another character during the wait has to be dealt with as well", async () => {
+  const r = await watched(), done = vi.fn()
+  input(r, 1); void r.adapter.settleInput!(signal(), 1000).then(done)
+  input(r, 2); input(r, 1, true); await flush()
+  expect(done).not.toHaveBeenCalled(); expect(r.adapter.inputPending).toBe(true)
+  input(r, 2, true); await flush(); expect(done).toHaveBeenCalledWith("settled"); r.adapter.close()
+})
+it("a late answer to an older input takes back neither newer input nor a reported change", async () => {
+  const r = await watched()
+  input(r, 1); r.receive({ type: "wordcraft:changed", document: "bound", revision: "r2" }); input(r, 2)
+  input(r, 2, true); input(r, 3); input(r, 1, true)
+  expect(r.adapter.inputPending).toBe(true); expect(r.options.onChanged).toHaveBeenCalledTimes(1)
+  expect(r.options.onError).not.toHaveBeenCalled(); r.adapter.close()
+})
+it("input Word does not answer in time, given up or cut off stays unclear", async () => {
+  const r = await watched(); input(r, 1)
+  vi.useFakeTimers()
+  const late = r.adapter.settleInput!(signal(), 500); await vi.advanceTimersByTimeAsync(500); expect(await late).toBe("unclear")
+  vi.useRealTimers()
+  const stop = new AbortController(), given = r.adapter.settleInput!(stop.signal, 1000); stop.abort(); expect(await given).toBe("unclear")
+  const cut = r.adapter.settleInput!(signal(), 1000); r.adapter.close(); expect(await cut).toBe("unclear")
+  expect(await r.adapter.settleInput!(signal(), 1000)).toBe("unclear")
+})
+it("a Word that was not asked behaves as before, and nothing waits for it", async () => {
+  const r = rig(); await bootstrap(r)
+  expect(r.adapter.inputPending).toBe(false); expect(await r.adapter.settleInput!(signal(), 1000)).toBe("settled")
+  r.receive({ type: "wordcraft:changed", document: "bound", revision: "r2" }); expect(r.options.onChanged).toHaveBeenCalledTimes(1)
+  // Only an editor that was asked may say this.
+  input(r, 1); expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol")
+})
+it.each([["a repeated number", [1, 1], false], ["an answer to input never announced", [1, 2], true], ["no whole number", [1.5], false], ["text", ["1"], false]] as const)("%s ends the connection", async (_name, sequences, done) => {
+  const r = await watched()
+  sequences.forEach((sequence, index) => input(r, sequence, done && index === sequences.length - 1))
+  expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol")
+})
