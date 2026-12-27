@@ -214,7 +214,7 @@ describe("entering another chat on a tablet", () => {
 })
 
 describe("leaving a narrow conversation with a document open", () => {
-  const QUESTION = /^Leave this (document|Sheet)\?$/
+  const QUESTION = /^Leave (this (document|Sheet)|“.+”)\?$/
   // The row over the thread on a tablet, opened there or turned to it, the top bar on a phone, and the notice of
   // a chat that is gone.
   const WAYS = [

@@ -189,3 +189,82 @@ describe("a document that finishes closing late", () => {
     expect(shown()).toBe("c.pdf")
   })
 })
+
+describe("a closing ends with all that belongs to it", () => {
+  /** A document on top that began to close: for b.docx, or (`own`) because the person closed it. */
+  function begun(own = false) {
+    const page = render(<Host />)
+    show("a.docx"); canClose = false
+    if (!own) show("b.docx")
+    let signal!: AbortSignal
+    act(() => { signal = api.leaving(true)! })
+    return { ...page, signal }
+  }
+  /** What opens once it is closed. */
+  const after = () => { act(() => { api.closed() }); return shown() }
+
+  it.each([
+    ["the panel is closed", () => api.panelClosed(), true, null],
+    ["the person stays, asked by whoever", () => api.stayed(), true, null],
+    ["it stays by its own answer", () => { api.leaving(false) }, false, null],
+    ["what waits is given up for something else", () => api.dropNext(), false, null],
+    ["it waited too long", () => api.cancelNext(true), false, null],
+    ["its own Close is pressed meanwhile", () => api.cancelNext(), false, null],
+  ] as [string, () => void, boolean, string | null][])("closing for another file: %s", (_, happens, takenBack, opens) => {
+    const { signal } = begun()
+    act(happens)
+    expect(signal.aborted).toBe(takenBack)
+    expect(api.opensNext).toBe(false)
+    expect(after()).toBe(opens)
+  })
+  it.each([
+    ["the panel is closed", () => api.panelClosed()],
+    ["the person stays, asked by whoever", () => api.stayed()],
+    ["it waited too long", () => api.cancelNext(true)],
+  ] as [string, () => void][])("closing by its own Close goes on: %s", (_, happens) => {
+    const { signal } = begun(true)
+    show("b.docx")
+    act(happens)
+    expect(signal.aborted).toBe(false); expect(api.opensNext).toBe(false)
+    expect(after()).toBeNull()
+  })
+  it("what ran out of time can still be taken back, and no more once its own Close was pressed", () => {
+    const { signal } = begun()
+    act(() => api.cancelNext(true)); act(() => api.panelClosed())
+    expect(signal.aborted).toBe(true)
+    cleanup()
+    const own = begun()
+    act(() => api.cancelNext()); act(() => api.panelClosed())
+    expect(own.signal.aborted).toBe(false)
+  })
+  it("asked again it is the same closing, and a new one after the last was taken back", () => {
+    const { signal } = begun()
+    let again: AbortSignal | undefined
+    act(() => { again = api.leaving(true) })
+    expect(again).toBe(signal)
+    act(() => api.panelClosed()); act(() => { again = api.leaving(true) })
+    expect(again).not.toBe(signal); expect(again?.aborted).toBe(false)
+  })
+  it("says it closes for the Sheet under it only while that is so", () => {
+    render(<Host />); show("a.docx"); canClose = false
+    expect(api.toSheet()).toBe(false)
+    act(() => api.replace(() => {}, () => { api.leaving(true) }, true, true))
+    expect(api.toSheet()).toBe(true)
+    act(() => api.cancelNext(true)); expect(api.toSheet(), "also once it waited too long").toBe(true)
+    show("b.docx"); expect(api.toSheet()).toBe(false)
+    act(() => api.replace(() => {}, () => {}, true, true)); expect(api.toSheet()).toBe(true)
+    act(() => { api.leaving(false) }); expect(api.toSheet()).toBe(false)
+  })
+  it("one that began in an earlier stay holds up nothing on return", () => {
+    const { rerender } = begun(true)
+    const late = api.leaving
+    rerender(<Host session="c2" />); rerender(<Host />)
+    canClose = true
+    show("b.docx"); expect(shown()).toBe("b.docx")
+    canClose = false; show("c.docx")
+    let signal!: AbortSignal
+    act(() => { signal = api.leaving(true)! })
+    act(() => { late(false) })
+    expect(api.opensNext, "nor does its answer end the next one").toBe(true); expect(signal.aborted).toBe(false)
+  })
+})

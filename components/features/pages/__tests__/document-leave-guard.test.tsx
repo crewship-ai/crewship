@@ -14,7 +14,7 @@ const clean = { ready: true, phase: "saved", dirty: false, canEdit: true, editin
 let report: (status: NativeCraftHostStatus) => void
 
 beforeEach(() => { router.push.mockReset(); window.__crewshipHistoryGuards = new Set(); window.history.replaceState({}, "", "/artifacts/a1") })
-afterEach(() => { cleanup(); delete window.__crewshipHistoryGuards; window.history.replaceState({}, "", "/") })
+afterEach(() => { cleanup(); fireEvent.pointerDown(document.body); delete window.__crewshipHistoryGuards; window.history.replaceState({}, "", "/") })
 
 function opened(leave: LeaveRoutine, off = false, onStayed?: () => void) {
   render(<><ConfirmHost /><a href="/chat">Chat</a><DocumentLeaveGuard off={off} onStayed={onStayed}>{guard => {

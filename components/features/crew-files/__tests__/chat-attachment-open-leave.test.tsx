@@ -36,7 +36,9 @@ import { ChatAttachmentOpen, ChatPageDocument } from "../chat-attachment-open"
 import { ANSWER_MS } from "@/components/features/pages/ask-editor-to-leave"
 import { CHAT_ATTACHMENTS_CHANGED } from "@/lib/crew-files/live-events"
 
-beforeEach(() => { m.routine = Object.assign((kept?: () => void, staying?: AbortSignal) => m.leave(kept, staying), { focusEditor: () => m.focusEditor() }) })
+beforeEach(() => { m.focusEditor.mockReturnValue("document"); m.routine = Object.assign((kept?: () => void, staying?: AbortSignal) => m.leave(kept, staying), { focusEditor: () => m.focusEditor() }) })
+// Whoever stayed gets the keyboard back for a moment yet: ended here as in the app, before the page of this file is gone.
+afterEach(() => { fireEvent.pointerDown(document.body) })
 
 const att = { id: "att-1", chatId: "chat-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "2026-12-17T10:00:00Z", storage: "blob", path: "" }
 const editing: NativeCraftHostStatus = { ready: true, phase: "saved", dirty: false, canEdit: true, editing: true, holder: null, holderIsMe: true, openProposals: 0, recoveredDrafts: 0 } as NativeCraftHostStatus
@@ -147,10 +149,10 @@ describe("the back arrow of a chat-opened Craft document", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
       expect(m.confirm).toHaveBeenCalledOnce()
       // It may still be saved, so it is not called unsaved.
-      expect(m.confirm).toHaveBeenLastCalledWith("Sheet", true)
+      expect(m.confirm).toHaveBeenLastCalledWith("Sheet", true, expect.any(AbortSignal), { leaves: "Budget.xlsx" })
       // The editor is told, so it can be typed in again; what waited to open is off, and the keyboard goes back.
       expect(at.staying().aborted).toBe(true)
-      expect(at.onCancelNext).toHaveBeenCalledOnce()
+      expect(at.onCancelNext.mock.calls, "only late, not taken back").toEqual([[true]])
       expect(at.onLeaving.mock.calls).toEqual([[true], [false]])
       expect(at.onStayed).toHaveBeenCalledOnce()
       expect(m.focusEditor).toHaveBeenCalled()
@@ -169,7 +171,7 @@ describe("the back arrow of a chat-opened Craft document", () => {
       fireEvent.click(close())
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
       expect(m.confirm).toHaveBeenCalledTimes(2)
-      expect(m.confirm).toHaveBeenLastCalledWith("Sheet", true)
+      expect(m.confirm).toHaveBeenLastCalledWith("Sheet", true, expect.any(AbortSignal), { leaves: "Budget.xlsx" })
       expect(at.onClose).toHaveBeenCalledOnce()
     })
   })
@@ -258,7 +260,7 @@ describe("the back arrow of a chat-opened Craft document", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
     await waitFor(() => expect(screen.getByTestId("chat-attachment-kept")).toHaveTextContent(text))
     if (Object.keys(copy).length) expect(screen.getByTestId("chat-attachment-kept")).not.toHaveTextContent("only in this browser")
-    expect(m.confirm).toHaveBeenLastCalledWith("Sheet", false)
+    expect(m.confirm).toHaveBeenLastCalledWith("Sheet", false, expect.any(AbortSignal), { leaves: "Budget.xlsx" })
     expect(onClose).not.toHaveBeenCalled()
   })
 
@@ -291,7 +293,7 @@ describe("the back arrow of a chat-opened Craft document", () => {
     const onClose = await opened(vi.fn(), drawing)
     act(() => m.status?.({ ...editing, dirty: true }))
     fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
-    await waitFor(() => expect(m.confirm).toHaveBeenCalledWith("document", false))
+    await waitFor(() => expect(m.confirm).toHaveBeenCalledWith("document", false, expect.any(AbortSignal), { leaves: "Plan.dxf" }))
     expect(m.leave).toHaveBeenCalledOnce()
     expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByTestId("chat-attachment-kept")).toHaveTextContent("Save in CAD to keep them")

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { claimKeyboard } from "@/components/ui/confirm-host"
 import { toast } from "@/lib/toast"
 import type { NativeCraftHostStatus, NativeLeave } from "./native-craft-editor-host"
 
@@ -114,7 +115,12 @@ export async function askEditorToLeave<T>(leave: (kept: () => void, staying: Abo
 export const BACK_TO_TYPING_MS = 3_000
 /** Where the keyboard is after it was put into the document. "locked": the document can't be typed in now, or isn't seen. */
 export type EditorFocus = "document" | "elsewhere" | "locked"
+const TEXT_FIELD = "input, textarea, select, [contenteditable]:not([contenteditable='false'])"
 const NOT_YET = "You can’t type yet. Getting your edit access back…"
+
+/** The same way back to the document, taken only while that is in sight: never into one that something covers. */
+export const whileInSight = (focusEditor: (() => EditorFocus) | undefined, inSight: () => boolean): (() => EditorFocus) | undefined =>
+  focusEditor && (() => inSight() ? focusEditor() : "elsewhere")
 
 /**
  * The person chose to keep editing: once the document can be typed in, the next key belongs to it, not to the link or
@@ -126,26 +132,33 @@ const NOT_YET = "You can’t type yet. Getting your edit access back…"
 export function keepTyping(focusEditor: (() => EditorFocus) | undefined): void {
   if (!focusEditor) return
   // The clock, not a count of ticks: a paused page's ticks come late.
-  const began = performance.now()
+  const began = performance.now(), release = claimKeyboard(), before = document.activeElement
+  let own: Element | null = null
   let since: number | undefined, shown: string | number | undefined
-  const stop = () => {
-    clearInterval(timer)
+  const stop = (giveBack = false) => {
+    clearInterval(timer); release(giveBack)
     if (shown !== undefined) toast.dismiss(shown)
-    document.removeEventListener("pointerdown", stop, true); document.removeEventListener("keydown", moves, true); document.removeEventListener("visibilitychange", away)
+    document.removeEventListener("pointerdown", pressed, true); document.removeEventListener("keydown", moves, true); document.removeEventListener("visibilitychange", away)
   }
-  const moves = (event: KeyboardEvent) => { if (event.key === "Tab" || event.key === "Enter" || event.key === "Escape") stop() }
+  const pressed = () => stop()
+  // Tab goes on from where the person was.
+  const moves = (event: KeyboardEvent) => { if (event.key === "Tab" || event.key === "Enter" || event.key === "Escape") stop(event.key === "Tab") }
   const away = () => { if (document.visibilityState !== "visible") stop() }
   const attempt = () => {
     const now = performance.now()
     if (now - began >= BACK_TO_TYPING_MS || document.visibilityState !== "visible") { stop(); return }
+    // A shortcut or the page itself put the keyboard into a field meanwhile, such as a search: that stays there.
+    const at = document.activeElement
+    if (at !== before && at !== own && at?.matches(TEXT_FIELD)) { stop(); return }
     const focus = focusEditor()
+    if (focus === "document") own = document.activeElement
     if (focus !== "locked" && shown !== undefined) { toast.dismiss(shown); shown = undefined }
     if (focus === "locked" && shown === undefined && now - began >= NOTICE_MS.changed) shown = toast.loading(NOT_YET)
     if (focus !== "document") since = undefined
     else if (now - (since ??= now) >= KEEPS_MS) stop()
   }
   const timer = setInterval(attempt, STEP_MS)
-  document.addEventListener("pointerdown", stop, true)
+  document.addEventListener("pointerdown", pressed, true)
   document.addEventListener("keydown", moves, true)
   document.addEventListener("visibilitychange", away)
   attempt()

@@ -111,6 +111,30 @@ function dropAll() {
 
 const dropIfNobody = () => { if (hosts === 0) dropAll() }
 
+/** Who gives the keyboard to something else after a question, and what had it before. It holds until the next question:
+ * this one may still be fading out when the waiting ends. */
+let claim: { from?: HTMLElement } | null = null
+/** The element the last question gave the keyboard back to. */
+let returned: HTMLElement | null = null
+
+/**
+ * The keyboard goes elsewhere after the question that was just answered, but maybe not at once: it is
+ * not given back to what had it before, such as the link that led to the question, where Enter would ask again.
+ * `release(true)` gives it back when nothing else has it.
+ */
+export function claimKeyboard(): (giveBack?: boolean) => void {
+  const own: { from?: HTMLElement } = {}
+  claim = own
+  // The question may have gone already.
+  if (returned && document.activeElement === returned) { own.from = returned; returned.blur() }
+  returned = null
+  return (giveBack = false) => {
+    if (giveBack && own.from?.isConnected && nobodyHasKeyboard()) own.from.focus({ preventScroll: true })
+  }
+}
+
+const nobodyHasKeyboard = () => !document.activeElement || document.activeElement === document.body
+
 export function ConfirmHost() {
   const pending = React.useSyncExternalStore(
     (l) => {
@@ -132,11 +156,14 @@ export function ConfirmHost() {
   // goes on where they were. Whatever took the focus meanwhile keeps it.
   const open = pending != null
   const before = React.useRef<Element | null>(null)
-  React.useLayoutEffect(() => { if (open) before.current = document.activeElement }, [open])
+  React.useLayoutEffect(() => { if (open) { before.current = document.activeElement; claim = null; returned = null } }, [open])
   const returnFocus = React.useCallback(() => {
     const from = before.current
     before.current = null
-    if (from instanceof HTMLElement && from.isConnected && (!document.activeElement || document.activeElement === document.body)) from.focus({ preventScroll: true })
+    if (!(from instanceof HTMLElement) || !from.isConnected || !nobodyHasKeyboard()) return
+    if (claim) { claim.from = from; return }
+    returned = from
+    from.focus({ preventScroll: true })
   }, [])
   return (
     <ConfirmDialog

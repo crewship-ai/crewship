@@ -193,7 +193,7 @@ beforeEach(() => {
     return Promise.resolve(json(path.includes("/execution-profile") ? { mode: "trusted" } : path.includes("/messages") ? { messages: [] } : path.includes("/participants") ? { participants: [] } : {}))
   }) as typeof fetch
 })
-afterEach(() => { cleanup() })
+afterEach(() => { cleanup(); fireEvent.pointerDown(document.body) })
 
 const openSheet = async () => {
   render(<ChatPanel agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
