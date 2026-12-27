@@ -174,6 +174,75 @@ beforeEach(()=>{
 afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();delete (window.navigator as {onLine?:boolean}).onLine})
 
 describe('after a reload, in View only',()=>{
+ describe('a kept copy after Edit',()=>{
+  const restoreButton=()=>screen.queryByRole('button',{name:'Restore my changes'}),hint=()=>document.body.textContent!.includes('To restore this copy, stop editing first.')
+  async function editing(){
+   leaseNow=vacant;actionNow=leaseByAction;m.peek.mockResolvedValue([kept()]);journal.recovery.mockResolvedValue([kept()])
+   show()
+   await settle(()=>Boolean(restoreButton()));expect(hint()).toBe(false)
+   fireEvent.click(screen.getByRole('button',{name:'Edit'}))
+   await settle(()=>hint()&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})))
+  }
+  const stop=async()=>{fireEvent.click(screen.getByRole('button',{name:/^(Stop editing|Done)$/}));await settle(()=>Boolean(screen.queryByRole('button',{name:'Edit'}))&&restoreButton()?.hasAttribute('disabled')===false)}
+  it('says how to get back to Restore, and offers it again once editing stopped',async()=>{
+   await editing()
+   expect(restoreButton()).toBeNull();expect(hint()).toBe(true)
+   expect(screen.getByRole('button',{name:'Keep a copy'})).toBeEnabled()
+   await stop()
+   expect(restoreButton()).toBeEnabled();expect(hint()).toBe(false);expect(journal.discardRecovered).not.toHaveBeenCalled()
+  })
+  it('after typing asks before the copy goes over what was saved meanwhile',async()=>{
+   await editing()
+   act(()=>options.at(-1)!.onChanged('typed','doc'))
+   await settle(()=>saves()>0);docVersion='2'
+   await stop()
+   expect(restoreButton()).toBeEnabled();expect(m.confirmNewer).not.toHaveBeenCalled()
+   fireEvent.click(restoreButton()!)
+   await settle(()=>m.confirmNewer.mock.calls.length>0)
+   expect(m.confirmNewer.mock.calls[0].slice(0,2)).toEqual(['1','2'])
+  })
+  // Restore is pressed while the document still opens to view after Stop editing: the answer about who edits is on its way.
+  describe.each(['nothing changes','another document is opened meanwhile','the right to edit is taken meanwhile'] as const)('Restore pressed right after Stop editing, and %s',what=>{
+   it(what==='nothing changes'?'is carried out':'is given up, also later',async()=>{
+    // Leaving the page gives the edit access back by itself: only taking it counts.
+    let taken=0
+    leaseNow=vacant;actionNow=url=>{if(url.includes('/lease/acquire'))taken++;return leaseByAction(url)};m.peek.mockResolvedValue([kept()]);journal.recovery.mockResolvedValue([kept()])
+    // Stop editing saves what the editor holds, and the server is on that version from then on.
+    const answer=m.server;m.server=async(input,init)=>{const reply=await answer(input,init);if(route(String(input))==='save')docVersion=String((await reply.clone().json() as {version:string}).version);return reply}
+    m.confirmNewer.mockResolvedValue(true)
+    const page=(pageId:string)=><NativeCraftEditorHost workspaceId="w" pageId={pageId} humanId="human" enabled/>
+    const {rerender}=render(page('p'))
+    await settle(()=>Boolean(restoreButton()))
+    fireEvent.click(screen.getByRole('button',{name:'Edit'}))
+    await settle(()=>hint()&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})))
+    server.leaseTakes=4_000
+    fireEvent.click(screen.getByRole('button',{name:/^(Stop editing|Done)$/}))
+    await settle(()=>restoreButton()?.hasAttribute('disabled')===false,40)
+    expect(server.leaseTakes,'the answer is on its way').toBe(0);expect(restoreButton()).toBeEnabled()
+    // Stop editing may have saved on its own: only what comes after the press counts.
+    const actions=taken,saved=saves();expect(actions).toBe(1);expect(m.confirmNewer).not.toHaveBeenCalled()
+    fireEvent.click(restoreButton()!);await advance(250)
+    expect(taken,'still waiting').toBe(actions);expect(m.confirmNewer).not.toHaveBeenCalled()
+    if(what==='another document is opened meanwhile'){m.peek.mockResolvedValue([]);rerender(page('q'))}
+    if(what==='the right to edit is taken meanwhile'){leaseNow=()=>({...vacant(),can_edit:false});await act(async()=>server.push('lease',leaseNow()))}
+    await advance(6_000);await settle(()=>false,40)
+    if(what==='nothing changes'){await settle(()=>saves()>saved);expect(m.confirmNewer).toHaveBeenCalledOnce();expect(m.confirmNewer.mock.calls[0].slice(0,2)).toEqual(['1',String(1+saved)]);expect(taken).toBe(actions+1);expect(saves()).toBe(saved+1);return}
+    expect(saves()).toBe(saved);expect(taken).toBe(actions);expect(m.confirmNewer).not.toHaveBeenCalled()
+    m.peek.mockResolvedValue([kept()])
+    if(what==='another document is opened meanwhile')rerender(page('p'))
+    else{leaseNow=vacant;await act(async()=>server.push('lease',vacant()))}
+    await settle(()=>restoreButton()?.hasAttribute('disabled')===false);await advance(3_000)
+    expect(restoreButton(),'offered again').toBeEnabled()
+    expect(saves()).toBe(saved);expect(taken).toBe(actions);expect(m.confirmNewer).not.toHaveBeenCalled();expect(journal.discardRecovered).not.toHaveBeenCalled()
+   })
+  })
+  it('is not offered to a person who may not edit any more',async()=>{
+   await editing()
+   leaseNow=()=>({...vacant(),can_edit:false})
+   await act(async()=>server.push('lease',{...vacant(),can_edit:false}));await settle(()=>!hint())
+   expect(hint()).toBe(false);if(restoreButton())expect(restoreButton()).toBeDisabled()
+  })
+ })
  it('says at once that this browser keeps unsaved changes, with when, and offers Restore',async()=>{
   leaseNow=vacant;m.peek.mockResolvedValue([kept()])
   show()

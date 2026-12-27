@@ -488,9 +488,16 @@ your lease ends, editing stops. The status chip or a message in the editor shows
    refused that work before, for example because it is too large, it may refuse it
    again; the copy and **Compare** stay available. Check the
    last values you typed. The version before it stays in the version history.
-3. Choose **Compare** to see the server version and your draft side
-   by side. The header says whether they hold *identical data* or
-   *different data*.
+   In Word it works only while you are not editing. If you already chose
+   **Edit**, choose **Stop editing** first; the copy is then offered again. What
+   you typed meanwhile is saved as its own version, and you are asked before the
+   copy goes over it.
+3. Choose **Compare** to see what differs from the saved version. For a Word
+   document it lists the paragraphs that only one of the two has, in order; a
+   paragraph that moved is listed in both places. Formatting, pictures and shapes
+   are not compared. When a copy can't be compared, Compare says so and
+   **Keep a copy** still downloads it. For a Sheet, the header says whether both
+   hold *identical data* or *different data*.
 4. Choose **Keep a copy** to download the draft, then carry over what you need
    by hand. A Word draft downloads as `wordcraft-recovery.json`; a Sheet draft
    as a `-recovery.xlsx` or `.xlsm` workbook, or `gridcraft-recovery.json`.

@@ -1,5 +1,7 @@
 "use client"
 
+import {compareWordText,type WordTextDiff} from "@/lib/wordcraft-text-diff"
+import {WordTextCompare} from "./word-text-compare"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { AgentActivityLine } from "./agent-activity-line"
 import { SheetLineActions } from "./sheet-line-actions"
@@ -261,7 +263,7 @@ function blocksEditorFrame(e:SecurityPolicyViolationEvent,src:string):boolean {
  if(e.effectiveDirective!=='frame-src'&&e.effectiveDirective!=='child-src'&&e.violatedDirective!=='frame-src')return false
  try{const want=new URL(src),got=new URL(e.blockedURI);return got.origin===want.origin&&(got.pathname==='/'||got.pathname===want.pathname)}catch{return false}
 }
-interface Comparison {version:string;server:string;draft:string;serverHash:string;draftHash:string;equal:boolean;draftLabel?:string;files?:boolean}
+interface Comparison {version:string;server:string;draft:string;serverHash:string;draftHash:string;equal:boolean;draftLabel?:string;files?:boolean;/** Word: what differs in its text, null when that can’t be told. */text?:WordTextDiff|null}
 /** What the host knows about its save and lock, for a frame's status chip (Artifacts, #5132). */
 /** Added to the save state while unsaved work has no copy in this browser. */
 const NO_COPY=' · no copy in this browser'
@@ -717,6 +719,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   let readable=false,authSuspended=false,readOpening=false,readMismatch=false,readerRefreshNeeded=false,readOpeningAbort:AbortController|undefined
   let leaseObservation=0
   let admissionEpoch=0,initializing=true,admissionDeadline:ReturnType<typeof setTimeout>|undefined,admissionEnds=0
+  let restoreNext:{recovery:NativeRecovery;latest?:string}|undefined
   let dead=false,networkRetired=false,nativeFailed=false,sessionId='',current:Runtime|undefined,transition=false,viewNow=vacant,readerRefresh:{client:typeof client,done:Promise<void>}|undefined
   let privacyJournal:NativeDraftJournal|undefined,privacyRetirement:Promise<void>|undefined,readLossCheck:Promise<boolean>|undefined
   let offerCheck:AbortController|undefined,renewNow:()=>void=()=>{},renewRetry:ReturnType<typeof setTimeout>|undefined,readLimit:ReadLimit|undefined
@@ -1725,8 +1728,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    const [serverHash,draftHash]=await Promise.all([digest(snapshot.bytes),digest(draft.bytes)])
    const decoder=new TextDecoder('utf-8',{fatal:true}),zip=(b:Uint8Array)=>b[0]===0x50&&b[1]===0x4b,files=zip(snapshot.bytes)||isCraftFileApp(snapshot.applicationId)
    // Files (a workbook, a PDF, a drawing) are compared by content, never shown as text.
-   const shown=(b:Uint8Array)=>files?'':decoder.decode(b)
-   if(client===own&&!lifetime.signal.aborted&&epoch===privateEpoch&&mayKeep())setComparison({version:snapshot.version,server:shown(snapshot.bytes),draft:shown(draft.bytes),serverHash,draftHash,equal:serverHash===draftHash,...(files?{files:true}:{})})
+   const shown=(b:Uint8Array)=>files?'':decoder.decode(b),word=!files&&snapshot.applicationId==='wordcraft'
+   if(client===own&&!lifetime.signal.aborted&&epoch===privateEpoch&&mayKeep())setComparison({version:snapshot.version,...(word?{server:'',draft:'',text:serverHash===draftHash?null:compareWordText(snapshot.bytes,draft.bytes)}:{server:shown(snapshot.bytes),draft:shown(draft.bytes)}),serverHash,draftHash,equal:serverHash===draftHash,...(files?{files:true}:{})})
   })().catch(()=>{if(!dead&&epoch===privateEpoch)setError('The comparison could not be loaded. The draft was not overwritten.')})}
   // An agent proposal is a separate candidate; the open document is never
   // replaced until this holder accepts it as its own fenced save (#4480).
@@ -1739,8 +1742,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    const [serverHash,draftHash]=await Promise.all([digest(snapshot.bytes),digest(candidate)])
    const decoder=new TextDecoder('utf-8',{fatal:true}),zip=(b:Uint8Array)=>b[0]===0x50&&b[1]===0x4b,files=zip(snapshot.bytes)||isCraftFileApp(snapshot.applicationId)
    // Files (a workbook, a PDF, a drawing) are compared by content, never shown as text.
-   const shown=(b:Uint8Array)=>files?'':decoder.decode(b)
-   if(!lifetime.signal.aborted&&epoch===privateEpoch&&mayKeep())setComparison({version:snapshot.version,server:shown(snapshot.bytes),draft:shown(candidate),serverHash,draftHash,equal:serverHash===draftHash,...(files?{files:true}:{}),draftLabel:`Proposal by ${proposal.authorName} on version ${proposal.baseVersion}`})
+   const shown=(b:Uint8Array)=>files?'':decoder.decode(b),word=!files&&snapshot.applicationId==='wordcraft'
+   if(!lifetime.signal.aborted&&epoch===privateEpoch&&mayKeep())setComparison({version:snapshot.version,...(word?{server:'',draft:'',text:serverHash===draftHash?null:compareWordText(snapshot.bytes,candidate)}:{server:shown(snapshot.bytes),draft:shown(candidate)}),serverHash,draftHash,equal:serverHash===draftHash,...(files?{files:true}:{}),draftLabel:`Proposal by ${proposal.authorName} on version ${proposal.baseVersion}`})
   })().catch(()=>{if(!dead&&epoch===privateEpoch)setError('The proposal could not be loaded for comparison.')})}
   decide.current=(id,decision)=>{
    if(dead||networkRetired||transition||acquiring||viewNow.can_edit!==true)return
@@ -2497,6 +2500,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     }finally{transition=false;if(!dead)setBusy(false)}
     return
    }
+   // Right after editing stopped the document opens again to view. A press on Restore just then counts once it is open.
+   if(!realtimeSheet&&!dead&&transition&&!acquiring&&r&&r.nativeReadOnly&&!r.writable){restoreNext={recovery,latest};return}
    if(realtimeSheet||dead||networkRetired||transition||acquiring||!readable||offerStale||!r||!r.ready||r.writable||r.blocked||viewNow.can_edit!==true||!sessionApplication||!restorableDraft(recovery,{applicationId:sessionApplication,format:r.format}))return
    if(viewNow.holder&&!viewNow.mine&&!ownEndedSession(viewNow)){setTakeNotice('held');return}
    const over=latest??r.version,newer=recovery.draft.baseVersion!==over
@@ -3063,6 +3068,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(action==='acquire'&&fidelity.current.warnings>0&&!fidelity.current.accepted){settled?.(false);setFidelityAsk(true);return}
    transition=true;setBusy(true);setError(undefined)
    let handoffConfirmed=false,unseen:RestoreOverUnseen|undefined
+   restoreNext=undefined
    void(async()=>{
     // Only the person's own press comes without a report to answer.
     if(action==='acquire'){editAsked=report===undefined;try{await acquire()}finally{editAsked=false}if(current?.writable)settled?.(true);return}
@@ -3163,7 +3169,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     if(!dead&&off instanceof NativeAppOffError){setAppOff(off.label);setError(viewNow.mine&&current?.writable?appDrainHolderText(off.label):appOffText(off.label));setSavedVersion(undefined);return}
     if(!dead&&action==='acquire'&&quietAcquire&&!(cause instanceof AcquireFailure&&cause.released!==undefined))return
     if(!dead){setError(cause instanceof AcquireFailure&&cause.released!==undefined?acquireFailure(cause.stage,cause.released):handoffConfirmed?'The request was sent, but the current editing state cannot be loaded. The draft is kept.':'Couldn’t confirm changes.');setSavedVersion(undefined)}
-   }).finally(()=>{settled?.(false);askingAgain=false;transition=false;if(!dead){setBusy(false);catchUpReader();if(unseen)restoreDraft.current(unseen.recovery,unseen.version)}})
+   }).finally(()=>{settled?.(false);askingAgain=false;transition=false;if(!dead){setBusy(false);catchUpReader();const next=restoreNext;restoreNext=undefined;if(unseen)restoreDraft.current(unseen.recovery,unseen.version);else if(next)restoreDraft.current(next.recovery,next.latest)}})
   }
   downloadOriginalWorkbook.current=()=>{
    const recovery=createNativeDocumentClient({workspaceId,pageId})
@@ -3387,7 +3393,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const holderName=view.holder?.display_name.trim()||(view.holder?.kind==='agent'?'The agent':'Someone')
  const ownOtherSession=Boolean(view.holder&&!view.mine&&view.holder.kind==='human'&&(view.holder.actor_id===`user:${humanId}`||view.holder.actor_id===humanId))
  // A realtime Sheet edits from the start, so a kept draft is offered beside the editing one (never a conflict copy, those go to Compare).
- const restorable=(realtimeSheet||!ownsEditor)&&applicationId?shownRecoveries.filter(row=>!(realtimeSheet&&row.overlap)&&restorableDraft(row,{applicationId,format:openedFile?.format})):[]
+ const mayComeBack=applicationId?shownRecoveries.filter(row=>!(realtimeSheet&&row.overlap)&&restorableDraft(row,{applicationId,format:openedFile?.format})):[]
+ const restorable=realtimeSheet||!ownsEditor?mayComeBack:[]
+ // While editing, a copy can't take the place of what is open: it is offered again once editing has stopped.
+ const afterEditing=ownsEditor&&!realtimeSheet?mayComeBack:[]
  const newestDraft=restorable.reduce<NativeRecovery|undefined>((newest,row)=>!newest||(row.savedAt??0)>=(newest.savedAt??0)?row:newest,undefined)
  const takeOver=lease.actions.find(action=>action.key==='acquire')
  // Taking a free document over is the main action of the frame, so it gets it apart from the other lock controls.
@@ -3571,9 +3580,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      onCompare={()=>openConflict(recovery)} onDownload={()=>copyRecovery.current(scopeKey,recovery)}/>
     {conflictOpen?.recovery===recovery&&<SheetConflictCompare agentName={agentName?.trim()||'the agent'} comparison={conflictOpen.comparison} editing={ownsEditor}
      onApply={mine=>conflictTools.current.apply(recovery,mine).then(()=>setConflictOpen(undefined),error=>{setCompareFailed(true);throw error})} onLater={()=>setConflictOpen(undefined)} onDownload={()=>copyRecovery.current(scopeKey,recovery)}/>}
-   </React.Fragment>:recovery.draft.lossy?<div key={index} role="group" aria-label="Unsaved changes, incomplete file" className="flex flex-wrap items-center gap-2 px-2 py-1.5"><div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-2"><RotateCcw aria-hidden className="mt-0.5 size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">Unsaved changes on version {recovery.draft.baseVersion}, not saved: this copy lacks {fidelityPartsText(recovery.draft.lossy)}.<small className="block text-muted-foreground">The stored version keeps every part.</small></span></div><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Download incomplete copy</Button></div>:<div key={index} className="flex flex-wrap items-center gap-2 px-2 py-1.5"><div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-2"><RotateCcw aria-hidden className="mt-0.5 size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">{copyName(recovery)} · version {recovery.draft.baseVersion}<small className="block text-muted-foreground">{copySaid(recovery)}{restorable.includes(recovery)&&mayEditLease?' Restore my changes immediately tries to save this copy to the server. If the server refused it before, it may refuse it again.':''}</small></span></div><div className="flex flex-wrap gap-2">{restorable.includes(recovery)&&mayEditLease&&<Button variant="outline" disabled={!mayRestore} onClick={()=>restoreDraft.current(recovery)}>Restore my changes</Button>}<Button variant="outline" onClick={()=>compare.current(recovery,scopeKey)}>Compare</Button><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Keep a copy</Button></div></div>)}
+   </React.Fragment>:recovery.draft.lossy?<div key={index} role="group" aria-label="Unsaved changes, incomplete file" className="flex flex-wrap items-center gap-2 px-2 py-1.5"><div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-2"><RotateCcw aria-hidden className="mt-0.5 size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">Unsaved changes on version {recovery.draft.baseVersion}, not saved: this copy lacks {fidelityPartsText(recovery.draft.lossy)}.<small className="block text-muted-foreground">The stored version keeps every part.</small></span></div><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Download incomplete copy</Button></div>:<div key={index} className="flex flex-wrap items-center gap-2 px-2 py-1.5"><div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-2"><RotateCcw aria-hidden className="mt-0.5 size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">{copyName(recovery)} · version {recovery.draft.baseVersion}<small className="block text-muted-foreground">{copySaid(recovery)}{restorable.includes(recovery)&&mayEditLease?' Restore my changes immediately tries to save this copy to the server. If the server refused it before, it may refuse it again.':''}{afterEditing.includes(recovery)?' To restore this copy, stop editing first.':''}</small></span></div><div className="flex flex-wrap gap-2">{restorable.includes(recovery)&&mayEditLease&&<Button variant="outline" disabled={!mayRestore} onClick={()=>restoreDraft.current(recovery)}>Restore my changes</Button>}<Button variant="outline" onClick={()=>compare.current(recovery,scopeKey)}>Compare</Button><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Keep a copy</Button></div></div>)}
   </div>}
-  {readVerified&&!offerWithdrawn&&comparison&&<div className="grid gap-2 p-3 md:grid-cols-2"><p className="md:col-span-2">Server version {comparison.version} and {comparison.draftLabel?.toLowerCase()??'local draft'}: {comparison.equal?(comparison.files?'identical files':'identical data'):(comparison.files?'different files':'different data')}.{comparison.files?(comparison.draftLabel?' The change is described above. If you accept it, the version before it stays in the version history.':' Download the draft to open it next to the server version.'):' The native data is read-only.'}</p>{comparison.files?<><span className="break-all text-xs">Server SHA256 {comparison.serverHash}</span><span className="break-all text-xs">{comparison.draftLabel??'Local draft'} SHA256 {comparison.draftHash}</span></>:<><label>Server version<textarea aria-label="Server version" readOnly value={comparison.server} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.serverHash}</span></label><label>{comparison.draftLabel??'Local draft'}<textarea aria-label={comparison.draftLabel??'Local draft'} readOnly value={comparison.draft} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.draftHash}</span></label></>}<Button variant="outline" onClick={()=>setComparison(undefined)}>Close comparison</Button></div>}
+  {readVerified&&!offerWithdrawn&&comparison&&<div className="grid gap-2 p-3 md:grid-cols-2">{comparison.text!==undefined?<WordTextCompare version={comparison.version} equal={comparison.equal} diff={comparison.text} proposal={comparison.draftLabel!==undefined}/>:<><p className="md:col-span-2">Server version {comparison.version} and {comparison.draftLabel?.toLowerCase()??'local draft'}: {comparison.equal?(comparison.files?'identical files':'identical data'):(comparison.files?'different files':'different data')}.{comparison.files?(comparison.draftLabel?' The change is described above. If you accept it, the version before it stays in the version history.':' Download the draft to open it next to the server version.'):' The native data is read-only.'}</p>{comparison.files?<><span className="break-all text-xs">Server SHA256 {comparison.serverHash}</span><span className="break-all text-xs">{comparison.draftLabel??'Local draft'} SHA256 {comparison.draftHash}</span></>:<><label>Server version<textarea aria-label="Server version" readOnly value={comparison.server} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.serverHash}</span></label><label>{comparison.draftLabel??'Local draft'}<textarea aria-label={comparison.draftLabel??'Local draft'} readOnly value={comparison.draft} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.draftHash}</span></label></>}</>}<Button variant="outline" onClick={()=>setComparison(undefined)}>Close comparison</Button></div>}
   {accessCheck&&<p className="px-3 py-2 text-sm text-muted-foreground">Checking access…</p>}
   {offline&&offlineHidden&&<p role="status" data-testid="sheet-offline-hidden" className="px-3 py-6 text-sm text-muted-foreground">{offline==='kept'?`Offline for over a minute, so the ${noun} is hidden until the connection is back. Your changes are kept in this browser and are saved once it is.`:`Offline for over a minute, so the ${noun} is hidden until the connection is back. It opens again by itself.`}</p>}
   {/* Over the top edge of the editor, so nothing below moves when a line comes or goes. */}
