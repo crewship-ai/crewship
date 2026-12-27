@@ -285,6 +285,24 @@ test.describe("Chat v5 browser contract", () => {
     await expect.poll(async () => (await metrics()).gap, { timeout: 10_000 }).toBeLessThan(8)
   })
 
+  test("a long chat opens at its newest reply, every time", async ({ page }) => {
+    const chat = new FakeChat(scope)
+    const long = Array.from({ length: 9 }, (_, i) => `Paragraph ${i + 1}: the numbers for this week were checked again and the table below was updated.`).join("\n\n")
+    for (let i = 0; i < 14; i++) chat.exchange(`Question ${i + 1}`, `Answer ${i + 1}.\n\n${long}`)
+    await openChat(page, chat)
+    // While it opens, the list can be empty for a moment and the browser cuts the view back. That is a matter of
+    // timing, about one opening in three, so one opening shows nothing.
+    for (let i = 0; i < 8; i++) {
+      if (i > 0) await page.reload()
+      await expect(replies(page, "Answer 14.")).toHaveCount(1, { timeout: 20_000 })
+      await page.waitForTimeout(600)
+      const { full, height, top } = await thread(page).getByTestId("virtuoso-scroller").evaluate(el => ({ full: el.scrollHeight, height: el.clientHeight, top: el.scrollTop }))
+      // Longer than its box, or the distance to the end below says nothing.
+      expect(full).toBeGreaterThan(height)
+      expect(full - top - height, `opening ${i + 1}`).toBeLessThan(8)
+    }
+  })
+
   test("opens a crew file from the keyboard through the authorized Files preview", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Check the crew files", "The notes are ready")
     const crewId = "fixture-v5-file-crew"

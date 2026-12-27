@@ -96,7 +96,7 @@ export function V5ThreadHeader({ agent, sessionTitle, isPrivate = false, onNewSe
   const title = sessionTitle?.trim() || "New session"
   const detail = running ? "Working" : blocked ? "Can’t run" : agent.crew?.name || ""
   return (
-    <header data-testid="v5-thread-header" className="flex min-h-[52px] shrink-0 items-center gap-2.5 border-b px-3 py-1.5 md:px-4">
+    <header data-testid="v5-thread-header" className="flex min-h-[52px] shrink-0 items-center gap-2.5 border-b px-3 py-1.5 md:px-4 [@media(max-height:520px)]:min-h-[44px] [@media(max-height:520px)]:py-0 max-md:in-data-typing:min-h-[44px] max-md:in-data-typing:py-0">
       {leading}
       <Popover open={cardOpen} onOpenChange={setCardOpen}>
         <PopoverTrigger asChild>

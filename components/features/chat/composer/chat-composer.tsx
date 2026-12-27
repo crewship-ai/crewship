@@ -807,7 +807,7 @@ export function ChatComposer({
     <EnsureChatSessionProvider ensureSession={ensureSessionForUpload ?? ensureSession}>
     {askSheet}
     {/* A short window draws the chips and the reason above the box, capped, so Send keeps its place at the end. */}
-    <div className="mx-auto flex w-full max-w-3xl shrink-0 flex-col p-3 md:px-6">
+    <div className="mx-auto flex w-full max-w-3xl shrink-0 flex-col p-3 md:px-6 [@media(max-height:520px)]:py-1 max-md:in-data-typing:py-1">
       <AttachmentZone agentId={agentId} sessionId={sessionId} showChips={!sheetOwnsChips} chipListClassName="[@media(max-height:640px)]:order-first [@media(max-height:640px)]:max-h-[16dvh] [@media(max-height:640px)]:overflow-y-auto">
         <MentionAutocomplete
           key={inputScope}
