@@ -276,7 +276,7 @@ const HAND_BACK_SAVE_MS=3000
  * What leaving the editor came to. `left`: nothing was held. `released`: saved (or nothing to save) and the
  * server confirmed the lease went back. `release-unconfirmed`: saved, but the release was not confirmed after a
  * retry; a keepalive release went out and the lease lapses at its expiry otherwise. `busy`: an access change
- * did not finish in time. `unsaved`: the save was not confirmed, or the editor refused to save the change
+ * did not finish in time. `unsaved`: the save was not confirmed and may still finish, or the editor refused to save the change
  * (`save-refused`: a formula result it can't store yet, parts the save would drop), or a change exists only in
  * this browser, or (a Craft file application: PDF, CAD, FigCraft) the app holds changes not saved in it yet.
  */
@@ -294,6 +294,8 @@ function offlineFor(offline:'kept'|'clean'|undefined,networkDown:boolean,editing
 export type NativeLeave<T=NativeLeaveOutcome>=((kept?:()=>void,staying?:AbortSignal)=>Promise<T>)&{
  /** Puts the keyboard into the document, unless it can't be typed in or seen now. */
  focusEditor?:()=>EditorFocus
+ /** How the last save stands right now. The status the page got may be one drawing older than the answer to leaving. */
+ savePhase?:()=>string|undefined
 }
 /** Whether the editor may close after this outcome: everything confirmed saved, released or left to lapse. */
 export const nativeLeaveCloses=(outcome:NativeLeaveOutcome)=>outcome.state==='left'||outcome.state==='released'||outcome.state==='release-unconfirmed'
@@ -530,7 +532,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [entries,setEntries]=React.useState<SheetEntries|null>(null),entryScan=React.useRef<Promise<void>>(Promise.resolve()),entryDates=React.useRef(datesTold()),entrySheet=React.useRef<string>(undefined)
  const fidelity=React.useRef<{warnings:number;accepted:boolean;scan?:Promise<void>}>({warnings:0,accepted:false})
  // The editor refused to save its current changes (fidelity_loss); Stop editing then asks before giving them up.
- const refusedSave=React.useRef(false)
+ const refusedSave=React.useRef(false),savePhase=React.useRef<()=>string|undefined>(()=>undefined)
  // The first refused save pauses editing until the person decides; `asked` until a save goes through again.
  const refusalHold=React.useRef({held:false,quietUntil:0}),[refusalAsk,setRefusalAsk]=React.useState(false),goBackToUndo=React.useRef<()=>void>(()=>{})
  const mount=React.useRef<HTMLDivElement>(null),control=React.useRef<(action:NativeCraftLeaseAction,body:{generation?:string;request_id?:string},settled?:(released:boolean)=>void)=>void>(()=>{}),handBack=React.useRef<()=>Promise<NativeCraftHandBack>>(async()=>({state:'not_held'}))
@@ -575,8 +577,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const shownVersion=React.useRef<string|undefined>(undefined)
  shownVersion.current=savedVersion??openedVersion
  React.useEffect(()=>{if(!handBackRef)return;const ask=()=>handBack.current();handBackRef.current=ask;return()=>{if(handBackRef.current===ask)handBackRef.current=null}},[handBackRef])
- React.useEffect(()=>{if(!prepareLeaveRef)return;const ask=Object.assign((kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}).then(nativeLeaveCloses),{focusEditor:()=>focusEditor.current()});prepareLeaveRef.current=ask;return()=>{if(prepareLeaveRef.current===ask)prepareLeaveRef.current=null}},[prepareLeaveRef])
- React.useEffect(()=>{if(!leaveRef)return;const ask=Object.assign((kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}),{focusEditor:()=>focusEditor.current()});leaveRef.current=ask;return()=>{if(leaveRef.current===ask)leaveRef.current=null}},[leaveRef])
+ React.useEffect(()=>{if(!prepareLeaveRef)return;const ask=Object.assign((kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}).then(nativeLeaveCloses),{focusEditor:()=>focusEditor.current(),savePhase:()=>savePhase.current()});prepareLeaveRef.current=ask;return()=>{if(prepareLeaveRef.current===ask)prepareLeaveRef.current=null}},[prepareLeaveRef])
+ React.useEffect(()=>{if(!leaveRef)return;const ask=Object.assign((kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}),{focusEditor:()=>focusEditor.current(),savePhase:()=>savePhase.current()});leaveRef.current=ask;return()=>{if(leaveRef.current===ask)leaveRef.current=null}},[leaveRef])
  React.useEffect(()=>{if(ownsEditor)setResuming(false)},[ownsEditor])
  React.useEffect(()=>{if(takeNotice!=='taken'&&takeNotice!=='viewer'&&takeNotice!=='dropped')return;const timer=setTimeout(()=>setTakeNotice(undefined),takeNotice==='taken'?4000:8000);return()=>clearTimeout(timer)},[takeNotice])
  // Who holds it is said from the current lock; once it is free there is nothing to say.
@@ -1793,6 +1795,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     setExportNote({alert:true,text:reason==='busy'?'The server is preparing other downloads. Try again in a moment.':reason==='not_found'||reason==='bad_version'?'This version is no longer available to download.':'The workbook could not be turned into an .xlsx file. The Sheet itself did not change.'})
   }
   retrySave.current=()=>{const r=current;if(r&&live(r)&&r.ready&&r.writable&&!r.blocked&&r.coordinator){r.ackedVersion=undefined;void r.coordinator.save().catch(()=>{}).finally(()=>{if(r&&live(r))display(r)})}}
+  // "unretired": the server has the save, only the copy in this browser could not be cleared yet.
+  savePhase.current=()=>!current||!live(current)?undefined:current.phase?.phase==='draft'&&current.phase.reason==='unretired'?'uncertain':current.phase?.phase
   reconcile.current=(refocus)=>{const r=current;if(r&&live(r)&&r.writable&&r.phase?.phase==='uncertain'){void r.coordinator?.reconcile();if(refocus)r.frame.focus()}}
   // On reconnect, query whether the uncertain save landed. Leave retries to the user.
   // A connection being retried after a lost network is tried again at once (D3).
@@ -1921,7 +1925,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      if(!saved){
       unlock()
       // The editor itself refused the change (its banner says why): nothing went to the server to confirm.
-      return {state:'unsaved',reason:refusedSave.current?'save-refused':'save-unconfirmed'}
+      if(refusedSave.current)return {state:'unsaved',reason:'save-refused'}
+      // Refused by the server (a conflict, no space): that save never finishes, the change is only in this editor.
+      const phase=savePhase.current()
+      return {state:'unsaved',reason:phase==='saving'||phase==='uncertain'?'save-unconfirmed':'local-only'}
      }
      flushed=true;savedRevision=r.revision
     }

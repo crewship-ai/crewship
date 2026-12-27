@@ -8,7 +8,7 @@ vi.mock("@/lib/wordcraft-keyboard-builds",()=>({takesKeyboard:(bundle?:string)=>
 import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
 import {NativeSaveError,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
 import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeCraftHostStatus,type NativeLeave,type NativeLeaveOutcome} from "../native-craft-editor-host"
-import {mayHoldWork} from "../ask-editor-to-leave"
+import {mayHoldWork,saveUnknown} from "../ask-editor-to-leave"
 import {DocumentLeaveGuard} from "../document-leave-guard"
 import {ConfirmHost} from "@/components/ui/confirm-host"
 import {navigationAllowed} from "@/hooks/use-navigation-guard"
@@ -2927,6 +2927,20 @@ describe('leaving the editor gives the lease back only after a confirmed save',(
   act(()=>{expect(ref.current!.focusEditor!()).toBe('document')})
   expect(document.activeElement).toBe(document.querySelector('iframe'))
  },10000)
+ it('says how the save stands the moment it answers, before the page has drawn it: a refused save is not one that may still finish',async()=>{
+  const drawn:{now?:NativeCraftHostStatus}={},ref:{current:null|NativeLeave<boolean>}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled prepareLeaveRef={ref} onStatus={status=>{drawn.now=status}} />);await ready();await acquire()
+  const reply=deferred<unknown>()
+  client.save.mockImplementation(async()=>{await reply.promise;throw new NativeSaveError('conflict')})
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  const editor=ref.current!
+  let said:unknown
+  await act(async()=>{void editor().then(left=>{said={left,phase:editor.savePhase!(),unknown:saveUnknown(editor,left,{...drawn.now!,phase:'saving'})}})})
+  await waitFor(()=>expect(drawn.now?.phase).toBe('saving'))
+  expect(saveUnknown(editor,undefined,drawn.now)).toBe(true)
+  await act(async()=>reply.resolve(undefined))
+  await waitFor(()=>expect(said).toEqual({left:false,phase:'draft',unknown:false}))
+ },10000)
  it('a save that fails keeps the lease, the editor and the draft, and says so',async()=>{
   const {ref}=mountWithLeave();await ready();await acquire()
   client.save.mockRejectedValue(new NativeSaveError('conflict'))
@@ -3017,15 +3031,63 @@ describe('leaving the editor gives the lease back only after a confirmed save',(
   expect(outcome).toEqual({state:'released'})
   expect(releases()).toHaveLength(1)
  },10000)
- it('a save that is not confirmed keeps the editor and says so, releasing nothing',async()=>{
+ it.each([
+  ['refused by the server is not one that may still finish',()=>new NativeSaveError('conflict'),'local-only'],
+  ['whose answer was lost may still finish',()=>new Error('network'),'save-unconfirmed'],
+ ] as const)('a save %s: the editor stays and says so, releasing nothing',async(_name,failure,reason)=>{
   const {ref}=mountWithOutcome();await ready();await acquire()
-  client.save.mockRejectedValue(new NativeSaveError('conflict'))
+  client.save.mockRejectedValue(failure())
   act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
   let outcome:NativeLeaveOutcome|undefined
   await act(async()=>{outcome=await ref.current!()})
-  expect(outcome).toEqual({state:'unsaved',reason:'save-unconfirmed'})
+  expect(outcome).toEqual({state:'unsaved',reason})
   expect(releases()).toHaveLength(0)
  },10000)
+ it('a save the server has, whose copy in this browser could not be cleared, is never called unsaved',async()=>{
+  const drawn:{now?:NativeCraftHostStatus}={},ref:{current:null|NativeLeave<boolean>}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled prepareLeaveRef={ref} onStatus={status=>{drawn.now=status}} />);await ready();await acquire()
+  journal.confirm.mockRejectedValue(Error('storage deadline'))
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  act(()=>portOptions.at(-1)!.onSaveRequest({documentId:'doc',editorRevision:'typing'}))
+  await waitFor(()=>expect(document.querySelector('[data-save-reason=unretired]')).not.toBeNull())
+  expect(client.save).toHaveBeenCalledOnce()
+  expect(drawn.now?.phase).toBe('draft')
+  expect(saveUnknown(ref.current!,false,drawn.now)).toBe(true)
+ },10000)
+ it.each([['conflict',true],['conflict',false],['quota',true],['quota',false]] as const)('refused by the server (%s), kept in this browser: %s: leaving says it is not saved, and whether a copy stays',async(why,copy)=>{
+  const drawn:{now?:NativeCraftHostStatus}={},ref:{current:null|(()=>Promise<NativeLeaveOutcome>)}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref} onStatus={status=>{drawn.now=status}} />);await ready();await acquire()
+  if(!copy)journal.persist.mockRejectedValue(Object.assign(new Error('refused'),{name:'QuotaExceededError'}))
+  client.save.mockRejectedValue(new NativeSaveError(why))
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  act(()=>portOptions.at(-1)!.onSaveRequest({documentId:'doc',editorRevision:'typing'}))
+  await waitFor(()=>expect(drawn.now?.phase).toBe('draft'))
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(outcome).toEqual({state:'unsaved',reason:'local-only'})
+  expect(client.save).toHaveBeenCalled()
+  expect(Boolean(drawn.now?.notKept||drawn.now?.noCopy)).toBe(!copy)
+  expect(releases()).toHaveLength(0)
+ },10000)
+ it('a save confirmed only after the person was asked: never called unsaved before, and the next leave goes',async()=>{
+  const ref:{current:null|NativeLeave<boolean>}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled prepareLeaveRef={ref} />);await ready();await acquire()
+  client.save.mockRejectedValueOnce(new Error('network'));client.reconcile.mockRejectedValue(new Error('network'))
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  const editor=ref.current!
+  let left:boolean|undefined
+  await act(async()=>{left=await editor()})
+  expect(left).toBe(false)
+  // Whatever the page drew last, the question says that it may still finish.
+  expect(saveUnknown(editor,left,{ready:true,dirty:true,phase:'dirty'} as NativeCraftHostStatus)).toBe(true)
+  client.reconcile.mockImplementation(async(r:NativeSaveRequest)=>({...r,bytes:undefined,version:'2',durability:'node',issuedBy:'crewship',phase:'committed',candidateHash:r.contentHash}))
+  act(()=>{window.dispatchEvent(new Event('online'))})
+  await waitFor(()=>expect(editor.savePhase!()).toBe('saved'),{timeout:5000})
+  expect(client.save).toHaveBeenCalledOnce()
+  await act(async()=>{left=await editor()})
+  expect(left).toBe(true)
+ },15000)
  it('leaving during an acquire waits for it, then saves and releases',async()=>{
   const {ref}=mountWithOutcome();await ready()
   const granted=deferred<unknown>()

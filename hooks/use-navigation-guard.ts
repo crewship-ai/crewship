@@ -140,6 +140,24 @@ export function interceptableHref(event: MouseEvent): string | null {
   return url.pathname + url.search + url.hash
 }
 
+type Router = ReturnType<typeof useRouter>
+
+// One listener for the page, however many surfaces registered: with one each, a click both agreed to was asked about twice.
+const armed = new Set<{ router: Router }>()
+
+function onLinkClick(event: MouseEvent): void {
+  const href = interceptableHref(event)
+  if (href === null) return
+  const router = Array.from(armed).at(-1)?.router
+  if (!router) return
+  // The listener is on capture so the decision happens before Next's own
+  // handler starts the navigation; `stopPropagation` is what keeps it
+  // from starting at all when a guard refuses.
+  if (navigationAllowed(() => router.push(href))) return
+  event.preventDefault()
+  event.stopPropagation()
+}
+
 /**
  * Register for the lifetime of a component, and while registered, put the same
  * question in front of every in-app link.
@@ -148,20 +166,13 @@ export function useNavigationGuard(guard: NavigationGuard, enabled: boolean): vo
   const router = useRouter()
   useEffect(() => {
     if (!enabled) return
-    const unregister = registerNavigationGuard(guard)
-    const onClick = (event: MouseEvent) => {
-      const href = interceptableHref(event)
-      if (href === null) return
-      // The listener is on capture so the decision happens before Next's own
-      // handler starts the navigation; `stopPropagation` is what keeps it
-      // from starting at all when a guard refuses.
-      if (navigationAllowed(() => router.push(href))) return
-      event.preventDefault()
-      event.stopPropagation()
-    }
-    document.addEventListener("click", onClick, true)
+    const unregister = registerNavigationGuard(guard), entry = { router }
+    armed.add(entry)
+    // Adding the same function again changes nothing.
+    document.addEventListener("click", onLinkClick, true)
     return () => {
-      document.removeEventListener("click", onClick, true)
+      armed.delete(entry)
+      if (armed.size === 0) document.removeEventListener("click", onLinkClick, true)
       unregister()
     }
   }, [guard, enabled, router])

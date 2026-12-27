@@ -82,6 +82,10 @@ export function sheetPanelFor(panel: SheetPanelValue | null, app: ChatCraftApp |
   return panel.realtimeFiles === true && panel.chatId === chatId ? panel : null
 }
 
+const ONLY_HERE = "Some changes are only in this browser. The document stays open."
+/** The same when the browser refused a copy too: nothing brings the changes back once the editor is gone. */
+const NOWHERE_ELSE = "Not saved, and this browser has no copy of your last changes. Leaving loses them. The document stays open."
+
 /**
  * A chat file clicked in the chat's Files (owner decision 2026-12-16): it opens
  * in its Craft application, as the chat's own document — Sheet for a workbook,
@@ -272,7 +276,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     setKept(outcome.reason === "save-unconfirmed" ? "Your last changes are not confirmed as saved. The document stays open."
       : outcome.reason === "save-refused" ? "Not saved: the editor can’t save your last change, as its notice says. Leaving loses it. The document stays open."
       : outcome.reason === "not-saved-in-app" ? `Your changes are not saved yet. Save in ${app.label} to keep them, or leave without saving. The document stays open.`
-      : "Some changes are only in this browser. The document stays open.")
+      : ONLY_HERE)
     if (await confirmLeaveUnsavedSheet(what, unknown)) { setKept(null); finish() } else { stays(); onStayed?.(); keepTyping(leaveRef.current?.focusEditor) }
   }
   // Nobody asked for this move, so it never asks and never costs anything: a workbook with unsaved changes, or one the
@@ -363,7 +367,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     </header>
     {message && <p role="alert" className="border-b px-3 py-2 text-xs text-muted-foreground">{message}</p>}
     {kept && <div role="status" data-testid="chat-attachment-kept" className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground">
-      <span className="min-w-0 flex-1">{kept}</span>
+      <span className="min-w-0 flex-1">{kept === ONLY_HERE && (status?.notKept || status?.noCopy) ? NOWHERE_ELSE : kept}</span>
       <Button type="button" size="xs" variant="outline" disabled={leaving} onClick={() => void back()} className="coarse:min-h-[44px]">Try again</Button>
     </div>}
     {readerShown && pageId && <div role="group" aria-label="Document activity" className={coverNotice ? "min-h-7 shrink-0 px-3 py-1" : "h-7 shrink-0 truncate px-3 py-1"}>

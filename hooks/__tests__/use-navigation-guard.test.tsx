@@ -267,6 +267,57 @@ describe("two surfaces with unsaved work", () => {
     } finally { off.forEach(end => end()); listener?.unmount() }
   })
 
+  // Every surface brings its own hook, so there is more than one of them on the page.
+  describe("each with its own hook", () => {
+    const arm = (guard: NavigationGuard) => renderHook(() => useNavigationGuard(guard, true))
+
+    it("asks each once when both agree at once", () => {
+      const guards = [vi.fn(() => true), vi.fn(() => true)], hooks = guards.map(arm)
+      try {
+        expect(clickLink({ href: "/routines" }).event.defaultPrevented).toBe(false)
+        for (const guard of guards) expect(guard).toHaveBeenCalledOnce()
+        expect(push).not.toHaveBeenCalled()
+      } finally { hooks.forEach(hook => hook.unmount()) }
+    })
+
+    it.each([0, 1])("asks each once and goes once when %i has to save first", waits => {
+      const slow = surface(), quick = vi.fn(() => true)
+      const hooks = (waits === 0 ? [slow.guard, quick] : [quick, slow.guard]).map(arm)
+      try {
+        expect(clickLink({ href: "/routines" }).event.defaultPrevented).toBe(true)
+        expect(push).not.toHaveBeenCalled()
+        slow.leave()
+        expect(push).toHaveBeenCalledOnce()
+        expect(slow.guard).toHaveBeenCalledOnce()
+        expect(quick).toHaveBeenCalledOnce()
+      } finally { hooks.forEach(hook => hook.unmount()) }
+    })
+
+    it("asks each once and goes once when both have to save first", () => {
+      const first = surface(), second = surface(), hooks = [first.guard, second.guard].map(arm)
+      try {
+        expect(clickLink({ href: "/routines" }).event.defaultPrevented).toBe(true)
+        first.leave()
+        expect(push).not.toHaveBeenCalled()
+        second.leave()
+        expect(push).toHaveBeenCalledExactlyOnceWith("/routines")
+        expect(first.guard).toHaveBeenCalledOnce()
+        expect(second.guard).toHaveBeenCalledOnce()
+      } finally { hooks.forEach(hook => hook.unmount()) }
+    })
+
+    it.each([0, 1])("still asks the other once %i is gone", gone => {
+      const guards = [vi.fn(() => false), vi.fn(() => false)], hooks = guards.map(arm)
+      try {
+        hooks[gone].unmount()
+        expect(clickLink({ href: "/routines" }).event.defaultPrevented).toBe(true)
+        expect(guards[gone]).not.toHaveBeenCalled()
+        expect(guards[1 - gone]).toHaveBeenCalledOnce()
+      } finally { hooks.forEach(hook => hook.unmount()) }
+      expect(clickLink({ href: "/routines" }).event.defaultPrevented).toBe(false)
+    })
+  })
+
   it.each([0, 1])("goes nowhere when one of them stays (%i)", stays => {
     const { first, second, off } = setup()
     try {

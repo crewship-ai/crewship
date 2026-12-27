@@ -231,6 +231,22 @@ describe("the back arrow of a chat-opened Craft document", () => {
     expect(m.confirm).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ["with a copy in this browser", {}, "Some changes are only in this browser."],
+    ["refused a copy too", { notKept: true }, "this browser has no copy of your last changes. Leaving loses them."],
+    ["has no room for a copy", { noCopy: true }, "this browser has no copy of your last changes. Leaving loses them."],
+  ])("says where a change the server refused still is: %s", async (_, copy, text) => {
+    m.leave.mockResolvedValue({ state: "unsaved", reason: "local-only" })
+    m.confirm.mockResolvedValue(false)
+    const onClose = await opened()
+    act(() => m.status?.({ ...editing, phase: "draft", dirty: true, ...copy }))
+    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+    await waitFor(() => expect(screen.getByTestId("chat-attachment-kept")).toHaveTextContent(text))
+    if (Object.keys(copy).length) expect(screen.getByTestId("chat-attachment-kept")).not.toHaveTextContent("only in this browser")
+    expect(m.confirm).toHaveBeenLastCalledWith("Sheet", false)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it("never closes on a failed leave because the last status looked clean", async () => {
     m.leave.mockResolvedValue({ state: "unsaved", reason: "save-unconfirmed" })
     m.confirm.mockResolvedValue(false)

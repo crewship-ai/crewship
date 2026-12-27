@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "@/lib/toast"
-import type { NativeCraftHostStatus } from "./native-craft-editor-host"
+import type { NativeCraftHostStatus, NativeLeave } from "./native-craft-editor-host"
 
 /** A key pressed just before leaving reaches the page as a message of the editor's frame, a moment later. */
 export const REPORT_MS = 50
@@ -42,13 +42,15 @@ export const stillLeaving = (editor: object | null | undefined) => Boolean(edito
 /**
  * Whether nobody knows how the last save ends, so the question must not call the changes unsaved. The one place that
  * decides it. `answer` is what `askEditorToLeave` said, `undefined` where the editor was not asked. A reason the editor
- * gave settles it; without one an attempt that is still under way does, and what the editor last said of its save.
+ * gave settles it; without one an attempt that is still under way does, and how its save stands: asked of the editor
+ * itself where it can say, since `status` is only what was drawn last and a save refused just now is still "saving" there.
  */
 export function saveUnknown(editor: object | null | undefined, answer: unknown, status: Status): boolean {
   if (answer === "late") return true
   const said = answer as { state?: unknown; reason?: unknown } | null | undefined
   if (said?.state === "unsaved") return said.reason === "save-unconfirmed"
-  return stillLeaving(editor) || status?.phase === "saving" || status?.phase === "uncertain"
+  const phase = (editor as NativeLeave<unknown> | null | undefined)?.savePhase?.() ?? status?.phase
+  return stillLeaving(editor) || phase === "saving" || phase === "uncertain"
 }
 
 const wait = (ms: number) => new Promise<"late">(resolve => setTimeout(() => resolve("late"), ms))
