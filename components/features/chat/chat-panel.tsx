@@ -1868,7 +1868,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         // A save that never ends keeps nobody in: they are asked, and go on typing when they stay.
         const answer = prepare ? await askEditorToLeave(prepare, () => sheetStatusNow.current, saved => !saved, prepare, mine.dropped.signal) : undefined
         if (!current()) return over()
-        const leave = answer === true || answer === "kept" || await confirmLeaveUnsavedSheet("Sheet", saveUnknown(prepare, answer, sheetStatusNow.current))
+        const leave = answer === true || answer === "kept" || await confirmLeaveUnsavedSheet("Sheet", saveUnknown(prepare, answer, sheetStatusNow.current), mine.dropped.signal)
         if (!current()) return over()
         if (leave) mine.show()
         else keepTyping(prepare?.focusEditor)

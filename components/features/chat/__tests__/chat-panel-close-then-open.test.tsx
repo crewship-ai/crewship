@@ -42,8 +42,10 @@ vi.mock("../v5/v5-chat-panel-surface", async () => {
 vi.mock("../v5/panel/v5-right-panel", () => ({ V5RightPanel: ({ openDocument }: { openDocument?: { content?: ReactNode } | null }) => <div data-v5-document-host="">{openDocument?.content}</div> }))
 vi.mock("../v5/panel/use-panel-layout", () => ({ useV5PanelLayout: () => "desktop" }))
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ gridcraftWorkbook: true, wordcraftNative: true }) }))
-vi.mock("@/lib/crew-files/chat-document", async original => ({ ...await original<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: async () => ({ pageId: "sheet_3" }) }))
+vi.mock("@/lib/crew-files/chat-document", async original => ({ ...await original<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: async () => { await lookup.wait; return { pageId: "sheet_3" } } }))
 vi.mock("@/components/features/crew-files/readable-document", () => ({ hasReadableView: () => false }))
+/** The server still looks up the page of a chat file. */
+const lookup = vi.hoisted(() => ({ wait: undefined as Promise<void> | undefined }))
 const confirmLeave = vi.hoisted(() => vi.fn())
 vi.mock("../artifact-context/sheet/confirm-unsaved-sheet", async original => ({ ...await original<typeof import("../artifact-context/sheet/confirm-unsaved-sheet")>(), confirmLeaveUnsavedSheet: confirmLeave }))
 
@@ -75,6 +77,7 @@ vi.mock("@/components/features/artifacts-library/native-editor", async () => {
     <Editor {...props} leaveRef={guard.leaveRef} onStatus={status => { guard.onStatus(status as never); props.onStatus?.(status) }} />}</DocumentLeaveGuard> }
 })
 
+import { ConfirmHost } from "@/components/ui/confirm-host"
 import { navigationAllowed, registerNavigationGuard } from "@/hooks/use-navigation-guard"
 import { useDrawerStore } from "@/stores/drawer-store"
 import { useV5PanelMemory } from "../v5/panel/panel-store"
@@ -84,7 +87,7 @@ import { installMemoryStorage } from "../artifact-context/sheet/__tests__/memory
 installMemoryStorage()
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } })
 beforeEach(() => {
-  editors.made = 0; editors.leaves.length = 0
+  editors.made = 0; editors.leaves.length = 0; lookup.wait = undefined
   confirmLeave.mockReset().mockResolvedValue(false)
   useV5PanelMemory.setState({ sessions: {} })
   useDrawerStore.setState({ open: true, activeTab: "artifacts" })
@@ -242,5 +245,81 @@ describe("the panel is closed while a chat file waits for the document before it
     expect(waiting()).toBeNull(); expect(screen.queryByText("Opening…")).toBeNull(); expect(shown()).toEqual(["sheet_1"]); expect(open()).toBe(false)
     await finish(late)
     expect(waiting()).toBeNull(); expect(shown(), "the file does not open by itself").toEqual(left)
+  })
+  const close = () => act(() => useDrawerStore.getState().setOpen(false))
+  const refused: Outcome = { state: "unsaved", reason: "local-only" }
+  it.each([["saved", { state: "released" }], ["refused", refused]] as [string, Outcome][])("a Word document opened right after stays, over the same Sheet, when the wait ends (%s)", async (_, late) => {
+    await switching("Sheet")
+    const before = instance()
+    close()
+    press("Word")
+    await waitFor(() => expect(shown()).toEqual(["word_1", "sheet_1"]))
+    await finish(late)
+    expect(shown()).toEqual(["word_1", "sheet_1"]); expect(waiting()).toBeNull(); expect(open()).toBe(true)
+    expect(screen.getAllByTestId("editor")[1].dataset.instance, "the Sheet kept its editor").toBe(before)
+    expect(confirmLeave).not.toHaveBeenCalled()
+  })
+  it.each([["saved", { state: "released" }, false, "sheet_2"], ["refused, the person stays", refused, false, "sheet_1"], ["refused, the person leaves", refused, true, "sheet_2"]] as [string, Outcome, boolean, string][])("another Sheet opened right after takes the place only with a save or a yes (%s)", async (_, late, leaves, left) => {
+    await switching("Sheet")
+    confirmLeave.mockResolvedValue(leaves)
+    close()
+    press("other Sheet")
+    await settle()
+    expect(shown()).toEqual(["sheet_1"])
+    await finish(late)
+    await waitFor(() => expect(shown()).toEqual([left]))
+    expect(waiting()).toBeNull()
+    expect(confirmLeave).toHaveBeenCalledTimes(late === refused ? 1 : 0)
+  })
+  it.each([["yes", true], ["no", false]])("closed under the question, a late %s opens nothing", async (_, answer) => {
+    let say!: (leaves: boolean) => void
+    confirmLeave.mockReturnValue(new Promise<boolean>(resolve => { say = resolve }))
+    await switching("Sheet")
+    await finish(refused)
+    expect(confirmLeave).toHaveBeenCalledOnce()
+    close()
+    await act(async () => say(answer))
+    await settle()
+    expect(shown()).toEqual(["sheet_1"]); expect(waiting()).toBeNull(); expect(open()).toBe(false)
+  })
+  it("closed under the question, the question goes with it", async () => {
+    const real = await vi.importActual<typeof import("../artifact-context/sheet/confirm-unsaved-sheet")>("../artifact-context/sheet/confirm-unsaved-sheet")
+    confirmLeave.mockImplementation(real.confirmLeaveUnsavedSheet)
+    render(<ConfirmHost />)
+    await switching("Sheet")
+    await finish(refused)
+    expect(await screen.findByRole("alertdialog", { name: "Leave this Sheet?" })).toBeTruthy()
+    close()
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    await settle()
+    expect(shown()).toEqual(["sheet_1"]); expect(waiting()).toBeNull(); expect(open()).toBe(false)
+  })
+  it("the Sheet opened again from the chat opens the panel", async () => {
+    await switching("Sheet")
+    const before = instance()
+    close()
+    await finish(refused)
+    expect(open()).toBe(false)
+    press("Sheet")
+    await waitFor(() => expect(open()).toBe(true))
+    expect(shown()).toEqual(["sheet_1"]); expect(instance(), "the same editor").toBe(before); expect(waiting()).toBeNull()
+    expect(editors.leaves, "nothing is left, so nothing is asked").toHaveLength(1)
+  })
+  it("closed before the file was found, only the Sheet is asked about, and it stays without a yes", async () => {
+    let found!: () => void
+    lookup.wait = new Promise(resolve => { found = resolve })
+    render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+    await screen.findByText("Open Sheet")
+    press("Sheet")
+    await waitFor(() => expect(shown()).toEqual(["sheet_1"]))
+    await settle()
+    press("chat Sheet")
+    await settle()
+    close()
+    await act(async () => found())
+    await waitFor(() => expect(editors.leaves.map(leave => leave.page)).toEqual(["sheet_1"]))
+    await finish(refused)
+    expect(confirmLeave).toHaveBeenCalledOnce()
+    expect(shown(), "the file does not take the panel").toEqual(["sheet_1"]); expect(waiting()).toBeNull()
   })
 })

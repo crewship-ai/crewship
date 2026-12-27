@@ -11,12 +11,13 @@ import { keptVersionText, type VersionHistoryState } from "@/lib/mooring/version
  * the Sheet stays open: nothing is lost, and no native dialog is used.
  * Resolves true only on a clear yes.
  */
-export function confirmLeaveUnsavedSheet(what = "Sheet", unconfirmed = false): Promise<boolean> {
+export function confirmLeaveUnsavedSheet(what = "Sheet", unconfirmed = false, signal?: AbortSignal): Promise<boolean> {
   if (confirmHostMounted()) {
     return askConfirm({
       title: `Leave this ${what}?`,
       description: unconfirmed ? "We couldn't confirm the save. It may still finish." : "It has changes that are not saved yet.",
       consequences: [{ tone: "lost", text: unconfirmed ? "If you leave now, you may lose changes." : "Changes not saved yet are lost if you leave now." }],
+      signal,
       confirmLabel: unconfirmed ? "Leave anyway" : "Leave without saving",
       cancelLabel: "Keep editing",
       destructive: true,
