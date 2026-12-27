@@ -171,7 +171,7 @@ beforeEach(()=>{
  m.capture.mockResolvedValue({local:[],artifacts:[],documents:[]});m.purge.mockResolvedValue(undefined)
  m.port.mockImplementation((o:NativeEditorPortOptions)=>{options.push(o);queueMicrotask(()=>o.onReady?.('qualified'));return {loaded:vi.fn(),handleWindowMessage:vi.fn(),bootstrap:vi.fn().mockResolvedValue({bytes:encoder.encode('{"body":[1]}'),editorRevision:'initial',documentId:'doc'}),snapshot:vi.fn().mockResolvedValue({bytes:encoder.encode('{"body":[1]}'),editorRevision:'typed',documentId:'doc'}),validate:vi.fn().mockResolvedValue(undefined),ack:vi.fn().mockResolvedValue(true),saveFailed:vi.fn(),setReadOnly:vi.fn(async(v:boolean)=>v),close:vi.fn()}})
 })
-afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();delete (window.navigator as {onLine?:boolean}).onLine})
+afterEach(()=>{cleanup();fireEvent.pointerDown(document.body);vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();delete (window.navigator as {onLine?:boolean}).onLine})
 
 describe('after a reload, in View only',()=>{
  it('does not take a copy kept from earlier for the latest changes when reading is taken away',async()=>{
@@ -966,5 +966,39 @@ describe('the keyboard of a Word document through a lost network',()=>{
    server.stall.delete('document');act(()=>{document.dispatchEvent(new Event('visibilitychange'))});await settle(contentVisible)
    expect(contentVisible()).toBe(true);expect(escapes()).toBe(true)
   }finally{field.remove()}
+ })
+})
+// The question lies over the document until it has faded out: a press on the document reaches only the page by then.
+describe('going on in Word right after Keep editing',()=>{
+ const LOST='What you typed while editing was paused was not entered.',told=()=>screen.queryAllByText(LOST).length
+ /** Pressed Back, the save failed, and the question was answered with Keep editing. The question holds the keyboard for `fades` ms more. */
+ async function stayed(fades:number){
+  render(<DocumentLeaveGuard>{guard=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={guard.leaveRef} onStatus={guard.onStatus}/>}</DocumentLeaveGuard>)
+  await advance(50);server.push('lease',mineLease());await advance(50)
+  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
+  await settle(()=>contentVisible()&&server.count('action')>0&&!screen.queryByRole('button',{name:/^(Take over editing|Edit)$/}))
+  server.posts=503;act(()=>options.at(-1)!.onChanged('typed','doc'));await advance(200)
+  vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockReturnValue({left:0,top:0,right:500,bottom:500,width:500,height:500,x:0,y:0,toJSON:()=>({})} as DOMRect)
+  m.confirmLeave.mockResolvedValue(false)
+  let fading=true
+  const focus=HTMLElement.prototype.focus
+  vi.spyOn(HTMLElement.prototype,'focus').mockImplementation(function(this:HTMLElement,options){if(!(fading&&this instanceof HTMLIFrameElement))focus.call(this,options)})
+  act(()=>{navigationAllowed(vi.fn())})
+  for(let i=0;i<600&&!m.confirmLeave.mock.calls.length;i++)await advance(250)
+  expect(m.confirmLeave).toHaveBeenCalledOnce()
+  act(()=>{(document.activeElement as HTMLElement).blur()})
+  setTimeout(()=>{fading=false},fades)
+ }
+ const press=(clientX:number)=>act(()=>{fireEvent.pointerDown(document.documentElement,{clientX,clientY:100})})
+ afterEach(()=>{vi.restoreAllMocks()})
+ it.each([0,800,3_000])('a press on it brings the keyboard, and what was typed before is told of once (%s ms)',async fades=>{
+  await stayed(fades);press(100)
+  if(fades){act(()=>{fireEvent.keyDown(document.activeElement!,{key:'x'})});expect(told()).toBe(0)}
+  await advance(fades+100);expect(document.activeElement).toBe(frame())
+  await advance(700);expect(told()).toBe(fades?1:0)
+ })
+ it('a press in the chat leaves the keyboard there',async()=>{
+  await stayed(800);press(900);await advance(2_000)
+  expect(document.activeElement).not.toBe(frame());expect(told()).toBe(0)
  })
 })

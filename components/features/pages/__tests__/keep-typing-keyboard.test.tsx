@@ -1,7 +1,7 @@
 // After Keep editing the document may be locked for a moment yet. The keyboard waits for it instead of going back to the
 // link that led to the question, where Enter would press it again.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { ConfirmHost, askConfirm } from "@/components/ui/confirm-host"
 import { BACK_TO_TYPING_MS, keepTyping, type EditorFocus } from "../ask-editor-to-leave"
 
@@ -16,21 +16,25 @@ const focusEditor = (): EditorFocus => {
 }
 const later = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 
+const missed = vi.fn()
+/** What the editor says of a press: its own place on the page is the left half. */
+const keyboard = Object.assign(() => focusEditor(), { meant: (press: MouseEvent) => press.clientX < 500, missed })
+
 /** The link was pressed, the question asked, and answered with Keep editing. */
-async function keepsEditing() {
+async function keepsEditing(gone = 150, into: () => EditorFocus = focusEditor) {
   render(<><a href="/artifacts">Artifacts</a><textarea aria-label="Document" /><ConfirmHost /></>)
   link().focus()
-  act(() => { void askConfirm({ title: "Leave?", confirmLabel: "Leave anyway", cancelLabel: "Keep editing" }).then(ok => { if (!ok) keepTyping(focusEditor) }) })
+  act(() => { void askConfirm({ title: "Leave?", confirmLabel: "Leave anyway", cancelLabel: "Keep editing" }).then(ok => { if (!ok) keepTyping(into) }) })
   await later(20)
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Keep editing" })) })
-  await later(150)
-  expect(screen.queryByRole("alertdialog")).toBeNull()
+  await later(gone)
+  if (gone) expect(screen.queryByRole("alertdialog")).toBeNull()
 }
 
 // One clock for all of them, as in a page: the pause between two questions counts from the last answer.
 beforeAll(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance", "Date"] }) })
 afterAll(() => { vi.useRealTimers() })
-beforeEach(() => { locked = true })
+beforeEach(() => { locked = true; missed.mockClear() })
 afterEach(async () => { await later(BACK_TO_TYPING_MS + 1_000); cleanup() })
 
 it("is not on the link while the document is locked, and in the document as soon as it is not", async () => {
@@ -105,4 +109,71 @@ it("another question still gives it back to where it was", async () => {
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "No" })) })
   await later(150)
   expect(link()).toHaveFocus()
+})
+
+// The question takes about 200 ms to fade out and takes every press until then: one on the document reaches the page.
+describe("pressing and typing right after Keep editing", () => {
+  const at = { document: 100, chat: 900 }
+  /** The page under a question that fades out can't be hit, only what lies over it or the page itself. */
+  const press = (clientX: number) => act(() => { fireEvent.pointerDown(document.documentElement, { clientX, clientY: 100 }) })
+  const type = (key = "x", target: Element = document.body) => fireEvent.keyDown(target, { key })
+
+  it.each([[0, 0], [0, 800], [0, 3_000], [150, 0], [800, 0], [800, 3_000]])("a press on the document %s ms later keeps the keyboard coming, unlocked after %s ms more", async (pressed, unlocked) => {
+    await keepsEditing(0, keyboard)
+    await later(pressed); press(at.document)
+    await later(unlocked); locked = false
+    await later(60)
+    expect(field()).toHaveFocus()
+  })
+  it("a press on the fading question over the document counts as one on the document", async () => {
+    await keepsEditing(150, keyboard)
+    const fading = document.body.appendChild(document.createElement("div")); fading.dataset.slot = "alert-dialog-overlay"
+    try { fireEvent.pointerDown(fading, { clientX: at.document, clientY: 100 }) } finally { fading.remove() }
+    locked = false; await later(60)
+    expect(field()).toHaveFocus()
+  })
+  it("a press elsewhere ends it", async () => {
+    await keepsEditing(150, keyboard)
+    press(at.chat); locked = false; await later(1_000)
+    expect(field()).not.toHaveFocus()
+  })
+  it("Enter on the page is meant for the document too", async () => {
+    await keepsEditing(150, keyboard)
+    type("Enter"); locked = false; await later(600)
+    expect(field()).toHaveFocus(); expect(missed).toHaveBeenCalledOnce()
+  })
+  it.each([0, 800, 3_000])("tells once of what was typed before the document took keys (%s ms)", async wait => {
+    await keepsEditing(150, keyboard)
+    // It reaches neither a shortcut of the page nor the document.
+    const shortcut = vi.fn(); document.addEventListener("keydown", shortcut)
+    try {
+      expect(type("a")).toBe(false); await later(wait); type("b")
+      expect(shortcut).not.toHaveBeenCalled()
+      locked = false; await later(800)
+    } finally { document.removeEventListener("keydown", shortcut) }
+    expect(field()).toHaveFocus(); expect(field()).toHaveValue("")
+    expect(missed).toHaveBeenCalledOnce()
+    await later(2_000); expect(missed).toHaveBeenCalledOnce()
+  })
+  it("stops waiting, and tells of what was typed, once the edit access will not come back", async () => {
+    let gone = false
+    await keepsEditing(150, Object.assign((): EditorFocus => gone ? "gone" : "locked", { missed }))
+    type("a"); gone = true; await later(40)
+    expect(missed).toHaveBeenCalledOnce()
+    expect(type("b")).toBe(true)
+  })
+  it("tells of it also when the person goes elsewhere before the document took keys", async () => {
+    await keepsEditing(150, keyboard)
+    type("a"); press(at.chat)
+    expect(missed).toHaveBeenCalledOnce()
+  })
+  it("says nothing of typing into the chat, of a shortcut, or when nobody typed", async () => {
+    await keepsEditing(150, keyboard)
+    const chat = document.body.appendChild(document.createElement("textarea"))
+    try {
+      expect(fireEvent.keyDown(document.body, { key: "k", metaKey: true })).toBe(true)
+      chat.focus(); type("a", chat); locked = false; await later(1_000)
+      expect(chat).toHaveFocus(); expect(missed).not.toHaveBeenCalled()
+    } finally { chat.remove() }
+  })
 })

@@ -120,37 +120,65 @@ export async function askEditorToLeave<T>(leave: (kept: () => void, staying: Abo
 }
 
 /** How long the editor may take to give the edit access back before the keyboard stays where it is. */
-export const BACK_TO_TYPING_MS = 3_000
-/** Where the keyboard is after it was put into the document. "locked": the document can't be typed in now, or isn't seen. */
-export type EditorFocus = "document" | "elsewhere" | "locked"
+export const BACK_TO_TYPING_MS = 25_000
+/** Where the keyboard is after it was put into the document. "locked": the document can't be typed in now, or isn't seen.
+ * "gone": nor will it be until the person asks for it again. */
+export type EditorFocus = "document" | "elsewhere" | "locked" | "gone"
 const TEXT_FIELD = "input, textarea, select, [contenteditable]:not([contenteditable='false'])"
 const NOT_YET = "You can’t type yet. Getting your edit access back…"
 
+/** Puts the keyboard into the document, and tells where it is then. */
+export type FocusEditor = (() => EditorFocus) & {
+  /** Whether a press that reached the page was on the document, which was locked or still under the closing question. */
+  meant?: (press: MouseEvent) => boolean
+  /** Something was typed before the document took it: the editor says so. */
+  missed?: () => void
+}
+
 /** The same way back to the document, taken only while that is in sight: never into one that something covers. */
-export const whileInSight = (focusEditor: (() => EditorFocus) | undefined, inSight: () => boolean): (() => EditorFocus) | undefined =>
-  focusEditor && (() => inSight() ? focusEditor() : "elsewhere")
+export const whileInSight = (focusEditor: FocusEditor | undefined, inSight: () => boolean): FocusEditor | undefined =>
+  focusEditor && Object.assign(() => inSight() ? focusEditor() : "elsewhere" as const, {
+    meant: (press: MouseEvent) => inSight() && Boolean(focusEditor.meant?.(press)), missed: focusEditor.missed,
+  })
+
+/** A key that would have changed the document. */
+const types = (event: KeyboardEvent) => !event.ctrlKey && !event.metaKey && !event.altKey && (event.key.length === 1 || event.key === "Enter" || event.key === "Backspace" || event.key === "Delete")
+/** Nothing of the page has the keyboard, or only the question that is fading out. */
+const nobodys = (at: EventTarget | null) => at instanceof Element && (at.matches("html, body, [data-craft-surface]") || at.closest("[role=alertdialog]") !== null)
 
 /**
  * The person chose to keep editing: once the document can be typed in, the next key belongs to it, not to the link or
  * button they were about to leave with. The question holds the focus until it is gone, and the editor may still be
  * getting its edit access back, so this goes on until the document has kept the keyboard for a moment. A wait is said.
- * Whatever the person presses or picks meanwhile comes first, and a page that was put away is left as it is: its
+ * A press on the document meanwhile asks for the same. The question lies over it until it has faded out, so the press
+ * reaches only the page. What is typed until then is not entered later, and the person is told once.
+ * Whatever else the person presses or picks meanwhile comes first, and a page that was put away is left as it is: its
  * timers stop, and what the person returns to is not theirs to type in before the access is checked again.
  */
-export function keepTyping(focusEditor: (() => EditorFocus) | undefined): void {
+export function keepTyping(focusEditor: FocusEditor | undefined): void {
   if (!focusEditor) return
   // The clock, not a count of ticks: a paused page's ticks come late.
   const began = performance.now(), release = claimKeyboard(), before = document.activeElement
   let own: Element | null = null
-  let since: number | undefined, shown: string | number | undefined
+  let since: number | undefined, shown: string | number | undefined, lost = false
   const stop = (giveBack = false) => {
     clearInterval(timer); release(giveBack)
     if (shown !== undefined) toast.dismiss(shown)
-    document.removeEventListener("pointerdown", pressed, true); document.removeEventListener("keydown", moves, true); document.removeEventListener("visibilitychange", away)
+    document.removeEventListener("pointerdown", pressed, true); window.removeEventListener("keydown", moves, true); document.removeEventListener("visibilitychange", away)
+    if (lost) focusEditor.missed?.()
   }
-  const pressed = () => stop()
+  const pressed = (event: MouseEvent) => { if (!focusEditor.meant?.(event)) stop() }
   // Tab goes on from where the person was.
-  const moves = (event: KeyboardEvent) => { if (event.key === "Tab" || event.key === "Enter" || event.key === "Escape") stop(event.key === "Tab") }
+  const moves = (event: KeyboardEvent) => {
+    // The editor itself took note of it.
+    if (event.defaultPrevented) return
+    if (types(event) && nobodys(event.target)) {
+      // The key that answered the question, held down, is no typing.
+      if (!event.repeat) lost = true
+      event.preventDefault(); event.stopPropagation(); return
+    }
+    if (event.key === "Tab" || event.key === "Enter" || event.key === "Escape") stop(event.key === "Tab")
+  }
   const away = () => { if (document.visibilityState !== "visible") stop() }
   const attempt = () => {
     const now = performance.now()
@@ -159,6 +187,7 @@ export function keepTyping(focusEditor: (() => EditorFocus) | undefined): void {
     const at = document.activeElement
     if (at !== before && at !== own && at?.matches(TEXT_FIELD)) { stop(); return }
     const focus = focusEditor()
+    if (focus === "gone") { stop(); return }
     if (focus === "document") own = document.activeElement
     if (focus !== "locked" && shown !== undefined) { toast.dismiss(shown); shown = undefined }
     if (focus === "locked" && shown === undefined && now - began >= NOTICE_MS.changed) shown = toast.loading(NOT_YET)
@@ -167,7 +196,7 @@ export function keepTyping(focusEditor: (() => EditorFocus) | undefined): void {
   }
   const timer = setInterval(attempt, STEP_MS)
   document.addEventListener("pointerdown", pressed, true)
-  document.addEventListener("keydown", moves, true)
+  window.addEventListener("keydown", moves, true)
   document.addEventListener("visibilitychange", away)
   attempt()
 }

@@ -3113,7 +3113,8 @@ describe('leaving the editor gives the lease back only after a confirmed save',(
  it('puts the keyboard into the document after a refused leave, but never into one that is locked',async()=>{
   const {ref}=mountWithLeave() as unknown as {ref:{current:null|NativeLeave<boolean>}};await ready()
   const frame=document.querySelector('iframe')!
-  expect(ref.current!.focusEditor!()).toBe('locked')
+  // Only read, and nobody asked to edit it: there is nothing to wait for either.
+  expect(ref.current!.focusEditor!()).toBe('gone')
   expect(document.activeElement).not.toBe(frame)
   await acquire()
   client.save.mockRejectedValue(new NativeSaveError('conflict'))

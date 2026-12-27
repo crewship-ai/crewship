@@ -26,7 +26,7 @@ import {apiFetch} from "@/lib/api-fetch"
 import {NativeCraftAgentStart} from "./native-craft-agent-start"
 import {NativeCraftAgentTaskStatus} from "./native-craft-agent-task-status"
 import {useLeaveGuard} from "@/lib/editor-lifecycle/use-leave-guard"
-import {ACCESS_REMOVED,OFFLINE_PAUSED,OFFLINE_PAUSED_KEPT,RECONNECTING,TYPING_PAUSED,type EditorFocus} from "./ask-editor-to-leave"
+import {ACCESS_REMOVED,OFFLINE_PAUSED,OFFLINE_PAUSED_KEPT,RECONNECTING,TYPING_PAUSED,type FocusEditor} from "./ask-editor-to-leave"
 import {transferProof} from "@/lib/mooring/transfer-proof"
 import {createNativeDocumentClient,LegacyWorkbookError,NativeMetadataTransportError,WordProfileUnavailableError,type NativeDocumentClient,type NativeDocumentSnapshot,type NativeExport,type NativeProposal,type SheetReadOnlyReason} from "@/lib/mooring/native-document-client"
 import {createNativeEditorPort,type NativeEditorPort} from "@/lib/mooring/native-editor-port"
@@ -363,7 +363,7 @@ function offlineFor(offline:'kept'|'clean'|undefined,networkDown:boolean,editing
 /** `staying` is aborted once leaving was given up on: the routine then changes nothing more and the person goes on editing. */
 export type NativeLeave<T=NativeLeaveOutcome>=((kept?:()=>void,staying?:AbortSignal)=>Promise<T>)&{
  /** Puts the keyboard into the document, unless it can't be typed in or seen now. */
- focusEditor?:()=>EditorFocus
+ focusEditor?:FocusEditor
  /** How the last save stands right now. The status the page got may be one drawing older than the answer to leaving. */
  savePhase?:()=>string|undefined
 }
@@ -535,7 +535,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [readVerified,setReadVerified]=React.useState(false),[offerWithdrawn,setOfferWithdrawn]=React.useState(false)
  // The editor stopped answering while it held work: whether this browser has a copy of an earlier state of it.
  const [editorLost,setEditorLost]=React.useState<'copy'|'no-copy'>()
- const onScreen=React.useContext(DocumentOnScreen),keepCopy=React.useRef(()=>{}),focusEditor=React.useRef<()=>EditorFocus>(()=>"locked")
+ const onScreen=React.useContext(DocumentOnScreen),keepCopy=React.useRef(()=>{}),focusEditor=React.useRef<FocusEditor>(()=>"locked")
  // Closed with its panel, the document may not be looked at again soon: what was typed gets its copy here at once.
  React.useEffect(()=>{if(!onScreen)keepCopy.current()},[onScreen])
  const [retainedBuffer,setRetainedBuffer]=React.useState(false),[authEnded,setAuthEnded]=React.useState(false),[accessCheck,setAccessCheck]=React.useState(false)
@@ -631,6 +631,14 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   * outlives the account it was typed under or the right to read. */
  const [unwritten,setUnwritten]=React.useState<{scope:string;text:string;/** More came than is kept. */full?:true}>()
  const [takeNotice,setTakeNotice]=React.useState<'taking'|'taken'|'held'|'viewer'|'dropped'|'paused'|'reconnecting'>()
+ // A press on an editor that is locked, or still under the question that is fading out, reaches only the page around it.
+ const [keyboardWay]=React.useState<FocusEditor>(()=>Object.assign(()=>mount.current?focusEditor.current():'gone',{
+  meant:(press:MouseEvent)=>{
+   const at=press.target,box=mount.current?.getBoundingClientRect()
+   return !!box&&press.clientX>=box.left&&press.clientX<box.right&&press.clientY>=box.top&&press.clientY<box.bottom&&at instanceof Element&&(mount.current!.contains(at)||at===document.body||at===document.documentElement||at.closest('[data-slot^="alert-dialog"]')!==null)
+  },
+  missed:()=>setTakeNotice('paused'),
+ }))
  const [saveTrace,setSaveTrace]=React.useState<{phase:string;reason?:string;parts?:NativeRefusedPart[];mergeBlocked?:boolean;retrying?:boolean;refused?:NativeSaveState['refused']}>()
  // D15: back after a lost network, this tab is taking its editing back by itself (resumeAfterOutage).
  const [resuming,setResuming]=React.useState(false)
@@ -660,8 +668,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const shownVersion=React.useRef<string|undefined>(undefined)
  shownVersion.current=savedVersion??openedVersion
  React.useEffect(()=>{if(!handBackRef)return;const ask=()=>handBack.current();handBackRef.current=ask;return()=>{if(handBackRef.current===ask)handBackRef.current=null}},[handBackRef])
- React.useEffect(()=>{if(!prepareLeaveRef)return;const ask=Object.assign((kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}).then(nativeLeaveCloses),{focusEditor:()=>focusEditor.current(),savePhase:()=>savePhase.current()});prepareLeaveRef.current=ask;return()=>{if(prepareLeaveRef.current===ask)prepareLeaveRef.current=null}},[prepareLeaveRef])
- React.useEffect(()=>{if(!leaveRef)return;const ask=Object.assign((kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}),{focusEditor:()=>focusEditor.current(),savePhase:()=>savePhase.current()});leaveRef.current=ask;return()=>{if(leaveRef.current===ask)leaveRef.current=null}},[leaveRef])
+ React.useEffect(()=>{if(!prepareLeaveRef)return;const ask=Object.assign((kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}).then(nativeLeaveCloses),{focusEditor:keyboardWay,savePhase:()=>savePhase.current()});prepareLeaveRef.current=ask;return()=>{if(prepareLeaveRef.current===ask)prepareLeaveRef.current=null}},[prepareLeaveRef,keyboardWay])
+ React.useEffect(()=>{if(!leaveRef)return;const ask=Object.assign((kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}),{focusEditor:keyboardWay,savePhase:()=>savePhase.current()});leaveRef.current=ask;return()=>{if(leaveRef.current===ask)leaveRef.current=null}},[leaveRef,keyboardWay])
  React.useEffect(()=>{if(ownsEditor)setResuming(false)},[ownsEditor])
  React.useEffect(()=>{if(takeNotice!=='taken'&&takeNotice!=='viewer'&&takeNotice!=='dropped'&&takeNotice!=='paused')return;const timer=setTimeout(()=>setTakeNotice(undefined),takeNotice==='taken'?4000:8000);return()=>clearTimeout(timer)},[takeNotice])
  // Who holds it is said from the current lock; once it is free there is nothing to say.
@@ -692,10 +700,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   if(!lockOver)return
   const timer=setTimeout(()=>{
    const lost=lockedInput.current?.lost;lockedInput.current=undefined;setInputLock(undefined)
-   if(lost&&!accessLost)setTakeNotice('paused')
+   if(lost)setTakeNotice('paused')
   },lockLeft?0:LOCK_SETTLES_MS)
   return()=>clearTimeout(timer)
- },[lockOver,lockLeft,accessLost])
+ },[lockOver,lockLeft])
  const takesKeys=readVerified&&!connectionRetired&&!ownsEditor&&!hostBlocked&&(applicationId==='gridcraft'?editsLater&&!typingPaused:wordUnlocking)
  const unretired=saveTrace?.phase==='draft'&&saveTrace.reason==='unretired'&&!fidelityLoss
  const offersRetry=saveTrace?.phase==='draft'&&(saveTrace.reason==='server_timeout'||saveTrace.reason==='busy')&&!connectionRetired
@@ -2001,6 +2009,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   keepCopy.current=()=>{void current?.coordinator?.captureNow()}
   focusEditor.current=()=>{
    const r=current
+   // Nothing brings the edit access back by itself: waiting for it would only hold the keyboard.
+   if(!dead&&(networkRetired||r?.ready&&live(r)&&!r.writable&&!r.retiring&&!acquiring&&!transition&&resumeTimer===undefined&&(!realtimeSheet||viewNow.can_edit!==true)))return 'gone'
    // A concealed editor takes keys nobody sees: it waits for the read, like everything typed into it.
    if(dead||!r||!live(r)||!r.writable||concealed===r||authSuspended||document.visibilityState!=='visible'||r.frame.hasAttribute('inert'))return 'locked'
    if(document.activeElement!==r.frame)r.frame.focus({preventScroll:true})
@@ -3772,7 +3782,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    </div>}</div>
   </div></div>
   {/* In place of the document, which nothing may show any more. */accessLost&&<div role="alert" data-craft-banner="access-removed" className="flex flex-1 flex-col items-center justify-center gap-1 px-4 py-8 text-center text-sm"><p>You no longer have access to this {realtimeSheet?'Sheet':noun}.</p>{accessLost.changes!=='none'&&<p>{accessLost.changes==='unknown'?'We couldn’t confirm whether your latest changes were saved.':'Your latest changes were not saved.'}</p>}</div>}
-  <div ref={mount} tabIndex={-1} className={editorHidden||accessLost?'hidden':'relative min-h-0 flex-1'} aria-busy={busy||accessCheck}/>
+  <div ref={mount} data-craft-surface="" tabIndex={-1} className={editorHidden||accessLost?'hidden':'relative min-h-0 flex-1'} aria-busy={busy||accessCheck}/>
   {/* What the agent does, below the document and never over it. Always there at the same height, so the document does not move;
       a screen reader hears each text once. Beside the chat the panel's bar says it. */}
   {!bar&&!editorHidden&&<div data-testid="agent-line" className="h-7 shrink-0 truncate border-t px-3 text-xs leading-7 text-muted-foreground">

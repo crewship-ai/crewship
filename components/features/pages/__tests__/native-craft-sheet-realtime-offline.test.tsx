@@ -192,7 +192,7 @@ beforeEach(()=>{
  m.capture.mockResolvedValue({local:[],artifacts:[],documents:[]});m.purge.mockResolvedValue(undefined)
  m.port.mockImplementation((o:NativeEditorPortOptions)=>{options.push(o);queueMicrotask(()=>o.onReady?.('qualified',ENGINE_BUILD,SHEET_REALTIME_CAPABILITIES));return {loaded:vi.fn(),handleWindowMessage:vi.fn(),bootstrap:vi.fn(async()=>{(o as {onOpened?:(opened:unknown)=>void}).onOpened?.({document:'doc',revision:'1',format:'xlsx',calculated:true,warnings:[]});return {bytes:workbook,editorRevision:'doc:1',documentId:'doc'}}),snapshot:vi.fn(async()=>({bytes:new Uint8Array([0x50,0x4b,3,4,7]),editorRevision:'doc:2',documentId:'doc',format:'xlsx',touched:[...editorTouched]})),validate:vi.fn().mockResolvedValue(undefined),ack:vi.fn().mockResolvedValue(true),saveFailed:vi.fn(),setReadOnly:vi.fn(async(v:boolean)=>v),close:vi.fn()}})
 })
-afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();delete (window.navigator as {onLine?:boolean}).onLine})
+afterEach(()=>{cleanup();fireEvent.pointerDown(document.body);vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();delete (window.navigator as {onLine?:boolean}).onLine})
 
 describe('the realtime Sheet beside a chat through a lost network',()=>{
  it('stays on screen read only with the change kept in this browser, and back online writes again and saves it',async()=>{
@@ -506,6 +506,8 @@ describe('leaving a realtime Sheet before editing has started',()=>{
   expect(m.confirmLeave).toHaveBeenCalledOnce();await advance(500);expect(press.left()).toBe(false)
   expect(frame()!.hasAttribute('inert')).toBe(false);expect(statuses.at(-1)).toMatchObject({editing:true});expect(statuses.at(-1)?.typingPaused).toBeFalsy()
   expect(dropped()).toHaveTextContent('What you typed was not entered.')
+  // Until then the keyboard is still on its way into the document.
+  await advance(600)
   expect(typeOn(),'the page has its keys again').toHaveBeenCalledOnce()
  })
  it('the same when the server refuses the save',async()=>{
@@ -1052,5 +1054,41 @@ describe('the keyboard of a realtime Sheet through a lost network',()=>{
    server.stall.delete('document');act(()=>{document.dispatchEvent(new Event('visibilitychange'))});await settle(contentVisible)
    expect(contentVisible()).toBe(true);expect(escapes()).toBe(true)
   }finally{field.remove()}
+ })
+})
+// The question lies over the document until it has faded out: a press on the document reaches only the page by then.
+describe('going on in a realtime Sheet right after Keep editing',()=>{
+ const LOST='What you typed while editing was paused was not entered.',told=()=>screen.queryAllByText(LOST).length
+ /** Pressed Back, the save failed, and the question was answered with Keep editing. The question holds the keyboard for `fades` ms more. */
+ async function stayed(fades:number){
+  render(<DocumentLeaveGuard>{guard=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" leaveRef={guard.leaveRef} onStatus={status=>{statuses.push(status);guard.onStatus(status)}}/>}</DocumentLeaveGuard>)
+  await settle(()=>Boolean(m.port.mock.results.length)&&writing()&&statuses.at(-1)?.editing===true,900);expect(statuses.at(-1)?.editing).toBe(true)
+  server.saveStatus=503;editorTouched=["'L'!B2"];act(()=>options.at(-1)!.onChanged('doc:2','doc'));await advance(200)
+  vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockReturnValue({left:0,top:0,right:500,bottom:500,width:500,height:500,x:0,y:0,toJSON:()=>({})} as DOMRect)
+  m.confirmLeave.mockResolvedValue(false)
+  let fading=true
+  const focus=HTMLElement.prototype.focus
+  vi.spyOn(HTMLElement.prototype,'focus').mockImplementation(function(this:HTMLElement,options){if(!(fading&&this instanceof HTMLIFrameElement))focus.call(this,options)})
+  act(()=>{navigationAllowed(vi.fn())})
+  for(let i=0;i<600&&!m.confirmLeave.mock.calls.length;i++)await advance(250)
+  expect(m.confirmLeave).toHaveBeenCalledOnce()
+  act(()=>{(document.activeElement as HTMLElement).blur()})
+  setTimeout(()=>{fading=false},fades)
+ }
+ const press=(clientX:number)=>act(()=>{fireEvent.pointerDown(document.documentElement,{clientX,clientY:100})})
+ afterEach(()=>{vi.restoreAllMocks()})
+ it.each([0,800,3_000])('a press on it brings the keyboard, and what was typed before is told of once (%s ms)',async fades=>{
+  await stayed(fades);press(100)
+  if(fades){act(()=>{fireEvent.keyDown(document.activeElement!,{key:'x'})});expect(told()).toBe(0)}
+  await advance(fades+100);expect(document.activeElement).toBe(frame())
+  await advance(700);expect(told()).toBe(fades?1:0)
+ })
+ it('lets go of the keys once the document is closed',async()=>{
+  await stayed(3_000);cleanup();await advance(40)
+  expect(fireEvent.keyDown(document.body,{key:'x'})).toBe(true)
+ })
+ it('a press in the chat leaves the keyboard there',async()=>{
+  await stayed(800);press(900);await advance(2_000)
+  expect(document.activeElement).not.toBe(frame());expect(told()).toBe(0)
  })
 })
