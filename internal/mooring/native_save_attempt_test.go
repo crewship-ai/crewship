@@ -191,6 +191,55 @@ func TestNativeRetirementIsCappedPerPage(t *testing.T) {
 	}
 }
 
+// Beyond the cap the page sends the same attempt again. Its first request may arrive
+// at that very moment: both answer the one version that was stored.
+func TestNativeAttemptBeyondTheCapIsStoredOnceHoweverOftenItArrives(t *testing.T) {
+	s, _, _, _, scope, p := nativeStoreFixture(t)
+	l, _, err := s.Initialize(t.Context(), scope, p, []byte(`{"v":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"v":"typed in the outage"}`)
+	for i := 0; i <= nativeRetiredAttemptsPerPage; i++ {
+		_, err = s.ReconcileAttempt(t.Context(), l, 1, "r", nativeReceiptHash(raw), fmt.Sprintf("attempt-lost-%04d", i))
+	}
+	if !errors.Is(err, ErrNativeRetirementLimit) {
+		t.Fatalf("the ninth lost attempt: %v", err)
+	}
+	id := fmt.Sprintf("attempt-lost-%04d", nativeRetiredAttemptsPerPage)
+	type answer struct {
+		receipt NativeSaveReceipt
+		err     error
+	}
+	answers := make(chan answer, 4)
+	for range cap(answers) {
+		go func() {
+			r, err := s.SaveAttempt(t.Context(), l, 1, "r", nativeReceiptHash(raw), raw, id)
+			answers <- answer{r, err}
+		}()
+	}
+	stored := 0
+	for range cap(answers) {
+		switch a := <-answers; {
+		case a.err == nil && a.receipt.Version == "2":
+			stored++
+		case a.err != nil && !errors.Is(a.err, artifacts.ErrStorageBusy):
+			t.Errorf("a repeat of the same attempt: %+v %v", a.receipt, a.err)
+		case a.err == nil:
+			t.Errorf("a second version: %+v", a.receipt)
+		}
+	}
+	if stored == 0 {
+		t.Fatal("no request was told of the stored version")
+	}
+	if r, err := s.ReconcileAttempt(t.Context(), l, 1, "r", nativeReceiptHash(raw), id); err != nil || r.Version != "2" {
+		t.Fatalf("the question afterwards: %+v %v", r, err)
+	}
+	if m := measureNativeSaves(t, s, scope); m.versions != 2 {
+		t.Fatalf("versions %d, want 2", m.versions)
+	}
+}
+
 // Only the current live holder retires. Without a live lease nothing is
 // recorded; rows of a lease that lapsed (admission gone, release, takeover)
 // are pruned by the next retirement anywhere.

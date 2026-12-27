@@ -274,6 +274,52 @@ func TestCraftNativeDocumentRoutesReconcileRetiresAnAbsentAttempt(t *testing.T) 
 		t.Fatalf("invalid attempt id %d %s", status, raw)
 	}
 }
+
+// The ninth attempt lost at one version cannot be given up any more. The answer has a code of its own,
+// so the page may send that same attempt again; every other unknown outcome stays a plain conflict.
+func TestCraftNativeDocumentRoutesReconcileNamesTheAttemptLimit(t *testing.T) {
+	f, _, call, owner, _, cfg := craftNativeDataTCPFixture(t, true)
+	at, aid := craftNativeDataTCPAdmission(t, call, owner)
+	lost := craftNativeDataTCPBody(f, cfg, aid, "1", "1", "opaque:offline:1", []byte(`{"v":"offline"}`))
+	code := func(raw []byte) string {
+		var answer struct{ Code string }
+		_ = json.Unmarshal(raw, &answer)
+		return answer.Code
+	}
+	lost["attemptId"] = "attempt-lost-0"
+	if status, raw := call("POST", "document/reconcile", owner, at, lost); status != 409 || code(raw) != "conflict" {
+		t.Fatalf("without a lease %d %s", status, raw)
+	}
+	if status, raw := call("POST", "lease", owner, at, struct{}{}); status != 200 {
+		t.Fatalf("acquire %d %s", status, raw)
+	}
+	for i := range 8 {
+		lost["attemptId"] = fmt.Sprintf("attempt-lost-%d", i)
+		if status, raw := call("POST", "document/reconcile", owner, at, lost); status != 410 {
+			t.Fatalf("lost attempt %d: %d %s", i, status, raw)
+		}
+	}
+	lost["attemptId"] = "attempt-lost-8"
+	for range 2 {
+		if status, raw := call("POST", "document/reconcile", owner, at, lost); status != 409 || code(raw) != "attempt_limit" {
+			t.Fatalf("beyond the limit %d %s", status, raw)
+		}
+	}
+	delete(lost, "attemptId")
+	if status, raw := call("POST", "document/reconcile", owner, at, lost); status != 409 || code(raw) != "conflict" {
+		t.Fatalf("without an attempt id %d %s", status, raw)
+	}
+	lost["attemptId"] = "attempt-lost-8"
+	for range 2 {
+		if status, raw := call("POST", "document/save", owner, at, lost); status != 200 || !bytes.Contains(raw, []byte(`"version":"2"`)) {
+			t.Fatalf("the same attempt again %d %s", status, raw)
+		}
+	}
+	var head int
+	if err := f.db.QueryRow(`SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id='native-data-page'`, f.wsID).Scan(&head); err != nil || head != 2 {
+		t.Fatalf("head %d %v", head, err)
+	}
+}
 func TestCraftNativeDocumentRoutesProductionValidatorRefusesSyntheticNativeAndOverrides(t *testing.T) {
 	f, _, call, owner, _, cfg := craftNativeDataTCPFixture(t, false)
 	token, id := craftNativeDataTCPAdmission(t, call, owner)

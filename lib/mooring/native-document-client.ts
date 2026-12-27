@@ -281,7 +281,8 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   // Only reconcile answers 410: the server retired that attempt; it never commits (#4899).
   if(operation==="reconcile"&&response.status===410)throw new NativeSaveError("absent")
   // Refused because the Sheet has a newer version: told apart, so the editor can replay it.
-  if(response.status===409)throw new NativeSaveError(operation==="save"&&await refusalCode(response)==="moved"?"moved":"conflict")
+  // A question answered with attempt_limit: the server can't give up any more attempts, so this one may still be stored.
+  if(response.status===409){const code=await refusalCode(response);throw new NativeSaveError(operation==="save"&&code==="moved"?"moved":operation==="reconcile"&&code==="attempt_limit"?"attempt_limit":"conflict")}
   // The file itself was refused: not a workbook, encrypted, or another format.
   if(response.status===415)throw new NativeSaveError("unsupported")
   // The file would lose or change macros, signatures or customXml; nothing was stored.

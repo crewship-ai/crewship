@@ -360,6 +360,30 @@ describe("a save the server said it did not store", () => {
     await s.controller.close()
   })
 
+  it("the network lost while the save after a stored try is exported loses nothing: that save goes, fails, and one follows", async () => {
+    // Nothing was refused any more, so this is an ordinary save: it is sent, its request fails, and the server is asked.
+    const s = word("ok", 64, true)
+    await refusedFor(s, "busy")
+    s.server("silent"); await wait(5000 + SPREAD_MS)
+    expect(s.sent).toHaveLength(2)
+    s.type()
+    const pressed = s.controller.save().catch(() => {}), before = s.exports()
+    const exported = s.slowExport()
+    s.answer(); await wait(100)
+    expect(s.stored).toHaveLength(1)
+    expect(s.exports()).toBeGreaterThan(before)
+    s.controller.setOffline(true); s.questions(false)
+    exported(); await wait(5 * MINUTE); await pressed
+    expect(s.sent).toHaveLength(3)
+    expect(s.last()).toMatchObject({ phase: "uncertain", dirty: true })
+    expect(s.draft()?.bytes[0]).toBe(3)
+    s.questions(true); s.server("ok"); s.controller.setOffline(false); await wait(2 * MINUTE)
+    expect(s.sent).toHaveLength(4)
+    expect(s.stored.map(request => request.bytes[0])).toEqual([2, 3])
+    expect(s.last()).toEqual({ phase: "saved", dirty: false })
+    await s.controller.close()
+  })
+
   it("presses during a try ask a busy server no more than one press does", async () => {
     const after = async (presses: number) => {
       const s = word()

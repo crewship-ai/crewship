@@ -185,6 +185,33 @@ it("reconciles the original plain realtime no-op after a lost reply, then publis
   } finally { await r.controller.close() }
 })
 
+it.each([false, true])("sends the same attempt again when the server can give up no more of them, and takes over the merged version (busy first: %s)", async busyFirst => {
+  const save = vi.fn(async (request: NativeSaveRequest) => merged(request)).mockRejectedValueOnce(Error("never arrived"))
+  if (busyFirst) save.mockRejectedValueOnce(new NativeSaveError("busy"))
+  const reconcile = vi.fn(async (_request: NativeSaveRequest) => { throw new NativeSaveError("attempt_limit") })
+  const r = saveRig({ save, reconcile })
+  // The editor holds the merged workbook once it took it over.
+  r.adoptMerged.mockImplementation(async () => {
+    r.snapshot.mockResolvedValue({ bytes: Uint8Array.of(80, 75, 4), editorRevision: "doc:5", nativeState: "doc:5", captureId: "capture-5" })
+    return { nativeState: "doc:5", dirty: false }
+  })
+  try {
+    await expect(r.controller.save("manual")).rejects.toThrow("unconfirmed")
+    if (busyFirst) {
+      await r.controller.save().catch(() => {})
+      expect(save).toHaveBeenCalledTimes(2)
+      expect(r.onState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "uncertain", dirty: true }))
+    }
+    await r.controller.save().catch(() => {})
+    await vi.waitFor(() => expect(r.adoptMerged).toHaveBeenCalledOnce())
+    expect(r.adoptMerged).toHaveBeenCalledWith(expect.anything(), "capture-4")
+    expect(save).toHaveBeenCalledTimes(busyFirst ? 3 : 2)
+    for (const [request] of save.mock.calls) expect(request).toEqual(save.mock.calls[0][0])
+    expect(r.onState).toHaveBeenLastCalledWith({ phase: "saved", dirty: false })
+    expect(r.controller.currentBase()).toBe("3")
+  } finally { await r.controller.close() }
+})
+
 it("automatically retries explicit worker contention with the original capture and one attempt", async () => {
   const reconcile = vi.fn()
   let busy = true

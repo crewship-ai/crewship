@@ -414,7 +414,11 @@ func craftNativeDocumentError(w http.ResponseWriter, err error) {
 		replyError(w, 413, "native history quota reached; existing versions retained")
 	case errors.Is(err, mooring.ErrNativeAttemptAbsent):
 		replyError(w, 410, "native save attempt did not commit and never will; save the current draft again")
-	case errors.Is(err, mooring.ErrEditLeaseBusy), errors.Is(err, mooring.ErrEditLeaseStale), errors.Is(err, artifacts.ErrVersionConflict), errors.Is(err, mooring.ErrNativeUnconfirmed), errors.Is(err, mooring.ErrNativeAttemptRetired), errors.Is(err, mooring.ErrNativeRetirementLimit):
+	case errors.Is(err, mooring.ErrNativeRetirementLimit):
+		// Only a reconcile answers this. The attempt was not retired: it may still commit, and the same
+		// attempt sent again is stored at most once.
+		replyCode(w, 409, "attempt_limit", "this save is not stored so far, and after too many lost saves it cannot be ruled out; send the same attempt again")
+	case errors.Is(err, mooring.ErrEditLeaseBusy), errors.Is(err, mooring.ErrEditLeaseStale), errors.Is(err, artifacts.ErrVersionConflict), errors.Is(err, mooring.ErrNativeUnconfirmed), errors.Is(err, mooring.ErrNativeAttemptRetired):
 		replyCode(w, 409, "conflict", "native document or lease changed; keep the local draft")
 	case errors.Is(err, mooring.ErrNativeFileTooLarge), errors.Is(err, mooring.ErrNativeFileUnpacks):
 		replyCode(w, 413, "too_large", "The file is too large for this application.")

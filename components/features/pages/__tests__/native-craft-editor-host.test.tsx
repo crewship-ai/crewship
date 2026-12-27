@@ -7,9 +7,9 @@ import type {NativeDocumentClient} from "@/lib/mooring/native-document-client"
 const KNOWN_WORD="e".repeat(64)
 vi.mock("@/lib/wordcraft-keyboard-builds",()=>({takesKeyboard:(bundle?:string)=>bundle==="e".repeat(64)}))
 import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
-import {NativeSaveError,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
+import {NativeSaveError,type NativeRefusedPart,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
 import {observeServer} from "@/lib/server-back"
-import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeCraftHostStatus,type NativeLeave,type NativeLeaveOutcome} from "../native-craft-editor-host"
+import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,refusedRetryText,type NativeCraftHandBack,type NativeCraftHostStatus,type NativeLeave,type NativeLeaveOutcome} from "../native-craft-editor-host"
 import {mayHoldWork,saveUnknown} from "../ask-editor-to-leave"
 import {DocumentLeaveGuard} from "../document-leave-guard"
 import {ConfirmHost} from "@/components/ui/confirm-host"
@@ -1904,6 +1904,47 @@ describe('full native history',()=>{
    await act(async()=>vi.advanceTimersByTimeAsync(9000))
    expect(client.save).toHaveBeenCalledTimes(sooner?tries+1:tries)
   }finally{vi.useRealTimers()}
+ })
+ it('names what a Sheet would lose, and which editor keeps it',()=>{
+  const lost=(...parts:NativeRefusedPart[])=>refusedRetryText({reason:'fidelity_loss',parts},false)
+  expect(lost({code:'vba_project',count:1},{code:'vba_signature',count:1})).toMatch(/some content would be lost \(the macros \(VBA\), the digital signature of the macros\).*Copy the edited cells before closing\. Reopen the original workbook and apply those changes in an editor that preserves macros and signatures\.$/)
+  expect(lost({code:'charts',count:2})).toMatch(/\(2 charts\).*an editor that preserves these parts\.$/)
+  // The server only could not tell what changed: it named nothing that would be lost.
+  expect(lost({code:'cell',count:1,check:'outside_edit_scope'})).not.toMatch(/lost/)
+  expect(refusedRetryText({reason:'something new'},false)).toBe('Save not confirmed. The server refused the retry. An earlier save may still finish. Crewship keeps checking.')
+ })
+ // The first request may still arrive, so nothing here may say that nothing was saved.
+ it.each([
+  ['quota',undefined,/because version history is full\. An earlier save may still finish\. Crewship keeps checking\. Once space is available, choose Save again\./],
+  ['too_large',undefined,/because the file is too large\. An earlier save may still finish.*Keep this editor open until you’ve checked your copy/],
+  ['fidelity_loss',[{code:'comments',count:2}],/because some content would be lost \(2 comments\)\. An earlier save may still finish.*Copy the text you changed before closing\. Reopen the saved version and add only what’s missing\.$/],
+  ['conflict',undefined,/The server refused the retry\. An earlier save may still finish\. Crewship keeps checking\.$/],
+ ] as const)('says why the same save was refused while its outcome is unknown, and offers only what can help: %s',async(reason,parts,text)=>{
+  mount();await ready();await acquire()
+  client.save.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockRejectedValue(new NativeSaveError(reason,parts?.map(part=>({...part}))))
+  client.reconcile.mockRejectedValue(new NativeSaveError('attempt_limit'))
+  act(()=>portOptions.at(-1)!.onChanged('during-outage','doc'))
+  const check=await screen.findByRole('button',{name:'Check the result'})
+  act(()=>portOptions.at(-1)!.onSaveRequest({documentId:'doc',editorRevision:'during-outage'}))
+  const notice=await screen.findByText(text)
+  expect(notice).toHaveTextContent(/^Save not confirmed\. The server refused the retry/)
+  expect(notice.closest('[role=alert]')).not.toBeNull()
+  expect(check).not.toBeInTheDocument()
+  expect(screen.getByText('Result not confirmed')).toBeInTheDocument()
+  expect(screen.getByRole('button',{name:'Download my changes'})).toBeEnabled()
+  const sent=client.save.mock.calls.length,again=screen.queryByRole('button',{name:'Save again'})
+  if(reason==='too_large'||reason==='fidelity_loss'){expect(again).toBeNull();return}
+  // Two quick presses are one try of the very same save; the notice stands meanwhile.
+  fireEvent.click(again!);fireEvent.click(again!)
+  await waitFor(()=>expect(client.save).toHaveBeenCalledTimes(sent+1))
+  expect(client.save.mock.calls[sent][0].attemptId).toBe(client.save.mock.calls[0][0].attemptId)
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Save again'})).toBeEnabled())
+  expect(client.save).toHaveBeenCalledTimes(sent+1)
+  // It gets through: the notice goes.
+  client.save.mockReset().mockImplementation(async(r:NativeSaveRequest)=>receipt(r))
+  fireEvent.click(screen.getByRole('button',{name:'Save again'}))
+  await waitFor(()=>expect(screen.queryByText(text)).toBeNull())
+  expect(client.save.mock.calls[0][0].attemptId).toBe(client.reconcile.mock.calls[0][0].attemptId)
  })
  it('keeps the changes and saves them with "Save again" once space is free',async()=>{
   mount();await ready();await acquire()

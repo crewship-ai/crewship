@@ -197,6 +197,21 @@ export function refusedSaveText(parts:NativeRefusedPart[]|undefined,copied=true)
  if(parts?.some(part=>part.code==='vba_project'||part.code==='vba_signature'||part.code==='xml_signatures'))return 'Not saved: this save would drop or break the macros or signatures of this workbook. '+kept
  return parts?.length?`Not saved: this save would change parts of this workbook the editor can't keep (${fidelityPartsText(parts)}). ${kept}`:"Not saved: this save would change parts of this workbook the editor can't keep. "+kept
 }
+/** A save whose outcome is unknown, and the server refused to take it again: why, and what the person can do. Only what the
+ * server named; nothing here says that nothing was saved, or that a download holds everything. */
+export function refusedRetryText({reason,parts}:{reason:string;parts?:NativeRefusedPart[]},word:boolean):string{
+ const outside=parts?.some(part=>part.check==='outside_edit_scope')
+ const why=reason==='quota'?' because version history is full':reason==='too_large'?' because the file is too large'
+  :reason!=='fidelity_loss'?'':outside?' because it could not confirm that only the cells you edited would change'
+  :` because some content would be lost${parts?.length?` (${fidelityPartsText(parts)})`:''}`
+ const has=(...codes:string[])=>parts?.some(part=>codes.includes(part.code))
+ const kept=[has('vba_project')?'macros':'',has('vba_signature','xml_signatures')?'signatures':''].filter(Boolean).join(' and ')||(parts?.length&&!outside?'these parts':'everything in it')
+ const next=reason==='quota'?' Once space is available, choose Save again.'
+  :reason==='too_large'?' Keep this editor open until you’ve checked your copy. Reopen the saved version and copy over smaller sections.'
+  :reason!=='fidelity_loss'?'':word?' Copy the text you changed before closing. Reopen the saved version and add only what’s missing.'
+  :` Copy the edited cells before closing. Reopen the original workbook and apply those changes in an editor that preserves ${kept}.`
+ return `Save not confirmed. The server refused the retry${why}. An earlier save may still finish. Crewship keeps checking.${next}`
+}
 /** The stored Sheet is the workbook file itself (mooring protocol 2), not native JSON. */
 /** A workbook file is saved whole; autosave waits this long after the last change. */
 export const SAVED_VALUES='Values saved in the file (not recalculated)'
@@ -559,7 +574,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   * outlives the account it was typed under or the right to read. */
  const [unwritten,setUnwritten]=React.useState<{scope:string;text:string;/** More came than is kept. */full?:true}>()
  const [takeNotice,setTakeNotice]=React.useState<'taking'|'taken'|'held'|'viewer'|'dropped'|'reconnecting'>()
- const [saveTrace,setSaveTrace]=React.useState<{phase:string;reason?:string;parts?:NativeRefusedPart[];mergeBlocked?:boolean;retrying?:boolean}>()
+ const [saveTrace,setSaveTrace]=React.useState<{phase:string;reason?:string;parts?:NativeRefusedPart[];mergeBlocked?:boolean;retrying?:boolean;refused?:NativeSaveState['refused']}>()
  // D15: back after a lost network, this tab is taking its editing back by itself (resumeAfterOutage).
  const [resuming,setResuming]=React.useState(false)
  const [handoffRequest,setHandoffRequest]=React.useState<{generation:string;holder:string}>()
@@ -827,7 +842,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // "unretired": the server committed exactly the editor's content, only the
    // local recovery copy could not be removed yet. It stays dirty (leave guard,
    // no native ACK) but is not called unsaved (#4870).
-   setSaveTrace(phase?{phase,reason:shown?.reason,mergeBlocked:r.coordinator?.mergeBlocked(),...(shown?.retrying?{retrying:true}:{}),...(shown?.parts?{parts:shown.parts}:{})}:undefined)
+   setSaveTrace(phase?{phase,reason:shown?.reason,mergeBlocked:r.coordinator?.mergeBlocked(),...(shown?.retrying?{retrying:true}:{}),...(shown?.parts?{parts:shown.parts}:{}),...(r.phase?.refused?{refused:r.phase.refused}:{})}:undefined)
    setLabel(saved?'Saved':phase==='uncertain'?'Result not confirmed':phase==='saving'?(shown?.reason==='preparing'?`Preparing ${sessionApplication==='gridcraft'?'GridCraft':'WordCraft'}… saving when it is ready`:'Saving…'):r.blocked?'The draft stays in this editor':shown?.dirty?(phase==='draft'&&shown.reason==='unretired'?'Saved on the server · the local copy stays in this browser for now':phase==='draft'&&shown.reason==='storage'?'Unsaved draft · browser storage did not respond':'Unsaved draft'):r.writable?'Ready to edit':'Read-only')
    // Anything that waited for the person's work to be saved is handled now.
    deliverStreamedAgentVersion()
@@ -1821,7 +1836,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     if(reason==='too_large'){setExportRefused({reason:'too_large',version:shownVersion.current??''});setExportNote({alert:true,text:'This workbook is too large to download as .xlsx.'});return}
     setExportNote({alert:true,text:reason==='busy'?'The server is preparing other downloads. Try again in a moment.':reason==='not_found'||reason==='bad_version'?'This version is no longer available to download.':'The workbook could not be turned into an .xlsx file. The Sheet itself did not change.'})
   }
-  retrySave.current=()=>{const r=current;if(r&&live(r)&&r.ready&&r.writable&&!r.blocked&&r.coordinator){r.ackedVersion=undefined;void r.coordinator.save().catch(()=>{}).finally(()=>{if(r&&live(r))display(r)})}}
+  let savingAgain:Runtime|undefined
+  retrySave.current=()=>{const r=current;if(r&&live(r)&&r.ready&&r.writable&&!r.blocked&&r.coordinator){
+   // The same save again, at most once for a press: its button stays, so a second press must not start another one.
+   if(r.phase?.refused){if(savingAgain===r)return;savingAgain=r;r.frame.focus()}
+   r.ackedVersion=undefined;void r.coordinator.save().catch(()=>{}).finally(()=>{if(savingAgain===r)savingAgain=undefined;if(r&&live(r))display(r)})}}
   // "unretired": the server has the save, only the copy in this browser could not be cleared yet.
   savePhase.current=()=>!current||!live(current)?undefined:current.phase?.phase==='draft'&&current.phase.reason==='unretired'?'uncertain':current.phase?.phase
   reconcile.current=(refocus)=>{const r=current;if(r&&live(r)&&r.writable&&r.phase?.phase==='uncertain'){void r.coordinator?.reconcile();if(refocus)r.frame.focus()}}
@@ -3404,7 +3423,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   ...(keeps?[{key:'keeps',label:'What this editor keeps',onSelect:()=>setKeepsOpen(true)}]:[]),
  ]
  const statusBar=<CraftStatusBar tone={status.tone} text={status.text} note={<><SheetCalculationMark state={calculation.state}/>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
-  actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:`Opens this copy in the editor and saves it to the server at once. ${copyName(newestDraft)}: ${copySaid(newestDraft)}`,onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
+  actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:`Opens this copy in the editor and immediately tries to save it to the server. ${copyName(newestDraft)}: ${copySaid(newestDraft)}`,onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
   info={openedFile?<>{savedValues&&<p>{SAVED_VALUES_HINT}</p>}<p>{SHEET_SAVES_CELLS}</p></>:undefined} infoLabel={savedValues?SAVED_VALUES:'What saving keeps'} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
  // A running tool names the change, then the live presence or the saved version does. Without either only the opening itself is said.
  const openingNotice=agentWorking?agentSaved??'Opening the new version…':undefined
@@ -3526,7 +3545,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    <Button variant="outline" className="coarse:min-h-[44px]" onClick={()=>setReopened(n=>n+1)}>{word?'Open the document again':'Open the Sheet again'}</Button>
   </div>}
   {retainedBuffer&&<div role="group" aria-label="Local copy recovery" className="space-y-2 border-y px-3 py-2"><p>The last changes were not captured with confirmation. The original editor stays locked; its content is not overwritten by a new document.</p>{readVerified&&!offerWithdrawn?<Button disabled={busy} variant="outline" onClick={()=>downloadDraft.current()}>Download the local copy</Button>:<Button disabled={busy||authEnded} variant="outline" onClick={()=>retryRead.current()}>Check access again</Button>}</div>}
-  {uncertain&&!offlineText&&<Button variant="outline" onClick={()=>reconcile.current(true)}>{realtimeSheet?'Check save':'Check the result'}</Button>}
+  {saveTrace?.refused&&!connectionRetired&&<div role="alert" data-craft-banner="retry-refused" className="space-y-2 border-y px-3 py-2 text-sm"><p>{refusedRetryText(saveTrace.refused,word)}</p>{/* A smaller or repaired document can't go under this save: only for want of room is it worth sending again. */}
+   <div className="flex flex-wrap gap-2">{(saveTrace.refused.reason!=='too_large'&&saveTrace.refused.reason!=='fidelity_loss')&&<Button size="sm" disabled={Boolean(offlineText)||saveTrace.phase==='saving'} onClick={()=>retrySave.current()}>Save again</Button>}<Button size="sm" variant="outline" onClick={()=>downloadDraft.current()}>Download my changes</Button></div></div>}
+  {uncertain&&!saveTrace?.refused&&!offlineText&&<Button variant="outline" onClick={()=>reconcile.current(true)}>{realtimeSheet?'Check save':'Check the result'}</Button>}
   {browserUnsupported==='gridcraft'&&exportRefused?.reason!=='forbidden'&&<Button type="button" variant="outline" className="mx-3 self-start" disabled={exporting||exportRefused?.reason==='too_large'} onClick={()=>downloadWithoutEditor.current()}>Download as Excel file</Button>}
   {browserUnsupported==='wordcraft'&&exportRefused?.reason!=='forbidden'&&<Button type="button" variant="outline" className="mx-3 self-start" disabled={exporting||exportRefused?.reason==='too_large'} onClick={()=>downloadDocx.current(false)}>Download as Word file</Button>}
   {legacySource&&<Button type="button" variant="outline" className="mx-3 self-start" onClick={()=>downloadOriginalWorkbook.current()}>Download original Sheet</Button>}
@@ -3550,7 +3571,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      onCompare={()=>openConflict(recovery)} onDownload={()=>copyRecovery.current(scopeKey,recovery)}/>
     {conflictOpen?.recovery===recovery&&<SheetConflictCompare agentName={agentName?.trim()||'the agent'} comparison={conflictOpen.comparison} editing={ownsEditor}
      onApply={mine=>conflictTools.current.apply(recovery,mine).then(()=>setConflictOpen(undefined),error=>{setCompareFailed(true);throw error})} onLater={()=>setConflictOpen(undefined)} onDownload={()=>copyRecovery.current(scopeKey,recovery)}/>}
-   </React.Fragment>:recovery.draft.lossy?<div key={index} role="group" aria-label="Unsaved changes, incomplete file" className="flex flex-wrap items-center gap-2 px-2 py-1.5"><div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-2"><RotateCcw aria-hidden className="mt-0.5 size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">Unsaved changes on version {recovery.draft.baseVersion}, not saved: this copy lacks {fidelityPartsText(recovery.draft.lossy)}.<small className="block text-muted-foreground">The stored version keeps every part.</small></span></div><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Download incomplete copy</Button></div>:<div key={index} className="flex flex-wrap items-center gap-2 px-2 py-1.5"><div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-2"><RotateCcw aria-hidden className="mt-0.5 size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">{copyName(recovery)} · version {recovery.draft.baseVersion}<small className="block text-muted-foreground">{copySaid(recovery)}{restorable.includes(recovery)&&mayEditLease?' Restore my changes also saves it to the server at once.':''}</small></span></div><div className="flex flex-wrap gap-2">{restorable.includes(recovery)&&mayEditLease&&<Button variant="outline" disabled={!mayRestore} onClick={()=>restoreDraft.current(recovery)}>Restore my changes</Button>}<Button variant="outline" onClick={()=>compare.current(recovery,scopeKey)}>Compare</Button><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Keep a copy</Button></div></div>)}
+   </React.Fragment>:recovery.draft.lossy?<div key={index} role="group" aria-label="Unsaved changes, incomplete file" className="flex flex-wrap items-center gap-2 px-2 py-1.5"><div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-2"><RotateCcw aria-hidden className="mt-0.5 size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">Unsaved changes on version {recovery.draft.baseVersion}, not saved: this copy lacks {fidelityPartsText(recovery.draft.lossy)}.<small className="block text-muted-foreground">The stored version keeps every part.</small></span></div><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Download incomplete copy</Button></div>:<div key={index} className="flex flex-wrap items-center gap-2 px-2 py-1.5"><div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-2"><RotateCcw aria-hidden className="mt-0.5 size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">{copyName(recovery)} · version {recovery.draft.baseVersion}<small className="block text-muted-foreground">{copySaid(recovery)}{restorable.includes(recovery)&&mayEditLease?' Restore my changes immediately tries to save this copy to the server. If the server refused it before, it may refuse it again.':''}</small></span></div><div className="flex flex-wrap gap-2">{restorable.includes(recovery)&&mayEditLease&&<Button variant="outline" disabled={!mayRestore} onClick={()=>restoreDraft.current(recovery)}>Restore my changes</Button>}<Button variant="outline" onClick={()=>compare.current(recovery,scopeKey)}>Compare</Button><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Keep a copy</Button></div></div>)}
   </div>}
   {readVerified&&!offerWithdrawn&&comparison&&<div className="grid gap-2 p-3 md:grid-cols-2"><p className="md:col-span-2">Server version {comparison.version} and {comparison.draftLabel?.toLowerCase()??'local draft'}: {comparison.equal?(comparison.files?'identical files':'identical data'):(comparison.files?'different files':'different data')}.{comparison.files?(comparison.draftLabel?' The change is described above. If you accept it, the version before it stays in the version history.':' Download the draft to open it next to the server version.'):' The native data is read-only.'}</p>{comparison.files?<><span className="break-all text-xs">Server SHA256 {comparison.serverHash}</span><span className="break-all text-xs">{comparison.draftLabel??'Local draft'} SHA256 {comparison.draftHash}</span></>:<><label>Server version<textarea aria-label="Server version" readOnly value={comparison.server} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.serverHash}</span></label><label>{comparison.draftLabel??'Local draft'}<textarea aria-label={comparison.draftLabel??'Local draft'} readOnly value={comparison.draft} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.draftHash}</span></label></>}<Button variant="outline" onClick={()=>setComparison(undefined)}>Close comparison</Button></div>}
   {accessCheck&&<p className="px-3 py-2 text-sm text-muted-foreground">Checking access…</p>}
