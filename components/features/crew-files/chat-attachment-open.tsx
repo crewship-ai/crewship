@@ -10,7 +10,7 @@ import { useDocumentsAvailability } from "@/hooks/use-documents-availability"
 import { usePage } from "@/hooks/use-pages"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
 import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
-import { askEditorToLeave, keepTyping } from "@/components/features/pages/ask-editor-to-leave"
+import { askEditorToLeave, keepTyping, saveUnknown, stillLeaving } from "@/components/features/pages/ask-editor-to-leave"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import { confirmLeaveUnsavedSheet, confirmShareUncalculated } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
@@ -233,8 +233,6 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
   const stays = () => { ending.current = false; onLeaving?.(false) }
   const latestStatus = useRef(status)
   latestStatus.current = status
-  // An earlier Close was given up on, so the editor may still be busy with its save: that alone keeps nobody in.
-  const gaveUp = useRef(false)
   const pressBack = () => { if (opensNext && (ending.current || moving.current?.instead)) onCancelNext?.(); void back() }
   const back = async () => {
     const move = moving.current
@@ -247,7 +245,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     setKept(null)
     const leave = leaveRef.current
     if (!leave) {
-      if (dirty && !(await confirmLeaveUnsavedSheet(what))) { onStayed?.(); return }
+      if (dirty && !(await confirmLeaveUnsavedSheet(what, saveUnknown(null, undefined, status)))) { onStayed?.(); return }
       onClose()
       return
     }
@@ -262,9 +260,10 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     const timedOut = answer === "late"
     // What waited to open was asked for a while ago: it no longer comes on its own.
     if (timedOut) onCancelNext?.()
-    const stuck = !timedOut && answer?.state === "busy" && gaveUp.current
-    if (timedOut || answer?.state !== "busy") gaveUp.current = timedOut
-    const outcome: NativeLeaveOutcome = timedOut || stuck ? { state: "unsaved", reason: "save-unconfirmed" } : answer ?? { state: "unsaved", reason: "local-only" }
+    const unknown = saveUnknown(leave, answer, latestStatus.current)
+    // Busy with a save that was given up on, by whichever way out: that alone keeps nobody in.
+    const stuck = !timedOut && answer?.state === "busy" && stillLeaving(leave)
+    const outcome: NativeLeaveOutcome = timedOut || stuck || !answer && unknown ? { state: "unsaved", reason: "save-unconfirmed" } : answer || { state: "unsaved", reason: "local-only" }
     // Saved and released, or saved with the release left to a keepalive and the lease's expiry: close.
     if (nativeLeaveCloses(outcome)) { finish(); return }
     if (outcome.state === "busy") { stays(); setKept("Still finishing a change. The document stays open."); return }
@@ -274,7 +273,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       : outcome.reason === "save-refused" ? "Not saved: the editor can’t save your last change, as its notice says. Leaving loses it. The document stays open."
       : outcome.reason === "not-saved-in-app" ? `Your changes are not saved yet. Save in ${app.label} to keep them, or leave without saving. The document stays open.`
       : "Some changes are only in this browser. The document stays open.")
-    if (await confirmLeaveUnsavedSheet(what, outcome.reason === "save-unconfirmed")) { setKept(null); finish() } else { stays(); onStayed?.(); keepTyping(leaveRef.current?.focusEditor) }
+    if (await confirmLeaveUnsavedSheet(what, unknown)) { setKept(null); finish() } else { stays(); onStayed?.(); keepTyping(leaveRef.current?.focusEditor) }
   }
   // Nobody asked for this move, so it never asks and never costs anything: a workbook with unsaved changes, or one the
   // editor can't finish with, stays here until it is opened again.

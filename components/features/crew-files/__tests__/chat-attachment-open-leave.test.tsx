@@ -7,6 +7,8 @@ const m = vi.hoisted(() => ({
   leave: vi.fn<(kept?: () => void, staying?: AbortSignal) => Promise<NativeLeaveOutcome>>(),
   focusEditor: vi.fn(),
   confirm: vi.fn<() => Promise<boolean>>(),
+  // One per editor, as the editor itself fills it: a new one for each test.
+  routine: undefined as (((kept?: () => void, staying?: AbortSignal) => Promise<NativeLeaveOutcome>) & { focusEditor: () => unknown }) | undefined,
   status: undefined as ((status: NativeCraftHostStatus) => void) | undefined,
   saved: undefined as ((version: string) => void) | undefined,
   fileName: undefined as string | undefined,
@@ -18,7 +20,7 @@ vi.mock("@/components/features/chat/files/authenticated-download", () => ({ Auth
 // The editor stands in for the host: it fills the leave routine as NativeCraftEditorHost does.
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({
   ArtifactNativeEditor: (p: { fileName?: string; leaveRef?: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>; onStatus?: (status: NativeCraftHostStatus) => void; onSaved?: (version: string) => void }) => {
-    if (p.leaveRef) p.leaveRef.current = Object.assign((kept?: () => void, staying?: AbortSignal) => m.leave(kept, staying), { focusEditor: m.focusEditor })
+    if (p.leaveRef) p.leaveRef.current = m.routine!
     m.status = p.onStatus
     m.saved = p.onSaved
     m.fileName = p.fileName
@@ -33,6 +35,8 @@ vi.mock("../readable-document", () => ({ hasReadableView: () => false, ReadableD
 import { ChatAttachmentOpen, ChatPageDocument } from "../chat-attachment-open"
 import { ANSWER_MS } from "@/components/features/pages/ask-editor-to-leave"
 import { CHAT_ATTACHMENTS_CHANGED } from "@/lib/crew-files/live-events"
+
+beforeEach(() => { m.routine = Object.assign((kept?: () => void, staying?: AbortSignal) => m.leave(kept, staying), { focusEditor: () => m.focusEditor() }) })
 
 const att = { id: "att-1", chatId: "chat-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "2026-12-17T10:00:00Z", storage: "blob", path: "" }
 const editing: NativeCraftHostStatus = { ready: true, phase: "saved", dirty: false, canEdit: true, editing: true, holder: null, holderIsMe: true, openProposals: 0, recoveredDrafts: 0 } as NativeCraftHostStatus

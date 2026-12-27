@@ -223,6 +223,14 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
     } finally { vi.useRealTimers() }
   })
 
+  it.each([["saving", true], ["uncertain", true], ["draft", false]] as const)("Close of an editor that can't be asked goes by what it last said of its save (%s)", async (phase, unconfirmed) => {
+    renderPanel()
+    act(() => m.report(status({ dirty: true, phase })))
+    ask.confirm.mockResolvedValue(false)
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    await waitFor(() => expect(ask.confirm).toHaveBeenCalledWith("Sheet", unconfirmed))
+  })
+
   it("leaving the chat with a change not saved yet saves it first, and asks only when it can't be saved", async () => {
     renderPanel()
     act(() => m.report(status({ dirty: true, phase: "dirty" })))

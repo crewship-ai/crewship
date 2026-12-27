@@ -3,7 +3,7 @@
 import { useCallback, useRef, useState, type MutableRefObject, type ReactNode } from "react"
 import { confirmLeaveUnsavedSheet } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
 import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
-import { askEditorToLeave, keepTyping, mayHoldWork, useLeaving } from "./ask-editor-to-leave"
+import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, useLeaving } from "./ask-editor-to-leave"
 import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave } from "./native-craft-editor-host"
 
 export type LeaveRoutine = NativeLeave
@@ -39,16 +39,15 @@ export function DocumentLeaveGuard({ leaveRef, off = false, onStayed, children }
     setGuarded(mayHoldWork(status))
   }, [])
   const [saveOrAsk, leaving] = useLeaving(useCallback(async () => {
-    const ask = async (unconfirmed: boolean) => {
-      const leaves = await confirmLeaveUnsavedSheet("document", unconfirmed)
-      if (!leaves) { stayed.current?.(); keepTyping(routine.current?.focusEditor) }
-      return leaves
-    }
-    const outcome = await askEditorToLeave((kept, staying) => routine.current?.(kept, staying), () => latest.current, answer => !answer || !nativeLeaveCloses(answer))
+    const editor = routine.current
+    const outcome = await askEditorToLeave((kept, staying) => routine.current?.(kept, staying), () => latest.current, answer => !answer || !nativeLeaveCloses(answer), editor)
     if (outcome === "kept") return { leaves: true, ask: async () => true }
-    if (outcome === "late") return { leaves: false, ask: () => ask(true) }
-    return { leaves: Boolean(outcome && nativeLeaveCloses(outcome)),
-      ask: () => ask(outcome?.state === "unsaved" && outcome.reason === "save-unconfirmed") }
+    return { leaves: Boolean(outcome && outcome !== "late" && nativeLeaveCloses(outcome)),
+      ask: async () => {
+        const leaves = await confirmLeaveUnsavedSheet("document", saveUnknown(editor, outcome, latest.current))
+        if (!leaves) { stayed.current?.(); keepTyping(routine.current?.focusEditor) }
+        return leaves
+      } }
   }, [routine]))
   useUnsavedNavigationGuard((guarded || leaving) && !off, "", saveOrAsk)
   return <>{children({ leaveRef: routine, onStatus })}</>

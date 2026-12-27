@@ -34,6 +34,23 @@ const unsaved = (status: Status) => Boolean(status && (status.dirty || status.ph
  */
 export const mayHoldWork = (status: Status) => unsaved(status) || Boolean(status?.editing || status?.retiring || status?.takesKeys)
 
+/** Leave routines nobody waits for any more that have not ended yet, by the editor they belong to. */
+const unfinished = new WeakMap<object, number>()
+/** An earlier attempt to leave this editor (its leave routine) ran out of time and is still under way. */
+export const stillLeaving = (editor: object | null | undefined) => Boolean(editor && unfinished.get(editor))
+
+/**
+ * Whether nobody knows how the last save ends, so the question must not call the changes unsaved. The one place that
+ * decides it. `answer` is what `askEditorToLeave` said, `undefined` where the editor was not asked. A reason the editor
+ * gave settles it; without one an attempt that is still under way does, and what the editor last said of its save.
+ */
+export function saveUnknown(editor: object | null | undefined, answer: unknown, status: Status): boolean {
+  if (answer === "late") return true
+  const said = answer as { state?: unknown; reason?: unknown } | null | undefined
+  if (said?.state === "unsaved") return said.reason === "save-unconfirmed"
+  return stillLeaving(editor) || status?.phase === "saving" || status?.phase === "uncertain"
+}
+
 const wait = (ms: number) => new Promise<"late">(resolve => setTimeout(() => resolve("late"), ms))
 
 /**
@@ -45,9 +62,11 @@ const wait = (ms: number) => new Promise<"late">(resolve => setTimeout(() => res
  * A routine that is no longer waited for is told so (`staying`): it must not save and lock the editor behind the back
  * of a person who chose to stay.
  *
+ * `editor` is what stands for the editor when `leave` is not its own leave routine.
+ *
  * When the person may have to stay, the focus is back where it was before the routine took it.
  */
-export async function askEditorToLeave<T>(leave: (kept: () => void, staying: AbortSignal) => Promise<T> | undefined, status: () => Status, stays: (answer: T | undefined) => boolean): Promise<T | "kept" | "late" | null | undefined> {
+export async function askEditorToLeave<T>(leave: (kept: () => void, staying: AbortSignal) => Promise<T> | undefined, status: () => Status, stays: (answer: T | undefined) => boolean, editor: object | null = leave): Promise<T | "kept" | "late" | null | undefined> {
   const from = document.activeElement
   const back = () => { if (from instanceof HTMLElement && from.isConnected) from.focus({ preventScroll: true }) }
   if (!unsaved(status())) await wait(REPORT_MS)
@@ -68,7 +87,14 @@ export async function askEditorToLeave<T>(leave: (kept: () => void, staying: Abo
       const next = kept ? "kept" : status()?.retiring ? "retiring" : status()?.phase === "saving" ? "saving" : "reading"
       if (next !== state) { state = next; waited = 0 }
       if (next === "kept") { if (waited >= KEPT_MS) return "kept"; continue }
-      if (waited >= ANSWER_MS[next]) { staying.abort(); back(); return "late" }
+      if (waited >= ANSWER_MS[next]) {
+        if (editor) {
+          const count = (by: number) => unfinished.set(editor, (unfinished.get(editor) ?? 0) + by)
+          count(1)
+          void asked.then(() => count(-1))
+        }
+        staying.abort(); back(); return "late"
+      }
       const says = NOTICE[changed || unsaved(status()) ? "saving" : "reading"]
       if (total >= NOTICE_MS[changed ? "changed" : "unchanged"] && says !== said) { said = says; shown = toast.loading(says, shown === undefined ? undefined : { id: shown }) }
     }

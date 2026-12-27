@@ -329,7 +329,7 @@ it("stays out of the way where the surface around the editor guards leaving", ()
   expect(back()).toBe(true)
 })
 
-// Last: the confirmation host remembers when it was answered, and this clock runs ahead.
+// Last: the confirmation host remembers when it was answered, and this clock runs ahead: from here on each test starts later than the one before.
 it.each([["with an unsaved change", { ...clean, dirty: true }, 23_000], ["in the middle of a save", { ...clean, dirty: true, phase: "saving" }, 91_000]])("never keeps the person in an editor that broke down %s: they are asked and can leave", async (_name, status, ms) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] })
   try {
@@ -342,5 +342,39 @@ it.each([["with an unsaved change", { ...clean, dirty: true }, 23_000], ["in the
     fireEvent.click(screen.getByRole("button", { name: "Leave anyway" }))
     await act(async () => { await vi.advanceTimersByTimeAsync(400) })
     expect(retry).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})
+
+it.each([["is confirmed", { state: "released" }, 100_000], ["is refused", { state: "unsaved", reason: "save-refused" }, 300_000]] as const)("still knows on the next try that a save given up on is under way, and leaves nowhere when it %s late", async (_name, late, from) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] })
+  try {
+    vi.advanceTimersByTime(from)
+    let finish!: (outcome: Awaited<ReturnType<LeaveRoutine>>) => void
+    const leave = vi.fn<LeaveRoutine>().mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValue({ state: "busy" })
+    opened(leave)
+    act(() => report({ ...clean, dirty: true, phase: "saving" }))
+    const retry = vi.fn(), pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const asks = () => screen.getByRole("alertdialog"), keep = async () => { fireEvent.click(screen.getByRole("button", { name: "Keep editing" })); await pass(400) }
+    expect(navigationAllowed(retry)).toBe(false)
+    await pass(91_000)
+    expect(asks()).toHaveTextContent("It may still finish.")
+    await keep()
+    // Typed on: the editor says no more than that there is a change, while that save is still under way.
+    act(() => report({ ...clean, dirty: true, phase: "dirty" }))
+    expect(back()).toBe(false)
+    await pass(1_000)
+    expect(leave).toHaveBeenCalledTimes(2)
+    expect(asks()).toHaveTextContent("We couldn't confirm the save. It may still finish.")
+    expect(screen.queryByRole("button", { name: "Leave without saving" })).toBeNull()
+    await keep()
+    finish(late)
+    await pass(1_000)
+    expect(retry).not.toHaveBeenCalled()
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    // It ended: what is new now is known not to be saved.
+    expect(back()).toBe(false)
+    await pass(1_000)
+    expect(asks()).toHaveTextContent("Changes not saved yet are lost if you leave now.")
+    await keep()
   } finally { vi.useRealTimers() }
 })
