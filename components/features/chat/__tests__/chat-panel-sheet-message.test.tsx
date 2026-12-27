@@ -53,7 +53,8 @@ vi.mock("../artifact-context/sheet/sheet-side-panel", async () => {
   return { SheetSidePanel: ({ pageId, hidden, drawn, realtimeChatId, onClose, dirtyRef, prepareLeaveRef, handBackRef, onStatus, onStayed, onClosing, opensNext, onCancelNext }: { onClosing?: (closing: boolean) => void; opensNext?: boolean; onCancelNext?: () => void; onStayed?: () => void; pageId: string; hidden: boolean; drawn?: boolean; realtimeChatId?: string; onClose: () => void; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
     useReportOpenDocument(realtimeChatId, hidden || !editor.report ? null : { page_id: pageId, format: "xlsx", version: 3, view: "viewing" }, "Quarterly plan")
     if (dirtyRef) dirtyRef.current = editor.dirty
-    if (prepareLeaveRef) prepareLeaveRef.current = editor.prepareLeave
+    // Like the editor itself: gone with it.
+    useEffect(() => { if (!prepareLeaveRef) return; prepareLeaveRef.current = editor.prepareLeave; return () => { prepareLeaveRef.current = null } })
     if (handBackRef) handBackRef.current = editor.handBack
     editor.status = onStatus
     const [instance] = useState(() => ++editor.made)
@@ -73,6 +74,7 @@ vi.mock("../v5/v5-chat-panel-surface", async () => {
     {panel?.openDocument && <>
       <button onClick={() => panel.open("pg_1")}>Open Sheet</button>
       <button onClick={() => panel.open("pg_2")}>Open second workbook</button>
+      <button onClick={() => panel.open("pg_3")}>Open third workbook</button>
       {panel.realtimeFiles && <button onClick={() => onOpenDocument({ id: "att-2", chatId: "sess-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "", storage: "output", path: "attachments/att-2" })}>Open file B</button>}
       <button onClick={() => onOpenDocument({ id: "att-3", chatId: "sess-1", filename: "Brief.docx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", createdAt: "", storage: "output", path: "attachments/att-3" })}>Open attachment</button>
       <button onClick={() => panel.noteDocument?.("pg_2")}>Agent saved Brief</button>
@@ -947,6 +949,70 @@ it("keeps a dirty Sheet mounted until its draft is protected before opening anot
   await waitFor(() => expect(capture).toHaveBeenCalledTimes(2))
   await act(async () => { finishCapture(true) })
   expect(shown()).toHaveAttribute("data-page-id", "pg_2")
+})
+
+describe("another Sheet opened while the changed one it replaces is still saving", () => {
+  let finish!: (saved: boolean) => void
+  const save = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve }))
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }))
+  const shown = () => screen.getByTestId("sheet-editor").getAttribute("data-page-id")
+  beforeEach(async () => {
+    save.mockClear()
+    editor.dirty = true
+    editor.prepareLeave = save
+    render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+    fireEvent.click(await screen.findByRole("button", { name: "Open Sheet" }))
+    await screen.findByTestId("sheet-editor")
+  })
+
+  it("opens the last one asked for, never the one before it", async () => {
+    const made = editor.made
+    press("Open second workbook")
+    await waitFor(() => expect(save).toHaveBeenCalledOnce())
+    press("Open third workbook")
+    await act(async () => { finish(true) })
+    await waitFor(() => expect(shown()).toBe("pg_3"))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+    expect(shown()).toBe("pg_3")
+    // One save, no question, and the second workbook never got an editor.
+    expect(save).toHaveBeenCalledOnce()
+    expect(word.confirm).not.toHaveBeenCalled()
+    expect(editor.made).toBe(made + 1)
+  })
+
+  it("asks once when it can't be saved, and then opens the last one", async () => {
+    press("Open second workbook")
+    await waitFor(() => expect(save).toHaveBeenCalledOnce())
+    press("Open third workbook")
+    word.confirm.mockResolvedValue(true)
+    await act(async () => { finish(false) })
+    await waitFor(() => expect(shown()).toBe("pg_3"))
+    expect(word.confirm).toHaveBeenCalledOnce()
+  })
+
+  it.each(["opening the first one again", "closing the panel"])("opens nothing after %s", async way => {
+    press("Open second workbook")
+    await waitFor(() => expect(save).toHaveBeenCalledOnce())
+    if (way === "closing the panel") act(() => useDrawerStore.setState({ open: false }))
+    else press("Open Sheet")
+    await act(async () => { finish(true) })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+    expect(shown()).toBe("pg_1")
+    expect(word.confirm).not.toHaveBeenCalled()
+    if (way === "closing the panel") expect(useDrawerStore.getState().open).toBe(false)
+  })
+
+  it("asks nothing any more once the chat is left", async () => {
+    vi.useFakeTimers()
+    try {
+      press("Open second workbook")
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+      expect(save).toHaveBeenCalledOnce()
+      cleanup()
+      await vi.advanceTimersByTimeAsync(100_000)
+      expect(word.confirm).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
 })
 
 it.each([["is confirmed", true], ["is refused", false]])("gives a Sheet back whose save never ends when another is opened over it, and opens nothing when it %s late", async (_, saved) => {

@@ -1803,6 +1803,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   sheetOpening.current = sheetTarget?.opening ?? null
   const scopeNow = useRef(artifactScope)
   scopeNow.current = artifactScope
+  // Another Sheet waits for the changed one it replaces. One at a time: the last one opened is what `show` opens.
+  const sheetSwitch = useRef<{ from: string; prepare: NativeLeave<boolean> | null; top: typeof v5AttachmentShown; show: () => void; end?: Promise<"close" | "superseded"> } | null>(null)
   const openSheet = useCallback((pageId: string, byPerson = true, file?: SheetChatFile) => {
     if (!sheetSession) {
       if (!phoneSheetSession) return
@@ -1844,29 +1846,37 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
     // Replacing a Sheet with unsaved changes needs the same yes as closing it.
     if (sheetCurrent.current && sheetCurrent.current !== pageId && sheetDirty.current) {
-      const previous = sheetCurrent.current
-      const prepare = prepareSheetLeave.current
+      const from = sheetCurrent.current, prepare = prepareSheetLeave.current, top = v5AttachmentShown, waiting = sheetSwitch.current
+      if (waiting?.end && waiting.from === from && waiting.prepare === prepare && waiting.top === top) {
+        if (byPerson) waiting.show = show
+        return waiting.end
+      }
+      const mine: NonNullable<typeof sheetSwitch.current> = { from, prepare, top, show }
+      sheetSwitch.current = mine
       // Keep the attachment in place until the previous editor has finished.
       // A newer document owns its own Close, even if this save finishes later.
-      const current = () => currentTop.current === v5AttachmentShown && sheetCurrent.current === previous && prepareSheetLeave.current === prepare
-      return (async () => {
+      const current = () => sheetSwitch.current === mine && currentTop.current === top && sheetCurrent.current === from && prepareSheetLeave.current === prepare
+      mine.end = (async () => {
         // A save that never ends keeps nobody in: they are asked, and go on typing when they stay.
         const answer = prepare ? await askEditorToLeave(prepare, () => sheetStatusNow.current, saved => !saved) : undefined
         if (!current()) return "superseded" as const
         const leave = answer === true || answer === "kept" || await confirmLeaveUnsavedSheet("Sheet", saveUnknown(prepare, answer, sheetStatusNow.current))
         if (!current()) return "superseded" as const
-        if (leave) show()
+        if (leave) mine.show()
         else keepTyping(prepare?.focusEditor)
         return "close" as const
-      })()
+      })().finally(() => { if (sheetSwitch.current === mine) sheetSwitch.current = null })
+      return mine.end
     }
+    // Back to the Sheet that was to be replaced: it stays.
+    if (byPerson) sheetSwitch.current = null
     // The Sheet takes the place of an open App, which may still be sending photos.
     if (navigationAllowed(show)) show()
   }, [design, sheetSession, phoneSheetSession, artifactScope, currentUserId, workspaceId, sessionId, panelKey, v5AttachmentShown, clearTopDocument, topIsCurrent, queueSheet, cancelTopNext, replaceTopWith])
   const openSheetNow = useRef(openSheet)
   openSheetNow.current = openSheet
   // What waits does not open a panel that the person closed meanwhile.
-  useEffect(() => { if (design === "v5" && !drawerOpen) { queueSheet(null); cancelTopNext() } }, [design, drawerOpen, queueSheet, cancelTopNext])
+  useEffect(() => { if (design === "v5" && !drawerOpen) { sheetSwitch.current = null; queueSheet(null); cancelTopNext() } }, [design, drawerOpen, queueSheet, cancelTopNext])
   const sheetPanelClosing = (closing: boolean) => {
     if (closing) { sheetClosing.current = sheetTarget?.opening ?? null; return }
     // The person stayed: this Sheet stays, and nothing opens in its place when it closes later.
