@@ -26,8 +26,8 @@ async function wait(ms: number) {
   for (let quiet = 0; quiet < 10; quiet = hashing ? 0 : quiet + 1) { await new Promise(resolve => setImmediate(resolve)); await vi.advanceTimersByTimeAsync(0) }
 }
 
-interface Trial { word?: boolean; realtime?: boolean; size?: number; exportMs?: number; echo?: boolean; writeDelay?: number; /** Added to every export: a document that grew after it was opened. */ grown?: number; /** What each export takes in turn; the last one stands for all that follow. */ exportTimes?: number[] }
-function open({ exportTimes = [], word = false, realtime = !word, size = 100, exportMs = 0, echo = false, writeDelay = 0, grown = 0 }: Trial = {}) {
+interface Trial { idleMs?: number; word?: boolean; realtime?: boolean; size?: number; exportMs?: number; echo?: boolean; writeDelay?: number; /** Added to every export: a document that grew after it was opened. */ grown?: number; /** What each export takes in turn; the last one stands for all that follow. */ exportTimes?: number[] }
+function open({ idleMs, exportTimes = [], word = false, realtime = !word, size = 100, exportMs = 0, echo = false, writeDelay = 0, grown = 0 }: Trial = {}) {
   let text = "A1", revision = 0, captures = 0, cost = exportMs, broken = false, failing = false, answer: "ok" | "quota" = "ok"
   // What a new window would find: the one row of this editor, as the journal keeps it.
   let row: NativeDraft | undefined
@@ -36,7 +36,7 @@ function open({ exportTimes = [], word = false, realtime = !word, size = 100, ex
   const sent: NativeSaveRequest[] = [], states: NativeSaveState[] = [], kept: boolean[] = [], discarded: string[] = []
   const controller = createSingleEditorSave({
     workspaceId: "w", pageId: "p", applicationId: word ? "wordcraft" : "gridcraft", ...(word ? {} : { format: "xlsx" as const }), enginePin: "engine", baseVersion: "2", generation: "1", sessionId: "s",
-    idleMs: word ? WORD_IDLE_MS : SHEET_IDLE_MS, loaded: { bytes: new Uint8Array(size) },
+    idleMs: idleMs ?? (word ? WORD_IDLE_MS : SHEET_IDLE_MS), loaded: { bytes: new Uint8Array(size) },
     journal: {
       async persist(draft) { if (writeDelay) await new Promise(resolve => setTimeout(resolve, writeDelay)); if (failing) throw new Error("storage failed"); row = draft },
       // As the real journal: only the row of exactly this capture goes.
@@ -407,6 +407,53 @@ describe("one long export of a Word document among short ones", () => {
     const [first, second] = s.began()
     expect(second! - (first! + 5000)).toBeGreaterThanOrEqual(250)
     await s.controller.close()
+  })
+
+  // After copies of 151 ms the next one is due 3020 ms after the last began, however much is typed. An export that
+  // ends just before that leaves the timer behind, and nothing is typed any more.
+  it.each([2800, 2900, 3000])("a copy already scheduled while one of %i ms ran waits for that moment too", async (took) => {
+    const opened = Date.now(), s = open({ word: true, idleMs: 5000, exportTimes: [151, 151, took, 100] })
+    while (s.captures() < 3) await s.keepTyping(100)
+    const ends = opened + s.began()[2]! + took
+    for (let left = ends - 50 - Date.now(); left > 0; left = ends - 50 - Date.now()) {
+      s.type(`A${left}`)
+      await wait(Math.min(200, left))
+    }
+    expect(s.captures(), "the long one is still being made").toBe(3)
+    await wait(2000)
+    const after = opened + s.began()[3]! - ends
+    expect(after, "after the long one ended").toBeGreaterThanOrEqual(250)
+    expect(after, "and put off by no more than that").toBeLessThanOrEqual(260)
+    expect(s.left(), "all of the work is kept").toBe(s.text())
+    await s.controller.close()
+  })
+
+  it("a copy queued behind the long export of a save waits for that moment too", async () => {
+    const s = open({ word: true, exportTimes: [3000, 100] })
+    s.type("A2")
+    await wait(WORD_IDLE_MS + 100)
+    expect(s.captures(), "the save exports").toBe(1)
+    await s.keepTyping(2800)
+    await s.keepTyping(MAX_UNCOPIED_MS)
+    const [first, second] = s.began()
+    expect(second! - (first! + 3000)).toBeGreaterThanOrEqual(250)
+    await s.controller.close()
+  })
+
+  it("the save and the copy of a page that is being hidden do not wait for it", async () => {
+    for (const act of ["save", "captureNow", "captureLocal"] as const) {
+      const s = open({ word: true, idleMs: 5000, exportTimes: [3900, 100] })
+      await s.keepTyping(4900)
+      await wait(20)
+      const before = Date.now(), asked = s.captures()
+      expect(asked).toBe(1)
+      void s.controller[act]()
+      await wait(0)
+      expect(s.captures(), act).toBe(2)
+      expect(Date.now() - before).toBeLessThan(5)
+      await wait(200)
+      await s.controller.close()
+    }
   })
 
   it("a copy that was given up keeps the pace slow until an export ends", async () => {

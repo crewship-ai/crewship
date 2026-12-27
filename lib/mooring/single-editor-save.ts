@@ -255,8 +255,9 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   let copyOutdated = false
   // How long the last finished exports took, oldest first, and what a copy given up since then had taken by that time.
   let exportTimes: number[] = [], givenUpMs = 0
-  // No copy starts before this: a long export is followed by a moment for the typing it held up.
-  let restUntil = 0
+  // No copy of its own accord starts before this: a long export is followed by a moment for the typing it held up.
+  // `putOff`: the copy that was due meanwhile starts right after it. It counts for the `uncopiedSince` it names.
+  let restUntil = 0, putOff: number | undefined
   // When the first change without a copy was made (or its copy last tried).
   let uncopiedSince = 0
   // When a copy was due by the usual limit at the time a sooner one was made: it stays due then.
@@ -348,7 +349,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     if (!exportTimes.length) return givenUpMs ? { ms: givenUpMs } : {}
     const sorted = [...exportTimes].sort((a, b) => a - b), usual = sorted[(sorted.length - 1) >> 1]!
     if (word && givenUpMs <= SLOW_EXPORT_MS && sorted.at(-1)! > SLOW_EXPORT_MS) {
-      if (usual <= SLOW_EXPORT_MS) return { ms: usual, doubt: true }
+      if (usual <= SLOW_EXPORT_MS) return { ms: Math.max(usual, givenUpMs), doubt: true }
       // The only one so far. A small document opened on a busy computer is measured again soon.
       if (exportTimes.length === 1 && smallDocument()) return { ms: SLOW_EXPORT_MS, doubt: true }
     }
@@ -364,6 +365,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // An edit is written to the journal shortly after it, so a closed, crashed or reloaded page still
   // offers it. Only a capture: nothing is sent from here.
   function keepSoon(delay?: number) {
+    const urgent = delay !== undefined
     stopCopyTimers()
     if (!needsCopy()) return
     const pace = exportPace()
@@ -391,10 +393,17 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       localTimer = undefined
       if (!needsCopy()) return
       if ((copies() || !noSaveSoon()) && exportPace() === "slow") { keepSoon(); return }
+      // This timer may be older than the long export that ended a moment ago.
+      if (!urgent && resting()) { keepSoon(); return }
       copyDue(early)
       if (noSaveSoon() && !copies()) void save(undefined, undefined, false, true).catch(() => {})
-      else copyAside()
+      else copyAside(urgent)
     }, delay)
+  }
+  function resting(): boolean {
+    if (Date.now() >= restUntil) return false
+    putOff = uncopiedSince
+    return true
   }
   function stopCopyTimers() { clearTimeout(localTimer); clearTimeout(slowTimer); localTimer = slowTimer = undefined }
   /** A copy starts, or its try. `early`: because of a limit, not of a pause. */
@@ -403,7 +412,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     // One still being made lacks what was typed since: the usual one then follows it at once.
     usualDue = early && (now < usual || copying) ? usual : undefined
     // Counted from this try: storage that refuses is not asked again at every key.
-    uncopiedSince = now
+    uncopiedSince = now; putOff = undefined
   }
   function usualLimit(): number {
     const pace = exportPace(), exportMs = exportCost().ms
@@ -411,6 +420,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   }
   /** How long the first change without a copy may still wait for one. */
   function uncopiedLeft(): number {
+    if (putOff !== undefined && putOff === uncopiedSince) return Math.max(0, restUntil - Date.now())
     const usual = usualLimit(), { ms: exportMs, doubt } = exportCost()
     const smallWord = word && exportPace() !== "slow" && smallDocument()
     const limit = smallWord ? Math.min(usual, Math.max(doubt ? MAX_UNCOPIED_MS : WORD_COPY_MS, (exportMs ?? 0) * SLOW_EXPORT_SHARE)) : usual
@@ -418,7 +428,8 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   }
   // The copy made while saving works. It leaves the autosave, its timer and the shown state alone; when it
   // fails, the change only does not count as kept, and the save that follows reports what is wrong.
-  function copyAside() {
+  // `urgent`: it waits for nothing. Any other copy, queued behind a long export, leaves a moment after that one.
+  function copyAside(urgent = false) {
     if (copying) { copyAgain = true; return }
     // Numbered when queued, as every capture: the journal keeps the newest. A copy the editor makes beside a save
     // that waits is numbered when it answers, as that save is: the later answer holds more.
@@ -429,6 +440,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     const giveBack = () => { const id = captureId; captureId = undefined; discardCapture(id) }
     async function copy() {
       if (dropped || !needsCopy()) return
+      if (!urgent && resting()) { copyAgain = true; return }
       const epoch = edits, rebasesAsked = rebases, asked = started = Date.now(), from = captureFrom(asked)
       // An export the editor refuses in the end took its time as well.
       // Once dropped it was counted already, and later exports were timed since.
@@ -1364,7 +1376,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     captureNow(): Promise<void> {
       if (!copies()) return active && writable && dirty && !held ? save(undefined, undefined, false, true).catch(() => {}) : Promise.resolve()
       // Asked for in this turn, and no timer decides what follows: a page being hidden may not get another.
-      const once = () => { if (!copying && needsCopy()) { stopCopyTimers(); uncopiedSince = Date.now(); copyAside() } return copying ?? Promise.resolve() }
+      const once = () => { if (!copying && needsCopy()) { stopCopyTimers(); uncopiedSince = Date.now(); copyAside(true) } return copying ?? Promise.resolve() }
       return copying ? copying.then(once) : once()
     },
     /** All of the work, typed input included: for whoever takes the editor away next. */
