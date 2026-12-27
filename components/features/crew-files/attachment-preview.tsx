@@ -65,6 +65,8 @@ interface ChatAttachmentPreviewProps {
   onExpandedChange?: (expanded: boolean) => void
   /** Why the file shows here instead of in its Craft application, in one quiet line. */
   notice?: string
+  /** Offered beside the notice when opening it in its application can be tried again. */
+  onRetry?: () => void
 }
 
 /**
@@ -79,7 +81,7 @@ export function ChatAttachmentPreview(props: ChatAttachmentPreviewProps) {
   return <ChatAttachmentPreviewSession key={scope} {...props} />
 }
 
-function ChatAttachmentPreviewSession({ att, workspaceId, agentId, onClose, onOpenAsArtifact, notice, expanded = false, onExpandedChange }: ChatAttachmentPreviewProps) {
+function ChatAttachmentPreviewSession({ att, workspaceId, agentId, onClose, onOpenAsArtifact, notice, onRetry, expanded = false, onExpandedChange }: ChatAttachmentPreviewProps) {
   const href = chatAttachmentHref(workspaceId, agentId, att.chatId, att.id)
   const kind = attachmentPreviewKind(att.filename)
   // P1b: a file read here is still the document beside the chat ("this PDF"), its latest version, read only.
@@ -144,6 +146,7 @@ function ChatAttachmentPreviewSession({ att, workspaceId, agentId, onClose, onOp
       <Button type="button" size="icon" variant="ghost" aria-label="Close preview" onClick={onClose} className="size-8 coarse:size-[44px]"><X className="size-4" aria-hidden /></Button>
     </header>
     {notice && <p role="status" data-testid="chat-attachment-fallback" className="border-b px-3 py-1.5 text-xs text-muted-foreground">{notice}</p>}
+    {notice && onRetry && <div className="border-b px-3 py-1.5"><Button type="button" size="sm" variant="outline" onClick={onRetry} className="coarse:min-h-[44px]">Try again</Button></div>}
     {message && <p role="alert" className="border-b px-3 py-2 text-xs text-muted-foreground">{message}</p>}
     <div className="min-h-0 flex-1 overflow-auto">{body}</div>
   </div>

@@ -43,7 +43,19 @@ export function chatCraftFallbackReason(app: ChatCraftApp, name: string): string
 }
 
 export type ChatDocumentOpened = { pageId: string; application: string }
-export type ChatDocumentRefused = { reason: string; code?: string }
+/** `retry`: nothing is wrong with the file, so the person can ask for it again. */
+export type ChatDocumentRefused = { reason: string; code?: string; retry?: true }
+
+/** Said while a document waits for the server to have room to make it. */
+export const CHAT_DOCUMENT_WAITING = "Several documents are opening. This one will open in a moment."
+/** How often a document waiting for room is asked for again before the person decides. */
+export const CHAT_DOCUMENT_ROOM_TRIES = 6
+
+/** The server's Retry-After, and up to half as much again: people refused together don't all come back together. */
+function roomWait(res: Response): number {
+  const seconds = Number(res.headers.get("Retry-After"))
+  return (Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 30) : 5) * 1000 * (1 + Math.random() / 2)
+}
 
 const href = (workspaceId: string, agentId: string, chatId: string, attachmentId: string, suffix = "") =>
   `/api/v1/agents/${encodeURIComponent(agentId)}/chats/${encodeURIComponent(chatId)}/attachments/${encodeURIComponent(attachmentId)}/document${suffix}?workspace_id=${encodeURIComponent(workspaceId)}`
@@ -52,6 +64,7 @@ const href = (workspaceId: string, agentId: string, chatId: string, attachmentId
 const opened = new Map<string, ChatDocumentOpened>()
 
 const wait = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal?.aborted) return reject(signal.reason)
   const timer = setTimeout(resolve, ms)
   signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason) }, { once: true })
 })
@@ -59,13 +72,16 @@ const wait = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, r
 /**
  * Opens a chat file's own document, making it from the stored file the first
  * time. It belongs to the chat: never listed in Artifacts until it is shared.
- * A document still being made is asked for again a few times.
+ * A document still being made is asked for again a few times, and so is one the
+ * server had no room to make: it makes nothing then, and one file never gets two documents.
  */
-export async function openChatDocument(args: { workspaceId: string; agentId: string; chatId: string; attachmentId: string; signal?: AbortSignal; retryMs?: number }): Promise<ChatDocumentOpened | ChatDocumentRefused> {
+export async function openChatDocument(args: { workspaceId: string; agentId: string; chatId: string; attachmentId: string; signal?: AbortSignal; retryMs?: number; onWaiting?: () => void; /** Settles once the person has the file in sight. */ inSight?: () => Promise<void> }): Promise<ChatDocumentOpened | ChatDocumentRefused> {
   const key = JSON.stringify([args.workspaceId, args.chatId, args.attachmentId])
   const known = opened.get(key)
   if (known) return known
-  for (let attempt = 0; ; attempt++) {
+  let beingMade = 0
+  let noRoom = 0
+  for (;;) {
     const res = await apiFetch(href(args.workspaceId, args.agentId, args.chatId, args.attachmentId), { method: "POST", signal: args.signal, cache: "no-store" })
     const body: { page_id?: unknown; application?: unknown; application_id?: unknown; code?: unknown; error?: unknown } = await res.json().catch(() => ({}))
     if (res.ok && typeof body.page_id === "string" && body.page_id) {
@@ -76,7 +92,15 @@ export async function openChatDocument(args: { workspaceId: string; agentId: str
       return result
     }
     const code = typeof body.code === "string" ? body.code : undefined
-    if (code === "preparing" && attempt < 4) { await wait(args.retryMs ?? 1500, args.signal); continue }
+    if (code === "preparing" && beingMade++ < 4) { await wait(args.retryMs ?? 1500, args.signal); continue }
+    if (code === "artifact_storage_busy") {
+      if (noRoom++ >= CHAT_DOCUMENT_ROOM_TRIES) return { code, retry: true, reason: "Several documents are still opening — showing a preview" }
+      args.onWaiting?.()
+      await wait(roomWait(res), args.signal)
+      await args.inSight?.()
+      args.signal?.throwIfAborted()
+      continue
+    }
     const said = typeof body.error === "string" && body.error ? body.error.replace(/\.$/, "") : ""
     return { code, reason: said ? `${said} — showing a preview` : res.status === 404 ? "This file is no longer in the chat" : "The document couldn’t be opened — showing a preview" }
   }

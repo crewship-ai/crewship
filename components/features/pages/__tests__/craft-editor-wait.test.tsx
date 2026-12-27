@@ -59,6 +59,15 @@ it("tells its surroundings why the editor waits, and when it no longer does", as
   expect(onAvailability).toHaveBeenLastCalledWith("enabled", undefined)
 })
 
+it("tells its surroundings that nothing can be edited when the document is deleted or not this person's", async () => {
+  const onAvailability = vi.fn()
+  // What the server answers then: 200, and no application.
+  answer({ enabled: false, can_edit: false, preview_enabled: false, application: undefined })
+  await open({ onAvailability })
+  expect(onAvailability).toHaveBeenLastCalledWith("disabled", undefined)
+  expect(screen.queryByText("host")).toBeNull()
+})
+
 it("asks ever less often", async () => {
   answer({ editor_state: "preparing" })
   await open()

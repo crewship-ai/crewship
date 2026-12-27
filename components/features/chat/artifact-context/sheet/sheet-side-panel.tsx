@@ -193,11 +193,14 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   const noEditor = !editorFrameSupported()
   // The header says the same reason as the body under it.
   const [unconfirmed, setUnconfirmed] = useState(false)
+  // The server answers "disabled" for a document that is deleted or not this person's, and also where the editor is off:
+  // only the page's own refusal tells them apart.
+  const [noEditing, setNoEditing] = useState(false)
   // Deleted, or no longer shared with this person, before it was ever read here: nothing is on its way. An editor that
   // had opened says itself what became of its access and of the unsaved work.
   const [wasReady, setWasReady] = useState(false)
   useEffect(() => { if (ready) setWasReady(true) }, [ready])
-  const gone = Boolean(accessDenied) && unconfirmed && !wasReady && !ready
+  const gone = Boolean(accessDenied) && (unconfirmed || noEditing) && !wasReady && !ready
   const [slow, setSlow] = useState(false)
   useEffect(() => {
     if (ready) { setSlow(false); return }
@@ -316,7 +319,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
           {onBack && <Button type="button" size="sm" className="coarse:min-h-[44px]" onClick={onBack}>Back to the previous Sheet</Button>}
           <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={() => void refetch()}>Try again</Button>
         </div>
-      </div> : <DocumentOnScreen.Provider value={onScreen}><ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} onAvailability={answer => setUnconfirmed(answer === "error")} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
+      </div> : <DocumentOnScreen.Provider value={onScreen}><ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} onAvailability={answer => { setUnconfirmed(answer === "error"); setNoEditing(answer === "disabled") }} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
         toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} openingText={false} /></DocumentOnScreen.Provider>}
     </div>
   </section>

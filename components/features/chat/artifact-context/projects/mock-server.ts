@@ -211,8 +211,9 @@ export function createArtifactMockServer(initial: ArtifactMockInitial): Artifact
   const wireLease = ({ requests, ...lease }: CraftLeaseStatus) => ({ ...lease, handoff_requested_by: requests })
 
   function craft(method: string, route: string, proposalId: string | undefined, decision: string | undefined, admission: string | null): Response {
+    // The server answers this one with 200 either way.
+    if (route === "availability" && method === "GET") return json(200, { enabled: state.craftEnabled })
     if (!state.craftEnabled) return missing()
-    if (route === "availability" && method === "GET") return json(200, { enabled: true })
     if (route === "sessions" && method === "POST") return json(201, { session_token: SESSION_TOKEN, session_id: "mock-session", application_id: "mock-app", page_id: `page-${state.slug}` })
     if (route === "lease" || route === "lease/request-handoff") {
       if (admission !== SESSION_TOKEN) return fail(403, "forbidden", "native Craft access denied")

@@ -26,7 +26,7 @@ vi.mock("@/hooks/use-realtime", async importOriginal => ({ ...await importOrigin
   useEffect(() => { latest.current = tell })
   useEffect(() => { const listener = (event: { payload: Record<string, unknown> }) => latest.current(event); m.realtime.add([type, listener]); return () => { for (const row of m.realtime) if (row[1] === listener) m.realtime.delete(row) } }, [type])
 } }))
-vi.mock("@/hooks/use-pages", () => ({ usePage: () => m.application === "pending" ? { page: null, loading: true, notFound: false } : ({ page: { id: "page-1", name: "Site plan", nativeCraftApplication: m.application }, loading: false, notFound: false }) }))
+vi.mock("@/hooks/use-pages", () => ({ usePage: () => m.application === "pending" ? { page: null, loading: true, notFound: false } : m.application === "denied" || m.application === "deleted" ? { page: null, loading: false, accessDenied: true, notFound: m.application === "deleted" } : ({ page: { id: "page-1", name: "Site plan", nativeCraftApplication: m.application }, loading: false, notFound: false }) }))
 vi.mock("@/components/features/chat/files/authenticated-download", () => ({ AuthenticatedDownload: (p: { children: React.ReactNode }) => <a>{p.children}</a> }))
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({ ArtifactNativeEditor: (p: { onStatus?: (status: object) => void; onAvailability?: (state: string, wait?: string) => void; onSaved?: (version: string) => void }) => { m.status = p.onStatus; m.answer = p.onAvailability; m.saved = p.onSaved; return <button data-testid="native-editor">Editor</button> } }))
 vi.mock("@/components/features/chat/files/pdf-canvas", () => ({ PdfCanvas: (p: { bytes: Uint8Array; onFailed?: () => void; onRendered?: () => void }) => {
@@ -56,6 +56,14 @@ const openFile = (filename: string) => wrap(<ChatAttachmentOpen att={file(filena
 const openPage = (application: string, onClose = vi.fn()) => { m.application = application; wrap(<ChatPageDocument pageId="page-1" chatId="chat-1" workspaceId="w" agentId="a" onClose={onClose} />); return onClose }
 
 beforeEach(() => { m.human = "first"; m.delay = false; m.fetch.mockReset(); m.failed = undefined; resetOpenDocumentsForTest() })
+
+it.each(["deleted", "denied"])("says that a document which was %s is not available, with the way back, instead of opening it", async answer => {
+  const close = openPage(answer)
+  expect(screen.getByRole("status")).toHaveTextContent(/^This document is not available\.$/)
+  expect(screen.queryByTestId("native-editor")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Close document" }))
+  expect(close).toHaveBeenCalledOnce()
+})
 
 describe("a PDF, a drawing or a design beside the chat", () => {
   it("allows closing a document immediately without flashing the opening label", () => {
