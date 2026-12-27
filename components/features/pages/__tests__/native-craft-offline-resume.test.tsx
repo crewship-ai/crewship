@@ -678,3 +678,38 @@ describe('Word after the server was gone and the network was not',()=>{
   }finally{visibility.mockRestore()}
  })
 })
+
+describe('the keyboard of a Word document through a lost network',()=>{
+ const note=()=>document.querySelector('[data-craft-banner="click-to-type"]')
+ const writing=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===false&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/}))
+ const escapes=()=>{const heard=vi.fn((event:KeyboardEvent)=>!event.defaultPrevented);document.addEventListener('keydown',heard);fireEvent.keyDown(document.activeElement??document.body,{key:'Escape'});document.removeEventListener('keydown',heard);return heard.mock.results.some(result=>result.value===true)}
+ async function away(){
+  await edit();act(()=>frame()!.focus());expect(document.activeElement).toBe(frame())
+  journal.recovery.mockImplementation(async()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()})).slice(-1))
+  await goOffline();act(()=>options.at(-1)!.onChanged('typed','doc'));await untilKept()
+ }
+ async function back(){leaseNow=vacant;await comeBack();leaseNow=mineLease;await settle(()=>server.count('action')>1&&writing()&&/Saved/.test(barText()),600);expect(writing()).toBe(true)}
+ it('is given back with a word to click once it can be written in again; Escape closes nothing before that',async()=>{
+  await away();const before=frame();expect(document.activeElement).not.toBe(before);expect(escapes()).toBe(false)
+  await advance(61_000);expect(escapes()).toBe(false)
+  await back()
+  expect(frame()).not.toBe(before);expect(document.activeElement).toBe(frame())
+  expect(note()).toHaveTextContent('Click or tap in the text to continue typing.')
+ })
+ it('stays with somebody who went to another field meanwhile',async()=>{
+  await away();const field=document.body.appendChild(document.createElement('input'))
+  try{act(()=>field.focus());await back();expect(document.activeElement).toBe(field);expect(note()).toHaveTextContent('')}finally{field.remove()}
+ })
+ it('keeps the document on Escape while a return to the tab is being checked, and closes it once it is shown',async()=>{
+  await edit();act(()=>(document.activeElement as HTMLElement|null)?.blur());expect(document.activeElement).toBe(document.body);expect(escapes()).toBe(true)
+  const field=document.body.appendChild(document.createElement('input'))
+  try{
+   server.stall.add('document');act(()=>{document.dispatchEvent(new Event('visibilitychange'))});await advance(200)
+   expect(contentVisible()).toBe(false);expect(escapes()).toBe(false)
+   // A shortcut in another field is that field's own.
+   act(()=>field.focus());expect(escapes()).toBe(true);act(()=>field.blur())
+   server.stall.delete('document');act(()=>{document.dispatchEvent(new Event('visibilitychange'))});await settle(contentVisible)
+   expect(contentVisible()).toBe(true);expect(escapes()).toBe(true)
+  }finally{field.remove()}
+ })
+})

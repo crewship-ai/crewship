@@ -51,6 +51,11 @@ it('routes Comment to shared preview only when the server explicitly permits it'
  render(<CraftPage/>);await screen.findByText('Shared native preview')
  expect(m.host).not.toHaveBeenCalled();expect(m.preview).toHaveBeenCalledWith(expect.objectContaining({humanId:'human',workspaceId:'w',pageId:'p'}))
 })
+it.each([['server_unsupported',/do not run on this server’s operating system yet/],['server_failed',/cannot open on this server right now/]])('says what %s means, not that the editor is turned off',async(field,text)=>{
+ m.fetch.mockResolvedValue(new Response(JSON.stringify({enabled:false,can_edit:false,preview_enabled:false,[field]:true})))
+ render(<CraftPage/>);await screen.findByText(text)
+ expect(m.host).not.toHaveBeenCalled();expect(m.preview).not.toHaveBeenCalled()
+})
 it('does not infer preview permission from a truthy nonboolean field',async()=>{
  m.fetch.mockResolvedValue(new Response(JSON.stringify({enabled:false,preview_enabled:'true'})))
  render(<CraftPage/>);await screen.findByText('The native editor is not turned on.')

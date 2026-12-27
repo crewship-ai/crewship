@@ -2,8 +2,6 @@ package memory
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,11 +177,17 @@ func WriteFile(ctx context.Context, path string, content []byte, cfg WriteConfig
 	// the other out of it until the next root perms prep.
 	// The umask strips that group write, so MkdirAllShared sets 02775
 	// explicitly on what it creates in the shared tree (#4777).
-	if err := mkdirAllShared(filepath.Dir(path), 0o775); err != nil {
-		return WriteResult{}, fmt.Errorf("mkdir parent: %w", err)
+	//
+	// The target directory is opened once, before the lock, and everything
+	// after that happens in that directory whatever its path names by then.
+	dir, err := openWriteDir(filepath.Dir(path))
+	if err != nil {
+		return WriteResult{}, err
 	}
+	defer dir.Close()
+	name := filepath.Base(path)
 
-	lk := newWriteLock(path + ".lock")
+	lk := NewRootFileLock(dir, name+".lock")
 	if err := lk.Lock(); err != nil {
 		return WriteResult{}, fmt.Errorf("acquire write lock: %w", err)
 	}
@@ -193,78 +197,9 @@ func WriteFile(ctx context.Context, path string, content []byte, cfg WriteConfig
 		return WriteResult{}, fmt.Errorf("post-lock context check: %w", err)
 	}
 
-	// Random suffix avoids tempfile collisions when two writers race
-	// inside the lock window (only one holds the lock, but we want
-	// the suffix to be unique per attempt so a crashed prior attempt
-	// doesn't shadow the current one).
-	var randBuf [6]byte
-	if _, err := rand.Read(randBuf[:]); err != nil {
-		return WriteResult{}, fmt.Errorf("rand for tempname: %w", err)
-	}
-	tmpPath := path + ".tmp." + hex.EncodeToString(randBuf[:])
-
-	// O_EXCL on the tempfile so we never overwrite a leftover one
-	// from a crashed prior writer with our partial content. If it
-	// somehow exists with the same random suffix (extremely
-	// unlikely) we surface the EEXIST and the caller can retry.
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		return WriteResult{}, fmt.Errorf("open tempfile: %w", err)
-	}
-
-	cleanupTmp := func() {
-		_ = os.Remove(tmpPath)
-	}
-
-	if inSharedTree(filepath.Dir(path)) {
-		if err := shareFile(f); err != nil {
-			_ = f.Close()
-			cleanupTmp()
-			return WriteResult{}, fmt.Errorf("chmod tempfile: %w", err)
-		}
-	}
-
-	if _, err := f.Write(effective); err != nil {
-		_ = f.Close()
-		cleanupTmp()
-		return WriteResult{}, fmt.Errorf("write tempfile: %w", err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		cleanupTmp()
-		return WriteResult{}, fmt.Errorf("fsync tempfile: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		cleanupTmp()
-		return WriteResult{}, fmt.Errorf("close tempfile: %w", err)
-	}
-
-	if err := os.Rename(tmpPath, path); err != nil {
-		cleanupTmp()
-		return WriteResult{}, fmt.Errorf("atomic rename: %w", err)
-	}
-
-	// fsync the parent directory so the rename's directory-entry
-	// update lands on disk. os.Rename is atomic at the inode level
-	// but on ext4/xfs/btrfs the rename's metadata commit is buffered
-	// in the directory's page cache until the next dirty-data flush;
-	// a crash between rename and that flush can revive the prior
-	// directory entry pointing at our (now-removed) tmpPath, making
-	// the rename effectively roll back. fsync on the dir handle forces
-	// the entry update to the journal before we report success. We do
-	// not roll back the data file on dir-fsync failure — the file is
-	// already at `path` and a follow-up writer will overwrite it.
-	if dir, openErr := os.Open(filepath.Dir(path)); openErr == nil {
-		syncErr := dir.Sync()
-		closeErr := dir.Close()
-		if syncErr != nil {
-			return WriteResult{}, fmt.Errorf("fsync parent dir: %w", syncErr)
-		}
-		if closeErr != nil {
-			return WriteResult{}, fmt.Errorf("close parent dir: %w", closeErr)
-		}
-	} else {
-		return WriteResult{}, fmt.Errorf("open parent dir for fsync: %w", openErr)
+	// Sibling tempfile, fsync, atomic rename, fsync of the directory.
+	if err := writeFileDurableRoot(dir, name, effective, 0o644, false); err != nil {
+		return WriteResult{}, err
 	}
 
 	return WriteResult{
@@ -272,6 +207,45 @@ func WriteFile(ctx context.Context, path string, content []byte, cfg WriteConfig
 		Hits:             hits,
 		VerifierFindings: verifierFindings,
 	}, nil
+}
+
+// openWriteDir creates dir if it is missing and opens it. Below a crew
+// directory both go through a root on that, which refuses a link that leaves
+// it. A directory that cannot be read is refused here, with nothing written:
+// it could not be fsynced after the write.
+func openWriteDir(dir string) (*os.Root, error) {
+	var target *os.Root
+	if crew, rel, inCrew := splitCrewDir(dir); inCrew {
+		if err := mkdirAllShared(crew, 0o775); err != nil {
+			return nil, fmt.Errorf("mkdir parent: %w", err)
+		}
+		root, err := os.OpenRoot(crew)
+		if err != nil {
+			return nil, fmt.Errorf("open crew directory: %w", err)
+		}
+		defer root.Close()
+		if err := mkdirAllSharedRoot(root, rel, 0o775); err != nil {
+			return nil, fmt.Errorf("mkdir parent: %w", err)
+		}
+		if target, err = root.OpenRoot(rel); err != nil {
+			return nil, fmt.Errorf("open memory directory: %w", err)
+		}
+	} else {
+		if err := mkdirAllShared(dir, 0o775); err != nil {
+			return nil, fmt.Errorf("mkdir parent: %w", err)
+		}
+		var err error
+		if target, err = os.OpenRoot(dir); err != nil {
+			return nil, fmt.Errorf("open memory directory: %w", err)
+		}
+	}
+	self, err := target.Open(".")
+	if err != nil {
+		_ = target.Close()
+		return nil, fmt.Errorf("open memory directory: %w", err)
+	}
+	_ = self.Close()
+	return target, nil
 }
 
 // FileLock is an OS-level advisory lock anchored at a sentinel file

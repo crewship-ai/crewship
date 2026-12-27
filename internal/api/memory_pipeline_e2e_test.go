@@ -131,6 +131,7 @@ func TestMemoryPipeline_E2E_ConsolidateDiffApproveStatsCompose(t *testing.T) {
 	}
 	diffH := NewProposedHandler(db, newTestLogger())
 	diffH.SetJournal(jw)
+	diffH.SetStorageBasePath(outputDir)
 
 	// Threaded state between phases.
 	var (

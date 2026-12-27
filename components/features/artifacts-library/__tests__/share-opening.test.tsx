@@ -11,7 +11,7 @@ vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id
 
 const person = (label: string, more: object = {}) => ({ subject_type: "user", label, sees: "shared", can_edit: false, can_comment: false, via_folder: false, ...more })
 const opening = (more: object = {}) => ({ ends_private: true, version: 2, latest_version: 3, subjects: [person("eva@example.com")], withheld_crews: false, withheld_can_edit: false, folder: "Plans",
-  folder_agents: "none", public_links: [], client_links: [], keep_public_links: false, keep_client_links: false, review_token: "one", ...more })
+  folder_agents: "none", public_links: [], client_links: [], review_token: "one", ...more })
 let asked: Record<string, unknown>[] = []
 let reply: (body: Record<string, unknown>) => Response | Promise<Response>
 beforeEach(() => {
@@ -64,21 +64,17 @@ it.each([
   expect(screen.queryAllByText("Editors may also see the latest version, v3.")).toHaveLength(says ? 1 : 0)
 })
 
-it("turns old links off unless each kind is kept, and asks again for that choice", async () => {
-  reply = body => Response.json(opening({ subjects: [], public_links: [{ expires_at: "2999-01-01T00:00:00Z" }], client_links: [{ label: "Jana (jana@example.com)" }], keep_client_links: body.keep_client_links === true, review_token: body.keep_client_links ? "clients" : "none" }))
+it("says which links the share turns off, and offers no way to keep them", async () => {
+  reply = () => Response.json(opening({ subjects: [], public_links: [{ expires_at: "2999-01-01T00:00:00Z" }], client_links: [{ label: "Jana (jana@example.com)" }, { label: "Petr (petr@example.com)" }] }))
   const { onShare } = mount()
   await waitFor(() => expect(share()).toBeEnabled())
   expect(list()).toHaveTextContent("Nobody new can open it yet")
   expect(screen.getByText("This public link from before is turned off for good:")).toBeInTheDocument()
-  fireEvent.click(screen.getByRole("checkbox", { name: "Keep this client link" }))
-  // The token at hand is for another choice.
-  expect(share()).toBeDisabled()
-  await waitFor(() => expect(share()).toBeEnabled())
-  expect(screen.getByText("This client link works again:")).toBeInTheDocument()
-  expect(screen.getByRole("checkbox", { name: "Keep this public link" })).not.toBeChecked()
-  expect(list()).not.toHaveTextContent("Nobody new")
+  expect(screen.getByText("These client links from before are turned off for good:")).toBeInTheDocument()
+  expect(screen.queryByRole("checkbox")).toBeNull()
   fireEvent.click(share())
-  expect(onShare.mock.calls).toEqual([[{ base_version: 3, version: 2, keep_client_links: true, confirm: true, review_token: "clients" }]])
+  expect(asked).toEqual([{ base_version: 3, version: 2, dry_run: true }])
+  expect(onShare.mock.calls).toEqual([[{ base_version: 3, version: 2, confirm: true, review_token: "one" }]])
 })
 
 it("shows the new list when the old one was refused, and shares only after another answer", async () => {
@@ -130,10 +126,9 @@ it.each<[string, object]>([
   ["a crew that sees one version", opening({ subjects: [{ ...crew, sees: "latest" }] })],
   ["a crew that edits but may not comment", opening({ subjects: [{ ...crew, can_edit: true }] })],
   ["an unknown kind of reader", opening({ subjects: [{ ...crew, subject_type: "guest" }] })],
-  ...["withheld_crews", "withheld_can_edit", "folder_agents", "public_links", "client_links", "keep_public_links", "keep_client_links", "latest_version", "subjects", "ends_private", "review_token"].map((field): [string, object] => [`no ${field}`, without(opening({ subjects: [] }), field)]),
+  ...["withheld_crews", "withheld_can_edit", "folder_agents", "public_links", "client_links", "latest_version", "subjects", "ends_private", "review_token"].map((field): [string, object] => [`no ${field}`, without(opening({ subjects: [] }), field)]),
   ["hidden editors without hidden crews", opening({ subjects: [], withheld_can_edit: true })],
   ["another latest version", opening({ subjects: [], latest_version: 4 })],
-  ["the answer to another choice of links", opening({ subjects: [], keep_public_links: true })],
   ["a client link without a name", opening({ subjects: [], client_links: [{}] })],
   ["a link with an unreadable end", opening({ subjects: [], public_links: [{ expires_at: "soon" }] })],
   ["people of an artifact that is not private", opening({ ends_private: false })],
@@ -184,10 +179,8 @@ it("asks again after every refusal and never shows a refused list as the new one
 
 it.each<[string, object | string]>([["another artifact", { slug: "other" }], ["a newer version", { base: 4 }], ["another person", "you"]])("starts over for %s", async (_, next) => {
   const links = { client_links: [{ label: "Jana (jana@example.com)" }] }
-  reply = body => Response.json(opening({ ...links, keep_client_links: body.keep_client_links === true }))
+  reply = () => Response.json(opening(links))
   const { show } = mount()
-  await waitFor(() => expect(share()).toBeEnabled())
-  fireEvent.click(screen.getByRole("checkbox"))
   await waitFor(() => expect(share()).toBeEnabled())
   const go = slow()
   if (typeof next === "string") { session.id = next; show({}) } else show(next)
@@ -197,28 +190,5 @@ it.each<[string, object | string]>([["another artifact", { slug: "other" }], ["a
   const base = typeof next === "object" && "base" in next ? 4 : 3
   go(opening({ ...links, latest_version: base }))
   await waitFor(() => expect(share()).toBeEnabled())
-  expect(screen.getByRole("checkbox")).not.toBeChecked()
   expect(asked.at(-1)).toEqual({ base_version: base, version: 2, dry_run: true })
-})
-
-it("keeps the choice of links as it was sent", async () => {
-  reply = () => Response.json(opening({ public_links: [{}] }))
-  const { onShare } = mount()
-  await waitFor(() => expect(share()).toBeEnabled())
-  fireEvent.click(share())
-  expect(screen.getByRole("checkbox")).toBeDisabled()
-  expect(onShare).toHaveBeenCalledTimes(1)
-})
-
-it("hides the people, not the choice, while the choice is checked", async () => {
-  reply = () => Response.json(opening({ public_links: [{}] }))
-  mount()
-  await waitFor(() => expect(share()).toBeEnabled())
-  const go = slow()
-  fireEvent.click(screen.getByRole("checkbox"))
-  expect(list()).toBeNull()
-  expect(screen.getByRole("status")).toHaveTextContent("Checking who can open it…")
-  expect(screen.getByRole("checkbox")).toBeChecked()
-  go(opening({ public_links: [{}], keep_public_links: true }))
-  await waitFor(() => expect(share()).toBeEnabled())
 })

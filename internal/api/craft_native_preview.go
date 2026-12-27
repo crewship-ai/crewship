@@ -152,7 +152,11 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	w.Header().Add("Vary", "Accept")
-	if (format == "xlsx" || format == "xlsm") && wantsWorkbookBinary(r) {
+	binary := (format == "xlsx" || format == "xlsm") && wantsWorkbookBinary(r)
+	if craftReadUnchanged(w, r, craftReadPreview, scope, binary, out, file.Content) {
+		return
+	}
+	if binary {
 		writeWorkbookBinary(w, out, file.Content)
 		return
 	}

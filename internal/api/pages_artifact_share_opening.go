@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
@@ -42,12 +41,10 @@ type artifactShareOpening struct {
 	Folder string `json:"folder,omitempty"`
 	// FolderAgents is the folder's rule for the agents of its crew: none, read or propose.
 	FolderAgents string `json:"folder_agents"`
-	// Links from before that would work again. They are taken back unless kept.
-	PublicLinks     []artifactShareLink `json:"public_links"`
-	ClientLinks     []artifactShareLink `json:"client_links"`
-	KeepPublicLinks bool                `json:"keep_public_links"`
-	KeepClientLinks bool                `json:"keep_client_links"`
-	ReviewToken     string              `json:"review_token,omitempty"`
+	// Links that work now. The share takes every one of them back.
+	PublicLinks []artifactShareLink `json:"public_links"`
+	ClientLinks []artifactShareLink `json:"client_links"`
+	ReviewToken string              `json:"review_token,omitempty"`
 	// Warnings are findings about a shared App made of blocks (app.json).
 	Warnings []appkit.Problem `json:"warnings,omitempty"`
 }
@@ -69,29 +66,29 @@ type artifactShareLink struct {
 	ExpiresAt string `json:"expires_at,omitempty"`
 }
 
-// artifactShareLinks is the identity and content of every link that would work,
-// for the digest and for taking back the others.
+// artifactShareLinks is the identity and content of every listed link, for the digest.
 type artifactShareLinks struct {
-	PageTokens, Clients []string
-	Public              string
-	Exact               []any
+	Exact []any
 }
 
 type artifactShareRequest struct {
-	BaseVersion     *int64 `json:"base_version"`
-	Version         int64  `json:"version"`
-	DryRun          bool   `json:"dry_run"`
-	Confirm         bool   `json:"confirm"`
-	ReviewToken     string `json:"review_token"`
-	KeepPublicLinks bool   `json:"keep_public_links"`
-	KeepClientLinks bool   `json:"keep_client_links"`
+	BaseVersion *int64 `json:"base_version"`
+	Version     int64  `json:"version"`
+	DryRun      bool   `json:"dry_run"`
+	Confirm     bool   `json:"confirm"`
+	ReviewToken string `json:"review_token"`
+	// A share that ends privacy keeps no links from before. Asking for it is refused, not passed over.
+	KeepPublicLinks bool `json:"keep_public_links"`
+	KeepClientLinks bool `json:"keep_client_links"`
 }
+
+func (p artifactShareRequest) keepsLinks() bool { return p.KeepPublicLinks || p.KeepClientLinks }
 
 func (p artifactShareRequest) valid() bool {
 	if p.BaseVersion == nil || p.Version < 1 || p.DryRun && (p.Confirm || p.ReviewToken != "") {
 		return false
 	}
-	return p.Confirm == (p.ReviewToken != "") && (p.DryRun || p.Confirm || !p.KeepPublicLinks && !p.KeepClientLinks)
+	return p.Confirm == (p.ReviewToken != "")
 }
 
 var (
@@ -102,23 +99,22 @@ var (
 
 // artifactShareReview works out, inside the share's own transaction, who can
 // open the artifact once p is done. Nothing it writes stays.
-func (h *PageHandler) artifactShareReview(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, p artifactShareRequest, actor string) (*artifactShareOpening, artifactShareLinks, error) {
+func (h *PageHandler) artifactShareReview(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, p artifactShareRequest, actor string) (*artifactShareOpening, error) {
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
-	var links artifactShareLinks
 	out := &artifactShareOpening{Version: p.Version, Subjects: []artifactShareOpeningSubject{}, FolderAgents: folderAgentAccessNone,
-		PublicLinks: []artifactShareLink{}, ClientLinks: []artifactShareLink{}, KeepPublicLinks: p.KeepPublicLinks, KeepClientLinks: p.KeepClientLinks}
+		PublicLinks: []artifactShareLink{}, ClientLinks: []artifactShareLink{}}
 	var found bool
 	if err := tx.QueryRowContext(ctx, `SELECT h.latest_version,EXISTS(SELECT 1 FROM artifact_versions v WHERE v.workspace_id=h.workspace_id AND v.page_id=h.page_id AND v.version=?)
 		FROM artifact_version_heads h WHERE h.workspace_id=? AND h.page_id=?`, p.Version, k.WorkspaceID, k.PageID).Scan(&out.LatestVersion, &found); err != nil {
-		return nil, links, err
+		return nil, err
 	}
 	if out.LatestVersion != *p.BaseVersion {
-		return nil, links, artifacts.ErrVersionConflict
+		return nil, artifacts.ErrVersionConflict
 	}
 	if !found {
-		return nil, links, artifacts.ErrVersionNotFound
+		return nil, artifacts.ErrVersionNotFound
 	}
-	links, err := h.shareReview(ctx, tx, k, out, actor, shareReviewRules{Operation: "share-private-artifact", Base: *p.BaseVersion,
+	err := h.shareReview(ctx, tx, k, out, actor, shareReviewRules{Operation: "share-private-artifact", Base: *p.BaseVersion,
 		Share: func(ctx context.Context) error {
 			_, err := tx.ExecContext(ctx, `UPDATE artifact_version_heads SET shared_version=? WHERE page_id=? AND workspace_id=?`, p.Version, k.PageID, k.WorkspaceID)
 			return err
@@ -127,9 +123,9 @@ func (h *PageHandler) artifactShareReview(ctx context.Context, tx *sql.Tx, k art
 			return h.artifactShareSees(ctx, tx, k, rec, user, knows)
 		}})
 	if err != nil {
-		return nil, links, err
+		return nil, err
 	}
-	return out, links, nil
+	return out, nil
 }
 
 // shareReviewRules is what one way of sharing adds to the common review.
@@ -148,44 +144,44 @@ type shareReviewRules struct {
 
 // shareReview fills out with who can open the private Page once it is shared
 // by these rules. It leaves out alone when the Page is not private.
-func (h *PageHandler) shareReview(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, out *artifactShareOpening, actor string, rules shareReviewRules) (artifactShareLinks, error) {
+func (h *PageHandler) shareReview(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, out *artifactShareOpening, actor string, rules shareReviewRules) error {
 	var links artifactShareLinks
 	rec, err := h.loadPageForRead(ctx, k.WorkspaceID, "@"+k.PageID)
 	if err != nil {
-		return links, err
+		return err
 	}
 	if !rec.PrivateAudience {
-		return links, nil
+		return nil
 	}
 	out.EndsPrivate = true
 	role, err := h.liveContentHumanRole(ctx, k.WorkspaceID, actor)
 	if err != nil {
-		return links, err
+		return err
 	}
 	viewer, err := h.loadViewer(ctx, k.WorkspaceID, actor)
 	if err != nil {
-		return links, err
+		return err
 	}
 	viewer.Role = role
 	folderAgents, err := h.artifactShareFolder(ctx, tx, k.WorkspaceID, rec, viewer, out)
 	if err != nil {
-		return links, err
+		return err
 	}
 
 	// The answer comes from the state sharing leaves behind, by the rules that
 	// read it, and is undone before anything is decided.
 	if _, err = tx.ExecContext(ctx, `SAVEPOINT artifact_share_review`); err != nil {
-		return links, err
+		return err
 	}
 	complete, err := h.artifactShareAfter(ctx, tx, k, rules, viewer, out, &links)
 	if _, undo := tx.ExecContext(ctx, `ROLLBACK TO artifact_share_review`); undo != nil {
-		return links, errors.Join(err, undo)
+		return errors.Join(err, undo)
 	}
 	if _, undo := tx.ExecContext(ctx, `RELEASE artifact_share_review`); undo != nil {
-		return links, errors.Join(err, undo)
+		return errors.Join(err, undo)
 	}
 	if err != nil {
-		return links, err
+		return err
 	}
 	// The digest covers what the caller is not told, too: a change among hidden
 	// people makes the review stale like any other, without saying why. The
@@ -198,10 +194,10 @@ func (h *PageHandler) shareReview(ctx context.Context, tx *sql.Tx, k artifacts.V
 		Complete, FolderAgents, Links                            any
 	}{rules.Operation, actor, k.WorkspaceID, k.PageID, rec.OwnerUserID, rec.FolderID, rules.Editor, rec.PagesVersion, rules.Base, out.Version, out, complete, folderAgents, links.Exact})
 	if err != nil {
-		return links, err
+		return err
 	}
 	out.ReviewToken = token
-	return links, nil
+	return nil
 }
 
 // artifactShareFolder names the folder and its rule for agents, and returns the
@@ -392,7 +388,6 @@ func (h *PageHandler) artifactShareSees(ctx context.Context, tx *sql.Tx, k artif
 // artifactShareLiveLinks lists the links that would open the artifact, by the
 // checks that open them. An expired or revoked one is never among them.
 func (h *PageHandler) artifactShareLiveLinks(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, out *artifactShareOpening, links *artifactShareLinks) error {
-	links.PageTokens, links.Clients = []string{}, []string{}
 	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.token_hash,COALESCE(t.password_hash,''),t.expires_at,t.show_provenance,t.created_by_user_id FROM page_public_tokens t
 		JOIN pages p ON p.id=t.page_id JOIN users creator ON creator.id=t.created_by_user_id AND creator.suspended_at IS NULL
 		JOIN workspace_members standing ON standing.workspace_id=p.workspace_id AND standing.user_id=t.created_by_user_id
@@ -407,7 +402,6 @@ func (h *PageHandler) artifactShareLiveLinks(ctx context.Context, tx *sql.Tx, k 
 			rows.Close()
 			return err
 		}
-		links.PageTokens = append(links.PageTokens, id)
 		links.Exact = append(links.Exact, []any{"page", id, hash, password, expires, provenance, by})
 		out.PublicLinks = append(out.PublicLinks, artifactShareLink{ExpiresAt: expires})
 	}
@@ -426,7 +420,6 @@ func (h *PageHandler) artifactShareLiveLinks(ctx context.Context, tx *sql.Tx, k 
 			return err
 		}
 		if err == nil {
-			links.Public = public.String
 			links.Exact = append(links.Exact, []any{"public", public.String, release})
 			out.PublicLinks = append(out.PublicLinks, artifactShareLink{})
 		}
@@ -447,7 +440,6 @@ func (h *PageHandler) artifactShareLiveLinks(ctx context.Context, tx *sql.Tx, k 
 		if err = tx.QueryRowContext(ctx, `SELECT name,email,expires_at,json_array(token_hash,next_token_hash,next_expires_at,code_hash,answers_closed_at,issued_by_user_id) FROM artifact_client_recipients WHERE id=?`, id).Scan(&name, &email, &expires, &exact); err != nil {
 			return err
 		}
-		links.Clients = append(links.Clients, id)
 		links.Exact = append(links.Exact, []any{"client", id, name, email, expires, exact, release})
 		label := name
 		if label == "" {
@@ -460,17 +452,9 @@ func (h *PageHandler) artifactShareLiveLinks(ctx context.Context, tx *sql.Tx, k 
 	return nil
 }
 
-// artifactShareEndLinks takes back every link the owner did not choose to keep.
-// Those the review did not list go in any case. The returned funcs run after
-// the commit.
-func (h *PageHandler) artifactShareEndLinks(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, p artifactShareRequest, links artifactShareLinks, actor, stamp string) ([]func(), error) {
-	keep := func(kept bool, ids []string) string {
-		if !kept {
-			return "[]"
-		}
-		raw, _ := json.Marshal(ids)
-		return string(raw)
-	}
+// artifactShareEndLinks takes back every link, also one the review did not
+// list. The returned funcs run after the commit.
+func (h *PageHandler) artifactShareEndLinks(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, actor, stamp string) ([]func(), error) {
 	var notify []func()
 	note := func(kind journal.EntryType, change, summary string, count int64) error {
 		if count == 0 {
@@ -484,7 +468,7 @@ func (h *PageHandler) artifactShareEndLinks(ctx context.Context, tx *sql.Tx, k a
 		}
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE page_public_tokens SET revoked_at=? WHERE page_id=? AND revoked_at IS NULL AND id NOT IN (SELECT value FROM json_each(?))`, stamp, k.PageID, keep(p.KeepPublicLinks, links.PageTokens))
+	res, err := tx.ExecContext(ctx, `UPDATE page_public_tokens SET revoked_at=? WHERE page_id=? AND revoked_at IS NULL`, stamp, k.PageID)
 	if err != nil {
 		return nil, err
 	}
@@ -495,15 +479,13 @@ func (h *PageHandler) artifactShareEndLinks(ctx context.Context, tx *sql.Tx, k a
 	if err != nil {
 		return nil, err
 	}
-	if !p.KeepPublicLinks || links.Public == "" {
-		if ended, err = endPublicLinks(ctx, tx, `page_id=?`, k.PageID); err == nil {
-			err = note(journalArtifactClientAccess, auditActionPublicLinkOff, "Public link turned off: the artifact was shared without it", ended)
-		}
-		if err != nil {
-			return nil, err
-		}
+	if ended, err = endPublicLinks(ctx, tx, `page_id=?`, k.PageID); err == nil {
+		err = note(journalArtifactClientAccess, auditActionPublicLinkOff, "Public link turned off: the artifact was shared without it", ended)
 	}
-	if ended, err = endClientLinks(ctx, tx, stamp, `page_id=? AND id NOT IN (SELECT value FROM json_each(?))`, k.PageID, keep(p.KeepClientLinks, links.Clients)); err == nil {
+	if err != nil {
+		return nil, err
+	}
+	if ended, err = endClientLinks(ctx, tx, stamp, `page_id=?`, k.PageID); err == nil {
 		err = note(journalArtifactClientAccess, auditActionClientLinkRevoked, "Client links revoked: the artifact was shared without them", ended)
 	}
 	return notify, err

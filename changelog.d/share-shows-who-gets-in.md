@@ -1,3 +1,3 @@
 - **Before you share a version of a private HTML artifact, app or presentation, you see who can open it.** Share lists the people and crews, what each may do, and the agents the folder's rule lets in. If that changes before you confirm, nothing is shared and you get the new list.
 - **Sharing again does not automatically reactivate revoked public or client links.** Making an artifact private revokes them. After you share it again, create new ones.
-- `crewship page artifact share` prints the same list and asks. `--yes` confirms the printed list. `--keep-public-links` and `--keep-client-links` apply only to links in that list; when there are none, the command says so.
+- `crewship page artifact share` prints the same list and asks. `--yes` confirms the printed list.

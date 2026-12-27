@@ -47,7 +47,8 @@ interface UseWorkspaceReturn {
    *  unknown. `useAccessMode` reads this as "still loading" (fail closed). */
   error: boolean
   setWorkspaceId: (id: string | null) => void
-  refresh: () => Promise<void>
+  /** Reads the list again. `automatic`: nobody asked for it, so while no list is held it keeps to the server's Retry-After. */
+  refresh: (why?: { automatic?: boolean }) => Promise<void>
 }
 
 const STORAGE_KEY = "crewship.workspaceId"
@@ -103,15 +104,75 @@ function persistId(id: string | null) {
   }
 }
 
+/** One bad answer while the page opens is asked about again this soon. After these, useAccessModeWatcher asks each minute. */
+const FIRST_LOAD_RETRY_MS = [2_000, 5_000, 15_000]
+let firstLoadRetries = 0
+let firstLoadRetry: ReturnType<typeof setTimeout> | undefined
+/** A longer Retry-After counts as this long: without the list the app cannot be used, and a wrong date must not lock it. */
+const LONGEST_WAIT_MS = 10 * 60_000
+/** Before this moment nothing asks for a list that is still missing, except a person. */
+let askAgainAt = 0
+
+function cancelFirstLoadRetry() {
+  clearTimeout(firstLoadRetry)
+  firstLoadRetry = undefined
+}
+
+function resetFirstLoadRetry() {
+  cancelFirstLoadRetry()
+  firstLoadRetries = 0
+  askAgainAt = 0
+}
+
+/** The server asked for time and no list is held. A held list is always read again: its access may have changed. */
+function mustWait(): boolean {
+  const left = askAgainAt - Date.now()
+  // More than the longest wait means that the computer's clock was moved.
+  return snapshot.error && left > 0 && left <= LONGEST_WAIT_MS
+}
+
+/** Waits at least `askedMs`, the time the server asked for. */
+function retryFirstLoad(askedMs: number) {
+  if (firstLoadRetries >= FIRST_LOAD_RETRY_MS.length) return
+  const own = FIRST_LOAD_RETRY_MS[firstLoadRetries]
+  // Up to a quarter later, so a server that is back is not asked by every open page at once.
+  const wait = Math.max(own, askedMs) + own * Math.random() / 4
+  firstLoadRetry = setTimeout(() => {
+    firstLoadRetry = undefined
+    // With no page left to show the list, nobody needs it.
+    if (listeners.size === 0) return
+    firstLoadRetries++
+    void loadWorkspaces()
+  }, wait)
+}
+
+/** Retry-After, a number of seconds or a date, in milliseconds from now, at most the longest wait; 0 when there is none. */
+function retryAfterMs(res: Response): number {
+  const value = res.headers?.get("Retry-After")?.trim()
+  if (!value) return 0
+  const wait = /^\d+$/.test(value) ? Number(value) * 1_000 : Date.parse(value) - Date.now()
+  return wait > 0 ? Math.min(wait, LONGEST_WAIT_MS) : 0
+}
+
+/** A refusal is the server's own answer, and asking early again would not change it. */
+function isRefusal({ status }: Response): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429
+}
+
 // A failed re-read keeps the list it already has: the session is the same
 // session, and wiping the list would read as "no memberships" (and so as a
 // trusted session) on a single 5xx. Only a cold load with nothing to keep
 // settles on an empty, errored snapshot.
-function failLoad() {
+function failLoad(res?: Response) {
   if (snapshot.workspaces.length > 0) {
     if (snapshot.loading) setSnapshot({ ...snapshot, loading: false })
     return
   }
+  const asked = res ? retryAfterMs(res) : 0
+  askAgainAt = asked ? Date.now() + asked : 0
+  // An attempt planned after an earlier answer no longer counts.
+  cancelFirstLoadRetry()
+  if (!res || !isRefusal(res)) retryFirstLoad(asked)
   setSnapshot({ workspaces: [], currentId: snapshot.currentId ?? readPersistedId(), loading: false, error: true })
 }
 
@@ -124,6 +185,7 @@ export function bindWorkspaceSession(userId: string | null) {
   sessionIdentity = userId
   directoryLoaded = false
   storeGeneration++
+  resetFirstLoadRetry()
   inflight = null
   fetched = false
   setWorkspaceRequestSession(userId)
@@ -141,7 +203,7 @@ function loadWorkspaces(): Promise<boolean> {
       const res = await apiFetch("/api/v1/workspaces")
       if (generation !== storeGeneration) return false
       if (!res.ok) {
-        failLoad()
+        failLoad(res)
         return false
       }
       const data = (await res.json()) as WorkspaceData[]
@@ -173,6 +235,7 @@ function loadWorkspaces(): Promise<boolean> {
         ? list[0]?.id ?? null
         : selected ?? list[0]?.id ?? null
       directoryLoaded = true
+      resetFirstLoadRetry()
       if (next && next !== persisted) persistId(next)
       if (legacy && next === legacy) {
         try { window.localStorage.removeItem(STORAGE_KEY) } catch { /* unavailable storage */ }
@@ -211,7 +274,7 @@ onWorkspaceRefused(() => {
   membershipCheck = (async () => {
     // A read already under way may have started before the removal.
     if (inflight) await inflight
-    await loadWorkspaces()
+    if (!mustWait()) await loadWorkspaces()
   })().finally(() => { membershipCheck = null })
 })
 
@@ -310,7 +373,8 @@ export function useWorkspace(): UseWorkspaceReturn {
     }
   }, [])
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (why?: { automatic?: boolean }) => {
+    if (why?.automatic && mustWait()) return
     fetched = false
     await loadWorkspaces()
   }, [])
@@ -335,6 +399,7 @@ export function _resetWorkspaceStoreForTests() {
   sessionIdentity = undefined
   directoryLoaded = false
   storeGeneration++
+  resetFirstLoadRetry()
   setWorkspaceRequestSession(null)
   setWorkspaceRequestAvailability(null, true)
   snapshot = INITIAL
@@ -363,7 +428,7 @@ export function refreshWorkspaceSettings(): Promise<void> {
     // Coalesce bursts while guaranteeing a read after the latest invalidation.
     while (settingsRefreshWanted) {
       settingsRefreshWanted = false
-      await loadWorkspaces()
+      if (!mustWait()) await loadWorkspaces()
     }
   })().finally(() => { settingsRefresh = null })
   return settingsRefresh

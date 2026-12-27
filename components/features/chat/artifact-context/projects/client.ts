@@ -341,7 +341,7 @@ export async function uploadArtifactFile(workspaceId: string, slug: string, chan
 }
 
 /** One share: a private artifact needs `confirm` with the token of the list that was read. */
-export interface ShareArtifactBody { base_version: number; version: number; confirm?: true; review_token?: string; keep_public_links?: boolean; keep_client_links?: boolean }
+export interface ShareArtifactBody { base_version: number; version: number; confirm?: true; review_token?: string }
 export interface ShareOpeningLink { label: string; expiresAt: string }
 export interface ShareOpeningSubject { type: "user" | "crew" | "agent"; label: string; sees: "shared" | "latest" | ""; canEdit: boolean; canComment: boolean; viaFolder: boolean }
 /** Who can open the artifact once this version is shared. */
@@ -356,7 +356,6 @@ const optionalDate = (value: unknown) => value === undefined || str(value) && !N
 /** Null for anything but the whole answer to exactly this question: a gap could be somebody the person would not be told about. */
 function parseShareOpening(raw: unknown, asked: ShareArtifactBody): ShareOpening | null {
   if (!object(raw) || raw.version !== asked.version || raw.latest_version !== asked.base_version
-    || raw.keep_public_links !== Boolean(asked.keep_public_links) || raw.keep_client_links !== Boolean(asked.keep_client_links)
     || typeof raw.ends_private !== "boolean" || typeof raw.withheld_crews !== "boolean" || typeof raw.withheld_can_edit !== "boolean" || raw.withheld_can_edit && !raw.withheld_crews
     || raw.folder !== undefined && !named(raw.folder)
     || !Array.isArray(raw.subjects) || !Array.isArray(raw.public_links) || !Array.isArray(raw.client_links)) return null

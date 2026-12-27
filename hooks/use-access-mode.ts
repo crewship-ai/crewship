@@ -77,7 +77,8 @@ const VISIBLE_RECHECK_MIN_MS = 15_000
  * `GET /api/v1/workspaces` (allowlisted for every session) every
  * {@link ACCESS_RECHECK_MS} while the tab is visible and when it becomes
  * visible again. An unchanged answer is a no-op in the workspace store, so a
- * re-check never re-renders the app. Mounted once, by the dashboard layout.
+ * re-check never re-renders the app. While no list is held it waits as long as
+ * the server asked (Retry-After). Mounted once, by the dashboard layout.
  */
 export function useAccessModeWatcher(): void {
   const { refresh } = useWorkspace()
@@ -87,7 +88,7 @@ export function useAccessModeWatcher(): void {
     if (typeof document === "undefined") return
     const recheck = () => {
       lastRef.current = Date.now()
-      void refresh()
+      void refresh({ automatic: true })
     }
     const tick = setInterval(() => {
       if (document.visibilityState === "visible") recheck()

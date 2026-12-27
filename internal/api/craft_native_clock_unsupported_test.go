@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package api
 
@@ -13,7 +13,7 @@ func TestCraftNativeUnsupportedPlatformFailsClosed(t *testing.T) {
 	if router != nil {
 		router.Shutdown()
 	}
-	if err == nil || !strings.Contains(err.Error(), "Linux CLOCK_BOOTTIME") {
+	if err == nil || !strings.Contains(err.Error(), "require Linux or macOS") {
 		t.Fatalf("unsupported native owner clock was not refused: %v", err)
 	}
 }

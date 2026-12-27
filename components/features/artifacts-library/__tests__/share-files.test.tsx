@@ -13,7 +13,7 @@ const file = (path: string, size: number) => ({ path, sha256: "a".repeat(64), si
 const text = (path: string, content = "<h1>x</h1>", media_type = "text/html") => ({ path, content, media_type })
 const source = (files: unknown = [text("index.html")], version = 3) => ({ version, entrypoint: "index.html", files })
 const answer = (attached_files: unknown, version = 3) => async () => Response.json({ manifest: source(undefined, version), attached_files })
-const shared = { ends_private: false, version: 3, latest_version: 3, subjects: [], withheld_crews: false, withheld_can_edit: false, folder_agents: "none", public_links: [], client_links: [], keep_public_links: false, keep_client_links: false }
+const shared = { ends_private: false, version: 3, latest_version: 3, subjects: [], withheld_crews: false, withheld_can_edit: false, folder_agents: "none", public_links: [], client_links: [] }
 const ask = () => {
   const onShare = vi.fn(), files = request.getMockImplementation()!
   // Who gets in is asked of the server on its own; these tests are about the files.

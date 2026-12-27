@@ -9,7 +9,7 @@ import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { prepareDocumentEditorCode } from "@/hooks/use-editor-code-ahead"
 import { apiFetch } from "@/lib/api-fetch"
 import { verifyNativeReadLoss } from "@/lib/mooring/native-read-loss"
-import { appOffText, nativeAppOff } from "@/lib/mooring/native-app-off"
+import { appOffText, nativeAppOff, SERVER_CANNOT_RUN, SERVER_FAILED } from "@/lib/mooring/native-app-off"
 import { NativeCraftEditorHost, type NativeCraftHandBack, type NativeCraftHostStatus, type NativeLeave } from "@/components/features/pages/native-craft-editor-host"
 import type { PlaceLease } from "@/components/features/pages/native-craft-lease-bar"
 import { NativeCraftPreview } from "@/components/features/pages/native-craft-preview"
@@ -51,7 +51,7 @@ function OnceAgentOpened({ children }: { children: ReactNode }) {
 /** A file editor (PDF, CAD, FigCraft, presentation) shows no proposals yet, so its Agent panel says where an agent can change the file. */
 const FILE_AGENT_NOTE = "An agent can’t edit this file from here yet. To have an agent change it, open the file in a private chat and turn on Allow agent edits if it is available."
 
-type State = "loading" | "enabled" | "preview" | "readonly" | "off" | "disabled" | "error"
+type State = "loading" | "enabled" | "preview" | "readonly" | "off" | "disabled" | "unsupported" | "failed" | "error"
 
 
 /**
@@ -159,7 +159,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
       const value: unknown = await response.json()
       const fields = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}
       const off = nativeAppOff(fields)
-      const state: State = off ? "off" : fields.enabled === true && fields.can_edit === true ? "enabled" : fields.preview_enabled === true ? "preview" : fields.enabled === true ? "readonly" : "disabled"
+      const state: State = off ? "off" : fields.enabled === true && fields.can_edit === true ? "enabled" : fields.preview_enabled === true ? "preview" : fields.enabled === true ? "readonly" : fields.server_unsupported === true ? "unsupported" : fields.server_failed === true ? "failed" : "disabled"
       if (abort.signal.aborted) return
       ended()
       const application = typeof fields.application === "string" ? fields.application : undefined
@@ -193,7 +193,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   const state = availability?.scope === scope && !(availability.stale && !readFirst) ? availability.state : "loading"
   // The frame treats an application turned off like any read-only answer.
   const wait = availability?.scope === scope ? availability.wait : undefined
-  const reported: NativeAvailability = state === "off" || wait && state === "enabled" ? "readonly" : state
+  const reported: NativeAvailability = state === "off" || wait && state === "enabled" ? "readonly" : state === "unsupported" || state === "failed" ? "disabled" : state
   useEffect(() => { onAvailability?.(reported, wait) }, [reported, wait]) // eslint-disable-line react-hooks/exhaustive-deps -- report each answer once
   // This browser can't run the Word and Sheet editors, so there is nothing to wait for while one is being prepared.
   const known = availability?.application ?? application
@@ -245,7 +245,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
       Editing could not be confirmed right now.
       <Button type="button" size="sm" variant="outline" onClick={() => setAttempt(n => n + 1)}>Try again</Button>
     </p> : <p role="status" className="text-sm text-muted-foreground">
-      {state === "off" ? appOffText(availability?.app ?? "This application") : state === "readonly" ? "You can read this document but not edit it." : "Editing is not available here right now."}
+      {state === "off" ? appOffText(availability?.app ?? "This application") : state === "readonly" ? "You can read this document but not edit it." : state === "unsupported" ? SERVER_CANNOT_RUN : state === "failed" ? SERVER_FAILED : "Editing is not available here right now."}
     </p>}
     {(state === "readonly" || state === "off") && <NativeCraftReaderHistory key={scope} humanId={humanId} workspaceId={workspaceId} pageId={pageId} embedded place={history} />}
     {fallback}

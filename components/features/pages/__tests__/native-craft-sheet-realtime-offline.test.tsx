@@ -433,12 +433,12 @@ describe('leaving a realtime Sheet before editing has started',()=>{
    await advance(120_000);expect(note()).toHaveTextContent(TEXT);expect(document.activeElement).toBe(frame())
    act(()=>sheet().onChanged('doc:3','doc'));expect(note()).toHaveTextContent('')
   })
-  it('does not come back when editing starts again after the Sheet was locked',async()=>{
+  it('goes while the Sheet is locked, and is said again once it can be written in',async()=>{
    await stays(()=>frame()!.focus());expect(note()).toHaveTextContent(TEXT)
    act(()=>{window.dispatchEvent(new Event('offline'))});await advance(1_000)
    expect(statuses.at(-1)?.editing).toBe(false);expect(note()).toHaveTextContent('')
    server.stall.delete('save');act(()=>{window.dispatchEvent(new Event('online'))})
-   await settle(()=>statuses.at(-1)?.editing===true,900);expect(statuses.at(-1)?.editing).toBe(true);expect(note()).toHaveTextContent('')
+   await settle(()=>statuses.at(-1)?.editing===true,900);expect(statuses.at(-1)?.editing).toBe(true);expect(note()).toHaveTextContent(TEXT);expect(document.activeElement).toBe(frame())
   })
   it('says nothing to somebody who was not in the Sheet',async()=>{
    await stays(()=>{const field=document.body.appendChild(document.createElement('input'));field.focus()})
@@ -781,5 +781,60 @@ describe('a realtime Sheet after the server was gone and the network was not',()
   for(let i=0;i<600&&!(sent.length>0&&statuses.at(-1)?.phase==='saved');i++){await advance(100);await new Promise(resolve=>realTimeout(resolve,2))}
   expect(Date.now()-from).toBeLessThan(10_000)
   expect(sent).toEqual([{base:'1',touched:["'L'!B2"],touchedBase:null}])
+ })
+})
+
+describe('the keyboard of a realtime Sheet through a lost network',()=>{
+ const note=()=>document.querySelector('[data-craft-banner="click-to-type"]')
+ const TEXT='Click or tap in the Sheet to continue typing.'
+ /** Escape as the page hears it: true when something may still close the document on it. */
+ const escapes=()=>{const heard=vi.fn((event:KeyboardEvent)=>!event.defaultPrevented);document.addEventListener('keydown',heard);fireEvent.keyDown(document.activeElement??document.body,{key:'Escape'});document.removeEventListener('keydown',heard);return heard.mock.results.some(result=>result.value===true)}
+ async function away(ms:number){
+  await edit();act(()=>frame()!.focus())
+  journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
+  editorTouched=["'L'!B2"];act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  await goOffline();await untilKept();await advance(ms);editorTouched=[]
+ }
+ async function back(){online=true;server.reachable=true;act(()=>{window.dispatchEvent(new Event('online'))});await settle(()=>sent.length>0&&statuses.at(-1)?.phase==='saved',600);expect(statuses.at(-1)?.editing).toBe(true)}
+ it.each([5_000,61_000])('is given back after %i ms with a word to click, and nothing typed meanwhile is replayed',async ms=>{
+  await away(ms);const before=frame(),opened=options.length
+  expect(document.activeElement).not.toBe(before);expect(note()).toHaveTextContent('')
+  fireEvent.keyDown(document.activeElement!,{key:'x'});expect(escapes()).toBe(false)
+  await back()
+  expect(options.length).toBeGreaterThan(opened);expect(frame()).not.toBe(before)
+  expect(document.activeElement).toBe(frame());expect(note()).toHaveTextContent(TEXT)
+  // Only the change from before the outage was saved.
+  expect(sent).toEqual([{base:'1',touched:["'L'!B2"],touchedBase:null}])
+  act(()=>options.at(-1)!.onChanged('doc:3','doc'));expect(note()).toHaveTextContent('')
+ })
+ it.each(['focus','press'])('stays with somebody who went elsewhere meanwhile (%s)',async how=>{
+  await away(5_000)
+  const field=document.body.appendChild(document.createElement('input'))
+  try{
+   if(how==='focus')act(()=>field.focus());else fireEvent.pointerDown(document.body)
+   const at=document.activeElement
+   await back();expect(document.activeElement).toBe(at);expect(document.activeElement).not.toBe(frame());expect(note()).toHaveTextContent('')
+  }finally{field.remove()}
+ })
+ it('is not taken by a Sheet nobody was typing in',async()=>{
+  await edit();journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
+  editorTouched=["'L'!B2"];act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  await goOffline();await untilKept();editorTouched=[];await back()
+  expect(document.activeElement).not.toBe(frame());expect(note()).toHaveTextContent('')
+ })
+ it('leaves Escape alone while the Sheet is open and nothing is under way',async()=>{
+  await edit();await advance(1_000);expect(escapes()).toBe(true)
+ })
+ it('keeps the document on Escape while a return to the tab is being checked, and closes it once it is shown',async()=>{
+  await edit();act(()=>(document.activeElement as HTMLElement|null)?.blur());expect(document.activeElement).toBe(document.body);expect(escapes()).toBe(true)
+  const field=document.body.appendChild(document.createElement('input'))
+  try{
+   server.stall.add('document');act(()=>{document.dispatchEvent(new Event('visibilitychange'))});await advance(200)
+   expect(contentVisible()).toBe(false);expect(escapes()).toBe(false)
+   // A shortcut in another field is that field's own.
+   act(()=>field.focus());expect(escapes()).toBe(true);act(()=>field.blur())
+   server.stall.delete('document');act(()=>{document.dispatchEvent(new Event('visibilitychange'))});await settle(contentVisible)
+   expect(contentVisible()).toBe(true);expect(escapes()).toBe(true)
+  }finally{field.remove()}
  })
 })

@@ -694,8 +694,6 @@ grant see only this version; the latest version is unchanged. Owner only.
 | `--version <n>` | Version to share (required). |
 | `--dry-run` | Only show the files readers get and, when sharing ends the artifact's privacy, who can open it then. |
 | `--yes` | Confirm the printed lists without asking. |
-| `--keep-public-links` | Keep the public links in the printed list, if there are any. |
-| `--keep-client-links` | Keep the client links in the printed list, if there are any. |
 
 ```bash
 crewship page artifact share quarterly-review --base-version 3 --version 2
@@ -713,9 +711,7 @@ standard error, the result below to standard output.
 
 Making an artifact private revokes its public and client links, and sharing
 again does not automatically reactivate them; create new ones after sharing. A
-link in the printed list is turned off too, unless you keep it with its own
-flag; `--yes` alone never keeps it. When sharing ends the artifact's privacy
-and a flag finds no link to keep, the command says so and shares as usual.
+link in the printed list is turned off too.
 
 ```json
 {

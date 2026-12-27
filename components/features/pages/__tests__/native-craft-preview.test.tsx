@@ -281,3 +281,40 @@ describe('after the computer slept',()=>{
   await act(async()=>press());expect(exported).toHaveBeenCalledOnce()
  })
 })
+it('keeps what the server only confirms, and removes it when the access is refused',async()=>{
+ vi.useFakeTimers()
+ const shown=snapshot();m.read.mockReset().mockResolvedValueOnce(shown).mockResolvedValue(null)
+ render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p"/>)
+ await act(async()=>{await vi.advanceTimersByTimeAsync(100)})
+ const frame=document.querySelector('iframe');expect(frame).not.toBeNull()
+ // Five minutes of confirmations: past the 60 s limit, so each of them counts as proof.
+ await act(async()=>{await vi.advanceTimersByTimeAsync(300_000)})
+ expect(m.read.mock.calls.length).toBeGreaterThanOrEqual(10)
+ for(const call of m.read.mock.calls.slice(1))expect(call[3]).toBe(shown)
+ expect(m.port).toHaveBeenCalledOnce();expect(document.querySelector('iframe')).toBe(frame);expect(screen.getByText('Shared preview · version 2')).toBeInTheDocument()
+ m.read.mockRejectedValue(Error('refused'));await act(async()=>{await vi.advanceTimersByTimeAsync(30_000)})
+ expect(document.querySelector('iframe')).toBeNull();expect(screen.getByRole('alert')).toBeInTheDocument()
+})
+it('a document opened anew in the same preview uses neither the name nor the content of the one before',async()=>{
+ // The real client: what each request names is what the server would see.
+ const {readNativePreview}=await vi.importActual<typeof import('@/lib/mooring/native-preview-client')>('@/lib/mooring/native-preview-client')
+ const asked:Array<string|null>=[];let person='first',hold:Promise<void>|undefined
+ const send=vi.fn(async(_:unknown,init?:RequestInit)=>{
+  const held=new Headers(init?.headers).get('If-None-Match'),tag=`"${person}"`,version=person==='first'?'2':'7';asked.push(held)
+  if(hold)await hold
+  return held===tag?new Response(null,{status:304}):new Response(JSON.stringify({version,bytes:btoa(person),applicationId:'wordcraft',enginePin:'a'.repeat(64),editorBundle:'b'.repeat(64),editorURL:`https://e.example/b/${'b'.repeat(64)}/index.html`}),{headers:{ETag:tag}})
+ }) as unknown as typeof fetch
+ m.read.mockReset().mockImplementation((scope,signal,_transport,shown)=>readNativePreview(scope,signal,send,shown))
+ const mounted=render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p"/>)
+ await screen.findByText('Shared preview · version 2')
+ await push('page.access_recheck',{page_id:'p'});await waitFor(()=>expect(asked).toEqual([null,'"first"']))
+ const before=document.querySelector('iframe');expect(before).not.toBeNull()
+ let answer!:()=>void;hold=new Promise(done=>{answer=done});person='second'
+ mounted.rerender(<NativeCraftPreview humanId="other" workspaceId="w" pageId="p"/>)
+ // Gone at once, before the server answers for the new one.
+ expect(document.querySelector('iframe')).toBeNull();expect(screen.queryByText(/version 2/)).toBeNull()
+ await waitFor(()=>expect(asked).toHaveLength(3));expect(asked[2]).toBeNull()
+ await act(async()=>answer());await screen.findByText('Shared preview · version 7')
+ expect(new TextDecoder().decode(port.bootstrap.mock.calls.at(-1)![0])).toBe('second')
+ hold=undefined;await push('page.access_recheck',{page_id:'p'});await waitFor(()=>expect(asked).toHaveLength(4));expect(asked[3]).toBe('"second"')
+})

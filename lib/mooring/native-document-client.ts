@@ -68,6 +68,10 @@ export type NativeDocumentEvent = "lease" | "session_retired" | "sheet_agent_pre
 export interface NativeDocumentClient {
  open(signal: AbortSignal): Promise<NativeDocumentAdmission>
  read(signal:AbortSignal):Promise<NativeDocumentSnapshot>
+ /** The same read and the same proof of access, for an editor that shows `shown`: null when the server confirms that
+  * it would answer with exactly that, without sending it again. Only for a snapshot this client read; another one,
+  * or an older server, gets a whole answer. */
+ readChanged?(shown:NativeDocumentSnapshot,signal:AbortSignal):Promise<NativeDocumentSnapshot|null>
  originalWorkbook?(signal:AbortSignal):Promise<Uint8Array>
  events(signal:AbortSignal,onEvent:(event:NativeDocumentEvent,value:Record<string,unknown>)=>void):Promise<void>
  reauthorize(signal:AbortSignal):Promise<boolean>
@@ -297,6 +301,54 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   const value:unknown=request.format?await readCraftResponse(response):await response.json();ready();return value
  }
  const continued=options.previous&&lastAdmissions.get(options.previous)
+ // What the server named each snapshot. Kept with this admission: another session or person starts without any.
+ const tags=new WeakMap<NativeDocumentSnapshot,string>()
+ /** `held`: the tag of what is on screen. Null: the server confirmed it, which is only asked with a tag. */
+ async function readDocument(signal:AbortSignal,held?:string):Promise<NativeDocumentSnapshot|null>{
+  ready()
+  let sent=0
+  const read=()=>{sent=Date.now();return send(`${base}document?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!,Accept:WORKBOOK_MEDIA,...(held?{"If-None-Match":held}:{})}})}
+  let response=await read().catch(error=>{
+   if(signal.aborted||!(error instanceof TypeError))throw error
+   throw new NativeMetadataTransportError("native_document_transport")
+  })
+  ready()
+  if(applicationId==="gridcraft"&&response.status===409){
+   const reason=await response.json().catch(()=>null)
+   if(reason?.code==="legacy_workbook"){
+    ready()
+    const result=await send(`${base}document/migrate-workbook?${query}`,{method:"POST",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
+    ready()
+    if(!result.ok){
+     const refused=await result.json().catch(()=>null)
+     throw new LegacyWorkbookError(typeof refused?.code==="string"?refused.code:result.status===403?"legacy_workbook_needs_editor":undefined)
+    }
+    response=await read()
+    ready()
+   }
+  }
+  if(applicationId==="wordcraft"&&response.status===503){
+   const reason=await response.json().catch(()=>null)
+   if(reason?.code==="word_profile_unavailable")throw new WordProfileUnavailableError()
+  }
+  if(held&&response.status===304){confirm(sent);return null}
+  // The admission stays valid: 403 here means no private read, not read loss.
+  if(response.status===403)throw new Error("native_private_read_refused")
+  if(!response.ok)throw new Error("native_document_unavailable")
+  const value:unknown=await readCraftResponse(response);ready();confirm(sent)
+  if(!value||typeof value!=="object")throw new Error("invalid_native_document")
+  const v=value as Record<string,unknown>,q=v.quota as Record<string,unknown>|undefined
+  if(!validNativeVersion(v.version)||v.version==="0"||v.applicationId!==applicationId||typeof v.enginePin!=="string"||!/^[a-f0-9]{64}$/.test(v.enginePin)||typeof v.editorBundle!=="string"||!/^[a-f0-9]{64}$/.test(v.editorBundle)||typeof v.editorURL!=="string"||!v.editorURL.endsWith(`/b/${v.editorBundle}/index.html`)||!q||!validNativeVersion(q.usedBytes)||!validNativeVersion(q.limitBytes)||q.limitBytes==="0"||typeof q.warning!=="boolean"||typeof q.retention!=="string")throw new Error("invalid_native_document")
+  const fileApp=isCraftFileApp(applicationId)
+  if(v.format!==undefined&&(fileApp?!craftApp(applicationId)!.files.some(k=>k.extension===v.format):applicationId!=="gridcraft"||v.format!=="xlsx"&&v.format!=="xlsm"))throw new Error("invalid_native_document")
+  let bytes:Uint8Array
+  try {bytes=documentBytes(v)}catch{throw new Error("invalid_native_document")}
+  if(fileApp?!craftFileKind(craftApp(applicationId)!,bytes):v.format!==undefined&&(bytes[0]!==0x50||bytes[1]!==0x4b))throw new Error("invalid_native_document")
+  const importDropped=applicationId==="wordcraft"?wordDroppedList(v.importDropped):[]
+  const snapshot:NativeDocumentSnapshot={version:v.version,bytes,...(importDropped.length?{importDropped}:{}),...(fileApp&&typeof v.format==="string"?{fileFormat:v.format}:{}),...(v.legacySource===true?{legacySource:true}:{}),...(v.format==="xlsx"||v.format==="xlsm"?{format:v.format}:{}),applicationId:applicationId!,enginePin:v.enginePin,...(engineBuildToken(v.engineBuild)?{engineBuild:v.engineBuild}:{}),editorBundle:v.editorBundle,editorURL:v.editorURL,quota:{usedBytes:q.usedBytes,limitBytes:q.limitBytes,warning:q.warning,retention:q.retention,...(q.level==="none"||q.level==="near"||q.level==="critical"||q.level==="full"?{level:q.level}:{})}}
+  const tag=response.headers.get("ETag");if(tag)tags.set(snapshot,tag)
+  return snapshot
+ }
  const client:NativeDocumentClient={
   open(signal){
    if(!active)return Promise.reject(new Error("native_client_unavailable"))
@@ -514,48 +566,8 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
     ready();throw new Error('native_stream_aborted')
    }finally{eventRunning=false}
   },
-  async read(signal){
-   ready()
-   let sent=0
-   const read=()=>{sent=Date.now();return send(`${base}document?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!,Accept:WORKBOOK_MEDIA}})}
-   let response=await read().catch(error=>{
-    if(signal.aborted||!(error instanceof TypeError))throw error
-    throw new NativeMetadataTransportError("native_document_transport")
-   })
-   ready()
-   if(applicationId==="gridcraft"&&response.status===409){
-    const reason=await response.json().catch(()=>null)
-    if(reason?.code==="legacy_workbook"){
-     ready()
-     const result=await send(`${base}document/migrate-workbook?${query}`,{method:"POST",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
-     ready()
-     if(!result.ok){
-      const refused=await result.json().catch(()=>null)
-      throw new LegacyWorkbookError(typeof refused?.code==="string"?refused.code:result.status===403?"legacy_workbook_needs_editor":undefined)
-     }
-     response=await read()
-     ready()
-    }
-   }
-   if(applicationId==="wordcraft"&&response.status===503){
-    const reason=await response.json().catch(()=>null)
-    if(reason?.code==="word_profile_unavailable")throw new WordProfileUnavailableError()
-   }
-   // The admission stays valid: 403 here means no private read, not read loss.
-   if(response.status===403)throw new Error("native_private_read_refused")
-   if(!response.ok)throw new Error("native_document_unavailable")
-   const value:unknown=await readCraftResponse(response);ready();confirm(sent)
-   if(!value||typeof value!=="object")throw new Error("invalid_native_document")
-   const v=value as Record<string,unknown>,q=v.quota as Record<string,unknown>|undefined
-   if(!validNativeVersion(v.version)||v.version==="0"||v.applicationId!==applicationId||typeof v.enginePin!=="string"||!/^[a-f0-9]{64}$/.test(v.enginePin)||typeof v.editorBundle!=="string"||!/^[a-f0-9]{64}$/.test(v.editorBundle)||typeof v.editorURL!=="string"||!v.editorURL.endsWith(`/b/${v.editorBundle}/index.html`)||!q||!validNativeVersion(q.usedBytes)||!validNativeVersion(q.limitBytes)||q.limitBytes==="0"||typeof q.warning!=="boolean"||typeof q.retention!=="string")throw new Error("invalid_native_document")
-   const fileApp=isCraftFileApp(applicationId)
-   if(v.format!==undefined&&(fileApp?!craftApp(applicationId)!.files.some(k=>k.extension===v.format):applicationId!=="gridcraft"||v.format!=="xlsx"&&v.format!=="xlsm"))throw new Error("invalid_native_document")
-   let bytes:Uint8Array
-   try {bytes=documentBytes(v)}catch{throw new Error("invalid_native_document")}
-   if(fileApp?!craftFileKind(craftApp(applicationId)!,bytes):v.format!==undefined&&(bytes[0]!==0x50||bytes[1]!==0x4b))throw new Error("invalid_native_document")
-   const importDropped=applicationId==="wordcraft"?wordDroppedList(v.importDropped):[]
-   return {version:v.version,bytes,...(importDropped.length?{importDropped}:{}),...(fileApp&&typeof v.format==="string"?{fileFormat:v.format}:{}),...(v.legacySource===true?{legacySource:true}:{}),...(v.format==="xlsx"||v.format==="xlsm"?{format:v.format}:{}),applicationId:applicationId!,enginePin:v.enginePin,...(engineBuildToken(v.engineBuild)?{engineBuild:v.engineBuild}:{}),editorBundle:v.editorBundle,editorURL:v.editorURL,quota:{usedBytes:q.usedBytes,limitBytes:q.limitBytes,warning:q.warning,retention:q.retention,...(q.level==="none"||q.level==="near"||q.level==="critical"||q.level==="full"?{level:q.level}:{})}}
-  },
+  async read(signal){return (await readDocument(signal))!},
+  async readChanged(shown,signal){return readDocument(signal,tags.get(shown))},
   async originalWorkbook(signal){
    ready()
    const response=await send(`${base}document/original-workbook?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})

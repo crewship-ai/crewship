@@ -126,7 +126,7 @@ func (h *gridcraftHTTP) share(w http.ResponseWriter, r *http.Request) {
 	out := gridcraftShared{Page: rec.Slug, Editor: editorRef, EditorUserID: editorID}
 	var notifyPublication []func()
 	key := artifacts.VersionKey{WorkspaceID: k.WorkspaceID, PageID: k.PageID}
-	reviewed, links, err := h.pages.workbookShareReview(ctx, tx, key, req.at(rev), user.ID, editorID)
+	reviewed, err := h.pages.workbookShareReview(ctx, tx, key, req.at(rev), user.ID, editorID)
 	if err != nil {
 		gridcraftError(w, err)
 		return
@@ -152,7 +152,7 @@ func (h *gridcraftHTTP) share(w http.ResponseWriter, r *http.Request) {
 	}
 	if rec.PrivateAudience {
 		stamp := tsformat.Format(time.Now())
-		if notifyPublication, err = h.pages.artifactShareEndLinks(ctx, tx, key, req.at(rev), links, user.ID, stamp); err != nil {
+		if notifyPublication, err = h.pages.artifactShareEndLinks(ctx, tx, key, user.ID, stamp); err != nil {
 			gridcraftError(w, err)
 			return
 		}
@@ -236,10 +236,10 @@ ON CONFLICT(page_id,subject_type,subject_id,level) DO UPDATE SET panel_ids=NULL,
 // workbookShareReview is the review of artifact/share for a workbook, with the
 // editor it is about to name already in the list. Only people reach workbook
 // contents (workbookHumanAccess); anybody else the Page ACL admits sees its name.
-func (h *PageHandler) workbookShareReview(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, p artifactShareRequest, owner, editor string) (*artifactShareOpening, artifactShareLinks, error) {
+func (h *PageHandler) workbookShareReview(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, p artifactShareRequest, owner, editor string) (*artifactShareOpening, error) {
 	out := &artifactShareOpening{Version: p.Version, LatestVersion: p.Version, Subjects: []artifactShareOpeningSubject{}, FolderAgents: folderAgentAccessNone,
 		PublicLinks: []artifactShareLink{}, ClientLinks: []artifactShareLink{}}
-	links, err := h.shareReview(ctx, tx, k, out, owner, shareReviewRules{Operation: "share-private-workbook", Base: *p.BaseVersion, Editor: editor, PeopleOnly: true,
+	err := h.shareReview(ctx, tx, k, out, owner, shareReviewRules{Operation: "share-private-workbook", Base: *p.BaseVersion, Editor: editor, PeopleOnly: true,
 		Share: func(ctx context.Context) error {
 			at, err := pageGrantIssuedAt(ctx, tx, h.evaluator().Now(), k.PageID, pageSubjectUser, editor, pageGrantWrite, owner)
 			if err != nil {
@@ -267,7 +267,7 @@ func (h *PageHandler) workbookShareReview(ctx context.Context, tx *sql.Tx, k art
 			}
 			return sees, guest, err
 		}})
-	return out, links, err
+	return out, err
 }
 
 func execOneRow(ctx context.Context, tx *sql.Tx, query string, args ...any) error {

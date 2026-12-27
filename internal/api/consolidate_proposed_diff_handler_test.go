@@ -376,6 +376,7 @@ func TestProposed_Diff_OversizeProposalMarkdown_Returns413(t *testing.T) {
 	}
 
 	h := NewProposedHandler(db, newTestLogger())
+	h.SetStorageBasePath(filepath.Dir(filepath.Dir(proposalPath)))
 	req := httptest.NewRequest("GET", "/api/v1/consolidate/proposed/"+proposalID+"/diff", nil)
 	req.SetPathValue("id", proposalID)
 	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
@@ -408,6 +409,7 @@ func TestProposed_Diff_OversizeCanonical_Returns413(t *testing.T) {
 	}
 
 	h := NewProposedHandler(db, newTestLogger())
+	h.SetStorageBasePath(filepath.Dir(filepath.Dir(proposalPath)))
 	req := httptest.NewRequest("GET", "/api/v1/consolidate/proposed/"+proposalID+"/diff", nil)
 	req.SetPathValue("id", proposalID)
 	req = withWorkspaceUser(req, userID, wsID, "MEMBER")

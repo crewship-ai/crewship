@@ -25,14 +25,7 @@ func readArtifactShare(body string, send func(string) *httptest.ResponseRecorder
 }
 
 func confirmArtifactShare(body string, seen artifactShareOpening) string {
-	body = strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"confirm":true,"review_token":%q`, seen.ReviewToken)
-	if seen.KeepPublicLinks {
-		body += `,"keep_public_links":true`
-	}
-	if seen.KeepClientLinks {
-		body += `,"keep_client_links":true`
-	}
-	return body + "}"
+	return strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"confirm":true,"review_token":%q}`, seen.ReviewToken)
 }
 
 const shareV1 = `{"base_version":1,"version":1}`
@@ -346,14 +339,10 @@ func TestArtifactShareReviewIsBoundAndCompulsory(t *testing.T) {
 	seen := s.preview(shareV1)
 	before := s.untouched()
 	s.refused(s.share("maker", `{"base_version":1,"version":1,"confirm":false}`), "review_required", before)
-	kept := seen
-	kept.KeepPublicLinks = true
-	s.refused(s.share("maker", confirmArtifactShare(shareV1, kept)), "stale_review", before)
 	for _, body := range []string{
 		`{"base_version":1,"version":1,"confirm":true}`,
 		`{"base_version":1,"version":1,"confirm":false,"review_token":"x"}`,
 		`{"base_version":1,"version":1,"dry_run":true,"confirm":true,"review_token":"x"}`,
-		`{"base_version":1,"version":1,"confirm":false,"keep_client_links":true}`,
 	} {
 		if got := s.share("maker", body); got.Code != 400 || s.untouched() != before {
 			t.Errorf("%s: %d %s", body, got.Code, got.Body)
@@ -442,54 +431,54 @@ func TestArtifactShareStopsWhenTheListFails(t *testing.T) {
 
 // Links from before are off after the share unless the owner kept exactly
 // those, each kind by its own choice; expired and revoked ones never return.
-func TestArtifactShareKeepsOnlyTheChosenLinks(t *testing.T) {
-	for _, c := range []struct{ public, client bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
-		t.Run(fmt.Sprintf("public %t, clients %t", c.public, c.client), func(t *testing.T) {
-			m := newClientMatrix(t)
-			mustExec(t, m.f.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) SELECT 'public-on',id,?,1 FROM feature_flags WHERE key=?`, rbacWS, publicLinksFlag)
-			jana := m.invite("jana@example.com", "")
-			expired := m.invite("expired@example.com", "")
-			mustExec(t, m.f.db, `UPDATE artifact_client_recipients SET expires_at='2020-01-01T00:00:00Z' WHERE id=?`, expired.id)
-			mustExec(t, m.f.db, `UPDATE artifact_client_releases SET public_id='publicaddresspublicaddress',public_at=datetime('now') WHERE page_id=?`, m.page)
-			for id, at := range map[string]string{"live": "2999-01-01T00:00:00Z", "expired": "2020-01-01T00:00:00Z"} {
-				mustExec(t, m.f.db, `INSERT INTO page_public_tokens(id,page_id,token_hash,expires_at,created_by_user_id) VALUES(?,?,?,?,'author')`, id, m.page, "hash-"+id, at)
+func TestArtifactShareTakesEveryLinkBackAndKeepsNone(t *testing.T) {
+	m := newClientMatrix(t)
+	mustExec(t, m.f.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) SELECT 'public-on',id,?,1 FROM feature_flags WHERE key=?`, rbacWS, publicLinksFlag)
+	jana := m.invite("jana@example.com", "")
+	expired := m.invite("expired@example.com", "")
+	mustExec(t, m.f.db, `UPDATE artifact_client_recipients SET expires_at='2020-01-01T00:00:00Z' WHERE id=?`, expired.id)
+	mustExec(t, m.f.db, `UPDATE artifact_client_releases SET public_id='publicaddresspublicaddress',public_at=datetime('now') WHERE page_id=?`, m.page)
+	for id, at := range map[string]string{"live": "2999-01-01T00:00:00Z", "expired": "2020-01-01T00:00:00Z"} {
+		mustExec(t, m.f.db, `INSERT INTO page_public_tokens(id,page_id,token_hash,expires_at,created_by_user_id) VALUES(?,?,?,?,'author')`, id, m.page, "hash-"+id, at)
+	}
+	mustExec(t, m.f.db, `UPDATE pages SET private_audience=1 WHERE id=?`, m.page)
+	const path = "/api/v1/pages/matrix/artifact/share"
+	body := fmt.Sprintf(`{"base_version":%d,"version":%d}`, m.latest(), m.shared)
+	preview := func() (seen artifactShareOpening) {
+		t.Helper()
+		if err := json.Unmarshal(m.must("author", "POST", path, strings.TrimSuffix(body, "}")+`,"dry_run":true}`, 200).Body.Bytes(), &seen); err != nil {
+			t.Fatal(err)
+		}
+		return seen
+	}
+	links := func() string {
+		t.Helper()
+		return fmt.Sprint(m.count(`SELECT private_audience FROM pages WHERE id=?`, m.page), m.count(`SELECT count(*) FROM page_public_tokens WHERE revoked_at IS NULL`),
+			m.count(`SELECT count(*) FROM artifact_client_releases WHERE public_id IS NOT NULL`), m.count(`SELECT count(*) FROM artifact_client_recipients WHERE revoked_at IS NULL`))
+	}
+	seen := preview()
+	if len(seen.PublicLinks) != 2 || !reflect.DeepEqual(labelsOf(seen.ClientLinks), []string{"Jana (jana@example.com)"}) {
+		t.Fatalf("links %+v %+v", seen.PublicLinks, seen.ClientLinks)
+	}
+	// A request written for the earlier choice is refused before anything changes, also with a valid token.
+	before := links()
+	for _, keep := range []string{`,"keep_public_links":true}`, `,"keep_client_links":true}`, `,"keep_public_links":true,"keep_client_links":true}`} {
+		for _, ask := range []string{body, strings.TrimSuffix(body, "}") + `,"dry_run":true}`, confirmArtifactShare(body, seen)} {
+			got := m.must("author", "POST", path, strings.TrimSuffix(ask, "}")+keep, 400).Body.String()
+			if !strings.Contains(got, `"share_keeps_no_links"`) || links() != before {
+				t.Errorf("%s%s: %s, links %s, before %s", ask, keep, got, links(), before)
 			}
-			mustExec(t, m.f.db, `UPDATE pages SET private_audience=1 WHERE id=?`, m.page)
-			body := fmt.Sprintf(`{"base_version":%d,"version":%d}`, m.latest(), m.shared)
-			ask := strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"dry_run":true,"keep_public_links":%t,"keep_client_links":%t}`, c.public, c.client)
-			var seen artifactShareOpening
-			if err := json.Unmarshal(m.must("author", "POST", "/api/v1/pages/matrix/artifact/share", ask, 200).Body.Bytes(), &seen); err != nil {
-				t.Fatal(err)
-			}
-			if len(seen.PublicLinks) != 2 || !reflect.DeepEqual(labelsOf(seen.ClientLinks), []string{"Jana (jana@example.com)"}) {
-				t.Fatalf("links %+v %+v", seen.PublicLinks, seen.ClientLinks)
-			}
-			m.must("author", "POST", "/api/v1/pages/matrix/artifact/share", confirmArtifactShare(body, seen), 200)
-			alive := func(q string) bool { t.Helper(); return m.count(q) == 1 }
-			if got := alive(`SELECT count(*) FROM page_public_tokens WHERE revoked_at IS NULL`); got != c.public {
-				t.Errorf("page link alive %t", got)
-			}
-			if got := alive(`SELECT count(*) FROM artifact_client_releases WHERE public_id='publicaddresspublicaddress'`); got != c.public {
-				t.Errorf("public address alive %t", got)
-			}
-			if m.count(`SELECT count(*) FROM artifact_client_recipients WHERE id=? AND revoked_at IS NULL`, expired.id) != 0 {
-				t.Error("an expired client link was kept")
-			}
-			want, code := 404, "client_link_unavailable"
-			if c.client {
-				want, code = 200, ""
-			}
-			jana.want(jana.open(""), want, code)
-			// Off stays off however often the artifact is private and shared again.
-			mustExec(t, m.f.db, `UPDATE pages SET private_audience=1 WHERE id=?`, m.page)
-			var again artifactShareOpening
-			if err := json.Unmarshal(m.must("author", "POST", "/api/v1/pages/matrix/artifact/share", ask, 200).Body.Bytes(), &again); err != nil {
-				t.Fatal(err)
-			}
-			if (len(again.PublicLinks) == 2) != c.public || (len(again.ClientLinks) == 1) != c.client {
-				t.Errorf("offered again: %+v %+v", again.PublicLinks, again.ClientLinks)
-			}
-		})
+		}
+	}
+	// Saying that nothing is kept asks for what happens anyway.
+	m.must("author", "POST", path, strings.TrimSuffix(confirmArtifactShare(body, seen), "}")+`,"keep_public_links":false,"keep_client_links":false}`, 200)
+	if got := links(); got != "0 0 0 0" {
+		t.Errorf("after the share: private, page links, public addresses, clients = %s", got)
+	}
+	jana.want(jana.open(""), 404, "client_link_unavailable")
+	mustExec(t, m.f.db, `UPDATE pages SET private_audience=1 WHERE id=?`, m.page)
+	if again := preview(); len(again.PublicLinks)+len(again.ClientLinks) != 0 {
+		t.Errorf("offered again: %+v", again)
 	}
 }
 

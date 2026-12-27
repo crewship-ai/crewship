@@ -274,3 +274,19 @@ func TestProposed_RootedReads_RefuseSymlinkedProposedDir(t *testing.T) {
 		})
 	}
 }
+
+func TestProposed_Diff_RequiresAStorageRoot(t *testing.T) {
+	h, db, userID, wsID, crewID := newProposedHandlerTest(t)
+	proposalID, proposalPath := seedProposalRow(t, db, wsID, crewID, "pending")
+	for root, want := range map[string]int{"": http.StatusInternalServerError, filepath.Dir(filepath.Dir(proposalPath)): http.StatusOK} {
+		h.SetStorageBasePath(root)
+		req := httptest.NewRequest("GET", "/api/v1/consolidate/proposed/"+proposalID+"/diff", nil)
+		req.SetPathValue("id", proposalID)
+		req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+		rr := httptest.NewRecorder()
+		h.Diff(rr, req)
+		if rr.Code != want {
+			t.Errorf("storage root %q: status %d, want %d: %s", root, rr.Code, want, rr.Body.String())
+		}
+	}
+}

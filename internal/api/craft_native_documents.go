@@ -521,7 +521,11 @@ func (d *craftNativeDocumentsHTTP) readSnapshot(w http.ResponseWriter, r *http.R
 	w.Header().Set("Cache-Control", "no-store")
 	out := craftNativeDocumentMetadata{ImportDropped: dropped, Version: strconv.FormatInt(state.LatestVersion, 10), Format: craftWorkbookResponseFormat(file), LegacySource: s.HasWorkbookMigration(r.Context(), entry.scope), ApplicationID: entry.application, EnginePin: s.EnginePin(), EngineBuild: profile.EngineBuild, EditorURL: profile.EditorURL, EditorBundle: profile.Store.EditorBundle, Quota: craftNativeDocumentQuotaResponse{UsedBytes: strconv.FormatInt(state.Quota.UsedBytes, 10), LimitBytes: strconv.FormatInt(state.Quota.LimitBytes, 10), Warning: state.Quota.Warning, Level: state.Quota.Level, Retention: state.Quota.Retention}}
 	w.Header().Add("Vary", "Accept")
-	if s.Workbook() && wantsWorkbookBinary(r) {
+	binary := s.Workbook() && wantsWorkbookBinary(r)
+	if craftReadUnchanged(w, r, craftReadDocument, entry.scope, binary, out, file.Content) {
+		return
+	}
+	if binary {
 		writeWorkbookBinary(w, out, file.Content)
 		return
 	}

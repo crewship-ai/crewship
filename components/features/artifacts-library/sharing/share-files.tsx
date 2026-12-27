@@ -110,7 +110,7 @@ function Question({ workspaceId, slug, base, version, pending, stale, onShare, o
   }
   const locked = pending || sent
   const files = useShareFiles(workspaceId, slug, version)
-  const { body, notice } = useShareOpening(workspaceId, slug, base, version, round, locked)
+  const { body, notice } = useShareOpening(workspaceId, slug, base, version, round)
   return <div className="grid gap-3 text-sm">
     <p>v{version} becomes the version that readers see.</p>
     {refused && <p role="alert" className="text-xs text-destructive">Who can open this artifact changed. Nothing was shared. Check the new list.</p>}

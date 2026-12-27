@@ -622,3 +622,54 @@ describe("native proposal comparison", () => {
   }
  })
 })
+
+describe("a document that is already on screen",()=>{
+ const metadata={version:"3",bytes:btoa("{}"),applicationId:"wordcraft",enginePin:"e".repeat(64),editorBundle:"b".repeat(64),editorURL:`https://editor.example/b/${"b".repeat(64)}/index.html`,quota:{usedBytes:"1",limitBytes:"9",warning:false,retention:"all"}}
+ /** A session, and then what `answer` says; `held` collects what each read named. */
+ async function opened(answer:(held:string|null)=>Response|Promise<Response>){
+  const held:Array<string|null>=[]
+  const send=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+   if(String(input).includes("craft/sessions"))return new Response(JSON.stringify({session_token:"b".repeat(64),session_id:"public-session",application_id:"wordcraft",page_id:"page"}),{status:201})
+   const name=new Headers(init?.headers).get("If-None-Match");held.push(name);return answer(name)
+  })
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send as unknown as typeof fetch});await client.open(signal())
+  return {client,held}
+ }
+ const whole=(tag:string|null='"one"')=>new Response(JSON.stringify(metadata),{headers:tag?{ETag:tag}:{}})
+ it("is confirmed without its content, and only under the name of that very snapshot",async()=>{
+  const {client,held}=await opened(name=>name==='"one"'?new Response(null,{status:304}):whole())
+  const shown=await client.read(signal())
+  await expect(client.readChanged!(shown,signal())).resolves.toBeNull()
+  // A copy is not what this client read, and a plain read is always whole.
+  expect((await client.readChanged!({...shown},signal()))?.version).toBe("3")
+  expect((await client.read(signal())).version).toBe("3")
+  expect(held).toEqual([null,'"one"',null,null])
+ })
+ it("of another session is read whole",async()=>{
+  const first=await opened(()=>whole()),shown=await first.client.read(signal())
+  const second=await opened(name=>name?new Response(null,{status:304}):whole())
+  expect((await second.client.readChanged!(shown,signal()))?.version).toBe("3");expect(second.held).toEqual([null])
+ })
+ it("is read whole from a server that does not name its answers",async()=>{
+  const {client,held}=await opened(()=>whole(null)),shown=await client.read(signal())
+  expect((await client.readChanged!(shown,signal()))?.version).toBe("3");expect(held).toEqual([null,null])
+ })
+ it("takes no 304 it did not ask for",async()=>{
+  const {client}=await opened(()=>new Response(null,{status:304}))
+  await expect(client.read(signal())).rejects.toThrow("native_document_unavailable")
+ })
+ it("counts the confirmation from when it was asked for, and an error not at all",async()=>{
+  vi.useFakeTimers()
+  try{
+   let next:()=>Response|Promise<Response>=()=>whole()
+   const {client}=await opened(()=>next()),shown=await client.read(signal())
+   vi.setSystemTime(Date.now()+10_000);const asked=Date.now()
+   next=()=>new Promise(done=>setTimeout(()=>done(new Response(null,{status:304})),61_000))
+   const late=client.readChanged!(shown,signal());await vi.advanceTimersByTimeAsync(61_000);await expect(late).resolves.toBeNull()
+   expect(client.confirmedAt!()).toBe(asked)
+   for(const status of [403,500,503]){next=()=>new Response("{}",{status});await expect(client.readChanged!(shown,signal())).rejects.toThrow()}
+   next=()=>Promise.reject(new TypeError("network"));await expect(client.readChanged!(shown,signal())).rejects.toThrow()
+   expect(client.confirmedAt!()).toBe(asked)
+  }finally{vi.useRealTimers()}
+ })
+})
