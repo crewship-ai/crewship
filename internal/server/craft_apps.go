@@ -172,6 +172,7 @@ var previousWordPackagePins = []string{
 	"wordcraft=0.11.0+b0fb5cb571b6=50a30fdc4bb6ffc9c040cdeca2af4930a2cdbfecf0cbd18c5fdf7624bc7636e4",
 	"wordcraft=0.18.1+5796c665b9fe=a8d3fbb8646dcf4360cdbac46329f392cc1456fe917aea8cf5f188d33881b7ac",
 	"wordcraft=0.20.2+683cf4f8c89b=b350b87b1606dddd6f4247fa8ca826fee15efee478052a32873b876ab2451eee",
+	"wordcraft=0.21.0+261c6192c03d=3b6fff65ff11aa9cbcad9faf03e31b19e0d83f1583874c91d06f3e69549bcf17",
 }
 
 // retainedWordPackagePins are the earlier WordCraft packages this server keeps
@@ -364,8 +365,12 @@ const hostedGridCraft020EngineSHA256 = "6f5ef422f156de49982900a75bd6a5e5072e85dd
 const hostedGridCraft020FormulaCacheEngineSHA256 = "fa81b49466430e8e9ebd0b2764ca3370c186b0345a0eec8fe7b39189c18377d4"
 
 // GridCraft 0.20.0 with the patch that keeps the editor on the document
-// Crewship opened. Its editor and engine are the ones in catalog.txt.
+// Crewship opened.
 const hostedGridCraft020OneDocumentEngineSHA256 = "ab85ccf02560cae606c5183ae1a6538138a729e4227f3e0608185fcad39c677d"
+
+// GridCraft 0.20.0 with the patch that keeps every key typed in the Sheet. Its
+// editor and engine are the ones in catalog.txt.
+const hostedGridCraft020EveryKeyEngineSHA256 = "4ba84c67948d91a374adba7e6865ee8964ad0782172ba55d8e632af81bcbca7c"
 
 // A new engine and editor must be approved together. A generic pin or a
 // matching version string alone never enables the structural write path.
@@ -411,6 +416,8 @@ func craftRealtimeChatSheetPin(c craftassets.Component) bool {
 		return c.Editor.Digest == "beaaf1db06691eb4d01c136bd2f7c20866694874f630576af42b29ddbd719b78"
 	case hostedGridCraft020OneDocumentEngineSHA256:
 		return c.Editor.Digest == "00588471e2ee1f1b18e85bf5e37f25c5db7cdfb9351ed393c69c04b7a373d9eb"
+	case hostedGridCraft020EveryKeyEngineSHA256:
+		return c.Editor.Digest == "5b3d10bf860b88bd955783d62ae76ced707ab42522fce4756c2a5deecbf61d99"
 	default:
 		return false
 	}

@@ -698,13 +698,16 @@ def one_application(recipe, app):
 
 
 SPLIT_APPS = ('pdfcraft', 'wordcraft')
-# Serial archives from the queue and main at 3eb8acb39d. Each reference
-# applies only to its original manifest, never to a later package revision.
+# Serial archives from the queue and main at 3eb8acb39d, the last one from the
+# recipe of 297c5ddbb3. Each reference applies only to its original manifest,
+# never to a later package revision.
 SERIAL_ARCHIVES = {
     'a9c720de4a112e0756179b0597e604d2715f78c59f9cc0dfbb28c9885b62a21a':
         '667edb35cca425846dfe71fbea0eacb46155d80bec5eb463885f16ce0ce158fd',
     '3b6fff65ff11aa9cbcad9faf03e31b19e0d83f1583874c91d06f3e69549bcf17':
         '60f3755bd9cb085dcc278a82b33e64b247d1609e5413e1dea38e1b6dfb7aa54d',
+    'c8d351fea20afd2281ff3d1a58ee89b5289b751fafdf40569126c11be4f4238d':
+        '1ca709d3389510e49ad6f74b15098186761111d4a5b20ec2a2064056756b6e16',
 }
 WASM_TARGETS = ('wasm32-wasip1', 'wasm32-unknown-unknown')
 WASM_PARTS = ROOT / 'build/craft-wasm'
