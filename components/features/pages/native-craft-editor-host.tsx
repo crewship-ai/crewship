@@ -1204,7 +1204,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    finally{transition=false;if(!dead)setBusy(false)}
   })()}
   // Only the focus of the editor itself moves to the page: somebody in another field goes on typing there.
-  function freezeInput(r:Runtime){const at=document.activeElement,ours=!at||at===document.body||at===r.frame;if(r.writable&&at===r.frame)keyboardOwed.current=identityKey;r.frame.setAttribute('inert','');r.frame.tabIndex=-1;r.frame.style.pointerEvents='none';r.frame.blur();if(ours)mount.current?.focus();setBusy(true)}
+  function freezeInput(r:Runtime){const at=document.activeElement,ours=at===r.frame||(!at||at===document.body)&&!(leavingView&&personLeft);if(r.writable&&at===r.frame)keyboardOwed.current=identityKey;r.frame.setAttribute('inert','');r.frame.tabIndex=-1;r.frame.style.pointerEvents='none';r.frame.blur();if(ours)mount.current?.focus();setBusy(true)}
   function resumeViewing(r:Runtime){if(live(r)&&!(refusalHold.current.held&&r.writable)&&(r.nativeReadOnly||!r.blocked)){r.frame.removeAttribute('inert');if(concealed!==r){r.frame.removeAttribute('tabindex');r.frame.style.pointerEvents=''}}setBusy(false);giveKeyboardBack(r)}
   // Only this page stops passing input on. The editor stays as it is, its undo steps too, and the lease with it.
   function holdRefused(r:Runtime){
@@ -1231,7 +1231,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // Word takes no keys from a focus the page gave it, so there the person is told to click. The place in the document is
   // not restored: the editors' protocol does not tell it.
   // Who asked for editing gets the keyboard in the text as well, where the editor takes it from the page.
-  let editAsked=false,keyboardOffered=false
+  // Going elsewhere ends that, also when the focus falls back to the page, until the person is in the document again.
+  let editAsked=false,keyboardOffered=false,personLeft=false
   function giveKeyboardBack(r:Runtime){
    if(keyboardOwed.current!==identityKey&&!(keyboardOffered&&takesKeyboard(r.editorBuild))||!live(r)||!r.ready||!r.writable||concealed===r||r.frame.hasAttribute('inert'))return
    keyboardOwed.current=undefined;keyboardOffered=false
@@ -1240,7 +1241,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    else keysLost.delete(r.frame)
    r.frame.focus({preventScroll:true})
   }
-  const wentElsewhere=(event:Event)=>{const at=event.target;if(keyboardOwed.current&&at instanceof Node&&!mount.current?.contains(at))keyboardOwed.current=undefined}
+  const wentElsewhere=(event:Event)=>{const at=event.target;if(at instanceof Node&&!mount.current?.contains(at)){keyboardOwed.current=undefined;keyboardOffered=false;personLeft=true}}
   document.addEventListener('focusin',wentElsewhere);document.addEventListener('pointerdown',wentElsewhere,true)
   // Word opens a second editor to write in. A click or a key in the document meanwhile is meant for that one: it is not
   // replayed there, but the person gets the keyboard back, or is told to click. The same for keys typed right after.
@@ -1250,11 +1251,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(sessionApplication!=='wordcraft'||!(at instanceof Node))return
    if(event instanceof KeyboardEvent){
     const typing=event.key.length===1||event.key==='Enter'||event.key==='Backspace'||event.key==='Delete'
-    if(!typing||event.ctrlKey||event.metaKey||event.defaultPrevented||at!==mount.current&&!(leavingView&&at===document.body))return
+    if(!typing||event.ctrlKey||event.metaKey||event.defaultPrevented||at!==mount.current&&!(leavingView&&!personLeft&&at===document.body))return
    }else if(!leavingView||!mount.current?.contains(at))return
    const r=current
    if(!leavingView&&!(r?.ready&&r.writable&&live(r)&&!r.retiring))return
-   keyboardOwed.current=identityKey
+   personLeft=false;keyboardOwed.current=identityKey
    if(!leavingView&&r)giveKeyboardBack(r)
   }
   document.addEventListener('keydown',meantForDocument);document.addEventListener('pointerdown',meantForDocument)
@@ -1302,7 +1303,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(nativeFailed&&!explicitClose)return
    readAccess(false)
    endOfflineHold()
-   dead=true;endDraftHold();readOpening=false;readOpeningAbort?.abort();admissionEpoch++;clearTimeout(admissionDeadline);setConnectionRetired(true);setLargeOpen(undefined);lifetime.abort();clearInterval(reauthorize);clearInterval(leaseWatch);clearInterval(proposalWatch);setError(message);setClosedOffer(!authSuspended&&!privacyRetirement);setSavedVersion(undefined);setLabel(current?.capture?'Editor disconnected · the captured local copy is kept':'Editor disconnected');setOwnsEditor(false);setBusy(false)
+   dead=true;endDraftHold();readOpening=false;readOpeningAbort?.abort();admissionEpoch++;clearTimeout(admissionDeadline);setConnectionRetired(true);setLargeOpen(undefined);lifetime.abort();clearInterval(reauthorize);clearInterval(leaseWatch);clearInterval(proposalWatch);setError(message);setClosedOffer(!authSuspended&&!privacyRetirement);setSavedVersion(undefined);setLabel(current?.capture?'Editor disconnected · the captured local copy is kept':'Editor disconnected');setOwnsEditor(false);setOpeningToEdit(false);setBusy(false)
    if(current){detach(current);void current.coordinator?.close();if(!current.coordinator)void current.journal?.close()}
    client.close()
   }
@@ -2432,7 +2433,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(!realtimeOpen)setOpeningToEdit(true)
    // The view stays on screen while the editor opens, but nothing typed there would be kept: no caret, no keys.
    const leaving=!realtimeOpen&&sessionApplication==='wordcraft'&&current&&live(current)&&current.ready?current:undefined
-   if(leaving){if(document.activeElement===leaving.frame)keyboardOwed.current=identityKey;keyboardOffered=editAsked;leavingView=leaving;freezeInput(leaving)}
+   if(leaving){if(document.activeElement===leaving.frame)keyboardOwed.current=identityKey;keyboardOffered=editAsked;personLeft=false;leavingView=leaving;freezeInput(leaving)}
    // What this take-over reached; the one message on screen covers them all.
    let acquireStage='lease'
    const startup=armAdmissionDeadline()

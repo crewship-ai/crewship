@@ -2326,6 +2326,27 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
    const field=document.body.appendChild(document.createElement('input'))
    try{const edit=await pressEdit(build);act(()=>edit.before.focus());await edit.press();act(()=>field.focus());await edit.open();await edit.unlock();expect(document.activeElement).toBe(field);expect(note()).toHaveTextContent('')}finally{field.remove()}
   })
+  const chat=()=>{const field=document.body.appendChild(document.createElement('input'));act(()=>field.focus());return field}
+  it.each([undefined,`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`])('takes no keys from who left for the chat, also when the focus falls back to the page (%s)',async build=>{
+   const edit=await pressEdit(build);await edit.press();chat().remove();expect(document.activeElement).toBe(document.body)
+   fireEvent.keyDown(document.body,{key:'a'});await edit.open();fireEvent.keyDown(document.body,{key:'b'});await edit.unlock()
+   expect(document.activeElement).toBe(document.body);expect(note()).toHaveTextContent('')
+   fireEvent.keyDown(document.body,{key:'c'});expect(document.activeElement).toBe(document.body)
+  })
+  it('gives the keyboard to who left for the chat and came back to the document',async()=>{
+   const edit=await pressEdit(`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`);await edit.press();chat().remove();fireEvent.pointerDown(slot(edit.before))
+   await edit.open();await edit.unlock();expect(document.activeElement).toBe(frames()[0]);expect(note()).toHaveTextContent('')
+  })
+  it('stops saying that the editor opens once opening ran out of time, and opens on the next try',async()=>{
+   vi.useFakeTimers({shouldAdvanceTime:true})
+   try{
+    const edit=await pressEdit();await edit.press();expect(screen.getAllByText('Opening the editor…').length).toBeGreaterThan(0)
+    await act(async()=>{await vi.advanceTimersByTimeAsync(120_000)});expect(await screen.findByRole('alert')).toBeInTheDocument();expect(screen.queryByText('Opening the editor…')).toBeNull()
+    m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const p=portRig();ports.push(p);portOptions.push(options);queueMicrotask(()=>options.onReady?.());return p})
+    fireEvent.click(screen.getByRole('button',{name:/^(Reconnect|Try again)$/}));await waitFor(()=>expect(screen.getByRole('button',{name:/^Edit$/})).toBeEnabled());expect(screen.queryByText('Opening the editor…')).toBeNull()
+    fireEvent.click(screen.getByRole('button',{name:/^Edit$/}));await waitFor(()=>expect(screen.getByRole('button',{name:/^Stop editing$/})).toBeEnabled());expect(screen.queryByText('Opening the editor…')).toBeNull()
+   }finally{vi.useRealTimers()}
+  })
  })
  it('a Word reader sees only the displayed version in the activity line',async()=>{
   client.lease.mockResolvedValue({...emptyLease,can_edit:false})
