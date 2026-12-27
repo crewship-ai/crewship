@@ -64,7 +64,7 @@ var releasedWordPackages = []struct{ pin, archive string }{
 	{pin: "wordcraft=0.20.2+683cf4f8c89b=b350b87b1606dddd6f4247fa8ca826fee15efee478052a32873b876ab2451eee",
 		archive: "be2aeac75b45ddf80393fd3a572a0b9baa5c9e1017a1b332a88c2df457aa049e"},
 	{pin: "wordcraft=0.21.0+261c6192c03d=3b6fff65ff11aa9cbcad9faf03e31b19e0d83f1583874c91d06f3e69549bcf17"},
-	{pin: "wordcraft=0.21.0+261c6192c03d=c8d351fea20afd2281ff3d1a58ee89b5289b751fafdf40569126c11be4f4238d"},
+	{pin: "wordcraft=0.21.0+261c6192c03d=f832292d24ef785464b4f7d309e89bf3cb487e3da253e0dc2dcf8902702a8911"},
 }
 
 // A Word document opens only with the package that wrote it. When the catalog
