@@ -995,6 +995,39 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(client.leaseAction.mock.calls.filter(c=>c[0]==='acquire')).toHaveLength(2)
   expect(document.querySelector('iframe')!.hasAttribute('inert')).toBe(false)
  })
+ it.each(['leaving','Stop editing'])('a Sheet on its own page says that typing is paused as soon as a save locks it (%s), and that a key was not entered',async how=>{
+  leaveRef={current:null}
+  await mount()
+  client.leaseAction.mockImplementation(async(action:string)=>{const now=action==='acquire'?owned:vacant;client.lease.mockResolvedValue(now);return now})
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle()
+  const {NativeSaveError}=await import('@/lib/mooring/single-editor-save')
+  let refuseSave!:()=>void;client.save.mockImplementation(()=>new Promise((_,reject)=>{refuseSave=()=>reject(new NativeSaveError('too_many_ranges'))}))
+  const PAUSED='Saving changes. Typing is paused.',frame=document.querySelector('iframe')!,at=frame.parentElement!
+  revision='2';act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+  expect(screen.queryByText(PAUSED)).toBeNull()
+  if(how==='leaving')act(()=>{void leaveRef.current!()});else fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  for(let i=0;i<20&&!frame.hasAttribute('inert');i++)await settle(10)
+  expect(frame.hasAttribute('inert')).toBe(true);expect(screen.getByText(PAUSED)).toBeInTheDocument()
+  await settle(5_000);expect(screen.getByText(PAUSED)).toBeInTheDocument()
+  at.focus();fireEvent.keyDown(at,{key:'x'})
+  await act(async()=>refuseSave());await settle(500)
+  expect(screen.queryByText(PAUSED)).toBeNull();expect(screen.getByText(/What you typed was not entered/)).toBeInTheDocument()
+ })
+ it.each(['given back','not given back: the server failed'])('Stop editing goes on saying it after the save, until the edit access is %s',async how=>{
+  await mount()
+  client.save.mockImplementation(async(request:NativeSaveRequest)=>{const {bytes: _bytes,attemptId: _attempt,...scope}=request;return {...scope,version:'4',candidateHash:request.contentHash,durability:'node',phase:'committed',issuedBy:'crewship'}})
+  let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve})
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release'){await held;if(how!=='given back')throw Error('lease_transport')}const now=action==='acquire'?owned:vacant;client.lease.mockResolvedValue(now);return now})
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle()
+  const PAUSED='Saving changes. Typing is paused.',at=document.querySelector('iframe')!.parentElement!
+  revision='2';act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}));await settle(1_000)
+  expect(client.save).toHaveBeenCalledOnce();expect(client.leaseAction.mock.calls.at(-1)![0]).toBe('release')
+  expect(screen.getByText(PAUSED)).toBeInTheDocument()
+  at.focus();fireEvent.keyDown(at,{key:'x'})
+  await act(async()=>release());await settle(1_000)
+  expect(screen.queryByText(PAUSED)).toBeNull();expect(screen.getByText(/What you typed was not entered/)).toBeInTheDocument()
+ })
  it('closing a realtime Sheet whose change cannot be saved now stays open and says so, for the person to decide',async()=>{
   realtimeCapabilities=true
   leaveRef={current:null}

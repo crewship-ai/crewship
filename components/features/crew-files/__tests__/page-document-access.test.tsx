@@ -2,7 +2,7 @@
 // availability and editor host run against a scripted server; the editor's own port and the journal are scripted.
 import { webcrypto } from "node:crypto"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, cleanup, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest"
 import type { NativeEditorPortOptions } from "@/lib/mooring/native-editor-port"
 
@@ -196,9 +196,12 @@ describe("a Word document in sight while it is being left", () => {
   it("says that typing is paused, and no longer once the person stays: what they type next is saved", async () => {
     await leaving()
     expect(frame()).toHaveAttribute("inert"); expect(says()).toBe(true)
+    const at = frame()!.parentElement!
+    at.focus(); fireEvent.keyDown(at, { key: "x" })
     act(() => takenBack.abort())
     await settle(() => !frame()!.hasAttribute("inert"))
     expect(frame()).not.toHaveAttribute("inert"); expect(says()).toBe(false)
+    expect(screen.getByText(/^What you typed was not entered\./)).toBeInTheDocument()
     expect(closed).not.toHaveBeenCalled()
     type("first, second")
     holdSave = undefined

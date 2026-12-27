@@ -428,6 +428,44 @@ describe('leaving a realtime Sheet before editing has started',()=>{
   await advance(30_000);await settle(()=>statuses.at(-1)?.phase==='saved',400)
   expect(sent.at(-1)).toMatchObject({touched:["'L'!B2"]});expect(contentVisible()).toBe(true)
  })
+ /** A link was pressed in a Sheet with a change in B2, whose save gets no answer (`stall`) or a refusal (503). */
+ async function linkPressed(how:'stall'|'503'){
+  const start=await starting();start();await settle(writing);await advance(1_000)
+  if(how==='stall')server.stall.add('save');else server.saveStatus=503
+  editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'));act(()=>frame()!.focus())
+  const press=back()
+  return {press}
+ }
+ const typeOn=()=>{const at=frame()!.parentElement!,chat=vi.fn();at.focus();document.addEventListener('keydown',chat);fireEvent.keyDown(at,{key:'x'});document.removeEventListener('keydown',chat);return chat}
+ const dropped=()=>document.querySelector('[data-take-over-notice="dropped"]')
+ it('a link pressed while its save takes long: says at once that typing is paused, and a key typed then is told of once the person stays',async()=>{
+  const {press}=await linkPressed('stall')
+  let waited=0;while(!frame()!.hasAttribute('inert')&&waited++<50)await advance(10)
+  expect(frame()!.hasAttribute('inert')).toBe(true);expect(statuses.at(-1)?.typingPaused).toBe(true)
+  expect(typeOn()).not.toHaveBeenCalled()
+  for(let i=0;i<16;i++){await advance(500);expect(frame()!.hasAttribute('inert')).toBe(true);expect(statuses.at(-1)?.typingPaused).toBe(true)}
+  for(let i=0;i<100&&!m.confirmLeave.mock.calls.length;i++)await advance(1_000)
+  expect(m.confirmLeave).toHaveBeenCalledOnce();await advance(500);expect(press.left()).toBe(false)
+  expect(frame()!.hasAttribute('inert')).toBe(false);expect(statuses.at(-1)).toMatchObject({editing:true});expect(statuses.at(-1)?.typingPaused).toBeFalsy()
+  expect(dropped()).toHaveTextContent('What you typed was not entered.')
+  expect(typeOn(),'the page has its keys again').toHaveBeenCalledOnce()
+ })
+ it('the same when the server refuses the save',async()=>{
+  const {press}=await linkPressed('503')
+  let waited=0;while(!frame()!.hasAttribute('inert')&&waited++<50)await advance(10)
+  expect(frame()!.hasAttribute('inert')).toBe(true);expect(statuses.at(-1)?.typingPaused).toBe(true);typeOn()
+  for(let i=0;i<60&&!m.confirmLeave.mock.calls.length;i++)await advance(1_000)
+  expect(m.confirmLeave).toHaveBeenCalledOnce();await advance(500);expect(press.left()).toBe(false)
+  expect(frame()!.hasAttribute('inert')).toBe(false);expect(statuses.at(-1)?.typingPaused).toBeFalsy();expect(dropped()).not.toBeNull()
+ })
+ it('a key typed while the save runs is no reason to ask: the change is saved, and the Sheet is left',async()=>{
+  const start=await starting();await advance(20);act(()=>sheet().onEditAttempt('key'));start();await settle(writing)
+  const inner=m.server;let confirm!:()=>void;const held=new Promise<void>(resolve=>{confirm=resolve})
+  m.server=async(input,init)=>{if(route(String(input),init.method)==='save')await held;return inner(input,init)}
+  const press=back();editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'))
+  await settle(()=>statuses.at(-1)?.typingPaused===true,100);expect(statuses.at(-1)?.typingPaused).toBe(true);typeOn()
+  confirm();await settle(press.left,400);expect(press.left()).toBe(true);expect(dropped()).toBeNull();expect(m.confirmLeave).not.toHaveBeenCalled();expect(sent).toHaveLength(1)
+ })
  describe('typing on after staying',()=>{
   const note=()=>document.querySelector('[data-craft-banner="click-to-type"]')
   const TEXT='Click or tap in the Sheet to continue typing.'
@@ -471,6 +509,7 @@ describe('leaving a realtime Sheet before editing has started',()=>{
    const staying=new AbortController();let left:boolean|undefined
    void ref.current!(undefined,staying.signal).then(answer=>{left=answer})
    await advance(500);expect(left).toBeUndefined();expect(frame()!.hasAttribute('inert')).toBe(true)
+   expect(statuses.at(-1)?.typingPaused,'locked, and says so').toBe(true)
    return {staying,confirm,left:()=>left}
   }
   /** The Sheet can be typed in, and what is typed now reaches the server. */
@@ -486,7 +525,7 @@ describe('leaving a realtime Sheet before editing has started',()=>{
    expect(arrived()).toBe(true);expect(statuses.at(-1)).toMatchObject({phase:'saved',dirty:false,editing:true})
   }
   it('while it is still being saved: types on at once, and the next cell is saved after a late confirmation',async()=>{
-   const l=await leavingSheet();act(()=>l.staying.abort());expect(frame()!.hasAttribute('inert')).toBe(false)
+   const l=await leavingSheet();act(()=>l.staying.abort());expect(frame()!.hasAttribute('inert')).toBe(false);expect(statuses.at(-1)?.typingPaused).toBeFalsy()
    l.confirm();await settle(()=>l.left()!==undefined);expect(l.left()).toBe(false);await advance(3_000)
    await typesOn()
   })
