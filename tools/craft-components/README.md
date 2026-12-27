@@ -37,6 +37,7 @@ editor hosts used by Crewship:
 | `apps/wordcraft-web/src/private_host.rs` and Word engine/UI | `?host=port` adds a read-only bootstrap, native snapshots, save receipts and exports over a private `MessagePort` (mooring protocol 1) |
 | `ui-egui/src/table_mouse.rs`, `table_resize.rs`, `engine/src/cmd/column.rs`, `cmd/edit.rs`, `cmd/paste_cells.rs`, `session/run.rs` (Word) | a click beside a table that selects a row, a column or a cell leaves the keyboard on the page, and selected cells lose their text only to Delete and Cut: typing, paste and Enter go to the start of the first cell, Backspace ends the selection |
 | `wordcraft-web/src/web.rs` (Word) | a focused frame gives the keys to the canvas, so typing works again after a question outside the frame |
+| `wordcraft-web/src/private_host.rs`, `capability.rs` (Word) | a host that sends `confirm-keyboard` hears `keyboard` once the unlocked document takes the next key, and not before |
 | `core/src/date.rs`, `core/Cargo.toml` (Sheet) | the clock comes from `std` on WASI, not `js-sys` |
 | `engine/src/cmd/file.rs`, `engine/src/io.rs` (Sheet) | `file.open` takes `calculate` and `autoFit`: `false` keeps the file's values and row heights |
 | `calc/src/held.rs` (Sheet) | a formula calling an Excel function the engine lacks keeps the value its file holds |

@@ -680,3 +680,43 @@ it("speaks to Word as before: no input to follow and no copies beside its saves"
   expect(onInput).not.toHaveBeenCalled()
   r.adapter.close()
 })
+async function writableWord() {
+  const r = rig("wordcraft", true); r.adapter.loaded(); r.adapter.handleWindowMessage(r.hello)
+  r.receive({ type: "wordcraft:ready", version: "0.21.0", accessProtocol: 1, readOnly: true }); await bootstrapped(r)
+  const unlocked = r.adapter.setReadOnly(false, signal()); r.receive({ type: "wordcraft:access", requestId: latest(r).requestId, readOnly: false }); await unlocked
+  r.port.postMessage.mockClear(); return r
+}
+async function bootstrapped(r: ReturnType<typeof rig>) {
+  const boot = r.adapter.bootstrap(bytes, signal()); void boot.catch(() => {})
+  reply(r, latest(r), "seed"); await vi.waitFor(() => expect(latest(r).type).toBe("wordcraft:open"))
+  r.receive({ type: "wordcraft:opened", requestId: latest(r).requestId, document: "bound", revision: "opaque-open" })
+  await vi.waitFor(() => expect(latest(r).type).toBe("wordcraft:snapshot")); reply(r, latest(r)); await boot
+}
+it("asks Word for the keyboard and takes only the answer to the latest question", async () => {
+  const r = await writableWord()
+  const first = r.adapter.confirmKeyboard!(signal(), 1_000), firstId = latest(r).requestId
+  expect(latest(r)).toEqual({ type: "wordcraft:confirm-keyboard", requestId: expect.any(String) })
+  const second = r.adapter.confirmKeyboard!(signal(), 1_000), secondId = latest(r).requestId
+  expect(await first).toBe(false); expect(secondId).not.toBe(firstId)
+  const settled = vi.fn(); void second.then(settled)
+  r.receive({ type: "wordcraft:keyboard", requestId: firstId }); await flush(); expect(settled).not.toHaveBeenCalled()
+  r.receive({ type: "wordcraft:keyboard", requestId: secondId }); expect(await second).toBe(true)
+  r.receive({ type: "wordcraft:keyboard", requestId: secondId }); expect(r.options.onError).not.toHaveBeenCalled(); r.adapter.close()
+})
+it("a question about the keyboard ends with no when it is given up, late, locked or closed", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const r = await writableWord(), left = new AbortController()
+  const given = r.adapter.confirmKeyboard!(left.signal, 1_000); left.abort(); expect(await given).toBe(false)
+  const late = r.adapter.confirmKeyboard!(signal(), 1_000), lateId = latest(r).requestId
+  await vi.advanceTimersByTimeAsync(1_000); expect(await late).toBe(false)
+  r.receive({ type: "wordcraft:keyboard", requestId: lateId }); expect(r.options.onError).not.toHaveBeenCalled()
+  const locked = r.adapter.confirmKeyboard!(signal(), 1_000), lock = r.adapter.setReadOnly(true, signal()); expect(await locked).toBe(false)
+  r.receive({ type: "wordcraft:access", requestId: latest(r).requestId, readOnly: true }); await lock
+  r.port.postMessage.mockClear(); expect(await r.adapter.confirmKeyboard!(signal(), 1_000)).toBe(false); expect(r.port.postMessage).not.toHaveBeenCalled()
+  const again = r.adapter.setReadOnly(false, signal()); r.receive({ type: "wordcraft:access", requestId: latest(r).requestId, readOnly: false }); await again
+  const closed = r.adapter.confirmKeyboard!(signal(), 1_000); r.adapter.close(); expect(await closed).toBe(false)
+})
+it("an answer about the keyboard nobody asked for ends the connection", async () => {
+  const r = await writableWord(); r.receive({ type: "wordcraft:keyboard", requestId: "never-asked" })
+  expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol")
+})

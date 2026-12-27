@@ -218,7 +218,7 @@ index d0fb9995..7541ca15 100644
      if let Some(source) = wordcraft_engine::packs::index_override() {
          eprintln!("wordcraft-cli: Language packs come from a test source: {source}");
 diff --git a/apps/wordcraft-web/Cargo.toml b/apps/wordcraft-web/Cargo.toml
-index 5cf1a2f0..3263acbf 100644
+index 5cf1a2f0..51db44d2 100644
 --- a/apps/wordcraft-web/Cargo.toml
 +++ b/apps/wordcraft-web/Cargo.toml
 @@ -32,7 +32,7 @@ web-time = "1.1"
@@ -226,16 +226,16 @@ index 5cf1a2f0..3263acbf 100644
  wasm-bindgen-futures = "0.4"
  js-sys = "0.3"
 -web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Blob", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MessageEvent", "Storage", "UrlSearchParams", "CustomEvent", "CustomEventInit"] }
-+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "FocusOptions", "Node", "HtmlCanvasElement", "Blob", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MessageEvent", "MessagePort", "Url", "Storage", "UrlSearchParams", "CustomEvent", "CustomEventInit"] }
++web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlInputElement", "FocusOptions", "Node", "HtmlCanvasElement", "Blob", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MessageEvent", "MessagePort", "Url", "Storage", "UrlSearchParams", "CustomEvent", "CustomEventInit"] }
  
  [dev-dependencies]
  # The in-memory settings files the host-author trial runs over.
 diff --git a/apps/wordcraft-web/src/capability.rs b/apps/wordcraft-web/src/capability.rs
 new file mode 100644
-index 00000000..80630238
+index 00000000..47cafb28
 --- /dev/null
 +++ b/apps/wordcraft-web/src/capability.rs
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,185 @@
 +//! Control-only handshake and size bounds for an opt-in private native port.
 +
 +/// Native documents use the host's version limit, independently of small control messages.
@@ -283,6 +283,22 @@ index 00000000..80630238
 +        return None;
 +    }
 +    Some((id.into(), value.get("readOnly")?.as_bool()?))
++}
++
++/// The host asks when a key pressed next reaches the document. Only a host that knows this editor asks.
++pub fn keyboard_request(value: &serde_json::Value) -> Option<String> {
++    let object = value.as_object()?;
++    if object.len() != 2 || value.get("type")?.as_str()? != "wordcraft:confirm-keyboard" {
++        return None;
++    }
++    let id = value.get("requestId")?.as_str()?;
++    (!id.is_empty() && id.len() <= 128).then(|| id.into())
++}
++
++/// Whether a key pressed next is typed. The focus of the frame alone does not do it: the canvas gets it first and drops
++/// typed text, and eframe hands it to its text input only at the end of the following pass.
++pub fn keyboard_ready(host_read_only: bool, page_focused: bool, text_input_focused: bool) -> bool {
++    !host_read_only && page_focused && text_input_focused
 +}
 +
 +#[cfg(test)]
@@ -380,6 +396,29 @@ index 00000000..80630238
 +        ] {
 +            assert_eq!(access_request(&bad), None, "{bad}");
 +        }
++    }
++
++    #[test]
++    fn a_keyboard_question_requires_exact_keys_and_a_bounded_id() {
++        assert_eq!(keyboard_request(&json!({"type":"wordcraft:confirm-keyboard","requestId":"k1"})), Some("k1".into()));
++        for bad in [
++            json!({"type":"wordcraft:confirm-keyboard","requestId":""}),
++            json!({"type":"wordcraft:confirm-keyboard","requestId":"x".repeat(129)}),
++            json!({"type":"wordcraft:confirm-keyboard","requestId":1}),
++            json!({"type":"wordcraft:confirm-keyboard","requestId":"x","extra":true}),
++            json!({"type":"wordcraft:confirm-keyboard"}),
++            json!({"type":"wordcraft:set-access","requestId":"x"}),
++        ] {
++            assert_eq!(keyboard_request(&bad), None, "{bad}");
++        }
++    }
++
++    #[test]
++    fn the_keyboard_is_ready_only_unlocked_and_with_the_text_input_focused() {
++        assert!(keyboard_ready(false, true, true));
++        assert!(!keyboard_ready(true, true, true), "locked");
++        assert!(!keyboard_ready(false, false, true), "the person is in another window or in the page around");
++        assert!(!keyboard_ready(false, true, false), "the canvas still has the focus and drops typed text");
 +    }
 +}
 diff --git a/apps/wordcraft-web/src/main.rs b/apps/wordcraft-web/src/main.rs
@@ -637,10 +676,10 @@ index 00000000..ca33f4b2
 +}
 diff --git a/apps/wordcraft-web/src/private_host.rs b/apps/wordcraft-web/src/private_host.rs
 new file mode 100644
-index 00000000..608066cb
+index 00000000..2830fb27
 --- /dev/null
 +++ b/apps/wordcraft-web/src/private_host.rs
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,517 @@
 +//! Crewship's private MessagePort host. The upstream same-origin and in-page hosts use host.rs.
 +use std::cell::{Cell, RefCell};
 +use std::rc::Rc;
@@ -681,6 +720,8 @@ index 00000000..608066cb
 +    parent: web_sys::Window,
 +    origin: String,
 +    access: Rc<RefCell<Option<(String, bool)>>>,
++    /// The latest question about the keyboard, until it can be answered with yes.
++    keyboard: Rc<RefCell<Option<String>>>,
 +    snapshot: Rc<RefCell<Option<String>>>,
 +    open: Rc<RefCell<Option<PendingOpen>>>,
 +    observed: Rc<RefCell<crate::snapshot::RevisionObserver>>,
@@ -709,6 +750,7 @@ index 00000000..608066cb
 +            parent,
 +            origin: parent_origin.into(),
 +            access: Rc::default(),
++            keyboard: Rc::default(),
 +            snapshot: Rc::default(),
 +            open: Rc::default(),
 +            observed: Rc::default(),
@@ -813,6 +855,19 @@ index 00000000..608066cb
 +                }
 +                *access = Some(request);
 +                request_ctx.request_repaint();
++                return;
++            }
++            if string(&data, "type").as_deref() == Some("wordcraft:confirm-keyboard") {
++                let Some(object) = data.dyn_ref::<js_sys::Object>() else { return };
++                if js_sys::Object::keys(object).length() != 2 {
++                    return;
++                }
++                let Some(id) = bounded_string(&data, "requestId", 128) else { return };
++                let asked = crate::capability::keyboard_request(&serde_json::json!({"type":"wordcraft:confirm-keyboard","requestId":id}));
++                if asked.is_some() {
++                    *bridge.keyboard.borrow_mut() = asked;
++                    request_ctx.request_repaint();
++                }
 +                return;
 +            }
 +            {
@@ -977,7 +1032,31 @@ index 00000000..608066cb
 +    pub fn before_logic(&self, app: &mut WordApp) {
 +        if let Some((request_id, value)) = self.access.borrow_mut().take() {
 +            app.session.set_host_read_only(value);
++            if value {
++                self.keyboard.borrow_mut().take();
++            }
 +            self.send(&[("type", "wordcraft:access".into()), ("requestId", request_id.into()), ("readOnly", app.session.host_read_only().into())]);
++        }
++    }
++
++    /// Tell the host that asked once a key pressed next is typed into the document, and not before.
++    pub fn confirm_keyboard(&self, app: &WordApp, ctx: &egui::Context) {
++        if self.keyboard.borrow().is_none() {
++            return;
++        }
++        let document = self.window.document();
++        let page_focused = document.as_ref().is_some_and(|d| d.has_focus().unwrap_or(false));
++        let text_input_focused = document
++            .and_then(|d| d.active_element())
++            .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
++            .is_some_and(|input| input.type_() == "text");
++        if crate::capability::keyboard_ready(app.session.host_read_only(), page_focused, text_input_focused) {
++            if let Some(request_id) = self.keyboard.borrow_mut().take() {
++                self.send(&[("type", "wordcraft:keyboard".into()), ("requestId", request_id.into())]);
++            }
++        } else if page_focused {
++            // The text input gets the focus at the end of this pass; without the focus the browser wakes the editor.
++            ctx.request_repaint();
 +        }
 +    }
 +
@@ -1247,7 +1326,7 @@ index 00000000..bb2f85e0
 +    }
 +}
 diff --git a/apps/wordcraft-web/src/web.rs b/apps/wordcraft-web/src/web.rs
-index e7a3f04c..607fbe17 100644
+index e7a3f04c..63919252 100644
 --- a/apps/wordcraft-web/src/web.rs
 +++ b/apps/wordcraft-web/src/web.rs
 @@ -41,8 +41,18 @@ pub fn start() {
@@ -1394,7 +1473,7 @@ index e7a3f04c..607fbe17 100644
  }
  
  impl eframe::App for WebShell {
-@@ -212,7 +258,13 @@ impl eframe::App for WebShell {
+@@ -212,7 +258,14 @@ impl eframe::App for WebShell {
          for msg in msgs {
              self.app.status(msg);
          }
@@ -1404,6 +1483,7 @@ index e7a3f04c..607fbe17 100644
          self.app.logic(ctx);
 +        if let Some(port) = &self.private {
 +            port.observe(&mut self.app, ctx);
++            port.confirm_keyboard(&self.app, ctx);
 +        }
          if let Some(author) = &self.author {
              author.keep_own_author(&self.settings);
@@ -3719,6 +3799,48 @@ index c7c491f4..24cf7886 100644
  /// The Backstage pages that work while no document is open (#1129).
  fn works_without_document(page: &str) -> bool {
      matches!(page, "home" | "new" | "open" | "options")
+diff --git a/crates/ui-egui/src/canvas/tests.rs b/crates/ui-egui/src/canvas/tests.rs
+index 606c551a..3997a07a 100644
+--- a/crates/ui-egui/src/canvas/tests.rs
++++ b/crates/ui-egui/src/canvas/tests.rs
+@@ -917,6 +917,37 @@ fn a_keystroke_is_painted_in_its_own_frame() {
+     assert!(painted.is_some_and(|l| std::sync::Arc::ptr_eq(&l, &latest)), "the frame painted the layout with the typed character");
+ }
+ 
++/// A host page tells the person that they can type once the document is unlocked and the keys arrive.
++/// From that pass on no character may be lost, and none typed before it may turn up later.
++#[test]
++fn the_first_key_after_a_host_unlock_is_typed() {
++    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
++    a.run("text.insert", json!({"text": "Some text"})).unwrap();
++    a.session.set_host_read_only(true);
++    let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
++        |ui, app: &mut WordApp| {
++            let ctx = ui.ctx().clone();
++            app.logic(&ctx);
++            app.ui(ui);
++        },
++        a,
++    );
++    let ctx = h.ctx.clone();
++    h.state_mut().canvas.focus_page(&ctx);
++    for _ in 0..6 {
++        h.app_frame();
++    }
++    h.event(egui::Event::Text("locked".into()));
++    h.app_frame();
++    assert_eq!(h.state().session.doc.plain_text(StoryRef::Body), "Some text");
++    h.state_mut().session.set_host_read_only(false);
++    h.event(egui::Event::Text("a".into()));
++    h.app_frame();
++    h.event(egui::Event::Text("b".into()));
++    h.app_frame();
++    assert_eq!(h.state().session.doc.plain_text(StoryRef::Body), "Some textab");
++}
++
+ /// #960: double-clicking the top margin of a document without a header creates one and
+ /// edits it (the bottom margin: a footer), as in Word; typing goes into it, and
+ /// double-clicking the body leaves it. One left empty is taken away again.
 diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
 index 262eb374..708b50e1 100644
 --- a/crates/ui-egui/src/chrome.rs

@@ -63,6 +63,9 @@ export interface NativeEditorPort {
   saveFailed(requestId: string, error: string): boolean
   /** Locking keeps the port's deadline. Unlocking has `writeAccessMs`: see `nativeWriteAccessMs`. */
   setReadOnly(readOnly: boolean, signal: AbortSignal): Promise<boolean>
+  /** Only for an editor known to answer this (see wordcraft-keyboard-builds): true once a key pressed next is typed into
+   *  the unlocked document. False when no answer came in time, or a later question replaced this one. */
+  confirmKeyboard?(signal: AbortSignal, timeoutMs: number): Promise<boolean>
   /** How long the editor has to turn writable before it counts as dead; set once the document is open. */
   readonly writeAccessMs?: number
   /** Binds a clean, read-only editor to the lease generation the server just granted to this same session, so
@@ -144,6 +147,7 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
   let port: NativeStructuredPort | undefined, closed = false, loads = 0, latestWord: SnapshotProof | undefined
   let observedDocument: string | undefined, boundDocument: string | undefined, bootstrapTarget: string | undefined, bootstrapping = false, observedClosed = false
   let lastAcknowledged = BigInt(options.scope.baseVersion)
+  let keyboard: { id: string; answer(ready: boolean): void } | undefined
   let accessReady = false, writeAccessMs = timeoutMs
   // A private-port editor boots read-only; afterwards only an applied access reply changes this.
   let confirmedReadOnly = true, observedDirty = false, acknowledging = 0
@@ -153,6 +157,7 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
     if (closed) return
     closed = true
     if (port) { port.onmessage = null; port.close() }
+    keyboard?.answer(false)
     for (const request of [...pending.values()]) { request.finish(); request.reject(new Error(reason ?? "native_port_closed")) }
     proofs.clear(); tickets.clear(); wireHashes.clear(); latestWord = undefined
     if (reason) observe(() => options.onError(reason))
@@ -227,6 +232,13 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
       if (!exact(raw, ["type", "requestId", "readOnly"]) || typeof raw.readOnly !== "boolean") { close("native_port_protocol"); return }
       if (raw.readOnly !== request.readOnly) { close("native_access_mismatch"); return }
       request.finish(); request.resolve(raw.readOnly); return
+    }
+    if (raw.type === "wordcraft:keyboard" && app === "wordcraft") {
+      if (!requestID(raw.requestId) || !exact(raw, ["type", "requestId"])) { close("native_port_protocol"); return }
+      // A late answer to an earlier question says nothing about this one.
+      if (raw.requestId === keyboard?.id) keyboard.answer(true)
+      else if (!finished.has(raw.requestId)) close("native_port_protocol")
+      return
     }
     if (raw.type === "gridcraft:executed" && app === "gridcraft") {
       if (!requestID(raw.requestId)) { close("native_port_protocol"); return }
@@ -357,6 +369,21 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
       if (manualRequestId !== undefined && (app !== "wordcraft" || !tickets.has(manualRequestId))) throw new Error("unknown_native_save_ticket")
       return await rpc("snapshot", signal, manualRequestId) as NativeEditorSnapshot
     },
+    confirmKeyboard(signal, timeoutMs) {
+      keyboard?.answer(false)
+      if (app !== "wordcraft" || closed || !port || boundDocument === undefined || confirmedReadOnly || signal.aborted) return Promise.resolve(false)
+      return new Promise(resolve => {
+        const id = randomUUIDv4(), refuse = () => answer(false), limit = setTimeout(refuse, timeoutMs)
+        const answer = (ready: boolean) => {
+          clearTimeout(limit); signal.removeEventListener("abort", refuse); rememberFinished(id)
+          if (keyboard?.id === id) keyboard = undefined
+          resolve(ready)
+        }
+        keyboard = { id, answer }
+        signal.addEventListener("abort", refuse, { once: true })
+        post({ type: "wordcraft:confirm-keyboard", requestId: id })
+      })
+    },
     async validate(draft, signal) {
       if (closed || !port || boundDocument === undefined || signal.aborted || !validNativeDraft(draft) || draft.applicationId !== app || draft.enginePin !== options.enginePin) throw new Error("native_validation_unavailable")
       if (app === "gridcraft") { await rpc("validate", signal, undefined, draft.bytes); return }
@@ -400,6 +427,7 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
       return sent
     },
     async setReadOnly(readOnly, signal) {
+      if (readOnly) keyboard?.answer(false)
       if (closed || !port || !accessReady || signal.aborted || typeof readOnly !== "boolean" || [...pending.values()].some(request => request.kind === "access")) throw new Error("native_access_unavailable")
       if (!readOnly && boundDocument === undefined) throw new Error("native_bootstrap_required")
       const applied = await rpc("access", signal, undefined, undefined, readOnly, undefined, readOnly ? timeoutMs : writeAccessMs) as boolean
