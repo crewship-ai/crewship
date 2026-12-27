@@ -1,0 +1,1 @@
+- **A document opened while another one is still closing now opens.** Closing a Sheet or a Word document saves it first. Pressing Open in that moment used to do nothing, or the late close took the new document away. It now opens in a fresh editor as soon as the save is done, and the panel says "Opening…" until then. Pressing Close again, or choosing to stay, drops it.

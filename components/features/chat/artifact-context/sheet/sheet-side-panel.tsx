@@ -56,7 +56,7 @@ function saveState(status: NativeCraftHostStatus | undefined): string {
  * something is unsaved. While the agent holds the lock the host shows the
  * Sheet read-only and says so; nothing here takes or releases a lock.
  */
-export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, onStayed, agentPending, opener, realtimeChatId, chatFile, agentName, agentRunning = false, navigate = href => window.location.assign(href) }: {
+export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, expanded, onExpandedChange, onClose, onClosing, opensNext = false, onCancelNext, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, onStayed, agentPending, opener, realtimeChatId, chatFile, agentName, agentRunning = false, navigate = href => window.location.assign(href) }: {
   realtimeChatId?: string
   /** The chat file this Sheet was opened from in Files (P2a): Share as artifact, and Files told of each save. */
   chatFile?: SheetChatFile
@@ -74,6 +74,12 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   expanded: boolean
   onExpandedChange: (expanded: boolean) => void
   onClose: () => void
+  /** Closing began (it saves first, which takes a while), or the person stayed after all. Not called when it closes. */
+  onClosing?: (closing: boolean) => void
+  /** Something was opened while this Sheet closes, and takes its place once it is closed. */
+  opensNext?: boolean
+  /** Close pressed again meanwhile: what was to open next is off, the Sheet only closes. */
+  onCancelNext?: () => void
   /** Whether this Sheet may hold unsaved work, also while it can be typed in. Kept current for the chat, which asks before it replaces this Sheet with another. */
   dirtyRef?: MutableRefObject<boolean>
   /** Filled with the way to give the person's edit access back before a message lets the agent change the Sheet. */
@@ -126,17 +132,22 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   // closes once the server confirmed it; a change that can't be saved asks first.
   const [closing, setClosing] = useState(false)
   const close = useCallback(async () => {
-    if (closing) return
-    const asks = mayHoldWork(status)
-    if (asks && prepareLeaveRef.current && (realtimeChatId || !status?.dirty)) {
-      setClosing(true)
-      let saved = false
-      try { saved = await askEditor() } finally { setClosing(false) }
-      if (saved) { onClose(); return }
-      if (!(await confirmLeaveUnsavedSheet())) { keepTyping(prepareLeaveRef.current?.focusEditor); return }
-    } else if (status?.dirty && !(await confirmLeaveUnsavedSheet())) { keepTyping(prepareLeaveRef.current?.focusEditor); return }
+    if (closing) { onCancelNext?.(); return }
+    const asks = mayHoldWork(status) && Boolean(prepareLeaveRef.current) && Boolean(realtimeChatId || !status?.dirty)
+    if (asks || status?.dirty) {
+      onClosing?.(true)
+      let closes = false
+      try {
+        if (asks) {
+          setClosing(true)
+          try { closes = await askEditor() } finally { setClosing(false) }
+        }
+        closes ||= await confirmLeaveUnsavedSheet()
+      } finally { if (!closes) onClosing?.(false) }
+      if (!closes) { keepTyping(prepareLeaveRef.current?.focusEditor); return }
+    }
     onClose()
-  }, [closing, status, onClose, askEditor, prepareLeaveRef, realtimeChatId])
+  }, [closing, status, onClose, onClosing, onCancelNext, askEditor, prepareLeaveRef, realtimeChatId])
   // A large Sheet takes long to open: say so once it has, and keep the panel alive.
   const ready = Boolean(status?.ready)
   // In a browser that can't run the editor nothing is on its way.
@@ -215,7 +226,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
     : saving ? "Saving…"
     : status?.dirty ? (status.notKept ? "Not saved" : "Not saved yet")
     : status?.editing ? "Saved" : starting && !startingTooLong ? "Opening…" : "Read only"
-  const state = noEditor ? (unconfirmed ? "Access not confirmed" : secureAddressMissing() ? "Needs https" : "Can’t open in this browser") : realtime ? liveState : agentHolds && agentStep ? agentStep : agentPending && !agentHolds && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
+  const state = closing && opensNext ? "Opening…" : noEditor ? (unconfirmed ? "Access not confirmed" : secureAddressMissing() ? "Needs https" : "Can’t open in this browser") : realtime ? liveState : agentHolds && agentStep ? agentStep : agentPending && !agentHolds && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
   const noCopy = status?.noCopy === true
   const hint = noCopy ? NO_COPY_HINT : realtime ? undefined : stateHint(status, state)
   const tone = noEditor ? "plain" : realtime && status?.offlineText ? "warn" : !ready || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
@@ -226,7 +237,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
         colour) and expand; then who edits, the actions and the menu. */}
     <header data-testid="sheet-panel-header" className="flex shrink-0 flex-col gap-1 overflow-x-hidden border-b border-t-2 border-t-sheet px-2 py-1.5">
       <div data-testid="sheet-panel-title-row" className="flex min-w-0 items-center gap-1.5">
-        <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" aria-label="Close Sheet" aria-busy={closing} disabled={closing} onClick={() => void close()}><X className="size-4" aria-hidden /></Button>
+        <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" aria-label="Close Sheet" aria-busy={closing} disabled={closing && !opensNext} onClick={() => void close()}><X className="size-4" aria-hidden /></Button>
         <SheetIcon size="sm" />
         <h2 ref={headingRef} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold outline-none">{title}</h2>
         {(() => {

@@ -48,6 +48,12 @@ type CloseRequest = {
   requestCloseRef?: Ref<(afterClose: () => void) => void>
   /** Asked whether to leave without saving, the person chose to stay: whatever was to open instead is off, and the document has to be seen. */
   onStayed?: () => void
+  /** The document began to close (it saves first), or it stays after all. Not called when it closes. */
+  onLeaving?: (leaving: boolean) => void
+  /** Something was opened while this document closes, and takes its place once it is closed. */
+  opensNext?: boolean
+  /** Close pressed again meanwhile: what was to open next is off, the document only closes. */
+  onCancelNext?: () => void
 }
 
 type Props = CloseRequest & {
@@ -88,7 +94,7 @@ export function sheetPanelFor(panel: SheetPanelValue | null, app: ChatCraftApp |
  * turned on; its line says that editing is what is off. The rest have no
  * Craft application.
  */
-export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHandedOver = onClose, onStayed, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
+export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHandedOver = onClose, onStayed, onLeaving, opensNext, onCancelNext, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
   const app = chatCraftApp(att.filename)
   const availability = useDocumentsAvailability(workspaceId)
   // Without the frame the Word and Sheet editors run in, nothing is opened: the preview and the download come at once.
@@ -144,7 +150,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
     <Button type="button" variant="ghost" size="icon" aria-label="Close document" onClick={onClose} className="size-8 shrink-0 coarse:size-[44px]"><ArrowLeft className="size-4" aria-hidden /></Button>
     <OpeningLabel label={app.label} className="text-sm text-muted-foreground" />
   </div>
-  return <ChatCraftDocument requestCloseRef={requestCloseRef} onStayed={onStayed} att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
+  return <ChatCraftDocument requestCloseRef={requestCloseRef} onStayed={onStayed} onLeaving={onLeaving} opensNext={opensNext} onCancelNext={onCancelNext} att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
     onPanelReady={target && openHere ? () => setHere(null) : undefined} expanded={expanded} onExpandedChange={onExpandedChange} navigate={navigate} />
 }
 
@@ -152,7 +158,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
  * A document the agent made or changed in this chat, beside the chat: the same editor and leave routine as a
  * chat file's document. It has no chat file behind it, so it links to its place in Artifacts instead.
  */
-export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose, onStayed, requestCloseRef, expanded = false, onExpandedChange }: CloseRequest & Pick<Props, "expanded" | "onExpandedChange"> & { pageId: string; chatId: string; workspaceId: string; agentId: string; onClose: () => void }) {
+export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose, onStayed, onLeaving, opensNext, onCancelNext, requestCloseRef, expanded = false, onExpandedChange }: CloseRequest & Pick<Props, "expanded" | "onExpandedChange"> & { pageId: string; chatId: string; workspaceId: string; agentId: string; onClose: () => void }) {
   const { page, loading, notFound } = usePage(workspaceId, `@${pageId}`)
   const opening = loading && !notFound
   const showOpening = useLongWait(opening)
@@ -163,11 +169,11 @@ export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose
     </header>
     <p role="status" className={opening && !showOpening ? "sr-only" : "p-4 text-sm text-muted-foreground"}>{opening ? "Opening…" : "This document is not available."}</p>
   </div>
-  return <ChatCraftDocument requestCloseRef={requestCloseRef} onStayed={onStayed} name={page.name || page.slug || app.label} chatId={chatId} app={{ id: app.id, label: app.label }} workspaceId={workspaceId} agentId={agentId}
+  return <ChatCraftDocument requestCloseRef={requestCloseRef} onStayed={onStayed} onLeaving={onLeaving} opensNext={opensNext} onCancelNext={onCancelNext} name={page.name || page.slug || app.label} chatId={chatId} app={{ id: app.id, label: app.label }} workspaceId={workspaceId} agentId={agentId}
     pageId={pageId} onClose={onClose} expanded={expanded} onExpandedChange={onExpandedChange} navigate={href => window.location.assign(href)} />
 }
 
-function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageId, onClose, onPanelReady, onStayed, requestCloseRef, expanded, onExpandedChange, navigate }: CloseRequest & {
+function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageId, onClose, onPanelReady, onStayed, onLeaving, opensNext = false, onCancelNext, requestCloseRef, expanded, onExpandedChange, navigate }: CloseRequest & {
   /** The chat file behind the document; absent for a document the agent made. */
   att?: ChatAttachment; name: string; chatId: string
   app: { id: string; label: string }; workspaceId: string; agentId: string; pageId?: string; onClose: () => void
@@ -221,6 +227,12 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
   const moving = useRef<Move | null>(null)
   // The editor that finished for a move that did not happen can't be written in any more: a fresh one takes its place.
   const [opening, setOpening] = useState(0)
+  // What the running Close ends with. Something opened while the document closes takes the place of a plain close.
+  const ending = useRef<(() => void) | null>(null)
+  const [replaced, setReplaced] = useState(false)
+  const next = opensNext || replaced
+  const finish = () => { const end = ending.current; ending.current = null; end?.() }
+  const stays = () => { ending.current = null; setReplaced(false); onLeaving?.(false) }
   const back = async (closed = onClose) => {
     const move = moving.current
     if (move) {
@@ -228,7 +240,11 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       if (!move.asking) move.timer ??= setTimeout(() => void leaveMove(move), MOVE_WAIT_MS)
       return
     }
-    if (leaving) return
+    if (ending.current) {
+      if (closed !== onClose) { ending.current = closed; setReplaced(true) }
+      else if (next) { ending.current = onClose; setReplaced(false); onCancelNext?.() }
+      return
+    }
     setKept(null)
     const leave = leaveRef.current
     if (!leave) {
@@ -236,19 +252,21 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       closed()
       return
     }
+    ending.current = closed
+    onLeaving?.(true)
     setLeaving(true)
     let outcome: NativeLeaveOutcome
     try { outcome = await leave() } catch { outcome = { state: "unsaved", reason: "local-only" } } finally { setLeaving(false) }
     // Saved and released, or saved with the release left to a keepalive and the lease's expiry: close.
-    if (nativeLeaveCloses(outcome)) { closed(); return }
-    if (outcome.state === "busy") { setKept("Still finishing a change. The document stays open."); return }
+    if (nativeLeaveCloses(outcome)) { finish(); return }
+    if (outcome.state === "busy") { stays(); setKept("Still finishing a change. The document stays open."); return }
     // Real unsaved work: the save was not confirmed, or a change exists only in this browser. The editor stays
     // with its local draft and the save state; leaving anyway is the person's explicit choice.
     setKept(outcome.reason === "save-unconfirmed" ? "Your last changes are not confirmed as saved. The document stays open."
       : outcome.reason === "save-refused" ? "Not saved: the editor can’t save your last change, as its notice says. Leaving loses it. The document stays open."
       : outcome.reason === "not-saved-in-app" ? `Your changes are not saved yet. Save in ${app.label} to keep them, or leave without saving. The document stays open.`
       : "Some changes are only in this browser. The document stays open.")
-    if (await confirmLeaveUnsavedSheet(what)) { setKept(null); closed() } else { onStayed?.(); keepTyping(leaveRef.current?.focusEditor) }
+    if (await confirmLeaveUnsavedSheet(what)) { setKept(null); finish() } else { stays(); onStayed?.(); keepTyping(leaveRef.current?.focusEditor) }
   }
   // Nobody asked for this move, so it never asks and never costs anything: a workbook with unsaved changes, or one the
   // editor can't finish with, stays here until it is opened again.
@@ -306,11 +324,12 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     data-view={reading ? "reading" : "editor"} data-version={readerShown ? readVersion ?? "" : status?.ready ? status.version ?? "" : ""} data-editing={status?.ready && status.editing ? "true" : "false"}
     className="flex min-h-0 flex-1 flex-col bg-background">
     <header className="flex h-12 shrink-0 items-center gap-1.5 border-b px-2">
-      <Button type="button" variant="ghost" size="icon" aria-label={att ? "Back to files" : "Close document"} aria-busy={leaving} disabled={leaving} onClick={() => void back()} className="size-8 shrink-0 coarse:size-[44px]">
+      <Button type="button" variant="ghost" size="icon" aria-label={att ? "Back to files" : "Close document"} aria-busy={leaving} disabled={leaving && !next} onClick={() => void back()} className="size-8 shrink-0 coarse:size-[44px]">
         <ArrowLeft className="size-4" aria-hidden />
       </Button>
       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={name}>{name}</h2>
+      {leaving && next && <span role="status" className="shrink-0 text-xs text-muted-foreground">Opening…</span>}
       <span data-testid="chat-attachment-app" className="shrink-0 rounded-full border px-2 py-0.5 text-xs text-muted-foreground max-md:hidden">{app.label}</span>
       {reading && pageId && <Button type="button" size="sm" variant="outline" onClick={() => { setReading(false); if (readVersion) cover.start() }} className="coarse:min-h-[44px]"><Pencil className="size-3.5" aria-hidden />Edit</Button>}
       {!att && pageId && <Button asChild size="sm" variant="ghost" className="coarse:min-h-[44px]"><a href={artifactsItemHref(workspaceId, pageId)}><ExternalLink className="size-3.5" aria-hidden />Open in Artifacts</a></Button>}

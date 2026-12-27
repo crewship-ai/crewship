@@ -7,7 +7,9 @@ import type { V5AttachmentTarget } from "./attachment-preview"
 /** How long a file waits for the open document to save and close. */
 const NEXT_MS = 60_000
 
-type Entry = { scope: string; target: V5AttachmentTarget; opener: Element | null }
+type Wanted = { scope: string; target: V5AttachmentTarget; opener: Element | null }
+/** `opening`: which opening this is. A document opened again after it closed gets a fresh editor. */
+type Entry = Wanted & { opening: number }
 
 /** What an editor on top holds: a chat file's document or a page. Undefined for a plain preview. */
 const editorOf = (target: V5AttachmentTarget | null) => target?.craft?.id ?? target?.page?.id
@@ -34,7 +36,11 @@ export function closePanelDocument() {
  */
 export function useTopDocument(scope: string) {
   const [top, setTop] = useState<Entry | null>(null)
-  const next = useRef<Entry & { at: number } | null>(null)
+  const next = useRef<Wanted & { at: number } | null>(null)
+  const openings = useRef(0)
+  /** The opening that is saving to close. What is opened meanwhile, the same document too, opens once it is closed. */
+  const closing = useRef<number | null>(null)
+  const [opensNext, setOpensNext] = useState(false)
   const target = top && top.scope === scope ? top.target : null
   const opener = top && top.scope === scope ? top.opener : null
   // One stay in one chat. An editor may finish its save after the person left, or left and came back.
@@ -60,18 +66,27 @@ export function useTopDocument(scope: string) {
       if (drawer.activeTab !== "files") drawer.setActiveTab("artifacts")
       drawer.setOpen(true)
     }
+    if (top && closing.current === top.opening && top.scope === scope) {
+      if (restored) return
+      next.current = { scope, target: wanted, opener, at: Date.now() }
+      setOpensNext(true)
+      return
+    }
     if (pageOf(target) && pageOf(target) === pageOf(wanted)) {
       next.current = null
       return
     }
     if (editorOf(target) && editorOf(target) !== editorOf(wanted)) {
       next.current = { scope, target: wanted, opener, at: Date.now() }
+      setOpensNext(true)
       closePanelDocument()
       return
     }
     next.current = null
-    setTop({ scope, target: wanted, opener })
-  }, [scope, target, pageOf])
+    // The same file again keeps its one editor.
+    const opening = ++openings.current
+    setTop({ scope, target: wanted, opener, opening: top?.scope === scope && editorOf(top.target) && editorOf(top.target) === editorOf(wanted) ? top.opening : opening })
+  }, [scope, target, top, pageOf])
 
   /**
    * The document closed by itself: the file waiting for it opens, unless the person has moved on. It closes only the
@@ -83,13 +98,22 @@ export function useTopDocument(scope: string) {
     if (!elsewhere && !current()) return "superseded"
     const waiting = next.current?.scope === scope ? next.current : null
     if (waiting) next.current = null
-    const after = waiting && Date.now() - waiting.at < NEXT_MS ? { scope, target: waiting.target, opener: waiting.opener } : null
+    closing.current = null
+    setOpensNext(false)
+    const after = waiting && Date.now() - waiting.at < NEXT_MS ? { scope, target: waiting.target, opener: waiting.opener, opening: ++openings.current } : null
     setTop(now => now === top ? after : now)
     return elsewhere ? "elsewhere" : "closed"
   }, [scope, top, current])
 
   /** The person chose to stay in the document on top: the file waiting for it no longer opens when it closes later. */
-  const stayed = useCallback(() => { if (current()) next.current = null }, [current])
-  const clear = useCallback(() => { next.current = null; setTop(null) }, [])
-  return { target, opener, show, closed, stayed, clear, current, bind, pageOf }
+  const stayed = useCallback(() => { if (current()) { next.current = null; setOpensNext(false) } }, [current])
+  const clear = useCallback(() => { next.current = null; closing.current = null; setOpensNext(false); setTop(null) }, [])
+  /** The document on top began to close, or stays after all. */
+  const leaving = useCallback((leaves: boolean) => {
+    if (!current() || !top) return
+    closing.current = leaves ? top.opening : null
+    if (!leaves) { next.current = null; setOpensNext(false) }
+  }, [current, top])
+  const cancelNext = useCallback(() => { next.current = null; setOpensNext(false) }, [])
+  return { target, opener, opening: top && top.scope === scope ? top.opening : 0, opensNext: opensNext && Boolean(target), leaving, cancelNext, show, closed, stayed, clear, current, bind, pageOf }
 }

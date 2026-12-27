@@ -138,6 +138,38 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
     expect(ask.confirm).not.toHaveBeenCalled()
   })
 
+  it("says when closing begins, and takes Close again only while something waits to open", async () => {
+    const onClose = vi.fn(), onClosing = vi.fn(), onCancelNext = vi.fn()
+    const panel = (opensNext: boolean) => <SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={onClose}
+      onClosing={onClosing} opensNext={opensNext} onCancelNext={onCancelNext} realtimeChatId="chat-1" chatFile={file} agentName="Riley" />
+    const { rerender } = render(panel(false))
+    act(() => m.report(status({ dirty: true, phase: "dirty" })))
+    let confirm!: (saved: boolean) => void
+    hostLeave(new Promise<boolean>(resolve => { confirm = resolve }))
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    expect(onClosing.mock.calls).toEqual([[true]])
+    rerender(panel(true))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Opening…$/)
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    expect(onCancelNext).toHaveBeenCalledOnce()
+    rerender(panel(false))
+    expect(screen.getByRole("button", { name: "Close Sheet" })).toBeDisabled()
+    await act(async () => { confirm(true) })
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(onClosing).toHaveBeenCalledOnce()
+  })
+
+  it("says that the person stayed after all", async () => {
+    const onClosing = vi.fn(), onClose = vi.fn()
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={onClose} onClosing={onClosing} realtimeChatId="chat-1" chatFile={file} agentName="Riley" />)
+    act(() => m.report(status({ dirty: true, phase: "draft" })))
+    hostLeave(false)
+    ask.confirm.mockResolvedValueOnce(false)
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    await waitFor(() => expect(onClosing.mock.calls).toEqual([[true], [false]]))
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it("Close asks an editor that reported no change: it saves the last key, or the person is asked", async () => {
     const onClose = vi.fn()
     renderPanel(vi.fn(), onClose)

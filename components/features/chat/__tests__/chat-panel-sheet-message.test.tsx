@@ -44,20 +44,21 @@ vi.mock("../composer/chat-composer", async () => {
     return <button type="button" onClick={() => void (extra.metadata ? sendMessage("Update it", extra.metadata) : sendMessage("Update it"))}>Send message</button>
   } }
 })
-const editor = vi.hoisted(() => ({ report: false, handBack: null as null | (() => Promise<{ state: string; reason?: string }>), status: undefined as undefined | ((s: unknown) => void), /** Still opening: says no version yet. */ silent: false, dirty: false, prepareLeave: null as (() => Promise<boolean>) | null }))
+const editor = vi.hoisted(() => ({ /** Editors made so far. */ made: 0, report: false, handBack: null as null | (() => Promise<{ state: string; reason?: string }>), status: undefined as undefined | ((s: unknown) => void), /** Still opening: says no version yet. */ silent: false, dirty: false, prepareLeave: null as (() => Promise<boolean>) | null }))
 // What the editor reports once it opened: version 3, shown to a reader.
 const opened = { ready: true, dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, version: "3" }
 vi.mock("../artifact-context/sheet/sheet-side-panel", async () => {
-  const { useEffect } = await import("react")
+  const { useEffect, useState } = await import("react")
   const { useReportOpenDocument } = await import("../artifact-context/open-document")
-  return { SheetSidePanel: ({ pageId, hidden, drawn, realtimeChatId, onClose, dirtyRef, prepareLeaveRef, handBackRef, onStatus, onStayed }: { onStayed?: () => void; pageId: string; hidden: boolean; drawn?: boolean; realtimeChatId?: string; onClose: () => void; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
+  return { SheetSidePanel: ({ pageId, hidden, drawn, realtimeChatId, onClose, dirtyRef, prepareLeaveRef, handBackRef, onStatus, onStayed, onClosing, opensNext, onCancelNext }: { onClosing?: (closing: boolean) => void; opensNext?: boolean; onCancelNext?: () => void; onStayed?: () => void; pageId: string; hidden: boolean; drawn?: boolean; realtimeChatId?: string; onClose: () => void; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
     useReportOpenDocument(realtimeChatId, hidden || !editor.report ? null : { page_id: pageId, format: "xlsx", version: 3, view: "viewing" }, "Quarterly plan")
     if (dirtyRef) dirtyRef.current = editor.dirty
     if (prepareLeaveRef) prepareLeaveRef.current = editor.prepareLeave
     if (handBackRef) handBackRef.current = editor.handBack
     editor.status = onStatus
+    const [instance] = useState(() => ++editor.made)
     useEffect(() => { if (!editor.silent) onStatus?.({ ready: true, dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, version: "3" }) }, []) // eslint-disable-line react-hooks/exhaustive-deps -- once, as the editor opens
-    return <div data-testid="sheet-editor" data-page-id={pageId} data-drawn={!hidden || Boolean(drawn)}><button onClick={onClose}>Close test Sheet</button><button onClick={onStayed}>Stay in the Sheet</button><span data-testid="sheet-panel-state" data-dirty={editor.dirty} /></div>
+    return <div data-testid="sheet-editor" data-page-id={pageId} data-instance={instance} data-opens-next={Boolean(opensNext)} data-drawn={!hidden || Boolean(drawn)}><button onClick={() => onClosing?.(true)}>Closing begins</button><button onClick={() => onClosing?.(false)}>Stay while closing</button><button onClick={onCancelNext}>Close pressed again</button><button onClick={onClose}>Close test Sheet</button><button onClick={onStayed}>Stay in the Sheet</button><span data-testid="sheet-panel-state" data-dirty={editor.dirty} /></div>
   } }
 })
 vi.mock("../turn-renderer", async () => {
@@ -71,6 +72,7 @@ vi.mock("../v5/v5-chat-panel-surface", async () => {
     return <><button onClick={() => onOpenDocument({ id: "att-2", chatId: "sess-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "", storage: "output", path: "attachments/att-2" })}>Open the workbook at any width</button>
     {panel?.openDocument && <>
       <button onClick={() => panel.open("pg_1")}>Open Sheet</button>
+      <button onClick={() => panel.open("pg_2")}>Open second workbook</button>
       {panel.realtimeFiles && <button onClick={() => onOpenDocument({ id: "att-2", chatId: "sess-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "", storage: "output", path: "attachments/att-2" })}>Open file B</button>}
       <button onClick={() => onOpenDocument({ id: "att-3", chatId: "sess-1", filename: "Brief.docx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", createdAt: "", storage: "output", path: "attachments/att-3" })}>Open attachment</button>
       <button onClick={() => panel.noteDocument?.("pg_2")}>Agent saved Brief</button>
@@ -1165,5 +1167,156 @@ describe("a document opened over another one, when the server can't say which ap
       expect(screen.getByText("Word is open")).toBe(editor)
     }
     expect(word.leave).not.toHaveBeenCalled()
+  })
+})
+
+describe("something opened while the Sheet is still closing", () => {
+  const editorOf = () => screen.getByTestId("sheet-editor")
+  const press = (name: string) => fireEvent.click(screen.getByText(name))
+  async function closing() {
+    render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+    fireEvent.click(await screen.findByText("Open Sheet"))
+    await screen.findByTestId("sheet-editor")
+    const made = editor.made
+    press("Closing begins")
+    return made
+  }
+
+  it("opens the same Sheet again once it closed, in a fresh editor", async () => {
+    const made = await closing()
+    press("Open Sheet")
+    expect(editor.made).toBe(made)
+    expect(editorOf()).toHaveAttribute("data-opens-next", "true")
+    press("Close test Sheet")
+    expect(editorOf()).toHaveAttribute("data-page-id", "pg_1")
+    expect(editorOf()).toHaveAttribute("data-opens-next", "false")
+    expect(editor.made).toBe(made + 1)
+    // It is an ordinary open Sheet again: closing it closes it.
+    press("Closing begins"); press("Close test Sheet")
+    expect(screen.queryByTestId("sheet-editor")).toBeNull()
+  })
+
+  it("opens another Sheet once this one closed, and the late close does not take it away", async () => {
+    await closing()
+    press("Open second workbook")
+    expect(editorOf()).toHaveAttribute("data-page-id", "pg_1")
+    press("Close test Sheet")
+    expect(editorOf()).toHaveAttribute("data-page-id", "pg_2")
+  })
+
+  it("opens the last one asked for", async () => {
+    await closing()
+    press("Open second workbook"); press("Open Sheet")
+    press("Close test Sheet")
+    expect(editorOf()).toHaveAttribute("data-page-id", "pg_1")
+  })
+
+  it("opens nothing once the person stayed, also when the Sheet is closed later", async () => {
+    const made = await closing()
+    press("Open Sheet"); press("Stay while closing")
+    expect(editorOf()).toHaveAttribute("data-opens-next", "false")
+    expect(editor.made).toBe(made)
+    press("Closing begins"); press("Close test Sheet")
+    expect(screen.queryByTestId("sheet-editor")).toBeNull()
+  })
+
+  it("opens nothing after Close was pressed again", async () => {
+    await closing()
+    press("Open Sheet"); press("Close pressed again"); press("Close test Sheet")
+    expect(screen.queryByTestId("sheet-editor")).toBeNull()
+  })
+
+  it("does not open a panel the person closed meanwhile", async () => {
+    await closing()
+    press("Open Sheet")
+    act(() => useDrawerStore.getState().setOpen(false))
+    press("Close test Sheet")
+    expect(screen.queryByTestId("sheet-editor")).toBeNull()
+    expect(useDrawerStore.getState().open).toBe(false)
+  })
+
+  it("leaves a Word document opened meanwhile, and not under a Sheet that waited before it", async () => {
+    await closing()
+    press("Open Sheet"); press("Open Word")
+    expect(await screen.findByText("Word is open")).toBeInTheDocument()
+    press("Close test Sheet")
+    expect(screen.queryByTestId("sheet-editor")).toBeNull()
+    expect(screen.getByText("Word is open")).toBeInTheDocument()
+  })
+
+  it("a close that ends after the person left the chat opens nothing in the next one", async () => {
+    const view = (chatId: string) => <ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId={chatId} askForms={null} sessionKind="direct" />
+    const { rerender } = render(view("sess-1"))
+    fireEvent.click(await screen.findByText("Open Sheet"))
+    await screen.findByTestId("sheet-editor")
+    press("Closing begins"); press("Open Sheet")
+    const late = screen.getByText("Close test Sheet")
+    const props = Object.entries(late).find(([key]) => key.startsWith("__reactProps"))![1] as { onClick: () => void }
+    rerender(view("sess-2"))
+    fireEvent.click(await screen.findByText("Open second workbook"))
+    await waitFor(() => expect(editorOf()).toHaveAttribute("data-page-id", "pg_2"))
+    act(() => props.onClick())
+    expect(editorOf()).toHaveAttribute("data-page-id", "pg_2")
+  })
+})
+
+describe("a Word document that is still closing", () => {
+  async function closing() {
+    let finish!: (outcome: { state: string; reason?: string }) => void
+    word.leave.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+    fireEvent.click(await screen.findByText("Open Word"))
+    await screen.findByText("Word is open")
+    fireEvent.click(screen.getByRole("button", { name: "Close document" }))
+    await waitFor(() => expect(word.leave).toHaveBeenCalledOnce())
+    return (outcome: { state: string; reason?: string }) => act(async () => finish(outcome))
+  }
+
+  it("opens again in a fresh editor", async () => {
+    const finish = await closing(), before = screen.getByText("Word is open")
+    fireEvent.click(screen.getByText("Open Word"))
+    expect(screen.getByText("Opening…")).toBeInTheDocument()
+    await finish({ state: "released" })
+    const after = await screen.findByText("Word is open")
+    expect(after).not.toBe(before)
+    expect(screen.getByRole("button", { name: "Close document" })).toBeEnabled()
+  })
+
+  it("does not come back into a panel the person closed meanwhile", async () => {
+    const finish = await closing()
+    fireEvent.click(screen.getByText("Open Word"))
+    act(() => useDrawerStore.getState().setOpen(false))
+    await finish({ state: "released" })
+    await waitFor(() => expect(screen.queryByText("Word is open")).toBeNull())
+    expect(useDrawerStore.getState().open).toBe(false)
+  })
+
+  it("lets a Sheet opened meanwhile take its place", async () => {
+    const finish = await closing()
+    fireEvent.click(screen.getByText("Open Sheet"))
+    await finish({ state: "released" })
+    expect(await screen.findByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_1")
+    expect(screen.queryByText("Word is open")).toBeNull()
+  })
+
+  it.each(["Open Word", "Open Sheet"])("only closes when Close is pressed again (%s)", async name => {
+    const finish = await closing()
+    fireEvent.click(screen.getByText(name))
+    fireEvent.click(screen.getByRole("button", { name: "Close document" }))
+    await finish({ state: "released" })
+    await waitFor(() => expect(screen.queryByText("Word is open")).toBeNull())
+    expect(screen.queryByTestId("sheet-editor")).toBeNull()
+  })
+
+  it.each(["Open Word", "Open Sheet"])("stays, and forgets what was opened, when the person stays (%s)", async name => {
+    const finish = await closing(), before = screen.getByText("Word is open")
+    fireEvent.click(screen.getByText(name))
+    await finish({ state: "unsaved", reason: "save-unconfirmed" })
+    await waitFor(() => expect(word.confirm).toHaveBeenCalledOnce())
+    expect(screen.getByText("Word is open")).toBe(before)
+    word.leave.mockResolvedValue({ state: "released" })
+    fireEvent.click(screen.getByRole("button", { name: "Close document" }))
+    await waitFor(() => expect(screen.queryByText("Word is open")).toBeNull())
+    expect(screen.queryByTestId("sheet-editor")).toBeNull()
   })
 })
