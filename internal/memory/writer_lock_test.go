@@ -97,7 +97,7 @@ func TestFileLock_LockUnlock_RoundTrip_CreatesSentinel(t *testing.T) {
 }
 
 func TestFileLock_Unlock_BeforeLock_NoOp(t *testing.T) {
-	// Source: "Idempotent — calling Unlock on an unlocked writeLock is
+	// Source: "Idempotent — calling Unlock on an unlocked FileLock is
 	// a no-op." Defensive: a deferred Unlock that runs against a
 	// FileLock whose Lock failed must not crash.
 	lk := NewFileLock(filepath.Join(t.TempDir(), "unused"))

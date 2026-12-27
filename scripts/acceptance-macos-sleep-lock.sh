@@ -25,7 +25,7 @@ cd "$(dirname "$0")/.."
 # Built first, so that nothing but the check itself runs around the sleep.
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-CGO_ENABLED=0 go test -c -o "$dir/check" ./internal/mooring
+CGO_ENABLED=0 go test -tags manual_sleep -c -o "$dir/check" ./internal/mooring
 
 if [ "$mode" = 1 ]; then
   echo "This Mac goes to sleep in 10 seconds. Ctrl+C stops it. Wake it after two minutes or more."

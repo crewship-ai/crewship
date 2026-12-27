@@ -271,11 +271,6 @@ type RootFileLock struct {
 	f    *os.File
 }
 
-// writeLock is the unexported alias WriteFile uses internally so older
-// call sites do not need to import the public surface to talk to
-// themselves. Same machinery.
-type writeLock = FileLock
-
 // NewFileLock returns an unlocked FileLock that will operate on the
 // given sentinel path. Construction does no I/O.
 func NewFileLock(path string) *FileLock {
@@ -285,10 +280,6 @@ func NewFileLock(path string) *FileLock {
 // NewRootFileLock anchors the lock sentinel to an already-open root.
 func NewRootFileLock(root *os.Root, name string) *RootFileLock {
 	return &RootFileLock{root: root, name: name}
-}
-
-func newWriteLock(path string) *writeLock {
-	return &FileLock{path: path}
 }
 
 func retryFileLock(ctx context.Context, try func() (bool, error)) error {

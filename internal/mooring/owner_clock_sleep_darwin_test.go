@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && manual_sleep
 
 package mooring
 
@@ -16,13 +16,14 @@ import (
 
 // A Mac that sleeps longer than an edit lock lasts: when it wakes, the old
 // holder can neither write nor renew, and somebody else can. Run it with
-// scripts/acceptance-macos-sleep-lock.sh; it puts the whole computer to sleep
-// only with CREWSHIP_SLEEP_THIS_MAC=1. "rehearse" waits awake instead, which
-// checks the steps but says nothing about sleep.
+// scripts/acceptance-macos-sleep-lock.sh, which sets the manual_sleep build tag:
+// no ordinary test run contains it. It puts the whole computer to sleep only with
+// CREWSHIP_SLEEP_THIS_MAC=1. "rehearse" waits awake instead, which checks the
+// steps but says nothing about sleep.
 func TestDarwinEditLockEndsWhileTheMacSleeps(t *testing.T) {
 	mode := os.Getenv("CREWSHIP_SLEEP_THIS_MAC")
 	if mode != "1" && mode != "rehearse" {
-		t.Skip("manual: scripts/acceptance-macos-sleep-lock.sh")
+		t.Fatal("run scripts/acceptance-macos-sleep-lock.sh, which sets CREWSHIP_SLEEP_THIS_MAC")
 	}
 	sleeping, ttl := mode == "1", 3*time.Second
 	if sleeping {
