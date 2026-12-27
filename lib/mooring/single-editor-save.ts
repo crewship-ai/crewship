@@ -391,11 +391,11 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       // An export the editor refuses in the end took its time as well.
       // Once dropped it was counted already, and later exports were timed since.
       const snapshot: Awaited<ReturnType<typeof options.engine.snapshot>> & { complete?: boolean } = await (beside ? options.engine.copy!(lifetime.signal) : options.engine.snapshot(lifetime.signal)).finally(() => { if (!dropped) exportMs = Date.now() - asked })
-      documentBytes = snapshot.bytes.byteLength
       if (beside) sequence = ++nextPreparation
       answered(from, beside && snapshot.complete === true)
       captureId = snapshot.captureId
       if (dropped) { giveBack(); return }
+      documentBytes = snapshot.bytes.byteLength
       // Another author's change is going into the editor, or did meanwhile: what follows it copies again.
       if (!active || !writable || replaying || rebasesAsked !== rebases || !beforeHeldInput(snapshot.revision)) return
       const holds = heldInput() && hasWorkBeforeHold(snapshot.revision) ? heldAt : epoch

@@ -73,7 +73,7 @@ function open({ word = false, realtime = !word, size = 100, exportMs = 0, echo =
     type(what: string) { text += "," + what; revision++; controller.edited(`doc:${revision}`) },
     /** Types every 200 ms for `ms`, as somebody who does not pause. */
     async keepTyping(ms: number) { for (let passed = 0; passed < ms; passed += 200) { text += "x"; revision++; controller.edited(`doc:${revision}`); await wait(200) } },
-    storageFails(value: boolean) { failing = value }, refuses() { answer = "quota" }, exportTakes(ms: number) { cost = ms }, exportFails() { broken = true },
+    storageFails(value: boolean) { failing = value }, refuses() { answer = "quota" }, exportTakes(ms: number) { cost = ms }, exportsGrow(bytes: number) { grown = bytes }, exportFails() { broken = true },
     text: () => text, captures: () => captures,
     /** The browser crashes here: only what the journal holds is left. */
     left: () => row && dec(row.bytes), base: () => row?.baseVersion, last: () => states.at(-1)!, kept: () => kept.at(-1),
@@ -233,6 +233,23 @@ describe("a small Word document typed in without a pause", () => {
     expect(s.captures(), "its export was quick, its size decides").toBe(1)
     await s.keepTyping(800)
     expect(s.captures()).toBe(2)
+    await s.controller.close()
+  })
+
+  it("a late answer to a dropped copy does not bring its size back", async () => {
+    const s = open({ word: true, grown: 2 << 20, exportMs: 60_000 })
+    await s.keepTyping(WORD_COPY_MS + 200)
+    expect(s.captures()).toBe(1)
+    // From here on the document is small. An agent's version does not wait for the old export, nor does the save.
+    s.exportTakes(0); s.exportsGrow(0)
+    void s.controller.copySettled()
+    await wait(COPY_WAIT_MS)
+    expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+    await wait(60_000)
+    expect(s.discarded, "the old export was given back").toContain("c1")
+    const before = s.captures()
+    await s.keepTyping(WORD_COPY_MS + 200)
+    expect(s.captures() - before).toBe(1)
     await s.controller.close()
   })
 
