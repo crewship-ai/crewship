@@ -97,8 +97,8 @@ func TestSheetITUndoRouteIsServedAndDescribed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(routes), `r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/undo", roleSelf, d.undoOperation)`) {
-		t.Errorf("Undo must be registered as a self-scoped mutation")
+	if !strings.Contains(string(routes), `r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/undo", roleSelf, m.whileWriting(d.undoOperation))`) {
+		t.Errorf("Undo must be registered as a self-scoped mutation that no end of the session can cut short")
 	}
 	spec, err := os.ReadFile("openapi.gen.json")
 	if err != nil {
