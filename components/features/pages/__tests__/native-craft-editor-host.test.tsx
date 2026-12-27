@@ -2286,7 +2286,7 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   /** Presses Edit and holds the editor that opens: `open` lets it open, `unlock` lets it be written in. `bundle` is
    *  the editor the frame loads: as the real Word, the editor itself names no build. */
   async function pressEdit(bundle?:string){
-   if(bundle){const read=client.read.getMockImplementation()!;client.read.mockImplementation(async(...at:Parameters<typeof read>)=>({...await read(...at),editorBundle:bundle}))}
+   if(bundle){const read=client.read.getMockImplementation()!;client.read.mockImplementation(async(...at:Parameters<typeof read>)=>({...await read(...at),editorBundle:bundle,editorURL:`https://native.example/b/${bundle}/index.html`}))}
    mount();await ready()
    const before=frames()[0],opened=deferred<unknown>(),unlocked=deferred<boolean>(),create=m.createPort.getMockImplementation()!
    m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(opened.promise);const lock=port.setReadOnly.getMockImplementation();port.setReadOnly.mockImplementation((value:boolean,...rest:unknown[])=>value?lock?.(value,...rest)??Promise.resolve(true):unlocked.promise);return port})
