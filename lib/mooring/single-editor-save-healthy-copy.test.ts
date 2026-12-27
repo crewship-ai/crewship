@@ -4,7 +4,7 @@
 import { webcrypto } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { NativeDraft } from "./native-draft"
-import { createSingleEditorSave, LOCAL_CAPTURE_MS, MAX_UNCOPIED_MS, NativeSaveError, SLOWER_CAPTURE_MS, SLOWER_MAX_UNCOPIED_MS, SLOW_MAX_UNCOPIED_MS, STORAGE_RETRY_MS, COPY_WAIT_MS, type NativeSaveRequest, type NativeSaveState } from "./single-editor-save"
+import { createSingleEditorSave, LOCAL_CAPTURE_MS, MAX_UNCOPIED_MS, NativeSaveError, SLOWER_CAPTURE_MS, SLOWER_MAX_UNCOPIED_MS, SLOW_MAX_UNCOPIED_MS, STORAGE_RETRY_MS, COPY_WAIT_MS, WORD_COPY_MS, type NativeSaveRequest, type NativeSaveState } from "./single-editor-save"
 
 const SHEET_IDLE_MS = 10_000, WORD_IDLE_MS = 300
 // A workbook file starts as a ZIP does.
@@ -26,8 +26,8 @@ async function wait(ms: number) {
   for (let quiet = 0; quiet < 10; quiet = hashing ? 0 : quiet + 1) { await new Promise(resolve => setImmediate(resolve)); await vi.advanceTimersByTimeAsync(0) }
 }
 
-interface Trial { word?: boolean; realtime?: boolean; size?: number; exportMs?: number; echo?: boolean; writeDelay?: number }
-function open({ word = false, realtime = !word, size = 100, exportMs = 0, echo = false, writeDelay = 0 }: Trial = {}) {
+interface Trial { word?: boolean; realtime?: boolean; size?: number; exportMs?: number; echo?: boolean; writeDelay?: number; /** Added to every export: a document that grew after it was opened. */ grown?: number }
+function open({ word = false, realtime = !word, size = 100, exportMs = 0, echo = false, writeDelay = 0, grown = 0 }: Trial = {}) {
   let text = "A1", revision = 0, captures = 0, cost = exportMs, broken = false, failing = false, answer: "ok" | "quota" = "ok"
   // What a new window would find: the one row of this editor, as the journal keeps it.
   let row: NativeDraft | undefined
@@ -44,7 +44,7 @@ function open({ word = false, realtime = !word, size = 100, exportMs = 0, echo =
     },
     engine: {
       async snapshot() {
-        const id = `c${++captures}`, bytes = enc(text), at = `doc:${revision}`
+        const id = `c${++captures}`, bytes = enc(text + " ".repeat(grown)), at = `doc:${revision}`
         if (cost) await new Promise(resolve => setTimeout(resolve, cost))
         if (broken) throw new Error("fidelity_loss")
         // GridCraft can name the exported revision again once the file was delivered.
@@ -154,30 +154,95 @@ describe.each([["a Sheet beside a chat", true], ["a workbook edited alone", fals
   })
 })
 
-describe.each([["a Sheet", false], ["a Word document", true]])("%s typed in without a pause", (_name, word) => {
+// This Sheet gives out no copies beside its saves: the sooner copies of Word are not for it either.
+describe.each<[string, Trial]>([["a Sheet", {}], ["a Word document that grew large and still exports quickly", { word: true, size: 2 << 20, grown: 2 << 20 }]])("%s typed in without a pause", (_name, trial) => {
   it("is copied within the limit from the first change without a copy, again and again", async () => {
-    const s = open({ word })
+    const word = trial.word ?? false, s = open(trial)
+    // Its first export is timed here, by a save.
+    if (word) { s.type("first"); await wait(WORD_IDLE_MS); expect([s.sent.length, s.captures()]).toEqual([1, 1]) }
+    const before = s.captures()
     await s.keepTyping(MAX_UNCOPIED_MS - 400)
     expect(s.left()).toBeUndefined()
     await s.keepTyping(600)
     const first = s.left()!
-    expect(first.length).toBeGreaterThan(20)
+    expect(first.trimEnd().length).toBeGreaterThan(20)
     await s.keepTyping(MAX_UNCOPIED_MS + 400)
-    expect(s.left()!.length).toBeGreaterThan(first.length + 15)
-    expect(s.sent, "the save still waits for a pause").toHaveLength(0)
-    expect(s.captures()).toBeLessThanOrEqual(3)
+    expect(s.left()!.trimEnd().length).toBeGreaterThan(first.trimEnd().length + 15)
+    expect(s.sent, "the save still waits for a pause").toHaveLength(word ? 1 : 0)
+    expect(s.captures() - before).toBeLessThanOrEqual(3)
     await wait(word ? WORD_IDLE_MS : SHEET_IDLE_MS)
+    expect(dec(s.sent.at(-1)!.bytes).trimEnd()).toBe(s.text())
+    expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
+    expect(s.left()).toBeUndefined()
+    await s.controller.close()
+  })
+})
+
+describe.each([["a Sheet", false], ["a Word document", true]])("%s typed in without a pause", (_name, word) => {
+  it("is copied within the limit offline too", async () => {
+    const s = open({ word })
+    s.controller.setOffline(true)
+    await s.keepTyping(MAX_UNCOPIED_MS + 400)
+    expect(s.left()?.length).toBeGreaterThan(20)
+    await s.controller.close()
+  })
+})
+
+describe("a small Word document typed in without a pause", () => {
+  it("has its first copy due a second after the first change", async () => {
+    const s = open({ word: true })
+    await s.keepTyping(WORD_COPY_MS - 200)
+    expect(s.captures()).toBe(0)
+    await s.keepTyping(400)
+    expect(s.captures()).toBe(1)
+    expect(s.left()?.length, "what was typed in that second").toBeGreaterThan(5)
+    expect(s.sent, "the save still waits for a pause").toHaveLength(0)
+    await wait(WORD_IDLE_MS)
     expect(dec(s.sent.at(-1)!.bytes)).toBe(s.text())
     expect(s.last()).toMatchObject({ phase: "saved", dirty: false })
     expect(s.left()).toBeUndefined()
     await s.controller.close()
   })
 
-  it("is copied within the limit offline too", async () => {
-    const s = open({ word })
-    s.controller.setOffline(true)
-    await s.keepTyping(MAX_UNCOPIED_MS + 400)
-    expect(s.left()?.length).toBeGreaterThan(20)
+  it.each([[20, 1000], [100, 2000], [200, 4000], [600, SLOWER_MAX_UNCOPIED_MS]])("an export of %i ms is followed by the next one %i ms after it began", async (exportMs, limit) => {
+    const s = open({ word: true, exportMs })
+    await s.keepTyping(WORD_COPY_MS + 200)
+    expect(s.captures()).toBe(1)
+    // The first began one second after the first change; 200 ms are already over.
+    await s.keepTyping(limit - 400)
+    expect(s.captures(), "not yet").toBe(1)
+    await s.keepTyping(600)
+    expect(s.captures()).toBe(2)
+    await s.controller.close()
+  })
+
+  it("one opened large waits as before until its size is known to be small", async () => {
+    const s = open({ word: true, size: 2 << 20 })
+    await s.keepTyping(SLOWER_MAX_UNCOPIED_MS - 400)
+    expect(s.captures()).toBe(0)
+    await s.keepTyping(600)
+    expect(s.captures()).toBe(1)
+    await s.controller.close()
+  })
+
+  it("one that grew past a megabyte goes back to the longer limit after that export", async () => {
+    const s = open({ word: true, grown: 2 << 20 })
+    await s.keepTyping(WORD_COPY_MS + 200)
+    expect(s.captures()).toBe(1)
+    await s.keepTyping(MAX_UNCOPIED_MS - 600)
+    expect(s.captures(), "its export was quick, its size decides").toBe(1)
+    await s.keepTyping(800)
+    expect(s.captures()).toBe(2)
+    await s.controller.close()
+  })
+
+  it("a browser that refuses the copy is asked once for each limit, not at every key", async () => {
+    const s = open({ word: true, exportMs: 100 })
+    s.storageFails(true)
+    await s.keepTyping(9000)
+    expect(s.kept()).toBe(false)
+    expect(s.captures()).toBeGreaterThan(2)
+    expect(s.captures()).toBeLessThanOrEqual(5)
     await s.controller.close()
   })
 })

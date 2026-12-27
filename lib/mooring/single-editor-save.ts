@@ -53,6 +53,10 @@ export const MAX_UNCOPIED_MS = 5000, SLOWER_MAX_UNCOPIED_MS = 10_000
  * takes at most one twentieth of the time somebody types. */
 export const SLOW_MAX_UNCOPIED_MS = 30_000
 const SLOW_EXPORT_SHARE = 20
+/** A small Word document typed in without a pause: its first copy is due this long after the first change that has none.
+ * The next ones aim at the same twentieth of the time, and are never due later than the limits above. This is when a
+ * copy starts: the export and the write to this browser come on top. */
+export const WORD_COPY_MS = 1000
 /** An editor that gives out copies beside its saves: the first change is copied after this, and a small workbook
  * again while typing goes on, as long as exporting takes no more than one part in COPY_SHARE of the time. */
 export const COPY_MS = 250
@@ -249,6 +253,8 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   let copyOutdated = false
   // How long the last export took, and when the first change without a copy was made (or its copy last tried).
   let exportMs: number | undefined, uncopiedSince = 0
+  // The size of the document as last exported: it can grow large after it was opened small, and export quickly once.
+  let documentBytes = options.loaded?.bytes.byteLength
   // The last capture handed to the journal, written, refused or still waiting for either, and how many edits it held.
   let capturedRevision: string | undefined, capturedEdits = 0
   let copyRefused: "full" | "failed" | undefined, refusedReported: typeof copyRefused
@@ -363,7 +369,9 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   /** How long the first change without a copy may still wait for one. */
   function uncopiedLeft(): number {
     const pace = exportPace()
-    const limit = pace === "quick" ? copies() ? Math.max(COPY_MS, (exportMs ?? 0) * COPY_SHARE) : MAX_UNCOPIED_MS : pace === "slower" ? SLOWER_MAX_UNCOPIED_MS : Math.max(SLOW_MAX_UNCOPIED_MS, (exportMs ?? 0) * SLOW_EXPORT_SHARE)
+    const usual = pace === "quick" ? copies() ? Math.max(COPY_MS, (exportMs ?? 0) * COPY_SHARE) : MAX_UNCOPIED_MS : pace === "slower" ? SLOWER_MAX_UNCOPIED_MS : Math.max(SLOW_MAX_UNCOPIED_MS, (exportMs ?? 0) * SLOW_EXPORT_SHARE)
+    const smallWord = options.applicationId === "wordcraft" && pace !== "slow" && documentBytes !== undefined && documentBytes < QUICK_DOCUMENT_BYTES
+    const limit = smallWord ? Math.min(usual, Math.max(WORD_COPY_MS, (exportMs ?? 0) * SLOW_EXPORT_SHARE)) : usual
     return Math.max(0, uncopiedSince + limit - Date.now())
   }
   // The copy made while saving works. It leaves the autosave, its timer and the shown state alone; when it
@@ -383,6 +391,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       // An export the editor refuses in the end took its time as well.
       // Once dropped it was counted already, and later exports were timed since.
       const snapshot: Awaited<ReturnType<typeof options.engine.snapshot>> & { complete?: boolean } = await (beside ? options.engine.copy!(lifetime.signal) : options.engine.snapshot(lifetime.signal)).finally(() => { if (!dropped) exportMs = Date.now() - asked })
+      documentBytes = snapshot.bytes.byteLength
       if (beside) sequence = ++nextPreparation
       answered(from, beside && snapshot.complete === true)
       captureId = snapshot.captureId
@@ -911,6 +920,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
           if (!copies()) { exportMs = Date.now() - started; return }
           sequence = ++nextPreparation
         })
+        documentBytes = snapshot.bytes.byteLength
         captureId = snapshot.captureId
         // An editor that counts typed input answers a save only once all of it is in.
         answered(from, copies())
