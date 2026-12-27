@@ -8,6 +8,9 @@ import * as native from "../acceptance/prd/outage-lostack/native"
 const origin = process.env.CRAFT_GATE_ORIGIN!
 const workspace = process.env.CRAFT_GATE_WORKSPACE!
 const account = { email: process.env.CRAFT_GATE_EMAIL!, password: process.env.CRAFT_GATE_PASSWORD! }
+// Room for one copy of this small workbook, also with software rendering. Together the waits stay well inside the
+// ten idle seconds after which the Sheet saves by itself.
+const COPY_SETTLED_MS = 750
 const query = new URLSearchParams({ workspace_id: workspace })
 
 function workbookSave(req: Request) {
@@ -306,6 +309,8 @@ declare global {
   interface Window {
     sheetTestEvents: EditorEvent[]
     sheetTestFiles: Array<{ document?: string; revision?: string; bytes: number[] }>
+    /** The copies kept in the browser: the editor gives them out beside its saves, without a save ticket. */
+    sheetTestCopies: Array<{ document?: string; revision?: string; bytes: number[] }>
     sheetTestHoldPaint: boolean
     sheetTestReleasePaint(): void
     sheetTestHasDeferredPaint(): boolean
@@ -317,13 +322,15 @@ async function watchEditor(page: Page) {
     if (window !== window.top) return
     window.sheetTestEvents = []
     window.sheetTestFiles = []
+    window.sheetTestCopies = []
     const channel = window.MessageChannel, outgoing = MessagePort.prototype.postMessage
     const remember = (message: EditorEvent & { bytes?: ArrayBuffer | Uint8Array }) => {
       if (message?.type === "gridcraft:ready" || message?.type === "gridcraft:opened") performance.mark(message.type)
       if (/^gridcraft:(ready|execute|executed|opened|changed|save-ack|adopt-merged|merged-adopted)$/.test(message?.type)) window.sheetTestEvents.push(message)
-      if (message?.type === "gridcraft:save" && message.bytes) {
+      if ((message?.type === "gridcraft:save" || message?.type === "gridcraft:copy") && message.bytes) {
         const bytes = message.bytes instanceof Uint8Array ? message.bytes : new Uint8Array(message.bytes)
-        window.sheetTestFiles.push({ document: message.document, revision: message.revision, bytes: Array.from(bytes) })
+        const files = message.type === "gridcraft:save" ? window.sheetTestFiles : window.sheetTestCopies
+        files.push({ document: message.document, revision: message.revision, bytes: Array.from(bytes) })
       }
     }
     window.MessageChannel = class extends channel {
@@ -435,7 +442,7 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       })
       const busyAttempts: ReturnType<typeof workbookSave>[] = []
       let reconciles = 0
-      let capturesBeforeBusy = 0
+      let savesBeforeBusy = 0
       if (busy) {
         page.on("request", request => {
           if (new URL(request.url()).pathname.endsWith("/craft/document/reconcile")) reconciles++
@@ -491,18 +498,39 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       })
 
       if (race === "after local captures" || busy) {
-        await editCell(page, frame, "draft before the agent starts", "B2")
-        const captures = () => page.evaluate(() => window.sheetTestFiles.length)
-        const before = await captures()
-        for (let capture = 1; capture <= 4; capture++) {
-          await page.evaluate(() => {
-            Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" })
-            document.dispatchEvent(new Event("visibilitychange"))
-            Reflect.deleteProperty(document, "visibilityState")
-          })
-          await expect.poll(captures).toBe(before + capture)
+        const saves = () => page.evaluate(() => window.sheetTestFiles.length)
+        const copies = () => page.evaluate(() => window.sheetTestCopies.length)
+        const hide = () => page.evaluate(() => {
+          Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" })
+          document.dispatchEvent(new Event("visibilitychange"))
+          Reflect.deleteProperty(document, "visibilityState")
+        })
+        const copied = async () => {
+          const bytes = await page.evaluate(() => window.sheetTestCopies.at(-1)?.bytes)
+          return bytes && (await workbookCell(page, Buffer.from(bytes), "Data", "B2")).value
         }
-        capturesBeforeBusy = await captures()
+        const savesBefore = await saves()
+        // More local captures than the editor can hold export tickets (four), each of new work.
+        for (let capture = 1; capture <= 5; capture++) {
+          const draft = `draft ${capture} before the agent starts`
+          const before = await copies()
+          await editCell(page, frame, draft, "B2")
+          await hide()
+          await expect.poll(copied, { message: `the copy holds edit ${capture}` }).toBe(draft)
+          expect(await copies()).toBeGreaterThan(before)
+        }
+        // Work that is copied already is not exported again, however often the tab is hidden. The first hide makes
+        // at once any copy that is still due, so that none of it is counted against the ones after it.
+        await hide()
+        await page.waitForTimeout(COPY_SETTLED_MS)
+        const kept = await copies()
+        for (let again = 1; again <= 3; again++) {
+          await hide()
+          await page.waitForTimeout(COPY_SETTLED_MS)
+        }
+        expect(await copies(), "hiding the tab without a new edit makes no copy").toBe(kept)
+        expect(await saves(), "a local copy takes no save ticket").toBe(savesBefore)
+        savesBeforeBusy = await saves()
       }
       if (race === "late head-only edit") {
         await send(base + 1, operation)
@@ -589,7 +617,8 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
           expect(retry.bytes.equals(busyAttempts[0].bytes), "identical workbook bytes on retry").toBe(true)
         }
         expect(reconciles).toBe(0)
-        if (!lateEdit) expect(await page.evaluate(() => window.sheetTestFiles.length)).toBe(capturesBeforeBusy + 1)
+        // One save, sent six times: a busy server never makes the editor export it again.
+        if (!lateEdit) expect(await page.evaluate(() => window.sheetTestFiles.length)).toBe(savesBeforeBusy + 1)
       }
       if (headOnly || race === "after local captures" || busy || slowSave) {
         await panel.getByRole("button", { name: "Close Sheet" }).click()
