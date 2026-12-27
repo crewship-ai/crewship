@@ -17,8 +17,10 @@ const chat = vi.hoisted(() => ({
 vi.mock("@/hooks/use-chat", () => ({ useChat: () => chat }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "user-1" } } }), useSession: () => ({ data: { user: { id: "user-1" } } }) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-test", loading: false }) }))
+/** What the Sheets are called; one that is missing has no name. */
+const names = vi.hoisted(() => ({ of: {} as Record<string, string | undefined> }))
 vi.mock("@/hooks/use-pages", async original => ({ ...await original<typeof import("@/hooks/use-pages")>(), usePage: (_ws: string, slug: string) => ({
-  page: slug.startsWith("@word_") ? { id: slug.slice(1), name: "Brief", nativeCraftApplication: "wordcraft" } : { id: slug.slice(1), name: "Plan", artifactKind: "sheet" }, loading: false, notFound: false }) }))
+  page: slug.startsWith("@word_") ? { id: slug.slice(1), name: "Brief", nativeCraftApplication: "wordcraft" } : { id: slug.slice(1), name: names.of[slug.slice(1)], artifactKind: "sheet" }, loading: false, notFound: false }) }))
 vi.mock("../right-rail", () => ({ RightRail: () => null }))
 vi.mock("../right-drawer", () => ({ RightDrawer: ({ children }: { children: ReactNode }) => children }))
 vi.mock("../right-panel", () => ({ RightPanel: () => null }))
@@ -88,6 +90,7 @@ import { installMemoryStorage } from "../artifact-context/sheet/__tests__/memory
 installMemoryStorage()
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } })
 beforeEach(() => {
+  names.of = { sheet_1: "Budget 2026", sheet_2: "Plan", sheet_3: "Budget page" }
   editors.made = 0; editors.leaves.length = 0; lookup.wait = undefined; lookup.asked = 0; editors.clean = false; screenWidth.narrow = false
   confirmLeave.mockReset().mockResolvedValue(false)
   useV5PanelMemory.setState({ sessions: {} })
@@ -189,13 +192,13 @@ it.each([["Sheet", "after"], ["Word", "before"]])("opens the Sheet once when ano
 describe("the panel is closed while a chat file waits for the document before it", () => {
   const open = () => useDrawerStore.getState().open
   const waiting = () => screen.queryByTestId("chat-attachment-opening")
-  async function switching(first: string) {
+  async function switching(first: string, second = "chat Sheet") {
     render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
     await screen.findByText(`Open ${first}`)
     press(first)
     await waitFor(() => expect(shown()).toEqual([PAGES[first]]))
     await settle()
-    press("chat Sheet")
+    press(second)
     await waitFor(() => expect(editors.leaves).toHaveLength(1))
     await settle()
   }
@@ -289,11 +292,68 @@ describe("the panel is closed while a chat file waits for the document before it
     render(<ConfirmHost />)
     await switching("Sheet")
     await finish(refused)
-    expect(await screen.findByRole("alertdialog", { name: "Leave this Sheet?" })).toBeTruthy()
+    expect(await screen.findByRole("alertdialog", { name: "Leave “Budget 2026”?" })).toBeTruthy()
     close()
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
     await settle()
     expect(shown()).toEqual(["sheet_1"]); expect(waiting()).toBeNull(); expect(open()).toBe(false)
+  })
+  describe("the open question says which Sheet it means", () => {
+    const unsaved = "It has changes that are not saved yet."
+    const previous = "This warning is about unsaved changes in the previous Sheet.", replaces = "The Sheet you’re opening will replace it."
+    async function asked(title: string, says: string) {
+      const dialog = await screen.findByRole("alertdialog", { name: title })
+      expect(dialog, "a screen reader is told the same").toHaveAccessibleDescription(says)
+      expect(screen.getByRole("heading", { name: title })).toBeVisible(); expect(screen.getByText(says)).toBeVisible()
+    }
+    beforeEach(async () => {
+      const real = await vi.importActual<typeof import("../artifact-context/sheet/confirm-unsaved-sheet")>("../artifact-context/sheet/confirm-unsaved-sheet")
+      confirmLeave.mockImplementation(real.confirmLeaveUnsavedSheet)
+      render(<ConfirmHost />)
+    })
+    it("with a chat file over it", async () => {
+      await switching("Sheet")
+      expect(waiting()).not.toBeNull()
+      await finish(refused)
+      await asked("Leave “Budget 2026”?", `${unsaved} “Budget.xlsx” opens instead.`)
+    })
+    it.each([
+      ["both named", "Budget 2026", "Plan", "Leave “Budget 2026”?", "“Plan” opens instead."],
+      ["the same name", "Plan", "Plan", "Leave the previous Sheet?", `${previous} ${replaces}`],
+      ["the first without a name", undefined, "Plan", "Leave the previous Sheet?", `${previous} “Plan” opens instead.`],
+      ["the next without a name", "Budget 2026", undefined, "Leave “Budget 2026”?", replaces],
+      ["neither with a name", undefined, undefined, "Leave the previous Sheet?", `${previous} ${replaces}`],
+    ])("another Sheet, %s", async (_, first, second, title, about) => {
+      names.of = { sheet_1: first, sheet_2: second }
+      await switching("Sheet", "other Sheet")
+      await finish(refused)
+      await asked(title, `${unsaved} ${about}`)
+    })
+    it("renamed meanwhile", async () => {
+      await switching("Sheet", "other Sheet")
+      names.of = { sheet_1: "Budget final", sheet_2: "Plan final" }
+      act(() => useDrawerStore.getState().setActiveTab("memory")); act(() => useDrawerStore.getState().setActiveTab("artifacts"))
+      await finish(refused)
+      await asked("Leave “Budget final”?", `${unsaved} “Plan final” opens instead.`)
+    })
+    it.each([
+      ["a file still looked up", "chat Sheet", "Budget 2026", "Leave “Budget 2026”?", ""],
+      ["a file still looked up, called the same", "chat Sheet", "Budget.xlsx", "Leave the previous Sheet?", ` ${previous}`],
+      ["a Word document", "Word", "Budget 2026", "Leave “Budget 2026”?", ""],
+    ])("closing by its own Close under %s", async (_, over, name, title, about) => {
+      names.of = { sheet_1: name }
+      lookup.wait = new Promise<void>(() => {})
+      await closing("Sheet")
+      press(over)
+      await waitFor(() => expect(over === "Word" ? shown() : waiting()).toEqual(over === "Word" ? ["word_1", "sheet_1"] : expect.anything()))
+      await finish(refused)
+      await asked(title, `${unsaved}${about}`)
+    })
+    it("in sight and closing by its own Close it is this Sheet", async () => {
+      await closing("Sheet")
+      await finish(refused)
+      await asked("Leave this Sheet?", unsaved)
+    })
   })
   it("the question about a Sheet comes with that Sheet in sight", async () => {
     await switching("Sheet")

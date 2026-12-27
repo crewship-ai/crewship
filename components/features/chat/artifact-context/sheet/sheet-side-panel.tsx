@@ -13,7 +13,7 @@ import type { NativeLeave, NativeCraftHandBack, NativeCraftHostStatus } from "@/
 import { editorFrameSupported } from "@/components/features/pages/workbook-editor-host"
 import { secureAddressMissing } from "@/lib/secure-address"
 import { artifactsItemHref } from "../artifacts-href"
-import { confirmLeaveUnsavedSheet, confirmShareUncalculated } from "./confirm-unsaved-sheet"
+import { confirmLeaveUnsavedSheet, confirmShareUncalculated, type SheetNames } from "./confirm-unsaved-sheet"
 import type { SheetChatFile } from "./sheet-panel-context"
 import { useCraftAgentActivity } from "@/lib/craft-agent-activity"
 import { announceChatAttachments } from "@/lib/crew-files/live-events"
@@ -56,7 +56,7 @@ function saveState(status: NativeCraftHostStatus | undefined): string {
  * something is unsaved. While the agent holds the lock the host shows the
  * Sheet read-only and says so; nothing here takes or releases a lock.
  */
-export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, expanded, onExpandedChange, onClose, onClosing, onBack, opensNext = false, onCancelNext, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, onStayed, agentPending, opener, realtimeChatId, chatFile, agentName, agentRunning = false, navigate = href => window.location.assign(href) }: {
+export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, expanded, onExpandedChange, onClose, onClosing, onBack, opensNext = false, onCancelNext, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, onStayed, agentPending, opener, realtimeChatId, chatFile, agentName, agentRunning = false, navigate = href => window.location.assign(href), nameRef, coveredBy }: {
   realtimeChatId?: string
   /** The chat file this Sheet was opened from in Files (P2a): Share as artifact, and Files told of each save. */
   chatFile?: SheetChatFile
@@ -87,6 +87,10 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   /** Filled with the way to give the person's edit access back before a message lets the agent change the Sheet. */
   handBackRef?: MutableRefObject<(() => Promise<NativeCraftHandBack>) | null>
   prepareLeaveRef?: MutableRefObject<NativeLeave<boolean> | null>
+  /** What the header calls this Sheet, once that is known. Kept current for the chat. */
+  nameRef?: MutableRefObject<string | undefined>
+  /** The name of the document that lies over this Sheet. */
+  coveredBy?: string
   onStatus?: (status: NativeCraftHostStatus | undefined) => void
   /** Asked whether to leave the chat with unsaved changes, the person chose to stay: this Sheet has to be seen, also where it was hidden. */
   onStayed?: () => void
@@ -116,7 +120,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   const [saveOrAsk, leaving] = useLeaving(useCallback(async () => {
     const { closes, unconfirmed } = await askEditor()
     return { leaves: closes, ask: async () => {
-      const leaves = await confirmLeaveUnsavedSheet("Sheet", unconfirmed)
+      const leaves = await confirmLeaveUnsavedSheet("Sheet", unconfirmed, undefined, unseenNames.current)
       if (!leaves) { stayed.current?.(); keepTyping(prepareLeaveRef.current?.focusEditor) }
       return leaves
     } }
@@ -128,7 +132,12 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
   // P1b: while shown and open, this Sheet is the document beside the chat a message tells the agent about.
   // A chat file of this chat also names its attachment; the server maps either to the same document.
-  const title = chatFile?.filename || page?.name || "Sheet"
+  const name = chatFile?.filename || page?.name || undefined
+  const title = name || "Sheet"
+  // A question about this Sheet while it is not in sight says which one it means.
+  const unseenNames = useRef<SheetNames | undefined>(undefined)
+  unseenNames.current = hidden ? { leaves: name, over: coveredBy } : undefined
+  useEffect(() => { if (nameRef) nameRef.current = name }, [nameRef, name])
   useReportOpenDocument(realtimeChatId, hidden || !status?.ready ? null
     : { attachment_id: chatFile?.chatId === realtimeChatId ? chatFile?.attachmentId : undefined, page_id: pageId,
         version: versionNumber(status.version), format: "xlsx", view: status.editing ? "editing" : "viewing" }, title)
@@ -150,7 +159,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
           setClosing(true)
           try { ({ closes, unconfirmed } = await askEditor()) } finally { setClosing(false) }
         }
-        closes ||= await confirmLeaveUnsavedSheet("Sheet", unconfirmed)
+        closes ||= await confirmLeaveUnsavedSheet("Sheet", unconfirmed, undefined, unseenNames.current)
       } finally { if (!closes) onClosing?.(false) }
       if (!closes) { keepTyping(prepareLeaveRef.current?.focusEditor); return }
     }

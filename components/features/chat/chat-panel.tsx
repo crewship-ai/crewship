@@ -105,6 +105,7 @@ import { useSheetAgentAccess } from "./artifact-context/sheet/use-sheet-agent-ac
 import { askEditorToLeave, keepTyping, saveUnknown } from "@/components/features/pages/ask-editor-to-leave"
 import type { NativeCraftHostStatus, NativeLeave } from "@/components/features/pages/native-craft-editor-host"
 import { SheetIntakeProvider, sheetReplacesAttachment, splitForSheets, withdrawSheetAttachment, type SheetOffer } from "./artifact-context/sheet/sheet-intake"
+import { SheetName } from "./artifact-context/sheet/sheet-name"
 import { SheetSidePanel } from "./artifact-context/sheet/sheet-side-panel"
 import { useDocumentOffer } from "./artifact-context/use-document-offer"
 import { RememberDocument, useCurrentOpenDocument, withOpenDocument } from "./artifact-context/open-document"
@@ -1804,9 +1805,12 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const scopeNow = useRef(artifactScope)
   scopeNow.current = artifactScope
   // Another Sheet waits for the changed one it replaces. One at a time: the last one opened is what `show` opens.
-  const sheetSwitch = useRef<{ from: string; prepare: NativeLeave<boolean> | null; top: typeof v5AttachmentShown; show: () => void; dropped: AbortController; end?: Promise<"close" | "superseded"> } | null>(null)
+  const sheetSwitch = useRef<{ from: string; /** What opens in its place. */ to: { pageId: string; name?: string }; prepare: NativeLeave<boolean> | null; top: typeof v5AttachmentShown; show: () => void; dropped: AbortController; end?: Promise<"close" | "superseded"> } | null>(null)
   /** The person stays with the Sheet that was to be replaced: its editor is told, so it can be typed in again. */
-  const dropSheetSwitch = useCallback(() => { const waiting = sheetSwitch.current; sheetSwitch.current = null; waiting?.dropped.abort() }, [])
+  const dropSheetSwitch = useCallback(() => { const waiting = sheetSwitch.current; sheetSwitch.current = null; setUnnamedSheet(null); waiting?.dropped.abort() }, [])
+  /** The name of the Sheet in the panel, and the page of the one that waits to replace it while that has no name yet. */
+  const sheetName = useRef<string | undefined>(undefined)
+  const [unnamedSheet, setUnnamedSheet] = useState<string | null>(null)
   // Something else was opened over it meanwhile, or closed: that came last, and this Sheet stays under it.
   useLayoutEffect(() => { if (sheetSwitch.current && sheetSwitch.current.top !== v5AttachmentShown) dropSheetSwitch() }, [v5AttachmentShown, dropSheetSwitch])
   const openSheet = useCallback((pageId: string, byPerson = true, file?: SheetChatFile) => {
@@ -1853,12 +1857,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     if (sheetCurrent.current && sheetCurrent.current !== pageId && sheetDirty.current) {
       const from = sheetCurrent.current, prepare = prepareSheetLeave.current, top = v5AttachmentShown, waiting = sheetSwitch.current
       if (waiting?.end && waiting.from === from && waiting.prepare === prepare && waiting.top === top) {
-        if (byPerson) waiting.show = show
+        if (byPerson) { waiting.show = show; waiting.to = { pageId, name: file?.filename }; setUnnamedSheet(file?.filename ? null : pageId) }
         return waiting.end
       }
-      const mine: NonNullable<typeof sheetSwitch.current> = { from, prepare, top, show, dropped: new AbortController() }
+      const mine: NonNullable<typeof sheetSwitch.current> = { from, to: { pageId, name: file?.filename }, prepare, top, show, dropped: new AbortController() }
       dropSheetSwitch()
       sheetSwitch.current = mine
+      setUnnamedSheet(file?.filename ? null : pageId)
       // Keep the attachment in place until the previous editor has finished.
       // A newer document owns its own Close, even if this save finishes later.
       const current = () => sheetSwitch.current === mine && currentTop.current === top && sheetCurrent.current === from && prepareSheetLeave.current === prepare
@@ -1869,12 +1874,12 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         const closes = answer === true || answer === "kept"
         // Never asked about a Sheet that is not in sight.
         if (!closes) showDocumentPanel()
-        const leave = closes || await confirmLeaveUnsavedSheet("Sheet", saveUnknown(prepare, answer, sheetStatusNow.current), mine.dropped.signal)
+        const leave = closes || await confirmLeaveUnsavedSheet("Sheet", saveUnknown(prepare, answer, sheetStatusNow.current), mine.dropped.signal, { leaves: sheetName.current, opens: mine.to.name ?? null })
         if (!current()) return "superseded" as const
         if (leave) mine.show()
         else keepTyping(prepare?.focusEditor)
         return "close" as const
-      })().finally(() => { if (sheetSwitch.current === mine) sheetSwitch.current = null })
+      })().finally(() => { if (sheetSwitch.current === mine) { sheetSwitch.current = null; setUnnamedSheet(null) } })
       return mine.end
     }
     // Back to the Sheet that was to be replaced: it stays.
@@ -2557,12 +2562,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
 
   // Chat v5 (P4): one panel for the tabs and the opened document. The same viewers as today, hosted by V5RightPanel,
   // which keeps them mounted while hidden (P14) and returns focus to the opener without moving the thread (P15).
-  const v5SheetPanel = design === "v5" && sheetTarget && workspaceId ? <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}:${sheetTarget.opening}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown || !panelVisible} drawn onStayed={showSheetAgain} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)} chatFile={sheetTarget.file} agentName={chatAgent?.name || agentName || undefined} agentRunning={isStreaming && sheetRunPage === sheetTarget.pageId}
+  const v5SheetPanel = design === "v5" && sheetTarget && workspaceId ? <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}:${sheetTarget.opening}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown || !panelVisible} drawn onStayed={showSheetAgain} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} nameRef={sheetName} coveredBy={v5AttachmentShown?.name} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)} chatFile={sheetTarget.file} agentName={chatAgent?.name || agentName || undefined} agentRunning={isStreaming && sheetRunPage === sheetTarget.pageId}
     expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClose={() => {
       if (panelKey) useV5PanelMemory.getState().close(panelKey, sheetTarget.pageId)
       if (sheetOpening.current === sheetTarget.opening) offer.forget()
       closeSheet(sheetTarget)
     }} onClosing={sheetPanelClosing} onBack={sheetBack} opensNext={sheetNext?.scope === artifactScope} onCancelNext={() => queueSheet(null)} opener={sheetOpener.current} /> : null
+  const nameOfNextSheet = unnamedSheet && workspaceId ? <SheetName workspaceId={workspaceId} pageId={unnamedSheet} onName={(pageId, name) => { if (sheetSwitch.current?.to.pageId === pageId) sheetSwitch.current.to.name = name }} /> : null
   // Opening a document, Sheet or artifact from the thread replaces the attachment on top.
   // Whatever opened it, unsaved work there is saved first; until then, and when it can't be, it stays on top.
   const replaceTopNow = useRef(replaceTop)
@@ -2637,6 +2643,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       </div>
       {/* Beside them, not inside: a Sheet covered by another document has to stay drawn to save. */}
       {v5SheetPanel}
+      {nameOfNextSheet}
     </>,
   } : null
   const v5Region = design === "v5" ? <V5ChatPanelRegion sessionId={sessionId} agentId={agentId} agentName={chatAgent?.name || agentName || "the agent"} crewName={agentMeta?.crew?.name ?? undefined}
@@ -3070,7 +3077,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         style={{ "--chat-panel-width": `${panelWidth}%` } as CSSProperties}
         className={viewerAsideClass({ expanded: documentExpanded, beside: sheetBeside })}>
         {sheetShown ? null : viewerPanel}
-        {sheetTarget && workspaceId && <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}:${sheetTarget.opening}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)} chatFile={sheetTarget.file} agentName={chatAgent?.name || agentName || undefined} agentRunning={isStreaming && sheetRunPage === sheetTarget.pageId}
+        {nameOfNextSheet}
+        {sheetTarget && workspaceId && <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}:${sheetTarget.opening}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} nameRef={sheetName} coveredBy={v5AttachmentShown?.name} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)} chatFile={sheetTarget.file} agentName={chatAgent?.name || agentName || undefined} agentRunning={isStreaming && sheetRunPage === sheetTarget.pageId}
           expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClosing={sheetPanelClosing} onBack={sheetBack} opensNext={sheetNext?.scope === artifactScope} onCancelNext={() => queueSheet(null)} onClose={() => { if (closeSheet(sheetTarget)) return; const opener = sheetOpener.current; requestAnimationFrame(() => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); else focusComposer() }) }} opener={sheetOpener.current} />}
       </aside>
       <div style={{ display: viewerOpen ? "none" : "contents" }} inert={viewerOpen}>
