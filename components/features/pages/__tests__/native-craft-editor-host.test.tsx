@@ -7,7 +7,7 @@ const KNOWN_WORD="e".repeat(64)
 vi.mock("@/lib/wordcraft-keyboard-builds",()=>({takesKeyboard:(bundle?:string)=>bundle==="e".repeat(64)}))
 import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
 import {NativeSaveError,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
-import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeLeave,type NativeLeaveOutcome} from "../native-craft-editor-host"
+import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeCraftHostStatus,type NativeLeave,type NativeLeaveOutcome} from "../native-craft-editor-host"
 import {mayHoldWork} from "../ask-editor-to-leave"
 import {DocumentLeaveGuard} from "../document-leave-guard"
 import {ConfirmHost} from "@/components/ui/confirm-host"
@@ -692,6 +692,21 @@ describe('native Word host authority and persistence',()=>{
   // A further edit is genuinely unsaved again.
   p.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"sheets":[3]}'),editorRevision:'grid:3',documentId:'doc'});act(()=>o.onChanged('grid:3','doc'))
   expect(status).toHaveTextContent('Unsaved draft')
+ })
+
+ it('tells the frame that the server has the work when only the copy in this browser could not be removed, and unsaved after a further edit',async()=>{
+  client.open.mockResolvedValueOnce({sessionId:'private-session',applicationId:'gridcraft'})
+  const base=await client.read(new AbortController().signal)
+  client.read.mockResolvedValue({...base,applicationId:'gridcraft',bytes:new TextEncoder().encode('{"sheets":[]}')})
+  let last:NativeCraftHostStatus|undefined
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled onStatus={status=>{last=status}}/>);await ready();await acquire()
+  const p=ports.at(-1)!,o=portOptions.at(-1)!
+  journal.confirm.mockRejectedValueOnce(Error('storage deadline')).mockRejectedValueOnce(Error('storage deadline'))
+  p.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"sheets":[2]}'),editorRevision:'grid:2',documentId:'doc'});act(()=>o.onChanged('grid:2','doc'))
+  // Still dirty: leaving stays guarded until the copy is gone.
+  await waitFor(()=>expect(last).toMatchObject({phase:'draft',dirty:true,unretired:true}))
+  p.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"sheets":[3]}'),editorRevision:'grid:3',documentId:'doc'});act(()=>o.onChanged('grid:3','doc'))
+  expect(last).toMatchObject({dirty:true});expect(last).not.toHaveProperty('unretired')
  })
 
  it('#4852: after storage recovers with no further edit, the original receipt is acknowledged and publish waits for that ACK',async()=>{
