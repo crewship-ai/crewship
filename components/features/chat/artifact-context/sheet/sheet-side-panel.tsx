@@ -121,7 +121,9 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
       return leaves
     } }
   }, [askEditor, prepareLeaveRef]))
-  useUnsavedNavigationGuard(leaving || Boolean(status?.holderIsMe) || mayHoldWork(status), "", saveOrAsk)
+  // It agreed to close: what waited opens in the same moment, before this panel and its guard are gone.
+  const closed = useRef(false)
+  useUnsavedNavigationGuard(leaving || Boolean(status?.holderIsMe) || mayHoldWork(status), "", saveOrAsk, { done: closed })
   useEffect(() => { if (dirtyRef) dirtyRef.current = mayHoldWork(status) }, [dirtyRef, status])
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
   // P1b: while shown and open, this Sheet is the document beside the chat a message tells the agent about.
@@ -152,7 +154,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
       } finally { if (!closes) onClosing?.(false) }
       if (!closes) { keepTyping(prepareLeaveRef.current?.focusEditor); return }
     }
-    onClose()
+    closed.current = true
+    try { onClose() } finally { closed.current = false }
   }, [closing, status, onClose, onClosing, onCancelNext, askEditor, prepareLeaveRef, realtimeChatId])
   // A large Sheet takes long to open: say so once it has, and keep the panel alive.
   const ready = Boolean(status?.ready)

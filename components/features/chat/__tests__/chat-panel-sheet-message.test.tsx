@@ -48,8 +48,10 @@ const editor = vi.hoisted(() => ({ /** Editors made so far. */ made: 0, report: 
 // What the editor reports once it opened: version 3, shown to a reader.
 const opened = { ready: true, dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, version: "3" }
 vi.mock("../artifact-context/sheet/sheet-side-panel", async () => {
-  const { useEffect, useState } = await import("react")
+  const { useEffect, useRef, useState } = await import("react")
+  const { useUnsavedNavigationGuard } = await import("@/hooks/use-unsaved-navigation-guard")
   const { useReportOpenDocument } = await import("../artifact-context/open-document")
+  const refused = async () => false
   return { SheetSidePanel: ({ pageId, hidden, drawn, realtimeChatId, onClose, dirtyRef, prepareLeaveRef, handBackRef, onStatus, onStayed, onClosing, opensNext, onCancelNext }: { onClosing?: (closing: boolean) => void; opensNext?: boolean; onCancelNext?: () => void; onStayed?: () => void; pageId: string; hidden: boolean; drawn?: boolean; realtimeChatId?: string; onClose: () => void; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
     useReportOpenDocument(realtimeChatId, hidden || !editor.report ? null : { page_id: pageId, format: "xlsx", version: 3, view: "viewing" }, "Quarterly plan")
     if (dirtyRef) dirtyRef.current = editor.dirty
@@ -58,8 +60,13 @@ vi.mock("../artifact-context/sheet/sheet-side-panel", async () => {
     if (handBackRef) handBackRef.current = editor.handBack
     editor.status = onStatus
     const [instance] = useState(() => ++editor.made)
+    // Like the real panel: while it closes nothing leaves past it, and it lets go once it agreed. See chat-panel-close-then-open.
+    const [leaving, setLeaving] = useState(false), closed = useRef(false)
+    useUnsavedNavigationGuard(leaving, "", refused, { done: closed })
+    const begins = (now: boolean) => { setLeaving(now); onClosing?.(now) }
+    const close = () => { closed.current = true; try { onClose() } finally { closed.current = false } }
     useEffect(() => { if (!editor.silent) onStatus?.({ ready: true, dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, version: "3" }) }, []) // eslint-disable-line react-hooks/exhaustive-deps -- once, as the editor opens
-    return <div data-testid="sheet-editor" data-page-id={pageId} data-instance={instance} data-opens-next={Boolean(opensNext)} data-drawn={!hidden || Boolean(drawn)}><button onClick={() => onClosing?.(true)}>Closing begins</button><button onClick={() => onClosing?.(false)}>Stay while closing</button><button onClick={onCancelNext}>Close pressed again</button><button onClick={onClose}>Close test Sheet</button><button onClick={onStayed}>Stay in the Sheet</button><span data-testid="sheet-panel-state" data-dirty={editor.dirty} /></div>
+    return <div data-testid="sheet-editor" data-page-id={pageId} data-instance={instance} data-opens-next={Boolean(opensNext)} data-drawn={!hidden || Boolean(drawn)}><button onClick={() => begins(true)}>Closing begins</button><button onClick={() => begins(false)}>Stay while closing</button><button onClick={onCancelNext}>Close pressed again</button><button onClick={close}>Close test Sheet</button><button onClick={onStayed}>Stay in the Sheet</button><span data-testid="sheet-panel-state" data-dirty={editor.dirty} /></div>
   } }
 })
 vi.mock("../turn-renderer", async () => {
@@ -118,13 +125,17 @@ vi.mock("../artifact-context/sheet/confirm-unsaved-sheet", async original => ({
 vi.mock("@/components/features/crew-files/readable-document", () => ({ hasReadableView: () => false }))
 vi.mock("@/components/features/artifacts-library/native-editor", async () => {
   const { useEffect } = await import("react")
-  return { ArtifactNativeEditor: ({ leaveRef, onStatus, onStayed }: { onStayed?: () => void; leaveRef: { current: unknown }; onStatus: (value: unknown) => void }) => {
+  const { DocumentLeaveGuard } = await import("@/components/features/pages/document-leave-guard")
+  const Editor = ({ leaveRef, onStatus, onStayed }: { onStayed?: () => void; leaveRef: { current: unknown }; onStatus: (value: unknown) => void }) => {
     useEffect(() => {
       leaveRef.current = word.leave
       onStatus({ ...opened, version: "5", dirty: word.dirty })
     }, []) // eslint-disable-line react-hooks/exhaustive-deps -- one opening
     return <p>Word is open<button onClick={onStayed}>Stay in Word</button></p>
-  } }
+  }
+  // In the guard every Craft document has.
+  return { ArtifactNativeEditor: ({ leaveRef, onStatus, onStayed }: { onStayed?: () => void; leaveRef: { current: never }; onStatus: (value: unknown) => void }) =>
+    <DocumentLeaveGuard leaveRef={leaveRef} onStayed={onStayed}>{guard => <Editor leaveRef={guard.leaveRef} onStayed={onStayed} onStatus={value => { guard.onStatus(value as never); onStatus(value) }} />}</DocumentLeaveGuard> }
 })
 vi.mock("sonner", () => ({ toast }))
 

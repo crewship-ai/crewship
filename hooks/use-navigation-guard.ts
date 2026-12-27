@@ -33,11 +33,17 @@ import { useRouter } from "next/navigation"
 export type NavigationGuard = (retry: () => void) => boolean
 
 // One entry per registration, not per function: a surface that registers again after it agreed may hold new work.
-const guards = new Set<{ guard: NavigationGuard }>()
+const guards = new Set<{ guard: NavigationGuard; closer?: object | null }>()
+
+/**
+ * The Close of the document this is inside of, for a surface that puts something else in that document's place. It runs
+ * that Close, which saves and asks by itself: the document's guard is then not asked as well, everyone else's is.
+ */
+export const DocumentCloser = React.createContext<object | null>(null)
 
 /** Returns an unregister function. */
-export function registerNavigationGuard(guard: NavigationGuard): () => void {
-  const entry = { guard }
+export function registerNavigationGuard(guard: NavigationGuard, closer?: object | null): () => void {
+  const entry = { guard, closer }
   guards.add(entry)
   return () => {
     guards.delete(entry)
@@ -52,12 +58,14 @@ export function registerNavigationGuard(guard: NavigationGuard): () => void {
  * Two surfaces can hold unsaved work at once. The `retry` a guard gets goes on
  * with the others that are registered by then, and `retry` itself runs only
  * after the last one agreed. Whoever agreed is not asked again.
+ *
+ * `closer`: the document that `retry` closes through its own Close, see `DocumentCloser`.
  */
-export function navigationAllowed(retry: () => void): boolean {
+export function navigationAllowed(retry: () => void, closer?: object | null): boolean {
   const agreed = new Set<object>()
   const ask = (): boolean => {
     for (const entry of Array.from(guards)) {
-      if (agreed.has(entry) || !guards.has(entry)) continue
+      if (agreed.has(entry) || !guards.has(entry) || closer && entry.closer === closer) continue
       try {
         if (!entry.guard(() => { agreed.add(entry); if (ask()) retry() })) return false
       } catch {
@@ -162,11 +170,11 @@ function onLinkClick(event: MouseEvent): void {
  * Register for the lifetime of a component, and while registered, put the same
  * question in front of every in-app link.
  */
-export function useNavigationGuard(guard: NavigationGuard, enabled: boolean): void {
+export function useNavigationGuard(guard: NavigationGuard, enabled: boolean, closer?: object | null): void {
   const router = useRouter()
   useEffect(() => {
     if (!enabled) return
-    const unregister = registerNavigationGuard(guard), entry = { router }
+    const unregister = registerNavigationGuard(guard, closer), entry = { router }
     armed.add(entry)
     // Adding the same function again changes nothing.
     document.addEventListener("click", onLinkClick, true)
@@ -175,5 +183,5 @@ export function useNavigationGuard(guard: NavigationGuard, enabled: boolean): vo
       if (armed.size === 0) document.removeEventListener("click", onLinkClick, true)
       unregister()
     }
-  }, [guard, enabled, router])
+  }, [guard, enabled, router, closer])
 }

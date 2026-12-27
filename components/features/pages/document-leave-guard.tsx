@@ -1,7 +1,8 @@
 "use client"
 
-import { useCallback, useRef, useState, type MutableRefObject, type ReactNode } from "react"
+import { useCallback, useContext, useRef, useState, type MutableRefObject, type ReactNode } from "react"
 import { confirmLeaveUnsavedSheet } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
+import { DocumentCloser } from "@/hooks/use-navigation-guard"
 import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
 import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, useLeaving } from "./ask-editor-to-leave"
 import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave } from "./native-craft-editor-host"
@@ -29,6 +30,8 @@ export function DocumentLeaveGuard({ leaveRef, off = false, onStayed, children }
   children: (guard: { leaveRef: LeaveRef; onStatus: (status: NativeCraftHostStatus) => void }) => ReactNode
 }) {
   const own = useRef<LeaveRoutine | null>(null)
+  // Only where the surface around it closes the document through this same routine.
+  const closer = useContext(DocumentCloser)
   const routine = leaveRef ?? own
   const [guarded, setGuarded] = useState(false)
   const stayed = useRef(onStayed)
@@ -49,7 +52,7 @@ export function DocumentLeaveGuard({ leaveRef, off = false, onStayed, children }
         return leaves
       } }
   }, [routine]))
-  useUnsavedNavigationGuard((guarded || leaving) && !off, "", saveOrAsk)
+  useUnsavedNavigationGuard((guarded || leaving) && !off, "", saveOrAsk, { closer: leaveRef && closer })
   return <>{children({ leaveRef: routine, onStatus })}</>
 }
 

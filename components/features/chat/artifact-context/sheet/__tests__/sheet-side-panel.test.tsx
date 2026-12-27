@@ -151,6 +151,36 @@ describe("SheetSidePanel", () => {
     expect(confirmLeave).toHaveBeenCalledTimes(leaves ? 0 : 2)
   })
 
+  // The guard of the Sheet that just closed refused the one that waited for it, and asked an editor that was going away.
+  it.each(["saved", "left without saving"])("lets what waited for it open the moment it closes (%s), and not before", async how => {
+    const saved = how === "saved"
+    let answer: (left: boolean) => void = () => {}
+    const leave = vi.fn(() => new Promise<boolean>(resolve => { answer = resolve })), prepareLeaveRef = { current: leave }
+    const opened: boolean[] = [], late = vi.fn()
+    confirmLeave.mockResolvedValue(true)
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} realtimeChatId="chat-1" prepareLeaveRef={prepareLeaveRef}
+      onClose={() => { opened.push(navigationAllowed(late)) }} />)
+    act(() => reportStatus(status({ dirty: true, phase: "saving" })))
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(leave).toHaveBeenCalledOnce()
+    expect(opened).toEqual([])
+    await act(async () => { answer(saved); await vi.advanceTimersByTimeAsync(200) })
+    expect(opened).toEqual([true])
+    expect(confirmLeave).toHaveBeenCalledTimes(saved ? 0 : 1)
+    expect(leave, "an editor that is going away is not asked again").toHaveBeenCalledOnce()
+  })
+  it("still asks before anything else once the person stayed", async () => {
+    const leave = vi.fn(async () => false), prepareLeaveRef = { current: leave }
+    confirmLeave.mockResolvedValue(false)
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} realtimeChatId="chat-1" prepareLeaveRef={prepareLeaveRef} onClose={vi.fn()} />)
+    act(() => reportStatus(status({ dirty: true })))
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    let allowed: boolean | undefined
+    act(() => { allowed = navigationAllowed(vi.fn()) })
+    expect(allowed).toBe(false)
+  })
   it.each(["Close", "a link"])("puts the keyboard back into the Sheet after Keep editing, asked by %s", async by => {
     confirmLeave.mockResolvedValue(false)
     const focusEditor = vi.fn(() => "document" as const)

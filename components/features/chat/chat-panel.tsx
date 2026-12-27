@@ -109,7 +109,7 @@ import { SheetSidePanel } from "./artifact-context/sheet/sheet-side-panel"
 import { useDocumentOffer } from "./artifact-context/use-document-offer"
 import { RememberDocument, useCurrentOpenDocument, withOpenDocument } from "./artifact-context/open-document"
 import { confirmLeaveUnsavedSheet } from "./artifact-context/sheet/confirm-unsaved-sheet"
-import { navigationAllowed } from "@/hooks/use-navigation-guard"
+import { DocumentCloser, navigationAllowed } from "@/hooks/use-navigation-guard"
 import { artifactCommentMessage, type ArtifactAgentRequest } from "./artifact-context/viewer/agent-dispatch"
 import { ChatArtifactPanel } from "@/components/features/artifacts-library/kinds/chat-artifact-panel"
 import { chatFilesRealtimeSheet } from "@/lib/feature-flags"
@@ -1876,8 +1876,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
     // Back to the Sheet that was to be replaced: it stays.
     if (byPerson) dropSheetSwitch()
-    // The Sheet takes the place of an open App, which may still be sending photos.
-    if (navigationAllowed(show)) show()
+    // The Sheet takes the place of an open App, which may still be sending photos. The document on top is closed by `show`:
+    // asked here as well, one that was already closing answered too late, and the Sheet never opened.
+    if (navigationAllowed(show, v5AttachmentShown && requestTopClose.current ? requestTopClose : null)) show()
   }, [design, sheetSession, phoneSheetSession, artifactScope, currentUserId, workspaceId, sessionId, panelKey, v5AttachmentShown, clearTopDocument, topIsCurrent, queueSheet, cancelTopNext, replaceTopWith, dropSheetSwitch])
   const openSheetNow = useRef(openSheet)
   openSheetNow.current = openSheet
@@ -2602,9 +2603,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       : sheetShown && sheetTarget ? { kind: "sheet", pageId: sheetTarget.pageId } : undefined,
     content: <>
       {/* V15: the attachment lies on top; the viewers under it stay mounted in place (P14). */}
-      {v5AttachmentShown && <V5TopDocument target={v5AttachmentShown} workspaceId={workspaceId} agentId={agentId} requestCloseRef={requestTopClose} onClose={closeTopDocument} onHandedOver={topDocumentClosed} onStayed={showStayed}
+      {v5AttachmentShown && <DocumentCloser.Provider value={requestTopClose}><V5TopDocument target={v5AttachmentShown} workspaceId={workspaceId} agentId={agentId} requestCloseRef={requestTopClose} onClose={closeTopDocument} onHandedOver={topDocumentClosed} onStayed={showStayed}
         opening={topOpening} onLeaving={topLeaving} opensNext={topOpensNext} onCancelNext={cancelTopNext}
-        expanded={topExpanded} onExpandedChange={setTopExpanded} />}
+        expanded={topExpanded} onExpandedChange={setTopExpanded} /></DocumentCloser.Provider>}
       <div className={v5AttachmentShown || sheetShown || !(viewerOpen || artifactOpen) ? "hidden" : "flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1"}>
         {sheetShown || !viewerOpen ? null : viewerPanel}
         <div className={viewerOpen || !artifactOpen ? "hidden" : "flex min-h-0 flex-1 flex-col [&>aside]:!w-full [&>aside]:flex-1 [&>aside]:border-l-0"}>
