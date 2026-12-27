@@ -152,7 +152,7 @@ async function goOffline(){
 /** The stream gives up after its retries and the editor stops writing, staying on screen. */
 async function untilKept(){
  const readOnly=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===true
- for(let i=0;i<40&&!(readOnly()&&!screen.queryByRole('button',{name:/^(Stop editing|Done)$/})&&barText().includes('Offline · your changes are kept in this browser'));i++)await settle(()=>false,25)
+ for(let i=0;i<40&&!(readOnly()&&!screen.queryByRole('button',{name:/^(Stop editing|Done)$/})&&barText().includes('Offline. Typing is paused. Your earlier changes are kept in this browser.'));i++)await settle(()=>false,25)
 }
 async function comeBack(){
  online=true;server.reachable=true
@@ -366,7 +366,7 @@ describe('a lost network',()=>{
   await goOffline()
   act(()=>options.at(-1)!.onChanged('typed','doc'))
   await untilKept()
-  expect(barText()).toContain('Offline · your changes are kept in this browser')
+  expect(barText()).toContain('Offline. Typing is paused. Your earlier changes are kept in this browser.')
   expect(barText()).not.toContain('Not connected')
   // Still on screen; the editor itself is read-only.
   const port=m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}
@@ -397,7 +397,7 @@ describe('a lost network',()=>{
    expect(contentVisible(),'access is being checked: what is typed now is not kept').toBe(false)
    const copies=journal.persist.mock.calls.length
    server.stall.clear();await goOffline();await untilKept()
-   expect(barText()).toContain('Offline · your changes are kept in this browser')
+   expect(barText()).toContain('Offline. Typing is paused.');expect(barText(),'an older copy is not called these changes').not.toContain('kept in this browser')
    expect(journal.persist,'no new copy was made').toHaveBeenCalledTimes(copies)
    server.posts=0
    const offlineSaves=saves();leaseNow=vacant
@@ -544,10 +544,13 @@ describe('back after a lost network with nothing unsaved',()=>{
   m.port.mockImplementation((o:NativeEditorPortOptions)=>{const p=base(o) as {bootstrap:Mock;snapshot:Mock};const clean={bytes:server,editorRevision:'initial',documentId:'doc',nativeState:'n1'};p.bootstrap.mockResolvedValue(clean);p.snapshot.mockResolvedValue(clean);return p})
  })
  async function offlineClean(){
+  const asked=server.count('sessions')
   await goOffline()
   const readOnly=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===true
-  for(let i=0;i<40&&!(readOnly()&&barText().includes('Offline · reconnecting when the network is back'));i++)await settle(()=>false,25)
-  expect(barText()).toContain('Offline · reconnecting when the network is back')
+  for(let i=0;i<40&&!(readOnly()&&barText().includes('Offline. Typing is paused.'));i++)await settle(()=>false,25)
+  expect(barText()).toContain('Offline. Typing is paused.');expect(barText()).not.toContain('kept in this browser')
+  // Word is locked once its lease lapses. The connection itself is given up a little later, when it is opened anew.
+  await settle(()=>server.count('sessions')>asked,1_500);expect(server.count('sessions')).toBeGreaterThan(asked)
  }
  it('reopens a Word reader after a lease event needs a read while offline',async()=>{
   leaseNow=vacant
@@ -612,7 +615,7 @@ describe('back after a lost network with nothing unsaved',()=>{
  it('inside the Artifacts frame the header says it is reconnecting while the editing is resumed',async()=>{
   await edit(true)
   await offlineClean()
-  expect(chip()).toBe('Status: Offline')
+  expect(chip()).toBe('Status: Offline. Typing is paused.')
   const lapse=Date.now()+10_000
   const ended=()=>({can_edit:true,holder:{...holder,live:false},mine:false,generation:'7',can_write:false,acquired_at:new Date().toISOString(),expires_at:new Date(lapse).toISOString(),handoff_requested_by:[]})
   leaseNow=()=>Date.now()<lapse?ended():vacant()
@@ -880,6 +883,57 @@ describe('an editor that goes out of sight while somebody types in it',()=>{
  })
 })
 
+describe('typing into a Word document that a lost network locked',()=>{
+ const PAUSED='Offline. Typing is paused.',LOST='What you typed while editing was paused was not entered.'
+ const told=()=>screen.queryAllByText(LOST).length,locked=()=>barText().includes(PAUSED)
+ const type=()=>act(()=>{fireEvent.keyDown(document.activeElement!,{key:'x'})})
+ const back=async()=>{await comeBack();await settle(()=>Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/}))&&!barText().includes('Offline'),900);await advance(400)}
+ const writable=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===false
+ it('says nothing of a pause while it can still be typed in, and says it from the moment it locks',async()=>{
+  await edit();act(()=>options.at(-1)!.onChanged('r1','doc'))
+  // The browser says offline; the open stream stays silent, so Word goes on until its lease lapses.
+  online=false;server.reachable=false;act(()=>{window.dispatchEvent(new Event('offline'))})
+  let before=0
+  for(let i=0;i<240&&!locked();i++){expect(writable()).toBe(true);before++;await advance(250)}
+  expect(before).toBeGreaterThan(4);expect(locked()).toBe(true)
+  await advance(500);expect(writable()).toBe(false)
+  type();expect(told()).toBe(0)
+  await back();expect(told()).toBe(1);expect(locked()).toBe(false)
+  await advance(9000);expect(told()).toBe(0)
+ })
+ it('says so from the lock on also when the browser goes on saying that it is online',async()=>{
+  await edit();act(()=>options.at(-1)!.onChanged('r1','doc'))
+  for(const name of ['save','reauthorize','lease','proposals','document'] as const)server.stall.add(name)
+  // Its input is shut before the editor confirms that it is read-only: the copy is made in between.
+  const shut=()=>frame()!.hasAttribute('inert')
+  await settle(shut,1_500);expect(shut()).toBe(true);expect(locked()).toBe(true);type()
+  // The sentence about the copy waits for the copy.
+  await settle(()=>barText().includes('Your earlier changes are kept in this browser.'),1_500)
+  expect(barText()).toContain('Your earlier changes are kept in this browser.')
+  // Requests that already hang stay unanswered: it goes on saying so until the server has confirmed the access.
+  server.stall.clear();await settle(()=>!locked(),2_500);await advance(400)
+  expect(barText()).not.toContain('Offline');expect(told()).toBe(1)
+ })
+ it('tells of keys pressed after a click into the locked document too',async()=>{
+  await edit();await goOffline();await settle(()=>locked()&&!writable(),1_500);expect(locked()&&!writable()).toBe(true)
+  await act(async()=>{frame()!.tabIndex=0;frame()!.focus();window.dispatchEvent(new Event('blur'))});await advance(20)
+  expect(document.activeElement).not.toBe(frame())
+  type();await back();expect(told()).toBe(1)
+ })
+ it('says nothing about lost typing when nobody typed, or typed into the chat',async()=>{
+  const chat=document.body.appendChild(document.createElement('textarea'))
+  try{
+   await edit();await goOffline();chat.focus();await settle(locked,1_500);expect(locked()).toBe(true);type()
+   await back();expect(told()).toBe(0);expect(locked()).toBe(false)
+  }finally{chat.remove()}
+ })
+ it('puts the removed access before everything else',async()=>{
+  await edit();await goOffline();await settle(locked,1_500);expect(locked()).toBe(true);type()
+  server.state='read-lost';await comeBack();await settle(()=>Boolean(screen.queryByText('You no longer have access to this document.')),600);await advance(1000)
+  expect(screen.getByText('You no longer have access to this document.')).toBeInTheDocument()
+  expect(told()).toBe(0);expect(locked()).toBe(false)
+ })
+})
 describe('the keyboard of a Word document through a lost network',()=>{
  const note=()=>document.querySelector('[data-craft-banner="click-to-type"]')
  const writing=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===false&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/}))

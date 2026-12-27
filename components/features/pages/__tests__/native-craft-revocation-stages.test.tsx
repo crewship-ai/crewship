@@ -119,7 +119,7 @@ async function editWhileOffline(beforeRetirementWait?:()=>void){
  // so a deliberately held real hash cannot also trip an unrelated capture deadline.
  for(let elapsed=0;elapsed<NATIVE_REAUTHORIZE_INTERVAL_MS&&offered();elapsed+=250)await advance(250)
  beforeRetirementWait?.()
- const captured=()=>screen.getByRole('status').textContent?.includes('Offline · your changes are kept in this browser')===true
+ const captured=()=>screen.getByRole('status').textContent?.includes('Offline. Typing is paused. Your earlier changes are kept in this browser.')===true
  await settle(captured)
  expect(captured(),`offline setup did not finish retirement: ${screen.getByRole('status').textContent}`).toBe(true)
 }
@@ -256,10 +256,10 @@ describe('offline',()=>{
    // missing its public retirement barrier must now settle and be detected.
    await Promise.resolve();await Promise.resolve()
    expect(finished).toBe(false)
-   expect(screen.getByRole('status')).not.toHaveTextContent('Offline · your changes are kept in this browser')
+   expect(screen.getByRole('status')).not.toHaveTextContent('Offline. Typing is paused. Your earlier changes are kept in this browser.')
    release()
    await setup
-   expect(screen.getByRole('status')).toHaveTextContent('Offline · your changes are kept in this browser')
+   expect(screen.getByRole('status')).toHaveTextContent('Offline. Typing is paused. Your earlier changes are kept in this browser.')
   }finally{
    release();hashing.mockRestore()
    await Promise.allSettled([setup])

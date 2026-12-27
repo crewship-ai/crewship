@@ -93,6 +93,9 @@ export interface CraftHostState {
 const OFFLINE_STATUS: Record<string, FrameStatus> = {
   "Offline · not saved yet": { key: "offline", label: "Offline · not saved yet", detail: "Your last changes are not saved anywhere yet. Keep this tab open.", warn: true },
   "Offline · your changes are kept in this browser": { key: "offline", label: "Offline · kept in this browser", detail: "Your changes are kept in this browser, not on the server yet." },
+  "Offline. Typing is paused.": { key: "offline", label: "Offline. Typing is paused.", detail: "Nothing you type now gets into the document.", warn: true },
+  "Offline. Typing is paused. Your earlier changes are kept in this browser.": { key: "offline", label: "Offline. Typing is paused.", detail: "Nothing you type now gets into the document. Your earlier changes are kept in this browser.", warn: true },
+  "Reconnecting…": { key: "refreshing", label: "Reconnecting…", detail: "The connection is back. Crewship is checking your access." },
   "Offline · reconnecting when the network is back": { key: "offline", label: "Offline", detail: "Nothing is waiting to be saved. Crewship reconnects when the network is back." },
 }
 

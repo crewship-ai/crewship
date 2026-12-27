@@ -26,7 +26,7 @@ import {apiFetch} from "@/lib/api-fetch"
 import {NativeCraftAgentStart} from "./native-craft-agent-start"
 import {NativeCraftAgentTaskStatus} from "./native-craft-agent-task-status"
 import {useLeaveGuard} from "@/lib/editor-lifecycle/use-leave-guard"
-import {ACCESS_REMOVED,TYPING_PAUSED,type EditorFocus} from "./ask-editor-to-leave"
+import {ACCESS_REMOVED,OFFLINE_PAUSED,OFFLINE_PAUSED_KEPT,RECONNECTING,TYPING_PAUSED,type EditorFocus} from "./ask-editor-to-leave"
 import {transferProof} from "@/lib/mooring/transfer-proof"
 import {createNativeDocumentClient,LegacyWorkbookError,NativeMetadataTransportError,WordProfileUnavailableError,type NativeDocumentClient,type NativeDocumentSnapshot,type NativeExport,type NativeProposal,type SheetReadOnlyReason} from "@/lib/mooring/native-document-client"
 import {createNativeEditorPort,type NativeEditorPort} from "@/lib/mooring/native-editor-port"
@@ -343,6 +343,14 @@ const HAND_BACK_SAVE_MS=3000
  * this browser, or (a Craft file application: PDF, CAD, FigCraft) the app holds changes not saved in it yet.
  */
 export type NativeLeaveOutcome={state:'left'}|{state:'released'}|{state:'release-unconfirmed'}|{state:'busy'}|{state:'unsaved';reason:'save-unconfirmed'|'save-refused'|'local-only'|'not-saved-in-app'}
+/** Why the document takes no typing, apart from a save. Every reason has its sentence in lockSentence. */
+interface InputLock{scope:string;reason:'offline';kept?:boolean;returning?:boolean;/** The browser says it is online, but the server answers nothing. */silent?:boolean}
+function lockSentence(lock:InputLock):string{
+ if(lock.returning)return RECONNECTING
+ return lock.kept?OFFLINE_PAUSED_KEPT:OFFLINE_PAUSED
+}
+/** Between two steps of the way back nothing is under way for a moment: the lock is over only after this long. */
+const LOCK_SETTLES_MS=300
 /** D12: what a lost network means for the unsaved changes; "kept in this browser" only once the draft journal holds every edit. */
 function offlineFor(offline:'kept'|'clean'|undefined,networkDown:boolean,editing:boolean,retired:boolean,dirty:boolean,localKept:boolean,uncertain:boolean,drafts:boolean):string|undefined{
  if(!offline&&!(networkDown&&(editing||retired)))return undefined
@@ -453,7 +461,7 @@ interface LostDraft {draft:NativeDraft;fresh:boolean}
 /** What became of this editor's changes, as its saves last said; kept apart from the editor, which goes with the access. */
 export interface EditorWork{/** Changes made in it so far. */edits:number;/** Saves sent whose outcome is not known. */unanswered:Set<string>;dirty:boolean;/** How many of them the save holds that went out and has no answer yet. */sent?:number;/** How many of them the server confirmed. */confirmed?:number;/** Both as they were before the last answer. */before?:{id?:string;sent?:number;confirmed?:number}}
 type LostChanges='none'|'unsaved'|'unknown'
-interface Runtime {work?:EditorWork;/** Leaving locked this Sheet: neither a click nor a key gets into it until it is opened again. */inputPaused?:boolean;/** Its input is locked for a save, and the page says so. */paused?:boolean;/** Typed while it was. */lostPaused?:boolean;/** The editor this frame loaded, also after the server moved on to a newer one. */editorBundle:string;/** The revision of the copy its last retirement asked for itself, after input had stopped. */frozenRevision?:string;/** What `heard` said when the question about its access left that nobody answered and that stopped its input. */unanswered?:number;/** When `capture` was asked for from the editor. */capturedAt?:number;/** Typed input is still going into the Sheet: unsaved work that no revision names yet. */inputWaiting?:boolean;/** The server's answer this editor shows; its metadata may be newer than the opening. */shown?:NativeDocumentSnapshot;/** Editing is being turned on in the frame: from here on a key may change the document. */unlocking?:boolean;/** A change arrived since editing was turned on. */heardChange?:boolean;/** Until when the keys the Sheet held before it was unlocked may still be going in. */replayUntil?:number;/** When the first key it still holds was typed. */heldSince?:number;/** When it last threw such keys away without the person having had time to read about it. */keysLostAt?:number;/** The Sheet threw held keys away because it was locked first. */heldLost?:boolean;lineVersion?:string;/** The bytes this editor was opened with, and their workbook file format (none for a native document). */loadedBytes?:Uint8Array;format?:string;capabilities?:readonly SheetRealtimeCapability[];/** The engine build the editor named in ready. */editorBuild?:string;/** The engine build the server named for this Sheet. */engineBuild?:string;/** The editor revision of the version last saved (or opened): the base a replay keeping the person's cells names. */savedRevision?:string;held?:boolean;/** Values are being typed in and are not proven yet: nothing is saved. */proving?:boolean;/** Rebases after a save refused as moved, in a row. */movedTries?:number;mountedVersion:string;bundle:string;revision?:string;transferSaved?:boolean;transferVersion?:string;enginePin:string;sessionId:string;port:NativeEditorPort;frame:HTMLIFrameElement;abort:AbortController;version:string;generation:string;ready:boolean;writable:boolean;nativeReadOnly:boolean;coordinator?:Coordinator;journal?:NativeDraftJournal;phase?:NativeSaveState;ackedVersion?:string;receiptAck?:Promise<boolean>;receiptVersion?:string;lastAck?:Promise<boolean>;lastAckVersion?:string;edit:number;blocked:boolean;capture?:NativeDraft;retiring?:Promise<boolean>;retirementFinished?:boolean;mountedState?:string}
+interface Runtime {work?:EditorWork;/** What it held when its input was locked: whether a change was unsaved, and how many were made. */atLock?:{unsaved:boolean;edits:number};/** Leaving locked this Sheet: neither a click nor a key gets into it until it is opened again. */inputPaused?:boolean;/** Its input is locked for a save, and the page says so. */paused?:boolean;/** Typed while it was. */lostPaused?:boolean;/** The editor this frame loaded, also after the server moved on to a newer one. */editorBundle:string;/** The revision of the copy its last retirement asked for itself, after input had stopped. */frozenRevision?:string;/** What `heard` said when the question about its access left that nobody answered and that stopped its input. */unanswered?:number;/** When `capture` was asked for from the editor. */capturedAt?:number;/** Typed input is still going into the Sheet: unsaved work that no revision names yet. */inputWaiting?:boolean;/** The server's answer this editor shows; its metadata may be newer than the opening. */shown?:NativeDocumentSnapshot;/** Editing is being turned on in the frame: from here on a key may change the document. */unlocking?:boolean;/** A change arrived since editing was turned on. */heardChange?:boolean;/** Until when the keys the Sheet held before it was unlocked may still be going in. */replayUntil?:number;/** When the first key it still holds was typed. */heldSince?:number;/** When it last threw such keys away without the person having had time to read about it. */keysLostAt?:number;/** The Sheet threw held keys away because it was locked first. */heldLost?:boolean;lineVersion?:string;/** The bytes this editor was opened with, and their workbook file format (none for a native document). */loadedBytes?:Uint8Array;format?:string;capabilities?:readonly SheetRealtimeCapability[];/** The engine build the editor named in ready. */editorBuild?:string;/** The engine build the server named for this Sheet. */engineBuild?:string;/** The editor revision of the version last saved (or opened): the base a replay keeping the person's cells names. */savedRevision?:string;held?:boolean;/** Values are being typed in and are not proven yet: nothing is saved. */proving?:boolean;/** Rebases after a save refused as moved, in a row. */movedTries?:number;mountedVersion:string;bundle:string;revision?:string;transferSaved?:boolean;transferVersion?:string;enginePin:string;sessionId:string;port:NativeEditorPort;frame:HTMLIFrameElement;abort:AbortController;version:string;generation:string;ready:boolean;writable:boolean;nativeReadOnly:boolean;coordinator?:Coordinator;journal?:NativeDraftJournal;phase?:NativeSaveState;ackedVersion?:string;receiptAck?:Promise<boolean>;receiptVersion?:string;lastAck?:Promise<boolean>;lastAckVersion?:string;edit:number;blocked:boolean;capture?:NativeDraft;retiring?:Promise<boolean>;retirementFinished?:boolean;mountedState?:string}
 
 /** The same version, but for another engine or editor than the one that shows it. */
 function otherEditor(shown:NativeDocumentSnapshot|undefined,next:NativeDocumentSnapshot):boolean{
@@ -612,12 +620,17 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [clickToType,setClickToType]=React.useState<boolean|'unsure'>(false)
  // Word takes keys from the moment it is unlocked, before this page hears so: leaving has to ask it from then on.
  const [wordUnlocking,setWordUnlocking]=React.useState(false),[pausedForSave,setTypingPaused]=React.useState(false)
+ // Why nothing typed gets into the document although no save locks it, from the lock until it can be written in again or
+ // another state is settled. Beside the editor, because the frame that was locked is replaced on the way back.
+ // `kept`: this browser confirmed its copy of what was changed before the lock. `returning`: the network is back.
+ const [lockShown,setInputLock]=React.useState<InputLock>(),lockedInput=React.useRef<{scope:string;lost?:boolean}>(undefined)
+ const inputLock=lockShown?.scope===identityKey?lockShown:undefined
  /** Editing was asked for and the editor that can be written in is not on screen yet. */
  const [openingToEdit,setOpeningToEdit]=React.useState(false)
  /** Typed text the Sheet could not write after a lock. It stays until the person copied or dismissed it, and never
   * outlives the account it was typed under or the right to read. */
  const [unwritten,setUnwritten]=React.useState<{scope:string;text:string;/** More came than is kept. */full?:true}>()
- const [takeNotice,setTakeNotice]=React.useState<'taking'|'taken'|'held'|'viewer'|'dropped'|'reconnecting'>()
+ const [takeNotice,setTakeNotice]=React.useState<'taking'|'taken'|'held'|'viewer'|'dropped'|'paused'|'reconnecting'>()
  const [saveTrace,setSaveTrace]=React.useState<{phase:string;reason?:string;parts?:NativeRefusedPart[];mergeBlocked?:boolean;retrying?:boolean;refused?:NativeSaveState['refused']}>()
  // D15: back after a lost network, this tab is taking its editing back by itself (resumeAfterOutage).
  const [resuming,setResuming]=React.useState(false)
@@ -650,7 +663,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  React.useEffect(()=>{if(!prepareLeaveRef)return;const ask=Object.assign((kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}).then(nativeLeaveCloses),{focusEditor:()=>focusEditor.current(),savePhase:()=>savePhase.current()});prepareLeaveRef.current=ask;return()=>{if(prepareLeaveRef.current===ask)prepareLeaveRef.current=null}},[prepareLeaveRef])
  React.useEffect(()=>{if(!leaveRef)return;const ask=Object.assign((kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}),{focusEditor:()=>focusEditor.current(),savePhase:()=>savePhase.current()});leaveRef.current=ask;return()=>{if(leaveRef.current===ask)leaveRef.current=null}},[leaveRef])
  React.useEffect(()=>{if(ownsEditor)setResuming(false)},[ownsEditor])
- React.useEffect(()=>{if(takeNotice!=='taken'&&takeNotice!=='viewer'&&takeNotice!=='dropped')return;const timer=setTimeout(()=>setTakeNotice(undefined),takeNotice==='taken'?4000:8000);return()=>clearTimeout(timer)},[takeNotice])
+ React.useEffect(()=>{if(takeNotice!=='taken'&&takeNotice!=='viewer'&&takeNotice!=='dropped'&&takeNotice!=='paused')return;const timer=setTimeout(()=>setTakeNotice(undefined),takeNotice==='taken'?4000:8000);return()=>clearTimeout(timer)},[takeNotice])
  // Who holds it is said from the current lock; once it is free there is nothing to say.
  React.useEffect(()=>{if(!view.holder||view.mine)setTakeNotice(notice=>notice==='held'?undefined:notice)},[view.holder,view.mine])
  // Without the access or the session nothing is being saved any more, and typing does not start again by itself.
@@ -660,7 +673,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const agentConflicts=realtimeSheet?recoveries.filter(row=>row.overlap).length:0
  // Only in the open editor until the server confirms it.
  const onlyHere=copyRefused!==undefined&&dirty
- const offlineText=accessLost?undefined:offlineFor(offline,networkDown,ownsEditor,connectionRetired,dirty,localKept,uncertain,readVerified&&!offerWithdrawn&&recoveries.length>0)
+ const offlineText=accessLost?undefined:inputLock&&(offline||networkDown||inputLock.silent)?lockSentence(inputLock):offlineFor(offline,networkDown,ownsEditor,connectionRetired,dirty,localKept,uncertain,readVerified&&!offerWithdrawn&&recoveries.length>0)
  // The sentence comes when no save goes out either; before each save it would only come and go.
  const notKept=onlyHere&&ownsEditor&&(copyRefused==='failed'||offlineText!==undefined||uncertain||saveTrace?.phase==='draft')?copyRefused:undefined
  const noCopyText=onlyHere&&ownsEditor&&!notKept?NO_COPY:''
@@ -672,6 +685,17 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const editsLater=view.can_edit===true||resultsWait!==false&&!viewsOnly
  mayEditSoon.current=editsLater
  resultsAwaited.current=resultsWait===true
+ // The lock is over once it can be typed in again, or once nothing is on its way that would make it so. What was typed
+ // into it meanwhile is told of then, once.
+ const lockOver=inputLock!==undefined&&(accessLost!==undefined||readVerified&&!connectionRetired&&!offlineText&&(ownsEditor||!resuming&&!starting&&!busy)),lockLeft=accessLost!==undefined||ownsEditor
+ React.useEffect(()=>{
+  if(!lockOver)return
+  const timer=setTimeout(()=>{
+   const lost=lockedInput.current?.lost;lockedInput.current=undefined;setInputLock(undefined)
+   if(lost&&!accessLost)setTakeNotice('paused')
+  },lockLeft?0:LOCK_SETTLES_MS)
+  return()=>clearTimeout(timer)
+ },[lockOver,lockLeft,accessLost])
  const takesKeys=readVerified&&!connectionRetired&&!ownsEditor&&!hostBlocked&&(applicationId==='gridcraft'?editsLater&&!typingPaused:wordUnlocking)
  const unretired=saveTrace?.phase==='draft'&&saveTrace.reason==='unretired'&&!fidelityLoss
  const offersRetry=saveTrace?.phase==='draft'&&(saveTrace.reason==='server_timeout'||saveTrace.reason==='busy')&&!connectionRetired
@@ -777,7 +801,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   let askingRestore=false
   const draftScope={human:humanId,workspace:workspaceId,page:pageId},
    // Counted from when the confirming request was sent, never from when its answer arrived.
-   readConfirmed=(at=client.confirmedAt?.()??Date.now())=>{lastReadAt=laterConfirmation(lastReadAt,at);confirmNativeRead(draftScope)}
+   readConfirmed=(at=client.confirmedAt?.()??Date.now())=>{lastReadAt=laterConfirmation(lastReadAt,at);confirmNativeRead(draftScope);setInputLock(lock=>lock?.silent?{...lock,silent:false}:lock)}
   // While a return waits for its read, an older answer grants nothing and cancels nothing.
   function readAccess(value:boolean){if(value){lastReadAt=laterConfirmation(lastReadAt,client.confirmedAt?.()??Date.now());if(!offerStale){frameWithdrawn=false;readConfirmed();reveal()}}else{setUnwritten(undefined);dropOutgoing();dropAgentChange();clearTimeout(accessNotice);setAccessCheck(false);if(realtimeSheet){presence.clear();paintPresence()}}readable=value;setReadVerified(value)}
   // Asked right before anything of the document leaves for a file or a comparison, also after a wait: an answer held
@@ -1299,6 +1323,18 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   function pauseInput(r:Runtime){r.inputPaused=true;sayPaused(r)}
   /** A save that locks the editor can take long: said from the first moment, and a key typed meanwhile is told of. */
   function sayPaused(r:Runtime){r.paused=true;setTypingPaused(true)}
+  const atLockOf=(r:Runtime)=>({unsaved:r.work!==undefined&&unsavedWork(r.work),edits:r.work?.edits??0})
+  /** Nothing typed gets in from here on, for this reason, until the page finds that the lock is over. */
+  function lockInput(reason:InputLock['reason'],r:Runtime){
+   r.atLock??=atLockOf(r)
+   if(lockedInput.current?.scope!==identityKey)lockedInput.current={scope:identityKey}
+   setInputLock(lock=>({scope:identityKey,reason,kept:lock?.scope===identityKey&&lock.kept}))
+  }
+  const inputLocked=()=>lockedInput.current?.scope===identityKey
+  const lockNow=(change:Partial<InputLock>)=>setInputLock(lock=>lock?.scope===identityKey?{...lock,...change}:lock)
+  /** Only a copy that this browser confirmed, and that holds everything typed until the lock. A copy is made of an
+   *  unchanged document too, so there has to have been a change. */
+  function lockKept(r:Runtime){if(r.atLock&&(r.atLock.unsaved||(r.work?.edits??0)>r.atLock.edits)&&r.capture&&r.frozenRevision!==undefined&&r.frozenRevision===r.capture.editorRevision)lockNow({kept:true})}
   let savingFor:Runtime|undefined
   function endSaving(){const r=savingFor;savingFor=undefined;if(r)endPause(r)}
   function endPause(r:Runtime){
@@ -1357,6 +1393,14 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // Only the person going into the editor, by a click or by Tab, ends that: the page never gives this one the focus.
   const entered=()=>{const frame=current?.frame;if(frame&&document.activeElement===frame&&unproven.delete(frame))setClickToType(false)}
   window.addEventListener('blur',entered)
+  // A locked Word stays in sight and can be scrolled, but it does not tell of keys: the page keeps the keyboard.
+  const enteredLocked=()=>{
+   const r=current
+   if(sessionApplication!=='wordcraft'||!inputLocked()||!r||r.writable||document.activeElement!==r.frame)return
+   keyboardOwed.current=identityKey
+   setTimeout(()=>{if(inputLocked()&&current===r&&!r.writable&&document.activeElement===r.frame)mount.current?.focus({preventScroll:true})},0)
+  }
+  window.addEventListener('blur',enteredLocked)
   let keyboardWait:AbortController|undefined
   const asksForKeyboard=(r:Runtime)=>takesKeyboard(r.editorBundle)&&concealed!==r&&document.activeElement===r.frame
   async function keyboardTaken(r:Runtime){
@@ -1408,8 +1452,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // Typed on into a document locked for a save: it reaches nothing else, and the page says so once it can be typed in.
   const typedWhilePaused=(event:KeyboardEvent)=>{
    const typing=event.key.length===1||event.key==='Enter'||event.key==='Backspace'||event.key==='Delete'
-   if(!current?.paused||!typing||event.ctrlKey||event.metaKey||event.altKey||event.target!==mount.current)return
-   current.lostPaused=true;event.preventDefault();event.stopPropagation()
+   if(!current?.paused&&!inputLocked()||!typing||event.ctrlKey||event.metaKey||event.altKey||event.target!==mount.current)return
+   if(inputLocked())lockedInput.current!.lost=true
+   else current!.lostPaused=true
+   event.preventDefault();event.stopPropagation()
   }
   window.addEventListener('keydown',typedWhilePaused,true)
   // An editor frozen by an outage or opening again takes no keys: they reach the page, where Escape would close the
@@ -1929,7 +1975,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // On reconnect, query whether the uncertain save landed. Leave retries to the user.
   // A connection being retried after a lost network is tried again at once (D3).
   const backOnline=()=>{
-   setNetworkDown(false);current?.coordinator?.setOffline(false);if(!offlineHold)editingAtLoss=undefined;reconcile.current();current?.coordinator?.trySoon();checkOnReturn()
+   lockNow({returning:true});setNetworkDown(false);current?.coordinator?.setOffline(false);if(!offlineHold)editingAtLoss=undefined;reconcile.current();current?.coordinator?.trySoon();checkOnReturn()
    if(offlineHold&&!dead&&!authSuspended&&!readOpening&&metadataRetry!==undefined){clearTimeout(metadataRetry);metadataRetry=undefined;metadataDelay=METADATA_RETRY_MS;networkRetired=false;void reopenReadOnly().catch(retryMetadata)}
   }
   // The server went and came back while the browser stayed online. What waits for its next retry goes now: the question
@@ -1947,7 +1993,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // D14: whether this tab was editing is noted now, before a lapsed lease can end the writing first.
   // G: a realtime Sheet goes read only at the browser's offline event, not only once the stream or the next
   // reauthorization notices (an open stream can stay silent for a minute): what is typed offline is never taken.
-  const wentOffline=()=>{setNetworkDown(true);clearTimeout(resumeTimer);resumeTimer=undefined;setResuming(false);const r=current;editingAtLoss=r?.writable?r.receiptVersion??r.version:undefined;r?.coordinator?.setOffline(true)
+  const wentOffline=()=>{lockNow({returning:false});setNetworkDown(true);clearTimeout(resumeTimer);resumeTimer=undefined;setResuming(false);const r=current;editingAtLoss=r?.writable?r.receiptVersion??r.version:undefined;r?.coordinator?.setOffline(true)
    if(realtimeSheet&&r?.ready&&readable&&!dead&&!networkRetired&&!initializing&&!authSuspended)void retireConnection('Connection lost. The write is not confirmed.',true).catch(()=>stop('Editor access was not confirmed.'))}
   window.addEventListener('online',backOnline)
   window.addEventListener('offline',wentOffline)
@@ -1976,9 +2022,15 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(r.retiring)return r.retiring
    const retiring=(async()=>{
    if(!live(r))return false
+   if(r.writable){
+    r.atLock??=atLockOf(r)
+    // Its time ran out unheard, with or without the browser's word that the network is gone: that is an outage already.
+    if(navigator.onLine===false||r.unanswered!==undefined){lockInput('offline',r);lockNow({silent:navigator.onLine!==false})}
+   }
    freezeInput(r);r.writable=false;setOwnsEditor(false);setClickToType(false);r.ackedVersion=undefined
    const captured=r.coordinator?await r.coordinator.revokeWrite():true
    r.frozenRevision=r.coordinator?.frozenCopy()?.editorRevision
+   if(captured)lockKept(r)
    if(!live(r))return false
    // A failed capture keeps the live iframe and local data. It cannot authorize custody transfer.
    if(!captured){
@@ -2173,6 +2225,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // confirmed readable a moment ago; nothing new reaches it until a fresh read is confirmed again.
    const keep=offline&&!nativeFailed&&!authSuspended
    readAccess(false)
+   // Somebody who only reads has nothing to be told about typing.
+   if(keep&&current&&(current.writable||current.unanswered!==undefined||current.retiring&&!current.retirementFinished||inputLocked()||realtimeSheet&&viewNow.can_edit===true))lockInput('offline',current)
    if(current){freezeInput(current);if(!keep)unseen(current)}
    proveReadLoss()
    readOpening=false;readOpeningAbort?.abort()
@@ -2209,9 +2263,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     if(restoreRequest.current&&!restoreRequest.current.asked&&!restoreRequest.current.anyBase)restoreRequest.current=undefined
     // The capture is in the journal: everything typed is kept in this browser, one sentence until the network is back.
     setOffline(lostDraft?'kept':'clean');if(lostDraft)setLocalKept(true)
+    lockKept(current)
     const shown=current
     clearTimeout(offlineHide);offlineHide=setTimeout(()=>{if(offlineHold&&current===shown&&!dead){unseen(shown);shown.frame.style.visibility='hidden';setOfflineHidden(true)}},Math.max(0,lastReadAt+NATIVE_DETECTION_BOUND_MS-Date.now()))
-    metadataOnly=true;connectionLost=true;setOwnsEditor(false);setUncertain(false);setSavedVersion(undefined);setBusy(false);setLabel(lostDraft?'Offline · your changes are kept in this browser':'Offline')
+    metadataOnly=true;connectionLost=true;setOwnsEditor(false);setUncertain(false);setSavedVersion(undefined);setBusy(false);setLabel(inputLocked()?OFFLINE_PAUSED:lostDraft?'Offline · your changes are kept in this browser':'Offline')
     retryMetadata();return
    }
    if(keep){endOfflineHold();setError(message);if(current){unseen(current);current.frame.style.visibility='hidden'}}
@@ -2348,6 +2403,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // A lost metadata admission must not end the watch while a draft is held.
   function retryMetadata(){
    if(dead||authSuspended)return
+   lockNow({returning:false})
    // Retire the failed admission first, or its stalled read would hold the slot.
    admissionEpoch++;initializing=false;readOpening=false;readOpeningAbort?.abort();readOpeningAbort=undefined;clearTimeout(admissionDeadline)
    networkRetired=true;clearInterval(reauthorize);clearInterval(leaseWatch);client.close();clearTimeout(metadataRetry)
@@ -2461,6 +2517,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // action as the button; the server decides, and nothing unlocks before it did.
   function editAttempt(r:Runtime,kind:'pointer'|'key'){
    // Editing starts by itself here; what is typed until then waits in the Sheet, and leaving has to know of it.
+   if(kind==='key'&&r.retiring&&inputLocked())lockedInput.current!.lost=true
    if(realtimeSheet){if(kind==='key'&&live(r)&&r.ready&&!r.writable&&!r.retiring&&!r.held){r.held=true;r.heldSince=Date.now()}return}
    // Which condition held is kept on the mount: a reason only, never content.
    const why=sessionApplication!=='gridcraft'?'application':!live(r)?'not_live':!r.ready?'not_ready':r.writable?'writing':r.blocked?'blocked':undefined
@@ -3407,7 +3464,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }).catch(cause=>{if(!dead&&client===own&&metadataOnly){retryMetadata();return}if(!dead&&client===own)void retireConnection('Connection lost. The write is not confirmed.',networkLoss()||cause instanceof NativeMetadataTransportError).catch(()=>stop('Editor access was not confirmed.'))})
   }
   motion?.addEventListener('change',paintPresence)
-  return()=>{heldThrough.current=(current?.held||current?.heldLost||current?.lostPaused)&&!current.writable||!current&&heldThrough.current===identityKey?identityKey:undefined;if(realtimeSheet&&mount.current?.contains(document.activeElement))swappedUnderKeys.current=identityKey;if(current?.writable&&document.activeElement===current.frame)keyboardOwed.current=identityKey;window.removeEventListener('beforeunload',askBeforeClosing);window.removeEventListener('blur',entered);window.removeEventListener('keydown',typedTooSoon,true);window.removeEventListener('keydown',typedWhilePaused,true);keyboardWait?.abort();document.removeEventListener('keydown',meantForDocument);document.removeEventListener('pointerdown',meantForDocument);document.removeEventListener('focusin',wentElsewhere);document.removeEventListener('pointerdown',wentElsewhere,true);window.removeEventListener('keydown',keepOpen,true);document.removeEventListener('keydown',typedBetween);document.removeEventListener('focusout',frameLeft);document.removeEventListener('focusin',keysNeedClick);motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);clearTimeout(agentChangeTimer);unsubscribeAgent();unsubscribeLeaseWanted();unregisterUndo();agentQueue.dispose();closed=true;unwatchSave();unwatchAdmission();endRenewal();clearTimeout(metadataRetry);clearTimeout(selfReopen);clearTimeout(offlineHide);clearTimeout(resumeTimer);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);window.removeEventListener('offline',wentOffline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};conflictTools.current={load:async()=>({error:'The Sheet is closed.'}),apply:async()=>{throw Error('The Sheet is closed.')}};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);clearTimeout(lapseTimer);window.removeEventListener('pagehide',leavePage);releaseOnExit();stop('Editor closed',true)}
+  return()=>{heldThrough.current=(current?.held||current?.heldLost||current?.lostPaused)&&!current.writable||!current&&heldThrough.current===identityKey?identityKey:undefined;if(realtimeSheet&&mount.current?.contains(document.activeElement))swappedUnderKeys.current=identityKey;if(current?.writable&&document.activeElement===current.frame)keyboardOwed.current=identityKey;window.removeEventListener('beforeunload',askBeforeClosing);window.removeEventListener('blur',entered);window.removeEventListener('blur',enteredLocked);window.removeEventListener('keydown',typedTooSoon,true);window.removeEventListener('keydown',typedWhilePaused,true);keyboardWait?.abort();document.removeEventListener('keydown',meantForDocument);document.removeEventListener('pointerdown',meantForDocument);document.removeEventListener('focusin',wentElsewhere);document.removeEventListener('pointerdown',wentElsewhere,true);window.removeEventListener('keydown',keepOpen,true);document.removeEventListener('keydown',typedBetween);document.removeEventListener('focusout',frameLeft);document.removeEventListener('focusin',keysNeedClick);motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);clearTimeout(agentChangeTimer);unsubscribeAgent();unsubscribeLeaseWanted();unregisterUndo();agentQueue.dispose();closed=true;unwatchSave();unwatchAdmission();endRenewal();clearTimeout(metadataRetry);clearTimeout(selfReopen);clearTimeout(offlineHide);clearTimeout(resumeTimer);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);window.removeEventListener('offline',wentOffline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};conflictTools.current={load:async()=>({error:'The Sheet is closed.'}),apply:async()=>{throw Error('The Sheet is closed.')}};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);clearTimeout(lapseTimer);window.removeEventListener('pagehide',leavePage);releaseOnExit();stop('Editor closed',true)}
  },[enabled,humanId,workspaceId,pageId,scopeKey,identityKey,realtimeChatId,realtimeSheet])
  function copy(draft:NativeDraft){
   // A workbook file draft is downloaded as the workbook it is (it starts with the zip signature).
@@ -3609,7 +3666,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {publishedVersion&&<p className="px-3 py-2">Shared preview · version {publishedVersion}</p>}
   {largeOpen&&!connectionRetired&&<p aria-live="polite" className={openingShown?'relative z-20 bg-background px-3 py-2 text-sm text-muted-foreground':'px-3 py-2 text-sm text-muted-foreground'}>Opening a large {largeOpen}… this can take a few minutes.</p>}
   {exportNote&&(exportNote.alert?<p role="alert" className="px-3 py-2">{exportNote.text}</p>:<p aria-live="polite" className="px-3 py-2 text-sm text-muted-foreground">{exportNote.text}</p>)}
-  <div role="status" className="sr-only" data-save-phase={saveTrace?.phase} data-save-reason={saveTrace?.reason} data-quota-used={quota?.usedBytes} data-quota-limit={quota?.limitBytes} data-quota-level={quota?.level}>{(realtimeSheet||placeLease)&&offlineText?<span>{offlineText}</span>:<><span>{openingShown&&label==='Connecting…'?'':label}</span>{savedVersion&&<span> · version {savedVersion}</span>}</>}{(compact||realtimeSheet)&&quota&&(quota.level==='full'||quota.level==='critical'||quota.warning)&&<span className="ml-3 text-muted-foreground">{quota.level==='full'?'Version history is full':quota.level==='critical'?'Version history is almost full':'Version history is nearing its limit'}</span>}</div>
+  <div role="status" className="sr-only" data-save-phase={saveTrace?.phase} data-save-reason={saveTrace?.reason} data-quota-used={quota?.usedBytes} data-quota-limit={quota?.limitBytes} data-quota-level={quota?.level}>{(realtimeSheet||placeLease||inputLock)&&offlineText?<span>{offlineText}</span>:<><span>{openingShown&&label==='Connecting…'?'':label}</span>{savedVersion&&<span> · version {savedVersion}</span>}</>}{(compact||realtimeSheet)&&quota&&(quota.level==='full'||quota.level==='critical'||quota.warning)&&<span className="ml-3 text-muted-foreground">{quota.level==='full'?'Version history is full':quota.level==='critical'?'Version history is almost full':'Version history is nearing its limit'}</span>}</div>
   {savesNote&&sheetEditing&&!fidelityLoss&&<SheetSavesNote onRead={savesRead}/>}
   {/* Always there, so that a screen reader hears the notice arrive. */}
   {openedFile&&readVerified&&!connectionRetired&&<div role="status" data-craft-banner="sheet-entries">{entries&&!refusalAsk&&!fidelityAsk&&<div className="flex flex-wrap items-center gap-2 border-y px-3 py-2 text-sm"><p className="min-w-0 flex-1">{entryNoticeText(entries)}</p><Button size="sm" variant="outline" onClick={()=>{if(entries.found.some(e=>e.kind==='swapped'))entryDates.current.quiet=true;setEntries(null);const frame=mount.current?.querySelector<HTMLElement>('iframe:not([inert])');(frame??mount.current)?.focus()}}>Got it</Button></div>}</div>}
@@ -3699,8 +3756,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {offline&&offlineHidden&&<p role="status" data-testid="sheet-offline-hidden" className="px-3 py-6 text-sm text-muted-foreground">{offline==='kept'?`Offline for over a minute, so the ${noun} is hidden until the connection is back. Your changes are kept in this browser and are saved once it is.`:`Offline for over a minute, so the ${noun} is hidden until the connection is back. It opens again by itself.`}</p>}
   {/* Over the top edge of the editor, so nothing below moves when a line comes or goes. */}
   <div className="pointer-events-none relative z-10 h-0"><div className="absolute inset-x-2 top-2 flex flex-col items-center gap-1 text-sm">
-   {/* A realtime Sheet takes nothing over; it only says when it had to drop what was typed before editing started. */(!realtimeSheet||takeNotice==='dropped')&&<div aria-live="polite" data-take-over-notice={takeNotice??''} data-edit-attempt={attemptState} className="max-w-full">{takeNotice&&!connectionRetired&&!(takeNotice==='dropped'&&unwritten)&&<div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">
-    <span>{takeNotice==='reconnecting'?'Your earlier session ends in a moment. Editing starts then.':takeNotice==='taking'?'Taking over editing…':takeNotice==='taken'?'You are editing now.':takeNotice==='viewer'?`You can view this ${noun} but not edit it.`:takeNotice==='dropped'?(applicationId==='gridcraft'?'What you typed was not entered. Click the cell and type it again.':'What you typed was not entered. Click in the document and type it again.'):view.holder?.kind==='agent'?`${view.holder.display_name.trim()||'The agent'} is changing this ${noun}. You can edit when it is done.`:view.holder&&(view.holder.actor_id===`user:${humanId}`||view.holder.actor_id===humanId)?`You are editing this ${noun} in another tab or window.`:`${view.holder?.display_name.trim()||'Someone'} is editing this ${noun}. Use Ask to take over to ask for it.`}</span>
+   {/* A realtime Sheet takes nothing over; it only says when it had to drop what was typed before editing started. */(!realtimeSheet||takeNotice==='dropped'||takeNotice==='paused')&&<div aria-live="polite" data-take-over-notice={takeNotice??''} data-edit-attempt={attemptState} className="max-w-full">{takeNotice&&!connectionRetired&&!(takeNotice==='dropped'&&unwritten)&&<div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">
+    <span>{takeNotice==='paused'?'What you typed while editing was paused was not entered.':takeNotice==='reconnecting'?'Your earlier session ends in a moment. Editing starts then.':takeNotice==='taking'?'Taking over editing…':takeNotice==='taken'?'You are editing now.':takeNotice==='viewer'?`You can view this ${noun} but not edit it.`:takeNotice==='dropped'?(applicationId==='gridcraft'?'What you typed was not entered. Click the cell and type it again.':'What you typed was not entered. Click in the document and type it again.'):view.holder?.kind==='agent'?`${view.holder.display_name.trim()||'The agent'} is changing this ${noun}. You can edit when it is done.`:view.holder&&(view.holder.actor_id===`user:${humanId}`||view.holder.actor_id===humanId)?`You are editing this ${noun} in another tab or window.`:`${view.holder?.display_name.trim()||'Someone'} is editing this ${noun}. Use Ask to take over to ask for it.`}</span>
     <Button size="xs" variant="ghost" className="coarse:min-h-[44px]" onClick={()=>setTakeNotice(undefined)}>Dismiss</Button>
    </div>}</div>}
    <div aria-live="polite" data-craft-banner="unwritten" className="max-w-full">{unwritten?.scope===identityKey&&readVerified&&!offerWithdrawn&&!connectionRetired&&<div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">

@@ -21,6 +21,10 @@ const NOTICE = { reading: "Checking for unsaved changes…", saving: "Saving you
 export const KEPT_MS = 100
 /** Said wherever a document that is being left is still in sight, or something covers it, and takes no typing. */
 export const TYPING_PAUSED = "Saving changes. Typing is paused."
+/** Said from the moment a lost connection locks the document. It promises nothing about the access after the return. */
+export const OFFLINE_PAUSED = "Offline. Typing is paused."
+export const OFFLINE_PAUSED_KEPT = `${OFFLINE_PAUSED} Your earlier changes are kept in this browser.`
+export const RECONNECTING = "Reconnecting…"
 /** The state of a document that this person may no longer read, as every screen says it. */
 export const ACCESS_REMOVED = "Access removed"
 const STEP_MS = 20

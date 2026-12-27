@@ -154,7 +154,7 @@ async function goOffline(){
 /** The stream gives up after its retries and the editor stops writing, staying on screen. */
 async function untilKept(){
  const readOnly=()=>port().setReadOnly.mock.calls.at(-1)?.[0]===true
- for(let i=0;i<40&&!(readOnly()&&barText().includes('Offline · your changes are kept in this browser'));i++)await settle(()=>false,25)
+ for(let i=0;i<40&&!(readOnly()&&barText().includes('Offline. Typing is paused. Your earlier changes are kept in this browser.'));i++)await settle(()=>false,25)
 }
 /** The persisted rows as the journal (and a reload's peek) would offer them. */
 const persistedRows=()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()}))
@@ -213,8 +213,8 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   expect(server.count('sheet-offer')).toBe(1)
   expect(frame()).not.toBeNull()
   expect(screen.queryByText(/The connection was closed/)).toBeNull()
-  expect(barText()).toContain('Offline · your changes are kept in this browser')
-  expect(statuses.at(-1)?.offlineText).toBe('Offline · your changes are kept in this browser')
+  expect(barText()).toContain('Offline. Typing is paused. Your earlier changes are kept in this browser.')
+  expect(statuses.at(-1)?.offlineText).toBe('Offline. Typing is paused. Your earlier changes are kept in this browser.')
   expect(port().setReadOnly.mock.calls.at(-1)?.[0]).toBe(true)
   expect(journal.persist.mock.calls.at(-1)![0]).toMatchObject({baseVersion:'1',touched:["'L'!B2"]})
   // The editor opened on the draft has changed nothing itself.
@@ -239,14 +239,14 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   act(()=>{window.dispatchEvent(new Event('offline'))})
   const readOnly=()=>port().setReadOnly.mock.calls.at(-1)?.[0]===true
   // At once, not after the stream or the 30 s reauthorization notices.
-  await settle(()=>readOnly()&&barText().includes('Offline · your changes are kept in this browser'),100)
+  await settle(()=>readOnly()&&barText().includes('Offline. Typing is paused. Your earlier changes are kept in this browser.'),100)
   expect(readOnly()).toBe(true)
   expect(journal.persist).toHaveBeenCalled()
   expect(frame()!.style.visibility).not.toBe('hidden')
   // One sentence while offline: no "not saved yet" or "Check save" in between.
   const seen=new Set<string|undefined>()
   for(let i=0;i<20;i++){await advance(1000);seen.add(statuses.at(-1)?.offlineText)}
-  expect([...seen]).toEqual(['Offline · your changes are kept in this browser'])
+  expect([...seen]).toEqual(['Offline. Typing is paused. Your earlier changes are kept in this browser.'])
   expect(screen.queryByRole('button',{name:/Check/})).toBeNull()
   expect(saves()).toBe(0)
   expect(server.count('sheet-offer')).toBe(1)
@@ -268,7 +268,7 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   expect(screen.queryByTestId('sheet-offline-hidden')).toBeNull()
   await advance(61_000)
   expect(screen.getByTestId('sheet-offline-hidden')).toHaveTextContent(/hidden until the connection is back. Your changes are kept in this browser/)
-  expect(barText()).toContain('Offline · your changes are kept in this browser')
+  expect(barText()).toContain('Offline. Typing is paused. Your earlier changes are kept in this browser.')
   await comeBack()
   await settle(()=>sent.length>0&&statuses.at(-1)?.phase==='saved',600)
   expect(screen.queryByTestId('sheet-offline-hidden')).toBeNull()
@@ -292,6 +292,64 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
 })
 
 // The Sheet is on screen before it can be edited, and GridCraft keeps what is typed until then (10 s at most).
+describe('typing into a realtime Sheet that a lost network locked',()=>{
+ const PAUSED='Offline. Typing is paused.',KEPT=PAUSED+' Your earlier changes are kept in this browser.'
+ const LOST='What you typed while editing was paused was not entered.'
+ const text=()=>statuses.at(-1)?.offlineText,told=()=>screen.queryAllByText(LOST).length
+ const type=(key='x')=>act(()=>{fireEvent.keyDown(document.activeElement!,{key})})
+ const off=()=>{online=false;server.reachable=false;act(()=>{window.dispatchEvent(new Event('offline'))})}
+ const on=()=>{online=true;server.reachable=true;act(()=>{window.dispatchEvent(new Event('online'))})}
+ const back=()=>settle(()=>writing()&&statuses.at(-1)?.editing===true&&text()===undefined,600)
+ it('says at once that typing is paused, and after the return once that it was not entered',async()=>{
+  await edit()
+  off()
+  expect(text()).toBe(PAUSED)
+  type();type('y');await advance(3000)
+  expect(text()).toBe(PAUSED);expect(told()).toBe(0)
+  on();await back();await advance(400)
+  expect(told()).toBe(1);expect(text()).toBeUndefined()
+  await advance(9000);expect(told()).toBe(0)
+  await advance(20_000);expect(told()).toBe(0)
+ })
+ it('speaks of earlier changes only once this browser confirmed its copy of them',async()=>{
+  await edit()
+  let confirm=()=>{};journal.persist.mockImplementation(()=>new Promise<void>(resolve=>{confirm=()=>resolve()}))
+  editorTouched=["'L'!B2"];act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  off();await settle(()=>journal.persist.mock.calls.length>0,50)
+  expect(text()).toBe(PAUSED)
+  journal.persist.mockResolvedValue(undefined);await act(async()=>confirm())
+  await settle(()=>text()===KEPT,100);expect(text()).toBe(KEPT)
+ })
+ it('says nothing about lost typing when nobody typed, or typed into the chat',async()=>{
+  const chat=document.body.appendChild(document.createElement('textarea'))
+  try{
+   await edit();chat.focus();off()
+   type();await advance(3000);expect(document.activeElement).toBe(chat)
+   on();await back();await advance(1000)
+   expect(told()).toBe(0);expect(text()).toBeUndefined()
+  }finally{chat.remove()}
+ })
+ it('stays locked and says so through a second loss before the first one was over, and tells of both once',async()=>{
+  await edit();off();type();await advance(2000)
+  on();off();expect(text()).toBe(PAUSED);type();await advance(2000)
+  expect(text()).toBe(PAUSED);expect(told()).toBe(0)
+  on();await back();await advance(400);expect(told()).toBe(1);expect(text()).toBeUndefined()
+ })
+ it('says that it reconnects, not that typing is paused offline, once the network is back',async()=>{
+  await edit();off();await advance(2000);server.stall.add('sessions')
+  on();await advance(100);expect(text()).toBe('Reconnecting…')
+  type();server.stall.clear()
+ })
+ it('does not stay behind when the network comes back after the Sheet was hidden',async()=>{
+  await edit();off();type();await advance(90_000);expect(contentVisible()).toBe(false);expect(text()).toBe(PAUSED)
+  on();await back();await advance(400);expect(told()).toBe(1);expect(text()).toBeUndefined();expect(contentVisible()).toBe(true)
+ })
+ it('starts clean when it was closed during the outage and is opened again after it',async()=>{
+  await edit();off();type();await advance(1000);cleanup()
+  online=true;server.reachable=true;statuses=[]
+  await edit();await advance(1000);expect(told()).toBe(0);expect(text()).toBeUndefined()
+ })
+})
 describe('leaving a realtime Sheet before editing has started',()=>{
  type Keys={onEditAttempt(kind:'pointer'|'key'):void;onHeldInputDropped(reason:string):void}
  const sheet=()=>options.at(-1)! as unknown as NativeEditorPortOptions&Keys
