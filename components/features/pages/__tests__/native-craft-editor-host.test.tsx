@@ -917,6 +917,16 @@ describe('native Word host authority and persistence',()=>{
    // The take-over that succeeded is not undone when it finishes: the editor stays writable.
    expect(ports[0].setReadOnly.mock.calls.at(-1)?.[0]).toBe(false)
   })
+  it('closing the window asks for keys the Sheet only holds yet, not who merely looks at it',async()=>{
+   const closes=()=>{const event=new Event('beforeunload',{cancelable:true});window.dispatchEvent(event);return !event.defaultPrevented}
+   const using=(isActive:boolean)=>vi.stubGlobal('navigator',new Proxy(navigator,{get:(at,key)=>key==='userActivation'?{isActive,hasBeenActive:true}:Reflect.get(at,key,at)}))
+   using(false);mount();await ready();rebindable();const reply=deferred<unknown>();client.leaseAction.mockImplementationOnce(()=>reply.promise)
+   act(()=>document.querySelector('iframe')!.focus());expect(closes()).toBe(true)
+   // Just typed, and the page has not heard of it.
+   using(true);expect(closes()).toBe(false);using(false)
+   attempt('key');await waitFor(()=>expect(acquires()).toBe(1));expect(ports[0].setReadOnly).not.toHaveBeenCalledWith(false,expect.anything());expect(closes()).toBe(false)
+   await act(async()=>reply.resolve(emptyLease))
+  })
   it('never unlocks before the server gave the lock',async()=>{
    mount();await ready();rebindable();const reply=deferred<unknown>();client.leaseAction.mockImplementationOnce(()=>reply.promise)
    attempt()
@@ -2441,6 +2451,56 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
    let outcome:NativeLeaveOutcome|undefined;await act(async()=>{void ref.current!().then(value=>{outcome=value})})
    await waitFor(()=>expect(outcome).toBeDefined(),{timeout:4000});expect(outcome!.state).not.toBe('busy');expect(ports[1].snapshot).toHaveBeenCalled()
   },10_000)
+  describe('closing the window',()=>{
+   const closes=()=>{const event=new Event('beforeunload',{cancelable:true});window.dispatchEvent(event);return !event.defaultPrevented}
+   /** What the browser tells about keys and clicks, in this page and in the frame. */
+   const using=(isActive:boolean)=>vi.stubGlobal('navigator',new Proxy(navigator,{get:(at,key)=>key==='userActivation'?{isActive,hasBeenActive:true}:Reflect.get(at,key,at)}))
+   it('asks from before the unlock until the first change has arrived, whatever is drawn',async()=>{
+    using(false);const edit=await pressEdit(KNOWN_WORD);expect(closes()).toBe(true)
+    await edit.press();expect(closes()).toBe(true)
+    await edit.open();expect(screen.queryByText('Editing')).toBeNull();expect(closes()).toBe(false)
+    await edit.writable();expect(closes()).toBe(false)
+    await edit.answer();expect(screen.getAllByText('Editing').length).toBeGreaterThan(0);expect(closes()).toBe(false)
+   })
+   it('asks also after Word took too long to answer',async()=>{
+    vi.useFakeTimers({shouldAdvanceTime:true});try{using(false);const {later}=await unanswered();await later(11_000);expect(note()).toHaveTextContent(UNSURE);expect(closes()).toBe(false)}finally{vi.useRealTimers()}
+   })
+   it('does not ask who opened the document only to read, or left it for the page without typing',async()=>{
+    using(true);const edit=await pressEdit(KNOWN_WORD);act(()=>edit.before.focus());expect(closes()).toBe(true)
+    await edit.press();await edit.open();await edit.writable();await edit.answer();const input=chat(),now=Date.now()
+    try{expect(closes()).toBe(false);vi.spyOn(Date,'now').mockReturnValue(now+2_500);expect(closes()).toBe(true)}finally{vi.mocked(Date.now).mockRestore();input.remove()}
+   })
+   it('a change the page was told about but has not drawn yet is asked about',async()=>{
+    using(false);const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();await edit.answer();const input=chat(),now=Date.now()
+    try{vi.spyOn(Date,'now').mockReturnValue(now+2_500);expect(closes()).toBe(true)
+     let closed:boolean|undefined;act(()=>{portOptions.at(-1)!.onChanged('typed','doc');closed=closes()});expect(closed).toBe(false)}finally{vi.mocked(Date.now).mockRestore();input.remove()}
+   })
+   it('who stays gets the late change saved, and is asked again only while something was just typed',async()=>{
+    using(false);const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();expect(closes()).toBe(false)
+    await edit.answer();ports[1].snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":["all of it"]}'),editorRevision:'typed',documentId:'doc'})
+    act(()=>portOptions.at(-1)!.onChanged('typed','doc'))
+    await waitFor(()=>expect(client.save).toHaveBeenCalled());await waitFor(()=>expect(screen.getByRole('status')).toHaveAttribute('data-save-phase','saved'))
+    expect(new TextDecoder().decode(client.save.mock.calls.at(-1)![0].bytes)).toBe('{"body":["all of it"]}')
+    expect(document.activeElement).toBe(frames()[0]);expect(closes()).toBe(true)
+    // Typed since, and the page has not heard of it.
+    using(true);expect(closes()).toBe(false)
+   })
+   it('a browser that does not tell about keys is asked about as long as Word has the keyboard',async()=>{
+    vi.stubGlobal('navigator',new Proxy(navigator,{get:(at,key)=>key==='userActivation'?undefined:Reflect.get(at,key,at)}))
+    const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();await edit.answer();act(()=>portOptions.at(-1)!.onChanged('typed','doc'))
+    await waitFor(()=>expect(screen.getByRole('status')).toHaveAttribute('data-save-phase','saved'));expect(document.activeElement).toBe(frames()[0]);expect(closes()).toBe(false)
+   })
+   it('asks for the draft that stays when editing is taken away',async()=>{
+    using(true);const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();await edit.answer();expect(closes()).toBe(false)
+    const next={...emptyLease,holder:{actor_id:'user:other',display_name:'Eva',kind:'human'},generation:'9007199254740996'}
+    client.lease.mockResolvedValue(next);await act(async()=>{stream?.('lease',next)});await waitFor(()=>expect(screen.queryByText('Editing')).toBeNull())
+    expect(await screen.findByText('Unsaved draft')).toBeInTheDocument();expect(closes()).toBe(false)
+   })
+   it('stops asking once the person stopped editing',async()=>{
+    using(true);const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();await edit.answer();expect(closes()).toBe(false)
+    fireEvent.click(screen.getByRole('button',{name:/^Stop editing$/}));await waitFor(()=>expect(screen.getByRole('button',{name:/^Edit$/})).toBeEnabled());expect(closes()).toBe(true)
+   })
+  })
   it('a key typed while Word opens starts nothing on the page',async()=>{
    const edit=await pressEdit(KNOWN_WORD),heard=vi.fn(),page=slot(edit.before);document.addEventListener('keydown',heard)
    try{
