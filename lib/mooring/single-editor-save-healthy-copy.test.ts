@@ -204,7 +204,7 @@ describe("a small Word document typed in without a pause", () => {
     await s.controller.close()
   })
 
-  it.each([[20, 1000], [100, 2000], [200, 4000], [600, SLOWER_MAX_UNCOPIED_MS]])("an export of %i ms is followed by the next one %i ms after it began", async (exportMs, limit) => {
+  it.each([[20, 1000], [100, 2000], [200, 4000]])("an export of %i ms is followed by the next one %i ms after it began", async (exportMs, limit) => {
     const s = open({ word: true, exportMs })
     await s.keepTyping(WORD_COPY_MS + 200)
     expect(s.captures()).toBe(1)
@@ -212,6 +212,26 @@ describe("a small Word document typed in without a pause", () => {
     await s.keepTyping(limit - 400)
     expect(s.captures(), "not yet").toBe(1)
     await s.keepTyping(600)
+    expect(s.captures()).toBe(2)
+    await s.controller.close()
+  })
+
+  // Measured on a slowed computer: the sooner copy put the next one off, past the time the usual limit had it.
+  it.each([[250], [600], [1500]])("an export of %i ms: the sooner copy does not put off the one due after five seconds", async exportMs => {
+    const s = open({ word: true, exportMs })
+    await s.keepTyping(MAX_UNCOPIED_MS + 200)
+    expect(s.captures()).toBe(2)
+    await s.keepTyping(1800)
+    expect(s.left()!.length, "seven seconds of typing").toBeGreaterThanOrEqual(MAX_UNCOPIED_MS / 200)
+    // The one after that is due by the pace of this export again.
+    expect(s.captures()).toBe(2)
+    await s.controller.close()
+  })
+
+  it("an export that is still running when the usual copy is due is followed by it at once", async () => {
+    const s = open({ word: true, exportMs: 5000 })
+    await s.keepTyping(WORD_COPY_MS + 5000)
+    await s.keepTyping(400)
     expect(s.captures()).toBe(2)
     await s.controller.close()
   })
@@ -229,10 +249,14 @@ describe("a small Word document typed in without a pause", () => {
     const s = open({ word: true, grown: 2 << 20 })
     await s.keepTyping(WORD_COPY_MS + 200)
     expect(s.captures()).toBe(1)
-    await s.keepTyping(MAX_UNCOPIED_MS - 600)
+    await s.keepTyping(MAX_UNCOPIED_MS - WORD_COPY_MS - 400)
     expect(s.captures(), "its export was quick, its size decides").toBe(1)
-    await s.keepTyping(800)
+    await s.keepTyping(400)
+    expect(s.captures(), "due five seconds after the first change, as ever").toBe(2)
+    await s.keepTyping(MAX_UNCOPIED_MS - 400)
     expect(s.captures()).toBe(2)
+    await s.keepTyping(600)
+    expect(s.captures()).toBe(3)
     await s.controller.close()
   })
 
