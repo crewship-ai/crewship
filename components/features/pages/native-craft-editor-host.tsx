@@ -299,6 +299,9 @@ export type NativeLeave<T=NativeLeaveOutcome>=((kept?:()=>void,staying?:AbortSig
 export const nativeLeaveCloses=(outcome:NativeLeaveOutcome)=>outcome.state==='left'||outcome.state==='released'||outcome.state==='release-unconfirmed'
 /** How long leaving waits for an acquire or another access change to finish: a whole save and one status poll. */
 const LEAVE_SETTLE_MS=70_000
+/** A realtime Sheet that finished leaving and is still here after this opens again: what was to take its place did not
+ * come (another document stayed open, Back was refused), and it has no button to start editing. */
+export const LEFT_STAYS_MS=2_000
 /** Keys held by the Sheet go in one after another once it is unlocked, without a word when the last one is in: the
  * longer the person had been typing, the more there are. */
 /** What was typed and thrown away this shortly before leaving: the person can't have read about it yet. */
@@ -1938,7 +1941,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     // Writing had ended before this could save (the edit access was lost): what was typed last is only a local draft.
     // After a save only a change made since counts: a Sheet's file is never byte for byte the same twice.
     if(r.capture&&(!flushed||r.revision!==savedRevision)&&!leaveOptions.keepLocal)return {state:'unsaved',reason:'local-only'}
-    if(realtimeSheet||!holds(viewNow,r.generation))return {state:'left'}
+    if(realtimeSheet){setTimeout(()=>{if(!dead&&live(r)&&!r.capture&&!r.blocked&&!authSuspended)setReopened(n=>n+1)},LEFT_STAYS_MS);return {state:'left'}}
+    if(!holds(viewNow,r.generation))return {state:'left'}
     if(flushed)leaveOptions.kept?.()
     if(await releaseConfirmed(r.generation))return {state:'released'}
     // Saved, but the release was not confirmed: ask once more as the editor goes (keepalive), and otherwise

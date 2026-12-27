@@ -11,7 +11,8 @@ vi.mock("@/components/features/artifacts-library/native-editor", async () => {
   return {
   ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void; toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown; onAvailability?: (state: string) => void }) => { editorOnScreen = useContext(DocumentOnScreen); reportStatus = props.onStatus ?? (() => {}); editorProps = props; return <div data-testid="editor" /> },
 } })
-vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: { id: "pg_1", name: "Quarterly plan" } }) }))
+const sheetPage: { value: { page: { id: string; name: string } | null; accessDenied?: boolean; refetch?: () => void } } = { value: { page: { id: "pg_1", name: "Quarterly plan" } } }
+vi.mock("@/hooks/use-pages", () => ({ usePage: () => sheetPage.value }))
 const confirmLeave = vi.fn()
 vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: () => confirmLeave() }))
 
@@ -92,6 +93,34 @@ describe("SheetSidePanel", () => {
     expect(state).toHaveAttribute("role", "status")
     act(() => state.focus())
     expect(screen.getByRole("tooltip")).toHaveTextContent("The workbook changed meanwhile. Your edits are kept here; nothing is lost.")
+  })
+  // It said "Opening…" for as long as the panel stood there.
+  it("says that a Sheet which was deleted or is no longer shared is not available, with the way back", () => {
+    const kept = sheetPage.value, onBack = vi.fn(), refetch = vi.fn()
+    try {
+      sheetPage.value = { page: null, accessDenied: true, refetch }
+      render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} onBack={onBack} />)
+      act(() => editorProps.onAvailability?.("error"))
+      expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Not available$/)
+      expect(screen.getByTestId("sheet-panel-state")).toHaveAttribute("data-quiet", "false")
+      expect(screen.getByTestId("sheet-panel-progress")).toHaveAttribute("data-active", "false")
+      expect(screen.getByRole("alert")).toHaveTextContent("This Sheet is not available to you.")
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+      expect(refetch).toHaveBeenCalledOnce()
+      fireEvent.click(screen.getByRole("button", { name: "Back to the previous Sheet" }))
+      expect(onBack).toHaveBeenCalledOnce()
+    } finally { sheetPage.value = kept }
+  })
+  it("leaves an editor that had opened to say itself what became of its access", () => {
+    const kept = sheetPage.value
+    try {
+      const { rerender } = render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} />)
+      act(() => reportStatus(status()))
+      sheetPage.value = { page: null, accessDenied: true, refetch: vi.fn() }
+      act(() => { editorProps.onAvailability?.("error"); reportStatus(status({ ready: false })) })
+      rerender(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} />)
+      expect(screen.queryByText(/not available to you/)).toBeNull()
+    } finally { sheetPage.value = kept }
   })
   it("closes at once when nothing is unsaved", async () => {
     const { onClose } = renderPanel()

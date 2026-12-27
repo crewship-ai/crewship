@@ -3211,6 +3211,13 @@ describe.each(['wordcraft','gridcraft'] as const)('the person stays because leav
   await act(async()=>{gate.resolve();await leaving})
   expect(locked()).toBe(false);expect(inert()).toBe(false)
  })
+ it('it left, but nothing took its place: it stays as it is, and one press edits it again',async()=>{
+  const ref=await opened(),before=ports.length
+  expect(await act(async()=>ref.current!())).toEqual({state:'released'});expect(locked()).toBe(true)
+  await act(async()=>{await new Promise(r=>setTimeout(r,2_300))})
+  expect(ports.length).toBe(before);expect(screen.getByRole('button',{name:/^(Take over editing|Edit)$/})).toBeVisible()
+  await acquire();expect(locked()).toBe(false)
+ })
 })
 
 describe('leaving a document that is only large, or whose export is never byte for byte the same',()=>{

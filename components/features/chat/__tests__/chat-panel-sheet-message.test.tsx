@@ -953,7 +953,8 @@ it("keeps a dirty Sheet mounted until its draft is protected before opening anot
 
 describe("another Sheet opened while the changed one it replaces is still saving", () => {
   let finish!: (saved: boolean) => void
-  const save = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve }))
+  let staying: AbortSignal | undefined
+  const save = vi.fn((_kept?: () => void, signal?: AbortSignal) => { staying = signal; return new Promise<boolean>(resolve => { finish = resolve }) })
   const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }))
   const shown = () => screen.getByTestId("sheet-editor").getAttribute("data-page-id")
   beforeEach(async () => {
@@ -970,6 +971,7 @@ describe("another Sheet opened while the changed one it replaces is still saving
     press("Open second workbook")
     await waitFor(() => expect(save).toHaveBeenCalledOnce())
     press("Open third workbook")
+    expect(staying!.aborted).toBe(false)
     await act(async () => { finish(true) })
     await waitFor(() => expect(shown()).toBe("pg_3"))
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
@@ -990,11 +992,14 @@ describe("another Sheet opened while the changed one it replaces is still saving
     expect(word.confirm).toHaveBeenCalledOnce()
   })
 
-  it.each(["opening the first one again", "closing the panel"])("opens nothing after %s", async way => {
+  it.each(["opening the first one again", "closing the panel", "opening a Word document over it"])("tells the editor that the person stays, and opens nothing, after %s", async way => {
     press("Open second workbook")
     await waitFor(() => expect(save).toHaveBeenCalledOnce())
     if (way === "closing the panel") act(() => useDrawerStore.setState({ open: false }))
-    else press("Open Sheet")
+    else if (way === "opening the first one again") press("Open Sheet")
+    else press("Open Word")
+    // At once, not when the save ends: until then the Sheet is locked.
+    expect(staying!.aborted).toBe(true)
     await act(async () => { finish(true) })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
     expect(shown()).toBe("pg_1")
