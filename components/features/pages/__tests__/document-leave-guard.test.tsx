@@ -302,6 +302,18 @@ it("holds Back and asks when the app cannot be asked to save; Keep editing stays
   expect(back()).toBe(true)
 })
 
+it("does not call a save unsaved that may still finish", async () => {
+  opened(async () => ({ state: "unsaved", reason: "save-unconfirmed" }))
+  act(() => report({ ...clean, dirty: true }))
+  expect(navigationAllowed(vi.fn())).toBe(false)
+  const asks = await screen.findByRole("alertdialog")
+  expect(asks).toHaveTextContent("We couldn't confirm the save. It may still finish.")
+  expect(asks).toHaveTextContent("If you leave now, you may lose changes.")
+  expect(asks).not.toHaveTextContent(/not saved/)
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+})
+
 it("asks when the leave routine fails, and holds a search result or a workspace switch the same way", async () => {
   opened(async () => { throw Error("offline") })
   act(() => report({ ...clean, dirty: true }))
@@ -327,7 +339,7 @@ it.each([["with an unsaved change", { ...clean, dirty: true }, 23_000], ["in the
     expect(navigationAllowed(retry)).toBe(false)
     await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
     expect(retry).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole("button", { name: "Leave without saving" }))
+    fireEvent.click(screen.getByRole("button", { name: "Leave anyway" }))
     await act(async () => { await vi.advanceTimersByTimeAsync(400) })
     expect(retry).toHaveBeenCalledOnce()
   } finally { vi.useRealTimers() }

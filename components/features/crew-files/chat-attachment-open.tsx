@@ -256,14 +256,13 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     setLeaving(true)
     // A save that never ends keeps nobody in: the editor is told that the person stays, gives the keyboard back at once,
     // and its late answer closes nothing.
-    let late: AbortSignal | undefined
-    const answer = await askEditorToLeave((kept, staying) => { late = staying; return leave(kept, staying) }, () => latestStatus.current, left => !left || !nativeLeaveCloses(left))
+    const answer = await askEditorToLeave(leave, () => latestStatus.current, left => !left || !nativeLeaveCloses(left))
     setLeaving(false)
     if (answer === "kept") { finish(); return }
-    const timedOut = Boolean(late?.aborted)
+    const timedOut = answer === "late"
     // What waited to open was asked for a while ago: it no longer comes on its own.
     if (timedOut) onCancelNext?.()
-    const stuck = answer?.state === "busy" && gaveUp.current
+    const stuck = !timedOut && answer?.state === "busy" && gaveUp.current
     if (timedOut || answer?.state !== "busy") gaveUp.current = timedOut
     const outcome: NativeLeaveOutcome = timedOut || stuck ? { state: "unsaved", reason: "save-unconfirmed" } : answer ?? { state: "unsaved", reason: "local-only" }
     // Saved and released, or saved with the release left to a keepalive and the lease's expiry: close.
@@ -275,7 +274,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       : outcome.reason === "save-refused" ? "Not saved: the editor can’t save your last change, as its notice says. Leaving loses it. The document stays open."
       : outcome.reason === "not-saved-in-app" ? `Your changes are not saved yet. Save in ${app.label} to keep them, or leave without saving. The document stays open.`
       : "Some changes are only in this browser. The document stays open.")
-    if (await confirmLeaveUnsavedSheet(what)) { setKept(null); finish() } else { stays(); onStayed?.(); keepTyping(leaveRef.current?.focusEditor) }
+    if (await confirmLeaveUnsavedSheet(what, outcome.reason === "save-unconfirmed")) { setKept(null); finish() } else { stays(); onStayed?.(); keepTyping(leaveRef.current?.focusEditor) }
   }
   // Nobody asked for this move, so it never asks and never costs anything: a workbook with unsaved changes, or one the
   // editor can't finish with, stays here until it is opened again.
@@ -300,7 +299,8 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     move.timer = undefined
     move.asking = true
     setKept("Still finishing a change. The document stays open.")
-    const leave = await confirmLeaveUnsavedSheet(what).catch(() => false)
+    // It ran out of time, so how its save ends is not known.
+    const leave = await confirmLeaveUnsavedSheet(what, true).catch(() => false)
     move.asking = false
     if (moving.current !== move) return
     if (leave) { moving.current = null; setKept(null); move.instead?.(); return }

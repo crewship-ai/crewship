@@ -39,14 +39,16 @@ export function DocumentLeaveGuard({ leaveRef, off = false, onStayed, children }
     setGuarded(mayHoldWork(status))
   }, [])
   const [saveOrAsk, leaving] = useLeaving(useCallback(async () => {
+    const ask = async (unconfirmed: boolean) => {
+      const leaves = await confirmLeaveUnsavedSheet("document", unconfirmed)
+      if (!leaves) { stayed.current?.(); keepTyping(routine.current?.focusEditor) }
+      return leaves
+    }
     const outcome = await askEditorToLeave((kept, staying) => routine.current?.(kept, staying), () => latest.current, answer => !answer || !nativeLeaveCloses(answer))
     if (outcome === "kept") return { leaves: true, ask: async () => true }
+    if (outcome === "late") return { leaves: false, ask: () => ask(true) }
     return { leaves: Boolean(outcome && nativeLeaveCloses(outcome)),
-      ask: async () => {
-        const leaves = await confirmLeaveUnsavedSheet("document", outcome?.state === "unsaved" && outcome.reason === "save-unconfirmed")
-        if (!leaves) { stayed.current?.(); keepTyping(routine.current?.focusEditor) }
-        return leaves
-      } }
+      ask: () => ask(outcome?.state === "unsaved" && outcome.reason === "save-unconfirmed") }
   }, [routine]))
   useUnsavedNavigationGuard((guarded || leaving) && !off, "", saveOrAsk)
   return <>{children({ leaveRef: routine, onStatus })}</>

@@ -104,17 +104,22 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   latestStatus.current = status
   const askEditor = useCallback(async () => {
     const left = await askEditorToLeave(prepareLeave, () => latestStatus.current, answer => !answer)
-    return left === "kept" || left === true
+    // How a save that is late or still under way ends is not known: the question must not call it unsaved.
+    const phase = latestStatus.current?.phase
+    return { closes: left === "kept" || left === true, unconfirmed: left === "late" || phase === "saving" || phase === "uncertain" }
   }, [prepareLeave])
   const stayed = useRef(onStayed)
   stayed.current = onStayed
   // Leaving the chat with a change not saved yet saves it first and waits for the server; only when it can't
   // be saved is the person asked (Leave without saving or Keep editing), never left behind as a silent draft.
-  const [saveOrAsk, leaving] = useLeaving(useCallback(async () => ({ leaves: await askEditor(), ask: async () => {
-    const leaves = await confirmLeaveUnsavedSheet()
-    if (!leaves) { stayed.current?.(); keepTyping(prepareLeaveRef.current?.focusEditor) }
-    return leaves
-  } }), [askEditor, prepareLeaveRef]))
+  const [saveOrAsk, leaving] = useLeaving(useCallback(async () => {
+    const { closes, unconfirmed } = await askEditor()
+    return { leaves: closes, ask: async () => {
+      const leaves = await confirmLeaveUnsavedSheet("Sheet", unconfirmed)
+      if (!leaves) { stayed.current?.(); keepTyping(prepareLeaveRef.current?.focusEditor) }
+      return leaves
+    } }
+  }, [askEditor, prepareLeaveRef]))
   useUnsavedNavigationGuard(leaving || Boolean(status?.holderIsMe) || mayHoldWork(status), "", saveOrAsk)
   useEffect(() => { if (dirtyRef) dirtyRef.current = mayHoldWork(status) }, [dirtyRef, status])
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
@@ -136,13 +141,13 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
     const asks = mayHoldWork(status) && Boolean(prepareLeaveRef.current) && Boolean(realtimeChatId || !status?.dirty)
     if (asks || status?.dirty) {
       onClosing?.(true)
-      let closes = false
+      let closes = false, unconfirmed = false
       try {
         if (asks) {
           setClosing(true)
-          try { closes = await askEditor() } finally { setClosing(false) }
+          try { ({ closes, unconfirmed } = await askEditor()) } finally { setClosing(false) }
         }
-        closes ||= await confirmLeaveUnsavedSheet()
+        closes ||= await confirmLeaveUnsavedSheet("Sheet", unconfirmed)
       } finally { if (!closes) onClosing?.(false) }
       if (!closes) { keepTyping(prepareLeaveRef.current?.focusEditor); return }
     }

@@ -4,7 +4,7 @@ import { keptVersionText, type VersionHistoryState } from "@/lib/mooring/version
 /**
  * Where a question takes a `signal`, it is withdrawn, as a no, when that aborts: its editor is gone.
  *
- * `unconfirmed`: the server has not confirmed the last changes, and the editor may hold them as a draft in this browser.
+ * `unconfirmed`: a save was sent or may have been, and nobody knows yet how it ended: it is not called unsaved.
  *
  * Asks, in the app's own dialog, whether to leave a Sheet (or another Craft
  * document, named by `what`) that has changes not saved yet. Without the shell's confirmation host (a standalone root, a test)
@@ -15,9 +15,9 @@ export function confirmLeaveUnsavedSheet(what = "Sheet", unconfirmed = false): P
   if (confirmHostMounted()) {
     return askConfirm({
       title: `Leave this ${what}?`,
-      description: "It has changes that are not saved yet.",
-      consequences: [{ tone: "lost", text: unconfirmed ? "The server has not confirmed your last changes. If you leave now, they are at most a draft in this browser." : "Changes not saved yet are lost if you leave now." }],
-      confirmLabel: "Leave without saving",
+      description: unconfirmed ? "We couldn't confirm the save. It may still finish." : "It has changes that are not saved yet.",
+      consequences: [{ tone: "lost", text: unconfirmed ? "If you leave now, you may lose changes." : "Changes not saved yet are lost if you leave now." }],
+      confirmLabel: unconfirmed ? "Leave anyway" : "Leave without saving",
       cancelLabel: "Keep editing",
       destructive: true,
     })

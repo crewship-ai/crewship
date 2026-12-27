@@ -142,6 +142,8 @@ describe("the back arrow of a chat-opened Craft document", () => {
       m.confirm.mockResolvedValue(false)
       await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
       expect(m.confirm).toHaveBeenCalledOnce()
+      // It may still be saved, so it is not called unsaved.
+      expect(m.confirm).toHaveBeenLastCalledWith("Sheet", true)
       // The editor is told, so it can be typed in again; what waited to open is off, and the keyboard goes back.
       expect(at.staying().aborted).toBe(true)
       expect(at.onCancelNext).toHaveBeenCalledOnce()
@@ -163,6 +165,7 @@ describe("the back arrow of a chat-opened Craft document", () => {
       fireEvent.click(close())
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
       expect(m.confirm).toHaveBeenCalledTimes(2)
+      expect(m.confirm).toHaveBeenLastCalledWith("Sheet", true)
       expect(at.onClose).toHaveBeenCalledOnce()
     })
   })
@@ -253,7 +256,7 @@ describe("the back arrow of a chat-opened Craft document", () => {
     const onClose = await opened(vi.fn(), drawing)
     act(() => m.status?.({ ...editing, dirty: true }))
     fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
-    await waitFor(() => expect(m.confirm).toHaveBeenCalledWith("document"))
+    await waitFor(() => expect(m.confirm).toHaveBeenCalledWith("document", false))
     expect(m.leave).toHaveBeenCalledOnce()
     expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByTestId("chat-attachment-kept")).toHaveTextContent("Save in CAD to keep them")

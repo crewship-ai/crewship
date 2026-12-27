@@ -38,7 +38,8 @@ const wait = (ms: number) => new Promise<"late">(resolve => setTimeout(() => res
 
 /**
  * Runs the editor's leave routine, which reads the document out of the editor itself and saves what is new. Resolves
- * its answer; `null` when it failed or did not answer in time, so the person has to be asked; and "kept" when the
+ * its answer; `null` when it failed and "late" when it did not answer in time (what it sent may still be saved), so
+ * the person has to be asked; and "kept" when the
  * routine confirmed that nothing can be lost any more, and only giving back the edit access takes longer.
  *
  * A routine that is no longer waited for is told so (`staying`): it must not save and lock the editor behind the back
@@ -46,7 +47,7 @@ const wait = (ms: number) => new Promise<"late">(resolve => setTimeout(() => res
  *
  * When the person may have to stay, the focus is back where it was before the routine took it.
  */
-export async function askEditorToLeave<T>(leave: (kept: () => void, staying: AbortSignal) => Promise<T> | undefined, status: () => Status, stays: (answer: T | undefined) => boolean): Promise<T | "kept" | null | undefined> {
+export async function askEditorToLeave<T>(leave: (kept: () => void, staying: AbortSignal) => Promise<T> | undefined, status: () => Status, stays: (answer: T | undefined) => boolean): Promise<T | "kept" | "late" | null | undefined> {
   const from = document.activeElement
   const back = () => { if (from instanceof HTMLElement && from.isConnected) from.focus({ preventScroll: true }) }
   if (!unsaved(status())) await wait(REPORT_MS)
@@ -67,7 +68,7 @@ export async function askEditorToLeave<T>(leave: (kept: () => void, staying: Abo
       const next = kept ? "kept" : status()?.retiring ? "retiring" : status()?.phase === "saving" ? "saving" : "reading"
       if (next !== state) { state = next; waited = 0 }
       if (next === "kept") { if (waited >= KEPT_MS) return "kept"; continue }
-      if (waited >= ANSWER_MS[next]) { staying.abort(); back(); return null }
+      if (waited >= ANSWER_MS[next]) { staying.abort(); back(); return "late" }
       const says = NOTICE[changed || unsaved(status()) ? "saving" : "reading"]
       if (total >= NOTICE_MS[changed ? "changed" : "unchanged"] && says !== said) { said = says; shown = toast.loading(says, shown === undefined ? undefined : { id: shown }) }
     }

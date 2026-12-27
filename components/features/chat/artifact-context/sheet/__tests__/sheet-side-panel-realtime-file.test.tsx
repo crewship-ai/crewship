@@ -8,8 +8,8 @@ vi.mock("@/components/features/artifacts-library/native-editor", () => ({
   ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void } & Record<string, unknown>) => { m.report = props.onStatus ?? (() => {}); m.props = props; return <div data-testid="editor" /> },
 }))
 vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: undefined }) }))
-const ask = vi.hoisted(() => ({ confirm: vi.fn<() => Promise<boolean>>(), share: vi.fn<(message: string) => Promise<boolean>>(), guard: undefined as undefined | (() => Promise<boolean>), guarded: false }))
-vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: () => ask.confirm(), confirmShareUncalculated: ask.share }))
+const ask = vi.hoisted(() => ({ confirm: vi.fn<(what?: string, unconfirmed?: boolean) => Promise<boolean>>(), share: vi.fn<(message: string) => Promise<boolean>>(), guard: undefined as undefined | (() => Promise<boolean>), guarded: false }))
+vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: (what?: string, unconfirmed?: boolean) => ask.confirm(what, unconfirmed), confirmShareUncalculated: ask.share }))
 // Leaving the chat goes through the navigation guard: what it is asked is kept here.
 vi.mock("@/hooks/use-unsaved-navigation-guard", () => ({ useUnsavedNavigationGuard: (enabled: boolean, _message: string, prepare?: () => Promise<boolean>) => { ask.guarded = enabled; ask.guard = prepare } }))
 vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/crew-files/chat-document")>(), shareChatDocument: m.share }))
@@ -199,6 +199,28 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
     ask.confirm.mockResolvedValueOnce(true)
     fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+  })
+
+  it.each(["Close", "leaving the chat"])("%s: a save that never ends is not called unsaved, and its late end closes nothing", async way => {
+    const onClose = vi.fn(), leaves = vi.fn()
+    let staying: AbortSignal | undefined, finish!: (saved: boolean) => void
+    renderPanel(vi.fn(), onClose)
+    act(() => m.report(status({ dirty: true, phase: "saving" })));
+    (m.props.prepareLeaveRef as { current: unknown }).current = (_kept: unknown, signal: AbortSignal) => { staying = signal; return new Promise<boolean>(resolve => { finish = resolve }) }
+    ask.confirm.mockResolvedValue(false)
+    vi.useFakeTimers()
+    try {
+      if (way === "Close") fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+      else act(() => { void ask.guard!().then(leaves) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(89_000) })
+      expect(ask.confirm).not.toHaveBeenCalled()
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+      expect(ask.confirm.mock.calls).toEqual([["Sheet", true]])
+      expect(staying!.aborted).toBe(true)
+      await act(async () => { finish(true); await vi.advanceTimersByTimeAsync(1_000) })
+      expect(onClose).not.toHaveBeenCalled()
+      expect(leaves.mock.calls).toEqual(way === "Close" ? [] : [[false]])
+    } finally { vi.useRealTimers() }
   })
 
   it("leaving the chat with a change not saved yet saves it first, and asks only when it can't be saved", async () => {
