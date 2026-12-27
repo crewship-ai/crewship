@@ -26,12 +26,13 @@ async function wait(ms: number) {
   for (let quiet = 0; quiet < 10; quiet = hashing ? 0 : quiet + 1) { await new Promise(resolve => setImmediate(resolve)); await vi.advanceTimersByTimeAsync(0) }
 }
 
-interface Trial { word?: boolean; realtime?: boolean; size?: number; exportMs?: number; echo?: boolean; writeDelay?: number; /** Added to every export: a document that grew after it was opened. */ grown?: number }
-function open({ word = false, realtime = !word, size = 100, exportMs = 0, echo = false, writeDelay = 0, grown = 0 }: Trial = {}) {
+interface Trial { word?: boolean; realtime?: boolean; size?: number; exportMs?: number; echo?: boolean; writeDelay?: number; /** Added to every export: a document that grew after it was opened. */ grown?: number; /** What each export takes in turn; the last one stands for all that follow. */ exportTimes?: number[] }
+function open({ exportTimes = [], word = false, realtime = !word, size = 100, exportMs = 0, echo = false, writeDelay = 0, grown = 0 }: Trial = {}) {
   let text = "A1", revision = 0, captures = 0, cost = exportMs, broken = false, failing = false, answer: "ok" | "quota" = "ok"
   // What a new window would find: the one row of this editor, as the journal keeps it.
   let row: NativeDraft | undefined
   let nameAgain: (() => void) | undefined, echoTimer: ReturnType<typeof setTimeout> | undefined
+  const began: number[] = [], opened = Date.now()
   const sent: NativeSaveRequest[] = [], states: NativeSaveState[] = [], kept: boolean[] = [], discarded: string[] = []
   const controller = createSingleEditorSave({
     workspaceId: "w", pageId: "p", applicationId: word ? "wordcraft" : "gridcraft", ...(word ? {} : { format: "xlsx" as const }), enginePin: "engine", baseVersion: "2", generation: "1", sessionId: "s",
@@ -44,6 +45,9 @@ function open({ word = false, realtime = !word, size = 100, exportMs = 0, echo =
     },
     engine: {
       async snapshot() {
+        const nth = Math.min(captures, exportTimes.length - 1)
+        if (nth >= 0) cost = exportTimes[nth]!
+        began.push(Date.now())
         const id = `c${++captures}`, bytes = enc(text + " ".repeat(grown)), at = `doc:${revision}`
         if (cost) await new Promise(resolve => setTimeout(resolve, cost))
         if (broken) throw new Error("fidelity_loss")
@@ -75,6 +79,8 @@ function open({ word = false, realtime = !word, size = 100, exportMs = 0, echo =
     async keepTyping(ms: number) { for (let passed = 0; passed < ms; passed += 200) { text += "x"; revision++; controller.edited(`doc:${revision}`); await wait(200) } },
     storageFails(value: boolean) { failing = value }, refuses() { answer = "quota" }, exportTakes(ms: number) { cost = ms }, exportsGrow(bytes: number) { grown = bytes }, exportFails() { broken = true },
     text: () => text, captures: () => captures,
+    /** When each export began, in ms since the document was opened. */
+    began: () => began.map(at => at - opened),
     /** The browser crashes here: only what the journal holds is left. */
     left: () => row && dec(row.bytes), base: () => row?.baseVersion, last: () => states.at(-1)!, kept: () => kept.at(-1),
   }
@@ -296,6 +302,134 @@ it("Word saves after a short pause as before, without a copy of its own", async 
   await wait(MAX_UNCOPIED_MS)
   expect(s.captures()).toBe(1)
   expect(s.left()).toBeUndefined()
+  await s.controller.close()
+})
+
+// Measured on a busy computer: one export took 1.3 s and another 2.4 s among exports of 150 ms, and nothing
+// typed in the 26 and 48 seconds after them had a copy.
+describe("one long export of a Word document among short ones", () => {
+  it.each([[[153, 78, 137, 144, 136, 139, 1318, 150]], [[151, 151, 2410, 150]]])("%j: is followed by another copy five seconds after it began", async exportTimes => {
+    const s = open({ word: true, exportTimes }), long = exportTimes.length - 2
+    while (s.captures() <= long) await s.keepTyping(200)
+    await s.keepTyping(MAX_UNCOPIED_MS + 400)
+    const began = s.began()
+    expect(began.length, "a copy after the long one").toBeGreaterThan(long + 1)
+    expect(began[long + 1]! - began[long]!, "no hurry with what may be costly").toBeGreaterThanOrEqual(exportTimes[long]! + 250)
+    // The middle pace, until the long one is no longer among the last three. Then as before it.
+    await s.keepTyping(3 * MAX_UNCOPIED_MS)
+    const before = s.captures()
+    await s.keepTyping(2 * 20 * 150 + 400)
+    expect(s.captures() - before).toBe(2)
+    await s.controller.close()
+  })
+
+  it("two of the last three: the pace slows down, and one quick export does not bring it back", async () => {
+    const s = open({ word: true, exportTimes: [100, 100, 1500, 1500, 100, 1500, 100, 100] })
+    while (s.captures() < 4) await s.keepTyping(200)
+    const fourth = s.began()[3]!
+    await s.keepTyping(SLOW_MAX_UNCOPIED_MS - 2000)
+    expect(s.captures(), "slow is known by now").toBe(4)
+    await s.keepTyping(2400)
+    expect(s.captures()).toBe(5)
+    expect(s.began()[4]! - fourth).toBeGreaterThanOrEqual(SLOW_MAX_UNCOPIED_MS)
+    await s.keepTyping(SLOW_MAX_UNCOPIED_MS - 2000)
+    expect(s.captures(), "the quick one was alone").toBe(5)
+    await s.controller.close()
+  })
+
+  it("long and short ones by turns do not go on at the quick pace", async () => {
+    const cost = (nth: number) => nth % 2 ? 1500 : 100
+    const s = open({ word: true, exportTimes: Array.from({ length: 400 }, (_, nth) => cost(nth)) })
+    await s.keepTyping(40_000)
+    const start = s.captures()
+    await s.keepTyping(700_000)
+    const took = Array.from({ length: s.captures() - start }, (_, nth) => cost(start + nth)).reduce((sum, ms) => sum + ms, 0)
+    expect(s.captures() - start, "still copied").toBeGreaterThan(20)
+    expect(took / 700_000, "part of the time spent in exports").toBeLessThan(1 / 20)
+    await s.controller.close()
+  })
+
+  it("the very first one: a small document is measured again within ten seconds, then goes by both", async () => {
+    const s = open({ word: true, exportTimes: [1500, 100] })
+    await s.keepTyping(WORD_COPY_MS + SLOWER_MAX_UNCOPIED_MS + 400)
+    // The second is the usual one, due five seconds after the first change.
+    expect(s.captures()).toBeGreaterThanOrEqual(2)
+    const before = s.captures()
+    await s.keepTyping(MAX_UNCOPIED_MS + 400)
+    expect(s.captures(), "at the middle pace").toBeGreaterThan(before)
+    await s.controller.close()
+  })
+
+  it("the very first one of a large document is believed at once", async () => {
+    const s = open({ word: true, size: 5 << 20, grown: 5 << 20, exportMs: 1500 })
+    await s.keepTyping(SLOWER_MAX_UNCOPIED_MS + 400)
+    expect(s.captures()).toBe(1)
+    await s.keepTyping(SLOW_MAX_UNCOPIED_MS - 1000)
+    expect(s.captures(), "as gentle as before").toBe(1)
+    await s.keepTyping(1200)
+    expect(s.captures()).toBe(2)
+    await s.controller.close()
+  })
+
+  // The save of a small document measured it first. Whether that one export is believed is up to its size then.
+  it.each([["still small", 0, SLOWER_MAX_UNCOPIED_MS], ["past a megabyte by then", 2 << 20, SLOW_MAX_UNCOPIED_MS]])("the very first one, the document %s", async (_name, grown, limit) => {
+    const s = open({ word: true, grown, exportMs: 1500 })
+    s.type("A2")
+    await wait(WORD_IDLE_MS + 1500)
+    expect([s.sent.length, s.captures()]).toEqual([1, 1])
+    await s.keepTyping(limit - 400)
+    expect(s.captures()).toBe(1)
+    await s.keepTyping(600)
+    expect(s.captures()).toBe(2)
+    await s.controller.close()
+  })
+
+  it("one that grows past a megabyte while it is typed in: a single long export is still no proof, two are", async () => {
+    const s = open({ word: true, exportTimes: [151, 151, 2410, 151, 2410, 2410] })
+    while (s.captures() < 2) await s.keepTyping(200)
+    s.exportsGrow(2 << 20)
+    while (s.captures() < 3) await s.keepTyping(200)
+    // More than 150 ms and large: ten seconds are its usual limit.
+    await s.keepTyping(SLOWER_MAX_UNCOPIED_MS + 400)
+    expect(s.captures(), "a copy after the long one").toBe(4)
+    while (s.captures() < 5) await s.keepTyping(200)
+    // 2410, 151 and 2410: slow by now, and large. No copy for twenty times as long.
+    await s.keepTyping(2410 * 20 - 1000)
+    expect(s.captures()).toBe(5)
+    await s.keepTyping(1400)
+    expect(s.captures()).toBe(6)
+    await s.controller.close()
+  })
+
+  it("the change that waited for it is not exported without a moment for the typing", async () => {
+    const s = open({ word: true, exportTimes: [5000, 100] })
+    await s.keepTyping(WORD_COPY_MS + 5000 + 600)
+    const [first, second] = s.began()
+    expect(second! - (first! + 5000)).toBeGreaterThanOrEqual(250)
+    await s.controller.close()
+  })
+
+  it("a copy that was given up keeps the pace slow until an export ends", async () => {
+    const s = open({ word: true, exportTimes: [100, 100, 60_000, 60_000] })
+    while (s.captures() < 3) await s.keepTyping(200)
+    void s.controller.copySettled()
+    const began = s.captures()
+    for (let passed = 0; passed < COPY_WAIT_MS; passed += 200) await s.keepTyping(200)
+    await s.keepTyping(9000)
+    expect(s.captures(), "not asked again and again").toBeLessThanOrEqual(began + 1)
+    await s.controller.close()
+  })
+})
+
+it("a Sheet goes by its last export, as before", async () => {
+  const s = open({ exportTimes: [100, 100, 1500, 100] })
+  while (s.captures() < 3) await s.keepTyping(200)
+  await s.keepTyping(SLOW_MAX_UNCOPIED_MS - 2000)
+  expect(s.captures(), "one long export slows a Sheet down").toBe(3)
+  await s.keepTyping(2400)
+  expect(s.captures()).toBe(4)
+  await s.keepTyping(MAX_UNCOPIED_MS + 400)
+  expect(s.captures(), "and one quick export brings the pace back").toBe(5)
   await s.controller.close()
 })
 
