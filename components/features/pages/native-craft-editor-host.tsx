@@ -17,7 +17,7 @@ import {CreateSurface,CreateSurfaceBody,CreateSurfaceHeader} from "@/components/
 import {DropdownMenu,DropdownMenuContent,DropdownMenuItem,DropdownMenuSeparator,DropdownMenuTrigger} from "@/components/ui/dropdown-menu"
 import {TooltipProvider} from "@/components/ui/tooltip"
 import {copyToClipboard} from "@/lib/clipboard"
-import {toast} from "sonner"
+import {toast} from "@/lib/toast"
 import {HintTooltip} from "@/components/ui/hint-tooltip"
 import {STORAGE_HEADROOM_MESSAGE} from "@/lib/api-error"
 import {apiFetch} from "@/lib/api-fetch"

@@ -1,7 +1,7 @@
 "use client"
 
 import { uncertainWrite } from "@/lib/uncertain-write"
-import { useRef, useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Check, Copy, TriangleAlert, UserPlus } from "lucide-react"
 
 import { InitialResourceGrants, type InitialRight } from "./initial-resource-grants"
@@ -87,7 +87,14 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
   const [status, setStatus] = useState<"idle" | "saving" | "error">("idle")
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<ProvisionResult | null>(null)
-  const [copied, setCopied] = useState(false)
+  // Counts the copies, so copying again starts the time anew. 0: not copied, or no longer said.
+  const [copies, setCopies] = useState(0)
+  const copied = copies > 0
+  useEffect(() => {
+    if (!copies) return
+    const timer = setTimeout(() => setCopies(0), 1500)
+    return () => clearTimeout(timer)
+  }, [copies])
   const [copyFailed, setCopyFailed] = useState(false)
   const linkRef = useRef<HTMLInputElement>(null)
   // The next person may be typed while this one is being added.
@@ -111,7 +118,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       if (email === sent.current?.email) setEmail("")
       if (fullName === sent.current?.fullName) setFullName("")
       setResult(null)
-      setCopied(false)
+      setCopies(0)
       setCopyFailed(false)
       settled()
       return
@@ -135,7 +142,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
     setStatus("idle")
     setError(null)
     setResult(null)
-    setCopied(false)
+    setCopies(0)
     setCopyFailed(false)
     settled()
   }
@@ -232,8 +239,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       linkRef.current?.select()
       return
     }
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+    setCopies((n) => n + 1)
   }
 
   return (

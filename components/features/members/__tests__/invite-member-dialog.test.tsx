@@ -1,6 +1,6 @@
 import { setPublicOrigin } from "@/lib/public-address"
-import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react"
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest"
+import { act, render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react"
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { InviteMemberDialog } from "../invite-member-dialog"
@@ -87,6 +87,53 @@ describe("InviteMemberDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /copy/i }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(SETUP_URL))
+  })
+
+  describe("the check mark after copying", () => {
+    beforeEach(() => { apiFetch.mockResolvedValue(jsonResponse({ setup_url: SETUP_URL, created_user: true, email: "new@example.com" }, 201)) })
+    afterEach(() => { vi.useRealTimers() })
+    const copy = async () => { fireEvent.click(screen.getByRole("button", { name: /cop/i })); await act(async () => { await vi.advanceTimersByTimeAsync(0) }) }
+    const checked = () => screen.getByRole("button", { name: /cop/i }).querySelector(".lucide-check") !== null
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+    it("leaves no timer behind when the page closes first", async () => {
+      await submit()
+      await screen.findByDisplayValue(SETUP_URL)
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      await copy()
+      expect(checked()).toBe(true)
+      cleanup()
+      // The dialog's own short timers for giving the focus back.
+      await vi.advanceTimersByTimeAsync(100)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it("leaves none either when the browser answers only after the page closed", async () => {
+      let answer!: () => void
+      writeText.mockReturnValue(new Promise<void>((resolve) => { answer = resolve }))
+      await submit()
+      await screen.findByDisplayValue(SETUP_URL)
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      await copy()
+      cleanup()
+      await vi.advanceTimersByTimeAsync(100)
+      answer()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it("stays its full time after the last copy", async () => {
+      await submit()
+      await screen.findByDisplayValue(SETUP_URL)
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      await copy()
+      await pass(1000)
+      await copy()
+      await pass(1000)
+      expect(checked()).toBe(true)
+      await pass(600)
+      expect(checked()).toBe(false)
+    })
   })
 
   // Over plain http the browser has no clipboard API; the only link the person gets must still leave the dialog.
