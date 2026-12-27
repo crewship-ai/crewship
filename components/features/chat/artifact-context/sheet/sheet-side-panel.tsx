@@ -201,6 +201,12 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   const [wasReady, setWasReady] = useState(false)
   useEffect(() => { if (ready) setWasReady(true) }, [ready])
   const gone = Boolean(accessDenied) && (unconfirmed || noEditing) && !wasReady && !ready
+  // The page may have been read while this person still had access, and stays fresh in memory for a while: an editor that
+  // does not open is the moment to ask for it again.
+  const asksPage = (unconfirmed || noEditing) && !wasReady && !ready && !accessDenied
+  const askPage = useRef(refetch)
+  askPage.current = refetch
+  useEffect(() => { if (asksPage) void askPage.current() }, [asksPage])
   const [slow, setSlow] = useState(false)
   useEffect(() => {
     if (ready) { setSlow(false); return }

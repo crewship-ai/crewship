@@ -11,7 +11,7 @@ vi.mock("@/components/features/artifacts-library/native-editor", async () => {
   return {
   ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void; toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown; onAvailability?: (state: string) => void }) => { editorOnScreen = useContext(DocumentOnScreen); reportStatus = props.onStatus ?? (() => {}); editorProps = props; return <div data-testid="editor" /> },
 } })
-const sheetPage: { value: { page: { id: string; name: string } | null; accessDenied?: boolean; refetch?: () => void } } = { value: { page: { id: "pg_1", name: "Quarterly plan" } } }
+const sheetPage: { value: { page: { id: string; name: string } | null; accessDenied?: boolean; refetch?: () => void } } = { value: { page: { id: "pg_1", name: "Quarterly plan" }, refetch: () => {} } }
 vi.mock("@/hooks/use-pages", () => ({ usePage: () => sheetPage.value }))
 const confirmLeave = vi.fn()
 vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: () => confirmLeave() }))

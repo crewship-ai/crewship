@@ -1166,12 +1166,15 @@ function usePagesHumanIdentity() {
   return { humanId, current }
 }
 
+/** The page is not this person's to read, or is gone: what was read before no longer counts. */
+const PAGE_REFUSED = [401, 403, 404, 410]
+
 async function fetchJSON(url: string, signal: AbortSignal | undefined, what: string, onDenied: () => void, onHeaders?: (headers: Headers) => void) {
   const res = await apiFetch(url, { signal })
   if (!res.ok) {
     // An explicit refusal invalidates earlier private metadata. Merely masking
     // the current error would reveal it again if the next refresh returns 503.
-    if ([401, 403, 404].includes(res.status)) onDenied()
+    if (PAGE_REFUSED.includes(res.status)) onDenied()
     const body = await res.json().catch(() => null)
     const detail =
       body && typeof body === "object" && typeof (body as { error?: string }).error === "string"
@@ -1218,7 +1221,7 @@ export function usePageCatalogWindow(workspaceId: string | null | undefined, par
     gcTime: 0,
     retry: false,
   })
-  const denied = !humanId || query.error instanceof PagesRequestError && [401, 403, 404].includes(query.error.status)
+  const denied = !humanId || query.error instanceof PagesRequestError && PAGE_REFUSED.includes(query.error.status)
   const pages = useMemo(() => (denied ? [] : query.data?.rows ?? []).map(toPageView), [query.data, denied])
   return {
     pages,
@@ -1261,7 +1264,7 @@ export function usePages(workspaceId: string | null | undefined, audience?: "per
 
   usePagesRealtime(workspaceId)
 
-  const denied = !humanId || query.error instanceof PagesRequestError && [401,403,404].includes(query.error.status)
+  const denied = !humanId || query.error instanceof PagesRequestError && PAGE_REFUSED.includes(query.error.status)
   const pages = useMemo(() => (denied ? [] : query.data ?? []).map(toPageView), [query.data,denied])
 
   return {
@@ -1329,7 +1332,7 @@ export function usePage(
   })
 
   const err = query.error as Error | null
-  const denied = !humanId || err instanceof PagesRequestError && [401,403,404].includes(err.status)
+  const denied = !humanId || err instanceof PagesRequestError && PAGE_REFUSED.includes(err.status)
   const raw = denied ? null : query.data ?? null
   const page = useMemo(() => (raw ? toPageView(raw) : null), [raw])
   const channel = usePagesRealtime(workspaceId, page?.id ?? null)
@@ -1341,7 +1344,7 @@ export function usePage(
     loading: query.isPending && Boolean(workspaceId) && Boolean(slug),
     error: err ? err.message : null,
     refetch: query.refetch,
-    accessDenied: err instanceof PagesRequestError && [401,403,404].includes(err.status),
+    accessDenied: err instanceof PagesRequestError && PAGE_REFUSED.includes(err.status),
     notFound: err instanceof PagesRequestError && err.status === 404,
     live: pageLiveness(status, channel),
   }
