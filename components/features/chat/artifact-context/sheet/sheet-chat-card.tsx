@@ -92,7 +92,7 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
       <p className="text-xs text-muted-foreground">Sheet · changed by the agent</p>
     </div>
     {panel
-      ? <Button type="button" size="xs" variant="secondary" aria-label={`Open ${title}`} aria-pressed={panel.activePageId === page.id} onClick={() => panel.open(page.id)}>Open</Button>
+      ? <Button type="button" size="xs" variant="secondary" aria-label={`Open ${title}`} aria-pressed={panel.activePageId === page.id} aria-busy={panel.openingPageId === page.id || undefined} onClick={() => panel.open(page.id)}>{panel.openingPageId === page.id ? "Opening…" : "Open"}</Button>
       : <Button asChild size="xs" variant="secondary">
         <a href={artifactsItemHref(workspaceId, page.id)} aria-label={`Open ${title}`}>Open</a>
       </Button>}
@@ -162,7 +162,7 @@ function SheetChangeCard({ workspaceId, pageId, title, version, activity }: { wo
     return answer
   }
   const open = panel
-    ? <Button type="button" size="xs" variant="outline" onClick={() => panel.open(pageId)}>Open</Button>
+    ? <Button type="button" size="xs" variant="outline" aria-busy={panel.openingPageId === pageId || undefined} onClick={() => panel.open(pageId)}>{panel.openingPageId === pageId ? "Opening…" : "Open"}</Button>
     : <Button asChild size="xs" variant="outline"><a href={history}>Open</a></Button>
   return <CraftChangeCard title={title} icon={<SheetThumb workspaceId={workspaceId} pageId={pageId} version={version} />} testId="sheet-chat-card" open={open}
     version={version} baseVersion={activity.baseVersion} summary={count} details={where} historyHref={history}

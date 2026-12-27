@@ -89,7 +89,7 @@ export function CraftCreatedCard({ pageId, workspaceId, chatId, live }: { pageId
       <p className="text-xs text-muted-foreground">{KIND[page.nativeCraftApplication ?? (sheet ? "gridcraft" : "")] ?? "Document"} · created by the agent</p>
     </div>
     {sheet && panel
-      ? <Button type="button" size="xs" variant="secondary" aria-label={`Open ${title}`} aria-pressed={panel.activePageId === pageId} onClick={() => panel.open(pageId)}>Open</Button>
+      ? <Button type="button" size="xs" variant="secondary" aria-label={`Open ${title}`} aria-pressed={panel.activePageId === pageId} aria-busy={panel.openingPageId === pageId || undefined} onClick={() => panel.open(pageId)}>{panel.openingPageId === pageId ? "Opening…" : "Open"}</Button>
       : panel?.openDocument ? <Button type="button" size="xs" variant="secondary" aria-label={`Open ${title}`} onClick={() => panel.openDocument?.(pageId)}>Open</Button>
       : <Button asChild size="xs" variant="secondary"><a href={artifactsItemHref(workspaceId, pageId)} aria-label={`Open ${title}`}>Open</a></Button>}
     {access.checkAgain && <div role="status" className="flex basis-full flex-wrap items-center gap-2 text-xs">

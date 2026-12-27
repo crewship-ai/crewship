@@ -447,6 +447,49 @@ describe('leaving a realtime Sheet before editing has started',()=>{
    field.remove()
   })
  })
+ describe('somebody who comes back before anything took the place of the Sheet',()=>{
+  /** A change in B2, then the chat asks the Sheet to leave; its save waits for `confirm`. */
+  async function leavingSheet(){
+   const ref:{current:null|((kept?:()=>void,staying?:AbortSignal)=>Promise<boolean>)}={current:null}
+   render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" prepareLeaveRef={ref} onStatus={status=>statuses.push(status)}/>)
+   await settle(()=>Boolean(m.port.mock.results.length)&&writing()&&contentVisible()&&statuses.at(-1)?.editing===true)
+   const real=m.server;let confirm!:()=>void;const held=new Promise<void>(resolve=>{confirm=resolve})
+   m.server=async(input,init)=>{if(route(String(input),init.method)==='save')await held;return real(input,init)}
+   editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'));await advance(100)
+   const staying=new AbortController();let left:boolean|undefined
+   void ref.current!(undefined,staying.signal).then(answer=>{left=answer})
+   await advance(500);expect(left).toBeUndefined();expect(frame()!.hasAttribute('inert')).toBe(true)
+   return {staying,confirm,left:()=>left}
+  }
+  /** The Sheet can be typed in, and what is typed now reaches the server. */
+  async function typesOn(){
+   await settle(()=>statuses.at(-1)?.editing===true&&writing()&&!frame()?.hasAttribute('inert'),600)
+   expect(statuses.at(-1)?.editing).toBe(true);expect(frame()!.hasAttribute('inert')).toBe(false)
+   // Like the real editor, a new change is a new revision with other bytes.
+   const editor=port() as unknown as {snapshot:Mock},read=editor.snapshot.getMockImplementation()!
+   editor.snapshot.mockImplementation(async()=>({...await read(),bytes:new Uint8Array([0x50,0x4b,3,4,9]),editorRevision:'doc:9'}))
+   editorTouched=["'L'!C3"];act(()=>sheet().onChanged('doc:9','doc'))
+   const arrived=()=>sent.some(save=>Array.isArray(save.touched)&&save.touched.includes("'L'!C3"))
+   await settle(()=>arrived()&&statuses.at(-1)?.phase==='saved'&&!statuses.at(-1)?.dirty,900)
+   expect(arrived()).toBe(true);expect(statuses.at(-1)).toMatchObject({phase:'saved',dirty:false,editing:true})
+  }
+  it('while it is still being saved: types on at once, and the next cell is saved after a late confirmation',async()=>{
+   const l=await leavingSheet();act(()=>l.staying.abort());expect(frame()!.hasAttribute('inert')).toBe(false)
+   l.confirm();await settle(()=>l.left()!==undefined);expect(l.left()).toBe(false);await advance(3_000)
+   await typesOn()
+  })
+  it('after it was saved and locked: the Sheet opens again, and the next cell is saved',async()=>{
+   const l=await leavingSheet(),opened=options.length
+   l.confirm();await settle(()=>l.left()!==undefined,600);expect(l.left()).toBe(true);expect(statuses.at(-1)?.editing).toBe(false)
+   await settle(()=>options.length>opened,900);expect(options.length).toBe(opened+1)
+   await typesOn();expect(options.length).toBe(opened+1)
+  })
+  it('not once it is gone',async()=>{
+   const l=await leavingSheet(),opened=options.length
+   l.confirm();await settle(()=>l.left()!==undefined,600);expect(l.left()).toBe(true);cleanup()
+   await advance(10_000);expect(options.length).toBe(opened)
+  })
+ })
  it('waits longer for the keys of somebody who had been typing for a while',async()=>{
   const start=await starting();act(()=>sheet().onEditAttempt('key'))
   await advance(6_000);start();await settle(writing)

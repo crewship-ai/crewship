@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "@/lib/toast"
-import type { NativeCraftHostStatus } from "./native-craft-editor-host"
+import type { NativeCraftHostStatus, NativeLeave } from "./native-craft-editor-host"
 
 /** A key pressed just before leaving reaches the page as a message of the editor's frame, a moment later. */
 export const REPORT_MS = 50
@@ -34,31 +34,65 @@ const unsaved = (status: Status) => Boolean(status && (status.dirty || status.ph
  */
 export const mayHoldWork = (status: Status) => unsaved(status) || Boolean(status?.editing || status?.retiring || status?.takesKeys)
 
+/** Leave routines nobody waits for any more that have not ended yet, by the editor they belong to. */
+const unfinished = new WeakMap<object, number>()
+/** An earlier attempt to leave this editor (its leave routine) ran out of time and is still under way. */
+export const stillLeaving = (editor: object | null | undefined) => Boolean(editor && unfinished.get(editor))
+
+/**
+ * Whether nobody knows how the last save ends, so the question must not call the changes unsaved. The one place that
+ * decides it. `answer` is what `askEditorToLeave` said, `undefined` where the editor was not asked. A reason the editor
+ * gave settles it; without one an attempt that is still under way does, and how its save stands: asked of the editor
+ * itself where it can say, since `status` is only what was drawn last and a save refused just now is still "saving" there.
+ */
+export function saveUnknown(editor: object | null | undefined, answer: unknown, status: Status): boolean {
+  if (answer === "late") return true
+  const said = answer as { state?: unknown; reason?: unknown } | null | undefined
+  if (said?.state === "unsaved") return said.reason === "save-unconfirmed"
+  const phase = (editor as NativeLeave<unknown> | null | undefined)?.savePhase?.() ?? status?.phase
+  return stillLeaving(editor) || phase === "saving" || phase === "uncertain"
+}
+
 const wait = (ms: number) => new Promise<"late">(resolve => setTimeout(() => resolve("late"), ms))
 
 /**
  * Runs the editor's leave routine, which reads the document out of the editor itself and saves what is new. Resolves
- * its answer; `null` when it failed or did not answer in time, so the person has to be asked; and "kept" when the
+ * its answer; `null` when it failed and "late" when it did not answer in time (what it sent may still be saved), so
+ * the person has to be asked; and "kept" when the
  * routine confirmed that nothing can be lost any more, and only giving back the edit access takes longer.
  *
  * A routine that is no longer waited for is told so (`staying`): it must not save and lock the editor behind the back
  * of a person who chose to stay.
  *
+ * `editor` is what stands for the editor when `leave` is not its own leave routine. `dropped`: the person goes back to
+ * the document before the answer. The routine is told at once and nobody is asked: "late".
+ *
  * When the person may have to stay, the focus is back where it was before the routine took it.
  */
-export async function askEditorToLeave<T>(leave: (kept: () => void, staying: AbortSignal) => Promise<T> | undefined, status: () => Status, stays: (answer: T | undefined) => boolean): Promise<T | "kept" | null | undefined> {
+export async function askEditorToLeave<T>(leave: (kept: () => void, staying: AbortSignal) => Promise<T> | undefined, status: () => Status, stays: (answer: T | undefined) => boolean, editor: object | null = leave, dropped?: AbortSignal): Promise<T | "kept" | "late" | null | undefined> {
   const from = document.activeElement
   const back = () => { if (from instanceof HTMLElement && from.isConnected) from.focus({ preventScroll: true }) }
   if (!unsaved(status())) await wait(REPORT_MS)
   let kept = false
   const staying = new AbortController()
+  const giveUp = () => staying.abort()
+  if (dropped?.aborted) giveUp()
+  dropped?.addEventListener("abort", giveUp)
   const asked = (async () => leave(() => { kept = true }, staying.signal))().catch(() => null)
+  /** Nobody waits for the routine any more: until it ends, how its save ends is not known. */
+  const left = () => {
+    if (!editor) return
+    const count = (by: number) => unfinished.set(editor, (unfinished.get(editor) ?? 0) + by)
+    count(1)
+    void asked.then(() => count(-1))
+  }
   const changed = unsaved(status())
   let state: keyof typeof ANSWER_MS | "kept" | undefined, shown: string | number | undefined, said = "", total = 0
   // Counted from the last change of state: a save that begins has its own time.
   try {
     for (let waited = 0; ; waited += STEP_MS, total += STEP_MS) {
       const answer = await Promise.race([asked, wait(STEP_MS)])
+      if (dropped?.aborted) { left(); return "late" }
       if (answer !== "late") {
         if (answer === null || stays(answer as T | undefined)) back()
         return answer as T | null | undefined
@@ -67,11 +101,13 @@ export async function askEditorToLeave<T>(leave: (kept: () => void, staying: Abo
       const next = kept ? "kept" : status()?.retiring ? "retiring" : status()?.phase === "saving" ? "saving" : "reading"
       if (next !== state) { state = next; waited = 0 }
       if (next === "kept") { if (waited >= KEPT_MS) return "kept"; continue }
-      if (waited >= ANSWER_MS[next]) { staying.abort(); back(); return null }
+      if (waited >= ANSWER_MS[next]) {
+        left(); staying.abort(); back(); return "late"
+      }
       const says = NOTICE[changed || unsaved(status()) ? "saving" : "reading"]
       if (total >= NOTICE_MS[changed ? "changed" : "unchanged"] && says !== said) { said = says; shown = toast.loading(says, shown === undefined ? undefined : { id: shown }) }
     }
-  } finally { if (shown !== undefined) toast.dismiss(shown) }
+  } finally { dropped?.removeEventListener("abort", giveUp); if (shown !== undefined) toast.dismiss(shown) }
 }
 
 /** How long the editor may take to give the edit access back before the keyboard stays where it is. */

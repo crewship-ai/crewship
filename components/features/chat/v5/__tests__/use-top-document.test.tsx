@@ -81,6 +81,17 @@ it("forgets a waiting file after a minute, and when the same file is asked for a
   expect(shown()).toBeNull()
 })
 
+it("waits as long as it takes for a document that is saving to close", () => {
+  vi.useFakeTimers()
+  render(<Host />)
+  show("a.xlsx")
+  act(() => api.leaving(true))
+  show("b.docx")
+  vi.advanceTimersByTime(300_000)
+  fireEvent.click(screen.getByRole("button"))
+  expect(shown()).toBe("b.docx")
+})
+
 it("shows nothing of one chat in another, and leaves a tab that cannot show a document", () => {
   const { rerender } = render(<Host />)
   act(() => useDrawerStore.getState().setActiveTab("work" as never))

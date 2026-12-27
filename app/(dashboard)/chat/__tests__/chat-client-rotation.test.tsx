@@ -53,8 +53,18 @@ function SavingField({ onStatus }: { onStatus: (status: NativeCraftHostStatus) =
 }
 vi.mock("@/hooks/use-pages", async original => ({ ...await original<typeof import("@/hooks/use-pages")>(), usePage: () => ({ page: undefined }) }))
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({
-  ArtifactNativeEditor: ({ onStatus, prepareLeaveRef }: { onStatus: (status: NativeCraftHostStatus) => void; prepareLeaveRef: { current: null | (() => Promise<boolean>) } }) => {
-    useEffect(() => { prepareLeaveRef.current = async () => nativeLeaveCloses(await saving.leave!() as NativeLeaveOutcome) }, [prepareLeaveRef])
+  ArtifactNativeEditor: ({ onStatus, prepareLeaveRef }: { onStatus: (status: NativeCraftHostStatus) => void; prepareLeaveRef: { current: null | NativeLeave<boolean> } }) => {
+    // As the real host: the panel gets only yes or no, the editor knows how its save ended, and the status comes after.
+    useEffect(() => {
+      let phase: string | undefined
+      const report = (next: string) => { phase = next; onStatus({ ready: true, editing: true, dirty: true, phase } as NativeCraftHostStatus) }
+      prepareLeaveRef.current = Object.assign(async () => {
+        report("saving")
+        const outcome = await saving.leave!().catch(() => ({ state: "unsaved", reason: "local-only" })) as NativeLeaveOutcome
+        if (outcome.state === "unsaved") report(outcome.reason === "save-unconfirmed" ? "uncertain" : "draft")
+        return nativeLeaveCloses(outcome)
+      }, { savePhase: () => phase })
+    }, [prepareLeaveRef]) // eslint-disable-line react-hooks/exhaustive-deps -- the panel's sink stays the same
     return <SavingField onStatus={onStatus} />
   },
 }))
@@ -78,7 +88,7 @@ import { V5ChatPanelRegion } from "@/components/features/chat/v5/panel/chat-pane
 import { useV5PanelMemory } from "@/components/features/chat/v5/panel/panel-store"
 import { DocumentLeaveGuard, type LeaveRoutine } from "@/components/features/pages/document-leave-guard"
 import { SheetSidePanel } from "@/components/features/chat/artifact-context/sheet/sheet-side-panel"
-import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
+import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
 import { ConfirmHost } from "@/components/ui/confirm-host"
 import { registerNavigationGuard } from "@/hooks/use-navigation-guard"
 import { useDrawerStore } from "@/stores/drawer-store"
@@ -287,11 +297,28 @@ describe("leaving a narrow conversation with a document open", () => {
         expect(screen.queryByText(QUESTION)).toBeNull()
       })
 
+      it("a save confirmed only after the question was never called unsaved, and the next press just goes", async () => {
+        let outcome: unknown = { state: "unsaved", reason: "save-unconfirmed" }
+        const { field } = await openNarrow(app, widths, async () => outcome, "one more word")
+        press(back)
+        expect(await screen.findByRole("button", { name: "Leave anyway" })).toBeInTheDocument()
+        expect(screen.queryByRole("button", { name: "Leave without saving" })).toBeNull()
+        outcome = { state: "released" }
+        fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
+        await waitFor(() => expect(screen.queryByText(QUESTION)).toBeNull())
+        expect(screen.getByLabelText("Document")).toBe(field)
+        expect(life).toMatchObject({ mounts: 1, unmounts: 0 })
+        press(back)
+        await waitFor(() => expect(list()).toBeInTheDocument())
+        expect(screen.queryByText(QUESTION)).toBeNull()
+      })
+
       it.each([
-        ["is refused", async () => ({ state: "unsaved", reason: "save-refused" })],
-        ["is not confirmed", async () => ({ state: "unsaved", reason: "save-unconfirmed" })],
-        ["fails", async () => { throw new Error("offline") }],
-      ])("asks once when the save %s, and Keep editing leaves the text in place", async (_, leave) => {
+        ["is refused", "Leave without saving", async () => ({ state: "unsaved", reason: "save-refused" })],
+        // It may still finish, so it is not called unsaved.
+        ["is not confirmed", "Leave anyway", async () => ({ state: "unsaved", reason: "save-unconfirmed" })],
+        ["fails", "Leave without saving", async () => { throw new Error("offline") }],
+      ] as const)("asks once when the save %s, and Keep editing leaves the text in place", async (_, leaveLabel, leave) => {
         const { field, frame } = await openNarrow(app, widths, leave, "one more word")
         press(back)
         press(back)
@@ -311,7 +338,7 @@ describe("leaving a narrow conversation with a document open", () => {
 
         // The answer was about that press only: the next one asks again, and leaves on a clear yes.
         press(back)
-        fireEvent.click(await screen.findByRole("button", { name: "Leave without saving" }))
+        fireEvent.click(await screen.findByRole("button", { name: leaveLabel }))
         await waitFor(() => expect(list()).toBeInTheDocument())
         await waitFor(() => expect(life.unmounts).toBe(1))
       })

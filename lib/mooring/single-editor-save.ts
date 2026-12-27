@@ -53,6 +53,11 @@ export const MAX_UNCOPIED_MS = 5000, SLOWER_MAX_UNCOPIED_MS = 10_000
  * takes at most one twentieth of the time somebody types. */
 export const SLOW_MAX_UNCOPIED_MS = 30_000
 const SLOW_EXPORT_SHARE = 20
+/** A small Word document typed in without a pause: its first copy is due this long after the first change that has none.
+ * The next ones aim at the same twentieth of the time. These copies only add to those due by the limits above and never
+ * put one of them off, however slow the export. This is when a copy starts: the export and the write to this browser
+ * come on top. */
+export const WORD_COPY_MS = 1000
 /** An editor that gives out copies beside its saves: the first change is copied after this, and a small workbook
  * again while typing goes on, as long as exporting takes no more than one part in COPY_SHARE of the time. */
 export const COPY_MS = 250
@@ -190,6 +195,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   options = { ...options }
   if (![options.workspaceId, options.pageId].every(value => typeof value === "string" && value.length > 0 && value.length <= 256 && !value.includes("\0")) || !validNativeDraft({ ...options, editorRevision: "initial", bytes: new Uint8Array() })) throw new Error("invalid_native_session")
   const workbook = options.format !== undefined
+  const word = options.applicationId === "wordcraft"
   if (workbook ? options.applicationId !== "gridcraft" || !validWorkbookFormat(options.format) : typeof options.engine.validate !== "function") throw new Error("invalid_native_session")
   const idleMs = options.idleMs ?? 300, timeoutMs = options.timeoutMs ?? 10_000
   // A realtime save can import several workbooks to prove and apply a merge, and a large single-editor
@@ -247,8 +253,17 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // The editor moved on to a merged version with work still unsaved. A copy made on the version before
   // lacks the other author's change: it does not count as kept until one on the merged version replaces it.
   let copyOutdated = false
-  // How long the last export took, and when the first change without a copy was made (or its copy last tried).
-  let exportMs: number | undefined, uncopiedSince = 0
+  // How long the last finished exports took, oldest first, and what a copy given up since then had taken by that time.
+  let exportTimes: number[] = [], givenUpMs = 0
+  // No copy of its own accord starts before this: a long export is followed by a moment for the typing it held up.
+  // `putOff`: the copy that was due meanwhile starts right after it. It counts for the `uncopiedSince` it names.
+  let restUntil = 0, putOff: number | undefined
+  // When the first change without a copy was made (or its copy last tried).
+  let uncopiedSince = 0
+  // When a copy was due by the usual limit at the time a sooner one was made: it stays due then.
+  let usualDue: number | undefined
+  // The size of the document as last exported: it can grow large after it was opened small, and export quickly once.
+  let documentBytes = options.loaded?.bytes.byteLength
   // The last capture handed to the journal, written, refused or still waiting for either, and how many edits it held.
   let capturedRevision: string | undefined, capturedEdits = 0
   let copyRefused: "full" | "failed" | undefined, refusedReported: typeof copyRefused
@@ -321,14 +336,36 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     ? !pending?.waitingForWorker && Boolean(pending || unconfirmed || blocked === "merge_adoption" || blocked === "head_range_conflict")
     : Boolean(pending || unconfirmed || blocked && blocked !== "storage"))
   const needsCopy = () => active && writable && !held && !replaying && dirty && (keptEdits < edits || copyOutdated || !waiting && (row?.draft.incomplete === true || proofDue && copies()))
+  function exportTook(ms: number) {
+    exportTimes = [...exportTimes, ms].slice(word ? -3 : -1)
+    givenUpMs = 0
+    if (word && ms > SLOW_EXPORT_MS) restUntil = Date.now() + COPY_MS
+  }
+  /** What an export takes, for the pace of the copies. A Sheet goes by its last one. A busy computer can make a single
+   * export of a Word document take many times as long as the ones around it, so Word goes by the median of the last
+   * three (the shorter of two). `doubt`: a slow one is among them and proves no slow document yet. That is no reason
+   * to hurry either: until it is out of the three, the copies keep a middle pace. */
+  function exportCost(): { ms?: number; doubt?: true } {
+    if (!exportTimes.length) return givenUpMs ? { ms: givenUpMs } : {}
+    const sorted = [...exportTimes].sort((a, b) => a - b), usual = sorted[(sorted.length - 1) >> 1]!
+    if (word && givenUpMs <= SLOW_EXPORT_MS && sorted.at(-1)! > SLOW_EXPORT_MS) {
+      if (usual <= SLOW_EXPORT_MS) return { ms: Math.max(usual, givenUpMs), doubt: true }
+      // The only one so far. A small document opened on a busy computer is measured again soon.
+      if (exportTimes.length === 1 && smallDocument()) return { ms: SLOW_EXPORT_MS, doubt: true }
+    }
+    return { ms: Math.max(usual, givenUpMs) }
+  }
+  const smallDocument = () => documentBytes !== undefined && documentBytes < QUICK_DOCUMENT_BYTES
   function exportPace(): "quick" | "slower" | "slow" {
-    if (exportMs !== undefined) return exportMs <= QUICK_EXPORT_MS ? "quick" : exportMs <= SLOW_EXPORT_MS ? "slower" : "slow"
+    const { ms } = exportCost()
+    if (ms !== undefined) return ms <= QUICK_EXPORT_MS ? "quick" : ms <= SLOW_EXPORT_MS ? "slower" : "slow"
     const bytes = options.loaded?.bytes.byteLength
     return bytes === undefined ? "slower" : bytes < QUICK_DOCUMENT_BYTES ? "quick" : bytes <= LARGE_DOCUMENT_BYTES ? "slower" : "slow"
   }
   // An edit is written to the journal shortly after it, so a closed, crashed or reloaded page still
   // offers it. Only a capture: nothing is sent from here.
   function keepSoon(delay?: number) {
+    const urgent = delay !== undefined
     stopCopyTimers()
     if (!needsCopy()) return
     const pace = exportPace()
@@ -338,37 +375,61 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         if (!needsCopy()) return
         // Saving stopped working, or an export meanwhile took longer than the ones before.
         if (!copies() && noSaveSoon() || uncopiedLeft() > 0) { keepSoon(); return }
-        uncopiedSince = Date.now()
+        copyDue(false)
         copyAside()
       }, uncopiedLeft())
       return
     }
+    let early = false
     if (delay === undefined) {
       delay = options.localCaptureMs ?? (copies() ? COPY_MS : LOCAL_CAPTURE_MS)
-      if (pace === "slower" && !noSaveSoon()) delay = Math.max(delay, SLOWER_CAPTURE_MS)
+      if ((pace === "slower" || exportCost().doubt) && !noSaveSoon()) delay = Math.max(delay, SLOWER_CAPTURE_MS)
       // Every change puts the copy off, so typing without a pause needs a limit.
-      delay = Math.min(delay, uncopiedLeft())
+      const left = uncopiedLeft()
+      early = left < delay
+      delay = Math.min(delay, left)
     }
     localTimer = setTimeout(() => {
       localTimer = undefined
       if (!needsCopy()) return
       if ((copies() || !noSaveSoon()) && exportPace() === "slow") { keepSoon(); return }
-      // Counted from this try: storage that refuses is not asked again at every key.
-      uncopiedSince = Date.now()
+      // This timer may be older than the long export that ended a moment ago.
+      if (!urgent && resting()) { keepSoon(); return }
+      copyDue(early)
       if (noSaveSoon() && !copies()) void save(undefined, undefined, false, true).catch(() => {})
-      else copyAside()
+      else copyAside(urgent)
     }, delay)
   }
+  function resting(): boolean {
+    if (Date.now() >= restUntil) return false
+    putOff = uncopiedSince
+    return true
+  }
   function stopCopyTimers() { clearTimeout(localTimer); clearTimeout(slowTimer); localTimer = slowTimer = undefined }
+  /** A copy starts, or its try. `early`: because of a limit, not of a pause. */
+  function copyDue(early: boolean) {
+    const now = Date.now(), usual = usualDue ?? uncopiedSince + usualLimit()
+    // One still being made lacks what was typed since: the usual one then follows it at once.
+    usualDue = early && (now < usual || copying) ? usual : undefined
+    // Counted from this try: storage that refuses is not asked again at every key.
+    uncopiedSince = now; putOff = undefined
+  }
+  function usualLimit(): number {
+    const pace = exportPace(), exportMs = exportCost().ms
+    return pace === "quick" ? copies() ? Math.max(COPY_MS, (exportMs ?? 0) * COPY_SHARE) : MAX_UNCOPIED_MS : pace === "slower" ? SLOWER_MAX_UNCOPIED_MS : Math.max(SLOW_MAX_UNCOPIED_MS, (exportMs ?? 0) * SLOW_EXPORT_SHARE)
+  }
   /** How long the first change without a copy may still wait for one. */
   function uncopiedLeft(): number {
-    const pace = exportPace()
-    const limit = pace === "quick" ? copies() ? Math.max(COPY_MS, (exportMs ?? 0) * COPY_SHARE) : MAX_UNCOPIED_MS : pace === "slower" ? SLOWER_MAX_UNCOPIED_MS : Math.max(SLOW_MAX_UNCOPIED_MS, (exportMs ?? 0) * SLOW_EXPORT_SHARE)
-    return Math.max(0, uncopiedSince + limit - Date.now())
+    if (putOff !== undefined && putOff === uncopiedSince) return Math.max(0, restUntil - Date.now())
+    const usual = usualLimit(), { ms: exportMs, doubt } = exportCost()
+    const smallWord = word && exportPace() !== "slow" && smallDocument()
+    const limit = smallWord ? Math.min(usual, Math.max(doubt ? MAX_UNCOPIED_MS : WORD_COPY_MS, (exportMs ?? 0) * SLOW_EXPORT_SHARE)) : usual
+    return Math.max(0, Math.max(Math.min(uncopiedSince + limit, usualDue ?? Infinity), restUntil) - Date.now())
   }
   // The copy made while saving works. It leaves the autosave, its timer and the shown state alone; when it
   // fails, the change only does not count as kept, and the save that follows reports what is wrong.
-  function copyAside() {
+  // `urgent`: it waits for nothing. Any other copy, queued behind a long export, leaves a moment after that one.
+  function copyAside(urgent = false) {
     if (copying) { copyAgain = true; return }
     // Numbered when queued, as every capture: the journal keeps the newest. A copy the editor makes beside a save
     // that waits is numbered when it answers, as that save is: the later answer holds more.
@@ -379,14 +440,16 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     const giveBack = () => { const id = captureId; captureId = undefined; discardCapture(id) }
     async function copy() {
       if (dropped || !needsCopy()) return
+      if (!urgent && resting()) { copyAgain = true; return }
       const epoch = edits, rebasesAsked = rebases, asked = started = Date.now(), from = captureFrom(asked)
       // An export the editor refuses in the end took its time as well.
       // Once dropped it was counted already, and later exports were timed since.
-      const snapshot: Awaited<ReturnType<typeof options.engine.snapshot>> & { complete?: boolean } = await (beside ? options.engine.copy!(lifetime.signal) : options.engine.snapshot(lifetime.signal)).finally(() => { if (!dropped) exportMs = Date.now() - asked })
+      const snapshot: Awaited<ReturnType<typeof options.engine.snapshot>> & { complete?: boolean } = await (beside ? options.engine.copy!(lifetime.signal) : options.engine.snapshot(lifetime.signal)).finally(() => { if (!dropped) exportTook(Date.now() - asked) })
       if (beside) sequence = ++nextPreparation
       answered(from, beside && snapshot.complete === true)
       captureId = snapshot.captureId
       if (dropped) { giveBack(); return }
+      documentBytes = snapshot.bytes.byteLength
       // Another author's change is going into the editor, or did meanwhile: what follows it copies again.
       if (!active || !writable || replaying || rebasesAsked !== rebases || !beforeHeldInput(snapshot.revision)) return
       const holds = heldInput() && hasWorkBeforeHold(snapshot.revision) ? heldAt : epoch
@@ -404,7 +467,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     // The export itself is not cancelled: the editor answers it later, and that answer is only given back.
     dropCopy = () => {
       dropped = true
-      if (started !== undefined) exportMs = Math.max(exportMs ?? 0, Date.now() - started)
+      if (started !== undefined) givenUpMs = Math.max(givenUpMs, Date.now() - started)
       giveBack(); end()
     }
     const made = () => Promise.race([copy().catch(reportKept), gone])
@@ -908,9 +971,10 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         const started = Date.now(), from = captureFrom(started)
         const snapshot = await timed("exportMs", () => options.engine.snapshot(lifetime.signal, requestId)).finally(() => {
           // Waiting for typed input is no measure of the export, and copies made meanwhile hold less than this.
-          if (!copies()) { exportMs = Date.now() - started; return }
+          if (!copies()) { exportTook(Date.now() - started); return }
           sequence = ++nextPreparation
         })
+        documentBytes = snapshot.bytes.byteLength
         captureId = snapshot.captureId
         // An editor that counts typed input answers a save only once all of it is in.
         answered(from, copies())
@@ -1266,7 +1330,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         return false
       }
       const copied = keptEdits >= edits
-      if (copied) uncopiedSince = Date.now()
+      if (copied) { uncopiedSince = Date.now(); if (usualDue !== undefined && usualDue <= uncopiedSince) usualDue = undefined }
       edits++; dirty = true; outdated()
       if (writable && (blocked === "server_timeout" || blocked === "too_many_ranges" || blocked === "head_range_conflict" || blocked === "merge_adoption")) emit("draft", blocked)
       else if (writable && pending && lastState.reason === "slow_server" && !pending.waitingForWorker) emit("saving", "slow_server")
@@ -1312,7 +1376,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     captureNow(): Promise<void> {
       if (!copies()) return active && writable && dirty && !held ? save(undefined, undefined, false, true).catch(() => {}) : Promise.resolve()
       // Asked for in this turn, and no timer decides what follows: a page being hidden may not get another.
-      const once = () => { if (!copying && needsCopy()) { stopCopyTimers(); uncopiedSince = Date.now(); copyAside() } return copying ?? Promise.resolve() }
+      const once = () => { if (!copying && needsCopy()) { stopCopyTimers(); uncopiedSince = Date.now(); copyAside(true) } return copying ?? Promise.resolve() }
       return copying ? copying.then(once) : once()
     },
     /** All of the work, typed input included: for whoever takes the editor away next. */

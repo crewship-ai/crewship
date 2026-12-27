@@ -1709,6 +1709,16 @@ describe('saving a workbook file',()=>{
     expect(sent.filter(m=>m.type==='gridcraft:copy-request')).toHaveLength(before+1)
    }finally{state.mockRestore()}
   })
+  it('ends its session when the page closes with a change that is kept in this browser and not saved yet',async()=>{
+   countsTyped=true;await editing()
+   const endOnExit=vi.fn(()=>true),releaseOnExit=vi.fn(()=>true);Object.assign(client,{endOnExit,releaseOnExit})
+   await change();await settle(2_000)
+   expect((await persisted()).length).toBeGreaterThan(0)
+   expect(client.save).not.toHaveBeenCalled()
+   act(()=>{window.dispatchEvent(Object.assign(new Event('pagehide'),{persisted:false}))})
+   expect(endOnExit).toHaveBeenCalledOnce()
+   expect(releaseOnExit).not.toHaveBeenCalled()
+  })
   const unwritten=async(text:string)=>act(async()=>{wires.at(-1)!.onmessage?.({data:{type:'gridcraft:unwritten',document:'doc',text}})})
   it('gives back typed text that a lock kept out of the Sheet, until it is copied',async()=>{
    const writeText=vi.fn().mockResolvedValue(undefined);Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}})

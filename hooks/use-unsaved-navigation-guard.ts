@@ -21,8 +21,12 @@ function splitQuestion(message: string): { title: string; description?: string }
  * person chooses Leave. Without the shell (a standalone root, a unit test) it
  * falls back to the browser's confirm(). Reload and closing the tab keep the
  * browser's own prompt — a page cannot replace that one.
+ *
+ * `done`: set once the editor has agreed to close. It is still registered until React takes it away, and what opens in
+ * its place at that moment must not be refused by it, nor ask an editor that is going away. `closer`: see
+ * `DocumentCloser`.
  */
-export function useUnsavedNavigationGuard(enabled: boolean, message: string, prepareLeave?: () => Promise<boolean>) {
+export function useUnsavedNavigationGuard(enabled: boolean, message: string, prepareLeave?: () => Promise<boolean>, { done, closer }: { done?: { readonly current: boolean }; closer?: object | null } = {}) {
   // A traversal repeated after Leave must not be asked about again.
   const passNextTraversal = useRef(false)
   const preparing = useRef(false)
@@ -32,6 +36,7 @@ export function useUnsavedNavigationGuard(enabled: boolean, message: string, pre
 
   const ask = useCallback(
     (retry: () => void): boolean => {
+      if (done?.current) return true
       if (prepareLeave) {
         if (prepared.current) return true
         if (preparing.current) return false
@@ -62,9 +67,9 @@ export function useUnsavedNavigationGuard(enabled: boolean, message: string, pre
       })
       return false
     },
-    [message, prepareLeave, editor, question],
+    [message, prepareLeave, editor, question, done],
   )
-  useNavigationGuard(ask, enabled)
+  useNavigationGuard(ask, enabled, closer)
 
   useLayoutEffect(() => {
     if (!enabled) return

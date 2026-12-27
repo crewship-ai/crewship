@@ -50,6 +50,12 @@ time; everyone else with access reads.
   opening.
   An agent holder is
   `agent:<agent-id>` with the session `native-agent:<run-id>`.
+- A page that closes with unsaved work sends `sessions/end`. It ends that one
+  session, its stream and its renewals, but does not release the lease. The same
+  person's next window sees `holder.ended: true` and may take the lease at once,
+  at the next generation; everybody else waits for it to lapse. It is refused
+  while a write of the session runs, and a repeated or late signal is refused
+  because its session no longer exists.
 - **Generation.** A positive 64-bit integer, sent and returned as a canonical
   decimal **string** (`"1"`, never `1`, `"01"` or `"+1"`). It is the fencing
   token for every write.

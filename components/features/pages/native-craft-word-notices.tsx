@@ -10,10 +10,14 @@ export function HandoverBar({ name, kind = "agent", pending, onHandOver, onKeepE
   const Icon = kind === "agent" ? Bot : UserRound
   return (
     <div role="alert" data-craft-banner="handover" className="flex flex-wrap items-center gap-2 border-y px-3 py-1.5 text-sm">
-      <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 flex-1"><b>{WORD_HANDOVER.wants(name)}</b><small className="block text-muted-foreground">{kind === "agent" ? WORD_HANDOVER.detail : WORD_HANDOVER.detailHuman}</small></span>
-      <Button size="sm" disabled={pending} onClick={onHandOver}>{WORD_HANDOVER.handOver}</Button>
-      <Button size="sm" variant="outline" disabled={pending} onClick={onKeepEditing}>{WORD_HANDOVER.keepEditing}</Button>
+      <div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-2">
+        <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1"><b>{WORD_HANDOVER.wants(name)}</b><small className="block text-muted-foreground">{kind === "agent" ? WORD_HANDOVER.detail : WORD_HANDOVER.detailHuman}</small></span>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" disabled={pending} onClick={onHandOver}>{WORD_HANDOVER.handOver}</Button>
+        <Button size="sm" variant="outline" disabled={pending} onClick={onKeepEditing}>{WORD_HANDOVER.keepEditing}</Button>
+      </div>
     </div>
   )
 }

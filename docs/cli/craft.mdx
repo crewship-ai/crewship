@@ -165,6 +165,7 @@ refusal bodies can describe a private runtime, but exit with the same codes.
 | `request-handoff` | `POST /api/v1/pages/{slug}/craft/lease/request-handoff` |
 | `handoff` | `POST /api/v1/pages/{slug}/craft/lease/handoff` |
 | `reauthorize` | `POST /api/v1/pages/{slug}/craft/sessions/reauthorize` |
+| `end-session` | `POST /api/v1/pages/{slug}/craft/sessions/end`; ends this connection and its session without releasing the lease, so you can take it from a new `connect` at once. To let others edit, use `release` |
 | `watch` | `GET /api/v1/pages/{slug}/craft/events` |
 | `read` | `GET /api/v1/pages/{slug}/craft/document` |
 | `undo` | `POST /api/v1/pages/{slug}/craft/document/undo` |

@@ -21,6 +21,7 @@ func TestCraftCLIWritePathsAreLeaseClassified(t *testing.T) {
 		"/craft/lease/release": "generation", "/craft/lease/request-handoff": "exempt",
 		"/craft/lease/handoff": "generation", "/craft/sessions": "exempt",
 		"/craft/sessions/reauthorize": "exempt", "/craft/initialize": "exempt",
+		"/craft/sessions/end":              "exempt", // Ends the caller's own session; no lease or document change.
 		"/craft/document/calculation":      "exempt",
 		"/craft/document/undo":             "generation",
 		"/craft/document/migrate-workbook": "exempt", // Conversion checks Edit and the legacy source on the server.

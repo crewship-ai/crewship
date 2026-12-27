@@ -1,5 +1,5 @@
-// The strip above the document that offers a kept copy or an agent's proposal, as the host renders it, laid out by a
-// real browser with the app's stylesheet. Beside the chat it is about 370 px wide.
+// The strips above the document that offer a kept copy or an agent's proposal, or say who asks to edit, laid out by a
+// real browser with the app's stylesheet. Beside the chat they are about 370 px wide, on a phone 390 px.
 import {existsSync,readFileSync} from "node:fs"
 import {webcrypto} from "node:crypto"
 import {chromium} from "@playwright/test"
@@ -8,6 +8,7 @@ import tailwindcss from "@tailwindcss/postcss"
 import {cleanup,render,screen} from "@testing-library/react"
 import {afterEach,beforeEach,expect,it,vi} from "vitest"
 import {NativeCraftEditorHost} from "../native-craft-editor-host"
+import {HandoverBar,WordImportDroppedNotice} from "../native-craft-word-notices"
 import {SheetConflictNotice} from "../sheet-conflict-compare"
 
 const m=vi.hoisted(()=>({client:vi.fn(),peek:vi.fn()}))
@@ -40,34 +41,43 @@ beforeEach(()=>{
 afterEach(()=>{cleanup();vi.unstubAllGlobals()})
 
 it.skipIf(!existsSync(chromium.executablePath()))("keeps the text of each offer readable in a narrow panel, with its buttons below",async()=>{
- render(<><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/><SheetConflictNotice agentName="Alex" cells="Data!B2" onCompare={()=>{}} onDownload={()=>{}}/></>)
+ render(<><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/><SheetConflictNotice agentName="Alex" cells="Data!B2" onCompare={()=>{}} onDownload={()=>{}}/>
+  <div data-testid="notices">
+   <HandoverBar name="Dana Example" kind="human" pending={false} onHandOver={()=>{}} onKeepEditing={()=>{}}/>
+   <HandoverBar name="Riley" pending={false} onHandOver={()=>{}} onKeepEditing={()=>{}}/>
+   <WordImportDroppedNotice dropped={[{part:"word/document.xml",namespaces:["urn:example"]}]}/>
+  </div></>)
  const copy=await screen.findByRole("button",{name:"Restore my changes"})
  await screen.findByRole("group",{name:"Proposal by Alex"})
  // The conflict of a Sheet stands in the same strip.
  const strip=copy.closest("[data-craft-banner]")!
  strip.append(screen.getByTestId("sheet-agent-conflict").cloneNode(true))
+ // These are strips of their own, each measured whole.
+ const notices=screen.getByTestId("notices")
+ for(const notice of notices.children)notice.removeAttribute("data-craft-banner")
+ notices.setAttribute("data-craft-banner","")
  const {css}=await postcss([tailwindcss()]).process(readFileSync("app/globals.css","utf8"),{from:"app/globals.css"})
  const browser=await chromium.launch()
  try{
-  for(const touch of [false,true])for(const width of [320,370,700]){
+  for(const touch of [false,true])for(const width of [320,370,390,700]){
    const page=await browser.newPage({viewport:{width,height:900},hasTouch:touch,isMobile:touch})
-   await page.setContent(`<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width"><style>${css}</style></head><body>${strip.outerHTML}</body></html>`)
+   await page.setContent(`<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width"><style>${css}</style></head><body>${strip.outerHTML}${notices.outerHTML}</body></html>`)
    const rows=await page.locator("[data-craft-banner] > *").evaluateAll(all=>all.map(row=>{
     const text=[...row.querySelectorAll("span")].find(e=>e.textContent!.trim())!,icon=row.querySelector("svg"),box=(e:Element)=>e.getBoundingClientRect()
     const buttons=[...row.querySelectorAll("button")].map(box),inner=box(row).width-parseFloat(getComputedStyle(row).paddingLeft)*2
     return {says:text.textContent!.slice(0,24),height:box(row).height,text:box(text).width,inner,icon:icon?box(icon).bottom-box(text).top:0,
      buttons:buttons.map(b=>b.height),lines:new Set(buttons.map(b=>Math.round(b.top))).size,together:buttons.reduce((sum,b)=>sum+b.width+8,-8)<=inner,sideways:row.scrollWidth>row.clientWidth}
    }))
-   expect(rows).toHaveLength(4)
+   expect(rows).toHaveLength(7)
    for(const row of rows){
     const where=`${row.says}, ${width} px${touch?", touch":""}`
     // 16rem with the icon and its gap; all of the panel where that is less.
     expect(row.text,where).toBeGreaterThanOrEqual(Math.min(row.inner,256)-24)
     expect(row.sideways,where).toBe(false)
     expect(row.icon,`${where}: the icon stands at the first line`).toBeLessThanOrEqual(22)
-    if(row.together)expect(row.lines,`${where}: buttons in one line`).toBe(1)
+    if(row.together&&row.buttons.length)expect(row.lines,`${where}: buttons in one line`).toBe(1)
     if(touch)for(const height of row.buttons)expect(height,where).toBeGreaterThanOrEqual(44)
-    else if(width===370)expect(row.height,where).toBeLessThanOrEqual(200)
+    else if(width===370||width===390)expect(row.height,where).toBeLessThanOrEqual(200)
    }
    await page.close()
   }

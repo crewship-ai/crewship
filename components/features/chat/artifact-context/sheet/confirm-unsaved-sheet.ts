@@ -1,23 +1,47 @@
 import { askConfirm, confirmHostMounted } from "@/components/ui/confirm-host"
+import { shortFileName } from "@/lib/short-file-name"
 import { keptVersionText, type VersionHistoryState } from "@/lib/mooring/version-history-text"
+
+export interface SheetNames {
+  /** The Sheet that is left. */
+  leaves?: string
+  /** The Sheet that opens in its place; null when it has no name yet, undefined when none does. */
+  opens?: string | null
+  /** What lies over it without replacing it. */
+  over?: string
+}
+
+function named({ leaves, opens, over }: SheetNames, unconfirmed: boolean) {
+  const left = shortFileName(leaves), next = shortFileName(opens)
+  // Compared as they are shown: two long names may differ only where they are cut.
+  const same = Boolean(left) && (left === next || left === shortFileName(over))
+  const which = left && !same ? "" : ` This warning is about ${unconfirmed ? "" : "unsaved "}changes in the previous Sheet.`
+  const instead = opens === undefined ? "" : next && !same ? ` “${next}” opens instead.` : " The Sheet you’re opening will replace it."
+  return { title: left && !same ? `Leave “${left}”?` : "Leave the previous Sheet?", about: which + instead }
+}
 
 /**
  * Where a question takes a `signal`, it is withdrawn, as a no, when that aborts: its editor is gone.
  *
- * `unconfirmed`: the server has not confirmed the last changes, and the editor may hold them as a draft in this browser.
+ * `unconfirmed`: a save was sent or may have been, and nobody knows yet how it ended: it is not called unsaved.
+ *
+ * `names`: for a Sheet that something else may cover just then, so the question says which one it means. When its name
+ * is not known, or what covers or replaces it is called the same, it is "the previous Sheet".
  *
  * Asks, in the app's own dialog, whether to leave a Sheet (or another Craft
  * document, named by `what`) that has changes not saved yet. Without the shell's confirmation host (a standalone root, a test)
  * the Sheet stays open: nothing is lost, and no native dialog is used.
  * Resolves true only on a clear yes.
  */
-export function confirmLeaveUnsavedSheet(what = "Sheet", unconfirmed = false): Promise<boolean> {
+export function confirmLeaveUnsavedSheet(what = "Sheet", unconfirmed = false, signal?: AbortSignal, names?: SheetNames): Promise<boolean> {
   if (confirmHostMounted()) {
+    const { title, about } = names ? named(names, unconfirmed) : { title: `Leave this ${what}?`, about: "" }
     return askConfirm({
-      title: `Leave this ${what}?`,
-      description: "It has changes that are not saved yet.",
-      consequences: [{ tone: "lost", text: unconfirmed ? "The server has not confirmed your last changes. If you leave now, they are at most a draft in this browser." : "Changes not saved yet are lost if you leave now." }],
-      confirmLabel: "Leave without saving",
+      title,
+      description: `${unconfirmed ? "We couldn't confirm the save. It may still finish." : "It has changes that are not saved yet."}${about}`,
+      consequences: [{ tone: "lost", text: unconfirmed ? "If you leave now, you may lose changes." : "Changes not saved yet are lost if you leave now." }],
+      signal,
+      confirmLabel: unconfirmed ? "Leave anyway" : "Leave without saving",
       cancelLabel: "Keep editing",
       destructive: true,
     })

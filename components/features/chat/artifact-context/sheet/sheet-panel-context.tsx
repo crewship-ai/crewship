@@ -22,6 +22,8 @@ export interface SheetPanelValue {
   open(pageId: string): void
   /** The agent changed this Sheet in the live turn; the pane opens once per Sheet and conversation, never again after it was closed. */
   noteChanged(pageId: string): void
+  /** Opened while the Sheet in the pane was still closing: it opens as soon as that has closed. */
+  openingPageId?: string | null
   /** The Sheet shown now, if any. */
   activePageId: string | null
   /** The Sheet the person edits beside this chat, if any. */

@@ -8,12 +8,12 @@ import { usePage } from "@/hooks/use-pages"
 import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
 import { useLongWait } from "@/components/features/artifacts-library/opening-surface"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
-import { askEditorToLeave, keepTyping, mayHoldWork, useLeaving } from "@/components/features/pages/ask-editor-to-leave"
+import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, useLeaving } from "@/components/features/pages/ask-editor-to-leave"
 import type { NativeLeave, NativeCraftHandBack, NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { editorFrameSupported } from "@/components/features/pages/workbook-editor-host"
 import { secureAddressMissing } from "@/lib/secure-address"
 import { artifactsItemHref } from "../artifacts-href"
-import { confirmLeaveUnsavedSheet, confirmShareUncalculated } from "./confirm-unsaved-sheet"
+import { confirmLeaveUnsavedSheet, confirmShareUncalculated, type SheetNames } from "./confirm-unsaved-sheet"
 import type { SheetChatFile } from "./sheet-panel-context"
 import { useCraftAgentActivity } from "@/lib/craft-agent-activity"
 import { announceChatAttachments } from "@/lib/crew-files/live-events"
@@ -56,7 +56,7 @@ function saveState(status: NativeCraftHostStatus | undefined): string {
  * something is unsaved. While the agent holds the lock the host shows the
  * Sheet read-only and says so; nothing here takes or releases a lock.
  */
-export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, onStayed, agentPending, opener, realtimeChatId, chatFile, agentName, agentRunning = false, navigate = href => window.location.assign(href) }: {
+export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, expanded, onExpandedChange, onClose, onClosing, onBack, opensNext = false, onCancelNext, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, onStayed, agentPending, opener, realtimeChatId, chatFile, agentName, agentRunning = false, navigate = href => window.location.assign(href), nameRef, coveredBy }: {
   realtimeChatId?: string
   /** The chat file this Sheet was opened from in Files (P2a): Share as artifact, and Files told of each save. */
   chatFile?: SheetChatFile
@@ -74,11 +74,23 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   expanded: boolean
   onExpandedChange: (expanded: boolean) => void
   onClose: () => void
+  /** Closing began (it saves first, which takes a while), or the person stayed after all. Not called when it closes. */
+  onClosing?: (closing: boolean) => void
+  /** Opens the Sheet this one took the place of; offered when this one can't be opened. */
+  onBack?: () => void
+  /** Something was opened while this Sheet closes, and takes its place once it is closed. */
+  opensNext?: boolean
+  /** Close pressed again meanwhile: what was to open next is off, the Sheet only closes. */
+  onCancelNext?: () => void
   /** Whether this Sheet may hold unsaved work, also while it can be typed in. Kept current for the chat, which asks before it replaces this Sheet with another. */
   dirtyRef?: MutableRefObject<boolean>
   /** Filled with the way to give the person's edit access back before a message lets the agent change the Sheet. */
   handBackRef?: MutableRefObject<(() => Promise<NativeCraftHandBack>) | null>
   prepareLeaveRef?: MutableRefObject<NativeLeave<boolean> | null>
+  /** What the header calls this Sheet, once that is known. Kept current for the chat. */
+  nameRef?: MutableRefObject<string | undefined>
+  /** The name of the document that lies over this Sheet. */
+  coveredBy?: string
   onStatus?: (status: NativeCraftHostStatus | undefined) => void
   /** Asked whether to leave the chat with unsaved changes, the person chose to stay: this Sheet has to be seen, also where it was hidden. */
   onStayed?: () => void
@@ -87,7 +99,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   /** What the person pressed to open this Sheet: the keyboard moves into the panel only while it is still there (never from where they type). */
   opener?: Element | null
 }) {
-  const { page } = usePage(workspaceId, `@${pageId}`)
+  const { page, accessDenied, refetch } = usePage(workspaceId, `@${pageId}`)
   const [status, setStatus] = useState<NativeCraftHostStatus>()
   const localPrepareLeaveRef = useRef<NativeLeave<boolean> | null>(null)
   const prepareLeaveRef = suppliedPrepareLeaveRef ?? localPrepareLeaveRef
@@ -97,24 +109,35 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   const latestStatus = useRef(status)
   latestStatus.current = status
   const askEditor = useCallback(async () => {
-    const left = await askEditorToLeave(prepareLeave, () => latestStatus.current, answer => !answer)
-    return left === "kept" || left === true
-  }, [prepareLeave])
+    const editor = prepareLeaveRef.current
+    const left = await askEditorToLeave(prepareLeave, () => latestStatus.current, answer => !answer, editor)
+    return { closes: left === "kept" || left === true, unconfirmed: saveUnknown(editor, left, latestStatus.current) }
+  }, [prepareLeave, prepareLeaveRef])
   const stayed = useRef(onStayed)
   stayed.current = onStayed
   // Leaving the chat with a change not saved yet saves it first and waits for the server; only when it can't
   // be saved is the person asked (Leave without saving or Keep editing), never left behind as a silent draft.
-  const [saveOrAsk, leaving] = useLeaving(useCallback(async () => ({ leaves: await askEditor(), ask: async () => {
-    const leaves = await confirmLeaveUnsavedSheet()
-    if (!leaves) { stayed.current?.(); keepTyping(prepareLeaveRef.current?.focusEditor) }
-    return leaves
-  } }), [askEditor, prepareLeaveRef]))
-  useUnsavedNavigationGuard(leaving || Boolean(status?.holderIsMe) || mayHoldWork(status), "", saveOrAsk)
+  const [saveOrAsk, leaving] = useLeaving(useCallback(async () => {
+    const { closes, unconfirmed } = await askEditor()
+    return { leaves: closes, ask: async () => {
+      const leaves = await confirmLeaveUnsavedSheet("Sheet", unconfirmed, undefined, unseenNames.current)
+      if (!leaves) { stayed.current?.(); keepTyping(prepareLeaveRef.current?.focusEditor) }
+      return leaves
+    } }
+  }, [askEditor, prepareLeaveRef]))
+  // It agreed to close: what waited opens in the same moment, before this panel and its guard are gone.
+  const closed = useRef(false)
+  useUnsavedNavigationGuard(leaving || Boolean(status?.holderIsMe) || mayHoldWork(status), "", saveOrAsk, { done: closed, closer: prepareLeaveRef })
   useEffect(() => { if (dirtyRef) dirtyRef.current = mayHoldWork(status) }, [dirtyRef, status])
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
   // P1b: while shown and open, this Sheet is the document beside the chat a message tells the agent about.
   // A chat file of this chat also names its attachment; the server maps either to the same document.
-  const title = chatFile?.filename || page?.name || "Sheet"
+  const name = chatFile?.filename || page?.name || undefined
+  const title = name || "Sheet"
+  // A question about this Sheet while it is not in sight says which one it means.
+  const unseenNames = useRef<SheetNames | undefined>(undefined)
+  unseenNames.current = hidden ? { leaves: name, over: coveredBy } : undefined
+  useEffect(() => { if (nameRef) nameRef.current = name }, [nameRef, name])
   useReportOpenDocument(realtimeChatId, hidden || !status?.ready ? null
     : { attachment_id: chatFile?.chatId === realtimeChatId ? chatFile?.attachmentId : undefined, page_id: pageId,
         version: versionNumber(status.version), format: "xlsx", view: status.editing ? "editing" : "viewing" }, title)
@@ -126,23 +149,34 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   // closes once the server confirmed it; a change that can't be saved asks first.
   const [closing, setClosing] = useState(false)
   const close = useCallback(async () => {
-    if (closing) return
-    const asks = mayHoldWork(status)
-    if (asks && prepareLeaveRef.current && (realtimeChatId || !status?.dirty)) {
-      setClosing(true)
-      let saved = false
-      try { saved = await askEditor() } finally { setClosing(false) }
-      if (saved) { onClose(); return }
-      if (!(await confirmLeaveUnsavedSheet())) { keepTyping(prepareLeaveRef.current?.focusEditor); return }
-    } else if (status?.dirty && !(await confirmLeaveUnsavedSheet())) { keepTyping(prepareLeaveRef.current?.focusEditor); return }
-    onClose()
-  }, [closing, status, onClose, askEditor, prepareLeaveRef, realtimeChatId])
+    if (closing) { onCancelNext?.(); return }
+    const asks = mayHoldWork(status) && Boolean(prepareLeaveRef.current) && Boolean(realtimeChatId || !status?.dirty)
+    if (asks || status?.dirty) {
+      onClosing?.(true)
+      let closes = false, unconfirmed = saveUnknown(prepareLeaveRef.current, undefined, status)
+      try {
+        if (asks) {
+          setClosing(true)
+          try { ({ closes, unconfirmed } = await askEditor()) } finally { setClosing(false) }
+        }
+        closes ||= await confirmLeaveUnsavedSheet("Sheet", unconfirmed, undefined, unseenNames.current)
+      } finally { if (!closes) onClosing?.(false) }
+      if (!closes) { keepTyping(prepareLeaveRef.current?.focusEditor); return }
+    }
+    closed.current = true
+    try { onClose() } finally { closed.current = false }
+  }, [closing, status, onClose, onClosing, onCancelNext, askEditor, prepareLeaveRef, realtimeChatId])
   // A large Sheet takes long to open: say so once it has, and keep the panel alive.
   const ready = Boolean(status?.ready)
   // In a browser that can't run the editor nothing is on its way.
   const noEditor = !editorFrameSupported()
   // The header says the same reason as the body under it.
   const [unconfirmed, setUnconfirmed] = useState(false)
+  // Deleted, or no longer shared with this person, before it was ever read here: nothing is on its way. An editor that
+  // had opened says itself what became of its access and of the unsaved work.
+  const [wasReady, setWasReady] = useState(false)
+  useEffect(() => { if (ready) setWasReady(true) }, [ready])
+  const gone = Boolean(accessDenied) && unconfirmed && !wasReady && !ready
   const [slow, setSlow] = useState(false)
   useEffect(() => {
     if (ready) { setSlow(false); return }
@@ -215,10 +249,10 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
     : saving ? "Saving…"
     : status?.dirty ? (status.notKept ? "Not saved" : "Not saved yet")
     : status?.editing ? "Saved" : starting && !startingTooLong ? "Opening…" : "Read only"
-  const state = noEditor ? (unconfirmed ? "Access not confirmed" : secureAddressMissing() ? "Needs https" : "Can’t open in this browser") : realtime ? liveState : agentHolds && agentStep ? agentStep : agentPending && !agentHolds && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
+  const state = gone ? "Not available" : closing && opensNext ? "Opening…" : noEditor ? (unconfirmed ? "Access not confirmed" : secureAddressMissing() ? "Needs https" : "Can’t open in this browser") : realtime ? liveState : agentHolds && agentStep ? agentStep : agentPending && !agentHolds && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
   const noCopy = status?.noCopy === true
   const hint = noCopy ? NO_COPY_HINT : realtime ? undefined : stateHint(status, state)
-  const tone = noEditor ? "plain" : realtime && status?.offlineText ? "warn" : !ready || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
+  const tone = noEditor || gone ? "plain" : realtime && status?.offlineText ? "warn" : !ready || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
   return <section aria-label="Sheet editor" hidden={hidden && !drawn} inert={hidden && drawn} aria-hidden={hidden && drawn || undefined} data-unseen={hidden && drawn || undefined} style={hidden && drawn ? { opacity: UNSEEN_OPACITY } : undefined} data-testid="sheet-side-panel" data-expanded={expanded} data-version={status?.ready ? status.version ?? "" : ""}
     className={cn("flex h-full min-w-0 flex-col overflow-hidden border-l bg-background", hidden && drawn && "pointer-events-none absolute inset-0")}
     onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !status?.dirty) { event.preventDefault(); event.stopPropagation(); void close() } }}>
@@ -226,11 +260,11 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
         colour) and expand; then who edits, the actions and the menu. */}
     <header data-testid="sheet-panel-header" className="flex shrink-0 flex-col gap-1 overflow-x-hidden border-b border-t-2 border-t-sheet px-2 py-1.5">
       <div data-testid="sheet-panel-title-row" className="flex min-w-0 items-center gap-1.5">
-        <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" aria-label="Close Sheet" aria-busy={closing} disabled={closing} onClick={() => void close()}><X className="size-4" aria-hidden /></Button>
+        <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" aria-label="Close Sheet" aria-busy={closing} disabled={closing && !opensNext} onClick={() => void close()}><X className="size-4" aria-hidden /></Button>
         <SheetIcon size="sm" />
         <h2 ref={headingRef} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold outline-none">{title}</h2>
         {(() => {
-          const badge = <span role="status" data-testid="sheet-panel-state" data-editing={Boolean(status?.editing)} data-dirty={Boolean(status?.dirty)} data-version={status?.version} data-tone={tone} data-quiet={!noEditor && !ready && !longOpening && !status?.dirty} title={hint ? undefined : state} tabIndex={hint ? 0 : undefined}
+          const badge = <span role="status" data-testid="sheet-panel-state" data-editing={Boolean(status?.editing)} data-dirty={Boolean(status?.dirty)} data-holds-work={mayHoldWork(status)} data-version={status?.version} data-tone={tone} data-quiet={!noEditor && !gone && !ready && !longOpening && !status?.dirty} title={hint ? undefined : state} tabIndex={hint ? 0 : undefined}
             className="min-w-0 max-w-[50%] shrink truncate rounded-full border px-2 py-0.5 text-xs text-muted-foreground data-[quiet=true]:invisible data-[tone=warn]:border-warn/50 data-[tone=warn]:text-foreground">{state}</span>
           return hint ? <HintTooltip hint={hint}>{badge}</HintTooltip> : badge
         })()}
@@ -250,13 +284,19 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
       <div ref={setBar} data-testid="sheet-panel-bar" className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden" />
     </header>
     {/* Always there and always the same height: only its look changes while something is in progress. */}
-    <div aria-hidden data-testid="sheet-panel-progress" data-active={!ready && !noEditor || saving || agentHolds || Boolean(agentPending) || realtime && agentRunning}
+    <div aria-hidden data-testid="sheet-panel-progress" data-active={!ready && !noEditor && !gone || saving || agentHolds || Boolean(agentPending) || realtime && agentRunning}
       className="h-0.5 shrink-0 overflow-hidden bg-transparent data-[active=true]:bg-primary/15">
       <div className="h-full w-full bg-primary opacity-0 transition-opacity [[data-active=true]>&]:opacity-60 motion-safe:[[data-active=true]>&]:animate-pulse" />
     </div>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
-      <DocumentOnScreen.Provider value={onScreen}><ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} onAvailability={answer => setUnconfirmed(answer === "error")} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
-        toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} openingText={false} /></DocumentOnScreen.Provider>
+      {gone ? <div role="alert" className="space-y-3 p-4 text-sm">
+        <p>This Sheet is not available to you. It was deleted, or you no longer have access.</p>
+        <div className="flex flex-wrap gap-2">
+          {onBack && <Button type="button" size="sm" className="coarse:min-h-[44px]" onClick={onBack}>Back to the previous Sheet</Button>}
+          <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={() => void refetch()}>Try again</Button>
+        </div>
+      </div> : <DocumentOnScreen.Provider value={onScreen}><ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} onAvailability={answer => setUnconfirmed(answer === "error")} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
+        toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} openingText={false} /></DocumentOnScreen.Provider>}
     </div>
   </section>
 }

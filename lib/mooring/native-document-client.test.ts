@@ -22,6 +22,20 @@ describe("native document client",()=>{
   client.close();await expect(client.save(request,signal())).rejects.toThrow()
   expect(calls).toHaveLength(2)
  })
+ it("ends its own session as the page closes: keepalive, the bearer only in its header, and nothing once closed",async()=>{
+  const calls:Array<{url:string;init?:RequestInit}>=[]
+  const send=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{calls.push({url:String(input),init});if(calls.length>1)throw new TypeError("page is gone");return new Response(JSON.stringify({session_token:"b".repeat(64),session_id:"public-session",application_id:"wordcraft",page_id:"page"}),{status:201})})
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send})
+  expect(client.endOnExit!()).toBe(false)
+  await client.open(signal())
+  expect(client.endOnExit!()).toBe(true)
+  expect(calls[1].url).toBe("/api/v1/pages/%40page/craft/sessions/end?workspace_id=ws")
+  expect(calls[1].init).toMatchObject({method:"POST",keepalive:true})
+  expect(calls[1].init?.body).toBeUndefined()
+  expect(new Headers(calls[1].init?.headers).get("X-Craft-Session")).toBe("b".repeat(64))
+  client.close();expect(client.endOnExit!()).toBe(false)
+  expect(calls).toHaveLength(2)
+ })
  it("sends a large snapshot gzip-compressed with its declared length, a small one as it is",async()=>{
   const calls:Array<{init?:RequestInit}>=[]
   const send=vi.fn(async(_input:RequestInfo|URL,init?:RequestInit)=>{calls.push({init});return new Response(JSON.stringify(calls.length===1?{session_token:"b".repeat(64),session_id:"public-session",application_id:"wordcraft",page_id:"page"}:{version:"2"}),{status:calls.length===1?201:200})})

@@ -11,7 +11,8 @@ vi.mock("@/components/features/artifacts-library/native-editor", async () => {
   return {
   ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void; toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown; onAvailability?: (state: string) => void }) => { editorOnScreen = useContext(DocumentOnScreen); reportStatus = props.onStatus ?? (() => {}); editorProps = props; return <div data-testid="editor" /> },
 } })
-vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: { id: "pg_1", name: "Quarterly plan" } }) }))
+const sheetPage: { value: { page: { id: string; name: string } | null; accessDenied?: boolean; refetch?: () => void } } = { value: { page: { id: "pg_1", name: "Quarterly plan" } } }
+vi.mock("@/hooks/use-pages", () => ({ usePage: () => sheetPage.value }))
 const confirmLeave = vi.fn()
 vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: () => confirmLeave() }))
 
@@ -93,6 +94,34 @@ describe("SheetSidePanel", () => {
     act(() => state.focus())
     expect(screen.getByRole("tooltip")).toHaveTextContent("The workbook changed meanwhile. Your edits are kept here; nothing is lost.")
   })
+  // It said "Opening…" for as long as the panel stood there.
+  it("says that a Sheet which was deleted or is no longer shared is not available, with the way back", () => {
+    const kept = sheetPage.value, onBack = vi.fn(), refetch = vi.fn()
+    try {
+      sheetPage.value = { page: null, accessDenied: true, refetch }
+      render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} onBack={onBack} />)
+      act(() => editorProps.onAvailability?.("error"))
+      expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Not available$/)
+      expect(screen.getByTestId("sheet-panel-state")).toHaveAttribute("data-quiet", "false")
+      expect(screen.getByTestId("sheet-panel-progress")).toHaveAttribute("data-active", "false")
+      expect(screen.getByRole("alert")).toHaveTextContent("This Sheet is not available to you.")
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+      expect(refetch).toHaveBeenCalledOnce()
+      fireEvent.click(screen.getByRole("button", { name: "Back to the previous Sheet" }))
+      expect(onBack).toHaveBeenCalledOnce()
+    } finally { sheetPage.value = kept }
+  })
+  it("leaves an editor that had opened to say itself what became of its access", () => {
+    const kept = sheetPage.value
+    try {
+      const { rerender } = render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} />)
+      act(() => reportStatus(status()))
+      sheetPage.value = { page: null, accessDenied: true, refetch: vi.fn() }
+      act(() => { editorProps.onAvailability?.("error"); reportStatus(status({ ready: false })) })
+      rerender(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} />)
+      expect(screen.queryByText(/not available to you/)).toBeNull()
+    } finally { sheetPage.value = kept }
+  })
   it("closes at once when nothing is unsaved", async () => {
     const { onClose } = renderPanel()
     act(() => reportStatus(status()))
@@ -122,6 +151,36 @@ describe("SheetSidePanel", () => {
     expect(confirmLeave).toHaveBeenCalledTimes(leaves ? 0 : 2)
   })
 
+  // The guard of the Sheet that just closed refused the one that waited for it, and asked an editor that was going away.
+  it.each(["saved", "left without saving"])("lets what waited for it open the moment it closes (%s), and not before", async how => {
+    const saved = how === "saved"
+    let answer: (left: boolean) => void = () => {}
+    const leave = vi.fn(() => new Promise<boolean>(resolve => { answer = resolve })), prepareLeaveRef = { current: leave }
+    const opened: boolean[] = [], late = vi.fn()
+    confirmLeave.mockResolvedValue(true)
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} realtimeChatId="chat-1" prepareLeaveRef={prepareLeaveRef}
+      onClose={() => { opened.push(navigationAllowed(late)) }} />)
+    act(() => reportStatus(status({ dirty: true, phase: "saving" })))
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(leave).toHaveBeenCalledOnce()
+    expect(opened).toEqual([])
+    await act(async () => { answer(saved); await vi.advanceTimersByTimeAsync(200) })
+    expect(opened).toEqual([true])
+    expect(confirmLeave).toHaveBeenCalledTimes(saved ? 0 : 1)
+    expect(leave, "an editor that is going away is not asked again").toHaveBeenCalledOnce()
+  })
+  it("still asks before anything else once the person stayed", async () => {
+    const leave = vi.fn(async () => false), prepareLeaveRef = { current: leave }
+    confirmLeave.mockResolvedValue(false)
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} realtimeChatId="chat-1" prepareLeaveRef={prepareLeaveRef} onClose={vi.fn()} />)
+    act(() => reportStatus(status({ dirty: true })))
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    let allowed: boolean | undefined
+    act(() => { allowed = navigationAllowed(vi.fn()) })
+    expect(allowed).toBe(false)
+  })
   it.each(["Close", "a link"])("puts the keyboard back into the Sheet after Keep editing, asked by %s", async by => {
     confirmLeave.mockResolvedValue(false)
     const focusEditor = vi.fn(() => "document" as const)

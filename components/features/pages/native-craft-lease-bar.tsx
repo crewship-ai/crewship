@@ -40,6 +40,7 @@ export const LEASE_LABELS = {
   stopAgent: (name: string) => `Stop ${name}`,
 } as const
 /** The person's own earlier editor session lost its connection; its lease lapses within seconds. */
+export const OPENING_TO_EDIT = "Opening the editor…"
 export const EARLIER_SESSION_ENDING = "Your earlier session ends in a moment"
 export type NativeCraftLeaseAction = "acquire" | "release" | "request-handoff" | "handoff"
 type ActionBody = { generation?: string; request_id?: string }
@@ -50,6 +51,8 @@ export interface NativeLeaseStatusInput {
   pending?: boolean
   /** Server-confirmed request for this holder and generation. */
   requested?: boolean
+  /** Editing was asked for; the editor that can be written in is not open yet. */
+  opening?: boolean
   onStopAgent?(): void
   onAction(action: NativeCraftLeaseAction, body: ActionBody): void
   /** The signed-in person's user id. */
@@ -67,7 +70,7 @@ export interface NativeLeaseStatus {
 /** The lock's state and actions for the Craft status bar. Advisory only: every
  * action is still authorized and fenced by the server; the status never
  * contains the private admission bearer. */
-export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested = false, onAction, onStopAgent, self }: NativeLeaseStatusInput): NativeLeaseStatus {
+export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested = false, opening = false, onAction, onStopAgent, self }: NativeLeaseStatusInput): NativeLeaseStatus {
   // The same person in another editor session: typically the tab this one
   // replaced by a reload. Its lease is renewed only while that editor is
   // connected, so a closed tab frees it within the TTL; say so instead of
@@ -82,11 +85,12 @@ export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested
   const generation = validNativeVersion(view.generation) && view.generation !== "0" ? view.generation : undefined
   const mine = mayEdit && view.mine && view.can_write && generation !== undefined
   const name = view.holder?.display_name.trim() || (view.holder?.kind === "agent" ? "Agent" : "Someone")
-  const holderText = ended ? EARLIER_SESSION_ENDING : otherSession ? "You are editing in another tab or window" : view.holder ? view.mine ? "You are editing" : `${name} is editing` : null
+  const holderText = ended ? EARLIER_SESSION_ENDING : otherSession ? "You are editing in another tab or window" : view.holder ? view.mine ? opening ? OPENING_TO_EDIT : "You are editing" : `${name} is editing` : null
   const since = view.acquired_at && Number.isFinite(Date.parse(view.acquired_at)) ? new Date(view.acquired_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : null
 
   const [tone, text]: [CraftStatusTone, string] = ended ? ["off", `View only · ${EARLIER_SESSION_ENDING.toLowerCase()}`]
     : otherSession ? ["other", "You are editing in another tab or window"]
+    : opening && mayEdit && (view.mine ? view.can_write : !view.holder) ? ["other", OPENING_TO_EDIT]
     : mayEdit && view.mine && !view.can_write ? ["other", "Read-only · local draft kept"]
       : view.mine && mayEdit ? ["editing", "Editing"]
         : view.holder && !view.mine ? ["other", `${name} is editing · view only`]

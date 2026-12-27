@@ -69,7 +69,13 @@ type craftNativeHTTP struct {
 	// streamed records the sessions that opened their event stream at least
 	// once. Together with live it tells an editor whose stream closed
 	// (streamed, no longer live) from one still connecting (never streamed).
-	streamed      map[string]bool
+	streamed map[string]bool
+	// streamStops ends a session's open event stream (craft_native_end.go).
+	streamStops map[string]context.CancelFunc
+	// writing counts the requests that may still write in a session's name.
+	writing map[string]int
+	// ended records since when a session is over by its own signal.
+	ended         map[string]time.Duration
 	sheetPresence craftSheetPresence
 	// agentVersions wakes a document's open event streams when an agent
 	// saves a version through the Craft agent tools (craft_agent_events.go).
@@ -106,8 +112,8 @@ func (m *craftNativeHTTP) reauthorize(w http.ResponseWriter, r *http.Request) {
 }
 
 // sessionGone says whether a lease holder's editor session provably ended on
-// this server: its admission is no longer registered, or it expired or belongs
-// to an earlier boot. Only then may the same person take the lease over before
+// this server: it said so itself (endSession), its admission is no longer
+// registered, or it expired or belongs to an earlier boot. Only then may the same person take the lease over before
 // it lapses. A closed event stream alone is NOT proof: a short network drop
 // closes it too, and taking over then would interrupt active work on another
 // machine. Such a lease is not renewed without its stream, so it lapses at its
@@ -116,7 +122,12 @@ func (m *craftNativeHTTP) sessionGone(holder mooring.EditLeasePrincipal) bool {
 	m.mu.Lock()
 	entry := m.sessionsByID[holder.SessionID]
 	live := m.live[holder.SessionID]
+	_, ended := m.ended[holder.SessionID]
 	m.mu.Unlock()
+	// Its own signal ended it. Its stream may take a moment more to close.
+	if ended {
+		return true
+	}
 	if live {
 		return false
 	}
