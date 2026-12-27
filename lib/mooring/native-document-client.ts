@@ -111,6 +111,10 @@ export interface NativeDocumentClient {
   * `generation`, never awaited and never retried. The caller sends it only when nothing is unsaved; the lease
   * expires by itself if it never arrives. False when nothing was sent. */
  releaseOnExit(generation:string):boolean
+ /** Best effort while the page closes with unsaved work: this editor session is over, so the same person's next
+  * window need not wait for its lease to lapse. Keepalive, never awaited, never retried; it releases nothing and
+  * restores nothing. False when nothing was sent. */
+ endOnExit?():boolean
  close(): void
 }
 export interface NativeExport {blob:Blob;filename:string;version:string;/** Its formula results are missing, may be wrong, or are not known. */uncalculated?:boolean}
@@ -680,6 +684,11 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   releaseOnExit(generation){
    if(!active||!token||!validNativeVersion(generation)||generation==="0")return false
    try{void send(`${base}lease/release?${query}`,{method:"POST",cache:"no-store",keepalive:true,headers:{"Content-Type":"application/json","X-Craft-Session":token},body:JSON.stringify({generation})}).catch(()=>undefined)}catch{return false}
+   return true
+  },
+  endOnExit(){
+   if(!active||!token)return false
+   try{void send(`${base}sessions/end?${query}`,{method:"POST",cache:"no-store",keepalive:true,headers:{"X-Craft-Session":token}}).catch(()=>undefined)}catch{return false}
    return true
   },
   confirmedAt:()=>confirmed,

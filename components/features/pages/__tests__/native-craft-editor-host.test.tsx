@@ -2903,6 +2903,42 @@ describe('leaving the editor gives the lease back only after a confirmed save',(
   view.unmount()
   expect(releaseOnExit).not.toHaveBeenCalled()
  })
+ const leavePage=(persisted=false)=>act(()=>{window.dispatchEvent(Object.assign(new Event('pagehide'),{persisted}))})
+ const exits=()=>{const releaseOnExit=vi.fn(()=>true),endOnExit=vi.fn(()=>true);Object.assign(client,{releaseOnExit,endOnExit});return {releaseOnExit,endOnExit}}
+ const typeUnsaved=async()=>{
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  await waitFor(()=>expect(document.querySelector('[data-save-phase]')?.getAttribute('data-save-phase')).toBe('dirty'))
+ }
+ it('a page that closes with unsaved typing says its session is over and does not release the lease',async()=>{
+  const {releaseOnExit,endOnExit}=exits()
+  mountWithLeave();await ready();await acquire();await typeUnsaved()
+  leavePage()
+  expect(endOnExit).toHaveBeenCalledOnce()
+  expect(releaseOnExit).not.toHaveBeenCalled()
+ })
+ it('a page the browser keeps to come back to does not end its session',async()=>{
+  const {endOnExit}=exits()
+  mountWithLeave();await ready();await acquire();await typeUnsaved()
+  leavePage(true)
+  expect(endOnExit).not.toHaveBeenCalled()
+ })
+ it('a page that closes while its save is under way does not end its session',async()=>{
+  const {endOnExit}=exits()
+  mountWithLeave();await ready();await acquire()
+  client.save.mockImplementation(()=>new Promise(()=>{}))
+  await typeUnsaved()
+  fireEvent.keyDown(document.body,{key:'s',ctrlKey:true})
+  await waitFor(()=>expect(document.querySelector('[data-save-phase]')?.getAttribute('data-save-phase')).toBe('saving'),{timeout:15000})
+  leavePage()
+  expect(endOnExit).not.toHaveBeenCalled()
+ },20000)
+ it('a clean page releases as before and sends no end',async()=>{
+  const {releaseOnExit,endOnExit}=exits()
+  mountWithLeave();await ready();await acquire()
+  leavePage()
+  expect(releaseOnExit).toHaveBeenCalledOnce()
+  expect(endOnExit).not.toHaveBeenCalled()
+ })
  it('pagehide with nothing unsaved sends the keepalive release once',async()=>{
   const releaseOnExit=vi.fn(()=>true);Object.assign(client,{releaseOnExit})
   const {view}=mountWithLeave();await ready();await acquire()
@@ -2951,6 +2987,35 @@ describe('the lease held by the person\'s own editor that ended',()=>{
   client.lease.mockResolvedValue(emptyLease)
   await waitFor(()=>expect(screen.getByRole('button',{name:/^(Take over editing|Edit)$/})).toBeEnabled(),{timeout:4000})
   expect(acquires()).toBe(0)
+ },10000)
+ const saidOver={...ended,expires_at:new Date(Date.now()+60_000).toISOString(),holder:{...ended.holder,ended:true}}
+ it('offers Edit at once when the earlier session said it is over, and takes nothing by itself',async()=>{
+  client.lease.mockResolvedValue(saidOver)
+  mount();await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce())
+  await waitFor(()=>expect(screen.getByRole('button',{name:/^(Take over editing|Edit)$/})).toBeEnabled())
+  expect(screen.queryByText(/your earlier session ends in a moment/i)).not.toBeInTheDocument()
+  expect(acquires()).toBe(0)
+ })
+ it('a click that already waits for the lapse goes on as soon as the earlier session says it is over',async()=>{
+  client.lease.mockResolvedValue({...saidOver,holder:{...ended.holder}})
+  let stream:((event:string,data:unknown)=>void)|undefined
+  client.events.mockImplementation((_signal:AbortSignal,onEvent:(event:string,data:unknown)=>void)=>{stream=onEvent;return new Promise(()=>{})})
+  let over=false
+  client.leaseAction.mockImplementation(async(action:string)=>{
+   if(action!=='acquire')return emptyLease
+   if(!over)throw new NativeSaveError('conflict')
+   client.lease.mockResolvedValue(ownedLease);return ownedLease
+  })
+  mount();await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce())
+  await waitFor(()=>expect(stream).toBeDefined())
+  Object.assign(ports[0],{rebind:vi.fn(()=>true)})
+  attempt()
+  await waitFor(()=>expect(acquires()).toBe(1))
+  await waitFor(()=>expect(notice()).toBe('reconnecting'))
+  over=true;client.lease.mockResolvedValue(saidOver)
+  await act(async()=>{stream!('lease',saidOver)})
+  await waitFor(()=>expect(acquires()).toBe(2),{timeout:2000})
+  expect(await screen.findByText('You are editing now.')).toBeInTheDocument()
  },10000)
  it('a live other editor of the same person is a real conflict: nothing is asked',async()=>{
   client.lease.mockResolvedValue({...ended,holder:{...ownedLease.holder,live:true}})

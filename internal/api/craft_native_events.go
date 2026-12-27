@@ -78,19 +78,13 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	r = r.WithContext(context.WithValue(r.Context(), craftNativeStreamKey{}, entry.id))
-	m.mu.Lock()
-	if m.live[entry.id] {
-		m.mu.Unlock()
+	ctx, closeStream, ok := m.openStream(r.Context(), entry.id)
+	if !ok {
 		replyError(w, 409, "native connection already live")
 		return
 	}
-	m.live[entry.id] = true
-	if m.streamed == nil {
-		m.streamed = make(map[string]bool)
-	}
-	m.streamed[entry.id] = true
-	m.mu.Unlock()
-	defer func() { m.mu.Lock(); delete(m.live, entry.id); m.mu.Unlock() }()
+	defer closeStream()
+	r = r.WithContext(ctx)
 	controller := http.NewResponseController(w)
 	if err = controller.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		replyError(w, 503, "bounded native stream unavailable")

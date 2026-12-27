@@ -63,6 +63,10 @@ type craftNativeHolderResponse struct {
 	// proof the session ended; its lease lapses at expires_at unless it
 	// reconnects, and lease/acquire takes it then.
 	Live *bool `json:"live,omitempty"`
+	// Ended is set, to the same caller only, when that session ended by its own
+	// signal: nothing of it is left to wait for. It grants nothing; acquire
+	// decides again.
+	Ended bool `json:"ended,omitempty"`
 }
 type craftNativeRequestResponse struct {
 	RequestID   string `json:"request_id"`
@@ -215,6 +219,7 @@ func (m *craftNativeHTTP) leaseView(r *http.Request, entry *craftNativeSession, 
 			if l.Holder.ActorID == "user:"+entry.source.UserID && l.Holder.SessionID != entry.id {
 				live := m.sessionConnected(l.Holder)
 				holder.Live = &live
+				holder.Ended = m.sessionEnded(l.Holder.SessionID)
 			}
 		}
 	}
