@@ -44,7 +44,7 @@ func hostedGridCraftEngine(sha256 string) bool {
 	switch sha256 {
 	case hostedGridCraftEngineSHA256, hostedGridCraftClearEngineSHA256, hostedGridCraftPreserveLayoutEngineSHA256,
 		hostedGridCraft020EngineSHA256, hostedGridCraft020FormulaCacheEngineSHA256, hostedGridCraft020OneDocumentEngineSHA256,
-		hostedGridCraft020EveryKeyEngineSHA256:
+		hostedGridCraft020EveryStrokeEngineSHA256:
 		return true
 	}
 	return false

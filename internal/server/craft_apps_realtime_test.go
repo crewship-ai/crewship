@@ -54,15 +54,15 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 	if !craftRealtimeChatSheetPin(oneDocument) {
 		t.Fatal("the GridCraft 0.20.0 one-document pair should be admitted")
 	}
-	everyKey := oneDocument
-	everyKey.Engine.SHA256 = "4ba84c67948d91a374adba7e6865ee8964ad0782172ba55d8e632af81bcbca7c"
-	everyKey.Editor.Digest = "5b3d10bf860b88bd955783d62ae76ced707ab42522fce4756c2a5deecbf61d99"
-	if !craftRealtimeChatSheetPin(everyKey) {
-		t.Fatal("the GridCraft 0.20.0 every-key pair should be admitted")
+	everyStroke := oneDocument
+	everyStroke.Engine.SHA256 = "4ba84c67948d91a374adba7e6865ee8964ad0782172ba55d8e632af81bcbca7c"
+	everyStroke.Editor.Digest = "5b3d10bf860b88bd955783d62ae76ced707ab42522fce4756c2a5deecbf61d99"
+	if !craftRealtimeChatSheetPin(everyStroke) {
+		t.Fatal("the GridCraft 0.20.0 every-stroke pair should be admitted")
 	}
 	// A person edits with the pair; an agent needs its engine too. The pilot
 	// engine has no tools for agents.
-	for _, component := range []craftassets.Component{hosted, clear, preserveLayout, v020, formulaCache, oneDocument, everyKey} {
+	for _, component := range []craftassets.Component{hosted, clear, preserveLayout, v020, formulaCache, oneDocument, everyStroke} {
 		if !hostedGridCraftEngine(component.Engine.SHA256) {
 			t.Fatalf("engine %s edits chat workbooks but gives agents no Sheet tools", component.Engine.SHA256)
 		}
@@ -70,8 +70,8 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 	if hostedGridCraftEngine(pilot.Engine.SHA256) || hostedGridCraftEngine("") {
 		t.Fatal("an engine without agent tools was admitted")
 	}
-	everyKeyEngine, everyKeyEditor := everyKey, everyKey
-	everyKeyEngine.Editor, everyKeyEditor.Engine = oneDocument.Editor, oneDocument.Engine
+	everyStrokeEngine, everyStrokeEditor := everyStroke, everyStroke
+	everyStrokeEngine.Editor, everyStrokeEditor.Engine = oneDocument.Editor, oneDocument.Engine
 	oneDocumentEngine, oneDocumentEditor := oneDocument, oneDocument
 	oneDocumentEngine.Editor, oneDocumentEditor.Engine = formulaCache.Editor, formulaCache.Engine
 	formulaCacheEngine, formulaCacheEditor := formulaCache, formulaCache
@@ -106,8 +106,8 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 		"0.20.0 engine with formula-cache editor":       formulaCacheEditor,
 		"one-document engine with formula-cache editor": oneDocumentEngine,
 		"formula-cache engine with one-document editor": oneDocumentEditor,
-		"every-key engine with one-document editor":     everyKeyEngine,
-		"one-document engine with every-key editor":     everyKeyEditor,
+		"every-stroke engine with one-document editor":  everyStrokeEngine,
+		"one-document engine with every-stroke editor":  everyStrokeEditor,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if craftRealtimeChatSheetPin(component) {

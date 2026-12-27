@@ -370,7 +370,7 @@ const hostedGridCraft020OneDocumentEngineSHA256 = "ab85ccf02560cae606c5183ae1a65
 
 // GridCraft 0.20.0 with the patch that keeps every key typed in the Sheet. Its
 // editor and engine are the ones in catalog.txt.
-const hostedGridCraft020EveryKeyEngineSHA256 = "4ba84c67948d91a374adba7e6865ee8964ad0782172ba55d8e632af81bcbca7c"
+const hostedGridCraft020EveryStrokeEngineSHA256 = "4ba84c67948d91a374adba7e6865ee8964ad0782172ba55d8e632af81bcbca7c"
 
 // A new engine and editor must be approved together. A generic pin or a
 // matching version string alone never enables the structural write path.
@@ -416,7 +416,7 @@ func craftRealtimeChatSheetPin(c craftassets.Component) bool {
 		return c.Editor.Digest == "beaaf1db06691eb4d01c136bd2f7c20866694874f630576af42b29ddbd719b78"
 	case hostedGridCraft020OneDocumentEngineSHA256:
 		return c.Editor.Digest == "00588471e2ee1f1b18e85bf5e37f25c5db7cdfb9351ed393c69c04b7a373d9eb"
-	case hostedGridCraft020EveryKeyEngineSHA256:
+	case hostedGridCraft020EveryStrokeEngineSHA256:
 		return c.Editor.Digest == "5b3d10bf860b88bd955783d62ae76ced707ab42522fce4756c2a5deecbf61d99"
 	default:
 		return false
