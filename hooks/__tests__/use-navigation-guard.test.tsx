@@ -7,6 +7,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: vi.fn(), 
 
 import {
   useGuardedRouter,
+  guardNavigation,
   interceptableHref,
   navigationAllowed,
   registerNavigationGuard,
@@ -227,5 +228,86 @@ describe("useNavigationGuard over application links", () => {
       container.querySelector("a")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }))
     })
     expect(inner).not.toHaveBeenCalled()
+  })
+})
+
+describe("two surfaces with unsaved work", () => {
+  /** A surface that holds the navigation and asks; `answers` are the retries it was given. */
+  const surface = () => {
+    const answers: Array<() => void> = []
+    const guard = vi.fn((retry: () => void) => { answers.push(retry); return false })
+    return { guard, leave: () => answers.at(-1)!() }
+  }
+  const setup = () => {
+    const first = surface(), second = surface()
+    return { first, second, off: [registerNavigationGuard(first.guard), registerNavigationGuard(second.guard)] }
+  }
+  const ways = [
+    ["a link", () => { clickLink({ href: "/routines" }) }, () => push],
+    ["a push", () => { const { result, unmount } = renderHook(() => useGuardedRouter()); result.current.push("/routines"); unmount() }, () => push],
+    ["a move kept in state", () => guardNavigation(moved), () => moved],
+  ] as const
+  const moved = vi.fn()
+  beforeEach(() => { moved.mockReset() })
+
+  it.each(ways)("%s goes only after both agreed, each asked once", (way, go, gone) => {
+    const listener = way === "a link" ? renderHook(() => useNavigationGuard(() => true, true)) : undefined
+    const { first, second, off } = setup()
+    try {
+      go()
+      expect(first.guard).toHaveBeenCalledOnce()
+      expect(second.guard).not.toHaveBeenCalled()
+      first.leave()
+      expect(second.guard).toHaveBeenCalledOnce()
+      expect(gone()).not.toHaveBeenCalled()
+      second.leave()
+      expect(gone()).toHaveBeenCalledOnce()
+      expect(first.guard).toHaveBeenCalledOnce()
+      expect(second.guard).toHaveBeenCalledOnce()
+    } finally { off.forEach(end => end()); listener?.unmount() }
+  })
+
+  it.each([0, 1])("goes nowhere when one of them stays (%i)", stays => {
+    const { first, second, off } = setup()
+    try {
+      expect(navigationAllowed(moved)).toBe(false)
+      if (stays === 1) { first.leave(); expect(second.guard).toHaveBeenCalledOnce() }
+      expect(moved).not.toHaveBeenCalled()
+      // Asked for again, everybody is asked anew.
+      expect(navigationAllowed(moved)).toBe(false)
+      expect(first.guard).toHaveBeenCalledTimes(2)
+    } finally { off.forEach(end => end()) }
+  })
+
+  it("asks nobody who is gone by then, and whoever came meanwhile", () => {
+    const { first, second, off } = setup(), late = surface()
+    try {
+      navigationAllowed(moved)
+      off[1]()
+      const end = registerNavigationGuard(late.guard)
+      try {
+        first.leave()
+        expect(second.guard).not.toHaveBeenCalled()
+        expect(late.guard).toHaveBeenCalledOnce()
+        expect(moved).not.toHaveBeenCalled()
+        late.leave()
+        expect(moved).toHaveBeenCalledOnce()
+      } finally { end() }
+    } finally { off.forEach(end => end()) }
+  })
+
+  it("asks a surface again that registered anew after it agreed", () => {
+    const { first, second, off } = setup()
+    try {
+      navigationAllowed(moved)
+      first.leave()
+      off[0]()
+      off[0] = registerNavigationGuard(first.guard)
+      second.leave()
+      expect(first.guard).toHaveBeenCalledTimes(2)
+      expect(moved).not.toHaveBeenCalled()
+      first.leave()
+      expect(moved).toHaveBeenCalledOnce()
+    } finally { off.forEach(end => end()) }
   })
 })

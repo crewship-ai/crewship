@@ -32,13 +32,15 @@ import { useRouter } from "next/navigation"
  */
 export type NavigationGuard = (retry: () => void) => boolean
 
-const guards = new Set<NavigationGuard>()
+// One entry per registration, not per function: a surface that registers again after it agreed may hold new work.
+const guards = new Set<{ guard: NavigationGuard }>()
 
 /** Returns an unregister function. */
 export function registerNavigationGuard(guard: NavigationGuard): () => void {
-  guards.add(guard)
+  const entry = { guard }
+  guards.add(entry)
   return () => {
-    guards.delete(guard)
+    guards.delete(entry)
   }
 }
 
@@ -46,16 +48,26 @@ export function registerNavigationGuard(guard: NavigationGuard): () => void {
  * True when every registered guard allows the navigation. A guard that throws
  * is treated as allowing it: a broken guard must not be able to wedge the
  * whole application into a state where nothing can be navigated away from.
+ *
+ * Two surfaces can hold unsaved work at once. The `retry` a guard gets goes on
+ * with the others that are registered by then, and `retry` itself runs only
+ * after the last one agreed. Whoever agreed is not asked again.
  */
 export function navigationAllowed(retry: () => void): boolean {
-  for (const guard of guards) {
-    try {
-      if (!guard(retry)) return false
-    } catch {
-      // Deliberately ignored; see above.
+  const agreed = new Set<object>()
+  const ask = (): boolean => {
+    for (const entry of Array.from(guards)) {
+      if (agreed.has(entry) || !guards.has(entry)) continue
+      try {
+        if (!entry.guard(() => { agreed.add(entry); if (ask()) retry() })) return false
+      } catch {
+        // Deliberately ignored; see above.
+      }
+      agreed.add(entry)
     }
+    return true
   }
-  return true
+  return ask()
 }
 
 /**
