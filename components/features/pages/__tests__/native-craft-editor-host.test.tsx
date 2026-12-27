@@ -2292,9 +2292,11 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   async function pressEdit(bundle?:string){
    if(bundle){const read=client.read.getMockImplementation()!;client.read.mockImplementation(async(...at:Parameters<typeof read>)=>({...await read(...at),editorBundle:bundle,editorURL:`https://native.example/b/${bundle}/index.html`}))}
    mount();await ready()
+   // Locking it again ends the question too.
+   const asked:{focused:Element|null;end(ready:boolean):void}[]=[]
    const before=frames()[0],opened=deferred<unknown>(),unlocked=deferred<boolean>(),create=m.createPort.getMockImplementation()!
-   m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(opened.promise);const lock=port.setReadOnly.getMockImplementation();port.setReadOnly.mockImplementation((value:boolean,...rest:unknown[])=>value?lock?.(value,...rest)??Promise.resolve(true):unlocked.promise);return port})
-   const asked:{focused:Element|null;end(ready:boolean):void}[]=[],ask=vi.fn((signal:AbortSignal,ms:number)=>new Promise<boolean>(resolve=>{
+   m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(opened.promise);const lock=port.setReadOnly.getMockImplementation();port.setReadOnly.mockImplementation((value:boolean,...rest:unknown[])=>value?(asked.at(-1)?.end(false),lock)?.(value,...rest)??Promise.resolve(true):unlocked.promise);return port})
+   const ask=vi.fn((signal:AbortSignal,ms:number)=>new Promise<boolean>(resolve=>{
     const limit=setTimeout(()=>end(false),ms),end=(ready:boolean)=>{clearTimeout(limit);resolve(ready)}
     signal.addEventListener('abort',()=>end(false),{once:true});asked.push({focused:document.activeElement,end})
    }))
@@ -2352,6 +2354,14 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
    const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable()
    client.lease.mockResolvedValue({...emptyLease,can_edit:false});await act(async()=>{portOptions.at(-1)!.onError('native_port_closed')})
    await edit.answer();await settle();expect(screen.queryByText('Editing')).toBeNull();expect(screen.queryByText('Opening the editor…')).toBeNull()
+  })
+  it.each(['somebody else took it over','it ended'])('does not say Editing when the lease changed while Word was asked: %s',async how=>{
+   const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable()
+   const next=how==='it ended'?{...emptyLease,generation:'9007199254740996'}:{...emptyLease,holder:{actor_id:'user:other',display_name:'Eva',kind:'human'},generation:'9007199254740996'}
+   client.lease.mockResolvedValue(next);await act(async()=>{stream?.('lease',next)})
+   await waitFor(()=>expect(ports[1].setReadOnly).toHaveBeenLastCalledWith(true,expect.any(AbortSignal)))
+   await edit.answer();await settle();expect(screen.queryByText('Editing')).toBeNull();expect(screen.queryByText('Opening the editor…')).toBeNull();expect(note()).toHaveTextContent('')
+   expect(document.activeElement?.tagName).not.toBe('IFRAME')
   })
   it('nobody goes on typing into a Word that was not unlocked',async()=>{
    client.leaseAction.mockImplementation(async(action:string)=>{const next=action==='acquire'?ownedLease:emptyLease;client.lease.mockResolvedValue(next);return next})

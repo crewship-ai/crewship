@@ -12,7 +12,7 @@
       "repository": "https://github.com/storytold/wordcraft.git",
       "commit": "261c6192c03d90fe6de6ca2ccd4beae37f865159",
       "patch": "patches/wordcraft-wasi.patch",
-      "patch_sha256": "03827a34d5609cbff0ae06e54c86cf1e88d54231d6c001d0353f74e7830e0272",
+      "patch_sha256": "7a946c339890117eb370d1f94c3b359a30289a9fd1931b0d8f863fea335c0459",
       "cli_package": "wordcraft-cli",
       "web_package": "wordcraft-web",
       "license": {"name": "WordCraft", "spdx": "MIT OR Apache-2.0"},

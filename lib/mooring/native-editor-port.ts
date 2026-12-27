@@ -63,8 +63,9 @@ export interface NativeEditorPort {
   saveFailed(requestId: string, error: string): boolean
   /** Locking keeps the port's deadline. Unlocking has `writeAccessMs`: see `nativeWriteAccessMs`. */
   setReadOnly(readOnly: boolean, signal: AbortSignal): Promise<boolean>
-  /** Only for an editor known to answer this (see wordcraft-keyboard-builds): true once a key pressed next is typed into
-   *  the unlocked document. False when no answer came in time, or a later question replaced this one. */
+  /** Only for an editor known to answer this (see wordcraft-keyboard-builds): true once the document is unlocked, has the
+   *  focus, and the browser sends the keys to its text input. It does not prove that a key was typed. False when no answer
+   *  came in time, or a later question replaced this one. */
   confirmKeyboard?(signal: AbortSignal, timeoutMs: number): Promise<boolean>
   /** How long the editor has to turn writable before it counts as dead; set once the document is open. */
   readonly writeAccessMs?: number
@@ -235,9 +236,8 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
     }
     if (raw.type === "wordcraft:keyboard" && app === "wordcraft") {
       if (!requestID(raw.requestId) || !exact(raw, ["type", "requestId"])) { close("native_port_protocol"); return }
-      // A late answer to an earlier question says nothing about this one.
+      // A late answer to an earlier question says nothing about this one, however long ago that was.
       if (raw.requestId === keyboard?.id) keyboard.answer(true)
-      else if (!finished.has(raw.requestId)) close("native_port_protocol")
       return
     }
     if (raw.type === "gridcraft:executed" && app === "gridcraft") {
@@ -375,8 +375,9 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
       return new Promise(resolve => {
         const id = randomUUIDv4(), refuse = () => answer(false), limit = setTimeout(refuse, timeoutMs)
         const answer = (ready: boolean) => {
-          clearTimeout(limit); signal.removeEventListener("abort", refuse); rememberFinished(id)
+          clearTimeout(limit); signal.removeEventListener("abort", refuse)
           if (keyboard?.id === id) keyboard = undefined
+          if (!ready) post({ type: "wordcraft:cancel-keyboard", requestId: id })
           resolve(ready)
         }
         keyboard = { id, answer }

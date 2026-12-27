@@ -716,7 +716,14 @@ it("a question about the keyboard ends with no when it is given up, late, locked
   const again = r.adapter.setReadOnly(false, signal()); r.receive({ type: "wordcraft:access", requestId: latest(r).requestId, readOnly: false }); await again
   const closed = r.adapter.confirmKeyboard!(signal(), 1_000); r.adapter.close(); expect(await closed).toBe(false)
 })
-it("an answer about the keyboard nobody asked for ends the connection", async () => {
-  const r = await writableWord(); r.receive({ type: "wordcraft:keyboard", requestId: "never-asked" })
-  expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol")
+it("a very late answer about the keyboard keeps the connection, a malformed one ends it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const r = await writableWord(), late = r.adapter.confirmKeyboard!(signal(), 1_000), lateId = latest(r).requestId
+  await vi.advanceTimersByTimeAsync(1_000); expect(await late).toBe(false)
+  expect(latest(r)).toEqual({ type: "wordcraft:cancel-keyboard", requestId: lateId })
+  // The port remembers the last 64 finished requests.
+  for (let at = 0; at < 70; at++) { const copy = r.adapter.snapshot(signal()); reply(r, latest(r)); await copy }
+  r.receive({ type: "wordcraft:keyboard", requestId: lateId }); expect(r.options.onError).not.toHaveBeenCalled()
+  const next = r.adapter.confirmKeyboard!(signal(), 1_000); r.receive({ type: "wordcraft:keyboard", requestId: latest(r).requestId }); expect(await next).toBe(true)
+  r.receive({ type: "wordcraft:keyboard", requestId: lateId, extra: true }); expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol")
 })
