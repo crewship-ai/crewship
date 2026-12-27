@@ -59,6 +59,8 @@ type CloseRequest = {
 type Props = CloseRequest & {
   /** True while a workbook only waits here, for its page or for the Sheet panel: nothing of it is open. */
   waitingRef?: Ref<boolean>
+  /** The panel this lies in is closed. Nothing moves to the Sheet panel until it is open again: it could ask about a Sheet nobody sees. */
+  unseen?: boolean
   att: ChatAttachment
   workspaceId: string
   agentId: string
@@ -100,7 +102,7 @@ const NOWHERE_ELSE = "Not saved, and this browser has no copy of your last chang
  * turned on; its line says that editing is what is off. The rest have no
  * Craft application.
  */
-export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHandedOver = onClose, waitingRef, onStayed, onLeaving, opensNext, onCancelNext, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
+export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHandedOver = onClose, waitingRef, unseen = false, onStayed, onLeaving, opensNext, onCancelNext, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
   const app = chatCraftApp(att.filename)
   const availability = useDocumentsAvailability(workspaceId)
   // Without the frame the Word and Sheet editors run in, nothing is opened: the preview and the download come at once.
@@ -135,12 +137,12 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
   const handed = useRef<string | null>(null)
   useEffect(() => { if (openHere) { setHere(key); handed.current = null } }, [openHere, key])
   useEffect(() => {
-    if (!handTo?.openFile || !current?.pageId || handed.current === key) return
+    if (unseen || !handTo?.openFile || !current?.pageId || handed.current === key) return
     handed.current = key
     const pending = handTo.openFile(current.pageId, { chatId: att.chatId, attachmentId: att.id, filename: att.filename, agentId, edited: Boolean(att.modifiedAt) })
     if (pending) void pending.then(result => { if (result === "close") onHandedOver() })
     else onHandedOver()
-  }, [handTo, current?.pageId, key]) // eslint-disable-line react-hooks/exhaustive-deps -- once per file
+  }, [handTo, current?.pageId, key, unseen]) // eslint-disable-line react-hooks/exhaustive-deps -- once per file
 
   if (!app) return <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} />
   const fallback = (reason: string) => <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} notice={reason} expanded={expanded} onExpandedChange={onExpandedChange} />
@@ -160,7 +162,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
     <OpeningLabel label={app.label} className="text-sm text-muted-foreground" />
   </div>
   return <ChatCraftDocument requestCloseRef={requestCloseRef} onStayed={onStayed} onLeaving={onLeaving} opensNext={opensNext} onCancelNext={onCancelNext} att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
-    onPanelReady={target && openHere ? () => setHere(null) : undefined} expanded={expanded} onExpandedChange={onExpandedChange} navigate={navigate} />
+    onPanelReady={target && openHere && !unseen ? () => setHere(null) : undefined} expanded={expanded} onExpandedChange={onExpandedChange} navigate={navigate} />
 }
 
 /**

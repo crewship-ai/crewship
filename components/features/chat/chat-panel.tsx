@@ -1866,7 +1866,10 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         // A save that never ends keeps nobody in: they are asked, and go on typing when they stay.
         const answer = prepare ? await askEditorToLeave(prepare, () => sheetStatusNow.current, saved => !saved, prepare, mine.dropped.signal) : undefined
         if (!current()) return "superseded" as const
-        const leave = answer === true || answer === "kept" || await confirmLeaveUnsavedSheet("Sheet", saveUnknown(prepare, answer, sheetStatusNow.current), mine.dropped.signal)
+        const closes = answer === true || answer === "kept"
+        // Never asked about a Sheet that is not in sight.
+        if (!closes) showDocumentPanel()
+        const leave = closes || await confirmLeaveUnsavedSheet("Sheet", saveUnknown(prepare, answer, sheetStatusNow.current), mine.dropped.signal)
         if (!current()) return "superseded" as const
         if (leave) mine.show()
         else keepTyping(prepare?.focusEditor)
@@ -2623,7 +2626,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       : sheetShown && sheetTarget ? { kind: "sheet", pageId: sheetTarget.pageId } : undefined,
     content: <>
       {/* V15: the attachment lies on top; the viewers under it stay mounted in place (P14). */}
-      {v5AttachmentShown && <DocumentCloser.Provider value={requestTopClose}><V5TopDocument target={v5AttachmentShown} workspaceId={workspaceId} agentId={agentId} requestCloseRef={requestTopClose} waitingRef={topWaits} onClose={closeTopDocument} onHandedOver={topDocumentClosed} onStayed={showStayed}
+      {v5AttachmentShown && <DocumentCloser.Provider value={requestTopClose}><V5TopDocument target={v5AttachmentShown} workspaceId={workspaceId} agentId={agentId} requestCloseRef={requestTopClose} waitingRef={topWaits} unseen={!panelVisible} onClose={closeTopDocument} onHandedOver={topDocumentClosed} onStayed={showStayed}
         opening={topOpening} onLeaving={topLeaving} opensNext={topOpensNext} onCancelNext={cancelTopNext}
         expanded={topExpanded} onExpandedChange={setTopExpanded} /></DocumentCloser.Provider>}
       <div className={v5AttachmentShown || sheetShown || !(viewerOpen || artifactOpen) ? "hidden" : "flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1"}>

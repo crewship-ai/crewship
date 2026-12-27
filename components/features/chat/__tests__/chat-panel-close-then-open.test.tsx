@@ -295,6 +295,30 @@ describe("the panel is closed while a chat file waits for the document before it
     await settle()
     expect(shown()).toEqual(["sheet_1"]); expect(waiting()).toBeNull(); expect(open()).toBe(false)
   })
+  it("the question about a Sheet comes with that Sheet in sight", async () => {
+    await switching("Sheet")
+    close()
+    await finish(refused)
+    let inSight = false
+    confirmLeave.mockImplementation(async () => { inSight = open(); return false })
+    press("other Sheet")
+    await waitFor(() => expect(editors.leaves).toHaveLength(2))
+    await act(async () => editors.leaves[1].finish(refused))
+    await waitFor(() => expect(confirmLeave).toHaveBeenCalledOnce())
+    expect(inSight).toBe(true); expect(shown()).toEqual(["sheet_1"])
+  })
+  it("somebody else's guard may still refuse the Sheet opened again", async () => {
+    await switching("Sheet")
+    close()
+    await finish(refused)
+    const other = vi.fn(() => false), unregister = registerNavigationGuard(other)
+    try {
+      press("Sheet")
+      await settle()
+      expect(other).toHaveBeenCalledOnce(); expect(open()).toBe(false)
+      expect(editors.leaves, "the Sheet itself was not asked").toHaveLength(1)
+    } finally { unregister() }
+  })
   it("the Sheet opened again from the chat opens the panel", async () => {
     await switching("Sheet")
     const before = instance()
@@ -352,6 +376,53 @@ describe("the panel is closed while a chat file waits for the document before it
       if (!wideFirst) await resize(false)
       expect(editors.leaves).toHaveLength(0); expect(confirmLeave).not.toHaveBeenCalled()
       expect(shown()).toEqual(["sheet_1"]); expect(instance()).toBe(before); expect(waiting()).toBeNull(); expect(open()).toBe(false)
+    })
+    it("found while the panel shows another tab, it waits for the person to come back", async () => {
+      await lookingUp("Sheet")
+      act(() => useDrawerStore.getState().setActiveTab("memory"))
+      await late(found)
+      expect(editors.leaves).toHaveLength(0); expect(useDrawerStore.getState().activeTab).toBe("memory")
+      act(() => useDrawerStore.getState().setActiveTab("artifacts"))
+      await waitFor(() => expect(editors.leaves.map(leave => leave.page)).toEqual(["sheet_1"]))
+    })
+    describe("and it opened by itself in a narrow window, over the unsaved Sheet", () => {
+      const both = ["sheet_3", "sheet_1"], pages = () => editors.leaves.map(leave => leave.page)
+      const answer = async (at: number, outcome: Outcome) => { await act(async () => editors.leaves[at].finish(outcome)); await settle() }
+      async function openedNarrow() {
+        const { resize } = await lookingUp("Sheet")
+        await resize(true)
+        editors.clean = true
+        await late(found)
+        expect(shown()).toEqual(both)
+        return resize
+      }
+      it.each([["stays", false], ["leaves", true]] as const)("it moves to the Sheet panel only once the panel is open again (%s)", async (_, leaves) => {
+        const resize = await openedNarrow(), sheet = screen.getAllByTestId("editor").map(editor => editor.dataset.instance)
+        close()
+        await resize(false)
+        expect(pages(), "neither editor was asked to leave").toEqual([]); expect(confirmLeave).not.toHaveBeenCalled()
+        expect(shown()).toEqual(both); expect(screen.getAllByTestId("editor").map(editor => editor.dataset.instance)).toEqual(sheet); expect(open()).toBe(false)
+        confirmLeave.mockResolvedValue(leaves)
+        act(() => useDrawerStore.getState().setOpen(true))
+        await waitFor(() => expect(pages()).toEqual(["sheet_3"]))
+        await answer(0, { state: "released" })
+        await waitFor(() => expect(pages()).toEqual(["sheet_3", "sheet_1"]))
+        await answer(1, refused)
+        await waitFor(() => expect(confirmLeave).toHaveBeenCalledOnce())
+        await waitFor(() => expect(shown()).toEqual([leaves ? "sheet_3" : "sheet_1"]))
+        expect(waiting()).toBeNull()
+      })
+      it("closed while it finishes for that move, it stays where it is", async () => {
+        const resize = await openedNarrow()
+        await resize(false)
+        await waitFor(() => expect(pages()).toEqual(["sheet_3"]))
+        close()
+        await answer(0, { state: "released" })
+        expect(pages(), "the unsaved Sheet was not asked").toEqual(["sheet_3"]); expect(confirmLeave).not.toHaveBeenCalled()
+        expect(shown()).toEqual(both); expect(open()).toBe(false)
+        act(() => useDrawerStore.getState().setOpen(true))
+        await waitFor(() => expect(pages(), "then it moves").toEqual(["sheet_3", "sheet_3"]))
+      })
     })
     it("a file that waited for a Word document opens nothing, and the panel stays closed", async () => {
       await lookingUp("Word")
