@@ -338,7 +338,7 @@ export async function waitSaved(page: Page, timeout = 30_000, after?: string): P
 }
 
 export async function uiState(page: Page) {
-  const recoveries = await page.getByText(/^Local draft · version/).allInnerTexts().catch(() => [] as string[])
+  const recoveries = await page.getByText(/^(Local draft|Incomplete copy|Copy) .*· version/).allInnerTexts().catch(() => [] as string[])
   const al = (await page.getByRole("alert").allInnerTexts().catch(() => [] as string[])).map((s) => s.trim()).filter(Boolean)
   return { status: await status(page), alerts: al, recoveries, verify: (await page.getByRole("button", { name: "Check the result", exact: true }).count()) > 0, at: new Date().toISOString() }
 }
@@ -352,7 +352,7 @@ export interface Comparison {
 
 /** Opens "Compare" for every recovery row and records what the comparison shows. */
 export async function compareRecoveries(page: Page, markers: Record<string, string>): Promise<Comparison[]> {
-  const rows = page.getByText(/^Local draft · version/)
+  const rows = page.getByText(/^(Local draft|Incomplete copy|Copy) .*· version/)
   const out: Comparison[] = []
   const n = await rows.count()
   for (let i = 0; i < n; i++) {

@@ -402,7 +402,7 @@ describe("a slow server that retires a timed-out save", () => {
     r.engine.snapshot.mockResolvedValue(newest)
     r.controller.edited()
     await vi.advanceTimersByTimeAsync(15_000)
-    expect(r.journal.persist).toHaveBeenLastCalledWith(expect.objectContaining(newest))
+    expect(r.journal.persist).toHaveBeenLastCalledWith(expect.objectContaining(newest), undefined, expect.any(Number))
     expect(r.transport.save).toHaveBeenCalledTimes(2)
     r.transport.save.mockImplementationOnce(async (req, _, progress) => {
       if (xhr) progress!(1, 1)

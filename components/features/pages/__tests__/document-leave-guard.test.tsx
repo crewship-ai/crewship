@@ -1,8 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ConfirmHost } from "@/components/ui/confirm-host"
 import { navigationAllowed } from "@/hooks/use-navigation-guard"
 import { toast } from "@/lib/toast"
+import { BACK_TO_TYPING_MS, keepTyping } from "../ask-editor-to-leave"
 import { DocumentLeaveGuard, type LeaveRoutine } from "../document-leave-guard"
 import type { NativeCraftHostStatus } from "../native-craft-editor-host"
 
@@ -62,6 +63,89 @@ it("asks the person when an editor that can be typed in does not answer, and giv
     expect(retry).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(link)
   } finally { vi.useRealTimers() }
+})
+
+it.each([["in the question's own time", 0], ["once the edit access is back", 400]])("puts the keyboard into the document after Keep editing, %s", async (_, locked) => {
+  const field = document.createElement("textarea")
+  document.body.append(field)
+  try {
+    const free = { at: Infinity }
+    const leave: LeaveRoutine = Object.assign(async () => ({ state: "unsaved", reason: "save-refused" }) as const, {
+      focusEditor: () => { if (performance.now() < free.at) return "locked"; field.focus(); return document.activeElement === field ? "document" : "elsewhere" },
+    })
+    opened(leave)
+    act(() => report(clean))
+    screen.getByRole("link", { name: "Chat" }).focus()
+    act(() => { navigationAllowed(vi.fn()) })
+    const keep = await screen.findByRole("button", { name: "Keep editing" })
+    free.at = performance.now() + locked
+    fireEvent.click(keep)
+    await waitFor(() => expect(document.activeElement).toBe(field), { timeout: locked + 300 })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)) })
+    expect(document.activeElement).toBe(field)
+  } finally { field.remove() }
+})
+
+it("leaves the keyboard where the person puts it after Keep editing", async () => {
+  const focusEditor = vi.fn(() => "locked" as const)
+  opened(Object.assign(async () => ({ state: "unsaved", reason: "save-refused" }) as const, { focusEditor }))
+  act(() => report(clean))
+  act(() => { navigationAllowed(vi.fn()) })
+  fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }))
+  await waitFor(() => expect(focusEditor).toHaveBeenCalled())
+  fireEvent.pointerDown(screen.getByRole("link", { name: "Chat" }))
+  const asked = focusEditor.mock.calls.length
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)) })
+  expect(focusEditor).toHaveBeenCalledTimes(asked)
+})
+
+describe("getting the keyboard back once the person stays", () => {
+  let now = 0
+  const shown = vi.fn(() => "visible" as DocumentVisibilityState)
+  beforeEach(() => {
+    now = 0
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    vi.spyOn(performance, "now").mockImplementation(() => now)
+    shown.mockReturnValue("visible")
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(shown)
+  })
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+  /** One tick of the page's timer, `later` ms after the last one. */
+  const tick = (later: number) => { now += later; vi.advanceTimersToNextTimer() }
+
+  it("gives up by the clock when a paused page's tick comes late", () => {
+    const focusEditor = vi.fn(() => "locked" as const)
+    keepTyping(focusEditor)
+    tick(20)
+    expect(focusEditor).toHaveBeenCalledTimes(2)
+    tick(BACK_TO_TYPING_MS + 1_000)
+    expect(focusEditor).toHaveBeenCalledTimes(2)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it("ends when the page is put away, and does not start again on return", () => {
+    const focusEditor = vi.fn(() => "locked" as const)
+    keepTyping(focusEditor)
+    shown.mockReturnValue("hidden")
+    document.dispatchEvent(new Event("visibilitychange"))
+    shown.mockReturnValue("visible")
+    document.dispatchEvent(new Event("visibilitychange"))
+    expect(vi.getTimerCount()).toBe(0)
+    expect(focusEditor).toHaveBeenCalledTimes(1)
+  })
+
+  it("says that nothing can be typed yet, until it can", () => {
+    const loading = vi.spyOn(toast, "loading").mockReturnValue("wait"), dismiss = vi.spyOn(toast, "dismiss")
+    const focusEditor = vi.fn<() => "locked" | "document">(() => "locked")
+    keepTyping(focusEditor)
+    tick(20)
+    expect(loading).not.toHaveBeenCalled()
+    tick(200); tick(20)
+    expect(loading).toHaveBeenCalledExactlyOnceWith("You can’t type yet. Getting your edit access back…")
+    focusEditor.mockReturnValue("document")
+    tick(20)
+    expect(dismiss).toHaveBeenCalledWith("wait")
+  })
 })
 
 it("does not wait for the edit access once the editor confirmed its save, but does wait for that", async () => {

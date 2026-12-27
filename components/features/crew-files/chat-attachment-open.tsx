@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button"
 import { useDocumentsAvailability } from "@/hooks/use-documents-availability"
 import { usePage } from "@/hooks/use-pages"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
-import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
+import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
+import { keepTyping } from "@/components/features/pages/ask-editor-to-leave"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import { confirmLeaveUnsavedSheet, confirmShareUncalculated } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
@@ -205,7 +206,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
   // The editor's own leave routine, the same for every Craft editor: Sheet and Word finish the save, wait for the
   // server to confirm it and only then give the lease back; PDF, CAD and FigCraft can't be asked to save, so changes
   // not saved in the app keep them open. Each says what leaving came to.
-  const leaveRef = useRef<(() => Promise<NativeLeaveOutcome>) | null>(null)
+  const leaveRef = useRef<NativeLeave | null>(null)
   const [leaving, setLeaving] = useState(false)
   // Why Back kept the editor open, with Try again; cleared by the next Back, or once the editor reports a newly
   // confirmed save with nothing unsaved (the notice would otherwise contradict the bar's "Saved").
@@ -247,7 +248,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
       : outcome.reason === "save-refused" ? "Not saved: the editor can’t save your last change, as its notice says. Leaving loses it. The document stays open."
       : outcome.reason === "not-saved-in-app" ? `Your changes are not saved yet. Save in ${app.label} to keep them, or leave without saving. The document stays open.`
       : "Some changes are only in this browser. The document stays open.")
-    if (await confirmLeaveUnsavedSheet(what)) { setKept(null); closed() } else onStayed?.()
+    if (await confirmLeaveUnsavedSheet(what)) { setKept(null); closed() } else { onStayed?.(); keepTyping(leaveRef.current?.focusEditor) }
   }
   // Nobody asked for this move, so it never asks and never costs anything: a workbook with unsaved changes, or one the
   // editor can't finish with, stays here until it is opened again.
@@ -278,6 +279,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     if (leave) { moving.current = null; setKept(null); move.instead?.(); return }
     move.instead = undefined
     onStayed?.()
+    keepTyping(leaveRef.current?.focusEditor)
     endMove(move)
   }
   useEffect(() => () => { clearTimeout(moving.current?.timer); moving.current = null }, [])

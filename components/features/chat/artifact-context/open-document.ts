@@ -31,6 +31,10 @@ export type OpenDocument = {
 export const DocumentOnScreen = createContext(true)
 /** Set by a place that can hide what it shows: called while an editor that must stay drawn is open there. */
 export const KeepDrawn = createContext<(() => () => void) | null>(null)
+/** Opacity of an editor that stays drawn out of sight: nothing of it shows, yet it is not zero. Chrome gives a frame that
+ *  is fully transparent, or covered by something opaque, about one picture a second, and the editor takes what was typed
+ *  picture by picture: a hidden Sheet would need minutes to save fast typing. So it is also never placed behind the page. */
+export const UNSEEN_OPACITY = 0.001
 /** For a live editor: it saves only while the browser draws it. A preview does not need this and is hidden as usual. */
 export function useKeepDrawn() {
   const keep = useContext(KeepDrawn)

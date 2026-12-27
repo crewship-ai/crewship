@@ -14,13 +14,19 @@ export interface DocumentDraft {
   workbook?: Blob
   /** Authenticated attachment length when only listing protected rows. */
   workbookSize?: number
+  /** Read only: set by `prove`, for this very write of the row. Writing the row again starts without it. False:
+   * something followed this write. */
+  proven?: boolean
   baselineRev?: number
   request?: { id: string; update: string; schema: number; epoch: string; kind: string; page_id?: string }
 }
 export interface DocumentDraftStore {
   load(options?: { row?: Pick<DocumentDraft, "schema" | "epoch" | "id">; metadataOnly?: boolean }): Promise<DocumentDraft[]>
   /** `final`: the editor's last capture as it retires, not a new edit. */
-  put(draft: DocumentDraft, options?: { final?: boolean }): Promise<void>
+  /** Answers the number of this write, which no other write has. */
+  put(draft: DocumentDraft, options?: { final?: boolean }): Promise<string | void>
+  /** Marks the row in one transaction, only while it is still the write `revision`. False: it is not. */
+  prove?(id: string, revision: string, proven: boolean): Promise<boolean>
   remove(id: string): Promise<void>
   close(): void
   /** True when this tab holds the Page's journal lock, so every row in it is an orphan. */
@@ -156,9 +162,10 @@ export async function openDocumentDrafts(human: string, workspace: string, page:
       try {
         const range = row ? IDBKeyRange.only([owner, JSON.stringify([row.schema, row.epoch, row.id])]) : IDBKeyRange.bound([owner, ""], [owner, "\uffff"])
         const rows = await Promise.race([transaction("readonly", store => store.getAll(range)), expired])
-        return rows.map((row: { key: [string,string]; draft: DocumentDraft }) => {
+        return rows.map((row: { key: [string,string]; draft: DocumentDraft; proven?: unknown }) => {
           keys.set(row.draft.id,row.key)
-          return row.draft
+          const { proven: _claimed, ...draft } = row.draft
+          return typeof row.proven === "boolean" ? { ...draft, proven: row.proven } : draft
         })
       } finally { clearTimeout(timer) }
     },
@@ -184,6 +191,22 @@ export async function openDocumentDrafts(human: string, workspace: string, page:
         return intent
       })
       keys.set(draft.id,key)
+      return revision
+    },
+    async prove(id, revision, proven) {
+      const key = keys.get(id)
+      if (!key) return false
+      let same = false
+      await transaction("readwrite", store => {
+        const stored = store.get(key)
+        stored.onsuccess = () => {
+          const row = stored.result
+          same = row?.revision === revision
+          if (same && row.proven !== proven) store.put({ ...row, proven })
+        }
+        return stored
+      })
+      return same
     },
     async remove(id) {
       const key = keys.get(id)

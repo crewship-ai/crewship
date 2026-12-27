@@ -472,9 +472,20 @@ your lease ends, editing stops. The status chip or a message in the editor shows
 **After a crash or a closed tab:**
 
 1. Open the document again. Each kept draft appears as
-   **Local draft · version N**, in a banner above the editor.
+   its own row in a banner above the editor, with the time it was made. In
+   every one of them, the last word or value may be only partly there. The name
+   says what is known about the rest:
+   - **Local draft from 14:05:10**: the editor confirmed that it held
+     everything typed by then. Later typing may be missing.
+   - **Copy from 14:05:10**: nobody can tell. Some of your latest changes may be
+     missing, also ones typed before that time. Word copies and copies kept by
+     an earlier version look like this.
+   - **Incomplete copy from 14:05:10**: more was typed or changed around that
+     time. Some of your latest changes may be missing from this copy, also ones
+     typed before that time.
 2. When nobody else is editing, the banner may offer **Restore my changes**. It
-   opens your unsaved changes in the editor and saves them.
+   opens the copy in the editor and saves it to the server at once. Check the
+   last values you typed. The version before it stays in the version history.
 3. Choose **Compare** to see the server version and your draft side
    by side. The header says whether they hold *identical data* or
    *different data*.
@@ -521,7 +532,7 @@ download the draft and carry on in a new document (see
 [Create a Word document or a Sheet](#create-a-word-document-or-a-sheet)).
 
 The draft also stays in this browser. When you open the editor again, it is
-offered as a **Local draft** row, as after a crash.
+offered in that banner, as after a crash.
 
 ## Related
 

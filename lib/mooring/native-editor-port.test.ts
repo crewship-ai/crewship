@@ -669,3 +669,14 @@ it("waits for an editor the browser does not draw, and takes silence for a failu
   await vi.advanceTimersByTimeAsync(300_000)
   expect(await again).toBe("native_access_unconfirmed"); expect(r.port.close).toHaveBeenCalled()
 })
+
+it("speaks to Word as before: no input to follow and no copies beside its saves", async () => {
+  const onInput = vi.fn(), r = rig(); r.options.onInput = onInput
+  await bootstrap(r)
+  expect(r.adapter.copies).toBeUndefined(); expect(r.adapter.copy).toBeUndefined()
+  r.receive({ type: "wordcraft:changed", document: "bound", revision: "opaque:2" })
+  const snapshot = r.adapter.snapshot(signal()); void snapshot.catch(() => {})
+  expect(r.port.postMessage.mock.calls.map(([message]) => (message as { type: string }).type)).toEqual(["wordcraft:snapshot"])
+  expect(onInput).not.toHaveBeenCalled()
+  r.adapter.close()
+})

@@ -16,6 +16,17 @@ export const SERVER_BACK_GAP_MS = 5_000
 /** On every answer of Crewship's own API (VersionHeader in internal/api/middleware.go), on none that a proxy makes up. */
 const OWN_HEADER = "X-Crewship-Server-Version"
 
+/** Whether the server itself says that this answer is its own. A server without a version does not, nor one on another
+ * origin: that alone proves nothing. */
+export function namesItself(response: Response): boolean {
+  try { return response.headers.get(OWN_HEADER) !== null } catch { return false }
+}
+/** A proxy's own word that it did not reach the server. It says nothing about what was asked, like no answer at all.
+ * Only for a caller to whom the same server has named itself before: otherwise this may be the server's own 503. */
+export function serverNotReached(response: Response): boolean {
+  return NO_SERVER.has(response.status) && !namesItself(response)
+}
+
 let failedAt: number | undefined
 /** When the server last answered, and the newest `Date` it gave: an answer from the browser's cache is no newer. */
 let answeredAt = -Infinity, newestDate = -Infinity

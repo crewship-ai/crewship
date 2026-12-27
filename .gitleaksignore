@@ -209,3 +209,8 @@ a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_artifact_form_test.g
 a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_artifact_form_test.go:generic-api-key:156
 a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_client_access_test.go:generic-api-key:36
 a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_client_access_test.go:generic-api-key:40
+
+# SHA-256 digests of the GridCraft editor and engine beside a name that ended in "Key", not credentials (the next commit renames it).
+5f862e1d6446760a2474724ff498655d88c4f2ab:internal/server/craft_apps.go:generic-api-key:373
+5f862e1d6446760a2474724ff498655d88c4f2ab:internal/server/craft_apps_realtime_test.go:generic-api-key:58
+5f862e1d6446760a2474724ff498655d88c4f2ab:internal/server/craft_apps_realtime_test.go:generic-api-key:59

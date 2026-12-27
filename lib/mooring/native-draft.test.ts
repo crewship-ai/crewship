@@ -330,3 +330,20 @@ it("reads legacy workbook rows and preserves the previous row after a failed rep
   expect((await reopened.recovery())[1].draft.bytes).toEqual(Uint8Array.of(80, 75, 1))
   await reopened.close()
 })
+
+it("an incomplete Sheet copy says so when it is found again, and a complete one never does", async () => {
+  mock.open.mockResolvedValue(storage())
+  const sheet = { ...scope, applicationId: "gridcraft" }, bytes = new Uint8Array([0x50, 0x4b, 3, 4, 1])
+  const first = await openNativeDraftJournal(sheet)
+  const copy: NativeDraft = { ...draft(), applicationId: "gridcraft", format: "xlsx", bytes, incomplete: true }
+  await first.persist(copy)
+  expect(JSON.parse([...rows.values()][0].snapshot).incomplete).toBe(true)
+  // The confirmation of a whole save is not one of this copy.
+  await first.confirm({ ...copy, incomplete: undefined })
+  expect(rows.size).toBe(1)
+  const { incomplete: _mark, ...whole } = copy
+  await first.persist(whole)
+  expect(JSON.parse([...rows.values()][0].snapshot)).not.toHaveProperty("incomplete")
+  await first.close()
+  expect(validNativeDraft({ ...draft(), incomplete: true }), "a Word copy too").toBe(true)
+})

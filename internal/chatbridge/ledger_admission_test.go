@@ -86,9 +86,11 @@ func TestLedgerAdmission_LedgerRunHoldsAgentSendQueuedThenRunsAfterRelease(t *te
 	if got := ctr.starts.Load(); got != 1 {
 		t.Fatalf("%d runs started, want 1", got)
 	}
-	if agents, _ := b.ChatsWaiting("agent-1"); agents != 0 {
-		t.Fatalf("a started chat still holds background back (%d agents)", agents)
-	}
+	// The turn frees its agent first and drops the chat's wait right after.
+	waitFor(t, "the started chat to stop holding background back", func() bool {
+		agents, _ := b.ChatsWaiting("agent-1")
+		return agents == 0
+	})
 }
 
 // The mailbox checks capacity before claiming a chat's head. A refusal

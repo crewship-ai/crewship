@@ -440,10 +440,11 @@ describe('leaving a realtime Sheet before editing has started',()=>{
    server.stall.delete('save');act(()=>{window.dispatchEvent(new Event('online'))})
    await settle(()=>statuses.at(-1)?.editing===true,900);expect(statuses.at(-1)?.editing).toBe(true);expect(note()).toHaveTextContent(TEXT);expect(document.activeElement).toBe(frame())
   })
-  it('says nothing to somebody who was not in the Sheet',async()=>{
-   await stays(()=>{const field=document.body.appendChild(document.createElement('input'));field.focus()})
-   expect(document.activeElement).not.toBe(frame());expect(note()).toHaveTextContent('')
-   document.activeElement?.remove()
+  it('takes somebody who was elsewhere to the Sheet they chose to keep editing, and says nothing more',async()=>{
+   const field=document.body.appendChild(document.createElement('input'))
+   await stays(()=>field.focus())
+   expect(document.activeElement).toBe(frame());expect(note()).toHaveTextContent('')
+   field.remove()
   })
  })
  it('waits longer for the keys of somebody who had been typing for a while',async()=>{

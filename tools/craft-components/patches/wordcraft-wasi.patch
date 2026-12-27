@@ -5,7 +5,7 @@ index c04d2f7d..e570e0b7 100644
 @@ -1534,26 +1534,10 @@ dependencies = [
   "wuff",
  ]
-
+ 
 -[[package]]
 -name = "craft-font-subset"
 -version = "0.1.0"
@@ -26,13 +26,13 @@ index c04d2f7d..e570e0b7 100644
 -dependencies = [
 - "craft-font-subset",
 -]
-
+ 
  [[package]]
  name = "craft-geom"
 @@ -3782,14 +3766,6 @@ dependencies = [
   "zerocopy",
  ]
-
+ 
 -[[package]]
 -name = "harfbuzz-subset-sys"
 -version = "0.1.0+harfbuzz-15.0.0"
@@ -47,7 +47,7 @@ index c04d2f7d..e570e0b7 100644
 @@ -6937,19 +6913,6 @@ dependencies = [
   "read-fonts 0.44.0",
  ]
-
+ 
 -[[package]]
 -name = "skrifa"
 -version = "0.49.0"
@@ -71,7 +71,7 @@ index c04d2f7d..e570e0b7 100644
 - "write-fonts 0.48.1",
 + "write-fonts",
  ]
-
+ 
  [[package]]
 @@ -8735,6 +8698,7 @@ dependencies = [
   "base64 0.23.1",
@@ -84,7 +84,7 @@ index c04d2f7d..e570e0b7 100644
 @@ -9006,19 +8970,6 @@ dependencies = [
   "read-fonts 0.39.2",
  ]
-
+ 
 -[[package]]
 -name = "write-fonts"
 -version = "0.55.0"
@@ -118,7 +118,7 @@ index d0fb9995..7541ca15 100644
 --- a/apps/wordcraft-cli/src/main.rs
 +++ b/apps/wordcraft-cli/src/main.rs
 @@ -215,7 +215,13 @@ fn session(doc: wordcraft_doc::Document) -> Session {
-
+ 
  /// The system region, read as the app reads it (locale variables, else the platform's locale).
  fn system_region() -> wordcraft_engine::Region {
 -    wordcraft_engine::Region::from_locale_vars(|name| std::env::var(name).ok(), sys_locale::get_locale)
@@ -130,11 +130,11 @@ index d0fb9995..7541ca15 100644
 +    let platform_locale = sys_locale::get_locale;
 +    wordcraft_engine::Region::from_locale_vars(|name| std::env::var(name).ok(), platform_locale)
  }
-
+ 
  /// The body text for `text`: the plain-text export, so list items keep their bullet or number label.
 @@ -434,12 +440,18 @@ fn take_connect(args: &mut Vec<String>) -> bool {
  }
-
+ 
  /// The suite's AI-MCP flag and whether the ArtCraft Launcher's switch lets agents use WordCraft.
 -#[cfg(not(test))]
 +#[cfg(all(not(test), not(target_arch = "wasm32")))]
@@ -142,7 +142,7 @@ index d0fb9995..7541ca15 100644
      let flag = wordcraft_mcp::live::mcp_flag();
      (flag, flag && wordcraft_mcp::live::agents_allowed_now())
  }
-
+ 
 +/// A WASI engine has no desktop window or launcher switch: agents always get a headless session.
 +#[cfg(all(not(test), target_arch = "wasm32"))]
 +fn agents_state() -> (bool, bool) {
@@ -155,7 +155,7 @@ index d0fb9995..7541ca15 100644
 @@ -601,6 +613,22 @@ fn plain_copy(path: &str) -> bool {
      !wordcraft_engine::io::can_encrypt(path)
  }
-
+ 
 +/// Record on the document what the Word package it was opened from marks ignorable
 +/// (`mc:Ignorable`) and the document doesn't keep, and warn about each part. A file of another
 +/// kind, or one that can't be read again, records nothing.
@@ -218,7 +218,7 @@ index d0fb9995..7541ca15 100644
      if let Some(source) = wordcraft_engine::packs::index_override() {
          eprintln!("wordcraft-cli: Language packs come from a test source: {source}");
 diff --git a/apps/wordcraft-web/Cargo.toml b/apps/wordcraft-web/Cargo.toml
-index 5cf1a2f0..539693d7 100644
+index 5cf1a2f0..3263acbf 100644
 --- a/apps/wordcraft-web/Cargo.toml
 +++ b/apps/wordcraft-web/Cargo.toml
 @@ -32,7 +32,7 @@ web-time = "1.1"
@@ -226,8 +226,8 @@ index 5cf1a2f0..539693d7 100644
  wasm-bindgen-futures = "0.4"
  js-sys = "0.3"
 -web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Blob", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MessageEvent", "Storage", "UrlSearchParams", "CustomEvent", "CustomEventInit"] }
-+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Blob", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MessageEvent", "MessagePort", "Url", "Storage", "UrlSearchParams", "CustomEvent", "CustomEventInit"] }
-
++web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "FocusOptions", "Node", "HtmlCanvasElement", "Blob", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MessageEvent", "MessagePort", "Url", "Storage", "UrlSearchParams", "CustomEvent", "CustomEventInit"] }
+ 
  [dev-dependencies]
  # The in-memory settings files the host-author trial runs over.
 diff --git a/apps/wordcraft-web/src/capability.rs b/apps/wordcraft-web/src/capability.rs
@@ -389,7 +389,7 @@ index 7a5cc736..ab3d633b 100644
 @@ -16,6 +16,15 @@
  //! either host mode.
  #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-
+ 
 +// The private Crewship protocol has native unit tests as well as browser coverage.
 +#[cfg(any(target_arch = "wasm32", test))]
 +mod capability;
@@ -401,7 +401,7 @@ index 7a5cc736..ab3d633b 100644
 +mod private_host;
  #[cfg(any(target_arch = "wasm32", test))]
  mod prefs;
-
+ 
 diff --git a/apps/wordcraft-web/src/managed.rs b/apps/wordcraft-web/src/managed.rs
 new file mode 100644
 index 00000000..ca33f4b2
@@ -1247,7 +1247,7 @@ index 00000000..bb2f85e0
 +    }
 +}
 diff --git a/apps/wordcraft-web/src/web.rs b/apps/wordcraft-web/src/web.rs
-index e7a3f04c..367bc4a4 100644
+index e7a3f04c..607fbe17 100644
 --- a/apps/wordcraft-web/src/web.rs
 +++ b/apps/wordcraft-web/src/web.rs
 @@ -41,8 +41,18 @@ pub fn start() {
@@ -1270,8 +1270,18 @@ index e7a3f04c..367bc4a4 100644
          let dirty = Rc::new(Cell::new(false));
          let mut options = eframe::WebOptions::default();
          if query().contains("webgl")
-@@ -94,7 +104,7 @@ pub fn start() {
-
+@@ -50,6 +60,9 @@ pub fn start() {
+         {
+             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
+         }
++        if private.is_some() {
++            keep_keyboard(canvas.clone());
++        }
+         let result = eframe::WebRunner::new()
+             .start(
+                 canvas,
+@@ -94,7 +107,7 @@ pub fn start() {
+ 
                      // Files: the browser's pickers and downloads; a host page stores what is saved instead.
                      let browser = Arc::new(BrowserFiles::new(waker(&ctx)));
 -                    if app_bridge.is_none()
@@ -1279,9 +1289,9 @@ index e7a3f04c..367bc4a4 100644
                          && let Err(e) = guard_unload(dirty.clone(), browser.clone())
                      {
                          log::error!("no unsaved-changes guard: {e}");
-@@ -114,22 +124,28 @@ pub fn start() {
+@@ -114,22 +127,28 @@ pub fn start() {
                      let (intake, sender) = FileIntake::new(Wake::new(waker(&ctx)));
-
+ 
                      // In host mode the parent sends the document to edit; no sample meanwhile.
 -                    let sample = app_bridge.is_none() && query().contains("sample");
 +                    let sample = app_bridge.is_none() && app_private.is_none() && query().contains("sample");
@@ -1313,7 +1323,7 @@ index e7a3f04c..367bc4a4 100644
                      // The first blank document, like every other: the Normal template's formatting
                      // (#4237), on the paper of the region chosen in File › Options, else the
                      // browser's (#838).
-@@ -137,25 +153,31 @@ pub fn start() {
+@@ -137,25 +156,31 @@ pub fn start() {
                          let doc = app.session.normal_document();
                          app.session.set_document(doc);
                      }
@@ -1349,15 +1359,42 @@ index e7a3f04c..367bc4a4 100644
          if let Some(bridge) = &bridge {
              match &result {
                  Ok(()) => bridge.post_ready(),
-@@ -201,6 +223,7 @@ struct WebShell {
+@@ -175,6 +200,26 @@ fn query() -> String {
+     web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()
+ }
+ 
++/// Once the page around the frame takes the focus, the browser forgets the focused element inside, and focusing the frame
++/// again brings only the frame back: every key is lost until a click. So a focused frame hands the keys to the canvas,
++/// unless an element inside has them. eframe passes them on to its text input.
++fn keep_keyboard(canvas: web_sys::HtmlCanvasElement) {
++    let Some(window) = web_sys::window() else { return };
++    let on_focus = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
++        let Some(document) = canvas.owner_document() else { return };
++        if document.active_element().is_none_or(|element| element.tag_name().eq_ignore_ascii_case("body")) {
++            let options = web_sys::FocusOptions::new();
++            options.set_prevent_scroll(true);
++            if let Err(error) = canvas.focus_with_options(&options) {
++                log::warn!("the canvas did not take the focus: {error:?}");
++            }
++        }
++    });
++    if window.add_event_listener_with_callback("focus", on_focus.as_ref().unchecked_ref()).is_ok() {
++        on_focus.forget(); // Lives as long as the page.
++    }
++}
++
+ fn query_param(key: &str) -> Option<String> {
+     web_sys::UrlSearchParams::new_with_str(&query()).ok()?.get(key)
+ }
+@@ -201,6 +246,7 @@ struct WebShell {
      settings: SharedSettings<Prefs>,
      /// Set when a host page named the user: its name is not kept in the stored preferences.
      author: Option<crate::prefs::HostAuthor>,
 +    private: Option<crate::private_host::Bridge>,
  }
-
+ 
  impl eframe::App for WebShell {
-@@ -212,7 +235,13 @@ impl eframe::App for WebShell {
+@@ -212,7 +258,13 @@ impl eframe::App for WebShell {
          for msg in msgs {
              self.app.status(msg);
          }
@@ -1382,7 +1419,7 @@ index 35f31ae8..b6b35a5a 100644
 +            import_dropped: Vec::new(),
          }
      }
-
+ 
 @@ -158,6 +159,8 @@ impl Document {
              kept: _,
              missing_pictures: _,
@@ -1426,7 +1463,7 @@ index ee89da02..be28439e 100644
 +    /// The namespaces of the markup left out, sorted.
 +    pub namespaces: Vec<String>,
  }
-
+ 
  #[cfg(test)]
 diff --git a/crates/docx/Cargo.toml b/crates/docx/Cargo.toml
 index f8206c72..d027721e 100644
@@ -1653,20 +1690,105 @@ index 25ed40b4..f8031d68 100644
 +++ b/crates/docx/src/lib.rs
 @@ -5,6 +5,7 @@
  #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-
+ 
  mod fit;
 +mod ignored;
  mod model_bridge;
-
+ 
  pub use craft_docx::{
 @@ -22,6 +23,7 @@ pub fn is_encrypted(bytes: &[u8]) -> bool {
      wordcraft_doc::cfb_guard::check(bytes).is_ok() && craft_docx::is_encrypted(bytes)
  }
-
+ 
 +pub use ignored::ignored_markup;
  pub use model_bridge::{from_shared_model, to_shared_model};
-
+ 
  /// An alternative format chunk's content, as a [`ChunkImporter`] gets it.
+diff --git a/crates/engine/src/cmd/column.rs b/crates/engine/src/cmd/column.rs
+index 5e282752..3870a647 100644
+--- a/crates/engine/src/cmd/column.rs
++++ b/crates/engine/src/cmd/column.rs
+@@ -160,16 +160,22 @@ pub(crate) fn dispatch(s: &mut Session, id: &str, mutates: bool, run: fn(&mut Se
+         }
+         return super::sel_result(s);
+     }
+-    // Backspace over whole rows, whole columns or the whole table deletes them, as in Word
+-    // (Delete only clears them, as for any other cells).
+-    if id == "text.backspace"
+-        && let Some(r) = super::table::backspace_cells(s)
+-    {
+-        return r;
++    // Whole cells lose their text only to Delete and Cut. Backspace just ends the selection (`Session::run`), and what is typed or
++    // pasted goes in at the start of the first cell: a click beside a table selects a whole row or column, and one key
++    // must not take all of it away. Rows and columns are removed with Delete Rows and Delete Columns. A drag over
++    // cells follows the same rule, since one that ends at the cells' own ends can't be told from such a click.
++    if s.cell_range().is_some() {
++        let deletes = matches!(id, "text.delete" | "text.deleteWordForward" | "text.tab" | "text.backTab");
++        let types = id == "insert.symbol" || id.starts_with("text.") && !deletes;
++        // Paste looks at the selected cells itself (`edit::paste`).
++        let pastes = id.starts_with("edit.paste") && !matches!(id, "edit.paste" | "edit.pasteFormat");
++        if mutates && (types || pastes) {
++            collapse_cells(s);
++            return run(s, v);
++        }
+     }
+-    // Delete (and Backspace that doesn't delete them) empties whole cells to one paragraph each,
+-    // as in Word (#2802).
+-    if matches!(id, "text.delete" | "text.backspace" | "text.deleteWordBack" | "text.deleteWordForward")
++    // Delete empties whole cells to one paragraph each, as in Word (#2802).
++    if matches!(id, "text.delete" | "text.deleteWordForward")
+         && let Some(r) = super::table::clear_cells(s)
+     {
+         return r;
+@@ -182,8 +188,7 @@ pub(crate) fn dispatch(s: &mut Session, id: &str, mutates: bool, run: fn(&mut Se
+         _ if cells && (id.starts_with("table.") || matches!(id, "text.tab" | "text.backTab")) => run(s, v),
+         // Copy and Cut of whole cells take a table of them (#1744).
+         "edit.copy" | "edit.cut" if cells => run(s, v),
+-        // Paste can lay a copied table over the selected cells. Let it inspect the selection
+-        // before the ordinary column replacement deletes it.
++        // Paste can lay a copied table over the selected cells: it inspects the selection itself.
+         "edit.paste" if cells => run(s, v),
+         "edit.copy" => copy(s, &segs),
+         "edit.cut" => {
+@@ -212,14 +217,13 @@ pub(crate) fn dispatch(s: &mut Session, id: &str, mutates: bool, run: fn(&mut Se
+     }
+ }
+ 
+-/// Delete the pieces of a selected cell rectangle for an ordinary Paste replacement.
+-pub(super) fn delete_cell_segments(s: &mut Session) -> Result<(), CmdError> {
+-    if s.cell_range().is_some()
+-        && let Some(segments) = s.column_segments().map(<[(Pos, Pos)]>::to_vec)
+-    {
+-        delete(s, &segments)?;
++/// Whole selected cells become a caret at the start of the first one; their text stays.
++pub(super) fn collapse_cells(s: &mut Session) {
++    if s.cell_range().is_some() {
++        s.sel = Selection::caret(s.sel.ordered().0);
++        s.column = None;
++        s.goal_x = None;
+     }
+-    Ok(())
+ }
+ 
+ /// Copy: one paragraph per block row (formatting kept); the plain text joins rows with newlines.
+diff --git a/crates/engine/src/cmd/edit.rs b/crates/engine/src/cmd/edit.rs
+index 38f05f6b..121f7f04 100644
+--- a/crates/engine/src/cmd/edit.rs
++++ b/crates/engine/src/cmd/edit.rs
+@@ -323,8 +323,12 @@ fn paste(s: &mut Session, v: &Value) -> CmdResult {
+     {
+         return sel_result(s);
+     }
+-    super::column::delete_cell_segments(s)?;
++    // Selected cells keep their text: the paste goes in at the start of the first one, and copied cells that would
++    // land on cells with text go in as a table of their own.
++    let selected_cells = s.cell_range().is_some();
++    super::column::collapse_cells(s);
+     match pasted {
++        super::paste::Pasted::Fragment(frag) if selected_cells && super::paste_cells::overwrites(s, &frag) => super::paste::insert_as_is(s, frag)?,
+         super::paste::Pasted::Fragment(frag) => super::paste::insert(s, frag)?,
+         super::paste::Pasted::Text(text) => super::paste::insert_text(s, &text)?,
+     }
 diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
 index c188b1ae..0422a1bc 100644
 --- a/crates/engine/src/cmd/file.rs
@@ -1685,7 +1807,7 @@ index c188b1ae..0422a1bc 100644
 @@ -347,6 +351,40 @@ pub(crate) fn new_from_template(s: &mut Session, v: &Value) -> CmdResult {
      sel_result(s)
  }
-
+ 
 +/// Import an entire file into the current host-owned document. Parsing completes before any
 +/// edit, and the same whole-document protection rule as version restore applies. Opening a
 +/// separate document remains `file.open`; imports keep identity, path, host access and history.
@@ -1742,7 +1864,7 @@ index 09b24f6f..1232360c 100644
 @@ -51,6 +54,22 @@ pub(super) fn table(s: &mut Session, v: &Value) -> CmdResult {
      Ok(json!({"table": path.0}))
  }
-
+ 
 +/// Like Word, a built-in table style the file didn't bring (a document from another program has
 +/// only the styles it used) is added from the built-in set when a table asks for it, with the
 +/// styles it is based on; the id it got, or `None` when `name` is no built-in table style.
@@ -1788,18 +1910,120 @@ index 5ca6a875..f9c0a5ca 100644
 +    let err = s.run("insert.table", &json!({"rows": 1, "cols": 1, "style": "No Such Style"})).unwrap_err();
 +    assert!(err.to_string().contains("no table style"), "{err}");
 +}
+diff --git a/crates/engine/src/cmd/paste_cells.rs b/crates/engine/src/cmd/paste_cells.rs
+index fc86635c..dac31cc5 100644
+--- a/crates/engine/src/cmd/paste_cells.rs
++++ b/crates/engine/src/cmd/paste_cells.rs
+@@ -7,8 +7,8 @@
+ //! - otherwise the copied cells overwrite the cells from the caret's cell rightwards and down,
+ //!   adding the rows and columns they need (new cells empty).
+ //!
+-//! With a cell selection, Paste overwrites from its top-left, including when the copy is wider
+-//! than the selection.
++//! With a cell selection, Paste lays the copy over the cells from its top-left, including when the copy is wider than
++//! the selection, but only over empty cells: selected cells never lose their text to a paste.
+ //!
+ //! Pasted cells take the destination's cell formatting (Word's default keeps the source's; not
+ //! done yet). What this does not cover falls back to the old behaviour, a nested table (see
+@@ -140,7 +140,21 @@ fn plan(dest: &Table, src: &Table, src_cols: usize, row0: usize, col0: usize, al
+     (!(row0..row0.saturating_add(src_rows).min(dest.rows.len())).any(hit)).then_some(Plan::Overwrite)
+ }
+ 
+-/// Overwrite cells from the top-left of a selection while it still identifies a rectangle.
++/// Whether the cells of `t` a copy of `rows` by `cols` cells would land on from (`row0`, `col0`) are all empty.
++fn lands_on_empty(t: &Table, (rows, cols): (usize, usize), row0: usize, col0: usize) -> bool {
++    let empty = |c: &Cell| c.blocks.iter().all(|b| matches!(&**b, Block::Para(p) if p.is_empty() && p.objects.is_empty()));
++    t.rows.iter().skip(row0).take(rows).all(|r| r.cells.iter().skip(col0).take(cols).all(empty))
++}
++
++/// Whether pasting `frag` at the caret would lay copied cells over the caret's cell and those after it.
++pub(super) fn overwrites(s: &Session, frag: &Fragment) -> bool {
++    let Some(src) = lone_table(&frag.blocks) else { return false };
++    let (Some(src_cols), Some((tp, row, col))) = (plain_source(src), s.sel.focus.path.cell()) else { return false };
++    let dest = s.doc.table(s.sel.focus.story, &tp);
++    dest.is_some_and(|dest| matches!(plan(dest, src, src_cols, row, col, true), Some(Plan::Overwrite)))
++}
++
++/// Lay copied cells over empty ones from the top-left of a selection while it still identifies a rectangle.
+ pub(super) fn paste_over_selection(s: &mut Session, frag: &Fragment) -> Result<bool, CmdError> {
+     let Some(range) = s.cell_range() else { return Ok(false) };
+     if s.doc.settings.track_changes || s.doc.control_at(&s.sel.ordered().0).is_some() {
+@@ -153,6 +167,9 @@ pub(super) fn paste_over_selection(s: &mut Session, frag: &Fragment) -> Result<b
+     let table = range.table.clone();
+     let Some(dest) = s.doc.table(story, &table) else { return Ok(false) };
+     let Some(edit) = plan(dest, src, src_cols, row, col, false) else { return Ok(false) };
++    if !lands_on_empty(dest, (src.rows.len(), src_cols), row, col) {
++        return Ok(false);
++    }
+     apply_plan(s, frag, story, &table, row, col, edit)?;
+     s.column = None;
+     s.goal_x = None;
+diff --git a/crates/engine/src/cmd/table.rs b/crates/engine/src/cmd/table.rs
+index 40625565..3c6c82a5 100644
+--- a/crates/engine/src/cmd/table.rs
++++ b/crates/engine/src/cmd/table.rs
+@@ -20,8 +20,8 @@ pub use cells::selected_cells;
+ use cells::{cell, with_cells, with_table};
+ pub(crate) use cells::{cell_text, row_ends};
+ pub(super) use cells::{grid_cols, in_one_table, shade_cells};
++pub(crate) use clear::clear_cells;
+ pub(super) use clear::clear_range_cells;
+-pub(crate) use clear::{backspace_cells, clear_cells};
+ use clear::{cell_prefix, guard_delete, text_spans};
+ use convert::{formula, from_text, quick_table, sort_table, to_text};
+ pub use convert::{text_table_cells, text_table_lines};
+diff --git a/crates/engine/src/cmd/table/clear.rs b/crates/engine/src/cmd/table/clear.rs
+index 24123660..2b023353 100644
+--- a/crates/engine/src/cmd/table/clear.rs
++++ b/crates/engine/src/cmd/table/clear.rs
+@@ -1,35 +1,5 @@
+-use super::structure::{del_col, del_row};
+ use super::{CmdError, CmdResult, Paragraph, Path, Pos, RevisionKind, Selection, Session, StoryRef, Value, sel_result};
+ 
+-/// Backspace with whole cells selected (#1844): whole rows go like Delete Rows (every row: the
+-/// table, like Delete Table), whole columns like Delete Columns, with their undo and Track
+-/// Changes. `None` for any other block of cells, and for a single cell of a table with more
+-/// (Backspace then clears them).
+-pub(crate) fn backspace_cells(s: &mut Session) -> Option<CmdResult> {
+-    let cr = s.cell_range()?.clone();
+-    let (tp, _, _) = s.sel.focus.path.cell()?;
+-    if cr.story != s.sel.focus.story || cr.table != tp {
+-        return None;
+-    }
+-    let t = s.doc.table(cr.story, &tp)?;
+-    // One cell of several is just that cell, also in a one-row or one-column table (Word's cell
+-    // selection doesn't take the end-of-row mark): Backspace clears it.
+-    let cells: usize = t.rows.iter().map(|row| row.cells.len()).sum();
+-    if cells > 1 && cr.cells(t).len() <= 1 {
+-        return None;
+-    }
+-    let (last_row, last_col) = (t.rows.len().saturating_sub(1), t.cols().saturating_sub(1));
+-    let r = if cr.cols == (0, last_col) {
+-        del_row(s, &Value::Null)
+-    } else if cr.rows == (0, last_row) {
+-        del_col(s, &Value::Null)
+-    } else {
+-        return None;
+-    };
+-    s.column = None;
+-    Some(r)
+-}
+-
+ /// Clear the text of the cells `range` selects, leaving the cells (Cut of rows or cells, #1744);
+ /// tracked when Track Changes is on. The caret goes to the first cell.
+ pub(in crate::cmd) fn clear_range_cells(s: &mut Session, range: &crate::CellRange) -> Result<(), CmdError> {
 diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
 index 1e2826e3..e383a51e 100644
 --- a/crates/engine/src/io.rs
 +++ b/crates/engine/src/io.rs
 @@ -2,7 +2,7 @@
-
+ 
  use wordcraft_doc::Document;
-
+ 
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  mod safe_save;
-
+ 
  /// Formats WordCraft opens.
 @@ -114,27 +114,27 @@ pub fn wrong_password(err: &str) -> bool {
  /// Is the file at `path` empty, zero bytes long? File Explorer's New › Microsoft Word Document
@@ -1810,14 +2034,14 @@ index 1e2826e3..e383a51e 100644
  pub fn is_empty_file(path: &std::path::Path) -> bool {
      crate::file_access::check_read(&path.to_string_lossy()).is_ok() && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
  }
-
+ 
  /// [`is_empty_file`]: on the web files come through the browser, never by path.
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn is_empty_file(_path: &std::path::Path) -> bool {
      false
  }
-
+ 
  /// The canonical form of `path` (symbolic links and `.`/`..` resolved), for telling whether two
  /// spellings name one file; `None` when it can't be resolved or is outside the readable roots.
 -#[cfg(not(target_arch = "wasm32"))]
@@ -1826,7 +2050,7 @@ index 1e2826e3..e383a51e 100644
      crate::file_access::check_read(&path.to_string_lossy()).ok()?;
      std::fs::canonicalize(path).ok()
  }
-
+ 
  /// [`canonical`]: on the web files come through the browser, never by path.
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -1836,7 +2060,7 @@ index 1e2826e3..e383a51e 100644
 @@ -447,6 +447,21 @@ fn open_by_content(
      Ok((doc, encrypted))
  }
-
+ 
 +/// Record on `doc`, read from the Word package `source`, the markup `source` marks ignorable
 +/// (`mc:Ignorable`) that `doc` doesn't keep ([`Document::import_dropped`]), and return it: what
 +/// a package written from `doc` no longer carries, part by part. A file that isn't a package (or
@@ -1857,14 +2081,14 @@ index 1e2826e3..e383a51e 100644
      save_bytes_opts(name, doc, &ExportOptions::default())
 @@ -485,13 +500,13 @@ pub fn open_path(path: &std::path::Path) -> Result<Document, String> {
  }
-
+ 
  /// [`open_path`] for a file that may be password-protected (see [`open_bytes_with`]).
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub fn open_path_with(path: &std::path::Path, password: Option<&str>) -> Result<(Document, bool), String> {
      open_path_in(path, password, &wordcraft_geom::Region::default())
  }
-
+ 
  /// [`open_path_with`] in `region` (see [`open_bytes_in`]).
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -1873,12 +2097,12 @@ index 1e2826e3..e383a51e 100644
      let name = path.to_string_lossy();
 @@ -508,14 +523,14 @@ pub fn open_path_in(path: &std::path::Path, password: Option<&str>, region: &wor
  }
-
+ 
  /// Largest document file opened by path.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  const MAX_DOCUMENT: u64 = 2u64 << 30;
-
+ 
  /// The bytes of the document at `path`, read as `file.open` reads a path: inside the automation
  /// read root, and only a regular file of at most 2 GB. A named pipe would block the open and a
  /// device such as `/dev/zero` would never end ([`read_regular_file`]). Public for the app, which
@@ -1900,7 +2124,7 @@ index 1e2826e3..e383a51e 100644
 @@ -550,7 +565,7 @@ pub(crate) struct LocalImages {
      cache: std::cell::RefCell<Vec<(std::path::PathBuf, std::sync::Arc<Vec<u8>>)>>,
  }
-
+ 
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  impl LocalImages {
@@ -1916,7 +2140,7 @@ index 1e2826e3..e383a51e 100644
      let (file, meta) = open_regular_file(path).ok()?;
      read_bounded(file, &meta, limit).ok()
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_regular_file(_path: &std::path::Path, _limit: u64) -> Option<Vec<u8>> {
@@ -1934,7 +2158,7 @@ index 1e2826e3..e383a51e 100644
 @@ -649,7 +664,7 @@ pub fn read_regular_file_within(path: &std::path::Path, limit: u64) -> Option<Ve
      read_bounded(file, &meta, limit).ok().filter(|b| b.len() as u64 <= limit)
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_regular_file_within(_path: &std::path::Path, _limit: u64) -> Option<Vec<u8>> {
@@ -1951,7 +2175,7 @@ index 1e2826e3..e383a51e 100644
      if !meta.is_file() {
 @@ -678,7 +693,7 @@ fn open_regular_file(path: &std::path::Path) -> Result<(std::fs::File, std::fs::
  }
-
+ 
  /// Up to `limit + 1` bytes of `file` (more than `limit` means too large), however long it says it is.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -1967,7 +2191,7 @@ index 1e2826e3..e383a51e 100644
  pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
      read_file_capped(path, MAX_READ_FILE, "file")
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
@@ -1993,14 +2217,14 @@ index 1e2826e3..e383a51e 100644
      crate::file_access::check_read(path)?;
 @@ -742,13 +757,13 @@ pub fn wasm_read_file_fallback(path: &str) -> Result<Vec<u8>, String> {
  }
-
+ 
  /// Web fallback for [`read_file_capped`].
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_file_capped(path: &str, _max: u64, _what: &str) -> Result<Vec<u8>, String> {
      wasm_read_file_fallback(path)
  }
-
+ 
  /// Web fallback for [`read_file_head`].
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -2018,14 +2242,14 @@ index 1e2826e3..e383a51e 100644
      crate::file_access::check_write(&path.to_string_lossy()).map_err(FileCheckError::Access)?;
 @@ -818,13 +833,13 @@ pub fn check_regular_file_setting(path: &std::path::Path, max: u64, key: &str) -
  }
-
+ 
  /// Web fallback for [`check_regular_file_setting`].
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn check_regular_file_setting(path: &std::path::Path, _max: u64, _key: &str) -> Result<(), FileCheckError> {
      Err(FileCheckError::Access(format!("{}: files are opened through the browser on the web", path.display())))
  }
-
+ 
  /// An entry of [`list_dir`]: a file or folder (links followed).
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -2042,7 +2266,7 @@ index 1e2826e3..e383a51e 100644
      crate::file_access::check_read(&path.to_string_lossy())?;
      let read = std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?;
 @@ -866,7 +881,7 @@ pub fn list_dir(path: &std::path::Path, max: usize) -> Result<(Vec<DirEntry>, bo
-
+ 
  /// The title in the core properties of the Word package at `path` (a file of at most `max_file`
  /// bytes; at most `max_part` bytes of the part are read), inside the automation read root.
 -#[cfg(not(target_arch = "wasm32"))]
@@ -2052,7 +2276,7 @@ index 1e2826e3..e383a51e 100644
      let (file, meta) = open_regular_file(path).ok()?;
 @@ -938,7 +953,7 @@ pub fn file_stamp(_path: &std::path::Path) -> Option<FileStamp> {
  }
-
+ 
  /// Rename without replacing another file, respecting both automation access roots.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -2060,7 +2284,7 @@ index 1e2826e3..e383a51e 100644
      crate::file_access::check_read(&source.to_string_lossy())?;
      crate::file_access::check_write(&source.to_string_lossy())?;
 @@ -959,7 +974,7 @@ pub fn rename_file(source: &std::path::Path, destination: &std::path::Path) -> R
-
+ 
  /// Whether `destination` names `source` in the same directory spelled with different case, and
  /// the directory holds no entry spelled exactly as `destination`.
 -#[cfg(not(target_arch = "wasm32"))]
@@ -2070,7 +2294,7 @@ index 1e2826e3..e383a51e 100644
          return false;
 @@ -1004,24 +1019,24 @@ pub(crate) fn remove_app_file(path: &std::path::Path) -> Result<(), String> {
  }
-
+ 
  /// Write `bytes` to the file at `path`, inside the automation write root when there is one.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -2079,19 +2303,19 @@ index 1e2826e3..e383a51e 100644
      // Like a document save: the old file is replaced only once the new bytes are fully written.
      safe_save::write(std::path::Path::new(path), bytes).map_err(|e| format!("{path}: {e}"))
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn write_file(path: &str, _bytes: &[u8]) -> Result<(), String> {
      Err(format!("{path}: files are saved through the browser on the web"))
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn open_path_with(path: &std::path::Path, _password: Option<&str>) -> Result<(Document, bool), String> {
      Err(format!("{}: files are opened through the browser on the web", path.display()))
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn open_path_in(path: &std::path::Path, password: Option<&str>, _region: &wordcraft_geom::Region) -> Result<(Document, bool), String> {
@@ -2099,7 +2323,7 @@ index 1e2826e3..e383a51e 100644
  }
 @@ -1031,7 +1046,7 @@ pub fn save_path(path: &std::path::Path, doc: &Document) -> Result<(), String> {
  }
-
+ 
  /// [`save_path`], encrypted with `password` as [`save_bytes_with`] does.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -2108,14 +2332,14 @@ index 1e2826e3..e383a51e 100644
  }
 @@ -1084,13 +1099,13 @@ fn save_generated_path(
  }
-
+ 
  /// Saves a document to `path` with optional password and export options on web targets.
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn save_path_with(path: &std::path::Path, _doc: &Document, _password: Option<&str>, _opts: &ExportOptions) -> Result<(), String> {
      Err(format!("{}: files are saved through the browser on the web", path.display()))
  }
-
+ 
  /// Write `text` to `path` as it is (a Markdown file's own text), as safely as [`save_path_with`].
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -2124,20 +2348,20 @@ index 1e2826e3..e383a51e 100644
  }
 @@ -1104,17 +1119,45 @@ pub fn save_text_path_checked(path: &std::path::Path, text: &str, unchanged: Opt
  }
-
+ 
  /// Write `text` to `path` as it is (a Markdown file's own text), as safely as [`save_path_with`].
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn save_text_path(path: &std::path::Path, _text: &str) -> Result<(), String> {
      Err(format!("{}: files are saved through the browser on the web", path.display()))
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn save_text_path_checked(path: &std::path::Path, _text: &str, _unchanged: Option<FileStamp>) -> Result<FileStamp, String> {
      Err(format!("{}: files are saved through the browser on the web", path.display()))
  }
-
+ 
 -#[cfg(target_arch = "wasm32")]
 +/// A WASI engine writes into the host's private scratch directory, which nothing else changes
 +/// while it runs, so it writes the file whole and skips AutoSave's unchanged-on-disk check.
@@ -2178,7 +2402,7 @@ index 735ac211..ba9a0cd4 100644
 @@ -11,6 +11,18 @@ use std::io::{self, Write};
  use std::path::{Path, PathBuf};
  use std::sync::atomic::{AtomicU64, Ordering};
-
+ 
 +/// WASI instances have their own directory and no process ID.
 +fn process_tag() -> u32 {
 +    #[cfg(target_os = "wasi")]
@@ -2458,10 +2682,10 @@ index 18a5e753..0fd2ec9c 100644
              sel,
              view,
 diff --git a/crates/engine/src/session/run.rs b/crates/engine/src/session/run.rs
-index 590f9404..fde5b3a0 100644
+index 590f9404..14098bf5 100644
 --- a/crates/engine/src/session/run.rs
 +++ b/crates/engine/src/session/run.rs
-@@ -75,6 +75,20 @@ impl Session {
+@@ -75,6 +75,24 @@ impl Session {
      /// control channel). Mutating commands are undoable; a failed command leaves the document as
      /// it was; a panic inside a command becomes an error.
      pub fn run(&mut self, id: &str, params: &Value) -> Result<Value, CmdError> {
@@ -2479,6 +2703,10 @@ index 590f9404..fde5b3a0 100644
 +        if !host_import && !self.host_command_allowed(id) {
 +            return Err(CmdError::Disabled(super::host_access::HOST_READ_ONLY.into()));
 +        }
++        // Backspace on whole selected cells only ends the selection (`column::dispatch` says why), so it is no edit and
++        // leaves nothing to undo.
++        let backspace = matches!(id, "text.backspace" | "text.deleteWordBack" | "text.deleteSentenceBack");
++        let id = if backspace && self.cell_range().is_some() { "select.collapse" } else { id };
          if self.md_source.is_some()
              && let Some(mutates) = self.registry.get(id).map(|spec| spec.mutates)
          {
@@ -2726,6 +2954,351 @@ index 00000000..0cb20d1c
 +    assert_eq!(s.rev(), revision);
 +    assert_eq!(native(&s), before);
 +}
+diff --git a/crates/engine/src/tests/paste_table_in_cell.rs b/crates/engine/src/tests/paste_table_in_cell.rs
+index 643f0014..02cba446 100644
+--- a/crates/engine/src/tests/paste_table_in_cell.rs
++++ b/crates/engine/src/tests/paste_table_in_cell.rs
+@@ -73,12 +73,19 @@ fn paste_all_keeps_tables_in_copy_order_inside_the_cell() {
+     }
+ }
+ 
++/// Copied cells are laid over the selected ones only where those are empty.
+ #[test]
+-fn a_copied_table_over_selected_cells_overwrites_from_the_top_left() {
++fn a_copied_table_over_selected_empty_cells_fills_them_from_the_top_left() {
+     for (source_cols, expected) in
+         [(2, rows(&["s11,s12,d13", "s21,s22,d23", "d31,d32,d33"])), (3, rows(&["s11,s12,s13", "s21,s22,s23", "d31,d32,d33"]))]
+     {
+         let mut s = dest(1, 1);
++        for r in 0..2 {
++            for c in 0..source_cols {
++                s.doc.table_mut(StoryRef::Body, &Path::top(0)).unwrap().rows[r].cells[c].blocks = vec![para_block(Paragraph::new())];
++            }
++        }
++        let before = grid(t0(&s));
+         crate::cmd::table::extend_selection(&mut s, Pos::new(StoryRef::Body, Path(vec![0, 0, 0, 0]), 0));
+         let range = s.cell_range().unwrap();
+         assert_eq!((range.rows, range.cols, range.stream), ((0, 1), (0, 1), false));
+@@ -89,7 +96,7 @@ fn a_copied_table_over_selected_cells_overwrites_from_the_top_left() {
+         assert!(s.cell_range().is_none());
+ 
+         s.run("edit.undo", &json!({})).unwrap();
+-        assert_eq!(grid(t0(&s)), grid(&table("d", 3, 3)));
++        assert_eq!(grid(t0(&s)), before);
+         s.run("edit.redo", &json!({})).unwrap();
+         assert_eq!(grid(t0(&s)), expected);
+         let reopened = wordcraft_docx::read(&wordcraft_docx::write(&s.doc).unwrap()).unwrap();
+@@ -97,12 +104,34 @@ fn a_copied_table_over_selected_cells_overwrites_from_the_top_left() {
+     }
+ }
+ 
++/// Over cells with text, whole rows go in above and anything else as a table of its own: no text is lost.
++#[test]
++fn a_copied_table_over_selected_cells_with_text_takes_no_text_away() {
++    for (select, copied, inserts_rows) in
++        [("table.selectRow", (1, 3), true), ("table.selectColumn", (3, 1), false), ("table.selectCell", (1, 1), false)]
++    {
++        let mut s = dest(1, 1);
++        let before = grid(t0(&s));
++        s.run(select, &json!({})).unwrap();
++        copy(&mut s, table("s", copied.0, copied.1));
++        paste(&mut s);
++        let (t, text) = (t0(&s), s.doc.plain_text(StoryRef::Body));
++        for cell in before.concat() {
++            assert!(text.contains(&cell), "{select}: {cell} is kept in {text:?}");
++        }
++        assert!(text.contains("s11"), "{select}: {text:?}");
++        assert_eq!((t.rows.len(), nested(t)), (if inserts_rows { 4 } else { 3 }, !inserts_rows), "{select}");
++        s.run("edit.undo", &json!({})).unwrap();
++        assert_eq!(grid(t0(&s)), before, "{select}");
++    }
++}
++
+ #[test]
+-fn plain_text_paste_still_replaces_a_cell_rectangle() {
++fn plain_text_paste_keeps_the_text_of_a_cell_rectangle() {
+     let mut s = dest(0, 0);
+     crate::cmd::table::extend_selection(&mut s, Pos::new(StoryRef::Body, Path(vec![0, 1, 1, 0]), 0));
+-    s.run("edit.paste", &json!({"text": "replacement"})).unwrap();
+-    assert_eq!(grid(t0(&s)), rows(&["replacement,,d13", ",,d23", "d31,d32,d33"]));
++    s.run("edit.paste", &json!({"text": "pasted "})).unwrap();
++    assert_eq!(grid(t0(&s)), rows(&["pasted d11,d12,d13", "d21,d22,d23", "d31,d32,d33"]));
+ }
+ 
+ #[test]
+@@ -134,6 +163,10 @@ fn cells_with_an_inline_picture_overwrite_the_destination_and_adopt_its_media()
+     for selected in [false, true] {
+         let mut s = dest(0, 1);
+         if selected {
++            // Selected cells take a copy only while they are empty.
++            for c in 1..3 {
++                s.doc.table_mut(StoryRef::Body, &Path::top(0)).unwrap().rows[0].cells[c].blocks = vec![para_block(Paragraph::new())];
++            }
+             crate::cmd::table::extend_selection(&mut s, Pos::new(StoryRef::Body, Path(vec![0, 0, 2, 0]), 0));
+         }
+         let conflicting_bytes = vec![1, 2, 3];
+diff --git a/crates/engine/src/tests/typing.rs b/crates/engine/src/tests/typing.rs
+index 4fc08839..914e143a 100644
+--- a/crates/engine/src/tests/typing.rs
++++ b/crates/engine/src/tests/typing.rs
+@@ -3461,10 +3461,13 @@ fn table_cells(s: &Session) -> Vec<Vec<String>> {
+ }
+ 
+ #[test]
+-fn backspace_with_the_whole_table_selected_removes_the_table() {
++fn backspace_with_the_whole_table_selected_keeps_it_and_delete_table_removes_it() {
+     let mut s = table_between(1, 1);
+     run(&mut s, "table.selectTable", json!({}));
+     run(&mut s, "text.backspace", json!({}));
++    assert_eq!(table_cells(&s), [["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]], "Backspace takes nothing away");
++    assert!(s.sel.is_collapsed() && s.cell_range().is_none(), "it ends the selection");
++    run(&mut s, "table.deleteTable", json!({}));
+     assert_eq!(tables(&s), 0, "the table stays: {:?}", table_cells(&s));
+     assert_eq!(texts(&s), ["before", "after"]);
+     // The caret is in the paragraph that followed the table.
+@@ -3516,11 +3519,12 @@ fn delete_or_backspace_with_the_paragraph_before_and_the_table_selected_removes_
+ }
+ 
+ #[test]
+-fn backspace_deletes_selected_rows_and_delete_clears_them() {
++fn backspace_keeps_selected_rows_and_delete_clears_them() {
+     let mut s = table_between(1, 0);
+     run(&mut s, "table.selectRow", json!({}));
+     run(&mut s, "text.backspace", json!({}));
+-    assert_eq!(table_cells(&s), [["a1", "b1", "c1"], ["a3", "b3", "c3"]]);
++    assert_eq!(table_cells(&s), [["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]], "Backspace takes nothing away");
++    assert!(s.sel.is_collapsed() && s.cell_range().is_none(), "it ends the selection");
+ 
+     let mut s = table_between(1, 0);
+     run(&mut s, "table.selectRow", json!({}));
+@@ -3529,11 +3533,12 @@ fn backspace_deletes_selected_rows_and_delete_clears_them() {
+ }
+ 
+ #[test]
+-fn backspace_deletes_selected_columns_and_delete_clears_them() {
++fn backspace_keeps_selected_columns_and_delete_clears_them() {
+     let mut s = table_between(0, 1);
+     run(&mut s, "table.selectColumn", json!({}));
+     run(&mut s, "text.backspace", json!({}));
+-    assert_eq!(table_cells(&s), [["a1", "c1"], ["a2", "c2"], ["a3", "c3"]]);
++    assert_eq!(table_cells(&s), [["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]], "Backspace takes nothing away");
++    assert!(s.sel.is_collapsed() && s.cell_range().is_none(), "it ends the selection");
+ 
+     let mut s = table_between(0, 1);
+     run(&mut s, "table.selectColumn", json!({}));
+@@ -3541,6 +3546,118 @@ fn backspace_deletes_selected_columns_and_delete_clears_them() {
+     assert_eq!(table_cells(&s), [["a1", "", "c1"], ["a2", "", "c2"], ["a3", "", "c3"]]);
+ }
+ 
++/// Selected cells: how they were selected, and the first of them.
++fn selected_cells() -> [(Session, &'static str, (usize, usize)); 5] {
++    let by = |command: &str| {
++        let mut s = table_between(1, 1);
++        run(&mut s, command, json!({}));
++        s
++    };
++    // A drag (or Shift+click) from one cell into another, and Shift+Right out of a cell.
++    let mut dragged = table_between(0, 0);
++    run(&mut dragged, "caret.set", json!({"pos": {"story": "body", "path": [1, 1, 1, 0], "off": 1}, "extend": true}));
++    let mut arrows = table_between(1, 1);
++    for _ in 0..3 {
++        run(&mut arrows, "caret.right", json!({"extend": true}));
++    }
++    let all = [
++        (by("table.selectRow"), "row", (1, 0)),
++        (by("table.selectColumn"), "column", (0, 1)),
++        (by("table.selectCell"), "cell", (1, 1)),
++        (dragged, "drag", (0, 0)),
++        (arrows, "arrows", (1, 1)),
++    ];
++    for (s, name, _) in &all {
++        assert!(s.cell_range().is_some(), "setup: {name}");
++    }
++    all
++}
++
++/// What is typed or pasted goes in at the start of the first selected cell and takes no text away, not that cell's
++/// either; one Undo takes it back, and the file saved in between has both.
++#[test]
++fn typing_and_pasting_into_selected_cells_take_no_text_away() {
++    let before = [["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]];
++    for (command, params) in [
++        ("text.insert", json!({"text": "N"})),
++        ("edit.paste", json!({"text": "N"})),
++        ("edit.pasteText", json!({"text": "N"})),
++        ("insert.symbol", json!({"char": "N"})),
++    ] {
++        for (mut s, name, first) in selected_cells() {
++            run(&mut s, command, params.clone());
++            let mut want = before.map(|row| row.map(str::to_string));
++            want[first.0][first.1].insert(0, 'N');
++            assert_eq!(table_cells(&s), want, "{command} {name}");
++            assert!(s.sel.is_collapsed(), "{command} {name}");
++            let bytes = crate::io::save_bytes("t.docx", &s.doc).unwrap();
++            let reopened = Session::new(crate::io::open_bytes("t.docx", &bytes).unwrap());
++            assert_eq!(table_cells(&reopened), want, "{command} {name}: reopened");
++            run(&mut s, "edit.undo", json!({}));
++            assert_eq!(table_cells(&s), before, "{command} {name}: undone");
++        }
++    }
++}
++
++#[test]
++fn backspace_on_selected_cells_only_ends_the_selection() {
++    for key in ["text.backspace", "text.deleteWordBack", "text.deleteSentenceBack"] {
++        for (mut s, name, first) in selected_cells() {
++            let depth = s.undo_depth();
++            run(&mut s, key, json!({}));
++            assert_eq!(table_cells(&s), [["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]], "{key} {name}");
++            assert!(s.sel.is_collapsed() && s.cell_range().is_none(), "{key} {name}");
++            assert_eq!(s.sel.focus.path.cell().map(|(_, r, c)| (r, c)), Some(first), "{key} {name}");
++            assert_eq!((s.sel.focus.off, s.undo_depth()), (0, depth), "{key} {name}: nothing to undo");
++        }
++    }
++}
++
++#[test]
++fn delete_on_selected_cells_empties_them_and_undo_brings_them_back() {
++    for (mut s, name, first) in selected_cells() {
++        run(&mut s, "text.delete", json!({}));
++        let cells = table_cells(&s);
++        assert_eq!((cells.len(), cells[0].len()), (3, 3), "{name}: the rows and columns stay");
++        assert_eq!(cells[first.0][first.1], "", "{name}");
++        run(&mut s, "edit.undo", json!({}));
++        assert_eq!(table_cells(&s), [["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]], "{name}");
++    }
++}
++
++/// Text selected inside one cell is ordinary text.
++#[test]
++fn typing_over_text_selected_inside_a_cell_replaces_it() {
++    let mut s = table_between(1, 1);
++    run(&mut s, "caret.set", json!({"pos": {"story": "body", "path": [1, 1, 1, 0], "off": 0}}));
++    run(&mut s, "caret.set", json!({"pos": {"story": "body", "path": [1, 1, 1, 0], "off": 2}, "extend": true}));
++    assert!(s.cell_range().is_none());
++    typ(&mut s, "N");
++    assert_eq!(table_cells(&s), [["a1", "b1", "c1"], ["a2", "N", "c2"], ["a3", "b3", "c3"]]);
++}
++
++#[test]
++fn enter_in_selected_cells_adds_a_line_and_takes_no_text_away() {
++    for (select, first) in [("table.selectRow", (1, 0)), ("table.selectColumn", (0, 1)), ("table.selectCell", (1, 1))] {
++        for enter in ["text.newParagraph", "text.lineBreak"] {
++            let mut s = table_between(1, 1);
++            run(&mut s, select, json!({}));
++            run(&mut s, enter, json!({}));
++            let cells = table_cells(&s);
++            let table = s.doc.body.iter().find_map(|b| b.as_table()).unwrap();
++            for (r, row) in [["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]].iter().enumerate() {
++                for (c, text) in row.iter().enumerate() {
++                    assert!(cells[r][c].ends_with(text), "{select} {enter}: {cells:?}");
++                    let longer = table.rows[r].cells[c].blocks.len() > 1 || cells[r][c].len() > text.len();
++                    assert_eq!(longer, (r, c) == first, "{select} {enter}: {cells:?}");
++                }
++            }
++            run(&mut s, "edit.undo", json!({}));
++            assert_eq!(table_cells(&s), [["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]], "{select} {enter}");
++        }
++    }
++}
++
+ #[test]
+ fn promote_and_demote_only_change_list_levels_in_selected_cells() {
+     for (command, changed_level) in [("para.promote", 0), ("para.demote", 2)] {
+@@ -3625,8 +3742,7 @@ fn delete_on_whole_cells_leaves_one_empty_paragraph_in_each() {
+         ("table.selectColumn", (0, 0), "text.delete", vec![(0, 0), (1, 0), (2, 0)]),
+         ("table.selectRow", (1, 1), "text.delete", vec![(1, 0), (1, 1), (1, 2)]),
+         ("table.selectTable", (0, 0), "text.delete", all),
+-        // One cell of several: Backspace clears it too.
+-        ("table.selectCell", (0, 0), "text.backspace", vec![(0, 0)]),
++        ("table.selectCell", (0, 0), "text.delete", vec![(0, 0)]),
+     ];
+     for (select, (r, c), key, cleared) in cases {
+         let mut s = setup();
+@@ -3657,7 +3773,7 @@ fn delete_on_whole_cells_leaves_one_empty_paragraph_in_each() {
+ }
+ 
+ #[test]
+-fn backspace_on_a_selected_nested_table_removes_only_it() {
++fn delete_table_on_a_selected_nested_table_removes_only_it() {
+     let mut s = table_between(1, 1);
+     run(&mut s, "caret.set", json!({"pos": {"story": "body", "path": [1, 1, 1, 0], "off": 2}}));
+     run(&mut s, "text.newParagraph", json!({}));
+@@ -3674,6 +3790,8 @@ fn backspace_on_a_selected_nested_table_removes_only_it() {
+     assert_eq!(cell_blocks(&s), Some(1), "setup: a table nested in b2");
+     run(&mut s, "table.selectTable", json!({}));
+     run(&mut s, "text.backspace", json!({}));
++    assert_eq!(cell_blocks(&s), Some(1), "Backspace keeps the nested table");
++    run(&mut s, "table.deleteTable", json!({}));
+     assert_eq!(cell_blocks(&s), Some(0), "the nested table stays");
+     assert_eq!(tables(&s), 1, "the outer table goes too");
+     // The caret is in the cell's paragraph after where the nested table was.
+@@ -3682,25 +3800,28 @@ fn backspace_on_a_selected_nested_table_removes_only_it() {
+ }
+ 
+ #[test]
+-fn backspace_on_a_selected_table_that_is_the_only_block_leaves_an_empty_paragraph() {
++fn delete_table_on_a_selected_table_that_is_the_only_block_leaves_an_empty_paragraph() {
+     let mut s = s();
+     run(&mut s, "insert.table", json!({"rows": 2, "cols": 2}));
+     typ(&mut s, "x");
+     s.doc.body.retain(|b| b.as_table().is_some());
+     assert_eq!(s.doc.body.len(), 1, "setup: the table is the only block");
+     run(&mut s, "table.selectTable", json!({}));
+-    run(&mut s, "text.backspace", json!({}));
++    run(&mut s, "table.deleteTable", json!({}));
+     assert_eq!(tables(&s), 0);
+     assert_eq!(texts(&s), [""]);
+     assert!(s.doc.para_at(&s.sel.focus).is_some(), "the caret is in a paragraph: {:?}", s.sel.focus);
+ }
+ 
+ #[test]
+-fn tracked_backspace_on_a_selected_table_marks_its_text_deleted_like_delete_table() {
++fn tracked_backspace_on_a_selected_table_marks_nothing_and_delete_marks_its_text() {
+     let mut s = table_between(0, 0);
+     run(&mut s, "review.trackChanges", json!({"value": true}));
+     run(&mut s, "table.selectTable", json!({}));
+     run(&mut s, "text.backspace", json!({}));
++    assert!(s.doc.revisions.is_empty(), "Backspace takes nothing away");
++    run(&mut s, "table.selectTable", json!({}));
++    run(&mut s, "text.delete", json!({}));
+     // Like Table Layout › Delete Table with tracking on: the structure stays, the text is marked deleted.
+     assert_eq!(tables(&s), 1);
+     assert_eq!(table_cells(&s), [["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]]);
+@@ -3710,20 +3831,21 @@ fn tracked_backspace_on_a_selected_table_marks_its_text_deleted_like_delete_tabl
+     assert!(s.doc.revisions.is_empty());
+ }
+ 
+-/// One selected cell isn't a whole row or column, even in a one-row or one-column table:
+-/// Backspace clears it (Word's cell selection has no end-of-row mark).
++/// One selected cell isn't a whole row or column, even in a one-row or one-column table: Delete clears just it, and
++/// Backspace keeps it.
+ #[test]
+-fn backspace_on_one_selected_cell_of_a_one_row_or_one_column_table_clears_it() {
++fn delete_on_one_selected_cell_of_a_one_row_or_one_column_table_clears_only_it() {
+     for (rows, cols, at) in [(1, 3, [0, 1]), (3, 1, [1, 0])] {
+-        let mut s = typed("before\n");
+-        run(&mut s, "insert.table", json!({"rows": rows, "cols": cols}));
+-        typ(&mut s, "x\ty\tz");
+-        run(&mut s, "caret.set", json!({"pos": {"story": "body", "path": [1, at[0], at[1], 0], "off": 0}}));
+-        run(&mut s, "table.selectCell", json!({}));
+-        run(&mut s, "text.backspace", json!({}));
+-        let want: Vec<Vec<String>> =
+-            if rows == 1 { vec![vec!["x".into(), "".into(), "z".into()]] } else { vec![vec!["x".into()], vec!["".into()], vec!["z".into()]] };
+-        assert_eq!(table_cells(&s), want, "{rows}×{cols}");
++        for (key, middle) in [("text.backspace", "y"), ("text.delete", "")] {
++            let mut s = typed("before\n");
++            run(&mut s, "insert.table", json!({"rows": rows, "cols": cols}));
++            typ(&mut s, "x\ty\tz");
++            run(&mut s, "caret.set", json!({"pos": {"story": "body", "path": [1, at[0], at[1], 0], "off": 0}}));
++            run(&mut s, "table.selectCell", json!({}));
++            run(&mut s, key, json!({}));
++            assert_eq!(table_cells(&s).concat(), ["x", middle, "z"], "{key} {rows}×{cols}");
++            assert_eq!(table_cells(&s).len(), rows, "{key} {rows}×{cols}");
++        }
+     }
+ }
+ 
 diff --git a/crates/fonts/build.rs b/crates/fonts/build.rs
 index 8efb2ce3..1a948267 100644
 --- a/crates/fonts/build.rs
@@ -2741,7 +3314,7 @@ index 8efb2ce3..1a948267 100644
                          println!("cargo::error=CRAFT_FONTS_DIR={}: no {s} font in fonts/manifest.txt (craft-fonts too old?)", dir.display());
 @@ -44,11 +44,16 @@ fn main() {
  const REQUIRED_SCRIPTS: &[&str] = &["Jpan", "Hans"];
-
+ 
  /// One `CraftFont { .. }` initialiser per manifest line, and the scripts the embedded fonts cover.
 +fn is_browser_target() -> bool {
 +    std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "wasm32")
@@ -2757,6 +3330,59 @@ index 8efb2ce3..1a948267 100644
      let mut out = String::new();
      let mut covered = Vec::new();
      for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
+index 3ba57f4a..c89a1cf8 100644
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -77,7 +77,10 @@ craft-ui-test-kit = { workspace = true }
+ craft = { workspace = true, features = ["ui-testing"] }
+ 
+ [build-dependencies]
+-craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", features = ["subset"] }
++# Crewship: without `subset`. It compiles HarfBuzz with a C++ compiler and cuts the CJK interface face to the
++# translation catalogs; Crewship builds without CRAFT_I18N_DIR, so there is nothing to cut to and no such face is
++# embedded. To embed the translations, turn `subset` on again and build with a C++ compiler.
++craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320" }
+ serde_json = { workspace = true }
+ toml = "1"
+ 
+diff --git a/crates/ui-egui/build.rs b/crates/ui-egui/build.rs
+index 01c61c2f..2f2697c7 100644
+--- a/crates/ui-egui/build.rs
++++ b/crates/ui-egui/build.rs
+@@ -30,24 +30,22 @@ fn main() {
+     if let Err(e) = std::fs::write(&out, generate(&json, &people)) {
+         println!("cargo::warning=writing {}: {e}", out.display());
+     }
+-    let (table, catalogs) = craft_i18n();
++    let (table, _) = craft_i18n();
+     let out = out.with_file_name("craft_i18n.rs");
+     if let Err(e) = std::fs::write(&out, table) {
+         println!("cargo::error=writing {}: {e}", out.display());
+     }
+-    embed_fonts(catalogs);
++    embed_fonts();
+ }
+ 
+-/// Write `craft_fonts.rs`: the craft-fonts faces (from `CRAFT_FONTS_DIR`) with the CJK interface faces
+-/// cut to the characters of the embedded catalogs. A web build has a size budget, so it embeds only
+-/// the Japanese interface face.
+-fn embed_fonts(catalogs: Vec<std::path::PathBuf>) {
++/// Write `craft_fonts.rs`: the craft-fonts faces (from `CRAFT_FONTS_DIR`). A web build embeds none: it has a size
++/// budget, and Crewship builds without the translation catalogs the Japanese interface face would be cut to
++/// (the `subset` feature, see Cargo.toml).
++fn embed_fonts() {
+     println!("cargo::rerun-if-changed=build.rs");
+     let wasm = craft_fonts_build::target_is_wasm();
+-    // The web build embeds only the cut Japanese interface face, which needs a craft-fonts checkout whose
+-    // manifest marks interface faces (`role` `ui`); with an older one it embeds none and falls back to the
+-    // Latin faces, so `CRAFT_FONTS_REQUIRED` binds the native build only.
+-    let embed = craft_fonts_build::Embed::new().subset_to(catalogs).filter(move |face| !wasm || face.has_script("Jpan"));
++    // Without this filter the web build would embed the whole CJK faces.
++    let embed = craft_fonts_build::Embed::new().filter(move |_| !wasm);
+     let embed = if wasm { embed.required(false) } else { embed };
+     let embedded = embed.write("craft_fonts.rs");
+     if let Err(e) = embedded {
 diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
 index b882e80d..f34c2241 100644
 --- a/crates/ui-egui/src/app/commands.rs
@@ -2764,7 +3390,7 @@ index b882e80d..f34c2241 100644
 @@ -13,6 +13,9 @@ use crate::{colors, paste_picture};
  /// The document's own save stamps: zoom, last-modified-by, created, modified and revision.
  type SaveStamps = (Option<wordcraft_doc::Zoom>, String, String, String, u32);
-
+ 
 +/// What a command that would open another document answers while the host owns the one shown.
 +pub(crate) const HOST_OPENS_DOCUMENTS: &str = "Add this file to Crewship to open it. Your document was not changed.";
 +
@@ -2796,12 +3422,12 @@ index b882e80d..f34c2241 100644
 -        self.execute_command(id, params, false)
 +        self.execute_command(id, params, false, false)
      }
-
+ 
      /// Resolving a comment saves the text typed in an open edit of its thread first and flushes
 @@ -237,7 +242,11 @@ impl WordApp {
          }
      }
-
+ 
 -    fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool) -> Result<Value, String> {
 +    fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool, host_import: bool) -> Result<Value, String> {
 +        if !host_import {
@@ -2856,7 +3482,7 @@ index b882e80d..f34c2241 100644
 @@ -444,6 +473,137 @@ impl WordApp {
          r
      }
-
+ 
 +    pub(crate) fn host_command_visible(&self, id: &str) -> bool {
 +        if !self.services.host_document_fixed || id.is_empty() {
 +            return true;
@@ -3005,63 +3631,6 @@ index 0751d3e2..7d9790fa 100644
          let document = self.session.document_id();
          self.saves_in_flight.iter().any(|s| s.marked_saved && s.document == document)
      }
-diff --git a/crates/ui-egui/src/panes.rs b/crates/ui-egui/src/panes.rs
-index d259b4ff..949dd5a2 100644
---- a/crates/ui-egui/src/panes.rs
-+++ b/crates/ui-egui/src/panes.rs
-@@ -23,7 +23,7 @@ use comments::comments;
- pub(crate) use comments::{
-     after_comment_command, bind_balloon_comment_draft, commit_comment, commit_open_comment_edit, commit_reply, flush_comment_drafts,
-     flush_parked_comment_drafts, flush_resolved_reply_draft, has_comment_drafts, reconcile_active_comment_draft, reconcile_comment_draft,
--    resolved_comment_draft, set_comment_draft, state_has_drafts,
-+    native_draft_revision, resolved_comment_draft, set_comment_draft, state_has_drafts,
- };
- use host::Content;
- #[cfg(test)]
-diff --git a/crates/ui-egui/src/panes/comments.rs b/crates/ui-egui/src/panes/comments.rs
-index 70194638..9da3e008 100644
---- a/crates/ui-egui/src/panes/comments.rs
-+++ b/crates/ui-egui/src/panes/comments.rs
-@@ -180,6 +180,19 @@ pub(crate) fn resolved_comment_draft(app: &WordApp) -> Option<u32> {
-     app.canvas.comment_draft_id.filter(|id| app.canvas.comments.editing.is_some() && app.session.doc.comments.get(id).is_some_and(|c| c.resolved))
- }
-
-+pub(crate) fn native_draft_revision(app: &WordApp) -> u64 {
-+    use std::hash::{Hash, Hasher};
-+    let state = &app.canvas.comments;
-+    if !state_has_drafts(state) {
-+        return 0;
-+    }
-+    let mut hash = std::collections::hash_map::DefaultHasher::new();
-+    state.editing.as_ref().map(|(thread, index, text)| (thread.0, index, text)).hash(&mut hash);
-+    state.reply.hash(&mut hash);
-+    state.selected.lead.as_ref().map(|thread| thread.0).hash(&mut hash);
-+    hash.finish()
-+}
-+
- /// Whether the open document has a comment or reply draft not yet written to it (typed, or
- /// kept after the document refused it): closing the page would lose it.
- pub(crate) fn has_comment_drafts(app: &WordApp) -> bool {
-diff --git a/crates/ui-egui/src/services.rs b/crates/ui-egui/src/services.rs
-index ff3090a8..2b5bf817 100644
---- a/crates/ui-egui/src/services.rs
-+++ b/crates/ui-egui/src/services.rs
-@@ -1,7 +1,15 @@
-+pub type HostSaveRequest = Box<dyn Fn(&wordcraft_engine::Session, u64) -> Result<(), String>>;
-+pub type HostExport = Box<dyn Fn(&str, &[u8]) -> Result<(), String>>;
-+
- /// Platform services injected by the host. Files, the clipboard, animations and preferences
- /// reach the app through the framework's host, not through here.
- #[derive(Default)]
- pub struct Services {
-+    /// One document whose lifetime and native saves belong to the private MessagePort host.
-+    pub host_document_fixed: bool,
-+    pub host_save_request: Option<HostSaveRequest>,
-+    pub host_save_pending: Option<Box<dyn Fn() -> bool>>,
-+    pub host_export: Option<HostExport>,
-     /// Printing: the print job layer over the host's jobs (desktop printers, the browser's print
-     /// dialog on the web).
-     pub print: Option<craft::print::spool::Spool>,
 diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
 index 0242d083..11929c1c 100644
 --- a/crates/ui-egui/src/app/frame.rs
@@ -3127,7 +3696,7 @@ index c7c491f4..24cf7886 100644
          });
 @@ -313,8 +318,11 @@ fn footer_links(ui: &mut Ui, show_discord: bool, choice: &MenuChoice) {
  }
-
+ 
  /// The side menu's page rows, one full-width button per page.
 -fn page_rows(ui: &mut Ui, current: &str, has_document: bool, choice: &MenuChoice) {
 +fn page_rows(ui: &mut Ui, current: &str, has_document: bool, host_document: bool, choice: &MenuChoice) {
@@ -3141,7 +3710,7 @@ index c7c491f4..24cf7886 100644
 @@ -367,6 +375,11 @@ pub(crate) fn go_to_page(app: &mut WordApp, id: &str) {
      }
  }
-
+ 
 +/// The Backstage pages that are there to open or make a document.
 +fn opens_documents(page: &str) -> bool {
 +    matches!(page, "home" | "new" | "open")
@@ -3155,7 +3724,7 @@ index 262eb374..708b50e1 100644
 --- a/crates/ui-egui/src/chrome.rs
 +++ b/crates/ui-egui/src/chrome.rs
 @@ -132,6 +132,9 @@ pub(super) const QAT_MENU: [&str; 10] =
-
+ 
  /// Match the toolbar's enabled state for keyboard activation too.
  pub(crate) fn qat_enabled(ctx: &egui::Context, app: &WordApp, id: &str) -> bool {
 +    if app.opens_other_document(id, &serde_json::Value::Null) {
@@ -3164,6 +3733,452 @@ index 262eb374..708b50e1 100644
      match id {
          // In the Markdown Source pane Undo and Redo are the field's own typing history (S-L187), which the
          // runtime resolves; the session's steps are not what they act on.
+diff --git a/crates/ui-egui/src/chrome/title_bar.rs b/crates/ui-egui/src/chrome/title_bar.rs
+index 34636adb..e082448a 100644
+--- a/crates/ui-egui/src/chrome/title_bar.rs
++++ b/crates/ui-egui/src/chrome/title_bar.rs
+@@ -276,7 +276,7 @@ const DISCORD_ICON: CustomVariant = CustomVariant::new::<IconButtonStyleKey>("wo
+ /// search shows its magnifier alone as well.
+ fn trailing(app: &mut WordApp, ui: &mut Ui, step: usize) -> Option<egui::Rect> {
+     let mut rects = vec![super::search::show(app, ui, step >= 2)];
+-    if app.ui.show_discord {
++    if app.ui.show_discord && app.host_command_visible("ui.discord") {
+         let tip = TooltipSpec::new(tl!("Join the ArtCraft community on Discord").to_string());
+         let clicked = if step >= 1 {
+             let out = IconButton::new(IconId::new("discordPill"))
+diff --git a/crates/ui-egui/src/credits.rs b/crates/ui-egui/src/credits.rs
+index a104ca92..34d0fada 100644
+--- a/crates/ui-egui/src/credits.rs
++++ b/crates/ui-egui/src/credits.rs
+@@ -122,10 +122,15 @@ fn about_info_for(identity: crate::os_window::LaunchIdentity, commit: Option<&st
+ }
+ 
+ /// The About dialog opened on `tab`, with the Language data tab after Models (`AboutTab::App(0)`). The name
+-/// table of the dialogs opens it for `about`, `contributors`, `models` and `languageData`.
+-pub(crate) fn about(tab: AboutTab) -> HostedAbout {
++/// table of the dialogs opens it for `about`, `contributors`, `models` and `languageData`. `community`: with the
++/// link to the community, which a page that owns the document leaves out.
++pub(crate) fn about(tab: AboutTab, community: bool) -> HostedAbout {
++    let mut info = about_info();
++    if !community {
++        info.links.retain(|link| link.url != "https://discord.gg/artcraft");
++    }
+     // PLAN: assumed `HostedAbout::layout(self, AboutLayout) -> Self` (look-dialogs-b framework fix)
+-    HostedAbout::new(about_info(), credits()).app_tab(language_data_tab()).tab(tab).layout(AboutLayout::Listed)
++    HostedAbout::new(info, credits()).app_tab(language_data_tab()).tab(tab).layout(AboutLayout::Listed)
+ }
+ 
+ /// A Nightly window's About names its channel, keeps the full feed version and commit, invents
+@@ -201,7 +206,7 @@ mod tests {
+         let shown_host = Rc::clone(&host);
+         let mut fixture = Fixture::new(move |ui| shown_host.borrow_mut().run(ui));
+         fixture.room(wide);
+-        host.borrow_mut().open(about(AboutTab::Models));
++        host.borrow_mut().open(about(AboutTab::Models, true));
+         fixture.settle();
+ 
+         let wide_table = table_rect(&fixture);
+diff --git a/crates/ui-egui/src/dialogs/host.rs b/crates/ui-egui/src/dialogs/host.rs
+index fb61ef4c..80e5b6ee 100644
+--- a/crates/ui-egui/src/dialogs/host.rs
++++ b/crates/ui-egui/src/dialogs/host.rs
+@@ -132,7 +132,7 @@ pub(crate) fn close_all(app: &mut WordApp, ctx: &Context) {
+ /// Opens the About dialog on `tab`. A second About while one is open opens nothing: the first keeps the input.
+ pub(crate) fn open_about(app: &mut WordApp, tab: AboutTab) -> Option<DialogId> {
+     // PLAN: assumed `credits::about(tab: AboutTab) -> HostedAbout` (chrome-w12)
+-    let about = crate::credits::about(tab);
++    let about = crate::credits::about(tab, app.host_command_visible("ui.discord"));
+     let id = app.dialog_host.open_unless_open(about).ok()?;
+     register(app, id, &[DialogHooks { prepare: None, settle: about_settle }]);
+     Some(id)
+diff --git a/crates/ui-egui/src/keytips.rs b/crates/ui-egui/src/keytips.rs
+index 932b3e28..2810900f 100644
+--- a/crates/ui-egui/src/keytips.rs
++++ b/crates/ui-egui/src/keytips.rs
+@@ -477,6 +477,10 @@ impl KeytipCache {
+     fn build_tab_controls(app: &WordApp, tab: &str) -> Vec<KeytipControl<'static>> {
+         let mut out: Vec<KeytipControl<'static>> = controls(tab)
+             .into_iter()
++            .filter(|control| {
++                let id: &str = &control.command.id;
++                id != "ui.discord" || app.host_command_visible(id)
++            })
+             .map(|control| {
+                 let letters = shortcut_letter(app, &control.command.id).and_then(ascii_upper_str);
+                 KeytipControl::new(control.command, control.tip, letters)
+diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
+index c10bfc4a..3e36f58f 100644
+--- a/crates/ui-egui/src/options.rs
++++ b/crates/ui-egui/src/options.rs
+@@ -356,7 +356,8 @@ impl PreferencesModel for OptionsModel<'_> {
+                         b("general.miniToolbar", tl!("Show the mini toolbar when text is selected"), app.ui.mini_toolbar),
+                         b("general.darkPage", tl!("Dark page (white text on black)"), app.session.view.dark_mode)
+                             .help(tl!("Show documents with their colours inverted, like View › Switch Modes. Saving, printing and PDFs are unchanged.")),
+-                        b("general.showCommunity", tl!("Show the community button in the title bar"), app.ui.show_discord),
++                        b("general.showCommunity", tl!("Show the community button in the title bar"), app.ui.show_discord)
++                            .visible(app.host_command_visible("ui.discord")),
+                         b(
+                             "general.fontDownloadNotice",
+                             tl!("Tell me when a document's missing fonts can be downloaded"),
+diff --git a/crates/ui-egui/src/panes.rs b/crates/ui-egui/src/panes.rs
+index d259b4ff..949dd5a2 100644
+--- a/crates/ui-egui/src/panes.rs
++++ b/crates/ui-egui/src/panes.rs
+@@ -23,7 +23,7 @@ use comments::comments;
+ pub(crate) use comments::{
+     after_comment_command, bind_balloon_comment_draft, commit_comment, commit_open_comment_edit, commit_reply, flush_comment_drafts,
+     flush_parked_comment_drafts, flush_resolved_reply_draft, has_comment_drafts, reconcile_active_comment_draft, reconcile_comment_draft,
+-    resolved_comment_draft, set_comment_draft, state_has_drafts,
++    native_draft_revision, resolved_comment_draft, set_comment_draft, state_has_drafts,
+ };
+ use host::Content;
+ #[cfg(test)]
+diff --git a/crates/ui-egui/src/panes/comments.rs b/crates/ui-egui/src/panes/comments.rs
+index 70194638..9da3e008 100644
+--- a/crates/ui-egui/src/panes/comments.rs
++++ b/crates/ui-egui/src/panes/comments.rs
+@@ -180,6 +180,19 @@ pub(crate) fn resolved_comment_draft(app: &WordApp) -> Option<u32> {
+     app.canvas.comment_draft_id.filter(|id| app.canvas.comments.editing.is_some() && app.session.doc.comments.get(id).is_some_and(|c| c.resolved))
+ }
+ 
++pub(crate) fn native_draft_revision(app: &WordApp) -> u64 {
++    use std::hash::{Hash, Hasher};
++    let state = &app.canvas.comments;
++    if !state_has_drafts(state) {
++        return 0;
++    }
++    let mut hash = std::collections::hash_map::DefaultHasher::new();
++    state.editing.as_ref().map(|(thread, index, text)| (thread.0, index, text)).hash(&mut hash);
++    state.reply.hash(&mut hash);
++    state.selected.lead.as_ref().map(|thread| thread.0).hash(&mut hash);
++    hash.finish()
++}
++
+ /// Whether the open document has a comment or reply draft not yet written to it (typed, or
+ /// kept after the document refused it): closing the page would lose it.
+ pub(crate) fn has_comment_drafts(app: &WordApp) -> bool {
+diff --git a/crates/ui-egui/src/ribbon/review.rs b/crates/ui-egui/src/ribbon/review.rs
+index 7402e251..e21d5048 100644
+--- a/crates/ui-egui/src/ribbon/review.rs
++++ b/crates/ui-egui/src/ribbon/review.rs
+@@ -227,7 +227,8 @@ pub(super) fn developer(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+ }
+ 
+ /// The Help tab.
+-pub(super) fn help(row: &mut RibbonRow<'_>, _app: &mut WordApp) {
++pub(super) fn help(row: &mut RibbonRow<'_>, app: &mut WordApp) {
++    let community = app.host_command_visible("ui.discord");
+     row.group(RibbonGroup::new("help.help", tl!("Help").to_string(), crate::icons::spec("help")), |ui| {
+         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "about"})))
+             .label(tl!("Help").to_string())
+@@ -239,11 +240,13 @@ pub(super) fn help(row: &mut RibbonRow<'_>, _app: &mut WordApp) {
+             .icon(IconId::new("update"))
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
+-        Button::command(CommandRef::new("ui.discord"))
+-            .label(tl!("Community\nDiscord").to_string())
+-            .icon(IconId::new("discord"))
+-            .arrangement(Arrangement::Stacked)
+-            .show(ui);
++        if community {
++            Button::command(CommandRef::new("ui.discord"))
++                .label(tl!("Community\nDiscord").to_string())
++                .icon(IconId::new("discord"))
++                .arrangement(Arrangement::Stacked)
++                .show(ui);
++        }
+     });
+     row.group(RibbonGroup::new("help.agents", tl!("Agents").to_string(), IconId::new("macros").into()), |ui| {
+         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "commands"})))
+diff --git a/crates/ui-egui/src/services.rs b/crates/ui-egui/src/services.rs
+index ff3090a8..2b5bf817 100644
+--- a/crates/ui-egui/src/services.rs
++++ b/crates/ui-egui/src/services.rs
+@@ -1,7 +1,15 @@
++pub type HostSaveRequest = Box<dyn Fn(&wordcraft_engine::Session, u64) -> Result<(), String>>;
++pub type HostExport = Box<dyn Fn(&str, &[u8]) -> Result<(), String>>;
++
+ /// Platform services injected by the host. Files, the clipboard, animations and preferences
+ /// reach the app through the framework's host, not through here.
+ #[derive(Default)]
+ pub struct Services {
++    /// One document whose lifetime and native saves belong to the private MessagePort host.
++    pub host_document_fixed: bool,
++    pub host_save_request: Option<HostSaveRequest>,
++    pub host_save_pending: Option<Box<dyn Fn() -> bool>>,
++    pub host_export: Option<HostExport>,
+     /// Printing: the print job layer over the host's jobs (desktop printers, the browser's print
+     /// dialog on the web).
+     pub print: Option<craft::print::spool::Spool>,
+diff --git a/crates/ui-egui/src/table_mouse.rs b/crates/ui-egui/src/table_mouse.rs
+index 43702303..80d9d4b6 100644
+--- a/crates/ui-egui/src/table_mouse.rs
++++ b/crates/ui-egui/src/table_mouse.rs
+@@ -234,6 +234,8 @@ impl<'a> TableMouse<'a> {
+         let reach = reach_on(self.pages, page);
+         let story = self.app.session.sel.focus.story;
+         let Some(target) = table_mouse::target_at(self.layout, &self.app.session.doc, story, page, x, y, reach) else { return };
++        // What is typed next goes to the selection made here, also when a control outside the page had the keyboard.
++        self.app.canvas.focus_page_after_pass();
+         if let Spot::Row(r) = target.spot
+             && mods.shift
+             && !in_table(self.app, &target.geom.table)
+@@ -432,7 +434,7 @@ impl Component for TableMouse<'_> {
+         if let Some(d) = cx.press_slot::<TableDrag>() {
+             let key = key_of(d.target.spot);
+             cx.part(key.at(d.index), rect)
+-                .sense(Sense::DRAG)
++                .sense(Sense::DRAG | Sense::KEEP_FOCUS)
+                 .priority(HitPriority::new(HitLevel::Handle, 0))
+                 .cursor(cursor_of(d.target.spot))
+                 .drag_cursor(CursorIcon::Move)
+@@ -475,7 +477,7 @@ impl Component for TableMouse<'_> {
+                 let level = if matches!(spot, Spot::Handle | Spot::InsertRow(_) | Spot::InsertColumn(_)) { HitLevel::Handle } else { HitLevel::Edge };
+                 // A border wins over a spot, as the engine's `target_at` decides: borders rank above (`table_resize`).
+                 cx.part(key.at(at), shape)
+-                    .sense(Sense::DRAG)
++                    .sense(Sense::DRAG | Sense::KEEP_FOCUS)
+                     .priority(HitPriority::new(level, 0))
+                     .cursor(cursor_of(spot))
+                     .drag_cursor(drag_cursor_of(spot))
+diff --git a/crates/ui-egui/src/table_mouse/tests.rs b/crates/ui-egui/src/table_mouse/tests.rs
+index 84108ba7..b5513090 100644
+--- a/crates/ui-egui/src/table_mouse/tests.rs
++++ b/crates/ui-egui/src/table_mouse/tests.rs
+@@ -1,6 +1,7 @@
+ use super::*;
+ use crate::table_resize::tests::{H, button, cell, screen, steps, table_window, table_window_stepping};
+ use crate::test_harness::AppFrames as _;
++use egui_kittest::kittest::Queryable as _;
+ 
+ /// The direction of the painted selection arrow the last pass settled on, `None` for any other cursor.
+ fn arrow_toward(h: &H) -> Option<Vec2> {
+@@ -319,3 +320,185 @@ fn dropping_the_move_handle_keeps_the_view_where_it_is() {
+     assert_eq!(h.state().session.undo_depth(), depth + 1, "the table moved");
+     assert!(!h.state().canvas.scroll_to_caret, "the move scrolled to the caret");
+ }
++
++/// The window with every cell filled (a1 b1 c1 / a2 b2 c2) and the caret in the text of the first.
++fn filled_window() -> H {
++    let mut h = table_window();
++    let app = h.state_mut();
++    app.run("text.delete", json!({})).unwrap();
++    for (i, text) in ["a1", "b1", "c1", "a2", "b2", "c2"].into_iter().enumerate() {
++        if i > 0 {
++            app.run("text.tab", json!({})).unwrap();
++        }
++        app.run("text.insert", json!({"text": text})).unwrap();
++    }
++    steps(&mut h, 3);
++    let a = cell(&mut h, 0, 0);
++    let text = screen(&mut h, a.x + a.w / 2.0, a.y + a.h / 2.0);
++    click(&mut h, text);
++    assert!(h.state().canvas.focused(&h.ctx), "a click in a cell gives the page the keyboard");
++    h
++}
++
++/// The table's cells, row by row; a cell's paragraphs are joined with `/`.
++fn texts(h: &H) -> Vec<String> {
++    let doc = &h.state().session.doc;
++    let table = doc.body.iter().find_map(|b| b.as_table()).expect("the table");
++    let cell =
++        |c: &wordcraft_doc::Cell| c.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text().to_string()).collect::<Vec<_>>().join("/");
++    table.rows.iter().map(|r| r.cells.iter().map(cell).collect::<Vec<_>>().join("|")).collect()
++}
++
++/// A point in a selection area: above the first column, left of the first row, or along the first cell's left edge.
++fn area_at(h: &mut H, area: &str) -> Pos2 {
++    let a = cell(h, 0, 0);
++    let (x, y) = match area {
++        "column" => (a.x + a.w / 2.0, a.y - 3.0),
++        "row" => (a.x - 10.0, a.y + a.h / 2.0),
++        _ => (a.x + 4.5, a.y + a.h / 2.0),
++    };
++    screen(h, x, y)
++}
++
++/// Clicks a selection area: above the first column, left of the first row, or along the first cell's left edge.
++fn click_area(h: &mut H, area: &str) {
++    let at = area_at(h, area);
++    click(h, at);
++    assert!(h.state().session.cell_range().is_some(), "{area}: cells are selected");
++}
++
++/// The browser's paste: its text is on the clipboard and the paste event carries it.
++fn paste(h: &mut H) {
++    let clip = craft::ui::runtime::commands::ClipItem::Text("P".into());
++    let _ = craft::ui::runtime::commands::ClipboardHandle::of(&h.ctx).offer(&[clip]).expect("the clipboard takes the offer");
++    h.event(egui::Event::Paste("P".into()));
++}
++
++fn after(area: &str, act: impl FnOnce(&mut H)) -> Vec<String> {
++    let mut h = filled_window();
++    click_area(&mut h, area);
++    act(&mut h);
++    steps(&mut h, 3);
++    texts(&h)
++}
++
++/// A finger on a selection area, as the browser reports it: the touch, and the pointer that follows it and is gone after.
++fn tap_area(h: &mut H, area: &str) {
++    let at = area_at(h, area);
++    let touch = |phase| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos: at, force: None };
++    h.event(touch(egui::TouchPhase::Start));
++    h.event(egui::Event::PointerMoved(at));
++    button(h, at, true);
++    h.app_frame();
++    h.event(touch(egui::TouchPhase::End));
++    button(h, at, false);
++    h.event(egui::Event::PointerGone);
++    steps(h, 2);
++    assert!(h.state().session.cell_range().is_some(), "{area}: cells are selected");
++}
++
++type Key = (&'static str, fn(&mut H), [&'static str; 2]);
++
++/// What each key leaves in a table whose first column or first row is selected. Only Delete takes text away.
++fn keys(area: &str) -> [Key; 5] {
++    let cleared = if area == "column" { ["|b1|c1", "|b2|c2"] } else { ["||", "a2|b2|c2"] };
++    [
++        ("typing", |h| h.event(egui::Event::Text("X".into())), ["Xa1|b1|c1", "a2|b2|c2"]),
++        ("paste", |h| paste(h), ["Pa1|b1|c1", "a2|b2|c2"]),
++        ("Enter", |h| h.key_press(egui::Key::Enter), ["/a1|b1|c1", "a2|b2|c2"]),
++        ("Backspace", |h| h.key_press(egui::Key::Backspace), ["a1|b1|c1", "a2|b2|c2"]),
++        ("Delete", |h| h.key_press(egui::Key::Delete), cleared),
++    ]
++}
++
++/// A click on a selection area leaves the keyboard on the page: on the web the page's text field is what receives
++/// letters and the paste, so without it they were dropped in silence.
++#[test]
++fn a_click_on_a_selection_area_keeps_the_keyboard_on_the_page() {
++    for area in ["column", "row", "cell"] {
++        let mut h = filled_window();
++        click_area(&mut h, area);
++        assert!(h.state().canvas.focused(&h.ctx), "{area}");
++        assert!(h.output().platform_output.ime.is_some(), "{area}: the page still takes text");
++    }
++}
++
++/// Enter types no text, so it never takes the selected cells' text away.
++#[test]
++fn enter_after_a_click_on_a_selection_area_keeps_the_cells_text() {
++    for area in ["column", "row", "cell"] {
++        assert_eq!(after(area, |h| h.key_press(egui::Key::Enter)), ["/a1|b1|c1", "a2|b2|c2"], "{area}");
++    }
++}
++
++/// A row or a column, by mouse or by touch: only Delete takes text away, and the Undo keys and the Undo button both
++/// bring the table back.
++#[test]
++fn only_delete_takes_text_from_a_selected_row_or_column_and_undo_brings_it_back() {
++    let select: [(&str, fn(&mut H, &str)); 2] = [("mouse", click_area), ("touch", tap_area)];
++    let undo: [(&str, fn(&mut H)); 2] =
++        [("keys", |h| h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z)), ("button", |h| h.get_by_label("Undo").click())];
++    for area in ["column", "row"] {
++        for (by, select) in select {
++            for (undo_by, undo) in undo {
++                for (name, key, want) in keys(area) {
++                    let case = format!("{area}, {by}, {name}, Undo by {undo_by}");
++                    let mut h = filled_window();
++                    select(&mut h, area);
++                    let depth = h.state().session.undo_depth();
++                    key(&mut h);
++                    steps(&mut h, 3);
++                    assert_eq!(texts(&h), want, "{case}");
++                    if h.state().session.undo_depth() == depth {
++                        assert_eq!(name, "Backspace", "{case}: only Backspace changes nothing");
++                        continue;
++                    }
++                    undo(&mut h);
++                    steps(&mut h, 3);
++                    assert_eq!(texts(&h), ["a1|b1|c1", "a2|b2|c2"], "{case}");
++                }
++            }
++        }
++    }
++}
++
++/// The caret moved from the selected cells back into the text types there.
++#[test]
++fn typing_goes_on_after_the_caret_leaves_the_selected_cells() {
++    let mut h = filled_window();
++    click_area(&mut h, "column");
++    h.state_mut().run("caret.docEnd", json!({})).unwrap();
++    steps(&mut h, 2);
++    h.event(egui::Event::Text("X".into()));
++    steps(&mut h, 3);
++    assert_eq!(texts(&h), ["a1|b1|c1", "a2|b2|c2"], "the table is left alone");
++    let last = h.state().session.doc.body.last().and_then(|b| b.as_para()).map(|p| p.plain_text().to_string());
++    assert_eq!(last.as_deref(), Some("X"));
++}
++
++/// Also when a control outside the page had the keyboard before the click.
++#[test]
++fn a_click_on_a_selection_area_takes_the_keyboard_to_the_page() {
++    let mut h = filled_window();
++    h.ctx.memory_mut(|m| {
++        if let Some(id) = m.focused() {
++            m.surrender_focus(id);
++        }
++    });
++    steps(&mut h, 2);
++    assert!(!h.state().canvas.focused(&h.ctx), "the page has no keyboard before the click");
++    click_area(&mut h, "column");
++    steps(&mut h, 2);
++    assert!(h.state().canvas.focused(&h.ctx));
++}
++
++/// A press on a column's border to resize it leaves the caret and the keyboard where they were.
++#[test]
++fn a_press_on_a_tables_border_keeps_the_keyboard_on_the_page() {
++    let mut h = filled_window();
++    let a = cell(&mut h, 0, 0);
++    let at = screen(&mut h, a.x + a.w, a.y + a.h / 2.0);
++    click(&mut h, at);
++    assert!(h.state().session.cell_range().is_none(), "the border was pressed, not a selection area");
++    assert!(h.state().canvas.focused(&h.ctx));
++}
+diff --git a/crates/ui-egui/src/table_resize.rs b/crates/ui-egui/src/table_resize.rs
+index 4b4d0bec..7398d3b0 100644
+--- a/crates/ui-egui/src/table_resize.rs
++++ b/crates/ui-egui/src/table_resize.rs
+@@ -391,7 +391,7 @@ impl Component for TableBorders<'_> {
+             let Some(d) = &self.app.canvas.table_resize else { return };
+             let (key, edge) = (key_of(d.target.edge), d.target.edge);
+             cx.part(key.at(grab.index), rect)
+-                .sense(Sense::DRAG)
++                .sense(Sense::DRAG | Sense::KEEP_FOCUS)
+                 .priority(priority)
+                 .cursor(resize_cursor(edge))
+                 .drag_cursor(resize_cursor(edge))
+@@ -411,7 +411,7 @@ impl Component for TableBorders<'_> {
+                 let Some(shape) = screen_area(placed, &area) else { continue };
+                 let (key, edge) = (key_of(target.edge), target.edge);
+                 cx.part(key.at(at), shape)
+-                    .sense(Sense::DRAG)
++                    .sense(Sense::DRAG | Sense::KEEP_FOCUS)
+                     .priority(priority)
+                     .cursor(resize_cursor(edge))
+                     .drag_cursor(resize_cursor(edge))
+diff --git a/crates/ui-egui/src/table_resize/tests.rs b/crates/ui-egui/src/table_resize/tests.rs
+index dc0710fd..387801fe 100644
+--- a/crates/ui-egui/src/table_resize/tests.rs
++++ b/crates/ui-egui/src/table_resize/tests.rs
+@@ -16,7 +16,12 @@ pub(crate) fn table_window_stepping(dt: f32) -> H {
+     a.run("insert.table", json!({"rows": 2, "cols": 3})).unwrap();
+     a.run("text.insert", json!({"text": "Product"})).unwrap();
+     a.run("select.text", json!({"text": "Product"})).unwrap();
+-    let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(dt).build_ui_state(
++    // The clipboard is the window's own: a test that pastes never reads or writes the machine's.
++    let spec = || {
++        use craft::platform::clipboard::{Clipboard, MemoryClipboard};
++        crate::test_harness::install_spec().clipboard(Clipboard::new(MemoryClipboard::default()))
++    };
++    let mut h = crate::test_harness::builder_with(spec).with_size(egui::vec2(1440.0, 900.0)).with_step_dt(dt).build_ui_state(
+         |ui, app: &mut WordApp| {
+             let ctx = ui.ctx().clone();
+             app.logic(&ctx);
 diff --git a/crates/ui-egui/src/tests.rs b/crates/ui-egui/src/tests.rs
 index 28e9a01a..4659550e 100644
 --- a/crates/ui-egui/src/tests.rs
@@ -3171,7 +4186,7 @@ index 28e9a01a..4659550e 100644
 @@ -2706,6 +2706,81 @@ fn host_saves_go_back_to_the_opened_file() {
      assert!(got.iter().all(|(_, _, len)| *len > 0));
  }
-
+ 
 +/// A window whose document the private host owns and has opened, with writing allowed.
 +fn owned_app() -> WordApp {
 +    let mut a = app();
@@ -3250,167 +4265,3 @@ index 28e9a01a..4659550e 100644
  /// A Markdown file goes back as Markdown, which doesn't keep everything: the document stays
  /// unsaved, as on the desktop.
  #[test]
-diff --git a/crates/ui-egui/src/chrome/title_bar.rs b/crates/ui-egui/src/chrome/title_bar.rs
-index 34636adb..e082448a 100644
---- a/crates/ui-egui/src/chrome/title_bar.rs
-+++ b/crates/ui-egui/src/chrome/title_bar.rs
-@@ -276,7 +276,7 @@ const DISCORD_ICON: CustomVariant = CustomVariant::new::<IconButtonStyleKey>("wo
- /// search shows its magnifier alone as well.
- fn trailing(app: &mut WordApp, ui: &mut Ui, step: usize) -> Option<egui::Rect> {
-     let mut rects = vec![super::search::show(app, ui, step >= 2)];
--    if app.ui.show_discord {
-+    if app.ui.show_discord && app.host_command_visible("ui.discord") {
-         let tip = TooltipSpec::new(tl!("Join the ArtCraft community on Discord").to_string());
-         let clicked = if step >= 1 {
-             let out = IconButton::new(IconId::new("discordPill"))
-diff --git a/crates/ui-egui/src/credits.rs b/crates/ui-egui/src/credits.rs
-index a104ca92..1a7e0a1d 100644
---- a/crates/ui-egui/src/credits.rs
-+++ b/crates/ui-egui/src/credits.rs
-@@ -122,10 +122,15 @@ fn about_info_for(identity: crate::os_window::LaunchIdentity, commit: Option<&st
- }
-
- /// The About dialog opened on `tab`, with the Language data tab after Models (`AboutTab::App(0)`). The name
--/// table of the dialogs opens it for `about`, `contributors`, `models` and `languageData`.
--pub(crate) fn about(tab: AboutTab) -> HostedAbout {
-+/// table of the dialogs opens it for `about`, `contributors`, `models` and `languageData`. `community`: with the
-+/// link to the community, which a page that owns the document leaves out.
-+pub(crate) fn about(tab: AboutTab, community: bool) -> HostedAbout {
-+    let mut info = about_info();
-+    if !community {
-+        info.links.retain(|link| link.url != "https://discord.gg/artcraft");
-+    }
-     // PLAN: assumed `HostedAbout::layout(self, AboutLayout) -> Self` (look-dialogs-b framework fix)
--    HostedAbout::new(about_info(), credits()).app_tab(language_data_tab()).tab(tab).layout(AboutLayout::Listed)
-+    HostedAbout::new(info, credits()).app_tab(language_data_tab()).tab(tab).layout(AboutLayout::Listed)
- }
-
- /// A Nightly window's About names its channel, keeps the full feed version and commit, invents
-diff --git a/crates/ui-egui/src/dialogs/host.rs b/crates/ui-egui/src/dialogs/host.rs
-index fb61ef4c..80e5b6ee 100644
---- a/crates/ui-egui/src/dialogs/host.rs
-+++ b/crates/ui-egui/src/dialogs/host.rs
-@@ -132,7 +132,7 @@ pub(crate) fn close_all(app: &mut WordApp, ctx: &Context) {
- /// Opens the About dialog on `tab`. A second About while one is open opens nothing: the first keeps the input.
- pub(crate) fn open_about(app: &mut WordApp, tab: AboutTab) -> Option<DialogId> {
-     // PLAN: assumed `credits::about(tab: AboutTab) -> HostedAbout` (chrome-w12)
--    let about = crate::credits::about(tab);
-+    let about = crate::credits::about(tab, app.host_command_visible("ui.discord"));
-     let id = app.dialog_host.open_unless_open(about).ok()?;
-     register(app, id, &[DialogHooks { prepare: None, settle: about_settle }]);
-     Some(id)
-diff --git a/crates/ui-egui/src/keytips.rs b/crates/ui-egui/src/keytips.rs
-index 932b3e28..2810900f 100644
---- a/crates/ui-egui/src/keytips.rs
-+++ b/crates/ui-egui/src/keytips.rs
-@@ -477,6 +477,10 @@ impl KeytipCache {
-     fn build_tab_controls(app: &WordApp, tab: &str) -> Vec<KeytipControl<'static>> {
-         let mut out: Vec<KeytipControl<'static>> = controls(tab)
-             .into_iter()
-+            .filter(|control| {
-+                let id: &str = &control.command.id;
-+                id != "ui.discord" || app.host_command_visible(id)
-+            })
-             .map(|control| {
-                 let letters = shortcut_letter(app, &control.command.id).and_then(ascii_upper_str);
-                 KeytipControl::new(control.command, control.tip, letters)
-diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
-index c10bfc4a..3e36f58f 100644
---- a/crates/ui-egui/src/options.rs
-+++ b/crates/ui-egui/src/options.rs
-@@ -356,7 +356,8 @@ impl PreferencesModel for OptionsModel<'_> {
-                         b("general.miniToolbar", tl!("Show the mini toolbar when text is selected"), app.ui.mini_toolbar),
-                         b("general.darkPage", tl!("Dark page (white text on black)"), app.session.view.dark_mode)
-                             .help(tl!("Show documents with their colours inverted, like View › Switch Modes. Saving, printing and PDFs are unchanged.")),
--                        b("general.showCommunity", tl!("Show the community button in the title bar"), app.ui.show_discord),
-+                        b("general.showCommunity", tl!("Show the community button in the title bar"), app.ui.show_discord)
-+                            .visible(app.host_command_visible("ui.discord")),
-                         b(
-                             "general.fontDownloadNotice",
-                             tl!("Tell me when a document's missing fonts can be downloaded"),
-diff --git a/crates/ui-egui/src/ribbon/review.rs b/crates/ui-egui/src/ribbon/review.rs
-index 7402e251..e21d5048 100644
---- a/crates/ui-egui/src/ribbon/review.rs
-+++ b/crates/ui-egui/src/ribbon/review.rs
-@@ -227,7 +227,8 @@ pub(super) fn developer(row: &mut RibbonRow<'_>, app: &mut WordApp) {
- }
-
- /// The Help tab.
--pub(super) fn help(row: &mut RibbonRow<'_>, _app: &mut WordApp) {
-+pub(super) fn help(row: &mut RibbonRow<'_>, app: &mut WordApp) {
-+    let community = app.host_command_visible("ui.discord");
-     row.group(RibbonGroup::new("help.help", tl!("Help").to_string(), crate::icons::spec("help")), |ui| {
-         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "about"})))
-             .label(tl!("Help").to_string())
-@@ -239,11 +240,13 @@ pub(super) fn help(row: &mut RibbonRow<'_>, _app: &mut WordApp) {
-             .icon(IconId::new("update"))
-             .arrangement(Arrangement::Stacked)
-             .show(ui);
--        Button::command(CommandRef::new("ui.discord"))
--            .label(tl!("Community\nDiscord").to_string())
--            .icon(IconId::new("discord"))
--            .arrangement(Arrangement::Stacked)
--            .show(ui);
-+        if community {
-+            Button::command(CommandRef::new("ui.discord"))
-+                .label(tl!("Community\nDiscord").to_string())
-+                .icon(IconId::new("discord"))
-+                .arrangement(Arrangement::Stacked)
-+                .show(ui);
-+        }
-     });
-     row.group(RibbonGroup::new("help.agents", tl!("Agents").to_string(), IconId::new("macros").into()), |ui| {
-         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "commands"})))
-diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
-index 3ba57f4a..c89a1cf8 100644
---- a/crates/ui-egui/Cargo.toml
-+++ b/crates/ui-egui/Cargo.toml
-@@ -77,7 +77,10 @@ craft-ui-test-kit = { workspace = true }
- craft = { workspace = true, features = ["ui-testing"] }
-
- [build-dependencies]
--craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", features = ["subset"] }
-+# Crewship: without `subset`. It compiles HarfBuzz with a C++ compiler and cuts the CJK interface face to the
-+# translation catalogs; Crewship builds without CRAFT_I18N_DIR, so there is nothing to cut to and no such face is
-+# embedded. To embed the translations, turn `subset` on again and build with a C++ compiler.
-+craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320" }
- serde_json = { workspace = true }
- toml = "1"
-
-diff --git a/crates/ui-egui/build.rs b/crates/ui-egui/build.rs
-index 01c61c2f..2f2697c7 100644
---- a/crates/ui-egui/build.rs
-+++ b/crates/ui-egui/build.rs
-@@ -30,24 +30,22 @@ fn main() {
-     if let Err(e) = std::fs::write(&out, generate(&json, &people)) {
-         println!("cargo::warning=writing {}: {e}", out.display());
-     }
--    let (table, catalogs) = craft_i18n();
-+    let (table, _) = craft_i18n();
-     let out = out.with_file_name("craft_i18n.rs");
-     if let Err(e) = std::fs::write(&out, table) {
-         println!("cargo::error=writing {}: {e}", out.display());
-     }
--    embed_fonts(catalogs);
-+    embed_fonts();
- }
-
--/// Write `craft_fonts.rs`: the craft-fonts faces (from `CRAFT_FONTS_DIR`) with the CJK interface faces
--/// cut to the characters of the embedded catalogs. A web build has a size budget, so it embeds only
--/// the Japanese interface face.
--fn embed_fonts(catalogs: Vec<std::path::PathBuf>) {
-+/// Write `craft_fonts.rs`: the craft-fonts faces (from `CRAFT_FONTS_DIR`). A web build embeds none: it has a size
-+/// budget, and Crewship builds without the translation catalogs the Japanese interface face would be cut to
-+/// (the `subset` feature, see Cargo.toml).
-+fn embed_fonts() {
-     println!("cargo::rerun-if-changed=build.rs");
-     let wasm = craft_fonts_build::target_is_wasm();
--    // The web build embeds only the cut Japanese interface face, which needs a craft-fonts checkout whose
--    // manifest marks interface faces (`role` `ui`); with an older one it embeds none and falls back to the
--    // Latin faces, so `CRAFT_FONTS_REQUIRED` binds the native build only.
--    let embed = craft_fonts_build::Embed::new().subset_to(catalogs).filter(move |face| !wasm || face.has_script("Jpan"));
-+    // Without this filter the web build would embed the whole CJK faces.
-+    let embed = craft_fonts_build::Embed::new().filter(move |_| !wasm);
-     let embed = if wasm { embed.required(false) } else { embed };
-     let embedded = embed.write("craft_fonts.rs");
-     if let Err(e) = embedded {

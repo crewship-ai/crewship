@@ -4,7 +4,7 @@ import {beforeEach,afterEach,describe,it,expect,vi} from "vitest"
 import type {NativeDocumentClient} from "@/lib/mooring/native-document-client"
 import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
 import {NativeSaveError,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
-import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeLeaveOutcome} from "../native-craft-editor-host"
+import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeLeave,type NativeLeaveOutcome} from "../native-craft-editor-host"
 import {mayHoldWork} from "../ask-editor-to-leave"
 import {DocumentLeaveGuard} from "../document-leave-guard"
 import {ConfirmHost} from "@/components/ui/confirm-host"
@@ -2762,6 +2762,18 @@ describe('leaving the editor gives the lease back only after a confirmed save',(
   expect(releases()).toEqual([['release',{generation:ownedLease.generation},expect.any(AbortSignal)]])
   expect(client.save.mock.invocationCallOrder[0]).toBeLessThan(client.leaseAction.mock.invocationCallOrder[client.leaseAction.mock.calls.findIndex(c=>c[0]==='release')])
  },10000)
+ it('puts the keyboard into the document after a refused leave, but never into one that is locked',async()=>{
+  const {ref}=mountWithLeave() as unknown as {ref:{current:null|NativeLeave<boolean>}};await ready()
+  const frame=document.querySelector('iframe')!
+  expect(ref.current!.focusEditor!()).toBe('locked')
+  expect(document.activeElement).not.toBe(frame)
+  await acquire()
+  client.save.mockRejectedValue(new NativeSaveError('conflict'))
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  await act(async()=>{expect(await ref.current!()).toBe(false)})
+  act(()=>{expect(ref.current!.focusEditor!()).toBe('document')})
+  expect(document.activeElement).toBe(document.querySelector('iframe'))
+ },10000)
  it('a save that fails keeps the lease, the editor and the draft, and says so',async()=>{
   const {ref}=mountWithLeave();await ready();await acquire()
   client.save.mockRejectedValue(new NativeSaveError('conflict'))
@@ -3018,4 +3030,128 @@ describe('leaving a document that is only large, or whose export is never byte f
  it('a Sheet edited and saved on leaving leaves without a question',async()=>{const o=await leaveSheet(true);expect(client.save).toHaveBeenCalled();expect(o).toEqual({state:'released'})},10000)
  it('a change made after that save is not left behind: the person is asked',async()=>{const o=await leaveSheet(true,true);expect(client.save).toHaveBeenCalled();expect(o).toMatchObject({state:'unsaved'})},10000)
  it('a Sheet opened and not changed leaves without a question',async()=>{expect(await leaveSheet(false)).toEqual({state:'released'})},10000)
+})
+
+describe('the server ends the session of a person who may still open the document',()=>{
+ const changed={delivery:'stopped',draft:'retain',reason:'authority_changed'}
+ beforeEach(()=>{vi.spyOn(Math,'random').mockReturnValue(0)})
+ afterEach(()=>{vi.mocked(Math.random).mockRestore();m.createClient.mockReset()})
+ const next=(over:(c:ReturnType<typeof clientRig>)=>void=()=>{})=>{const c=clientRig();over(c);m.createClient.mockReturnValueOnce(c);return c}
+ it('opens the document again by itself when nothing was unsaved',async()=>{
+  mount();await ready()
+  const second=next()
+  await act(async()=>stream?.('session_retired',changed))
+  expect(screen.getByRole('alert')).toHaveTextContent('The connection was closed.')
+  expect(screen.getByRole('button',{name:'Try again'})).toBeEnabled()
+  await waitFor(()=>expect(second.read).toHaveBeenCalled(),{timeout:3000})
+  await waitFor(()=>expect(document.querySelectorAll('iframe')).toHaveLength(1))
+  await waitFor(()=>expect(screen.queryByText('The connection was closed.')).not.toBeInTheDocument())
+  expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument()
+ })
+ it('comes back after every one of several quick changes, waiting longer each time, and Try again does not wait',async()=>{
+  mount();await ready()
+  const second=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await waitFor(()=>expect(second.events).toHaveBeenCalled(),{timeout:3000})
+  await waitFor(()=>expect(document.querySelectorAll('iframe')).toHaveLength(1))
+  const third=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await act(async()=>{await new Promise(done=>setTimeout(done,1500))})
+  expect(third.open).not.toHaveBeenCalled()
+  await waitFor(()=>expect(third.events).toHaveBeenCalled(),{timeout:2000})
+  await waitFor(()=>expect(document.querySelectorAll('iframe')).toHaveLength(1))
+  const fourth=next()
+  await act(async()=>stream?.('session_retired',changed))
+  fireEvent.click(await screen.findByRole('button',{name:'Try again'}))
+  await waitFor(()=>expect(fourth.read).toHaveBeenCalled(),{timeout:800})
+  await waitFor(()=>expect(document.querySelectorAll('iframe')).toHaveLength(1))
+  // Read is lost right after: nothing comes back any more.
+  const fifth=next()
+  await act(async()=>stream?.('session_retired',{...changed,draft:'purge'}))
+  await act(async()=>{await new Promise(done=>setTimeout(done,2500))})
+  expect(fifth.open).not.toHaveBeenCalled()
+  expect(document.querySelectorAll('iframe')).toHaveLength(0)
+  expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument()
+ },15000)
+ // A right that changes once more while the document is opening again: the server refuses a step of that opening.
+ it.each(['native_lease_unavailable','native_private_read_refused'])('tries again when the new opening is refused with %s',async code=>{
+  mount();await ready()
+  const second=next(c=>{(code==='native_lease_unavailable'?c.lease:c.read).mockRejectedValue(Error(code))}),third=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await waitFor(()=>expect(code==='native_lease_unavailable'?second.lease:second.read).toHaveBeenCalled(),{timeout:3000})
+  expect(await screen.findByRole('button',{name:'Try again'})).toBeEnabled()
+  await waitFor(()=>expect(third.events).toHaveBeenCalled(),{timeout:4000})
+  await waitFor(()=>expect(document.querySelectorAll('iframe')).toHaveLength(1))
+  await waitFor(()=>expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument())
+ },10000)
+ it('tries again when the right to edit is removed while the document is opening',async()=>{
+  const first=next(c=>{c.lease.mockReturnValue(new Promise(()=>{}))}),second=next()
+  mount();await waitFor(()=>expect(first.lease).toHaveBeenCalled(),{timeout:3000})
+  await act(async()=>stream?.('session_retired',{...changed,reason:'write_revoked'}))
+  expect(screen.getByRole('alert')).toHaveTextContent('Edit access was removed while opening.')
+  expect(screen.getByRole('button',{name:'Try again'})).toBeEnabled()
+  await waitFor(()=>expect(second.events).toHaveBeenCalled(),{timeout:3000})
+  await waitFor(()=>expect(document.querySelectorAll('iframe')).toHaveLength(1))
+ },10000)
+ it('offers no other try for a document that is too large, and does not try by itself',async()=>{
+  next(c=>{c.read.mockRejectedValue(Error('native_document_too_large'))});mount()
+  const alert=await screen.findByRole('alert',{},{timeout:3000}),calls=m.createClient.mock.calls.length
+  await act(async()=>{await new Promise(done=>setTimeout(done,2200))})
+  expect(alert).toBeInTheDocument();expect(m.createClient.mock.calls.length).toBe(calls)
+ })
+ it('spreads the moment, so that many pages do not come back at once',async()=>{
+  vi.mocked(Math.random).mockReturnValue(.99)
+  mount();await ready()
+  const second=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await act(async()=>{await new Promise(done=>setTimeout(done,1500))})
+  expect(second.open).not.toHaveBeenCalled()
+  await waitFor(()=>expect(second.read).toHaveBeenCalled(),{timeout:1500})
+ })
+ it('gives a kept draft back after two quick changes',async()=>{
+  mount();await ready();await acquire()
+  act(()=>portOptions.at(-1)!.onChanged('unsaved','doc'))
+  const second=next(),third=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await waitFor(()=>expect(second.events).toHaveBeenCalled(),{timeout:3000})
+  await act(async()=>stream?.('session_retired',changed))
+  await waitFor(()=>expect(third.read).toHaveBeenCalled(),{timeout:3000})
+  expect(await screen.findByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
+ },10000)
+ it.each(['the session ended','another account','another document'])('does not open again after %s',async what=>{
+  const view=mount();await ready()
+  await act(async()=>stream?.('session_retired',changed))
+  expect(screen.getByRole('button',{name:'Try again'})).toBeEnabled()
+  const later=next()
+  if(what==='the session ended'){await act(async()=>authSuspend?.());await act(async()=>{await new Promise(done=>setTimeout(done,1600))});expect(later.open).not.toHaveBeenCalled();expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument();return}
+  // The new identity opens its own document once; the earlier one never asks for anything more.
+  const calls=m.createClient.mock.calls.length
+  view.rerender(<NativeCraftEditorHost workspaceId="w" pageId={what==='another document'?'other':'p'} humanId={what==='another account'?'somebody':'human'} enabled />)
+  await waitFor(()=>expect(later.open).toHaveBeenCalled())
+  await act(async()=>{await new Promise(done=>setTimeout(done,1600))})
+  expect(m.createClient.mock.calls.length).toBe(calls+1)
+ })
+ it('offers Try again while a kept draft waits, asks at once and gives the draft back',async()=>{
+  mount();await ready();await acquire()
+  act(()=>portOptions.at(-1)!.onChanged('unsaved','doc'))
+  const refusing=next(c=>c.open.mockRejectedValue(Error('native_session_unavailable'))),third=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await waitFor(()=>expect(refusing.open).toHaveBeenCalled(),{timeout:2500})
+  const again=await screen.findByRole('button',{name:'Try again'})
+  await act(async()=>{await new Promise(done=>setTimeout(done,50))})
+  expect(third.open).not.toHaveBeenCalled()
+  fireEvent.click(again)
+  await waitFor(()=>expect(third.read).toHaveBeenCalled(),{timeout:800})
+  expect(await screen.findByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
+  expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument()
+ })
+ it('neither opens again nor offers it once read is gone',async()=>{
+  mount();await ready()
+  const second=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await act(async()=>privacyRetire?.())
+  await act(async()=>{await new Promise(done=>setTimeout(done,1600))})
+  expect(second.open).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument()
+ })
 })

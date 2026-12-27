@@ -16,12 +16,15 @@ import {Button} from "@/components/ui/button"
 import {CreateSurface,CreateSurfaceBody,CreateSurfaceHeader} from "@/components/layout/create-surface"
 import {DropdownMenu,DropdownMenuContent,DropdownMenuItem,DropdownMenuSeparator,DropdownMenuTrigger} from "@/components/ui/dropdown-menu"
 import {TooltipProvider} from "@/components/ui/tooltip"
+import {copyToClipboard} from "@/lib/clipboard"
+import {toast} from "@/lib/toast"
 import {HintTooltip} from "@/components/ui/hint-tooltip"
 import {STORAGE_HEADROOM_MESSAGE} from "@/lib/api-error"
 import {apiFetch} from "@/lib/api-fetch"
 import {NativeCraftAgentStart} from "./native-craft-agent-start"
 import {NativeCraftAgentTaskStatus} from "./native-craft-agent-task-status"
 import {useLeaveGuard} from "@/lib/editor-lifecycle/use-leave-guard"
+import type {EditorFocus} from "./ask-editor-to-leave"
 import {transferProof} from "@/lib/mooring/transfer-proof"
 import {createNativeDocumentClient,LegacyWorkbookError,NativeMetadataTransportError,WordProfileUnavailableError,type NativeDocumentSnapshot,type NativeExport,type NativeProposal,type SheetReadOnlyReason} from "@/lib/mooring/native-document-client"
 import {createNativeEditorPort,type NativeEditorPort} from "@/lib/mooring/native-editor-port"
@@ -279,7 +282,10 @@ function offlineFor(offline:'kept'|'clean'|undefined,networkDown:boolean,editing
  * the save, or there was nothing new): what is left then is only giving the edit access back.
  */
 /** `staying` is aborted once leaving was given up on: the routine then changes nothing more and the person goes on editing. */
-export type NativeLeave<T=NativeLeaveOutcome>=(kept?:()=>void,staying?:AbortSignal)=>Promise<T>
+export type NativeLeave<T=NativeLeaveOutcome>=((kept?:()=>void,staying?:AbortSignal)=>Promise<T>)&{
+ /** Puts the keyboard into the document, unless it can't be typed in or seen now. */
+ focusEditor?:()=>EditorFocus
+}
 /** Whether the editor may close after this outcome: everything confirmed saved, released or left to lapse. */
 export const nativeLeaveCloses=(outcome:NativeLeaveOutcome)=>outcome.state==='left'||outcome.state==='released'||outcome.state==='release-unconfirmed'
 /** How long leaving waits for an acquire or another access change to finish: a whole save and one status poll. */
@@ -333,6 +339,20 @@ async function retireCommitted(journal:NativeDraftJournal,rows:NativeRecovery[],
  }
  return kept
 }
+/** What a kept copy is known to hold: it lacks something, nobody knows, or it held everything typed when it was made. */
+const copyHolds=(row:NativeRecovery):'lacks'|'unknown'|'proven'=>row.draft.incomplete||row.proven===false?'lacks':row.proven?'proven':'unknown'
+/** When a copy was made, to the second: what was typed later is not in it. */
+const copyTime=(at:number)=>new Date(at).toLocaleString(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit',...(Date.now()-at>20*3600_000?{day:'numeric',month:'short'}:{})})
+const copyFrom=(row:NativeRecovery)=>row.savedAt?`from ${copyTime(row.savedAt)}`:'from your last session'
+const copyName=(row:NativeRecovery)=>({lacks:`Incomplete copy ${copyFrom(row)}`,unknown:`Copy ${copyFrom(row)}`,proven:`Local draft ${copyFrom(row)}`})[copyHolds(row)]
+/** Said of a copy before it is opened. Only of a confirmed one is it known that what may be missing came after its time;
+ * even then a later change may never have been noted. */
+const COPY_LACKS={
+ lacks:'Some of your latest changes may be missing from this copy, also ones typed before that time.',
+ unknown:'Some of your latest changes may be missing, also ones typed before that time.',
+ proven:'Later typing may be missing.',
+}
+const copySaid=(row:NativeRecovery)=>`${COPY_LACKS[copyHolds(row)]} The last word or value may be only partly there.`
 /** The rows whose bytes the server does not already hold (read without a journal: nothing is erased). */
 async function notCommitted(rows:NativeRecovery[],server:Uint8Array):Promise<NativeRecovery[]>{
  if(rows.every(row=>row.overlap))return rows
@@ -345,10 +365,14 @@ async function notCommitted(rows:NativeRecovery[],server:Uint8Array):Promise<Nat
 export function restorableDraft(recovery:NativeRecovery,opened:{applicationId:string;format?:string}):boolean{
  return !recovery.overlap&&!recovery.draft.lossy&&recovery.draft.applicationId===opened.applicationId&&(recovery.draft.format??undefined)===(opened.format??undefined)
 }
+/** The most characters of typed text kept for copying when the Sheet could not write them. */
+const UNWRITTEN_KEPT=256*1024
 /** Which kept draft a take-over opens in the editor (and saves) instead of the server version. */
 interface RestoreRequest {source?:NativeRecovery["source"];sessionId:string;editorRevision:string;baseVersion:string;/** A realtime Sheet: the server merges it with whatever was saved since. */anyBase?:boolean;/** The person asked for it, so a version they were not told about is asked about first. */asked?:boolean;/** The newer version they agreed to save it on top of. */over?:string}
 const sameDraft=(row:NativeRecovery,want:RestoreRequest)=>(!want.source||row.source?.id===want.source.id&&row.source.snapshot===want.source.snapshot)&&row.draft.sessionId===want.sessionId&&row.draft.editorRevision===want.editorRevision&&row.draft.baseVersion===want.baseVersion
-interface Runtime {/** The server's answer this editor shows; its metadata may be newer than the opening. */shown?:NativeDocumentSnapshot;/** Editing is being turned on in the frame: from here on a key may change the document. */unlocking?:boolean;/** Until when the keys the Sheet held before it was unlocked may still be going in. */replayUntil?:number;/** When the first key it still holds was typed. */heldSince?:number;/** When it last threw such keys away without the person having had time to read about it. */keysLostAt?:number;/** The Sheet threw held keys away because it was locked first. */heldLost?:boolean;lineVersion?:string;/** The bytes this editor was opened with, and their workbook file format (none for a native document). */loadedBytes?:Uint8Array;format?:string;capabilities?:readonly SheetRealtimeCapability[];/** The engine build the editor named in ready. */editorBuild?:string;/** The engine build the server named for this Sheet. */engineBuild?:string;/** The editor revision of the version last saved (or opened): the base a replay keeping the person's cells names. */savedRevision?:string;held?:boolean;/** Values are being typed in and are not proven yet: nothing is saved. */proving?:boolean;/** Rebases after a save refused as moved, in a row. */movedTries?:number;mountedVersion:string;bundle:string;revision?:string;transferSaved?:boolean;transferVersion?:string;enginePin:string;sessionId:string;port:NativeEditorPort;frame:HTMLIFrameElement;abort:AbortController;version:string;generation:string;ready:boolean;writable:boolean;nativeReadOnly:boolean;coordinator?:Coordinator;journal?:NativeDraftJournal;phase?:NativeSaveState;ackedVersion?:string;receiptAck?:Promise<boolean>;receiptVersion?:string;lastAck?:Promise<boolean>;lastAckVersion?:string;edit:number;blocked:boolean;capture?:NativeDraft;retiring?:Promise<boolean>;retirementFinished?:boolean;mountedState?:string}
+/** What writing left in this browser when the network was lost. `fresh`: captured for that loss, after input had stopped. */
+interface LostDraft {draft:NativeDraft;fresh:boolean}
+interface Runtime {/** The revision of the copy its last retirement asked for itself, after input had stopped. */frozenRevision?:string;/** What `heard` said when the question about its access left that nobody answered and that stopped its input. */unanswered?:number;/** When `capture` was asked for from the editor. */capturedAt?:number;/** Typed input is still going into the Sheet: unsaved work that no revision names yet. */inputWaiting?:boolean;/** The server's answer this editor shows; its metadata may be newer than the opening. */shown?:NativeDocumentSnapshot;/** Editing is being turned on in the frame: from here on a key may change the document. */unlocking?:boolean;/** Until when the keys the Sheet held before it was unlocked may still be going in. */replayUntil?:number;/** When the first key it still holds was typed. */heldSince?:number;/** When it last threw such keys away without the person having had time to read about it. */keysLostAt?:number;/** The Sheet threw held keys away because it was locked first. */heldLost?:boolean;lineVersion?:string;/** The bytes this editor was opened with, and their workbook file format (none for a native document). */loadedBytes?:Uint8Array;format?:string;capabilities?:readonly SheetRealtimeCapability[];/** The engine build the editor named in ready. */editorBuild?:string;/** The engine build the server named for this Sheet. */engineBuild?:string;/** The editor revision of the version last saved (or opened): the base a replay keeping the person's cells names. */savedRevision?:string;held?:boolean;/** Values are being typed in and are not proven yet: nothing is saved. */proving?:boolean;/** Rebases after a save refused as moved, in a row. */movedTries?:number;mountedVersion:string;bundle:string;revision?:string;transferSaved?:boolean;transferVersion?:string;enginePin:string;sessionId:string;port:NativeEditorPort;frame:HTMLIFrameElement;abort:AbortController;version:string;generation:string;ready:boolean;writable:boolean;nativeReadOnly:boolean;coordinator?:Coordinator;journal?:NativeDraftJournal;phase?:NativeSaveState;ackedVersion?:string;receiptAck?:Promise<boolean>;receiptVersion?:string;lastAck?:Promise<boolean>;lastAckVersion?:string;edit:number;blocked:boolean;capture?:NativeDraft;retiring?:Promise<boolean>;retirementFinished?:boolean;mountedState?:string}
 
 /** The same version, but for another engine or editor than the one that shows it. */
 function otherEditor(shown:NativeDocumentSnapshot|undefined,next:NativeDocumentSnapshot):boolean{
@@ -359,6 +383,14 @@ function otherEditor(shown:NativeDocumentSnapshot|undefined,next:NativeDocumentS
 const READ_ONLY_REFUSED='Edit access was removed. Unsaved changes stay as a local draft. Reload the page to see the shared version.'
 /** How soon a renewal that got no answer is asked for again. */
 const METADATA_RETRY_MS=5000,METADATA_RETRY_MAX_MS=60000
+// The server ended this admission, though the person may still open the document (a changed role, for example): the
+// page asks for a new one soon, less often each time it is ended again, and always offers to try again.
+const CLOSED_RETRY_MS=1000,CLOSED_CALM_MS=60_000
+// Many pages can lose their admission at the same moment; they don't all come back at once.
+const spread=(ms:number)=>ms*(1+Math.random())
+// What the server's refusal of an opening reads as. Rights that changed while the document was opening end it this way,
+// though a new opening may well be allowed.
+const OPENING_REFUSED=new Set(['native_lease_unavailable','native_private_read_refused','write_revoked'])
 export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,placeHistory,placeAgentStart,onStatus,placeLease,editorHidden=false,handBackRef,prepareLeaveRef,leaveRef,toolbar,historyHref,realtimeChatId,agentName,fileName,earlyOpen,openingShown=false,accessChanged=0,reconnected=0}:Props){
  const fileNameRef=React.useRef(fileName);fileNameRef.current=fileName
  const compact=Boolean(toolbar)
@@ -414,12 +446,13 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [readVerified,setReadVerified]=React.useState(false),[offerWithdrawn,setOfferWithdrawn]=React.useState(false)
  // The editor stopped answering while it held work: whether this browser has a copy of an earlier state of it.
  const [editorLost,setEditorLost]=React.useState<'copy'|'no-copy'>()
- const onScreen=React.useContext(DocumentOnScreen),keepCopy=React.useRef(()=>{})
+ const onScreen=React.useContext(DocumentOnScreen),keepCopy=React.useRef(()=>{}),focusEditor=React.useRef<()=>EditorFocus>(()=>"locked")
  // Closed with its panel, the document may not be looked at again soon: what was typed gets its copy here at once.
  React.useEffect(()=>{if(!onScreen)keepCopy.current()},[onScreen])
  const [retainedBuffer,setRetainedBuffer]=React.useState(false),[authEnded,setAuthEnded]=React.useState(false),[accessCheck,setAccessCheck]=React.useState(false)
  const refreshAfterTransfer=React.useRef<()=>void>(()=>{})
- const retryRead=React.useRef<()=>void>(()=>{})
+ const retryRead=React.useRef<()=>void>(()=>{}),retryClosed=React.useRef<()=>void>(()=>{}),selfReopened=React.useRef({at:-Infinity,delay:0})
+ const [closedOffer,setClosedOffer]=React.useState(false)
  const copyRecovery=React.useRef<(scope:string,recovery:NativeRecovery)=>void>(()=>{})
  const publishPreview=React.useRef<(confirmed?:string)=>void>(()=>{}),[publishedVersion,setPublishedVersion]=React.useState<string>()
  const stopAgent=React.useRef<()=>void>(()=>{})
@@ -431,6 +464,14 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [resultsWait,setResultsWait]=React.useState<boolean>(),mayEditSoon=React.useRef(false),resultsAwaited=React.useRef(false),heldThrough=React.useRef<string>(undefined),swappedUnderKeys=React.useRef<string>(undefined)
  // The document whose editor took the keyboard with it when this page locked it, while nobody moved the focus since.
  const keyboardOwed=React.useRef<string>(undefined)
+ // Out of sight, the editor must not go on taking keys: they would change a document nobody sees. What was typed
+ // before stays in it and is saved as usual. The focus is not given back later either.
+ React.useEffect(()=>{
+  if(onScreen&&!editorHidden)return
+  keyboardOwed.current=undefined
+  const at=document.activeElement
+  if(at instanceof HTMLElement&&mount.current?.contains(at))at.blur()
+ },[onScreen,editorHidden])
  const history=React.useRef<{load:(signal:AbortSignal)=>Promise<NativeVersionList|typeof NATIVE_HISTORY_OFF|null>;loadVersion:(version:string,signal:AbortSignal)=>Promise<NativeVersionDocument>;restore:(version:string)=>void}>({load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}}),[historyKey,setHistoryKey]=React.useState(0),[openedVersion,setOpenedVersion]=React.useState<string>()
  const [sheetHistoryOpen,setSheetHistoryOpen]=React.useState(false)
  const readHistory=React.useCallback((signal:AbortSignal)=>readHistoryState(s=>history.current.load(s),signal),[])
@@ -487,6 +528,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [appOff,setAppOff]=React.useState<string>()
  // The frame has the focus again, but its editor gets no key until it is clicked: see `keysNeedClick`.
  const [clickToType,setClickToType]=React.useState(false)
+ /** Typed text the Sheet could not write after a lock. It stays until the person copied or dismissed it, and never
+  * outlives the account it was typed under or the right to read. */
+ const [unwritten,setUnwritten]=React.useState<{scope:string;text:string;/** More came than is kept. */full?:true}>()
  const [takeNotice,setTakeNotice]=React.useState<'taking'|'taken'|'held'|'viewer'|'dropped'|'reconnecting'>()
  const [saveTrace,setSaveTrace]=React.useState<{phase:string;reason?:string;parts?:NativeRefusedPart[];mergeBlocked?:boolean}>()
  // D15: back after a lost network, this tab is taking its editing back by itself (resumeAfterOutage).
@@ -517,8 +561,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const shownVersion=React.useRef<string|undefined>(undefined)
  shownVersion.current=savedVersion??openedVersion
  React.useEffect(()=>{if(!handBackRef)return;const ask=()=>handBack.current();handBackRef.current=ask;return()=>{if(handBackRef.current===ask)handBackRef.current=null}},[handBackRef])
- React.useEffect(()=>{if(!prepareLeaveRef)return;const ask=(kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}).then(nativeLeaveCloses);prepareLeaveRef.current=ask;return()=>{if(prepareLeaveRef.current===ask)prepareLeaveRef.current=null}},[prepareLeaveRef])
- React.useEffect(()=>{if(!leaveRef)return;const ask=(kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying});leaveRef.current=ask;return()=>{if(leaveRef.current===ask)leaveRef.current=null}},[leaveRef])
+ React.useEffect(()=>{if(!prepareLeaveRef)return;const ask=Object.assign((kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}).then(nativeLeaveCloses),{focusEditor:()=>focusEditor.current()});prepareLeaveRef.current=ask;return()=>{if(prepareLeaveRef.current===ask)prepareLeaveRef.current=null}},[prepareLeaveRef])
+ React.useEffect(()=>{if(!leaveRef)return;const ask=Object.assign((kept?:()=>void,staying?:AbortSignal)=>prepareLeave.current({kept,staying}),{focusEditor:()=>focusEditor.current()});leaveRef.current=ask;return()=>{if(leaveRef.current===ask)leaveRef.current=null}},[leaveRef])
  React.useEffect(()=>{if(ownsEditor)setResuming(false)},[ownsEditor])
  React.useEffect(()=>{if(takeNotice!=='taken'&&takeNotice!=='viewer'&&takeNotice!=='dropped')return;const timer=setTimeout(()=>setTakeNotice(undefined),takeNotice==='taken'?4000:8000);return()=>clearTimeout(timer)},[takeNotice])
  // Who holds it is said from the current lock; once it is free there is nothing to say.
@@ -547,7 +591,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);setArrayFormulas(null);if(entrySheet.current!==identityKey){entrySheet.current=identityKey;setEntries(null);entryDates.current=datesTold()}fidelity.current={warnings:0,accepted:false};refusedSave.current=false;refusalHold.current={held:false,quietUntil:0};setRefusalAsk(false)
   setOfferWithdrawn(false);setAccessCheck(false);setStateScope(identityKey);setOpening(reopened);setReadVerified(false);setRetainedBuffer(false);setEditorLost(undefined);setAuthEnded(false);setView(vacant);setRecoveries([]);setComparison(undefined);setProposals([]);setQuota(undefined);setApplicationId(undefined);setExporting(false);setExportNote(undefined);setExportRefused(undefined);setPublishedVersion(undefined);setHistoryKey(0);setSheetHistoryOpen(false);setOpenedVersion(undefined);setSavedVersion(undefined);setDirty(false);setOwnsEditor(false);setError(undefined);setAppOff(undefined);setMismatch(undefined);setSaveTrace(undefined);setLocalKept(true);setLabel('Connecting…')
   setRealtimeDetail(undefined);setRealtimeRefused(undefined);setPresenceNotice(undefined);setConflictOpen(undefined);setCompareFailed(false);setOffline(undefined);setResuming(false);setNetworkDown(typeof navigator!=='undefined'&&navigator.onLine===false);restoreRequest.current=undefined
-  setBusy(true);setConnectionRetired(false);setHandoffRequest(undefined);setAgentNotice(undefined);setAgentChange(undefined);setSheetWaits(undefined);setAgentWorking(false);setAgentSaved(undefined);setTakeNotice(undefined);setClickToType(false);setLegacySource(false);setBrowserUnsupported(false)
+  setBusy(true);setConnectionRetired(false);setClosedOffer(false);setHandoffRequest(undefined);setAgentNotice(undefined);setAgentChange(undefined);setSheetWaits(undefined);setAgentWorking(false);setAgentSaved(undefined);setTakeNotice(undefined);setUnwritten(undefined);setClickToType(false);setLegacySource(false);setBrowserUnsupported(false)
   const lifetime=new AbortController()
   // Replaced only by a fresh read admission after the server retires write (#4348).
   const started=earlyOpen?.take({workspaceId,pageId,chatId:realtimeChatId},lifetime.signal)
@@ -606,14 +650,14 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   let releasedGeneration:string|undefined
   // A take-over of the person's own earlier session whose connection closed: its refusal is no error, it is
   // retried once that lease lapses. lapseTimer reads the lease again at that expiry, so Edit comes back then.
-  let quietAcquire=false,askingAgain=false,reconnectTimer:ReturnType<typeof setTimeout>|undefined,lapseTimer:ReturnType<typeof setTimeout>|undefined,resumeTimer:ReturnType<typeof setTimeout>|undefined
+  let selfReopen:ReturnType<typeof setTimeout>|undefined,quietAcquire=false,askingAgain=false,reconnectTimer:ReturnType<typeof setTimeout>|undefined,lapseTimer:ReturnType<typeof setTimeout>|undefined,resumeTimer:ReturnType<typeof setTimeout>|undefined
   // D3: a lost network keeps the read-only editor on screen (offlineHold) while the connection is retried;
   // lostDraft is what writing left in this browser, put back and saved once the connection is back.
   // The content stays on screen no longer than the detection bound after read was last confirmed: offline,
   // this browser cannot learn of a revocation (docs/specs/craft-native.md), so the bar stays and the content goes.
   // A2: while Compare resolves a conflict the editor could not take, the same conflict archived again is collected here.
   let resolvingMerge:NativeRecovery[]|undefined
-  let offlineHold=false,lostDraft:NativeDraft|undefined,offlineHide:ReturnType<typeof setTimeout>|undefined,lastReadAt=Date.now()
+  let offlineHold=false,lostDraft:LostDraft|undefined,offlineHide:ReturnType<typeof setTimeout>|undefined,lastReadAt=Date.now()
   // D14: this tab was editing when the network went, at this version: it edits again when back, if nothing changed.
   let editingAtLoss:string|undefined
   // Only a browser that says it has no network is a lost network; anything else (a refused authority, an
@@ -642,7 +686,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // Counted from when the confirming request was sent, never from when its answer arrived.
    readConfirmed=(at=client.confirmedAt?.()??Date.now())=>{lastReadAt=laterConfirmation(lastReadAt,at);confirmNativeRead(draftScope)}
   // While a return waits for its read, an older answer grants nothing and cancels nothing.
-  function readAccess(value:boolean){if(value){lastReadAt=laterConfirmation(lastReadAt,client.confirmedAt?.()??Date.now());if(!offerStale){frameWithdrawn=false;readConfirmed();reveal()}}else{dropOutgoing();dropAgentChange();clearTimeout(accessNotice);setAccessCheck(false);if(realtimeSheet){presence.clear();paintPresence()}}readable=value;setReadVerified(value)}
+  function readAccess(value:boolean){if(value){lastReadAt=laterConfirmation(lastReadAt,client.confirmedAt?.()??Date.now());if(!offerStale){frameWithdrawn=false;readConfirmed();reveal()}}else{setUnwritten(undefined);dropOutgoing();dropAgentChange();clearTimeout(accessNotice);setAccessCheck(false);if(realtimeSheet){presence.clear();paintPresence()}}readable=value;setReadVerified(value)}
   // Asked right before anything of the document leaves for a file or a comparison, also after a wait: an answer held
   // up since before the computer slept arrives ahead of the watcher's next look.
   function mayGiveOut():boolean{
@@ -941,7 +985,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // What the editor holds is on the server or in this browser.
   const revisionOrder=(revision:string)=>{const at=revision.slice(revision.lastIndexOf(':')+1);return /^\d+$/.test(at)?BigInt(at):-1n}
   // `since`: the revision that has to be in it; a copy from before that one proves nothing.
-  const workKept=(r:Runtime,since=r.revision)=>!r.phase?.dirty||!!r.capture&&since!==undefined&&(r.capture.editorRevision===since||revisionOrder(since)>=0n&&revisionOrder(r.capture.editorRevision)>=revisionOrder(since))
+  const workKept=(r:Runtime,since=r.revision)=>!r.phase?.dirty||!!r.capture&&!r.capture.incomplete&&since!==undefined&&(r.capture.editorRevision===since||revisionOrder(since)>=0n&&revisionOrder(r.capture.editorRevision)>=revisionOrder(since))
   // Types values into an editor whose input is stopped. Nothing is saved or kept from the first one until all of them
   // are proven, or what was there before is: an access check on its way neither ends this hold nor is ended by it.
   // Unproven, the hold stays and the editor closes, so the wrong value goes nowhere.
@@ -1002,7 +1046,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     // The person left the cell as it was: there is nothing to carry.
     if(live(r)&&(r.capture?nothingCaptured(r):!r.phase?.dirty))return 'untouched'
     const draft=r.capture,cells=changedCells(draft?.touched)
-    if(!usable()||!draft||!cells)return false
+    if(!usable()||!draft||draft.incomplete||!cells)return false
     const base=draft.baseVersion,head=await own.read(lifetime.signal),before=await own.version(base,lifetime.signal)
     if(!usable()||r.capture!==draft||!await known(base,head.version)||!carryRows(cells,{mine:draft.bytes,base:before.bytes,head:head.bytes}))return false
     // The kept copy is the last word of the editor, not one from before the person's last key.
@@ -1057,7 +1101,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }
   }
   // What the editor itself said it had changed when it was last captured: nothing.
-  const nothingCaptured=(r:Runtime)=>Array.isArray(r.capture?.touched)&&r.capture.touched.length===0
+  const nothingCaptured=(r:Runtime)=>!r.capture?.incomplete&&Array.isArray(r.capture?.touched)&&r.capture.touched.length===0
   // Opens the newest version in place of an editor that holds nothing of the person's. The editor itself is asked,
   // with its input stopped: a cell still being typed counts as a change, a look at another sheet does not.
   async function reopenUntouched(r:Runtime):Promise<boolean>{
@@ -1231,7 +1275,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(nativeFailed&&!explicitClose)return
    readAccess(false)
    endOfflineHold()
-   dead=true;endDraftHold();readOpening=false;readOpeningAbort?.abort();admissionEpoch++;clearTimeout(admissionDeadline);setConnectionRetired(true);setLargeOpen(undefined);lifetime.abort();clearInterval(reauthorize);clearInterval(leaseWatch);clearInterval(proposalWatch);setError(message);setSavedVersion(undefined);setLabel(current?.capture?'Editor disconnected · the captured local copy is kept':'Editor disconnected');setOwnsEditor(false);setBusy(false)
+   dead=true;endDraftHold();readOpening=false;readOpeningAbort?.abort();admissionEpoch++;clearTimeout(admissionDeadline);setConnectionRetired(true);setLargeOpen(undefined);lifetime.abort();clearInterval(reauthorize);clearInterval(leaseWatch);clearInterval(proposalWatch);setError(message);setClosedOffer(!authSuspended&&!privacyRetirement);setSavedVersion(undefined);setLabel(current?.capture?'Editor disconnected · the captured local copy is kept':'Editor disconnected');setOwnsEditor(false);setBusy(false)
    if(current){detach(current);void current.coordinator?.close();if(!current.coordinator)void current.journal?.close()}
    client.close()
   }
@@ -1247,7 +1291,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // This stops HTTP writes without closing/releasing the journal or claiming
    // that a fresh snapshot was captured. Read retirement remains available.
    void r.coordinator?.revokeWrite().catch(()=>{})
-   if(r.capture){keptRecoveries=true;setRecoveries(rows=>rows.some(row=>row.draft.sessionId===r.capture!.sessionId&&row.draft.editorRevision===r.capture!.editorRevision)?rows:[...rows,{draft:r.capture!,actions:['compare','copy'],savedAt:Date.now()}])}
+   if(r.capture){keptRecoveries=true;setRecoveries(rows=>rows.some(row=>row.draft.sessionId===r.capture!.sessionId&&row.draft.editorRevision===r.capture!.editorRevision)?rows:[...rows,{draft:r.capture!,actions:['compare','copy'],savedAt:r.capturedAt??Date.now()}])}
    setConnectionRetired(true);setOwnsEditor(false);setUncertain(false);setDirty(true);setSavedVersion(undefined);setBusy(false)
    setLabel('Capturing the last changes was not confirmed');setError(message);setEditorLost(r.capture?'copy':'no-copy')
   }
@@ -1272,7 +1316,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(stopped||metadataOnly)setError(undefined)
    dropPrivateViews()
    metadataOnly=false
-   client.close();readAccess(false);setRetainedBuffer(false);setView(vacant);setQuota(undefined);setConnectionRetired(true);setUncertain(false);offerRecoveries([]);setDirty(false);setSavedVersion(undefined);setOwnsEditor(false);setLabel('Read access was removed')
+   client.close();readAccess(false);setRetainedBuffer(false);setView(vacant);setQuota(undefined);setConnectionRetired(true);setUncertain(false);offerRecoveries([]);setDirty(false);setSavedVersion(undefined);setOwnsEditor(false);setClosedOffer(false);setLabel('Read access was removed')
    void purged.then(resolve,reject)
    return privacyRetirement
   }
@@ -1449,7 +1493,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     clearTimeout(timer);reject(Error('native_editor_origin_mismatch'))
     const message=allowed?`The editor is only available at ${allowed}. Open the page there. The draft was not marked as saved.`:'The editor is only available at the configured editor address. Open the page there. The draft was not marked as saved.'
     if(allowed)setMismatch({message,address:allowed})
-    stop(message)
+    stop(message);setClosedOffer(false)
    }
    document.addEventListener('securitypolicyviolation',onViolation)
    const finish=()=>{codeArrival=()=>{};setLargeOpen(undefined);clearTimeout(timer);clearTimeout(totalTimer);abort.signal.removeEventListener('abort',canceled);document.removeEventListener('securitypolicyviolation',onViolation)}
@@ -1464,7 +1508,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      if(!refusal?.bytes||!refusal.format||!refusal.editorRevision||!at||!journal||!live(at))return
      const draft:NativeDraft={applicationId:'gridcraft',enginePin:at.enginePin,sessionId:at.sessionId,generation:at.generation,baseVersion:at.ackedVersion??at.version,editorRevision:refusal.editorRevision,format:refusal.format,bytes:refusal.bytes,lossy:refusal.parts}
      void Promise.resolve().then(()=>journal.persist(draft)).then(()=>{if(live(at)&&liveMount())setFidelityKept(true)},()=>{/* not kept: the bar keeps saying so */})}}):createNativeEditorPort)({applicationId:snapshot.applicationId as "wordcraft"|"gridcraft",workbookFormat:snapshot.format,enginePin:snapshot.enginePin,bundle:snapshot.editorBundle,frame:frame.contentWindow,scope:{workspaceId,pageId,sessionId,baseVersion:snapshot.version,generation},requireAccessProtocol:true,drawn:()=>drawn(frame),
-    ...({onEditAttempt(kind:'pointer'|'key'){if(r&&liveMount())editAttempt(r,kind)},onHeldInputDropped(reason:string){if(r&&liveMount()){if(reason==='refused'){r.heldLost=true;if(r.held)r.keysLostAt=Date.now()}r.held=false;if(reason!=='refused')setTakeNotice('dropped')}}}),
+    ...({onEditAttempt(kind:'pointer'|'key'){if(r&&liveMount())editAttempt(r,kind)},onHeldInputDropped(reason:string){if(r&&liveMount()){if(reason==='refused'){r.heldLost=true;if(r.held)r.keysLostAt=Date.now()}r.held=false;if(reason!=='refused')setTakeNotice('dropped')}},onUnwritten(text:string){if(r&&readable&&liveMount())setUnwritten(before=>before?.scope!==identityKey?{scope:identityKey,text}:before.full||before.text.length+1+text.length>UNWRITTEN_KEPT?{...before,full:true}:{scope:identityKey,text:before.text+'\n'+text})},onInput(waiting:boolean){if(!r||!liveMount())return;r.inputWaiting=waiting;r.coordinator?.inputWaiting(waiting)}}),
     onExport(file){
      if(!r||!liveMount()||!r.ready||r.blocked||networkRetired||!mayGiveOut())return
      try{downloadNativeExport(file,Boolean(workbookFile(snapshot)))}catch{setError('The export could not be downloaded. The document stays open.')}
@@ -1516,7 +1560,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      console.warn(code==='editor_error'&&message?`native_bootstrap_failed cause=editor_error text="${editorSentence(message)}"`:`native_bootstrap_failed cause=${code}`)
      reject(Error('native_bootstrap_failed'))
      const kind=snapshot.applicationId==='gridcraft'?'workbook':'document'
-     if(!actionReload&&liveMount())stop(code==='native_request_timeout'?`This ${kind} took too long to open in the editor. Reload the page to try again; a very large one may not open in this browser.`:file&&(code==='native_document_too_large'||code==='too_large')?'The workbook exceeds the editor’s size limit. Your original file is unchanged.':code==='native_document_too_large'?`This ${kind} is larger than the 32 MiB ${kind==='workbook'?'a Sheet':'a document'} can hold once opened, so it cannot be opened in the editor.`:'The document cannot be opened safely.')
+     if(actionReload||!liveMount())return
+     stop(code==='native_request_timeout'?`This ${kind} took too long to open in the editor. Reload the page to try again; a very large one may not open in this browser.`:file&&(code==='native_document_too_large'||code==='too_large')?'The workbook exceeds the editor’s size limit. Your original file is unchanged.':code==='native_document_too_large'?`This ${kind} is larger than the 32 MiB ${kind==='workbook'?'a Sheet':'a document'} can hold once opened, so it cannot be opened in the editor.`:'The document cannot be opened safely.')
+     if(code==='native_document_too_large'||code==='too_large')setClosedOffer(false)
+     else if(OPENING_REFUSED.has(code)){proveReadLoss();reopenClosed()}
     })},
    })}catch(cause){finish();frame.remove();dropOutgoing();throw cause}
    r={shown:snapshot,loadedBytes:snapshot.bytes,format:snapshot.format,engineBuild:snapshot.engineBuild,enginePin:snapshot.enginePin,sessionId:admittedSession,port,frame,abort,version:snapshot.version,mountedVersion:snapshot.version,bundle:JSON.stringify(snapshot.editorBundle??null),generation,ready:false,writable:false,nativeReadOnly:true,edit:0,blocked:false};current=r
@@ -1705,8 +1752,15 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   window.addEventListener('online',backOnline)
   window.addEventListener('offline',wentOffline)
   // A frozen tab's timers stopped with it, so its return cannot wait for one.
-  keepCopy.current=()=>{void current?.coordinator?.captureLocal()}
-  const backVisible=()=>{if(document.visibilityState==='visible')checkOnReturn();else void current?.coordinator?.captureLocal()}
+  keepCopy.current=()=>{void current?.coordinator?.captureNow()}
+  focusEditor.current=()=>{
+   const r=current
+   // A concealed editor takes keys nobody sees: it waits for the read, like everything typed into it.
+   if(dead||!r||!live(r)||!r.writable||concealed===r||authSuspended||document.visibilityState!=='visible'||r.frame.hasAttribute('inert'))return 'locked'
+   if(document.activeElement!==r.frame)r.frame.focus({preventScroll:true})
+   return document.activeElement===r.frame?'document':'elsewhere'
+  }
+  const backVisible=()=>{if(document.visibilityState==='visible')checkOnReturn();else void current?.coordinator?.captureNow()}
   document.addEventListener('visibilitychange',backVisible)
   window.addEventListener('pageshow',checkOnReturn)
   // Only the editor frame's own window may speak. Its sandbox gives it the opaque
@@ -1715,7 +1769,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   window.addEventListener('message',windowMessage)
   const unregisterPrivacy=registerDocumentDraftWriter(humanId,retirePrivacy,{suspend:suspendForAuth,hasDraft:()=>Boolean(metadataOnly||current?.phase?.dirty||current?.capture)})
   function wrapJournal(journal:NativeDraftJournal,r:Runtime):NativeDraftJournal{return {...journal,
-   async persist(draft,final=Boolean(r.retiring)){await journal.persist(draft,final);if(live(r))r.capture={...draft,bytes:draft.format?draft.bytes:draft.bytes.slice()}},
+   async persist(draft,final=Boolean(r.retiring),capturedAt=Date.now()){const copy=await journal.persist(draft,final,capturedAt);if(live(r)){r.capture={...draft,bytes:draft.format?draft.bytes:draft.bytes.slice()};r.capturedAt=capturedAt}return copy},
    confirm:async(draft)=>{await journal.confirm(draft);if(r.capture?.editorRevision===draft.editorRevision)r.capture=undefined},
   }}
   function retireWrite(r:Runtime,closeJournal=true):Promise<boolean>{
@@ -1724,6 +1778,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(!live(r))return false
    freezeInput(r);r.writable=false;setOwnsEditor(false);setClickToType(false);r.ackedVersion=undefined
    const captured=r.coordinator?await r.coordinator.revokeWrite():true
+   r.frozenRevision=r.coordinator?.frozenCopy()?.editorRevision
    if(!live(r))return false
    // A failed capture keeps the live iframe and local data. It cannot authorize custody transfer.
    if(!captured){
@@ -1741,7 +1796,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(!readOnly)throw Error('native_read_only_unconfirmed')
    r.nativeReadOnly=true
    if(!live(r))return false
-   if(r.capture){keptRecoveries=true;setRecoveries(rows=>[...rows,{draft:r.capture!,actions:['compare','copy'],savedAt:Date.now()}])}
+   if(r.capture){keptRecoveries=true;setRecoveries(rows=>[...rows,{draft:r.capture!,actions:['compare','copy'],savedAt:r.capturedAt??Date.now()}])}
    if(closeJournal){await r.coordinator?.close();if(!r.coordinator)await r.journal?.close();r.coordinator=undefined;r.journal=undefined}
    r.retirementFinished=true;resumeViewing(r);display(r);return true
    })()
@@ -1832,7 +1887,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }finally{leaveOptions.staying?.removeEventListener('abort',unlock);transition=false}
   }
   async function suspendForAuth(){
-   authSuspended=true;invalidateCheck();clearInterval(keptDraftWatch);readLossAbort.abort();setAuthEnded(true);readAccess(false);endDraftHold()
+   authSuspended=true;invalidateCheck();clearInterval(keptDraftWatch);readLossAbort.abort();setAuthEnded(true);setClosedOffer(false);readAccess(false);endDraftHold()
    const r=current
    if(r){freezeInput(r);unseen(r)}
    // A read-only editor kept on screen through a network loss goes now, as it would have gone at the loss.
@@ -1858,12 +1913,13 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    freezeInput(r);unseen(r)
    let draft:NativeDraft
    let persisting=false
+   const capturedAt=Date.now()
    try{
     const snapshot=await r.port.snapshot(r.abort.signal)
     draft={applicationId:sessionApplication!,enginePin:r.enginePin,sessionId:r.sessionId,generation:r.generation,baseVersion:r.receiptVersion??r.version,editorRevision:snapshot.editorRevision,bytes:snapshot.bytes.slice(),...(snapshot.format?{format:snapshot.format}:{})}
     await r.port.validate(draft,r.abort.signal)
     persisting=true
-    await r.journal!.persist(draft,true)
+    await r.journal!.persist(draft,true,capturedAt)
    }catch(cause){
     // Not even the local copy is confirmed: the suspension refuses with its own code, and the buffer stays in the tab.
     if(live(r)){
@@ -1875,7 +1931,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     throw Error('native_auth_draft_capture_unconfirmed')
    }
    if(!live(r))return false
-   r.capture=draft;r.blocked=false
+   r.capture=draft;r.capturedAt=capturedAt;r.blocked=false
    if(!r.nativeReadOnly&&await r.port.setReadOnly(true,r.abort.signal)!==true)throw Error('native_read_only_unconfirmed')
    r.nativeReadOnly=true
    await r.coordinator?.close();if(!r.coordinator)await r.journal!.close()
@@ -1905,16 +1961,25 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }
    // Retire writing before closing the client so a save whose reply was lost
    // can still be reconciled while the network allows it.
-   if(r&&(r.writable||r.retiring&&!r.retirementFinished)){
+   const retires=Boolean(r&&(r.writable||r.retiring&&!r.retirementFinished))
+   const wasWritable=Boolean(r?.writable)
+   if(r&&retires){
     if(!await retireWrite(r)){endOfflineHold();setError(message);stop(message);return}
    }
    if(current&&!keep)current.frame.style.visibility='hidden'
+   // The lease may lapse before the loss is noticed. That lock is part of it only when nothing was heard from the
+   // server since it was asked, also not while the copy was being made: a late answer may name another holder.
+   const lockedByLoss=wasWritable||r?.unanswered!==undefined&&client.heard?.()===r.unanswered
    client.close()
    if(dead)return
    if(keep&&offlineHold&&current&&!current.blocked&&current.nativeReadOnly){
     // The editor stays, read-only and inert; its draft (if any) is in the journal. The connection is
     // retried, and at once when the browser is online again.
-    lostDraft=current.capture?{...current.capture}:undefined
+    // Put back without a question only what this very loss captured, after input had stopped. An older copy, from before
+    // a hold or of an editor that was locked already, is offered.
+    lostDraft=current.capture?{draft:{...current.capture},fresh:lockedByLoss&&current===r&&current.frozenRevision!==undefined&&current.frozenRevision===current.capture.editorRevision}:undefined
+    // Nor does one from an earlier loss that never got back in.
+    if(restoreRequest.current&&!restoreRequest.current.asked&&!restoreRequest.current.anyBase)restoreRequest.current=undefined
     // The capture is in the journal: everything typed is kept in this browser, one sentence until the network is back.
     setOffline(lostDraft?'kept':'clean');if(lostDraft)setLocalKept(true)
     const shown=current
@@ -1927,9 +1992,28 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(hadDraft()&&!authSuspended){
     const r=current;if(r){detach(r);void r.coordinator?.close();if(!r.coordinator)void r.journal?.close();current=undefined}
     metadataOnly=true;connectionLost=true;setOwnsEditor(false);setUncertain(false);setSavedVersion(undefined);setBusy(false);setLabel('Editor disconnected · the captured local copy is kept')
-    retryMetadata();return
+    if(!offline)metadataDelay=spread(CLOSED_RETRY_MS)
+    setClosedOffer(true);retryMetadata();return
    }
-   stop(message)
+   stop(message);reopenClosed()
+  }
+  // Nothing here is unsaved, so a new opening replaces the closed one. Whether read was lost is settled first: that
+  // answer deletes drafts, and a new opening would drop the question.
+  function reopenClosed(){
+   // An editor kept with work nobody confirmed is not an ended one: it stays.
+   if(!dead)return
+   const {at,delay:last}=selfReopened.current,delay=Date.now()-at>CLOSED_CALM_MS?CLOSED_RETRY_MS:Math.min(last*2,METADATA_RETRY_MAX_MS)
+   void (readLossCheck??Promise.resolve(false)).then(lost=>{
+    if(lost||closed||authSuspended||privacyRetirement)return
+    selfReopen=setTimeout(()=>{if(closed||authSuspended||privacyRetirement)return;selfReopened.current={at:Date.now(),delay};setReopened(n=>n+1)},spread(delay))
+   })
+  }
+  retryClosed.current=()=>{
+   if(closed||authSuspended||privacyRetirement)return
+   if(dead){clearTimeout(selfReopen);setReopened(n=>n+1);return}
+   // The draft waits for the next attempt: make it now. One already on its way is left alone.
+   if(!metadataOnly||metadataRetry===undefined)return
+   clearTimeout(metadataRetry);metadataRetry=undefined;networkRetired=false;void reopenReadOnly().catch(retryMetadata)
   }
   // #4348: the server retired this admission because Page write was removed
   // while read remains. Retire local writing exactly as on lease loss (capture
@@ -2203,7 +2287,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // D3: back after a lost network. What writing left in this browser goes back into the editor and is saved,
   // when nothing changed meanwhile: the server is still on the version it was made on, and nobody else edits.
   // Otherwise it stays kept, and the bar offers it ("Restore", or who edits now).
-  function resumeAfterOutage(draft:NativeDraft|undefined,editing?:string,snapshot?:NativeDocumentSnapshot){
+  // A copy that may lack the latest changes, or was not made by this loss, is never put back without being asked for.
+  function resumeAfterOutage(kept:LostDraft|undefined,editing?:string,snapshot?:NativeDocumentSnapshot){
+   const draft=kept?.fresh&&!kept.draft.incomplete?kept.draft:undefined
+   if(kept&&!draft&&!realtimeSheet)return
    const r=current
    // A realtime Sheet writes again at once. Its kept draft goes back into the editor and is saved when the
    // Sheet is still on the version it was made on; otherwise it is offered (Restore, merged by the server).
@@ -2360,7 +2447,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // D11: a Sheet opened on a kept draft saves that draft's changes: the editor itself starts with none.
    const carried=restoreRow&&workbook?{carried:{touched:restoreRow.draft.touched??'unknown' as const,base:restoreRow.draft.touchedBase??restoreRow.draft.baseVersion}}:{}
    setCopyRefused(undefined)
-   const coordinator=createSingleEditorSave({drawn:()=>drawn(r.frame),workspaceId,pageId,applicationId:snapshot.applicationId,...(workbook?{format:workbook.format,idleMs:WORKBOOK_IDLE_MS}:{}),...carried,onKept(kept){if(live(r))setLocalKept(kept)},onCopyRefused(why){if(live(r))setCopyRefused(why)},enginePin:snapshot.enginePin,baseVersion:restoredOn,loaded:{bytes:snapshot.bytes,...(r.mountedState&&!restoreRow?{mountedState:r.mountedState}:{})},generation:r.generation,sessionId,journal:wrapJournal(journal,r),engine:{snapshot:(signal,id)=>nativeFailed?Promise.reject(Error('native_engine_retired')):r.port.snapshot(signal,id),validate:(draft,signal)=>nativeFailed?Promise.reject(Error('native_engine_retired')):r.port.validate(draft,signal)},transport:client,
+   const coordinator=createSingleEditorSave({drawn:()=>drawn(r.frame),workspaceId,pageId,applicationId:snapshot.applicationId,...(workbook?{format:workbook.format,idleMs:WORKBOOK_IDLE_MS}:{}),...carried,onKept(kept){if(live(r))setLocalKept(kept)},onCopyRefused(why){if(live(r))setCopyRefused(why)},enginePin:snapshot.enginePin,baseVersion:restoredOn,loaded:{bytes:snapshot.bytes,...(r.mountedState&&!restoreRow?{mountedState:r.mountedState}:{})},generation:r.generation,sessionId,journal:wrapJournal(journal,r),engine:{copies:()=>!nativeFailed&&r.port.copies===true&&r.port.copy!==undefined,copy:signal=>r.port.copy!(signal),snapshot:(signal,id)=>nativeFailed?Promise.reject(Error('native_engine_retired')):r.port.snapshot(signal,id),validate:(draft,signal)=>nativeFailed?Promise.reject(Error('native_engine_retired')):r.port.validate(draft,signal)},transport:client,
     ...(realtimeSheet&&realtimeOpen?{async adoptMerged(save,captureId){
      if(!live(r)||!r.writable||!r.port.adoptMerged)throw Error('native_merge_unavailable')
      // Adoption imports the canonical XLSX just as opening a workbook does.
@@ -2417,6 +2504,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      return acknowledgement
     },
    });r.coordinator=coordinator
+   if(r.inputWaiting)coordinator.inputWaiting(true)
    if(typeof navigator!=='undefined'&&navigator.onLine===false)coordinator.setOffline(true)
    if(concealed===r)coordinator.hold()
    // A kept frame stays focused and holds the keys itself until it is unlocked.
@@ -2620,7 +2708,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
       if(r&&live(r)&&r.writable&&!r.blocked&&r.coordinator?.mergeBlocked()){
        await r.coordinator.captureLocal()
        check()
-       if(!r.capture||r.capture.editorRevision!==r.revision)throw Error('comparison_changed')
+       if(!r.capture||r.capture.incomplete||r.capture.editorRevision!==r.revision)throw Error('comparison_changed')
        return readConflictValues(r.capture.bytes,cells)
       }
       const draft=await selectedDraft(recovery)
@@ -2932,9 +3020,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    void loadProposals();proposalWatch=setInterval(()=>{if(viewNow.can_edit===true)void loadProposals()},5000)
   })().catch(cause=>{
    if(dead)return
-   if(cause instanceof EditorBrowserUnsupportedError){setBrowserUnsupported(sessionApplication??'wordcraft');stop(cause.says);return}
+   if(cause instanceof EditorBrowserUnsupportedError){setBrowserUnsupported(sessionApplication??'wordcraft');stop(cause.says);setClosedOffer(false);return}
    if(cause instanceof WordProfileUnavailableError){
-    stop('This Word document requires a WordCraft package that is unavailable on this server.')
+    stop('This Word document requires a WordCraft package that is unavailable on this server.');setClosedOffer(false)
     return
    }
    if(cause instanceof LegacyWorkbookError){
@@ -2947,6 +3035,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     return
    }
    stop('The document cannot be opened safely.');proveReadLoss()
+   if(cause instanceof Error&&OPENING_REFUSED.has(cause.message))reopenClosed()
   })
   function watch(){
    // Callbacks of a superseded admission never act on its fresh successor.
@@ -2955,14 +3044,16 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // renderer can read those renewals late. A lapsed cached expiry alone asks the
    // server once; loss, an invalid reply, a failed check or no answer within
    // RECHECK_MS still retires write.
-   let recheckSince=0
+   let recheckSince=0,recheckHeard:number|undefined
    leaseWatch=setInterval(()=>{
     const r=current;if(!r?.writable||owns(viewNow,r.generation))return
     const retire=()=>void retireWrite(r).catch(()=>stop('Editing expired.'))
-    if(recheckSince){if(Date.now()-recheckSince>=RECHECK_MS)retire();return}
+    // Only a question that nothing at all came back for is a lost connection. A refusal or a broken answer is an answer.
+    const failed=()=>{if(!r.retiring&&recheckHeard!==undefined&&own.heard?.()===recheckHeard)r.unanswered=recheckHeard;retire()}
+    if(recheckSince){if(Date.now()-recheckSince>=RECHECK_MS)failed();return}
     if(!holds(viewNow,r.generation)){retire();return}
-    const since=Date.now();recheckSince=since
-    void currentLease(own,lifetime.signal).then(raw=>{if(dead||client!==own||!r.writable)return;if(!owns(raw,r.generation)){retire();return}}).catch(()=>{if(!dead&&client===own&&r.writable)retire()}).finally(()=>{if(recheckSince===since)recheckSince=0})
+    const since=Date.now();recheckSince=since;recheckHeard=own.heard?.()
+    void currentLease(own,lifetime.signal).then(raw=>{if(dead||client!==own||!r.writable)return;if(!owns(raw,r.generation)){retire();return}}).catch(()=>{if(!dead&&client===own&&r.writable)failed()}).finally(()=>{if(recheckSince===since)recheckSince=0})
    },1000)
    endRenewal()
    // An answer that did not arrive says nothing about the access, so it is asked for again. How long is fixed by the
@@ -3002,7 +3093,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     }
     if(event==='session_retired'&&metadataOnly&&value.reason!=='write_revoked'){retryMetadata();return}
     if(event==='session_retired'&&nativeFailed&&!metadataOnly){void retireConnection('The connection was closed.').catch(()=>stop('Editor access was not confirmed.'));return}
-    if(event==='session_retired'&&value.reason==='write_revoked'&&(initializing||current&&!current.ready)){stop('Edit access was removed while opening. The document did not open.');return}
+    if(event==='session_retired'&&value.reason==='write_revoked'&&(initializing||current&&!current.ready)){stop('Edit access was removed while opening. The document did not open.');proveReadLoss();reopenClosed();return}
     if(event==='session_retired'&&value.reason==='write_revoked'){void reopenReadOnly().catch(()=>stop('Editor access was not confirmed.'));return}
     if(event==='session_retired'){void retireConnection('The connection was closed.').catch(()=>stop('Editor access was not confirmed.'));return}
     readConfirmed();void observeLease(value,true).catch(cause=>{
@@ -3016,7 +3107,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }).catch(cause=>{if(!dead&&client===own&&metadataOnly){retryMetadata();return}if(!dead&&client===own)void retireConnection('Connection lost. The write is not confirmed.',networkLoss()||cause instanceof NativeMetadataTransportError).catch(()=>stop('Editor access was not confirmed.'))})
   }
   motion?.addEventListener('change',paintPresence)
-  return()=>{heldThrough.current=(current?.held||current?.heldLost)&&!current.writable||!current&&heldThrough.current===identityKey?identityKey:undefined;if(realtimeSheet&&mount.current?.contains(document.activeElement))swappedUnderKeys.current=identityKey;if(current?.writable&&document.activeElement===current.frame)keyboardOwed.current=identityKey;document.removeEventListener('focusin',wentElsewhere);document.removeEventListener('pointerdown',wentElsewhere,true);window.removeEventListener('keydown',keepOpen,true);document.removeEventListener('keydown',typedBetween);document.removeEventListener('focusout',frameLeft);document.removeEventListener('focusin',keysNeedClick);motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);clearTimeout(agentChangeTimer);unsubscribeAgent();unsubscribeLeaseWanted();unregisterUndo();agentQueue.dispose();closed=true;unwatchSave();unwatchAdmission();endRenewal();clearTimeout(metadataRetry);clearTimeout(offlineHide);clearTimeout(resumeTimer);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);window.removeEventListener('offline',wentOffline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};conflictTools.current={load:async()=>({error:'The Sheet is closed.'}),apply:async()=>{throw Error('The Sheet is closed.')}};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);clearTimeout(lapseTimer);window.removeEventListener('pagehide',releaseOnExit);releaseOnExit();stop('Editor closed',true)}
+  return()=>{heldThrough.current=(current?.held||current?.heldLost)&&!current.writable||!current&&heldThrough.current===identityKey?identityKey:undefined;if(realtimeSheet&&mount.current?.contains(document.activeElement))swappedUnderKeys.current=identityKey;if(current?.writable&&document.activeElement===current.frame)keyboardOwed.current=identityKey;document.removeEventListener('focusin',wentElsewhere);document.removeEventListener('pointerdown',wentElsewhere,true);window.removeEventListener('keydown',keepOpen,true);document.removeEventListener('keydown',typedBetween);document.removeEventListener('focusout',frameLeft);document.removeEventListener('focusin',keysNeedClick);motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);clearTimeout(agentChangeTimer);unsubscribeAgent();unsubscribeLeaseWanted();unregisterUndo();agentQueue.dispose();closed=true;unwatchSave();unwatchAdmission();endRenewal();clearTimeout(metadataRetry);clearTimeout(selfReopen);clearTimeout(offlineHide);clearTimeout(resumeTimer);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);window.removeEventListener('offline',wentOffline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};conflictTools.current={load:async()=>({error:'The Sheet is closed.'}),apply:async()=>{throw Error('The Sheet is closed.')}};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);clearTimeout(lapseTimer);window.removeEventListener('pagehide',releaseOnExit);releaseOnExit();stop('Editor closed',true)}
  },[enabled,humanId,workspaceId,pageId,scopeKey,identityKey,realtimeChatId,realtimeSheet])
  function copy(draft:NativeDraft){
   // A workbook file draft is downloaded as the workbook it is (it starts with the zip signature).
@@ -3117,7 +3208,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  // Taking a free document over is the main action of the frame, so it gets it apart from the other lock controls.
  const leaseEdit:LeaseEdit|null=takeOver||reacquire?{label:LEASE_LABELS.acquire,hint:TAKE_OVER_HINT,disabled:takeOver?Boolean(takeOver.disabled):busy,onEdit:()=>control.current('acquire',{})}:null
  const mayRestore=mayEditLease&&!busy&&!resuming&&(!view.holder||view.mine||ownOtherSession&&view.holder.live===false)
- const draftText=newestDraft?.savedAt?`You have unsaved changes from ${new Date(newestDraft.savedAt).toLocaleString(undefined,{hour:'2-digit',minute:'2-digit',...(Date.now()-newestDraft.savedAt>20*3600_000?{day:'numeric',month:'short'}:{})})}`:'You have unsaved changes from your last session'
+ const draftText=!newestDraft?'':`${copyHolds(newestDraft)==='proven'?`You have unsaved changes ${copyFrom(newestDraft)}`:copyName(newestDraft)}. ${copySaid(newestDraft)}`
  // D12: "kept in this browser" only once the draft journal holds every edit; until then it is not saved anywhere.
  const said:{tone:CraftStatusTone;text:string}=
   // D16: a save the server refused as fidelity_loss (outside_edit_scope included) is "Not saved", as its banner says.
@@ -3147,7 +3238,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   ...(keeps?[{key:'keeps',label:'What this editor keeps',onSelect:()=>setKeepsOpen(true)}]:[]),
  ]
  const statusBar=<CraftStatusBar tone={status.tone} text={status.text} note={<><SheetCalculationMark state={calculation.state}/>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
-  actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:'Opens your unsaved changes in the editor and saves them.',onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
+  actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:`Opens this copy in the editor and saves it to the server at once. ${copyName(newestDraft)}: ${copySaid(newestDraft)}`,onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
   info={openedFile?<>{savedValues&&<p>{SAVED_VALUES_HINT}</p>}<p>{SHEET_SAVES_CELLS}</p></>:undefined} infoLabel={savedValues?SAVED_VALUES:'What saving keeps'} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
  // A running tool names the change, then the live presence or the saved version does. Without either only the opening itself is said.
  const openingNotice=agentWorking?agentSaved??'Opening the new version…':undefined
@@ -3277,30 +3368,38 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {applicationId==='wordcraft'&&<WordImportDroppedNotice dropped={importDropped}/>}
   {!realtimeSheet&&view.can_edit===true&&agentNotice&&<p role="status" data-testid="agent-changed-notice" className="px-3 py-2">{agentNotice}</p>}
   {rebaseNote&&<RebaseNote key={`${rebaseNote.kind}:${rebaseNote.kind==='layout'?rebaseNote.head:rebaseNote.kind==='rebased'?rebaseNote.version:''}`} note={rebaseNote} savedVersion={savedVersion} historyHref={historyHref} loadHistory={readHistory} onDismiss={()=>setRebaseNote(undefined)} onKeepMine={layout=>{const c=keepMine.current;return Boolean(c&&keepLocalOver(layout,c))}}/>}
-  {error&&<p role="alert" className="px-3 py-2">{error}{error===REFRESH_AFTER_TRANSFER&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>refreshAfterTransfer.current()}>Refresh document</Button>}{mismatch&&error===mismatch.message&&<> <a className="underline" href={mismatch.address+window.location.pathname+window.location.search+window.location.hash} rel="noopener noreferrer">Open at {mismatch.address}</a></>}</p>}
+  {error&&<p role="alert" className="px-3 py-2">{error}{error===REFRESH_AFTER_TRANSFER&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>refreshAfterTransfer.current()}>Refresh document</Button>}{closedOffer&&connectionRetired&&!retainedBuffer&&!offlineText&&<> <Button size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={()=>retryClosed.current()}>Try again</Button></>}{mismatch&&error===mismatch.message&&<> <a className="underline" href={mismatch.address+window.location.pathname+window.location.search+window.location.hash} rel="noopener noreferrer">Open at {mismatch.address}</a></>}</p>}
   {(shownProposals.length>0||shownRecoveries.length>0)&&<div data-craft-banner={shownProposals.length>0?'proposal':'draft'} className={'mx-2 my-1.5 grid gap-0.5 rounded-lg border p-1 text-sm '+(shownProposals.length>0?'border-chip-violet-fg/30 bg-chip-violet-bg':'border-warn/40 bg-warn/10')}>
    {shownProposals.map(proposal=><div key={proposal.id} role="group" aria-label={`Proposal by ${proposal.authorName}`} className="flex flex-wrap items-center gap-2 px-2 py-1.5">
-   <Bot aria-hidden className="size-4 shrink-0 text-chip-violet-fg"/><span className="min-w-0 flex-1"><b>{proposal.authorName} prepared a proposal on version {proposal.baseVersion}</b>{proposal.summary&&<span> · {proposal.summary}</span>}<small className="block text-muted-foreground">{proposal.state==='stale'?'Out of date: the document changed in the meantime, so the proposal cannot be applied.':'The document stays unchanged until you accept the proposal.'}</small></span>
+   {/* Never narrower than this: in a narrow panel the buttons go below the text. */}
+   <div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-2"><Bot aria-hidden className="mt-0.5 size-4 shrink-0 text-chip-violet-fg"/><span className="min-w-0 flex-1"><b>{proposal.authorName} prepared a proposal on version {proposal.baseVersion}</b>{proposal.summary&&<span> · {proposal.summary}</span>}<small className="block text-muted-foreground">{proposal.state==='stale'?'Out of date: the document changed in the meantime, so the proposal cannot be applied.':'The document stays unchanged until you accept the proposal.'}</small></span></div>
+   <div className="flex flex-wrap gap-2">
    <Button variant="outline" onClick={()=>compareProposal.current(proposal)}>Compare</Button>
    {proposal.state==='open'&&view.can_edit===true&&<Button variant="outline" disabled={busy} onClick={()=>decide.current(proposal.id,'reject')}>Reject</Button>}
    {proposal.state==='open'&&ownsEditor&&<Button disabled={busy} onClick={()=>decide.current(proposal.id,'accept')}>Accept</Button>}
+   </div>
   </div>)}
    {shownRecoveries.map((recovery,index)=>recovery.overlap?<React.Fragment key={recovery.source?.id??index}>
     <SheetConflictNotice agentName={agentName?.trim()||'The agent'} cells={`${recovery.overlap.slice(0,3).map(range=>`${range.sheet}!${range.a1}`).join(', ')}${recovery.overlap.length>3?` and ${recovery.overlap.length-3} more`:''}`}
      onCompare={()=>openConflict(recovery)} onDownload={()=>copyRecovery.current(scopeKey,recovery)}/>
     {conflictOpen?.recovery===recovery&&<SheetConflictCompare agentName={agentName?.trim()||'the agent'} comparison={conflictOpen.comparison} editing={ownsEditor}
      onApply={mine=>conflictTools.current.apply(recovery,mine).then(()=>setConflictOpen(undefined),error=>{setCompareFailed(true);throw error})} onLater={()=>setConflictOpen(undefined)} onDownload={()=>copyRecovery.current(scopeKey,recovery)}/>}
-   </React.Fragment>:recovery.draft.lossy?<div key={index} role="group" aria-label="Unsaved changes, incomplete file" className="flex flex-wrap items-center gap-2 px-2 py-1.5"><RotateCcw aria-hidden className="size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">Unsaved changes on version {recovery.draft.baseVersion}, not saved: this copy lacks {fidelityPartsText(recovery.draft.lossy)}.<small className="block text-muted-foreground">The stored version keeps every part.</small></span><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Download incomplete copy</Button></div>:<div key={index} className="flex flex-wrap items-center gap-2 px-2 py-1.5"><RotateCcw aria-hidden className="size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">Local draft · version {recovery.draft.baseVersion}</span>{restorable.includes(recovery)&&mayEditLease&&<Button variant="outline" disabled={!mayRestore} onClick={()=>restoreDraft.current(recovery)}>Restore my changes</Button>}<Button variant="outline" onClick={()=>compare.current(recovery,scopeKey)}>Compare</Button><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Keep a copy</Button></div>)}
+   </React.Fragment>:recovery.draft.lossy?<div key={index} role="group" aria-label="Unsaved changes, incomplete file" className="flex flex-wrap items-center gap-2 px-2 py-1.5"><div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-2"><RotateCcw aria-hidden className="mt-0.5 size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">Unsaved changes on version {recovery.draft.baseVersion}, not saved: this copy lacks {fidelityPartsText(recovery.draft.lossy)}.<small className="block text-muted-foreground">The stored version keeps every part.</small></span></div><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Download incomplete copy</Button></div>:<div key={index} className="flex flex-wrap items-center gap-2 px-2 py-1.5"><div className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-2"><RotateCcw aria-hidden className="mt-0.5 size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">{copyName(recovery)} · version {recovery.draft.baseVersion}<small className="block text-muted-foreground">{copySaid(recovery)}{restorable.includes(recovery)&&mayEditLease?' Restore my changes also saves it to the server at once.':''}</small></span></div><div className="flex flex-wrap gap-2">{restorable.includes(recovery)&&mayEditLease&&<Button variant="outline" disabled={!mayRestore} onClick={()=>restoreDraft.current(recovery)}>Restore my changes</Button>}<Button variant="outline" onClick={()=>compare.current(recovery,scopeKey)}>Compare</Button><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Keep a copy</Button></div></div>)}
   </div>}
   {readVerified&&!offerWithdrawn&&comparison&&<div className="grid gap-2 p-3 md:grid-cols-2"><p className="md:col-span-2">Server version {comparison.version} and {comparison.draftLabel?.toLowerCase()??'local draft'}: {comparison.equal?(comparison.files?'identical files':'identical data'):(comparison.files?'different files':'different data')}.{comparison.files?(comparison.draftLabel?' The change is described above. If you accept it, the version before it stays in the version history.':' Download the draft to open it next to the server version.'):' The native data is read-only.'}</p>{comparison.files?<><span className="break-all text-xs">Server SHA256 {comparison.serverHash}</span><span className="break-all text-xs">{comparison.draftLabel??'Local draft'} SHA256 {comparison.draftHash}</span></>:<><label>Server version<textarea aria-label="Server version" readOnly value={comparison.server} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.serverHash}</span></label><label>{comparison.draftLabel??'Local draft'}<textarea aria-label={comparison.draftLabel??'Local draft'} readOnly value={comparison.draft} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.draftHash}</span></label></>}<Button variant="outline" onClick={()=>setComparison(undefined)}>Close comparison</Button></div>}
   {accessCheck&&<p className="px-3 py-2 text-sm text-muted-foreground">Checking access…</p>}
   {offline&&offlineHidden&&<p role="status" data-testid="sheet-offline-hidden" className="px-3 py-6 text-sm text-muted-foreground">{offline==='kept'?`Offline for over a minute, so the ${noun} is hidden until the connection is back. Your changes are kept in this browser and are saved once it is.`:`Offline for over a minute, so the ${noun} is hidden until the connection is back. It opens again by itself.`}</p>}
   {/* Over the top edge of the editor, so nothing below moves when a line comes or goes. */}
   <div className="pointer-events-none relative z-10 h-0"><div className="absolute inset-x-2 top-2 flex flex-col items-center gap-1 text-sm">
-   {/* A realtime Sheet takes nothing over; it only says when it had to drop what was typed before editing started. */(!realtimeSheet||takeNotice==='dropped')&&<div aria-live="polite" data-take-over-notice={takeNotice??''} data-edit-attempt={attemptState} className="max-w-full">{takeNotice&&!connectionRetired&&<div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">
+   {/* A realtime Sheet takes nothing over; it only says when it had to drop what was typed before editing started. */(!realtimeSheet||takeNotice==='dropped')&&<div aria-live="polite" data-take-over-notice={takeNotice??''} data-edit-attempt={attemptState} className="max-w-full">{takeNotice&&!connectionRetired&&!(takeNotice==='dropped'&&unwritten)&&<div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">
     <span>{takeNotice==='reconnecting'?'Your earlier session ends in a moment. Editing starts then.':takeNotice==='taking'?'Taking over editing…':takeNotice==='taken'?'You are editing now.':takeNotice==='viewer'?`You can view this ${noun} but not edit it.`:takeNotice==='dropped'?(applicationId==='gridcraft'?'What you typed was not entered. Click the cell and type it again.':'What you typed was not entered. Click in the document and type it again.'):view.holder?.kind==='agent'?`${view.holder.display_name.trim()||'The agent'} is changing this ${noun}. You can edit when it is done.`:view.holder&&(view.holder.actor_id===`user:${humanId}`||view.holder.actor_id===humanId)?`You are editing this ${noun} in another tab or window.`:`${view.holder?.display_name.trim()||'Someone'} is editing this ${noun}. Use Ask to take over to ask for it.`}</span>
     <Button size="xs" variant="ghost" className="coarse:min-h-[44px]" onClick={()=>setTakeNotice(undefined)}>Dismiss</Button>
    </div>}</div>}
+   <div aria-live="polite" data-craft-banner="unwritten" className="max-w-full">{unwritten?.scope===identityKey&&readVerified&&!offerWithdrawn&&!connectionRetired&&<div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">
+    <span>The last text you typed is not in the Sheet. Copy it and paste it where it belongs.{unwritten.full&&' There was too much to keep all of it: what you typed last is missing.'}</span>
+    <Button size="xs" variant="outline" className="coarse:min-h-[44px]" onClick={()=>{void copyToClipboard(unwritten.text).then(copied=>{if(copied){/* What came while it was copied stays. */setUnwritten(now=>now===unwritten?undefined:now);toast.success('Text copied')}else toast.error('The text could not be copied. Try again.')})}}>Copy text</Button>
+    <Button size="xs" variant="ghost" className="coarse:min-h-[44px]" onClick={()=>setUnwritten(undefined)}>Dismiss</Button>
+   </div>}</div>
    {/* It lets a click through to the document, and stays until the editor takes keys again. */}
    <div role={keysAway?'status':undefined} aria-live="polite" data-craft-banner="click-to-type" className="max-w-full">{keysAway&&<div className="flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">
     <span>{word?'Click or tap in the text to continue typing.':'Click or tap in the Sheet to continue typing.'}</span>

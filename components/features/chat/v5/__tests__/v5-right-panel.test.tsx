@@ -288,6 +288,15 @@ describe("V5RightPanel profiles (P13)", () => {
   })
 })
 
+/** Out of sight, yet neither fully transparent, hidden nor behind the page: Chrome gives such a frame about one picture
+ *  a second, and the editor takes what was typed picture by picture. */
+function expectDrawnUnseen(element: HTMLElement) {
+  expect(element.hidden).toBe(false)
+  expect(Number(element.style.opacity)).toBeGreaterThan(0); expect(Number(element.style.opacity)).toBeLessThan(0.002)
+  expect(element).toHaveAttribute("inert"); expect(element).toHaveAttribute("aria-hidden", "true")
+  expect(element.className).toContain("pointer-events-none"); expect(element.className).not.toMatch(/-z-/)
+}
+
 describe("V5RightPanel editor lifecycle (P14)", () => {
   const sheet: V5PanelDocument = { id: "sheet:p1", title: "Sheet panel", content: <Editor /> }
 
@@ -298,9 +307,8 @@ describe("V5RightPanel editor lifecycle (P14)", () => {
 
     fireEvent.click(screen.getByTestId("v5-rail-work"))
     expect(screen.getByText("work body")).toBeTruthy()
-    // Drawn, so the editor can still save, but unseen and out of reach.
-    expect(screen.getByTestId("v5-document-host").hidden).toBe(false)
-    expect(cell).not.toBeVisible()
+    // Drawn at full speed, so the editor can still save, but unseen and out of reach.
+    expectDrawnUnseen(screen.getByTestId("v5-document-host"))
     expect(cell.closest("[inert]")).not.toBeNull()
     expect(screen.getByLabelText("Cell B2", { selector: "input" })).toBe(cell)
 
@@ -312,7 +320,7 @@ describe("V5RightPanel editor lifecycle (P14)", () => {
     expect(cell).toBeVisible()
     expect(cell.closest("[inert]")).toBeNull()
     fireEvent.click(screen.getByTestId("v5-rail-artifacts"))
-    expect(screen.getByTestId("v5-right-panel")).not.toBeVisible()
+    expectDrawnUnseen(screen.getByTestId("v5-right-panel"))
     fireEvent.click(screen.getByTestId("v5-rail-artifacts"))
 
     expect(screen.getByLabelText("Cell B2")).toBe(cell)
@@ -484,11 +492,9 @@ describe("a document in a closed panel", () => {
     view.rerender(<V5RightPanel {...panel} open={false} />)
     const aside = screen.getByTestId("v5-right-panel")
     // display:none would stop the editor: a browser gives such a frame no animation frames.
-    expect(aside.hidden).toBe(false)
-    expect(aside).toHaveAttribute("inert"); expect(aside).toHaveAttribute("aria-hidden", "true")
-    expect(aside.style.opacity).toBe("0"); expect(aside.className).toContain("pointer-events-none")
+    expectDrawnUnseen(aside)
     expect(aside.className).toMatch(/\b(fixed|absolute)\b/); expect(aside.className).not.toMatch(/\brelative\b/)
-    expect(cell).not.toBeVisible(); expect(screen.queryByRole("button", { name: "Cell B2" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Cell B2" })).toBeNull()
     view.rerender(<V5RightPanel {...panel} />)
     expect(screen.getByText("Cell B2")).toBe(cell); expect(cell).toBeVisible()
     expect(aside).not.toHaveAttribute("inert"); expect(aside).not.toHaveAttribute("aria-hidden")
@@ -507,13 +513,24 @@ describe("a document in a closed panel", () => {
     view.rerender(<V5RightPanel {...panel} />)
     expect(screen.getByText("Row 2")).toBe(row); expect(row).toBeVisible()
   })
+  it("is made see-through once, not twice, when its tab is left and the panel then closed", () => {
+    const view = render(<V5RightPanel {...props({ openDocument: sheet })} />)
+    const aside = screen.getByTestId("v5-right-panel"), host = screen.getByTestId("v5-document-host")
+    view.rerender(<V5RightPanel {...props({ openDocument: sheet, activeTab: "work" })} />)
+    expectDrawnUnseen(host); expect(aside.style.opacity).toBe("")
+    view.rerender(<V5RightPanel {...props({ openDocument: sheet, activeTab: "work", open: false })} />)
+    expectDrawnUnseen(aside); expect(host.style.opacity).toBe("")
+    expect(host.hidden).toBe(false); expect(host).toHaveAttribute("inert")
+    view.rerender(<V5RightPanel {...props({ openDocument: sheet, activeTab: "work" })} />)
+    expectDrawnUnseen(host); expect(aside.style.opacity).toBe("")
+  })
   it("keeps an editor drawn that is kept behind nothing, with the panel open and closed", () => {
     const kept = { ...sheet, visible: false }
     const view = render(<V5RightPanel {...props({ openDocument: kept })} />), aside = screen.getByTestId("v5-right-panel")
-    expect(screen.getByTestId("v5-document-host").hidden).toBe(false); expect(screen.getByText("Cell B2")).not.toBeVisible()
+    expectDrawnUnseen(screen.getByTestId("v5-document-host"))
     expect(aside).not.toHaveAttribute("inert")
     view.rerender(<V5RightPanel {...props({ openDocument: kept, open: false })} />)
-    expect(aside.hidden).toBe(false); expect(aside).toHaveAttribute("inert"); expect(aside).not.toBeVisible()
+    expectDrawnUnseen(aside)
   })
   it("follows an editor that opens or ends while the panel is closed", () => {
     const closed = (live: boolean) => <V5RightPanel {...props({ open: false, openDocument: { id: "d", title: "Doc", content: live ? <Live /> : <p>Preview</p> } })} />

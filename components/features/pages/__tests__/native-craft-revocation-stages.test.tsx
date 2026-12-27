@@ -10,7 +10,7 @@ import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
 import {NATIVE_ADMISSION_DEADLINE_MS,NATIVE_DETECTION_BOUND_MS,NATIVE_REAUTHORIZE_DEADLINE_MS,NATIVE_REAUTHORIZE_INTERVAL_MS} from '@/lib/mooring/native-revocation-bounds'
 import {suspendOtherDocumentDrafts} from '@/lib/document-queue'
 import {noteCraftAgentCall} from '@/lib/craft-agent-activity'
-import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-editor-host'
+import {NativeCraftEditorHost,type NativeCraftHostStatus,type NativeLeave} from '../native-craft-editor-host'
 
 type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn()}))
@@ -132,8 +132,8 @@ const testCrypto=()=>({getRandomValues:webcrypto.getRandomValues.bind(webcrypto)
 // Work outside the fake clock may still be under way, so waiting also takes real time.
 const realTimeout=globalThis.setTimeout
 async function settle(ready:()=>boolean){for(let i=0;i<300&&!ready();i++){await advance(20);await new Promise(resolve=>realTimeout(resolve,5))}}
-async function opened(){
- render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled onStatus={next=>{reported=next}}/>)
+async function opened(leaveRef?:{current:NativeLeave|null}){
+ render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={leaveRef} onStatus={next=>{reported=next}}/>)
  await advance(50)
  server.push('lease',lease());await advance(50)
  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
@@ -430,7 +430,7 @@ describe('a draft kept after write loss',()=>{
  })
 })
 describe('keeping a draft is not offering it',()=>{
- const rows=()=>screen.queryAllByText(/^Local draft/).length
+ const rows=()=>screen.queryAllByText(/^(Local draft|Incomplete copy|Copy) from/).length
  const recoveredOffer=()=>offered()||rows()>0
  const setVisibility=(state:'hidden'|'visible')=>Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>state})
  afterEach(()=>{Reflect.deleteProperty(document,'visibilityState')})
@@ -504,6 +504,23 @@ describe('keeping a draft is not offering it',()=>{
    await act(async()=>{back()})
    expect(opacity()).toBe('0')
    expect(frame()!.isConnected).toBe(true)
+  })
+  it.each(returns)('%s: the keyboard is not put into the document before the read answers',async(_,back)=>{
+   const leaveRef:{current:NativeLeave|null}={current:null}
+   await opened(leaveRef)
+   server.stall.add('document')
+   await act(async()=>{back()})
+   expect(opacity()).toBe('0')
+   let focus:unknown
+   act(()=>{focus=leaveRef.current!.focusEditor!()})
+   expect(focus).toBe('locked')
+   expect(document.activeElement).not.toBe(frame())
+   server.stall.delete('document')
+   await act(async()=>{back()})
+   await settle(()=>opacity()==='')
+   act(()=>{focus=leaveRef.current!.focusEditor!()})
+   expect(focus).toBe('document')
+   expect(document.activeElement).toBe(frame())
   })
   it.each(returns)('%s hides it from pointer and accessibility, keeping focus and the engine as it is, until the read',async(_,back)=>{
    await dirty()
@@ -701,12 +718,15 @@ describe('a retiring editor keeps rendering until it is captured',()=>{
   ['Edit lost',()=>{server.state='reader';server.push('session_retired',{delivery:'stopped',reason:'write_revoked',draft:'retain'})}],
   ['a retired connection',()=>{server.push('session_retired',{delivery:'stopped',reason:'session_ended',draft:'retain'})}],
  ] as [string,()=>void][])('%s',async(_,retire)=>{
-  const seen=await watched()
+  const seen=await watched(),ended=frame()
   await act(async()=>{retire()})
-  await advance(2_000)
+  await advance(900)
   expect(seen.length).toBeGreaterThan(0)
   expect(seen).not.toContain('hidden')
   expect(frame()===null||!contentVisible()||frame()!.style.opacity==='0').toBe(true)
+  // The person may still read: what comes back later is a new editor on a new admission, never this one.
+  await advance(1_100)
+  expect(frame()!==ended||!contentVisible()||ended!.style.opacity==='0').toBe(true)
  })
  it('an auth suspension',async()=>{
   const seen=await watched()

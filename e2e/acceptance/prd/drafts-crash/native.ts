@@ -134,7 +134,7 @@ export async function waitSaved(page: Page, timeout = 30_000): Promise<string> {
   throw new Error("the editor never reported a saved version")
 }
 
-export const recoveryRows = (page: Page) => page.getByText(/^Local draft · version/)
+export const recoveryRows = (page: Page) => page.getByText(/^(Local draft|Incomplete copy|Copy) .*· version/)
 
 /** Opens each offered draft's comparison and returns what the two sides contain. */
 export async function compareDrafts(page: Page, markers: string[]) {

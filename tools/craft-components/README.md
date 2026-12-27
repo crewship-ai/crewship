@@ -35,11 +35,24 @@ editor hosts used by Crewship:
 | `engine/src/safe_save.rs` (Word) | no `process::id()` on WASI |
 | `fonts/build.rs` (Word) | the web size budget applies to the browser build only; WASI embeds every craft-fonts face so server PDFs match the editor |
 | `apps/wordcraft-web/src/private_host.rs` and Word engine/UI | `?host=port` adds a read-only bootstrap, native snapshots, save receipts and exports over a private `MessagePort` (mooring protocol 1) |
+| `ui-egui/src/table_mouse.rs`, `table_resize.rs`, `engine/src/cmd/column.rs`, `cmd/edit.rs`, `cmd/paste_cells.rs`, `session/run.rs` (Word) | a click beside a table that selects a row, a column or a cell leaves the keyboard on the page, and selected cells lose their text only to Delete and Cut: typing, paste and Enter go to the start of the first cell, Backspace ends the selection |
+| `wordcraft-web/src/web.rs` (Word) | a focused frame gives the keys to the canvas, so typing works again after a question outside the frame |
 | `core/src/date.rs`, `core/Cargo.toml` (Sheet) | the clock comes from `std` on WASI, not `js-sys` |
 | `engine/src/cmd/file.rs`, `engine/src/io.rs` (Sheet) | `file.open` takes `calculate` and `autoFit`: `false` keeps the file's values and row heights |
 | `calc/src/held.rs` (Sheet) | a formula calling an Excel function the engine lacks keeps the value its file holds |
+| `ui-egui/src/app/typing_order.rs` (Sheet) | keys typed faster than the editor draws stay in order: input behind a key or click that changes the cell waits for the next pass. Plain typing takes several passes in one frame, so a long queue is worked off in a few frames |
+| `gridcraft-web/src/frames.rs` (Sheet) | a timer stands in for the browser's frames when they stop coming, so typed input is worked off in a tab or panel nobody sees. Only a page the browser hides may work on it for half a second at a time; one that shows, however slowly it draws, keeps the short limit |
+| `gridcraft-web/src/port_session.rs`, `host_access.rs`, `realtime.rs` (Sheet) | a save, a lock or a remote change lets waiting typed input in first; what a lock cannot wait for is kept unwritten and goes on after the unlock, in the same cell of an unchanged workbook, or is handed to the host as text |
+| `gridcraft-web/src/port_session.rs`, `port_host.rs`, `port_protocol.rs` (Sheet) | a host that sends `follow-input` hears of typed input at once, before a frame takes it, and when all of it is in the workbook; `copy-request` gives it the workbook as it is between two frames, with the open cell, and says whether input is missing. Both are new messages, so `lib/mooring/gridcraft-input-builds.ts` lists the patches that know them |
+| `gridcraft-web/src/web.rs` (Sheet) | a focused frame gives the keys to the canvas, so typing works again after a question outside the frame |
 | `engine`, `ui-egui` (Sheet) | managed read-only access, document custody and managed-mode UI limits |
 | `apps/gridcraft-web/src/port_*.rs` (Sheet) | `?host=port`: open, save and access of an xlsx/xlsm over one private `MessagePort` |
+
+### Known failures of the original source
+
+- GridCraft 0.20.0, `ui-egui/tests/arabic_editing.rs`, `caret_after_typing_arabic_is_drawn_at_its_left_end`: fails on
+  macOS (ARM64, caret at x = 10 instead of 0) with and without our patch. It passes on Linux in the project's own CI,
+  with the same `craft-fonts` commit. The cause on macOS is not known.
 
 ## Build
 

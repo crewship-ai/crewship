@@ -12,6 +12,7 @@ import {getAuthMode} from "../server-base"
 import {MAX_NATIVE_BYTES,validNativeDraft,validNativeVersion,type NativeFileFormat} from "./native-draft"
 import {NativeSaveError,type NativeRefusedPart,type NativeSaveRequest,type SaveProgress} from "./single-editor-save"
 import {uploadWithProgress,type NativeUpload} from "./native-upload"
+import {namesItself,serverNotReached} from "../server-back"
 import {nativeAppOffFrom} from "./native-app-off"
 import {parseSheetCalculation,sheetNotCalculatedFrom,sheetShareRefusedFrom,type SheetCalculation,type SheetCalculationAction} from "./sheet-calculation"
 import {NATIVE_REAUTHORIZE_DEADLINE_MS} from "./native-revocation-bounds"
@@ -78,6 +79,10 @@ export interface NativeDocumentClient {
  /** When the latest request that confirmed read was SENT (0: none yet). An answer only says what held after its
   * request left, however late it arrives and whoever shares it; a stream event counts from its stream's request. */
  confirmedAt?():number
+ /** How many answers of any kind (a refusal and a broken one too) and stream events have ARRIVED so far. Unchanged
+  * since a request left means that nothing was heard, whatever the clock says. A proxy that says it did not reach
+  * the server is not an answer, once this client has seen how the server marks its own. */
+ heard?():number
  lease(signal:AbortSignal):Promise<unknown>
  leaseAction(action:"acquire"|"renew"|"release"|"request-handoff"|"handoff",body:{generation?:string;request_id?:string;/** renew only: why this editor keeps the lease an agent waits for */agent_answer?:CraftAgentLeaseKept;/** acquire only: to restore a version of a Sheet that could not be calculated */purpose?:"restore"},signal:AbortSignal):Promise<unknown>
  share(request:NativeShareRequest,signal:AbortSignal):Promise<NativeShareReceipt>
@@ -193,7 +198,13 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
  const transport:typeof fetch=options.fetch??((input,init)=>apiFetch(input,{...init,skipRefresh:true}))
  // A native mutation has one attempt. Redirects and automatic auth replay
  // would cross the private admission boundary or repeat an unknown commit.
- const send:typeof fetch=(input,init)=>transport(input,{...init,redirect:"error"})
+ let heard=0,serverNamed=false
+ const hear=(response:Response)=>{
+  if(response.ok&&namesItself(response))serverNamed=true
+  if(!serverNamed||!serverNotReached(response))heard++
+  return response
+ }
+ const send:typeof fetch=async(input,init)=>{const response=await transport(input,{...init,redirect:"error"});return hear(response)}
  const upload:NativeUpload|undefined=options.upload??(options.fetch||typeof XMLHttpRequest==="undefined"?undefined:uploadWithProgress)
  const base=`/api/v1/pages/${encodeURIComponent("@"+options.pageId)}/craft/`
  const query=new URLSearchParams({workspace_id:options.workspaceId}).toString()
@@ -260,7 +271,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   const requestStarted=performance.now()
   const url=`${base}document/${operation}?${query}`
   const uploaded=progress&&trace?(sent:number,total:number)=>{if(total>0&&sent>=total&&trace.trace.uploadMs===undefined)trace.trace.uploadMs=Math.round((performance.now()-requestStarted)*10)/10;progress?.(sent,total)}:progress
-  const response=operation==="save"&&uploaded&&upload?await upload(url,{method:"POST",headers,body:body as string|Blob|Uint8Array,signal},uploaded):await send(url,{method:"POST",cache:"no-store",signal,headers,body})
+  const response=operation==="save"&&uploaded&&upload?await upload(url,{method:"POST",headers,body:body as string|Blob|Uint8Array,signal},uploaded).then(hear):await send(url,{method:"POST",cache:"no-store",signal,headers,body})
   if(trace)trace.trace.requestMs=Math.round((performance.now()-requestStarted)*10)/10
   ready()
   // Only reconcile answers 410: the server retired that attempt; it never commits (#4899).
@@ -520,6 +531,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
         while((boundary=buffer.indexOf('\n\n'))>=0){
          const block=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2)
          if(!block||block.startsWith(':'))continue
+         heard++
          let event='',data=''
          for(const line of block.split('\n')){
           if(line.startsWith(':'))continue
@@ -671,6 +683,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    return true
   },
   confirmedAt:()=>confirmed,
+  heard:()=>heard,
   close(){active=false;const reason=new Error('native_client_unavailable');eventAbort?.abort(reason);reauthorizeAbort?.abort(reason);token=undefined;sessionId=undefined;applicationId=undefined},
  }
  // Until this one is admitted, the editor is still known by the admission before it.

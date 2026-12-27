@@ -11,6 +11,7 @@ import type { SheetMergedAdopted } from "./native-editor-port"
 // workbook: the text never leaves this file.
 import { sheetTouched, type SheetTouched } from "./gridcraft-replay"
 import { verifyEditorHello, transferEditorPort, record, type CapabilityWindow, type WindowEnvelope } from "./channel"
+import { countsInput } from "./gridcraft-input-builds"
 import { engineBuildToken, nativeWriteAccessMs, savedRevisionToken, NATIVE_EXECUTE_COMMANDS, NATIVE_EXECUTE_MAX_BYTES, NATIVE_EXECUTE_MAX_COMMANDS, NATIVE_HELD_INPUT_DROPPED, type NativeEditAttempt, type NativeExecuteCommand, type NativeExecuteConflict, type NativeExecuteOptions, type NativeExecuteResult, NATIVE_EXECUTE_MAX_CONFLICTS, validExecuteLabel, type NativeHeldInputDropped, type NativeStructuredPort } from "./native-editor-port"
 
 export const GRIDCRAFT_PROTOCOL = 2
@@ -29,6 +30,8 @@ export class GridcraftSaveRefused extends Error {
   /** `bytes`: with fidelity_loss, the file as it would be written. Only for a local draft, never a save. */
   constructor(readonly code: string, readonly parts: GridcraftFidelityPart[], readonly bytes?: Uint8Array) { super(code); this.name = "GridcraftSaveRefused" }
 }
+/** The workbook with the input handled so far, for a local copy only. `complete`: no typed input is missing in it. */
+export interface GridcraftCopy { document: string; revision: string; format: GridcraftFormat; bytes: Uint8Array; touched?: string[] | "unknown"; complete: boolean }
 export interface GridcraftSaveRefusal { requestId: string; revision: string; code: string; parts: GridcraftFidelityPart[]; bytes?: Uint8Array }
 export interface GridcraftPortOptions {
   bundle: string
@@ -48,6 +51,10 @@ export interface GridcraftPortOptions {
   onReady?(version: string, build?: string, capabilities?: readonly SheetRealtimeCapability[]): void
   onEditAttempt?(kind: NativeEditAttempt): void
   onHeldInputDropped?(reason: NativeHeldInputDropped): void
+  /** Typed input is waiting to go into the workbook, or none is any more. Only from an editor that counts it. */
+  onInput?(waiting: boolean): void
+  /** Typed text a lock kept that can no longer be written where it was typed. It is in no cell. */
+  onUnwritten?(text: string): void
   /** Deadline of access and execute requests; open and save take their own. */
   timeoutMs?: number
   /** Whether the browser draws the editor now: no deadline runs while it does not. */
@@ -58,6 +65,9 @@ export interface GridcraftPort {
   handleWindowMessage(event: WindowEnvelope): boolean
   open(file: { name: string; bytes: Uint8Array }, options: { calculate: boolean; autoFit: boolean }, signal: AbortSignal, timeoutMs: number): Promise<GridcraftOpened>
   requestSave(signal: AbortSignal, timeoutMs: number): Promise<GridcraftSavedFile>
+  /** The editor gives out copies (`requestCopy`). */
+  readonly copies: boolean
+  requestCopy(signal: AbortSignal, timeoutMs: number): Promise<GridcraftCopy>
   ack(requestId: string, version: string): boolean
   saveFailed(requestId: string, code: GridcraftSaveFailure): boolean
   setReadOnly(readOnly: boolean, signal: AbortSignal): Promise<boolean>
@@ -159,7 +169,7 @@ const deadline = (ms: number) => Number.isFinite(ms) && ms >= 1 && ms <= MAX_DEA
 
 export interface SheetVersionAdopted { revision: string; savedRevision: string; dirty: boolean }
 
-interface Pending { kind: "open" | "save" | "access" | "execute" | "adopt" | "adopt-version"; captureId?: string; version?: string; readOnly?: boolean; agentWins?: boolean; resolve(value: unknown): void; reject(error: Error): void; finish(): void }
+interface Pending { kind: "open" | "save" | "copy" | "access" | "execute" | "adopt" | "adopt-version"; captureId?: string; version?: string; readOnly?: boolean; agentWins?: boolean; resolve(value: unknown): void; reject(error: Error): void; finish(): void }
 
 export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPort {
   if (!options.frame || !/^[a-f0-9]{64}$/.test(options.bundle)) throw new Error("invalid_native_port")
@@ -169,7 +179,9 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
   const pending = new Map<string, Pending>()
   // Saves the editor started (save-request seen, file not yet), and files waiting for ack or failure.
   const tickets = new Map<string, string>(), unanswered = new Map<string, GridcraftSavedFile>()
-  let port: NativeStructuredPort | undefined, closed = false, loads = 0, ready = false, opening = false
+  let port: NativeStructuredPort | undefined, closed = false, loads = 0, ready = false, opening = false, follows = false, typed = 0n
+  // Copies nobody waits for any more; their answers may still come.
+  const abandoned = new Set<string>()
   let capabilities: SheetRealtimeCapability[] = []
   let bound: string | undefined, confirmedReadOnly = true, lastAcked: bigint | undefined, calculated = false
   const observe = (callback: () => void) => { try { callback() } catch { /* an observer never decides persistence */ } }
@@ -194,9 +206,9 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
         // A late import or access change cannot be undone: end the port rather than guess.
         if (kind === "open") { request.finish(); reject(new Error("native_request_timeout")); close("native_open_unconfirmed") }
         else if (kind === "access" || kind === "adopt" || kind === "adopt-version") close(`native_${kind}_unconfirmed`)
-        else { request.finish(); reject(new Error("native_request_timeout")) }
+        else { if (kind === "copy") abandoned.add(id); request.finish(); reject(new Error("native_request_timeout")) }
       }
-      const abort = () => { if (kind === "open" || kind === "access" || kind === "adopt" || kind === "adopt-version") close(`native_${kind}_unconfirmed`); else { request.finish(); reject(new Error("native_request_aborted")) } }
+      const abort = () => { if (kind === "open" || kind === "access" || kind === "adopt" || kind === "adopt-version") close(`native_${kind}_unconfirmed`); else { if (kind === "copy") abandoned.add(id); request.finish(); reject(new Error("native_request_aborted")) } }
       const cancel = drawnTimeout(expire, ms, options.drawn)
       const adoption = kind === "adopt" ? { captureId: message.captureId as string, version: message.version as string } : {}
       const request: Pending = { kind, readOnly, agentWins: kind === "execute" && message.keep === "agent", ...adoption, resolve, reject, finish() { cancel(); signal.removeEventListener("abort", abort); pending.delete(id) } }
@@ -226,6 +238,8 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
           capabilities = flags as SheetRealtimeCapability[]
         }
         ready = true
+        follows = countsInput(build)
+        if (follows) post({ type: "gridcraft:follow-input" })
         observe(() => "capabilities" in raw ? options.onReady?.(raw.version as string, build, capabilities)
           : build === undefined ? options.onReady?.(raw.version as string) : options.onReady?.(raw.version as string, build))
         return
@@ -330,6 +344,32 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
         const bytes = fileBytes(raw.bytes); if (!bytes) break
         observe(() => options.onExport?.({ name: raw.name as string, bytes })); return
       }
+      case "gridcraft:input": {
+        if (!follows || !exact(raw, ["type", "document", "typed", "settled"]) || !documentID(raw.document) || !u64(raw.typed) || !u64(raw.settled)) break
+        const count = BigInt(raw.typed), settled = BigInt(raw.settled)
+        if (count < typed || settled > count) break // input is only ever added
+        if (bound === undefined) return
+        if (raw.document !== bound) { close("native_document_changed"); return }
+        typed = count
+        observe(() => options.onInput?.(settled < count)); return
+      }
+      case "gridcraft:unwritten": {
+        if (!follows || !exact(raw, ["type", "document", "text"]) || !documentID(raw.document) || typeof raw.text !== "string" || !raw.text || raw.text.length > 64 * 1024) break
+        if (bound === undefined) return
+        if (raw.document !== bound) { close("native_document_changed"); return }
+        const lost = raw.text
+        observe(() => options.onUnwritten?.(lost)); return
+      }
+      case "gridcraft:copy": {
+        if (requestID(raw.requestId) && abandoned.delete(raw.requestId)) return
+        const request = answer(raw, "copy"); if (!request) return
+        const bytes = fileBytes(raw.bytes)
+        if (!exact(raw, ["type", "requestId", "document", "revision", "name", "format", "bytes", "touched", "complete"]) || !documentID(raw.document) || !u64(raw.revision) || !text(raw.name) || !format(raw.format) || typeof raw.complete !== "boolean" || !bytes) break
+        if (raw.document !== bound) { close("native_document_changed"); return }
+        request.finish()
+        request.resolve({ document: bound, revision: raw.revision, format: raw.format, bytes, touched: raw.touched === "unknown" ? "unknown" : sheetTouched(raw.touched), complete: raw.complete } satisfies GridcraftCopy)
+        return
+      }
       case "gridcraft:edit-attempt": {
         if (!exact(raw, ["type", "document", "kind"]) || !documentID(raw.document) || raw.kind !== "pointer" && raw.kind !== "key") break
         if (bound === undefined || raw.document !== bound || !confirmedReadOnly) return
@@ -381,6 +421,12 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
       if (bound === undefined) throw new Error("native_open_required")
       if (savesInFlight() >= GRIDCRAFT_MAX_UNANSWERED_SAVES) throw new Error("native_save_backpressure")
       return await rpc("save", { type: "gridcraft:save-request" }, signal, ms) as GridcraftSavedFile
+    },
+    get copies() { return follows && bound !== undefined && !closed },
+    async requestCopy(signal, ms) {
+      if (!deadline(ms)) throw new Error("invalid_native_deadline")
+      if (!follows || bound === undefined) throw new Error("native_copy_unavailable")
+      return await rpc("copy", { type: "gridcraft:copy-request" }, signal, ms) as GridcraftCopy
     },
     ack(requestId, version) {
       const file = unanswered.get(requestId)

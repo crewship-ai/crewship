@@ -1,6 +1,6 @@
 "use client"
 
-import { DocumentOnScreen, KeepDrawn } from "../../artifact-context/open-document"
+import { DocumentOnScreen, KeepDrawn, UNSEEN_OPACITY } from "../../artifact-context/open-document"
 import { FileWorkspace } from "../../files/file-workspace"
 import { useSheetPanel } from "../../artifact-context/sheet/sheet-panel-context"
 import { isWorkbookName } from "../../artifact-context/sheet/workbook-file"
@@ -234,7 +234,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   // typed. So a panel with an editor then stays in place unseen, out of the layout and out of reach, instead of being
   // taken away. Without one it is hidden like anything else.
   const unseen = !open && (Boolean(openDocument) && editors.document > 0 || Boolean(fileDoc) && editors.file > 0)
-  const asideStyle: CSSProperties | undefined = unseen ? { ...(layout === "desktop" ? { width } : {}), opacity: 0 } : layout === "desktop" && !maximized ? { width } : undefined
+  const asideStyle: CSSProperties | undefined = unseen ? { ...(layout === "desktop" ? { width } : {}), opacity: UNSEEN_OPACITY } : layout === "desktop" && !maximized ? { width } : undefined
   const closing = Boolean(drag && drag.width < V5_PANEL_CLOSE_BELOW)
 
   return <>
@@ -268,8 +268,9 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
           if (!shown) return null
           const away = !current || !docShown, drawn = away && editors[slot] > 0
           return <section key={slot} data-v5-document-host={slot === "document" || current ? "" : undefined} data-v5-file-host={slot === "file" ? "" : undefined} data-testid={current ? "v5-document-host" : `v5-kept-${slot}`}
-            aria-label={shown.title} hidden={away && !drawn} inert={drawn} aria-hidden={drawn || undefined} data-unseen={drawn || undefined} style={drawn ? { opacity: 0 } : undefined}
+            aria-label={shown.title} hidden={away && !drawn} inert={drawn} aria-hidden={drawn || undefined} data-unseen={drawn || undefined} style={drawn && !unseen ? { opacity: UNSEEN_OPACITY } : undefined}
             // Under another tab or a file an editor stays drawn for the same reason, unseen and out of reach.
+            // In a closed panel the panel itself is see-through; twice would come close to nothing again.
             className={cn(drawn ? "pointer-events-none absolute inset-0" : "flex-1", "flex min-h-0 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1")}>
             <KeepDrawn.Provider value={keepDrawn[slot]}><DocumentOnScreen.Provider value={current && docOnScreen}>{shown.content}</DocumentOnScreen.Provider></KeepDrawn.Provider>
           </section>
@@ -299,9 +300,9 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   </>
 }
 
-/** The same size as when it is open, so nothing in the document moves; never outside the window, where it is not drawn. */
+/** The same size as when it is open, so nothing in the document moves; never outside the window or behind the page, where it is not drawn. */
 function unseenPlacement(layout: V5PanelLayout): string {
-  return cn("pointer-events-none -z-10", layout === "phone" ? "fixed inset-x-0 bottom-0 h-[min(85dvh,calc(100dvh-3rem))]" : "absolute inset-y-0 right-12",
+  return cn("pointer-events-none z-10", layout === "phone" ? "fixed inset-x-0 bottom-0 h-[min(85dvh,calc(100dvh-3rem))]" : "absolute inset-y-0 right-12",
     layout === "tablet" && "w-[min(640px,92%)]", layout === "desktop" && "max-w-[calc(100%-3rem)]")
 }
 
