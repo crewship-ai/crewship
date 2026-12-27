@@ -113,7 +113,7 @@ export function V5Composer({ agentName, modelLabel, isStreaming, queueing = fals
       </AttachmentRefusalContext.Provider>
       {/* C10: the sentence is never cut. The model label gives way first (it truncates), and when the
           thread is too narrow for both (the panel open on a laptop) the meter and model wrap to a second line. */}
-      <div className="-mt-1.5 flex min-h-8 flex-wrap items-center gap-x-2 px-3 pb-1 text-micro text-muted-foreground md:px-6" data-testid="v5-composer-footer">
+      <div className="-mt-1.5 flex min-h-8 flex-wrap items-center gap-x-2 px-3 pb-1 text-micro text-muted-foreground md:px-6 [@media(max-height:520px)]:mt-0 [@media(max-height:520px)]:min-h-5 [@media(max-height:520px)]:pb-0 max-md:in-data-typing:mt-0 max-md:in-data-typing:min-h-5 max-md:in-data-typing:pb-0" data-testid="v5-composer-footer">
         <div ref={setFooterSlot} className="flex shrink-0 items-center empty:hidden" />
         <span data-testid="v5-ai-disclaimer" className="min-w-0 flex-[1_1_16rem] text-balance text-center max-sm:sr-only">{who} is AI and can make mistakes</span>
         <span className="ml-auto flex min-w-0 max-w-full items-center gap-2 pr-1 empty:hidden">

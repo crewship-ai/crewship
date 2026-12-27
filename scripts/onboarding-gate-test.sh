@@ -52,6 +52,10 @@ done
 
 echo "onboarding gate"
 
+# Text is searched with `grep -q … <<<"$text"`, never `producer | grep -q`: grep
+# leaves at the first match, the producer dies of SIGPIPE, and pipefail turns a
+# match into "not found" now and then.
+
 # ── 1. ci.yml runs on pull_request ───────────────────────────────────────────
 # Everything below is only meaningful if the workflow carrying the job is a PR
 # workflow at all. Scoped to the `on:` block so a `pull_request` mentioned in a
@@ -64,7 +68,7 @@ on_block() {
   ' "$CI_WORKFLOW"
 }
 
-if printf '%s\n' "$(on_block)" | grep -qE '^[[:space:]]{2}pull_request:'; then
+if grep -qE '^[[:space:]]{2}pull_request:' <<<"$(on_block)"; then
   pass "ci.yml triggers on pull_request"
 else
   fail "ci.yml no longer triggers on pull_request — every gate in it, not just this one, has stopped gating"
@@ -99,7 +103,8 @@ if [ -z "$JOB_SRC" ]; then
 else
   pass "ci.yml defines the onboarding-journey job"
 
-  if printf '%s\n' "$JOB_SRC" | grep -E '^    if:' | grep -vFxq "    if: needs.changes.outputs.code == 'true'"; then
+  JOB_IFS="$(grep -E '^    if:' <<<"$JOB_SRC" || true)"
+  if [ -n "$JOB_IFS" ] && grep -vFxq "    if: needs.changes.outputs.code == 'true'" <<<"$JOB_IFS"; then
     fail "onboarding-journey carries a job-level 'if:' — it can now skip on a PR while still reporting green"
   else
     pass "onboarding-journey runs for code changes (plan and verdict tested by scripts/ci)"
@@ -109,7 +114,7 @@ else
   # itself when needs_bootstrap is false, and a fully skipped Playwright run
   # exits 0. Without this assertion the job reports green having asserted
   # nothing — the exact shape of the bug the spec was written to kill.
-  if printf '%s\n' "$JOB_SRC" | grep -q 'needs_bootstrap'; then
+  if grep -q 'needs_bootstrap' <<<"$JOB_SRC"; then
     pass "onboarding-journey asserts the fresh-DB precondition"
   else
     fail "onboarding-journey no longer checks needs_bootstrap — the spec can now skip itself and still report green"
@@ -117,7 +122,7 @@ else
 
   # Without this the Launch step live-calls api.anthropic.com and the gate
   # flakes on someone else's uptime.
-  if printf '%s\n' "$JOB_SRC" | grep -q 'CREWSHIP_E2E_SKIP_TOKEN_PROBE'; then
+  if grep -q 'CREWSHIP_E2E_SKIP_TOKEN_PROBE' <<<"$JOB_SRC"; then
     pass "onboarding-journey stubs the Anthropic token probe"
   else
     fail "onboarding-journey no longer sets CREWSHIP_E2E_SKIP_TOKEN_PROBE — the Launch step will call api.anthropic.com for real"
@@ -169,7 +174,7 @@ spec_code() {
   sed 's|\\/|/|g' "$SPEC" | grep -vE '^[[:space:]]*(//|\*|/\*)'
 }
 
-if spec_code | grep -qF "$DEAD_ROUTE"; then
+if grep -qF "$DEAD_ROUTE" <<<"$(spec_code)"; then
   fail "onboarding-wizard.spec.ts drives the deleted $DEAD_ROUTE family outside a comment — the repaired assertion looks reverted"
 else
   pass "onboarding-wizard.spec.ts does not drive the dead route in code"

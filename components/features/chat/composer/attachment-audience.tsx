@@ -25,6 +25,13 @@ export const useAttachmentAudience = create<AttachmentAudienceState>()((set) => 
   setKeepInChat: (agentId, keep) => set((s) => ({ keepInChat: { ...s.keepInChat, [agentId]: keep } })),
 }))
 
+// With little room the line says the same in fewer words. Only the crew's name may be cut short.
+const FULL = "[@media(max-height:520px)]:hidden max-md:in-data-typing:hidden"
+const SHORT = "hidden min-w-0 [@media(max-height:520px)]:flex max-md:in-data-typing:flex"
+const LOW_LINE = "[@media(max-height:520px)]:flex-nowrap max-md:in-data-typing:flex-nowrap"
+// The button is drawn lower, a finger still has 44 px.
+const LOW_BUTTON = "[@media(max-height:520px)]:min-h-6! max-md:in-data-typing:min-h-6! relative z-10 coarse:after:absolute coarse:after:inset-x-0 coarse:after:top-1/2 coarse:after:h-[44px] coarse:after:-translate-y-1/2 coarse:after:content-['']"
+
 export interface AgentCrew {
   crewName: string
 }
@@ -45,20 +52,30 @@ export function attachmentShare(agentId: string, crew: AgentCrew | null): "crew"
   return crew && !useAttachmentAudience.getState().keepInChat[agentId] ? "crew" : "chat"
 }
 
-/** One line above the attachments: who will see a file attached now, and the switch. */
+/**
+ * One line above the attachments: who will see a file attached now, and the switch. A file is shared as soon as it is
+ * picked, so with little room (a phone held sideways, or while typing) the line gets shorter and lower, never hidden, and
+ * what it says stays whole: who the file is shared with, or that the crew's agents can open it all the same.
+ */
 export function AttachmentAudienceNotice({ agentId, crew }: { agentId: string; crew: AgentCrew | null }) {
   const keep = useAttachmentAudience((s) => !!s.keepInChat[agentId])
   const setKeep = useAttachmentAudience((s) => s.setKeepInChat)
   if (!crew) return null
   return (
     <p data-testid="attachment-audience" data-audience={keep ? "chat" : "crew"}
-      className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 text-micro text-muted-foreground">
+      className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 text-micro text-muted-foreground ${LOW_LINE}`}>
       {keep
-        ? <><Lock className="size-3 shrink-0" aria-hidden />Files you attach here aren't shared with {crew.crewName}. The agent keeps them in its workspace, which the crew's agents can open.</>
-        : <><Users className="size-3 shrink-0" aria-hidden />Files you attach here are shared with crew {crew.crewName}. The message text stays private.</>}
-      <button type="button" onClick={() => setKeep(agentId, !keep)}
-        className="rounded font-medium text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
-        {keep ? `Share with ${crew.crewName}` : "Keep in this chat"}
+        ? <><Lock className="size-3 shrink-0" aria-hidden />
+          <span className={FULL}>Files you attach here aren't shared with {crew.crewName}. The agent keeps them in its workspace, which the crew's agents can open.</span>
+          <span className={SHORT}>Not shared, but crew agents can still open these files</span></>
+        : <><Users className="size-3 shrink-0" aria-hidden />
+          <span className={FULL}>Files you attach here are shared with crew {crew.crewName}. The message text stays private.</span>
+          <span className={SHORT}><span className="shrink-0 whitespace-pre">Files shared with crew </span><span className="truncate">{crew.crewName}</span></span></>}
+      {/* Pressing it leaves the message box focused: without that a phone's tab bar comes back under the finger, the
+          line moves up, and the tap lands beside the button. */}
+      <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => setKeep(agentId, !keep)}
+        className={`shrink-0 rounded font-medium text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px] ${LOW_BUTTON}`}>
+        {keep ? <><span className={FULL}>Share with {crew.crewName}</span><span className={SHORT}>Share with crew</span></> : "Keep in this chat"}
       </button>
     </p>
   )
