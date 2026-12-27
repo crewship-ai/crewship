@@ -4,10 +4,12 @@ import { useCallback, useRef, useState } from "react"
 import { useDrawerStore } from "@/stores/drawer-store"
 import type { V5AttachmentTarget } from "./attachment-preview"
 
-/** How long a file waits for the open document to save and close. */
+/** How long what was opened waits for a document that never said it began to close. One that did is waited for. */
 const NEXT_MS = 60_000
 
 type Wanted = { scope: string; target: V5AttachmentTarget; opener: Element | null }
+/** What opens once the document on top is closed: another file here, or `then`, which opens something else (a Sheet, a link). */
+type Next = { scope: string; at: number } & ({ target: V5AttachmentTarget; opener: Element | null; then?: undefined } | { then: () => void })
 /** `opening`: which opening this is. A document opened again after it closed gets a fresh editor. */
 type Entry = Wanted & { opening: number }
 
@@ -34,9 +36,14 @@ export function closePanelDocument() {
  * that cannot close (unsaved work) stays with its own reason, even when the panel had been closed over it.
  * `scope` names the person, workspace, agent and chat: what one of them had on top is never shown to another.
  */
-export function useTopDocument(scope: string) {
+export function useTopDocument(scope: string, /** A person opened a file here: whatever else waits to open gives way to it. */ onAsked?: () => void) {
   const [top, setTop] = useState<Entry | null>(null)
-  const next = useRef<Wanted & { at: number } | null>(null)
+  // One place for all that waits: the last thing opened wins, whatever it is.
+  const next = useRef<Next | null>(null)
+  // While the viewer's Close is pressed from here, which is no person taking back what they opened.
+  const asking = useRef(false)
+  const asked = useRef(onAsked)
+  asked.current = onAsked
   const openings = useRef(0)
   /** The opening that is saving to close. What is opened meanwhile, the same document too, opens once it is closed. */
   const closing = useRef<number | null>(null)
@@ -65,6 +72,7 @@ export function useTopDocument(scope: string) {
       const drawer = useDrawerStore.getState()
       if (drawer.activeTab !== "files") drawer.setActiveTab("artifacts")
       drawer.setOpen(true)
+      asked.current?.()
     }
     if (top && closing.current === top.opening && top.scope === scope) {
       if (restored) return
@@ -79,7 +87,8 @@ export function useTopDocument(scope: string) {
     if (editorOf(target) && editorOf(target) !== editorOf(wanted)) {
       next.current = { scope, target: wanted, opener, at: Date.now() }
       setOpensNext(true)
-      closePanelDocument()
+      asking.current = true
+      try { closePanelDocument() } finally { asking.current = false }
       return
     }
     next.current = null
@@ -89,18 +98,37 @@ export function useTopDocument(scope: string) {
   }, [scope, target, top, pageOf])
 
   /**
+   * `then` takes the place of the document on top once that is closed, which `close` asks for unless it is closing
+   * already. Something that opens by itself never takes the place of what a person opened.
+   */
+  const replace = useCallback((then: () => void, close: () => void, byPerson = true) => {
+    if (!current() || !top) return
+    if (!byPerson && next.current?.scope === scope) return
+    next.current = { scope, then, at: Date.now() }
+    setOpensNext(true)
+    if (closing.current !== top.opening) close()
+  }, [scope, top, current])
+
+  /**
    * The document closed by itself: the file waiting for it opens, unless the person has moved on. It closes only the
    * opening it was made for, which may end late. `elsewhere`: the person is in another chat by then, whose document
    * is left alone. `superseded`: back in this chat, or with another document here, there is nothing left to close.
+   * `replaced`: something else than a file took its place.
    */
-  const closed = useCallback((): "closed" | "elsewhere" | "superseded" => {
+  const closed = useCallback((): "closed" | "elsewhere" | "superseded" | "replaced" => {
     const elsewhere = visit.current.scope !== scope
     if (!elsewhere && !current()) return "superseded"
     const waiting = next.current?.scope === scope ? next.current : null
+    const opens = waiting && (top !== null && closing.current === top.opening || Date.now() - waiting.at < NEXT_MS) ? waiting : null
     if (waiting) next.current = null
     closing.current = null
     setOpensNext(false)
-    const after = waiting && Date.now() - waiting.at < NEXT_MS ? { scope, target: waiting.target, opener: waiting.opener, opening: ++openings.current } : null
+    if (opens?.then && !elsewhere) {
+      opens.then()
+      setTop(now => now === top ? null : now)
+      return "replaced"
+    }
+    const after = opens && !opens.then ? { scope, target: opens.target, opener: opens.opener, opening: ++openings.current } : null
     setTop(now => now === top ? after : now)
     return elsewhere ? "elsewhere" : "closed"
   }, [scope, top, current])
@@ -114,6 +142,6 @@ export function useTopDocument(scope: string) {
     closing.current = leaves ? top.opening : null
     if (!leaves) { next.current = null; setOpensNext(false) }
   }, [current, top])
-  const cancelNext = useCallback(() => { next.current = null; setOpensNext(false) }, [])
-  return { target, opener, opening: top && top.scope === scope ? top.opening : 0, opensNext: opensNext && Boolean(target), leaving, cancelNext, show, closed, stayed, clear, current, bind, pageOf }
+  const cancelNext = useCallback(() => { if (asking.current) return; next.current = null; setOpensNext(false) }, [])
+  return { target, opener, opening: top && top.scope === scope ? top.opening : 0, opensNext: opensNext && Boolean(target), leaving, cancelNext, replace, show, closed, stayed, clear, current, bind, pageOf }
 }

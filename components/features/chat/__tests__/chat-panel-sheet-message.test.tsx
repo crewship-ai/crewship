@@ -27,7 +27,7 @@ vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id
 /** Until the list of workspaces is known, nobody may write: `canChat` is off. */
 const workspaces = vi.hoisted(() => ({ loading: false }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-test", loading: workspaces.loading }) }))
-vi.mock("@/hooks/use-pages", async () => ({ ...await vi.importActual("@/hooks/use-pages"), usePage: (_ws: string, slug: string) => ({ page: slug === "@word_2" ? { id: "word_2", name: "Brief", nativeCraftApplication: "wordcraft" } : { id: "pg_1", name: "Quarterly plan", artifactKind: "sheet" }, loading: false, notFound: false }) }))
+vi.mock("@/hooks/use-pages", async () => ({ ...await vi.importActual("@/hooks/use-pages"), usePage: (_ws: string, slug: string) => ({ page: slug.startsWith("@word_") ? { id: slug.slice(1), name: "Brief", nativeCraftApplication: "wordcraft" } : { id: "pg_1", name: "Quarterly plan", artifactKind: "sheet" }, loading: false, notFound: false }) }))
 vi.mock("../right-rail", () => ({ RightRail: () => null }))
 vi.mock("../right-drawer", () => ({ RightDrawer: ({ children }: { children: ReactNode }) => children }))
 vi.mock("../right-panel", () => ({ RightPanel: () => null }))
@@ -77,6 +77,7 @@ vi.mock("../v5/v5-chat-panel-surface", async () => {
       <button onClick={() => onOpenDocument({ id: "att-3", chatId: "sess-1", filename: "Brief.docx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", createdAt: "", storage: "output", path: "attachments/att-3" })}>Open attachment</button>
       <button onClick={() => panel.noteDocument?.("pg_2")}>Agent saved Brief</button>
       <button onClick={() => panel.openDocument?.("word_2")}>Open Word</button>
+      <button onClick={() => panel.openDocument?.("word_3")}>Open other Word</button>
       <button onClick={event => cards?.onOpenDocument?.({ workspaceId: "ws-test", pageId: "doc_9", type: "document", mode: "latest" }, event.currentTarget)}>Open document card</button>
       <button onClick={() => panel.noteProject?.("app-1")}>Agent made an App</button>
     </>}{sendAgain && <button onClick={sendAgain.run}>{sendAgain.label || "Send again"}</button>}{aboveComposer}{composer}{rightPanel}</>
@@ -1240,8 +1241,10 @@ describe("something opened while the Sheet is still closing", () => {
     press("Open Sheet"); press("Open Word")
     expect(await screen.findByText("Word is open")).toBeInTheDocument()
     press("Close test Sheet")
+    await act(async () => {})
     expect(screen.queryByTestId("sheet-editor")).toBeNull()
     expect(screen.getByText("Word is open")).toBeInTheDocument()
+    expect(word.leave).not.toHaveBeenCalled()
   })
 
   it("a close that ends after the person left the chat opens nothing in the next one", async () => {
@@ -1282,13 +1285,44 @@ describe("a Word document that is still closing", () => {
     expect(screen.getByRole("button", { name: "Close document" })).toBeEnabled()
   })
 
-  it("does not come back into a panel the person closed meanwhile", async () => {
+  it.each(["Open Word", "Open Sheet"])("opens nothing into a panel the person closed meanwhile (%s)", async name => {
     const finish = await closing()
-    fireEvent.click(screen.getByText("Open Word"))
+    fireEvent.click(screen.getByText(name))
     act(() => useDrawerStore.getState().setOpen(false))
     await finish({ state: "released" })
     await waitFor(() => expect(screen.queryByText("Word is open")).toBeNull())
     expect(useDrawerStore.getState().open).toBe(false)
+  })
+
+  it.each([["Open Sheet", "Open other Word"], ["Open other Word", "Open Sheet"]])("opens only the last one asked for (%s, then %s)", async (first, last) => {
+    const finish = await closing()
+    fireEvent.click(screen.getByText(first)); fireEvent.click(screen.getByText(last))
+    await finish({ state: "released" })
+    if (last === "Open Sheet") {
+      expect(await screen.findByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_1")
+      expect(screen.queryByText("Word is open")).toBeNull()
+    } else {
+      await waitFor(() => expect(document.querySelector('[data-testid="chat-attachment-craft"]')).toHaveAttribute("data-page", "word_3"))
+      expect(screen.queryByTestId("sheet-editor")).toBeNull()
+    }
+  })
+
+  it("counts what was opened over a Sheet and over Word as one: the last wins, whichever closes first", async () => {
+    let finish!: (outcome: { state: string }) => void
+    word.leave.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+    fireEvent.click(await screen.findByText("Open Sheet"))
+    await screen.findByTestId("sheet-editor")
+    fireEvent.click(screen.getByText("Closing begins"))
+    fireEvent.click(screen.getByText("Open Word"))
+    await screen.findByText("Word is open")
+    fireEvent.click(screen.getByRole("button", { name: "Close document" }))
+    await waitFor(() => expect(word.leave).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByText("Open Sheet")); fireEvent.click(screen.getByText("Open other Word"))
+    fireEvent.click(screen.getByText("Close test Sheet"))
+    await act(async () => finish({ state: "released" }))
+    await waitFor(() => expect(document.querySelector('[data-testid="chat-attachment-craft"]')).toHaveAttribute("data-page", "word_3"))
+    expect(screen.queryByTestId("sheet-editor")).toBeNull()
   })
 
   it("lets a Sheet opened meanwhile take its place", async () => {

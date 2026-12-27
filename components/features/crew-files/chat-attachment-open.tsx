@@ -45,7 +45,7 @@ interface Move {
 }
 
 type CloseRequest = {
-  requestCloseRef?: Ref<(afterClose: () => void) => void>
+  requestCloseRef?: Ref<() => void>
   /** Asked whether to leave without saving, the person chose to stay: whatever was to open instead is off, and the document has to be seen. */
   onStayed?: () => void
   /** The document began to close (it saves first), or it stays after all. Not called when it closes. */
@@ -227,32 +227,27 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
   const moving = useRef<Move | null>(null)
   // The editor that finished for a move that did not happen can't be written in any more: a fresh one takes its place.
   const [opening, setOpening] = useState(0)
-  // What the running Close ends with. Something opened while the document closes takes the place of a plain close.
-  const ending = useRef<(() => void) | null>(null)
-  const [replaced, setReplaced] = useState(false)
-  const next = opensNext || replaced
-  const finish = () => { const end = ending.current; ending.current = null; end?.() }
-  const stays = () => { ending.current = null; setReplaced(false); onLeaving?.(false) }
-  const back = async (closed = onClose) => {
+  // Close runs once. What opens after it is the caller's; pressing Close again takes only that back.
+  const ending = useRef(false)
+  const finish = () => { ending.current = false; onClose() }
+  const stays = () => { ending.current = false; onLeaving?.(false) }
+  const pressBack = () => { if (opensNext && (ending.current || moving.current?.instead)) onCancelNext?.(); void back() }
+  const back = async () => {
     const move = moving.current
     if (move) {
-      move.instead = closed
+      move.instead = onClose
       if (!move.asking) move.timer ??= setTimeout(() => void leaveMove(move), MOVE_WAIT_MS)
       return
     }
-    if (ending.current) {
-      if (closed !== onClose) { ending.current = closed; setReplaced(true) }
-      else if (next) { ending.current = onClose; setReplaced(false); onCancelNext?.() }
-      return
-    }
+    if (ending.current) return
     setKept(null)
     const leave = leaveRef.current
     if (!leave) {
       if (dirty && !(await confirmLeaveUnsavedSheet(what))) { onStayed?.(); return }
-      closed()
+      onClose()
       return
     }
-    ending.current = closed
+    ending.current = true
     onLeaving?.(true)
     setLeaving(true)
     let outcome: NativeLeaveOutcome
@@ -281,7 +276,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     clearTimeout(move.timer)
     moving.current = null
     setKept(null)
-    if (move.instead) { if (move.finished) move.instead(); else void backNow.current(move.instead) }
+    if (move.instead) { if (move.finished) move.instead(); else void backNow.current() }
     else if (!move.finished) return
     else if (panelReady.current) panelReady.current()
     else { setStatus(undefined); setOpening(n => n + 1) }
@@ -310,7 +305,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     void leave().then(nativeLeaveCloses, () => false).then(finished => { move.finished = finished; endMove(move) })
   }, [panelWaits]) // eslint-disable-line react-hooks/exhaustive-deps -- once, as the panel becomes available
   // A refused switch must not run when the user closes the document later.
-  useImperativeHandle(requestCloseRef, () => closed => { void back(closed) })
+  useImperativeHandle(requestCloseRef, () => () => { void back() })
   const share = async () => {
     if (!pageId || !att) return
     setSharing(true); setMessage(null)
@@ -324,12 +319,12 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     data-view={reading ? "reading" : "editor"} data-version={readerShown ? readVersion ?? "" : status?.ready ? status.version ?? "" : ""} data-editing={status?.ready && status.editing ? "true" : "false"}
     className="flex min-h-0 flex-1 flex-col bg-background">
     <header className="flex h-12 shrink-0 items-center gap-1.5 border-b px-2">
-      <Button type="button" variant="ghost" size="icon" aria-label={att ? "Back to files" : "Close document"} aria-busy={leaving} disabled={leaving && !next} onClick={() => void back()} className="size-8 shrink-0 coarse:size-[44px]">
+      <Button type="button" variant="ghost" size="icon" aria-label={att ? "Back to files" : "Close document"} aria-busy={leaving} disabled={leaving && !opensNext} onClick={pressBack} className="size-8 shrink-0 coarse:size-[44px]">
         <ArrowLeft className="size-4" aria-hidden />
       </Button>
       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={name}>{name}</h2>
-      {leaving && next && <span role="status" className="shrink-0 text-xs text-muted-foreground">Opening…</span>}
+      {leaving && opensNext && <span role="status" className="shrink-0 text-xs text-muted-foreground">Opening…</span>}
       <span data-testid="chat-attachment-app" className="shrink-0 rounded-full border px-2 py-0.5 text-xs text-muted-foreground max-md:hidden">{app.label}</span>
       {reading && pageId && <Button type="button" size="sm" variant="outline" onClick={() => { setReading(false); if (readVersion) cover.start() }} className="coarse:min-h-[44px]"><Pencil className="size-3.5" aria-hidden />Edit</Button>}
       {!att && pageId && <Button asChild size="sm" variant="ghost" className="coarse:min-h-[44px]"><a href={artifactsItemHref(workspaceId, pageId)}><ExternalLink className="size-3.5" aria-hidden />Open in Artifacts</a></Button>}

@@ -17,7 +17,7 @@ export function V5TopDocument({ target, workspaceId, agentId, onClose, onHandedO
   onCancelNext?: () => void
   /** Which opening of the document this is: opened again after it closed, it gets a fresh editor. */
   opening?: number
-  requestCloseRef?: Ref<(afterClose: () => void) => void>
+  requestCloseRef?: Ref<() => void>
   expanded?: boolean
   onExpandedChange?: (expanded: boolean) => void
 }) {

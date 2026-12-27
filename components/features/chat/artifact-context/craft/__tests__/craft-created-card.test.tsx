@@ -57,6 +57,15 @@ describe("the card of a document the agent created", () => {
     })
   })
 
+  it("says that the Sheet is opening while it waits for one that is still closing", () => {
+    render(<QueryClientProvider client={new QueryClient()}>
+      <SheetPanelProvider value={{ open, noteChanged, activePageId: null, openingPageId: "page-1" } as SheetPanelValue} workspaceId="ws"><CraftCreatedCard pageId="page-1" workspaceId="ws" chatId="chat-1" live={false} /></SheetPanelProvider>
+    </QueryClientProvider>)
+    const button = screen.getByRole("button", { name: "Open Costs" })
+    expect(button).toHaveTextContent("Opening…")
+    expect(button).toHaveAttribute("aria-busy", "true")
+  })
+
   it("opens a new Sheet beside the chat in the live turn only", () => {
     show(false)
     expect(noteChanged).not.toHaveBeenCalled()
