@@ -138,9 +138,11 @@ const REFRESH_AFTER_TRANSFER='Editing ended, but the latest version could not be
 const RETURN_READ_DEADLINE_MS=10_000
 /** A return's check is usually over before anyone could read this. */
 const ACCESS_NOTICE_MS=1_000
-/** How long an unlocked Word may take to say that typing reaches the document. Then the person is told to click. On a slow
- *  computer the answer waits behind the keys already typed into it, and taking the keyboard away meanwhile would lose more. */
+/** How long the bar waits for an unlocked Word to say that typing reaches the document. The keyboard stays in the document
+ *  after that as well: on a slow computer the answer may wait behind the keys that are already being typed into it. */
 const KEYBOARD_ANSWER_MS=10_000
+// A later answer still counts, for as long as this question is open and nobody went elsewhere.
+const KEYBOARD_LATE_MS=60_000
 /** Edit waits at most this long to hear whether the workbook holds array formulas. */
 const ARRAY_SCAN_WAIT_MS=2_000
 /** After "Go back and undo" the person is left alone this long; a save still refused later pauses editing again. */
@@ -243,7 +245,7 @@ interface Comparison {version:string;server:string;draft:string;serverHash:strin
 /** What the host knows about its save and lock, for a frame's status chip (Artifacts, #5132). */
 /** Added to the save state while unsaved work has no copy in this browser. */
 const NO_COPY=' · no copy in this browser'
-export interface NativeCraftHostStatus {/** Not editing yet, but the Sheet already keeps what is typed and enters it once editing starts. */takesKeys?:boolean;ready:boolean;/** The first opening is still under way: `noted` when the host itself says what it waits for. */opening?:boolean|'noted';phase?:string;savedVersion?:string;dirty:boolean;canEdit:boolean;editing:boolean;holder:{kind:'human'|'agent';name:string}|null;holderIsMe:boolean;openProposals:number;recoveredDrafts:number
+export interface NativeCraftHostStatus {/** Not shown as editing yet, but what is typed may already be kept: by a Sheet that enters it once editing starts, or in a Word that was just unlocked. */takesKeys?:boolean;ready:boolean;/** The first opening is still under way: `noted` when the host itself says what it waits for. */opening?:boolean|'noted';phase?:string;savedVersion?:string;dirty:boolean;canEdit:boolean;editing:boolean;holder:{kind:'human'|'agent';name:string}|null;holderIsMe:boolean;openProposals:number;recoveredDrafts:number
  /** A save was refused because the Sheet changed on the server; the person's changes are kept. */
  conflict?:boolean
  /** The version the editor shows: the last acknowledged save, else the version it opened. */
@@ -541,7 +543,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  // An administrator turned this application off or it is draining (#5381): the label, once the server said so.
  const [appOff,setAppOff]=React.useState<string>()
  // The frame has the focus again, but its editor gets no key until it is clicked: see `keysNeedClick`.
- const [clickToType,setClickToType]=React.useState(false)
+ const [clickToType,setClickToType]=React.useState<boolean|'unsure'>(false)
+ // Word takes keys from the moment it is unlocked, before this page hears so: leaving has to ask it from then on.
+ const [wordUnlocking,setWordUnlocking]=React.useState(false)
  /** Editing was asked for and the editor that can be written in is not on screen yet. */
  const [openingToEdit,setOpeningToEdit]=React.useState(false)
  /** Typed text the Sheet could not write after a lock. It stays until the person copied or dismissed it, and never
@@ -600,7 +604,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const editsLater=view.can_edit===true||resultsWait!==false&&!viewsOnly
  mayEditSoon.current=editsLater
  resultsAwaited.current=resultsWait===true
- const takesKeys=applicationId==='gridcraft'&&readVerified&&!connectionRetired&&!ownsEditor&&!hostBlocked&&editsLater
+ const takesKeys=readVerified&&!connectionRetired&&!ownsEditor&&!hostBlocked&&(applicationId==='gridcraft'?editsLater:wordUnlocking)
  const unretired=saveTrace?.phase==='draft'&&saveTrace.reason==='unretired'&&!fidelityLoss
  React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,...(!readVerified&&!connectionRetired&&!browserUnsupported&&error===undefined?{opening:largeOpen?'noted' as const:true}:{}),phase:fidelityLoss?'draft':saveTrace?.phase,savedVersion,dirty:dirty||!!fidelityLoss,canEdit:view.can_edit===true,editing:ownsEditor,...(hostRetiring?{retiring:true}:{}),holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{}),...(notKept?{notKept:true}:{}),...(noCopyText?{noCopy:true}:{}),...(unretired?{unretired}:{}),...(resumingShown?{resuming:true}:{}),...(starting?{starting}:{}),...(takesKeys?{takesKeys}:{}),...(accessCheck||offerWithdrawn?{accessAsked:true}:{}),...(calculationStatus?{calculation:calculationStatus}:{})})},[takesKeys,calculationStatus,readVerified,connectionRetired,fidelityLoss,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,hostRetiring,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText,notKept,noCopyText,unretired,resumingShown,starting,accessCheck,offerWithdrawn,browserUnsupported,error,largeOpen])
  React.useEffect(()=>{
@@ -608,7 +612,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);setArrayFormulas(null);if(entrySheet.current!==identityKey){entrySheet.current=identityKey;setEntries(null);entryDates.current=datesTold()}fidelity.current={warnings:0,accepted:false};refusedSave.current=false;refusalHold.current={held:false,quietUntil:0};setRefusalAsk(false)
   setOfferWithdrawn(false);setAccessCheck(false);setStateScope(identityKey);setOpening(reopened);setReadVerified(false);setRetainedBuffer(false);setEditorLost(undefined);setAuthEnded(false);setView(vacant);setRecoveries([]);setComparison(undefined);setProposals([]);setQuota(undefined);setApplicationId(undefined);setExporting(false);setExportNote(undefined);setExportRefused(undefined);setPublishedVersion(undefined);setHistoryKey(0);setSheetHistoryOpen(false);setOpenedVersion(undefined);setSavedVersion(undefined);setDirty(false);setOwnsEditor(false);setError(undefined);setAppOff(undefined);setMismatch(undefined);setSaveTrace(undefined);setLocalKept(true);setLabel('Connecting…')
   setRealtimeDetail(undefined);setRealtimeRefused(undefined);setPresenceNotice(undefined);setConflictOpen(undefined);setCompareFailed(false);setOffline(undefined);setResuming(false);setNetworkDown(typeof navigator!=='undefined'&&navigator.onLine===false);restoreRequest.current=undefined
-  setOpeningToEdit(false);setBusy(true);setConnectionRetired(false);setClosedOffer(false);setHandoffRequest(undefined);setAgentNotice(undefined);setAgentChange(undefined);setSheetWaits(undefined);setAgentWorking(false);setAgentSaved(undefined);setTakeNotice(undefined);setUnwritten(undefined);setClickToType(false);setLegacySource(false);setBrowserUnsupported(false)
+  setOpeningToEdit(false);setWordUnlocking(false);setBusy(true);setConnectionRetired(false);setClosedOffer(false);setHandoffRequest(undefined);setAgentNotice(undefined);setAgentChange(undefined);setSheetWaits(undefined);setAgentWorking(false);setAgentSaved(undefined);setTakeNotice(undefined);setUnwritten(undefined);setClickToType(false);setLegacySource(false);setBrowserUnsupported(false)
   const lifetime=new AbortController()
   // Replaced only by a fresh read admission after the server retires write (#4348).
   const started=earlyOpen?.take({workspaceId,pageId,chatId:realtimeChatId},lifetime.signal)
@@ -1258,7 +1262,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   }
   /** The focus of the frame is not enough: Word drops the keys that come before its own text input has it. So the bar goes
    *  on saying that the editor opens until Word, unlocked and focused, answers that the next key is typed. Without that
-   *  answer the page takes the keyboard back and the person is told to click. */
+   *  answer the bar stops waiting and the keyboard stays in the document. Only a Word that refuses gives it back to the page,
+   *  and the person is told to click. */
   const unproven=new WeakSet<HTMLIFrameElement>()
   // Only the person going into the editor, by a click or by Tab, ends that: the page never gives this one the focus.
   const entered=()=>{const frame=current?.frame;if(frame&&document.activeElement===frame&&unproven.delete(frame))setClickToType(false)}
@@ -1266,12 +1271,23 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   let keyboardWait:AbortController|undefined
   const asksForKeyboard=(r:Runtime)=>takesKeyboard(r.editorBundle)&&concealed!==r&&document.activeElement===r.frame
   async function keyboardTaken(r:Runtime){
-   const wait=keyboardWait=new AbortController()
+   const wait=keyboardWait=new AbortController(),over=()=>{if(keyboardWait===wait)keyboardWait=undefined}
    stretchAdmissionDeadline(KEYBOARD_ANSWER_MS+10000);setBusy(true)
-   const taken=await (r.port.confirmKeyboard?.(wait.signal,KEYBOARD_ANSWER_MS)??false)
-   if(keyboardWait===wait)keyboardWait=undefined
+   const answer=r.port.confirmKeyboard?.(wait.signal,KEYBOARD_LATE_MS)??Promise.resolve(false)
+   let timer:ReturnType<typeof setTimeout>|undefined
+   const taken=await Promise.race([answer,new Promise<'late'>(resolve=>{timer=setTimeout(()=>resolve('late'),KEYBOARD_ANSWER_MS)})])
+   clearTimeout(timer)
    if(!dead)setBusy(false)
-   if(taken||!live(r)||!r.writable||document.activeElement!==r.frame)return
+   const inDocument=()=>!dead&&live(r)&&r.writable&&document.activeElement===r.frame
+   if(taken==='late'){
+    // Silence says nothing about whether the person types: Word's messages may wait behind the keys. So the keyboard
+    // stays where it is, and the note goes with the first change or with the answer.
+    if(inDocument())setClickToType('unsure')
+    void answer.then(yes=>{over();if(yes&&inDocument())setClickToType(shown=>shown==='unsure'?false:shown)})
+    return
+   }
+   over()
+   if(taken||wait.signal.aborted||!inDocument())return
    unproven.add(r.frame);r.frame.blur();mount.current?.focus({preventScroll:true});setClickToType(true)
   }
   const wentElsewhere=(event:Event)=>{const at=event.target;if(at instanceof Node&&!mount.current?.contains(at)){keyboardOwed.current=undefined;keyboardOffered=false;personLeft=true;keyboardWait?.abort()}}
@@ -1887,6 +1903,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     await new Promise(resolve=>setTimeout(resolve,KEY_REPORT_MS))
     if(untouched())return {state:'left'}
    }
+   // Whoever leaves does not wait for Word to say that it has the keyboard.
+   keyboardWait?.abort()
    // An acquire or another access change in progress finishes first; leaving decides on its outcome.
    const settleBy=Date.now()+LEAVE_SETTLE_MS,holding=current?.held?current:undefined
    while(!dead&&!staying()&&(acquiring||transition)&&Date.now()<settleBy){
@@ -2599,6 +2617,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // The deadline of the whole take-over must not end an editor that still has its own time to turn writable.
    stretchAdmissionDeadline((r.port.writeAccessMs??0)+10000)
    r.unlocking=true;r.heldLost=false
+   if(sessionApplication==='wordcraft')flushSync(()=>setWordUnlocking(true))
    if(await r.port.setReadOnly(false,r.abort.signal)!==false)throw Error('native_write_unconfirmed')
    if(!live(r))return
    r.nativeReadOnly=false
@@ -2646,7 +2665,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }finally{
     acquiring=false;leavingView=undefined;keyboardOffered=false;finishAdmission(startup)
     if(!dead){
-     setOpeningToEdit(false)
+     setOpeningToEdit(false);setWordUnlocking(false)
      // Editing did not start: the view can be read, scrolled and copied from again.
      if(leaving&&current===leaving&&live(leaving)&&!leaving.writable&&!leaving.retiring){
       keyboardOwed.current=undefined
@@ -3519,7 +3538,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    </div>}</div>
    {/* It lets a click through to the document, and stays until the editor takes keys again. */}
    <div role={keysAway?'status':undefined} aria-live="polite" data-craft-banner="click-to-type" className="max-w-full">{keysAway&&<div className="flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">
-    <span>{word?'Click or tap in the text to continue typing.':'Click or tap in the Sheet to continue typing.'}</span>
+    <span>{clickToType==='unsure'?'If typing doesn’t work, click in the text.':word?'Click or tap in the text to continue typing.':'Click or tap in the Sheet to continue typing.'}</span>
     <Button size="xs" variant="ghost" className="pointer-events-auto coarse:min-h-[44px]" onClick={()=>setClickToType(false)}>Dismiss</Button>
    </div>}</div>
   </div></div>
