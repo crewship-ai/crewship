@@ -23,7 +23,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => router, useSearchParams: ()
 /** What the Sheets are called; one that is missing has no name. */
 const names = vi.hoisted(() => ({ of: {} as Record<string, string | undefined> }))
 vi.mock("@/hooks/use-pages", async original => ({ ...await original<typeof import("@/hooks/use-pages")>(), usePage: (_ws: string, slug: string) => ({
-  page: slug.startsWith("@word_") ? { id: slug.slice(1), name: slug.slice(1) in names.of ? names.of[slug.slice(1)] : "Brief", nativeCraftApplication: "wordcraft" } : { id: slug.slice(1), name: names.of[slug.slice(1)], artifactKind: "sheet" }, loading: false, notFound: false }) }))
+  page: slug.startsWith("@gone_") ? null : slug.startsWith("@word_") ? { id: slug.slice(1), name: slug.slice(1) in names.of ? names.of[slug.slice(1)] : "Brief", nativeCraftApplication: "wordcraft" } : { id: slug.slice(1), name: names.of[slug.slice(1)], artifactKind: "sheet" }, loading: false, notFound: slug.startsWith("@gone_") }) }))
 vi.mock("../right-rail", () => ({ RightRail: () => null }))
 vi.mock("../right-drawer", () => ({ RightDrawer: ({ children }: { children: ReactNode }) => children }))
 vi.mock("../right-panel", () => ({ RightPanel: () => null }))
@@ -32,6 +32,7 @@ vi.mock("../composer/chat-composer", () => ({ ChatComposer: () => null }))
 vi.mock("../turn-renderer", () => ({ TurnRenderer: () => null }))
 vi.mock("../v5/v5-chat-panel-surface", async () => {
   const { useSheetPanel } = await import("../artifact-context/sheet/sheet-panel-context")
+  const { AGENT_LINKS: { a: AgentLink } } = await import("../links/agent-link")
   const file = (id: string, filename: string): ChatAttachment => ({ id, chatId: "sess-1", filename, size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "", storage: "output", path: `attachments/${id}` })
   return { V5ChatPanelSurface: ({ onOpenDocument, rightPanel }: { onOpenDocument: (att: ChatAttachment) => void; rightPanel: ReactNode }) => {
     const panel = useSheetPanel()
@@ -42,6 +43,7 @@ vi.mock("../v5/v5-chat-panel-surface", async () => {
       <button onClick={() => onOpenDocument(file("att-4", "Photo.png"))}>Open picture</button>
       <button onClick={() => panel.openDocument?.("word_1")}>Open Word</button>
       <button onClick={() => panel.openDocument?.("word_2")}>Open other Word</button>
+      {["/artifacts/@sheet_2", "/artifacts/@word_2", "/artifacts/@page_1", "/artifacts/@unread_1", "/artifacts/@gone_1", "/routines"].map(to => <AgentLink key={to} href={to}>{to}</AgentLink>)}
     </>}{rightPanel}</>
   } }
 })
@@ -194,6 +196,88 @@ it.each([["Sheet", "after"], ["Word", "before"]])("opens the Sheet once when ano
     expect(editors.leaves.map(leave => leave.page), "saved once").toEqual([PAGES[first]])
     expect(confirmLeave).not.toHaveBeenCalled()
   } finally { unregister() }
+})
+
+describe("a link in the agent's reply, pressed over unsaved changes", () => {
+  const follow = (to: string, init?: object) => fireEvent.click(screen.getByRole("link", { name: to }), init)
+  const refused: Outcome = { state: "unsaved", reason: "local-only" }
+  let asked: string[]
+  async function editing(first: string) {
+    const rest = global.fetch
+    asked = []
+    global.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const id = /\/pages\/(?:%40|@)(\w+)\?/.exec(String(input))?.[1]
+      if (!id) return rest(input, init)
+      asked.push(id)
+      const [kind] = id.split("_")
+      return Promise.resolve(kind === "unread" || kind === "gone" ? new Response("{}", { status: kind === "gone" ? 404 : 503 })
+        : json({ id, slug: id, ...(kind === "sheet" ? { artifact_kind: "sheet", native_craft_application: "gridcraft" } : kind === "word" ? { native_craft_application: "wordcraft" } : { artifact_kind: "page" }) }))
+    }) as typeof fetch
+    render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+    await screen.findByText(`Open ${first}`)
+    press(first)
+    await waitFor(() => expect(shown()).toEqual([PAGES[first]]))
+    await settle()
+  }
+  beforeEach(() => router.push.mockReset())
+  it.each([["Sheet", "sheet_2"], ["Word", "word_2"]])("opens the other %s in the panel, and saves the first one once", async (first, second) => {
+    await editing(first)
+    follow(`/artifacts/@${second}`)
+    await waitFor(() => expect(editors.leaves).toHaveLength(1))
+    expect(shown(), "the first one stays until it is saved").toEqual([PAGES[first]])
+    await finish({ state: "released" })
+    await waitFor(() => expect(shown()).toEqual([second]))
+    expect(editors.leaves.map(leave => leave.page)).toEqual([PAGES[first]])
+    expect(router.push, "the chat stays").not.toHaveBeenCalled(); expect(confirmLeave).not.toHaveBeenCalled()
+  })
+  it.each([["Sheet", "sheet_2"], ["Word", "word_2"]])("opens the other %s in the panel also when the first one, open for editing, is saved", async (first, second) => {
+    editors.clean = true
+    await editing(first)
+    follow(`/artifacts/@${second}`)
+    for (let i = 0; i < 20 && !shown().includes(second); i++) {
+      await settle()
+      await act(async () => editors.leaves.splice(0).forEach(leave => leave.finish({ state: "released" })))
+    }
+    expect(shown()).toEqual([second])
+    expect(router.push, "the chat stays").not.toHaveBeenCalled(); expect(confirmLeave).not.toHaveBeenCalled()
+  })
+  it("opens a Word document over the Sheet, which stays open under it", async () => {
+    await editing("Sheet")
+    follow("/artifacts/@word_2")
+    await waitFor(() => expect(shown()).toEqual(["word_2", "sheet_1"]))
+    expect(router.push).not.toHaveBeenCalled(); expect(editors.leaves).toHaveLength(0)
+  })
+  it.each([["another kind of page", "/artifacts/@page_1"], ["one whose kind could not be read", "/artifacts/@unread_1"], ["a page of the app", "/routines"]])("asks before it leaves the chat for %s", async (_, to) => {
+    await editing("Sheet")
+    follow(to)
+    await waitFor(() => expect(editors.leaves).toHaveLength(1))
+    expect(router.push).not.toHaveBeenCalled()
+    await finish(refused)
+    await waitFor(() => expect(confirmLeave).toHaveBeenCalledOnce())
+    await settle()
+    expect(router.push, "the person stayed").not.toHaveBeenCalled(); expect(shown()).toEqual(["sheet_1"])
+    confirmLeave.mockResolvedValue(true)
+    follow(to)
+    await waitFor(() => expect(editors.leaves).toHaveLength(2))
+    await act(async () => editors.leaves[1].finish(refused))
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith(to))
+    expect(router.push).toHaveBeenCalledOnce()
+  })
+  it("says in the panel that a deleted one is not available, and keeps the unsaved Sheet", async () => {
+    await editing("Sheet")
+    const before = instance()
+    follow("/artifacts/@gone_1")
+    expect(await screen.findByText("This document is not available.")).toBeInTheDocument()
+    expect(shown()).toEqual(["sheet_1"]); expect(instance()).toBe(before)
+    expect(router.push).not.toHaveBeenCalled(); expect(editors.leaves).toHaveLength(0)
+  })
+  it.each([{ metaKey: true }, { ctrlKey: true }])("leaves a click for a new tab to the browser (%o)", async init => {
+    await editing("Sheet")
+    const stop = (event: Event) => event.preventDefault()
+    window.addEventListener("click", stop)
+    try { follow("/artifacts/@sheet_2", init); await settle() } finally { window.removeEventListener("click", stop) }
+    expect(asked).not.toContain("sheet_2"); expect(editors.leaves).toHaveLength(0); expect(router.push).not.toHaveBeenCalled(); expect(shown()).toEqual(["sheet_1"])
+  })
 })
 
 describe("the panel is closed while a chat file waits for the document before it", () => {

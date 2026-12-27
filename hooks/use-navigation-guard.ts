@@ -118,6 +118,12 @@ export function useGuardedRouter(): ReturnType<typeof useRouter> {
 }
 
 /**
+ * For a link whose own click handler opens its target inside this page, where what is open is asked before it is
+ * replaced. When it leaves the page after all, it has to go through `useGuardedRouter`.
+ */
+export const OPENS_IN_PAGE = { "data-opens-in-page": "" }
+
+/**
  * Which clicks are this module's business.
  *
  * Deliberately narrow: anything a person could reasonably expect to escape the
@@ -132,7 +138,7 @@ export function interceptableHref(event: MouseEvent): string | null {
   if (!(target instanceof Element)) return null
   const anchor = target.closest("a")
   if (!(anchor instanceof HTMLAnchorElement)) return null
-  if (anchor.hasAttribute("download")) return null
+  if (anchor.hasAttribute("download") || anchor.hasAttribute("data-opens-in-page")) return null
   const explicitTarget = anchor.getAttribute("target")
   if (explicitTarget !== null && explicitTarget !== "_self") return null
   const href = anchor.getAttribute("href")

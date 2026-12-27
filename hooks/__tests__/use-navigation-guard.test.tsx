@@ -6,6 +6,7 @@ const push = vi.fn()
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: vi.fn(), prefetch: vi.fn(), back: vi.fn() }) }))
 
 import {
+  OPENS_IN_PAGE,
   useGuardedRouter,
   guardNavigation,
   interceptableHref,
@@ -58,6 +59,10 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe("interceptableHref", () => {
+  it("leaves a link that opens inside this page to its own handler, and only that one", () => {
+    expect(clickLink({ href: "/artifacts/a1", ...OPENS_IN_PAGE }).verdict).toBeNull()
+    expect(clickLink({ href: "/artifacts/a2" }).verdict).toBe("/artifacts/a2")
+  })
   it("claims an ordinary in-app link", () => {
     expect(clickLink({ href: "/routines" }).verdict).toBe("/routines")
   })
