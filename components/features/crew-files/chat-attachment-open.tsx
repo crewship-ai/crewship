@@ -10,7 +10,7 @@ import { useDocumentsAvailability } from "@/hooks/use-documents-availability"
 import { usePage } from "@/hooks/use-pages"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
 import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
-import { keepTyping } from "@/components/features/pages/ask-editor-to-leave"
+import { askEditorToLeave, keepTyping } from "@/components/features/pages/ask-editor-to-leave"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import { confirmLeaveUnsavedSheet, confirmShareUncalculated } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
@@ -231,6 +231,10 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
   const ending = useRef(false)
   const finish = () => { ending.current = false; onClose() }
   const stays = () => { ending.current = false; onLeaving?.(false) }
+  const latestStatus = useRef(status)
+  latestStatus.current = status
+  // An earlier Close was given up on, so the editor may still be busy with its save: that alone keeps nobody in.
+  const gaveUp = useRef(false)
   const pressBack = () => { if (opensNext && (ending.current || moving.current?.instead)) onCancelNext?.(); void back() }
   const back = async () => {
     const move = moving.current
@@ -250,8 +254,18 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
     ending.current = true
     onLeaving?.(true)
     setLeaving(true)
-    let outcome: NativeLeaveOutcome
-    try { outcome = await leave() } catch { outcome = { state: "unsaved", reason: "local-only" } } finally { setLeaving(false) }
+    // A save that never ends keeps nobody in: the editor is told that the person stays, gives the keyboard back at once,
+    // and its late answer closes nothing.
+    let late: AbortSignal | undefined
+    const answer = await askEditorToLeave((kept, staying) => { late = staying; return leave(kept, staying) }, () => latestStatus.current, left => !left || !nativeLeaveCloses(left))
+    setLeaving(false)
+    if (answer === "kept") { finish(); return }
+    const timedOut = Boolean(late?.aborted)
+    // What waited to open was asked for a while ago: it no longer comes on its own.
+    if (timedOut) onCancelNext?.()
+    const stuck = answer?.state === "busy" && gaveUp.current
+    if (timedOut || answer?.state !== "busy") gaveUp.current = timedOut
+    const outcome: NativeLeaveOutcome = timedOut || stuck ? { state: "unsaved", reason: "save-unconfirmed" } : answer ?? { state: "unsaved", reason: "local-only" }
     // Saved and released, or saved with the release left to a keepalive and the lease's expiry: close.
     if (nativeLeaveCloses(outcome)) { finish(); return }
     if (outcome.state === "busy") { stays(); setKept("Still finishing a change. The document stays open."); return }

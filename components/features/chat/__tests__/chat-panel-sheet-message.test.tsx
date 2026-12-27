@@ -12,7 +12,7 @@ const chat = vi.hoisted(() => ({
   loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), resubscribeSession: vi.fn(),
   isStreaming: false, connectionStatus: "connected",
 }))
-const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), info: vi.fn() }))
+const toast = vi.hoisted(() => ({ error: vi.fn(), loading: vi.fn(), dismiss: vi.fn(), success: vi.fn(), info: vi.fn() }))
 const refs = vi.hoisted(() => ({ value: { refs: [] } as Record<string, unknown> }))
 const access = vi.hoisted(() => ({ value: { allowed: true, max_sheets: 1 } as Record<string, unknown> }))
 const extra = vi.hoisted(() => ({ metadata: undefined as Record<string, unknown> | undefined }))
@@ -1322,6 +1322,23 @@ describe("a Word document that is still closing", () => {
     fireEvent.click(screen.getByText("Close test Sheet"))
     await act(async () => finish({ state: "released" }))
     await waitFor(() => expect(document.querySelector('[data-testid="chat-attachment-craft"]')).toHaveAttribute("data-page", "word_3"))
+    expect(screen.queryByTestId("sheet-editor")).toBeNull()
+  })
+
+  it("opens nothing after a save that never ended, and leaves the document to the person", async () => {
+    // Before Close is pressed: the wait it starts is counted in this clock too.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let finish!: Awaited<ReturnType<typeof closing>>, before!: HTMLElement
+    try {
+      finish = await closing(); before = screen.getByText("Word is open")
+      fireEvent.click(screen.getByText("Open Sheet"))
+      await act(async () => { await vi.advanceTimersByTimeAsync(100_000) })
+      expect(word.confirm).toHaveBeenCalledOnce()
+      expect(screen.queryByText("Opening…")).toBeNull()
+      expect(screen.getByRole("button", { name: "Close document" })).toBeEnabled()
+    } finally { vi.useRealTimers() }
+    await finish({ state: "released" })
+    expect(screen.getByText("Word is open")).toBe(before)
     expect(screen.queryByTestId("sheet-editor")).toBeNull()
   })
 

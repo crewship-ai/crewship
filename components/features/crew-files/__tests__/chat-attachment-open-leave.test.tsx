@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MutableRefObject } from "react"
 import type { NativeCraftHostStatus, NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
 
 const m = vi.hoisted(() => ({
-  leave: vi.fn<() => Promise<NativeLeaveOutcome>>(),
+  leave: vi.fn<(kept?: () => void, staying?: AbortSignal) => Promise<NativeLeaveOutcome>>(),
+  focusEditor: vi.fn(),
   confirm: vi.fn<() => Promise<boolean>>(),
   status: undefined as ((status: NativeCraftHostStatus) => void) | undefined,
   saved: undefined as ((version: string) => void) | undefined,
@@ -17,7 +18,7 @@ vi.mock("@/components/features/chat/files/authenticated-download", () => ({ Auth
 // The editor stands in for the host: it fills the leave routine as NativeCraftEditorHost does.
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({
   ArtifactNativeEditor: (p: { fileName?: string; leaveRef?: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>; onStatus?: (status: NativeCraftHostStatus) => void; onSaved?: (version: string) => void }) => {
-    if (p.leaveRef) p.leaveRef.current = m.leave
+    if (p.leaveRef) p.leaveRef.current = Object.assign((kept?: () => void, staying?: AbortSignal) => m.leave(kept, staying), { focusEditor: m.focusEditor })
     m.status = p.onStatus
     m.saved = p.onSaved
     m.fileName = p.fileName
@@ -30,6 +31,7 @@ vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: { id: "page-1", na
 vi.mock("../readable-document", () => ({ hasReadableView: () => false, ReadableDocument: () => null }))
 
 import { ChatAttachmentOpen, ChatPageDocument } from "../chat-attachment-open"
+import { ANSWER_MS } from "@/components/features/pages/ask-editor-to-leave"
 import { CHAT_ATTACHMENTS_CHANGED } from "@/lib/crew-files/live-events"
 
 const att = { id: "att-1", chatId: "chat-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "2026-12-17T10:00:00Z", storage: "blob", path: "" }
@@ -108,6 +110,61 @@ describe("the back arrow of a chat-opened Craft document", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     expect(m.confirm).not.toHaveBeenCalled()
+  })
+
+  describe("a save that never ends", () => {
+    afterEach(() => { vi.useRealTimers() })
+    const saving = { ...editing, phase: "saving", dirty: true } as NativeCraftHostStatus
+    const close = () => screen.getByRole("button", { name: "Back to files" })
+    async function closing(settle: (resolve: (outcome: NativeLeaveOutcome) => void, reject: (cause: Error) => void) => void) {
+      const onClose = vi.fn(), onLeaving = vi.fn(), onCancelNext = vi.fn(), onStayed = vi.fn()
+      let staying: AbortSignal | undefined, answer!: () => void
+      m.leave.mockImplementation((_kept, signal) => { staying = signal; return new Promise((resolve, reject) => { answer = () => settle(resolve, reject) }) })
+      m.focusEditor.mockReset().mockReturnValue("document")
+      render(<ChatAttachmentOpen att={att} workspaceId="w" agentId="a" onClose={onClose} onLeaving={onLeaving} opensNext onCancelNext={onCancelNext} onStayed={onStayed} />)
+      await screen.findByTestId("native-editor")
+      const editor = screen.getByTestId("native-editor")
+      act(() => m.status?.(saving))
+      vi.useFakeTimers()
+      fireEvent.click(close())
+      await act(async () => { await vi.advanceTimersByTimeAsync(ANSWER_MS.saving - 1_000) })
+      expect(staying!.aborted).toBe(false)
+      expect(m.confirm).not.toHaveBeenCalled()
+      return { onClose, onLeaving, onCancelNext, onStayed, editor, staying: () => staying!, late: () => act(async () => { answer(); await vi.advanceTimersByTimeAsync(1_000) }) }
+    }
+
+    it.each([
+      ["is confirmed", (resolve: (outcome: NativeLeaveOutcome) => void) => resolve({ state: "released" })],
+      ["is refused", (resolve: (outcome: NativeLeaveOutcome) => void) => resolve({ state: "unsaved", reason: "save-refused" })],
+      ["fails", (_: unknown, reject: (cause: Error) => void) => reject(new Error("network"))],
+    ] as const)("gives the document back to the person who stays, and closes nothing when it %s late", async (_, settle) => {
+      const at = await closing(settle)
+      m.confirm.mockResolvedValue(false)
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+      expect(m.confirm).toHaveBeenCalledOnce()
+      // The editor is told, so it can be typed in again; what waited to open is off, and the keyboard goes back.
+      expect(at.staying().aborted).toBe(true)
+      expect(at.onCancelNext).toHaveBeenCalledOnce()
+      expect(at.onLeaving.mock.calls).toEqual([[true], [false]])
+      expect(at.onStayed).toHaveBeenCalledOnce()
+      expect(m.focusEditor).toHaveBeenCalled()
+      expect(close()).toBeEnabled()
+      await at.late()
+      expect(at.onClose).not.toHaveBeenCalled()
+      expect(screen.getByTestId("native-editor")).toBe(at.editor)
+      expect(m.confirm).toHaveBeenCalledOnce()
+    })
+
+    it("closes for the person who leaves anyway, also later while the editor is still busy with it", async () => {
+      const at = await closing(() => {})
+      m.confirm.mockResolvedValue(false)
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+      m.leave.mockResolvedValue({ state: "busy" }); m.confirm.mockResolvedValue(true)
+      fireEvent.click(close())
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(m.confirm).toHaveBeenCalledTimes(2)
+      expect(at.onClose).toHaveBeenCalledOnce()
+    })
   })
 
   it("stays with Try again when the save was not confirmed, unless the person chooses to leave anyway", async () => {
