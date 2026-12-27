@@ -1,15 +1,16 @@
 import { readFileSync } from "node:fs"
 import { expect, it } from "vitest"
-import { takesKeyboard, WORDCRAFT_KEYBOARD_PATCHES } from "./wordcraft-keyboard-builds"
+import { takesKeyboard, WORDCRAFT_KEYBOARD_BUILDS } from "./wordcraft-keyboard-builds"
 
-it.each(["components.json", "candidate/components.json"])("the Word editor of %s is known to take the keyboard from the page", file => {
-  const found: string[] = []
-  JSON.parse(readFileSync(`tools/craft-components/${file}`, "utf8"), (key, value) => { if (value?.patch === "patches/wordcraft-wasi.patch" || value?.patch?.endsWith?.("/wordcraft-wasi.patch")) found.push(value.patch_sha256); return value })
-  expect(found).toHaveLength(1)
-  expect(WORDCRAFT_KEYBOARD_PATCHES, "a new patch that keeps keep_keyboard is added to the list").toContain(found[0])
+it("the Word of this release is known to take the keyboard from the page", () => {
+  const pin = readFileSync("tools/craft-components/catalog.txt", "utf8").trim().split(",").find(entry => entry.startsWith("wordcraft="))?.split("=")[2]
+  expect(readFileSync("tools/craft-components/patches/wordcraft-wasi.patch", "utf8"), "without keep_keyboard the new package does not belong on the list").toContain("+fn keep_keyboard(")
+  expect(WORDCRAFT_KEYBOARD_BUILDS.map(build => build.pin), "a new package that keeps keep_keyboard is added with its editor bundle").toContain(pin)
 })
-it("no other build is", () => {
+it("no other one is, the kept older Word included", () => {
+  const kept = JSON.parse(readFileSync("tools/craft-components/retained-word-source.json", "utf8")) as { editor_bundle: string }
+  expect(takesKeyboard(kept.editor_bundle)).toBe(false)
   expect(takesKeyboard(undefined)).toBe(false)
-  expect(takesKeyboard(`0.11.0+b0fb5cb571b6 patch ${"0".repeat(64)}`)).toBe(false)
-  expect(takesKeyboard(`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`)).toBe(true)
+  expect(takesKeyboard("")).toBe(false)
+  expect(takesKeyboard(WORDCRAFT_KEYBOARD_BUILDS[0].bundle)).toBe(true)
 })
