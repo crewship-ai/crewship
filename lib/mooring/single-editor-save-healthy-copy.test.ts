@@ -456,6 +456,45 @@ describe("one long export of a Word document among short ones", () => {
     }
   })
 
+  // A large document: its limit runs out while the slow export of a save is still under way, and the typing goes on.
+  it("a large document: the copy due during the long export of a save is made after it, the next ones at the slow pace", async () => {
+    const took = 3000, s = open({ word: true, idleMs: 1500, size: 5 << 20, grown: 5 << 20, exportTimes: [took] })
+    await s.keepTyping(SLOWER_MAX_UNCOPIED_MS - 2600)
+    expect(s.captures()).toBe(0)
+    for (let waited = 0; !s.captures() && waited < 3000; waited += 10) await wait(10)
+    expect(s.captures(), "the save exports").toBe(1)
+    await s.keepTyping(took + 200)
+    const typed = s.text()
+    await s.keepTyping(took + 400)
+    const [save, copy] = s.began()
+    expect(copy! - (save! + took), "after the save's export").toBeGreaterThanOrEqual(250)
+    expect(copy! - (save! + took)).toBeLessThanOrEqual(300)
+    expect(s.sent.length, "that was a save").toBe(1)
+    expect(s.left()!.trimEnd().length, "a crash leaves all that was typed until the copy").toBeGreaterThanOrEqual(typed.length)
+    expect(s.text().startsWith(s.left()!.trimEnd())).toBe(true)
+    await s.keepTyping(2 * took * 20 + 2000)
+    const began = s.began()
+    expect(began.length, "and copies go on").toBe(4)
+    for (let nth = 2; nth < began.length; nth++) expect(began[nth]! - began[nth - 1]!, `copy ${nth}`).toBeGreaterThanOrEqual(20 * took)
+    await s.controller.close()
+  })
+
+  // The second long export is the proof. In a small document the copies come sooner than the usual limit, and the one
+  // due by that limit stays due: it was set before the pace slowed down, and it is the only one still made. In a
+  // large one the usual limit is the only one, so nothing else is due and no copy is made in between.
+  it.each([
+    ["one more was due before that", {}, [0, 5000, 10_000, 68_000, 126_000]],
+    ["none was", { size: 5 << 20, grown: 5 << 20 }, [0, 10_000, 68_000, 126_000]],
+  ] as const)("typing goes on after two long exports, then the slow pace: %s", async (_name, document, starts) => {
+    const took = 2900, s = open({ word: true, ...document, exportTimes: [151, 151, took] })
+    for (let typed = 0; s.captures() < 3 && typed < 60_000; typed += 200) await s.keepTyping(200)
+    expect(s.captures()).toBe(3)
+    await s.keepTyping(starts.at(-1)! + 2000)
+    const began = s.began().slice(2)
+    expect(began.map(at => at - began[0]!), "when each copy began, from the first long one").toEqual(starts)
+    await s.controller.close()
+  })
+
   it("a copy that was given up keeps the pace slow until an export ends", async () => {
     const s = open({ word: true, exportTimes: [100, 100, 60_000, 60_000] })
     while (s.captures() < 3) await s.keepTyping(200)
