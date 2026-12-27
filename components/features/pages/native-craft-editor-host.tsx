@@ -138,6 +138,8 @@ const REFRESH_AFTER_TRANSFER='Editing ended, but the latest version could not be
 const RETURN_READ_DEADLINE_MS=10_000
 /** A return's check is usually over before anyone could read this. */
 const ACCESS_NOTICE_MS=1_000
+/** How long an editor waits for the page to draw two frames before it is unlocked without the keyboard. */
+const KEYBOARD_FRAMES_MS=1_000
 /** Edit waits at most this long to hear whether the workbook holds array formulas. */
 const ARRAY_SCAN_WAIT_MS=2_000
 /** After "Go back and undo" the person is left alone this long; a save still refused later pauses editing again. */
@@ -1237,18 +1239,23 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(keyboardOwed.current!==identityKey&&!(keyboardOffered&&takesKeyboard(r.editorBuild))||!live(r)||!r.ready||!r.writable||concealed===r||r.frame.hasAttribute('inert'))return
    keyboardOwed.current=undefined;keyboardOffered=false
    if(document.activeElement!==mount.current&&document.activeElement!==document.body)return
+   if(unproven.delete(r.frame)){setClickToType(true);return}
    if(!takesKeyboard(r.editorBuild))keysLost.add(r.frame)
    else keysLost.delete(r.frame)
    r.frame.focus({preventScroll:true})
   }
   /** Word drops the keys that reach it in the same frame as the focus. So it gets the keyboard while it is still locked:
-   *  its answer to the unlock then comes from a frame that has it, and nothing typed after "Editing" is lost. */
+   *  its answer to the unlock then comes from a frame that has it, and nothing typed after "Editing" is lost. A page that
+   *  drew no frames meanwhile proves nothing: the page keeps the keyboard, and the person is told to click. */
+  const unproven=new WeakSet<HTMLIFrameElement>()
   async function keyboardBeforeUnlock(r:Runtime){
    if(keyboardOwed.current!==identityKey&&!keyboardOffered||!takesKeyboard(r.editorBuild)||!live(r)||!r.ready||r.retiring||concealed===r||refusalHold.current.held)return
    if(document.activeElement!==mount.current&&document.activeElement!==document.body)return
    r.frame.removeAttribute('inert');r.frame.removeAttribute('tabindex');r.frame.style.pointerEvents='';keysLost.delete(r.frame);r.frame.focus({preventScroll:true})
-   // The focus reaches the frame on another way than messages do. A hidden page draws nothing, hence the limit.
-   await new Promise<void>(done=>{const limit=setTimeout(done,100);requestAnimationFrame(()=>requestAnimationFrame(()=>{clearTimeout(limit);done()}))})
+   // The focus reaches the frame on another way than messages do.
+   const drew=await new Promise<boolean>(done=>{const limit=setTimeout(()=>done(false),KEYBOARD_FRAMES_MS);requestAnimationFrame(()=>requestAnimationFrame(()=>{clearTimeout(limit);done(true)}))})
+   if(drew||!live(r)||document.activeElement!==r.frame)return
+   unproven.add(r.frame);keyboardOwed.current=identityKey;r.frame.blur();mount.current?.focus({preventScroll:true})
   }
   const wentElsewhere=(event:Event)=>{const at=event.target;if(at instanceof Node&&!mount.current?.contains(at)){keyboardOwed.current=undefined;keyboardOffered=false;personLeft=true}}
   document.addEventListener('focusin',wentElsewhere);document.addEventListener('pointerdown',wentElsewhere,true)
@@ -1268,9 +1275,6 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(!leavingView&&r)giveKeyboardBack(r)
   }
   document.addEventListener('keydown',meantForDocument);document.addEventListener('pointerdown',meantForDocument)
-  // Hidden while the access is checked, the editor still takes keys (see conceal), so a click where it is drawn gives it the keyboard.
-  const clickedHidden=(event:Event)=>{const r=current;if(r&&concealed===r&&r.writable&&live(r)&&!r.frame.hasAttribute('inert')&&takesKeyboard(r.editorBuild)&&event.target===mount.current){keysLost.delete(r.frame);r.frame.focus({preventScroll:true})}}
-  document.addEventListener('click',clickedHidden)
   // An editor frozen by an outage or opening again takes no keys: they reach the page, where Escape would close the
   // document. One hidden while the access is checked still takes keys, but only if it had the focus (see conceal).
   const beingChecked=()=>!networkRetired&&(frameWithdrawn||current!==undefined&&concealed===current)
@@ -3183,7 +3187,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }).catch(cause=>{if(!dead&&client===own&&metadataOnly){retryMetadata();return}if(!dead&&client===own)void retireConnection('Connection lost. The write is not confirmed.',networkLoss()||cause instanceof NativeMetadataTransportError).catch(()=>stop('Editor access was not confirmed.'))})
   }
   motion?.addEventListener('change',paintPresence)
-  return()=>{heldThrough.current=(current?.held||current?.heldLost)&&!current.writable||!current&&heldThrough.current===identityKey?identityKey:undefined;if(realtimeSheet&&mount.current?.contains(document.activeElement))swappedUnderKeys.current=identityKey;if(current?.writable&&document.activeElement===current.frame)keyboardOwed.current=identityKey;document.removeEventListener('click',clickedHidden);document.removeEventListener('keydown',meantForDocument);document.removeEventListener('pointerdown',meantForDocument);document.removeEventListener('focusin',wentElsewhere);document.removeEventListener('pointerdown',wentElsewhere,true);window.removeEventListener('keydown',keepOpen,true);document.removeEventListener('keydown',typedBetween);document.removeEventListener('focusout',frameLeft);document.removeEventListener('focusin',keysNeedClick);motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);clearTimeout(agentChangeTimer);unsubscribeAgent();unsubscribeLeaseWanted();unregisterUndo();agentQueue.dispose();closed=true;unwatchSave();unwatchAdmission();endRenewal();clearTimeout(metadataRetry);clearTimeout(selfReopen);clearTimeout(offlineHide);clearTimeout(resumeTimer);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);window.removeEventListener('offline',wentOffline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};conflictTools.current={load:async()=>({error:'The Sheet is closed.'}),apply:async()=>{throw Error('The Sheet is closed.')}};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);clearTimeout(lapseTimer);window.removeEventListener('pagehide',leavePage);releaseOnExit();stop('Editor closed',true)}
+  return()=>{heldThrough.current=(current?.held||current?.heldLost)&&!current.writable||!current&&heldThrough.current===identityKey?identityKey:undefined;if(realtimeSheet&&mount.current?.contains(document.activeElement))swappedUnderKeys.current=identityKey;if(current?.writable&&document.activeElement===current.frame)keyboardOwed.current=identityKey;document.removeEventListener('keydown',meantForDocument);document.removeEventListener('pointerdown',meantForDocument);document.removeEventListener('focusin',wentElsewhere);document.removeEventListener('pointerdown',wentElsewhere,true);window.removeEventListener('keydown',keepOpen,true);document.removeEventListener('keydown',typedBetween);document.removeEventListener('focusout',frameLeft);document.removeEventListener('focusin',keysNeedClick);motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);clearTimeout(agentChangeTimer);unsubscribeAgent();unsubscribeLeaseWanted();unregisterUndo();agentQueue.dispose();closed=true;unwatchSave();unwatchAdmission();endRenewal();clearTimeout(metadataRetry);clearTimeout(selfReopen);clearTimeout(offlineHide);clearTimeout(resumeTimer);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);window.removeEventListener('offline',wentOffline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};conflictTools.current={load:async()=>({error:'The Sheet is closed.'}),apply:async()=>{throw Error('The Sheet is closed.')}};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);clearTimeout(lapseTimer);window.removeEventListener('pagehide',leavePage);releaseOnExit();stop('Editor closed',true)}
  },[enabled,humanId,workspaceId,pageId,scopeKey,identityKey,realtimeChatId,realtimeSheet])
  function copy(draft:NativeDraft){
   // A workbook file draft is downloaded as the workbook it is (it starts with the zip signature).
