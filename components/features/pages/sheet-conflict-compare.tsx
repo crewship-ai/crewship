@@ -14,9 +14,11 @@ export type ConflictComparison = { rows: ConflictRow[] } | { error: string }
  */
 export function SheetConflictNotice({ agentName, cells, onCompare, onDownload }: { agentName: string; cells: string; onCompare(): void; onDownload(): void }) {
   return <div role="alert" data-testid="sheet-agent-conflict" className="flex flex-wrap items-center gap-2 px-2 py-1.5">
-    <span className="min-w-0 flex-1 basis-56">{agentName} changed cells you also edited ({cells}). Your changes are kept.</span>
-    <Button size="sm" onClick={onCompare}>Compare</Button>
-    <Button size="sm" variant="outline" onClick={onDownload}>Download my copy</Button>
+    <span className="min-w-[min(100%,16rem)] flex-1">{agentName} changed cells you also edited ({cells}). Your changes are kept.</span>
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" onClick={onCompare}>Compare</Button>
+      <Button size="sm" variant="outline" onClick={onDownload}>Download my copy</Button>
+    </div>
   </div>
 }
 
