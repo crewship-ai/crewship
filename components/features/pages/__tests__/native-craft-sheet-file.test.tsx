@@ -54,6 +54,7 @@ const {createGridcraftNativePort}=await vi.importActual<typeof import('@/lib/moo
 
 const workbook=new Uint8Array([0x50,0x4b,3,4,1,2,3])
 const vacant={can_edit:true,holder:null,mine:false,generation:null,can_write:false,acquired_at:null,expires_at:null,handoff_requested_by:[]}
+const owned={...vacant,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'1',can_write:true,acquired_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:00:00Z'}
 let refuseFile=false,refuse:Array<{code:string;count:number;part?:string;element?:string;check?:string}>|null,wires:NativeStructuredPort[],revision:string,sent:Array<Record<string,unknown>>,opened:{calculated:boolean;warnings:Array<{code:string;count:number}>},adapters:NativeEditorPort[],seen:GridcraftNativePortOptions[]
 // What the server says about the formula results; undefined: this server cannot say.
 let calculation:ReturnType<typeof vi.fn<NonNullable<NativeDocumentClient['calculation']>>>|undefined
@@ -964,6 +965,28 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(outcome).toEqual({state:'left'})
   expect(sent).toContainEqual(expect.objectContaining({type:'gridcraft:save-ack',version:'4'}))
  })
+ it('a Sheet nobody shares takes no typing right after it agreed to leave, says so, and can be looked at again when it stays',async()=>{
+  leaveRef={current:null}
+  await mount()
+  client.leaseAction.mockImplementation(async(action:string)=>{const now=action==='acquire'?owned:vacant;client.lease.mockResolvedValue(now);return now})
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle()
+  const frame=document.querySelector('iframe')!;expect(frame.hasAttribute('inert')).toBe(false)
+  let outcome:NativeLeaveOutcome|undefined
+  void leaveRef.current!().then(result=>{outcome=result})
+  await settle(500)
+  expect(outcome).toEqual({state:'released'})
+  expect(frame.isConnected).toBe(true);expect(frame.hasAttribute('inert'),'another document may still hold the leaving').toBe(true)
+  const chat=vi.fn();document.addEventListener('keydown',chat)
+  try{frame.parentElement!.focus();fireEvent.keyDown(frame.parentElement!,{key:'x'})}finally{document.removeEventListener('keydown',chat)}
+  expect(chat).not.toHaveBeenCalled()
+  await settle(2_500)
+  expect(document.querySelector('iframe')!.hasAttribute('inert')).toBe(false)
+  expect(screen.getByText(/What you typed was not entered/)).toBeInTheDocument()
+  // Editing starts anew from here, as before.
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle()
+  expect(client.leaseAction.mock.calls.filter(c=>c[0]==='acquire')).toHaveLength(2)
+  expect(document.querySelector('iframe')!.hasAttribute('inert')).toBe(false)
+ })
  it('closing a realtime Sheet whose change cannot be saved now stays open and says so, for the person to decide',async()=>{
   realtimeCapabilities=true
   leaveRef={current:null}
@@ -1199,7 +1222,6 @@ describe('workbook file helpers',()=>{
 })
 
 describe('saving a workbook file',()=>{
- const owned={...vacant,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'1',can_write:true,acquired_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:00:00Z'}
  it('suggests only supported browser languages for sorting',()=>{
   expect(['cs-CZ','sk-SK','en-GB','de-DE',''].map(browserSortLanguage)).toEqual(['cs','sk','en','',''])
  })
@@ -2047,7 +2069,6 @@ describe('a Sheet beside the chat, with one bar above the grid',()=>{
  const openMenu=async()=>{fireEvent.pointerDown(within(bar).getByRole('button',{name:'More for this Sheet'}),{button:0,ctrlKey:false});await settle(100)}
  const NOTE='Values saved in the file (not recalculated)'
  const SAVED_NOTE='The values are the ones saved in the file. They update once the Sheet is recalculated.'
- const owned={...vacant,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'1',can_write:true,acquired_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:00:00Z'}
  const change=async()=>{revision=String(Number(revision)+1);await act(async()=>{wires.at(-1)!.onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}})})}
  // The badge and "Free" crowded the bar until it covered Expand; the note lives in the menu.
  it('keeps who edits and a menu in the bar, the saved-values note in the menu, and no explaining sentences beside the grid',async()=>{

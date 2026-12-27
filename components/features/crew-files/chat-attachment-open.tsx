@@ -11,7 +11,7 @@ import { usePage } from "@/hooks/use-pages"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
 import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
-import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, stillLeaving, whileInSight } from "@/components/features/pages/ask-editor-to-leave"
+import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, stillLeaving, TYPING_PAUSED, whileInSight } from "@/components/features/pages/ask-editor-to-leave"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import { confirmLeaveUnsavedSheet, confirmShareUncalculated } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
@@ -94,6 +94,8 @@ export function sheetPanelFor(panel: SheetPanelValue | null, app: ChatCraftApp |
   return panel.realtimeFiles === true && panel.chatId === chatId ? panel : null
 }
 
+/** The Sheet it was to replace changed meanwhile, so the switch was called off. */
+const NOT_OPENED = "This file didn’t open. Close it and open it again."
 const ONLY_HERE = "Some changes are only in this browser. The document stays open."
 /** The same when the browser refused a copy too: nothing brings the changes back once the editor is gone. */
 const NOWHERE_ELSE = "Not saved, and this browser has no copy of your last changes. Leaving loses them. The document stays open."
@@ -153,13 +155,19 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
   const waits = Boolean(handTo) || !current && ready !== false && !noEditor && app?.id === "gridcraft"
   useImperativeHandle(waitingRef, () => waits, [waits])
   const handed = useRef<string | null>(null)
+  // While the Sheet under it is being left, this says that nothing can be typed, not that the file is opening: the person
+  // may keep that Sheet. `ended`: it was not asked to open after all, and nothing else took its place here.
+  const [behind, setBehind] = useState<{ key: string; ended?: true } | null>(null)
   useEffect(() => { if (openHere) { setHere(key); handed.current = null } }, [openHere, key])
   // Nothing moves to the Sheet panel until this one is in sight again: it could ask about a Sheet nobody sees.
   useEffect(() => {
     if (unseen || !handTo?.openFile || !current?.pageId || handed.current === key) return
     handed.current = key
     const pending = handTo.openFile(current.pageId, { chatId: att.chatId, attachmentId: att.id, filename: att.filename, agentId, edited: Boolean(att.modifiedAt) })
-    if (pending) void pending.then(result => { if (result === "close") onHandedOver() })
+    if (pending) {
+      setBehind({ key })
+      void pending.then(result => { if (result === "close") onHandedOver(); else setBehind(now => now?.key === key ? { key, ended: true } : now) })
+    }
     else onHandedOver()
   }, [handTo, current?.pageId, key, unseen]) // eslint-disable-line react-hooks/exhaustive-deps -- once per file
 
@@ -180,7 +188,9 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
   if (current?.reason) return fallback(current.reason, current.retry ? () => { setResult(null); setAsked(n => n + 1) } : undefined)
   if (handTo) return <div className="flex items-center gap-2 p-4">
     <Button type="button" variant="ghost" size="icon" aria-label="Close document" onClick={onClose} className="size-8 shrink-0 coarse:size-[44px]"><ArrowLeft className="size-4" aria-hidden /></Button>
-    <OpeningLabel label={app.label} className="text-sm text-muted-foreground" />
+    {behind?.key === key
+      ? <p role="status" data-testid="chat-attachment-opening" className="text-sm text-muted-foreground">{behind.ended ? NOT_OPENED : TYPING_PAUSED}</p>
+      : <OpeningLabel label={app.label} className="text-sm text-muted-foreground" />}
   </div>
   return <ChatCraftDocument requestCloseRef={requestCloseRef} unseen={unseen} onReveal={onReveal} onStayed={onStayed} onLeaving={onLeaving} opensNext={opensNext} onCancelNext={onCancelNext} toSheet={toSheet} att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
     onPanelReady={target && openHere && !unseen ? () => setHere(null) : undefined} expanded={expanded} onExpandedChange={onExpandedChange} navigate={navigate} />

@@ -19,6 +19,8 @@ export const NOTICE_MS = { changed: 150, unchanged: 1_000 }
 const NOTICE = { reading: "Checking for unsaved changes…", saving: "Saving your changes…" }
 /** Once the editor confirmed that nothing can be lost, it only gives its edit access back: no longer waited for. */
 export const KEPT_MS = 100
+/** Said wherever a document that is being left is still in sight, or something covers it, and takes no typing. */
+export const TYPING_PAUSED = "Saving changes. Typing is paused."
 const STEP_MS = 20
 /** Longer than the question takes to fade out: until then it takes the focus back. */
 const KEEPS_MS = 500

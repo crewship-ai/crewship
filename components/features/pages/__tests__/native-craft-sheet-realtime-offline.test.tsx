@@ -10,7 +10,7 @@ import type {NativeDraftJournal,NativeRecovery} from '@/lib/mooring/native-draft
 import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
 import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-editor-host'
 import {DocumentLeaveGuard} from '../document-leave-guard'
-import {navigationAllowed} from '@/hooks/use-navigation-guard'
+import {navigationAllowed,registerNavigationGuard} from '@/hooks/use-navigation-guard'
 import {SHEET_REALTIME_CAPABILITIES} from '@/lib/mooring/sheet-realtime'
 
 /** What each save sent: its base, the X-Craft-Touched list and X-Craft-Touched-Base. */
@@ -376,8 +376,20 @@ describe('leaving a realtime Sheet before editing has started',()=>{
   expect(m.confirmLeave).toHaveBeenCalledOnce();expect(press.left()).toBe(false);expect(sent).toHaveLength(1)
   expect(m.port).toHaveBeenCalledOnce();expect(frame()).not.toBeNull()
   expect(new Uint8Array(journal.persist.mock.calls.at(-1)![0].bytes as Uint8Array)[4]).toBe(9)
+  // What is only here can be looked at again.
+  expect(frame()!.hasAttribute('inert')).toBe(false);expect(statuses.at(-1)?.typingPaused).toBeFalsy()
   const again=back();await advance(27_000)
   expect(m.confirmLeave).toHaveBeenCalledTimes(2);expect(again.left()).toBe(false);expect(m.port).toHaveBeenCalledOnce()
+ })
+ it('stays locked, but does not go on saying that typing is paused, when the editor did not confirm the lock',async()=>{
+  const start=await starting();start();await settle(writing);await advance(1_000)
+  editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'))
+  const first=port(),answer=first.setReadOnly.getMockImplementation()!
+  first.setReadOnly.mockImplementation(async(v:boolean,...rest:unknown[])=>{if(v)throw Error('no answer');return answer(v,...rest)})
+  const press=back();await settle(()=>m.confirmLeave.mock.calls.length>0,400)
+  expect(m.confirmLeave).toHaveBeenCalled();expect(press.left()).toBe(false)
+  expect(statuses.at(-1)?.typingPaused).toBeFalsy()
+  expect(frame()?.hasAttribute('inert')??true).toBe(true)
  })
  it('says that what was typed was not entered when the Sheet threw keys away and the person stayed',async()=>{
   const start=await starting();act(()=>sheet().onEditAttempt('key'))
@@ -483,6 +495,69 @@ describe('leaving a realtime Sheet before editing has started',()=>{
    l.confirm();await settle(()=>l.left()!==undefined,600);expect(l.left()).toBe(true);expect(statuses.at(-1)?.editing).toBe(false)
    await settle(()=>options.length>opened,900);expect(options.length).toBe(opened+1)
    await typesOn();expect(options.length).toBe(opened+1)
+  })
+  it('after it was saved and locked: takes no key and claims to take none until it opens again, and says what was typed meanwhile',async()=>{
+   const l=await leavingSheet(),opened=options.length,chat=vi.fn()
+   document.addEventListener('keydown',chat)
+   try{
+    l.confirm();await settle(()=>l.left()!==undefined,600);expect(l.left()).toBe(true)
+    const from=statuses.length-1
+    // Everything a person can see or do here until the new editor stands.
+    while(options.length===opened){
+     const still=frame();if(still)expect(still.hasAttribute('inert')).toBe(true)
+     expect(statuses.at(-1)?.takesKeys).toBeFalsy();expect(statuses.at(-1)?.starting).toBeFalsy()
+     await advance(100);if(statuses.length-from>400)break
+     if(document.querySelector('iframe')&&!chat.mock.calls.length&&statuses.at(-1)?.typingPaused){
+      const at=document.querySelector('iframe')!.parentElement!;at.focus();fireEvent.keyDown(at,{key:'x'})
+      expect(chat).not.toHaveBeenCalled();break
+     }
+    }
+    expect(statuses.slice(from).some(status=>status.typingPaused)).toBe(true)
+    await settle(()=>options.length>opened&&statuses.at(-1)?.editing===true,900)
+    expect(statuses.at(-1)?.typingPaused).toBeFalsy()
+    expect(document.querySelector('[data-take-over-notice="dropped"]')).not.toBeNull()
+    await typesOn()
+   }finally{document.removeEventListener('keydown',chat)}
+  })
+  describe('while another document still holds the leaving',()=>{
+   /** The Sheet beside a document that agrees only once `lets` is called; the first change is saved and the Sheet left. */
+   async function held(){
+    let agreed=false,again:(()=>void)|undefined
+    render(<DocumentLeaveGuard>{guard=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" leaveRef={guard.leaveRef} onStatus={status=>{statuses.push(status);guard.onStatus(status)}}/>}</DocumentLeaveGuard>)
+    await settle(()=>Boolean(m.port.mock.results.length)&&writing()&&contentVisible()&&statuses.at(-1)?.editing===true)
+    // Opened after the Sheet, so asked after it.
+    const gone=registerNavigationGuard(retry=>{if(agreed)return true;again=retry;return false})
+    editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'));await advance(100)
+    const opened=options.length,press=back()
+    await settle(()=>again!==undefined,600);expect(again).toBeDefined();expect(sent).toHaveLength(1);expect(press.left()).toBe(false)
+    return {press,opened,gone,lets:()=>act(()=>{agreed=true;again!()})}
+   }
+   it('lets go within the pause: leaves, asks nothing, and the Sheet had taken nothing',async()=>{
+    const h=await held()
+    try{
+     expect(frame()!.hasAttribute('inert')).toBe(true);await advance(1_000);expect(frame()!.hasAttribute('inert')).toBe(true)
+     h.lets();await settle(h.press.left,100);expect(h.press.left()).toBe(true);expect(m.confirmLeave).not.toHaveBeenCalled()
+    }finally{h.gone()}
+   })
+   it.each([0,20_000])('lets go after the Sheet opened again (its opening took %i ms more): the first key typed then is saved before leaving',async slow=>{
+    const inner=m.server;let admit=()=>{}
+    const h=await held()
+    try{
+     if(slow){const admitted=new Promise<void>(resolve=>{admit=resolve});m.server=async(input,init)=>{if(route(String(input),init.method)==='sessions')await admitted;return inner(input,init)}}
+     if(slow){
+      for(let i=0;i<slow/500;i++){await advance(500);if(frame())expect(frame()!.hasAttribute('inert')).toBe(true);expect(statuses.at(-1)?.takesKeys).toBeFalsy()}
+      admit()
+     }
+     await settle(()=>options.length>h.opened&&statuses.at(-1)?.editing===true&&writing()&&!frame()?.hasAttribute('inert'),900)
+     expect(statuses.at(-1)?.editing).toBe(true)
+     const editor=port() as unknown as {snapshot:Mock},read=editor.snapshot.getMockImplementation()!
+     editor.snapshot.mockImplementation(async()=>({...await read(),bytes:new Uint8Array([0x50,0x4b,3,4,9]),editorRevision:'doc:9'}))
+     editorTouched=["'L'!C3"];act(()=>sheet().onChanged('doc:9','doc'))
+     h.lets();expect(h.press.left()).toBe(false)
+     await settle(h.press.left,600);expect(h.press.left()).toBe(true)
+     expect(sent.at(-1)?.touched).toEqual(["'L'!C3"]);expect(m.confirmLeave).not.toHaveBeenCalled()
+    }finally{h.gone()}
+   })
   })
   it('not once it is gone',async()=>{
    const l=await leavingSheet(),opened=options.length

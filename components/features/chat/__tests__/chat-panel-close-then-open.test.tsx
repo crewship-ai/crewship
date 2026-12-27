@@ -223,6 +223,17 @@ describe("the panel is closed while a chat file waits for the document before it
     expect(waiting()).toBeNull(); expect(shown()).toEqual(["sheet_1"]); expect(instance(), "the same editor").toBe(before)
     expect(confirmLeave, "nothing was asked for a switch that is off").not.toHaveBeenCalled()
   })
+  it("the file over a Sheet that is being left says that typing is paused, and goes when the person stays, who types on in the Sheet", async () => {
+    await switching("Sheet")
+    expect(waiting()).toHaveTextContent(/^Saving changes\. Typing is paused\.$/)
+    expect(waiting(), "said at once, not only to a screen reader").not.toHaveClass("sr-only")
+    expect(screen.queryByText(/^Opening in/), "the person may keep the Sheet").toBeNull()
+    await finish({ state: "unsaved", reason: "local-only" })
+    await waitFor(() => expect(confirmLeave).toHaveBeenCalledOnce())
+    await waitFor(() => expect(waiting()).toBeNull())
+    expect(screen.queryByText("Saving changes. Typing is paused.")).toBeNull()
+    expect(shown()).toEqual(["sheet_1"]); expect(editors.typing.at(-1)).toBe("sheet_1")
+  })
   it.each([["stays", false], ["leaves", true]] as const)("the same file asked for again asks again, and opens only over a Sheet the person %s", async (_, leaves) => {
     await switching("Sheet")
     act(() => useDrawerStore.getState().setOpen(false))

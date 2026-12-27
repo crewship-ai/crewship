@@ -8,7 +8,7 @@ import { usePage } from "@/hooks/use-pages"
 import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
 import { useLongWait } from "@/components/features/artifacts-library/opening-surface"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
-import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, useLeaving, whileInSight } from "@/components/features/pages/ask-editor-to-leave"
+import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, TYPING_PAUSED, useLeaving, whileInSight } from "@/components/features/pages/ask-editor-to-leave"
 import type { NativeLeave, NativeCraftHandBack, NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { editorFrameSupported } from "@/components/features/pages/workbook-editor-host"
 import { secureAddressMissing } from "@/lib/secure-address"
@@ -273,10 +273,11 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
     : saving ? "Saving…"
     : status?.dirty ? (status.notKept ? "Not saved" : "Not saved yet")
     : status?.editing ? "Saved" : starting && !startingTooLong ? "Opening…" : "Read only"
-  const state = gone ? "Not available" : closing && opensNext ? "Opening…" : noEditor ? (unconfirmed ? "Access not confirmed" : secureAddressMissing() ? "Needs https" : "Can’t open in this browser") : realtime ? liveState : agentHolds && agentStep ? agentStep : agentPending && !agentHolds && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
+  const paused = Boolean(status?.typingPaused) && !status?.offlineText
+  const state = gone ? "Not available" : closing && opensNext ? "Opening…" : paused && !noEditor ? TYPING_PAUSED : noEditor ? (unconfirmed ? "Access not confirmed" : secureAddressMissing() ? "Needs https" : "Can’t open in this browser") : realtime ? liveState : agentHolds && agentStep ? agentStep : agentPending && !agentHolds && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
   const noCopy = status?.noCopy === true
   const hint = noCopy ? NO_COPY_HINT : realtime ? undefined : stateHint(status, state)
-  const tone = noEditor || gone ? "plain" : realtime && status?.offlineText ? "warn" : !ready || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
+  const tone = noEditor || gone ? "plain" : realtime && status?.offlineText ? "warn" : !ready || paused || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
   return <section aria-label="Sheet editor" hidden={hidden && !drawn} inert={hidden && drawn} aria-hidden={hidden && drawn || undefined} data-unseen={hidden && drawn || undefined} style={hidden && drawn ? { opacity: UNSEEN_OPACITY } : undefined} data-testid="sheet-side-panel" data-expanded={expanded} data-version={status?.ready ? status.version ?? "" : ""}
     className={cn("flex h-full min-w-0 flex-col overflow-hidden border-l bg-background", hidden && drawn && "pointer-events-none absolute inset-0")}
     onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !status?.dirty) { event.preventDefault(); event.stopPropagation(); void close() } }}>

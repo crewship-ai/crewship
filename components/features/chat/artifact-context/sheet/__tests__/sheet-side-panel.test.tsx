@@ -153,6 +153,20 @@ describe("SheetSidePanel", () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it("says that typing is paused while leaving keeps the Sheet locked, and no longer guards it", async () => {
+    const retry = vi.fn()
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} prepareLeaveRef={{ current: vi.fn(async () => true) }} realtimeChatId="chat-1" />)
+    act(() => reportStatus(status({ editing: false, typingPaused: true })))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Saving changes\. Typing is paused\.$/)
+    let left = false
+    act(() => { left = navigationAllowed(retry) })
+    expect(left).toBe(true)
+    act(() => reportStatus(status({ editing: true })))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Saved$/)
+    act(() => { left = navigationAllowed(retry) })
+    expect(left).toBe(false)
+  })
+
   // The Sheet keeps what is typed before editing has started: every way out asks the editor first.
   it.each([true, false])("before editing has started, Close, a link and another document ask the editor first (it can leave: %s)", async leaves => {
     confirmLeave.mockResolvedValue(false)

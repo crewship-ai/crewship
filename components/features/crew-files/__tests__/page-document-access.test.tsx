@@ -3,7 +3,7 @@
 import { webcrypto } from "node:crypto"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, render, screen } from "@testing-library/react"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { NativeEditorPortOptions } from "@/lib/mooring/native-editor-port"
 
 const m = vi.hoisted(() => ({ server: undefined as unknown as (input: string, init?: RequestInit) => Promise<Response>, port: vi.fn(), journal: vi.fn(), human: "human" }))
@@ -43,7 +43,7 @@ beforeEach(() => {
   m.journal.mockResolvedValue({ persist: vi.fn().mockResolvedValue(undefined), confirm: vi.fn().mockResolvedValue(undefined), recovery: vi.fn().mockResolvedValue([]), discardRecovered: vi.fn().mockResolvedValue(undefined), onRetire: vi.fn(() => () => {}), close: vi.fn().mockResolvedValue(undefined), revokeRead: vi.fn().mockResolvedValue(undefined), eraseOwnRow: vi.fn().mockResolvedValue(undefined) })
   m.port.mockImplementation((given: NativeEditorPortOptions) => {
     options.push(given); queueMicrotask(() => given.onReady?.("qualified"))
-    const holds = () => ({ bytes: encoder.encode(options.length && typed ? '{"body":["typed"]}' : '{"body":[]}'), editorRevision: typed ? "typed" : "initial", documentId: "doc" })
+    const holds = () => ({ bytes: encoder.encode(options.length && typed ? JSON.stringify({ body: [typed] }) : '{"body":[]}'), editorRevision: typed || "initial", documentId: "doc" })
     return { loaded: vi.fn(), handleWindowMessage: vi.fn(), bootstrap: vi.fn(async () => holds()), snapshot: vi.fn(async () => holds()), validate: vi.fn().mockResolvedValue(undefined), ack: vi.fn().mockResolvedValue(true), saveFailed: vi.fn(), setReadOnly: vi.fn(async (value: boolean) => value), close: vi.fn() }
   })
   m.server = async (input, init) => {
@@ -60,6 +60,7 @@ beforeEach(() => {
     if (/craft\/document\/(?!versions)/.test(url)) {
       const request = JSON.parse(String(init?.body)) as { baseVersion: string; contentHash: string; bytes: string }
       saves.push(atob(request.bytes))
+      await holdSave
       return json({ ...request, bytes: undefined, version: String(BigInt(request.baseVersion) + 1n), candidateHash: request.contentHash, durability: "node", issuedBy: "crewship", phase: "committed" })
     }
     if (url.includes("craft/document")) { bodies++; return json({ version: "1", bytes: btoa('{"body":[]}'), applicationId: "wordcraft", enginePin: "a".repeat(64), editorBundle: bundle, editorURL: `https://editor.example/b/${bundle}/index.html`, quota: { usedBytes: "1", limitBytes: "100", warning: false, retention: "all" } }) }
@@ -67,17 +68,22 @@ beforeEach(() => {
     if (application !== "wordcraft") return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true }))
     return json({})
   }
-  typed = false
+  typed = ""; holdSave = undefined
 })
-afterEach(() => { cleanup(); client.clear(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks() })
+afterEach(() => { cleanup(); closed.mockClear(); client.clear(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
-let typed = false
+let typed = ""
+/** The server is slow to answer a save. */
+let holdSave: Promise<void> | undefined
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 async function settle(ready: () => boolean, rounds = 300) { for (let i = 0; i < rounds && !ready(); i++) { await advance(20); await new Promise(resolve => realTimeout(resolve, 3)) } }
 const frame = () => document.querySelector("iframe")
 const seen = () => { const editor = frame(); return Boolean(editor && editor.style.visibility !== "hidden" && editor.style.opacity !== "0") }
-const type = () => act(() => { typed = true; options.at(-1)!.onChanged("typed", "doc") })
-const tree = () => <QueryClientProvider client={client}><ChatPageDocument pageId="p" chatId="c" workspaceId="w" agentId="a" onClose={() => {}} /></QueryClientProvider>
+const type = (text = "typed") => act(() => { typed = text; options.at(-1)!.onChanged(text, "doc") })
+const closed = vi.fn()
+/** The person takes the closing back, as when they close the panel over it. */
+let takenBack = new AbortController()
+const tree = () => <QueryClientProvider client={client}><ChatPageDocument pageId="p" chatId="c" workspaceId="w" agentId="a" onClose={closed} onLeaving={leaving => leaving ? (takenBack = new AbortController()).signal : undefined} /></QueryClientProvider>
 /** The page is asked about again, as after a reconnection, and its answer has arrived. */
 async function askedAgain(answer: number) {
   page = answer
@@ -152,4 +158,44 @@ it("keeps nothing of it for another person", async () => {
   view.rerender(tree())
   await settle(() => Boolean(screen.queryByText("This document is not available.")))
   expect(screen.queryByText("Brief")).toBeNull(); expect(frame()).toBeNull()
+})
+
+describe("a Word document in sight while it is being left", () => {
+  const PAUSED = "Saving changes. Typing is paused."
+  const says = () => screen.queryAllByTitle(PAUSED).length > 0
+  const leave = () => act(() => screen.getByRole("button", { name: "Close document" }).click())
+  let answer = () => {}
+  /** It was typed in, Close was pressed, and the server has not answered the save yet. */
+  async function leaving() {
+    await editing()
+    expect(says()).toBe(false)
+    holdSave = new Promise<void>(resolve => { answer = resolve })
+    type("first")
+    leave()
+    await settle(() => saves.length > 0)
+    expect(saves).toEqual(['{"body":["first"]}'])
+  }
+  it("says that typing is paused, and no longer once the person stays: what they type next is saved", async () => {
+    await leaving()
+    expect(frame()).toHaveAttribute("inert"); expect(says()).toBe(true)
+    act(() => takenBack.abort())
+    await settle(() => !frame()!.hasAttribute("inert"))
+    expect(frame()).not.toHaveAttribute("inert"); expect(says()).toBe(false)
+    expect(closed).not.toHaveBeenCalled()
+    type("first, second")
+    holdSave = undefined
+    await act(async () => answer())
+    await settle(() => saves.length > 1); await advance(2_000)
+    expect(saves).toEqual(['{"body":["first"]}', '{"body":["first, second"]}'])
+    expect(says()).toBe(false); expect(options, "the same editor").toHaveLength(1)
+  })
+  it("stops saying it when it could be left and stays on screen all the same", async () => {
+    await leaving()
+    expect(says()).toBe(true)
+    await act(async () => answer())
+    await settle(() => closed.mock.calls.length > 0)
+    expect(closed).toHaveBeenCalledOnce(); expect(says(), "until then it is locked").toBe(true)
+    await advance(2_500)
+    expect(says()).toBe(false)
+  })
 })
