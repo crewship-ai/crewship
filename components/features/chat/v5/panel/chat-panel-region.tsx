@@ -166,6 +166,7 @@ function Region({ sessionId, agentId, agentName, crewName, executionProfile, wor
       restoring.current = null
     }
     const state = useDrawerStore.getState()
+    if (!state.open && openDocument?.uncovered) return
     if (!state.open) state.setOpen(true)
     if (toV5Tab(state.activeTab) !== "artifacts" && toV5Tab(state.activeTab) !== "files") state.setActiveTab("artifacts")
   }, [sessionKey, docId]) // eslint-disable-line react-hooks/exhaustive-deps -- evaluate layout on delivery, never reopen on resize

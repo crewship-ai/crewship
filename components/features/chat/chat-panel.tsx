@@ -1804,7 +1804,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const scopeNow = useRef(artifactScope)
   scopeNow.current = artifactScope
   // Another Sheet waits for the changed one it replaces. One at a time: the last one opened is what `show` opens.
-  const sheetSwitch = useRef<{ from: string; prepare: NativeLeave<boolean> | null; top: typeof v5AttachmentShown; show: () => void; dropped: AbortController; end?: Promise<"close" | "superseded"> } | null>(null)
+  const sheetSwitch = useRef<{ from: string; prepare: NativeLeave<boolean> | null; top: typeof v5AttachmentShown; show: () => void; dropped: AbortController; panelClosed?: boolean; end?: Promise<"close" | "superseded"> } | null>(null)
   /** The person stays with the Sheet that was to be replaced: its editor is told, so it can be typed in again. */
   const dropSheetSwitch = useCallback(() => { const waiting = sheetSwitch.current; sheetSwitch.current = null; waiting?.dropped.abort() }, [])
   // Something else was opened over it meanwhile, or closed: that came last, and this Sheet stays under it.
@@ -1862,12 +1862,14 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       // Keep the attachment in place until the previous editor has finished.
       // A newer document owns its own Close, even if this save finishes later.
       const current = () => sheetSwitch.current === mine && currentTop.current === top && sheetCurrent.current === from && prepareSheetLeave.current === prepare
+      // Nothing newer took its place when the person closed the panel: what waited goes, or it would cover this Sheet for good.
+      const over = () => mine.panelClosed ? "close" as const : "superseded" as const
       mine.end = (async () => {
         // A save that never ends keeps nobody in: they are asked, and go on typing when they stay.
         const answer = prepare ? await askEditorToLeave(prepare, () => sheetStatusNow.current, saved => !saved, prepare, mine.dropped.signal) : undefined
-        if (!current()) return "superseded" as const
+        if (!current()) return over()
         const leave = answer === true || answer === "kept" || await confirmLeaveUnsavedSheet("Sheet", saveUnknown(prepare, answer, sheetStatusNow.current))
-        if (!current()) return "superseded" as const
+        if (!current()) return over()
         if (leave) mine.show()
         else keepTyping(prepare?.focusEditor)
         return "close" as const
@@ -1883,7 +1885,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const openSheetNow = useRef(openSheet)
   openSheetNow.current = openSheet
   // What waits does not open a panel that the person closed meanwhile.
-  useEffect(() => { if (design === "v5" && !drawerOpen) { dropSheetSwitch(); queueSheet(null); cancelTopNext() } }, [design, drawerOpen, dropSheetSwitch, queueSheet, cancelTopNext])
+  const [uncovered, setUncovered] = useState<number | null>(null)
+  useEffect(() => {
+    if (design !== "v5" || drawerOpen) return
+    // The Sheet that was to be replaced comes back in sight, in a panel that stays closed.
+    if (sheetSwitch.current) { sheetSwitch.current.panelClosed = true; setUncovered(sheetOpening.current) }
+    dropSheetSwitch(); queueSheet(null); cancelTopNext()
+  }, [design, drawerOpen, dropSheetSwitch, queueSheet, cancelTopNext])
   const sheetPanelClosing = (closing: boolean) => {
     if (closing) { sheetClosing.current = sheetTarget?.opening ?? null; return }
     // The person stayed: this Sheet stays, and nothing opens in its place when it closes later.
@@ -2593,6 +2601,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     id: v5AttachmentShown ? `attachment:${v5AttachmentShown.path}` : projectTarget ? "project" : linkedTarget ? `linked:${linked?.activation}` : documentTarget ? `document:${documentPreview?.activation}` : sheetShown && sheetTarget ? `sheet:${sheetTarget.pageId}` : artifactOpen ? "artifact" : "kept",
     title: v5AttachmentShown ? v5AttachmentShown.name : projectTarget ? "Artifact viewer" : sheetShown ? "Sheet panel" : viewerOpen ? "Saved document panel" : "Artifact",
     visible: v5DocumentVisible,
+    uncovered: !v5AttachmentShown && sheetShown && sheetTarget !== null && sheetTarget.opening === uncovered,
     maximized: v5AttachmentShown ? topExpanded : viewerOpen ? documentExpanded : artifactFocus,
     // Hidden on a phone, the document gives no room back to the thread, so it comes back as large as it was.
     onMaximizedChange: v5AttachmentShown ? (isPhone ? undefined : setTopExpanded) : viewerOpen ? setDocumentExpanded : (value: boolean) => useArtifactStore.getState().setFocus(value),

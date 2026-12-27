@@ -32,6 +32,8 @@ export interface V5PanelDocument {
   content: ReactNode
   /** False keeps the host mounted but shows the tab (a Sheet kept alive behind nothing). Default true. */
   visible?: boolean
+  /** Nobody opened it now: what covered it went as the person closed the panel. It does not open the panel again. */
+  uncovered?: boolean
   /** P5: the document takes the whole width. */
   maximized?: boolean
   onMaximizedChange?: (maximized: boolean) => void

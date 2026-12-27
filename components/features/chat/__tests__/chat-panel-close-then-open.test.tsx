@@ -38,7 +38,9 @@ vi.mock("../v5/v5-chat-panel-surface", async () => {
     </>}{rightPanel}</>
   } }
 })
-vi.mock("../v5/panel/chat-panel-region", () => ({ V5ChatPanelRegion: ({ openDocument }: { openDocument?: { content?: ReactNode } | null }) => <div data-v5-document-host="">{openDocument?.content}</div> }))
+// The real region, which opens the panel for a document that comes; only the panel it draws is a stand-in.
+vi.mock("../v5/panel/v5-right-panel", () => ({ V5RightPanel: ({ openDocument }: { openDocument?: { content?: ReactNode } | null }) => <div data-v5-document-host="">{openDocument?.content}</div> }))
+vi.mock("../v5/panel/use-panel-layout", () => ({ useV5PanelLayout: () => "desktop" }))
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ gridcraftWorkbook: true, wordcraftNative: true }) }))
 vi.mock("@/lib/crew-files/chat-document", async original => ({ ...await original<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: async () => ({ pageId: "sheet_3" }) }))
 vi.mock("@/components/features/crew-files/readable-document", () => ({ hasReadableView: () => false }))
@@ -178,4 +180,67 @@ it.each([["Sheet", "after"], ["Word", "before"]])("opens the Sheet once when ano
     expect(editors.leaves.map(leave => leave.page), "saved once").toEqual([PAGES[first]])
     expect(confirmLeave).not.toHaveBeenCalled()
   } finally { unregister() }
+})
+
+describe("the panel is closed while a chat file waits for the document before it", () => {
+  const open = () => useDrawerStore.getState().open
+  const waiting = () => screen.queryByTestId("chat-attachment-opening")
+  async function switching(first: string) {
+    render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+    await screen.findByText(`Open ${first}`)
+    press(first)
+    await waitFor(() => expect(shown()).toEqual([PAGES[first]]))
+    await settle()
+    press("chat Sheet")
+    await waitFor(() => expect(editors.leaves).toHaveLength(1))
+    await settle()
+  }
+  it.each([["saved", { state: "released" }], ["refused", { state: "unsaved", reason: "local-only" }]] as const)("the Sheet before it is back in sight, also once its save ends (%s)", async (_, late) => {
+    await switching("Sheet")
+    expect(waiting(), "the file waits over the Sheet").not.toBeNull()
+    const before = instance(), thread = screen.getByText("Open Word")
+    act(() => { useDrawerStore.getState().setOpen(false); thread.focus() })
+    await settle()
+    expect(waiting(), "nothing is left that covers the Sheet").toBeNull()
+    expect(shown()).toEqual(["sheet_1"])
+    expect(open(), "the panel stays closed").toBe(false)
+    expect(document.activeElement, "the keyboard stays in the chat").toBe(thread)
+    await finish(late)
+    expect(open()).toBe(false)
+    act(() => useDrawerStore.getState().setOpen(true))
+    await settle()
+    expect(waiting()).toBeNull(); expect(shown()).toEqual(["sheet_1"]); expect(instance(), "the same editor").toBe(before)
+    expect(confirmLeave, "nothing was asked for a switch that is off").not.toHaveBeenCalled()
+  })
+  it.each([["stays", false], ["leaves", true]] as const)("the same file asked for again asks again, and opens only over a Sheet the person %s", async (_, leaves) => {
+    await switching("Sheet")
+    act(() => useDrawerStore.getState().setOpen(false))
+    await finish({ state: "unsaved", reason: "local-only" })
+    confirmLeave.mockResolvedValue(leaves)
+    press("chat Sheet")
+    await waitFor(() => expect(editors.leaves).toHaveLength(2))
+    expect(open()).toBe(true); expect(shown(), "never over the unsaved Sheet without an answer").toEqual(["sheet_1"])
+    await act(async () => editors.leaves[1].finish({ state: "unsaved", reason: "local-only" }))
+    await waitFor(() => expect(confirmLeave).toHaveBeenCalledOnce())
+    await waitFor(() => expect(shown()).toEqual([leaves ? "sheet_3" : "sheet_1"]))
+    expect(waiting()).toBeNull()
+  })
+  it.each([["saved", { state: "released" }, []], ["refused", { state: "unsaved", reason: "local-only" }, ["word_1"]]] as const)("a Word document before it is never covered and the file does not open (%s)", async (_, late, left) => {
+    await switching("Word")
+    act(() => useDrawerStore.getState().setOpen(false))
+    await settle()
+    expect(waiting()).toBeNull(); expect(screen.queryByText("Opening…")).toBeNull(); expect(shown()).toEqual(["word_1"])
+    await finish(late)
+    expect(waiting()).toBeNull(); expect(screen.queryByText("Opening…")).toBeNull(); expect(shown()).toEqual(left)
+  })
+  it.each([["saved", { state: "released" }, []], ["refused", { state: "unsaved", reason: "local-only" }, ["sheet_1"]]] as const)("a file that waits for a Sheet already closing leaves nothing behind (%s)", async (_, late, left) => {
+    await closing("Sheet")
+    press("chat Sheet")
+    await settle()
+    act(() => useDrawerStore.getState().setOpen(false))
+    await settle()
+    expect(waiting()).toBeNull(); expect(screen.queryByText("Opening…")).toBeNull(); expect(shown()).toEqual(["sheet_1"]); expect(open()).toBe(false)
+    await finish(late)
+    expect(waiting()).toBeNull(); expect(shown(), "the file does not open by itself").toEqual(left)
+  })
 })
