@@ -1885,12 +1885,22 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const openSheetNow = useRef(openSheet)
   openSheetNow.current = openSheet
   // What waits does not open a panel that the person closed meanwhile.
-  const [uncovered, setUncovered] = useState<number | null>(null)
+  const [uncovered, setUncovered] = useState<string | null>(null)
+  /** A chat file whose Sheet is still being looked up lies on top, over what `underTop` names. */
+  const topLooking = useRef<boolean>(null)
+  const underTop = useRef<string | null>(null)
+  const closeTopNow = useRef(topDocumentClosed)
+  closeTopNow.current = topDocumentClosed
+  // Only as the panel closes: a file opened again on return to the chat may be looked up in a panel closed all along.
   useEffect(() => {
-    if (design !== "v5" || drawerOpen) return
-    // The Sheet that was to be replaced comes back in sight, in a panel that stays closed.
-    if (sheetSwitch.current) { sheetSwitch.current.panelClosed = true; setUncovered(sheetOpening.current) }
+    if (design !== "v5") return
+    if (drawerOpen) { setUncovered(null); return }
+    // What was to be replaced comes back in sight, in a panel that stays closed.
+    if (sheetSwitch.current || topLooking.current) setUncovered(underTop.current)
+    if (sheetSwitch.current) sheetSwitch.current.panelClosed = true
     dropSheetSwitch(); queueSheet(null); cancelTopNext()
+    // Found later, the file would ask about the Sheet under it, or open the panel again.
+    if (topLooking.current) closeTopNow.current()
   }, [design, drawerOpen, dropSheetSwitch, queueSheet, cancelTopNext])
   const sheetPanelClosing = (closing: boolean) => {
     if (closing) { sheetClosing.current = sheetTarget?.opening ?? null; return }
@@ -2597,11 +2607,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }
   const [topExpanded, setTopExpanded] = useDocumentExpanded(topDocument, isPhone)
   const v5DocumentVisible = !!v5AttachmentShown || viewerOpen || (executionProfile === "trusted" && artifactOpen)
+  const underTopId = projectTarget ? "project" : linkedTarget ? `linked:${linked?.activation}` : documentTarget ? `document:${documentPreview?.activation}` : sheetShown && sheetTarget ? `sheet:${sheetTarget.pageId}` : artifactOpen ? "artifact" : "kept"
+  underTop.current = underTopId
   const v5Document: V5PanelDocument | null = design === "v5" && executionProfile === "trusted" && (v5DocumentVisible || v5SheetPanel) ? {
-    id: v5AttachmentShown ? `attachment:${v5AttachmentShown.path}` : projectTarget ? "project" : linkedTarget ? `linked:${linked?.activation}` : documentTarget ? `document:${documentPreview?.activation}` : sheetShown && sheetTarget ? `sheet:${sheetTarget.pageId}` : artifactOpen ? "artifact" : "kept",
+    id: v5AttachmentShown ? `attachment:${v5AttachmentShown.path}` : underTopId,
     title: v5AttachmentShown ? v5AttachmentShown.name : projectTarget ? "Artifact viewer" : sheetShown ? "Sheet panel" : viewerOpen ? "Saved document panel" : "Artifact",
     visible: v5DocumentVisible,
-    uncovered: !v5AttachmentShown && sheetShown && sheetTarget !== null && sheetTarget.opening === uncovered,
+    uncovered: !v5AttachmentShown && underTopId === uncovered,
     maximized: v5AttachmentShown ? topExpanded : viewerOpen ? documentExpanded : artifactFocus,
     // Hidden on a phone, the document gives no room back to the thread, so it comes back as large as it was.
     onMaximizedChange: v5AttachmentShown ? (isPhone ? undefined : setTopExpanded) : viewerOpen ? setDocumentExpanded : (value: boolean) => useArtifactStore.getState().setFocus(value),
@@ -2612,7 +2624,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       : sheetShown && sheetTarget ? { kind: "sheet", pageId: sheetTarget.pageId } : undefined,
     content: <>
       {/* V15: the attachment lies on top; the viewers under it stay mounted in place (P14). */}
-      {v5AttachmentShown && <DocumentCloser.Provider value={requestTopClose}><V5TopDocument target={v5AttachmentShown} workspaceId={workspaceId} agentId={agentId} requestCloseRef={requestTopClose} onClose={closeTopDocument} onHandedOver={topDocumentClosed} onStayed={showStayed}
+      {v5AttachmentShown && <DocumentCloser.Provider value={requestTopClose}><V5TopDocument target={v5AttachmentShown} workspaceId={workspaceId} agentId={agentId} requestCloseRef={requestTopClose} lookingRef={topLooking} onClose={closeTopDocument} onHandedOver={topDocumentClosed} onStayed={showStayed}
         opening={topOpening} onLeaving={topLeaving} opensNext={topOpensNext} onCancelNext={cancelTopNext}
         expanded={topExpanded} onExpandedChange={setTopExpanded} /></DocumentCloser.Provider>}
       <div className={v5AttachmentShown || sheetShown || !(viewerOpen || artifactOpen) ? "hidden" : "flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1"}>

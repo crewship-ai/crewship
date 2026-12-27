@@ -57,6 +57,8 @@ type CloseRequest = {
 }
 
 type Props = CloseRequest & {
+  /** True while a workbook for the Sheet panel is still being looked up: nothing of it is open yet. */
+  lookingRef?: Ref<boolean>
   att: ChatAttachment
   workspaceId: string
   agentId: string
@@ -98,7 +100,7 @@ const NOWHERE_ELSE = "Not saved, and this browser has no copy of your last chang
  * turned on; its line says that editing is what is off. The rest have no
  * Craft application.
  */
-export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHandedOver = onClose, onStayed, onLeaving, opensNext, onCancelNext, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
+export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHandedOver = onClose, lookingRef, onStayed, onLeaving, opensNext, onCancelNext, requestCloseRef, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
   const app = chatCraftApp(att.filename)
   const availability = useDocumentsAvailability(workspaceId)
   // Without the frame the Word and Sheet editors run in, nothing is opened: the preview and the download come at once.
@@ -124,6 +126,8 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
   // The panel may become available only later (a wider window, the right to write came back). By then the workbook
   // has an editor here, maybe with unsaved work: it goes over only once that editor has finished (`onPanelReady`).
   const target = sheetPanelFor(panel, app, att.chatId, current?.pageId)
+  const lookingForPanel = !current && ready !== false && !noEditor && app?.id === "gridcraft" && Boolean(panel?.openFile) && panel?.realtimeFiles === true && panel.chatId === att.chatId
+  useImperativeHandle(lookingRef, () => lookingForPanel, [lookingForPanel])
   const [here, setHere] = useState<string | null>(null)
   const openHere = Boolean(current?.pageId) && (!target || here === key)
   const handTo = openHere ? null : target
