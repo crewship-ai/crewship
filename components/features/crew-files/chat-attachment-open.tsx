@@ -297,30 +297,30 @@ function ChatCraftDocument({ att, name, called = att?.filename, onOpened, chatId
     return shortFileName(called) ? { leaves: called } : undefined
   }
   // Without a name to say, the document stays in sight for as long as it is asked about.
-  const asked = useRef<AbortSignal | null>(null)
+  const asked = useRef(new Set<AbortSignal>())
   const reveal = useRef(onReveal)
   reveal.current = onReveal
-  useEffect(() => { if (unseen && asked.current && !asked.current.aborted && !shortFileName(called)) reveal.current?.() }, [unseen, called])
+  useEffect(() => { if (unseen && !shortFileName(called) && Array.from(asked.current).some(question => !question.aborted)) reveal.current?.() }, [unseen, called])
   // A question about this document never outlives it.
   const gone = useRef<AbortController | null>(null)
   useEffect(() => { const here = gone.current = new AbortController(); return () => here.abort() }, [])
   /**
    * The one way to ask here. The question belongs to the closing it is asked for (`room`) and to this document, and is
-   * withdrawn with either: null then, whatever is answered late.
+   * withdrawn with either: null then, whatever is answered late. `away`: for a link or Back, which returns to no Sheet.
    */
-  const askToLeave = async (unknown: boolean, room?: AbortSignal): Promise<boolean | null> => {
+  const askToLeave = async (unknown: boolean, room?: AbortSignal, away = false): Promise<boolean | null> => {
     const ends = [gone.current?.signal, room].filter(signal => signal !== undefined)
     if (ends.some(signal => signal.aborted)) return null
     const question = new AbortController(), end = () => question.abort()
     for (const signal of ends) signal.addEventListener("abort", end)
     try {
       const shown = beforeAsking()
-      asked.current = question.signal
-      const names = toSheet?.() ? { leaves: called, returning: app.id === "gridcraft" ? "To return to the other Sheet, close this one first." : `To return to the Sheet, close this ${app.id === "wordcraft" ? "Word " : ""}document first.` } : shown
+      asked.current.add(question.signal)
+      const names = !away && toSheet?.() ? { leaves: called, returning: app.id === "gridcraft" ? "To return to the other Sheet, close this one first." : `To return to the Sheet, close this ${app.id === "wordcraft" ? "Word " : ""}document first.` } : shown
       const leaves = await confirmLeaveUnsavedSheet(what, unknown, question.signal, names).catch(() => false)
       return question.signal.aborted ? null : leaves
     } finally {
-      if (asked.current === question.signal) asked.current = null
+      asked.current.delete(question.signal)
       for (const signal of ends) signal.removeEventListener("abort", end)
     }
   }
@@ -494,7 +494,7 @@ function ChatCraftDocument({ att, name, called = att?.filename, onOpened, chatId
       {/* Under the cover nothing of the editor is seen, so the keyboard and a screen reader don't reach it either. */}
       {!(pageId && reading) && <div inert={covering} aria-hidden={covering || undefined} data-testid="chat-attachment-editor" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
         {pageId
-          ? <ArtifactNativeEditor key={opening} workspaceId={workspaceId} pageId={pageId} fileName={att && isCraftFileApp(app.id) ? att.filename : undefined} fallback={null} onStatus={setStatus} leaveRef={leaveRef} onStayed={onStayed} onAsk={beforeAsking}
+          ? <ArtifactNativeEditor key={opening} workspaceId={workspaceId} pageId={pageId} fileName={att && isCraftFileApp(app.id) ? att.filename : undefined} fallback={null} onStatus={setStatus} leaveRef={leaveRef} onStayed={onStayed} onAsk={unconfirmed => askToLeave(unconfirmed, undefined, true)}
               onAvailability={cover.onAvailability}
               onSaved={version => { if (version !== "1") setSavedHere(true); cover.onSaved(version); if (att) announceChatAttachments(chatId) }} />
           : <OpeningLabel label={app.label} className="p-4 text-sm text-muted-foreground" />}

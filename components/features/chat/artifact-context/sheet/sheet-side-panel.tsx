@@ -8,7 +8,7 @@ import { usePage } from "@/hooks/use-pages"
 import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
 import { useLongWait } from "@/components/features/artifacts-library/opening-surface"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
-import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, TYPING_PAUSED, useLeaving, whileInSight } from "@/components/features/pages/ask-editor-to-leave"
+import { ACCESS_REMOVED, askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, TYPING_PAUSED, useLeaving, whileInSight } from "@/components/features/pages/ask-editor-to-leave"
 import type { NativeLeave, NativeCraftHandBack, NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { editorFrameSupported } from "@/components/features/pages/workbook-editor-host"
 import { secureAddressMissing } from "@/lib/secure-address"
@@ -274,10 +274,12 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
     : status?.dirty ? (status.notKept ? "Not saved" : "Not saved yet")
     : status?.editing ? "Saved" : starting && !startingTooLong ? "Opening…" : "Read only"
   const paused = Boolean(status?.typingPaused) && !status?.offlineText
-  const state = gone ? "Not available" : closing && opensNext ? "Opening…" : paused && !noEditor ? TYPING_PAUSED : noEditor ? (unconfirmed ? "Access not confirmed" : secureAddressMissing() ? "Needs https" : "Can’t open in this browser") : realtime ? liveState : agentHolds && agentStep ? agentStep : agentPending && !agentHolds && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
+  // Proven by the editor, which says so in the place of the Sheet: it is not opening any more, nor only disconnected.
+  const removed = Boolean(status?.accessRemoved) && !gone && !noEditor
+  const state = gone ? "Not available" : removed ? ACCESS_REMOVED : closing && opensNext ? "Opening…" : paused && !noEditor ? TYPING_PAUSED : noEditor ? (unconfirmed ? "Access not confirmed" : secureAddressMissing() ? "Needs https" : "Can’t open in this browser") : realtime ? liveState : agentHolds && agentStep ? agentStep : agentPending && !agentHolds && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
   const noCopy = status?.noCopy === true
-  const hint = noCopy ? NO_COPY_HINT : realtime ? undefined : stateHint(status, state)
-  const tone = noEditor || gone ? "plain" : realtime && status?.offlineText ? "warn" : !ready || paused || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
+  const hint = removed ? undefined : noCopy ? NO_COPY_HINT : realtime ? undefined : stateHint(status, state)
+  const tone = noEditor || gone ? "plain" : removed ? "warn" : realtime && status?.offlineText ? "warn" : !ready || paused || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
   return <section aria-label="Sheet editor" hidden={hidden && !drawn} inert={hidden && drawn} aria-hidden={hidden && drawn || undefined} data-unseen={hidden && drawn || undefined} style={hidden && drawn ? { opacity: UNSEEN_OPACITY } : undefined} data-testid="sheet-side-panel" data-expanded={expanded} data-version={status?.ready ? status.version ?? "" : ""}
     className={cn("flex h-full min-w-0 flex-col overflow-hidden border-l bg-background", hidden && drawn && "pointer-events-none absolute inset-0")}
     onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !status?.dirty) { event.preventDefault(); event.stopPropagation(); void close() } }}>
@@ -289,7 +291,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
         <SheetIcon size="sm" />
         <h2 ref={headingRef} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold outline-none">{title}</h2>
         {(() => {
-          const badge = <span role="status" data-testid="sheet-panel-state" data-editing={Boolean(status?.editing)} data-dirty={Boolean(status?.dirty)} data-holds-work={mayHoldWork(status)} data-version={status?.version} data-tone={tone} data-quiet={!noEditor && !gone && !ready && !longOpening && !status?.dirty} title={hint ? undefined : state} tabIndex={hint ? 0 : undefined}
+          const badge = <span role="status" data-testid="sheet-panel-state" data-editing={Boolean(status?.editing)} data-dirty={Boolean(status?.dirty)} data-holds-work={mayHoldWork(status)} data-version={status?.version} data-tone={tone} data-quiet={!noEditor && !gone && !removed && !ready && !longOpening && !status?.dirty} title={hint ? undefined : state} tabIndex={hint ? 0 : undefined}
             className="min-w-0 max-w-[50%] shrink truncate rounded-full border px-2 py-0.5 text-xs text-muted-foreground data-[quiet=true]:invisible data-[tone=warn]:border-warn/50 data-[tone=warn]:text-foreground">{state}</span>
           return hint ? <HintTooltip hint={hint}>{badge}</HintTooltip> : badge
         })()}
@@ -309,7 +311,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
       <div ref={setBar} data-testid="sheet-panel-bar" className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden" />
     </header>
     {/* Always there and always the same height: only its look changes while something is in progress. */}
-    <div aria-hidden data-testid="sheet-panel-progress" data-active={!ready && !noEditor && !gone || saving || agentHolds || Boolean(agentPending) || realtime && agentRunning}
+    <div aria-hidden data-testid="sheet-panel-progress" data-active={!ready && !noEditor && !gone && !removed || saving || agentHolds || Boolean(agentPending) || realtime && agentRunning}
       className="h-0.5 shrink-0 overflow-hidden bg-transparent data-[active=true]:bg-primary/15">
       <div className="h-full w-full bg-primary opacity-0 transition-opacity [[data-active=true]>&]:opacity-60 motion-safe:[[data-active=true]>&]:animate-pulse" />
     </div>

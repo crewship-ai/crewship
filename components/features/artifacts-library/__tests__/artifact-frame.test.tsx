@@ -291,6 +291,8 @@ describe("craftFrameStatus", () => {
   })
   it("calls work typed beside a recovered draft unsaved", () => {
     expect(craftFrameStatus({ ...base, recoveredDrafts: 1, dirty: true })?.label).toBe("Unsaved changes")
+    // Before the connection, which is closed as well then.
+    expect(craftFrameStatus({ ...base, ready: false, offlineText: "Not connected", accessRemoved: true })).toMatchObject({ key: "error", label: "Access removed" })
   })
   it("follows the person's work while a proposal arrives, and shows the proposal once the work is saved", () => {
     const chip = (over: Partial<CraftHostState>) => { const status = craftFrameStatus({ ...base, ...over })!; return statusInfo(status).label }

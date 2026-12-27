@@ -21,6 +21,8 @@ const NOTICE = { reading: "Checking for unsaved changes…", saving: "Saving you
 export const KEPT_MS = 100
 /** Said wherever a document that is being left is still in sight, or something covers it, and takes no typing. */
 export const TYPING_PAUSED = "Saving changes. Typing is paused."
+/** The state of a document that this person may no longer read, as every screen says it. */
+export const ACCESS_REMOVED = "Access removed"
 const STEP_MS = 20
 /** Longer than the question takes to fade out: until then it takes the focus back. */
 const KEEPS_MS = 500

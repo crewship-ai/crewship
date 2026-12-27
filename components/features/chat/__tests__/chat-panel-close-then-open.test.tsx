@@ -17,6 +17,9 @@ const chat = vi.hoisted(() => ({
 vi.mock("@/hooks/use-chat", () => ({ useChat: () => chat }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "user-1" } } }), useSession: () => ({ data: { user: { id: "user-1" } } }) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-test", loading: false }) }))
+/** Where a link goes once the person agreed to leave. */
+const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn(), back: vi.fn(), forward: vi.fn(), refresh: vi.fn() }))
+vi.mock("next/navigation", () => ({ useRouter: () => router, useSearchParams: () => new URLSearchParams(), usePathname: () => "/" }))
 /** What the Sheets are called; one that is missing has no name. */
 const names = vi.hoisted(() => ({ of: {} as Record<string, string | undefined> }))
 vi.mock("@/hooks/use-pages", async original => ({ ...await original<typeof import("@/hooks/use-pages")>(), usePage: (_ws: string, slug: string) => ({
@@ -59,7 +62,7 @@ vi.mock("@/components/features/artifacts-library/native-editor", async () => {
   const { useEffect, useRef, useState } = await import("react")
   const { DocumentLeaveGuard } = await import("@/components/features/pages/document-leave-guard")
   type Ref = { current: unknown }
-  type Props = { pageId: string; leaveRef?: Ref; prepareLeaveRef?: Ref; onStatus?: (status: unknown) => void; onStayed?: () => void; onAsk?: () => { leaves?: string } | undefined }
+  type Props = { pageId: string; leaveRef?: Ref; prepareLeaveRef?: Ref; onStatus?: (status: unknown) => void; onStayed?: () => void; onAsk?: (unconfirmed: boolean) => Promise<boolean | null> }
   function Editor({ pageId, leaveRef, prepareLeaveRef, onStatus }: Props) {
     const [instance] = useState(() => ++editors.made), pending = useRef<Promise<Outcome> | null>(null), phase = useRef("saved")
     useEffect(() => {
@@ -437,6 +440,61 @@ describe("the panel is closed while a chat file waits for the document before it
       await finish(refused)
       expect(confirmLeave).toHaveBeenCalledOnce(); expect(inSight).toBe(true)
       expect(confirmLeave.mock.calls[0][3]).toMatchObject({ leaves: name === "Word" ? "Brief" : "Budget 2026" })
+    })
+  })
+  // The way out is a link or Back, so the question comes from the document's leave guard, not from its Close.
+  describe.each([["a link", "link"], ["Back", "history"]] as const)("leaving by %s, and the panel is closed only once the question is open", (_, way) => {
+    const start = window.location.href
+    let back: ReturnType<typeof vi.spyOn>
+    beforeEach(() => { router.push.mockClear(); back = vi.spyOn(window.history, "back").mockImplementation(() => {}) })
+    afterEach(() => { back.mockRestore(); window.history.replaceState(null, "", start); document.getElementById("way-out")?.remove() })
+    const leave = () => act(() => {
+      if (way === "history") { window.history.pushState(null, "", "/elsewhere"); window.dispatchEvent(new PopStateEvent("popstate")); return }
+      const link = Object.assign(document.createElement("a"), { href: "/elsewhere", id: "way-out" })
+      document.body.append(link); link.click()
+    })
+    const left = () => way === "link" ? router.push.mock.calls.length : back.mock.calls.length
+    it.each([
+      ["Word", undefined, "Leave this document?", "Leave without saving", 1], ["Word", undefined, "Leave this document?", "Keep editing", 0],
+      ["Word", "Brief", "Leave “Brief”?", "Keep editing", 0],
+      ["Sheet", undefined, "Leave this Sheet?", "Leave without saving", 1], ["Sheet", undefined, "Leave this Sheet?", "Keep editing", 0],
+    ] as const)("%s called %s: %s, %s", async (which, name, title, answer, times) => {
+      const real = await vi.importActual<typeof import("../artifact-context/sheet/confirm-unsaved-sheet")>("../artifact-context/sheet/confirm-unsaved-sheet")
+      confirmLeave.mockImplementation(real.confirmLeaveUnsavedSheet)
+      names.of = { sheet_1: undefined, [PAGES[which]]: name }
+      render(<ConfirmHost />)
+      render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+      await screen.findByText(`Open ${which}`)
+      press(which)
+      await waitFor(() => expect(shown()).toEqual([PAGES[which]])); await settle()
+      leave()
+      await waitFor(() => expect(editors.leaves).toHaveLength(1))
+      expect(left(), "it waits for the save").toBe(0)
+      await finish(refused)
+      expect(await screen.findByRole("alertdialog", { name: title })).toBeTruthy(); expect(open()).toBe(true)
+      close(); await settle()
+      expect(screen.getByRole("alertdialog", { name: title }), "the same question").toBeTruthy()
+      expect(open(), "without a name it comes back in sight").toBe(!name); expect(shown()).toEqual([PAGES[which]])
+      fireEvent.click(screen.getByRole("button", { name: answer })); await settle()
+      expect(left()).toBe(times); expect(confirmLeave).toHaveBeenCalledOnce()
+      if (!times) { expect(open(), "the person keeps it, in sight").toBe(true); expect(shown()).toEqual([PAGES[which]]) }
+    })
+    it("a question withdrawn with its document leaves nowhere, whatever is answered late", async () => {
+      let say!: (leaves: boolean) => void
+      confirmLeave.mockReturnValue(new Promise<boolean>(resolve => { say = resolve }))
+      render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+      await screen.findByText("Open Word")
+      press("Word"); await waitFor(() => expect(shown()).toEqual(["word_1"])); await settle()
+      leave()
+      await waitFor(() => expect(editors.leaves).toHaveLength(1))
+      await finish(refused)
+      await waitFor(() => expect(confirmLeave).toHaveBeenCalledOnce())
+      const signal = confirmLeave.mock.calls[0][2] as AbortSignal
+      expect(signal.aborted).toBe(false)
+      cleanup()
+      expect(signal.aborted).toBe(true)
+      await act(async () => say(true)); await settle()
+      expect(left()).toBe(0)
     })
   })
   describe("a Word document whose save takes too long", () => {

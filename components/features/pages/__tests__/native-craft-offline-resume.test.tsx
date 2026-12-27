@@ -174,6 +174,14 @@ beforeEach(()=>{
 afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();delete (window.navigator as {onLine?:boolean}).onLine})
 
 describe('after a reload, in View only',()=>{
+ it('does not take a copy kept from earlier for the latest changes when reading is taken away',async()=>{
+  leaseNow=vacant;m.peek.mockResolvedValue([kept()])
+  show();await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore my changes'})))
+  await act(async()=>server.push('session_retired',{delivery:'stopped',draft:'purge',reason:'authority_changed'}))
+  await settle(()=>Boolean(screen.queryByText('You no longer have access to this document.')))
+  expect(screen.getByText('You no longer have access to this document.')).toBeInTheDocument()
+  expect(screen.queryByText(/latest changes/)).toBeNull();expect(screen.queryByRole('button',{name:'Restore my changes'})).toBeNull()
+ })
  describe('a kept copy after Edit',()=>{
   const restoreButton=()=>screen.queryByRole('button',{name:'Restore my changes'}),hint=()=>document.body.textContent!.includes('To restore this copy, stop editing first.')
   async function editing(){

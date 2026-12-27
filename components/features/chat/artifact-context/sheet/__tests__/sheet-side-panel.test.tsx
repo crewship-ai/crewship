@@ -256,6 +256,18 @@ describe("SheetSidePanel", () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it("says that access was removed, neither opening nor only disconnected, and closes without a question", async () => {
+    const { onClose } = renderPanel()
+    act(() => reportStatus(status({ ready: false, editing: false, accessRemoved: true })))
+    const state = screen.getByTestId("sheet-panel-state")
+    expect(state).toHaveTextContent(/^Access removed$/); expect(state).toHaveAttribute("data-quiet", "false")
+    expect(screen.getByTestId("sheet-panel-progress")).toHaveAttribute("data-active", "false")
+    act(() => { vi.advanceTimersByTime(6000) })
+    expect(state).toHaveTextContent(/^Access removed$/)
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close Sheet" })) })
+    expect(confirmLeave).not.toHaveBeenCalled(); expect(onClose).toHaveBeenCalled()
+  })
+
   it("says it is opening for five seconds, then that it calculates the workbook, and stops once it is ready", () => {
     renderPanel()
     expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent("Opening the Sheet…")

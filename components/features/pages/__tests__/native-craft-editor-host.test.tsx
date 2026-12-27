@@ -9,7 +9,7 @@ vi.mock("@/lib/wordcraft-keyboard-builds",()=>({takesKeyboard:(bundle?:string)=>
 import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
 import {NativeSaveError,type NativeRefusedPart,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
 import {observeServer} from "@/lib/server-back"
-import {INPUT_SETTLE_MS,NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,refusedRetryText,type NativeCraftHandBack,type NativeCraftHostStatus,type NativeLeave,type NativeLeaveOutcome} from "../native-craft-editor-host"
+import {INPUT_SETTLE_MS,NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,refusedRetryText,type NativeCraftHandBack,type NativeCraftHostStatus,type NativeLeave,type NativeLeaveOutcome,notedTransport,type EditorWork} from "../native-craft-editor-host"
 import {mayHoldWork,saveUnknown} from "../ask-editor-to-leave"
 import {DocumentLeaveGuard} from "../document-leave-guard"
 import {ConfirmHost} from "@/components/ui/confirm-host"
@@ -3686,5 +3686,77 @@ describe('the server ends the session of a person who may still open the documen
   await act(async()=>{await new Promise(done=>setTimeout(done,1600))})
   expect(second.open).not.toHaveBeenCalled()
   expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument()
+ })
+})
+describe('a document whose reading was taken away while it was open',()=>{
+ const GONE='You no longer have access to this document.',LOST='Your latest changes were not saved.',UNKNOWN='We couldn’t confirm whether your latest changes were saved.'
+ const purge=()=>act(()=>stream?.('session_retired',{delivery:'stopped',draft:'purge',reason:'authority_changed'}))
+ const type=(revision:string)=>act(()=>portOptions.at(-1)!.onChanged(revision,'doc'))
+ /** Only the reason is left, in sight and announced: no document, and no state that would explain it otherwise. */
+ async function says(...lines:string[]){
+  const alert=(await screen.findByText(GONE)).closest('[role="alert"]')!
+  expect([...alert.querySelectorAll('p')].map(line=>line.textContent)).toEqual(lines)
+  expect(alert.closest('.sr-only,[hidden],[inert],[aria-hidden="true"]')).toBeNull()
+  expect(screen.getByText('Access removed')).toBeInTheDocument()
+  expect(screen.queryByText(/Not connected|Opening/)).toBeNull();expect(document.querySelector('iframe')).toBeNull()
+ }
+ it('says only that when nothing was changed, and nothing brings the document back',async()=>{
+  mount();await ready();await acquire();const before=ports.length;purge()
+  await says(GONE)
+  act(()=>stream?.('lease',ownedLease));type('late');await act(async()=>{await new Promise(done=>setTimeout(done,400))})
+  await says(GONE);expect(ports).toHaveLength(before);expect(client.save).not.toHaveBeenCalled()
+ })
+ it('says it to somebody who only read it',async()=>{mount();await ready();purge();await says(GONE)})
+ it('says that the latest changes were not saved when none of them went out',async()=>{
+  mount();await ready();await acquire();type('typed');purge()
+  await says(GONE,LOST);expect(client.save).not.toHaveBeenCalled()
+ })
+ it.each([['nothing was typed since',UNKNOWN],['something was typed since',LOST]])('with a save on its way and no answer to it, when %s',async(since,line)=>{
+  client.save.mockReturnValue(new Promise(()=>{}))
+  mount();await ready();await acquire();type('typed');await waitFor(()=>expect(client.save).toHaveBeenCalled())
+  if(since.startsWith('something'))type('typed more')
+  purge();await says(GONE,line)
+ })
+ it('says that they were not saved when the server refused the save itself',async()=>{
+  client.save.mockRejectedValue(new NativeSaveError('write_revoked'))
+  mount();await ready();await acquire();type('typed');await waitFor(()=>expect(client.save).toHaveBeenCalled())
+  await act(async()=>{await new Promise(done=>setTimeout(done,50))});purge()
+  await says(GONE,LOST)
+ })
+ it('says nothing about changes that the server confirmed',async()=>{
+  mount();await ready();await acquire();type('typed');await waitFor(()=>expect(screen.getByRole('status')).toHaveTextContent('version 2'))
+  purge();await says(GONE)
+ })
+ it.each([['nothing was typed since',[]],['something was typed since',[LOST]]])('goes by the server when it confirmed a save whose copy here could not be cleared, and %s',async(since,more)=>{
+  journal.confirm.mockRejectedValue(Error('disk'))
+  mount();await ready();await acquire();type('typed')
+  await waitFor(()=>expect(client.save).toHaveBeenCalledOnce());await waitFor(()=>expect(journal.confirm).toHaveBeenCalled())
+  await act(async()=>{await new Promise(done=>setTimeout(done,50))})
+  if(since.startsWith('something'))type('typed more')
+  purge();await says(GONE,...more)
+ })
+ it('remembers no save that was answered, however many there were',async()=>{
+  const work:EditorWork={edits:0,unanswered:new Set(),dirty:false},noted=notedTransport(client as unknown as NativeDocumentClient,work,()=>work.edits)
+  const request=(id:string,base=50):NativeSaveRequest=>({applicationId:'wordcraft',enginePin:'a'.repeat(64),baseVersion:String(base),generation:'5',sessionId:'private-session',editorRevision:id,bytes:new TextEncoder().encode('{"body":[1]}'),workspaceId:'w',pageId:'p',contentHash:`sha256:${'c'.repeat(64)}`,attemptId:id})
+  const signal=new AbortController().signal,send=(id:string,base?:number)=>noted.save(request(id,base),signal)
+  for(let i=1;i<=50;i++){work.edits=i;expect(await send(`save-${i}`,i)).toMatchObject({phase:'committed',editorRevision:`save-${i}`,version:String(i+1)});expect(work.confirmed).toBe(i)}
+  expect(work.unanswered.size).toBe(0);expect(work).toMatchObject({confirmed:50,sent:undefined})
+  client.save.mockRejectedValueOnce(new NativeSaveError('quota'));await expect(send('refused')).rejects.toThrow()
+  expect(work.unanswered.size).toBe(0)
+  client.save.mockRejectedValueOnce(Error('lost'));await expect(send('lost')).rejects.toThrow()
+  expect([...work.unanswered]).toEqual(['lost'])
+  client.reconcile.mockImplementation(async(r:NativeSaveRequest)=>receipt(r))
+  expect(await noted.reconcile!(request('lost'),signal)).toMatchObject({phase:'committed',version:'51'})
+  expect(work.unanswered.size).toBe(0)
+ })
+ it('does not say it after a sign-out, nor when only editing was taken away',async()=>{
+  const first=mount();await ready();await acquire();type('typed')
+  await act(async()=>{await privacyRetire!()})
+  expect(document.querySelector('iframe')).toBeNull();expect(screen.queryByText(GONE)).toBeNull()
+  first.unmount();client=clientRig();m.createClient.mockReturnValue(client);ports=[];portOptions=[]
+  mount();await ready();await acquire();type('typed')
+  act(()=>stream?.('session_retired',{delivery:'stopped',draft:'retain',reason:'write_revoked'}))
+  await waitFor(()=>expect(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})).toBeNull());await act(async()=>{await new Promise(done=>setTimeout(done,50))})
+  expect(screen.queryByText(GONE)).toBeNull()
  })
 })

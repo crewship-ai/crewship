@@ -65,6 +65,8 @@ export const STATUS_INFO_ICON = Info
 export interface CraftHostState {
   /** The server confirmed read access and the editor opened. */
   ready: boolean
+  /** It is proven that this person may no longer read the document. */
+  accessRemoved?: boolean
   /** The save coordinator's phase: saving, saved, draft, uncertain… */
   phase?: string
   /** The last save the server acknowledged; set only after its reply. */
@@ -107,6 +109,7 @@ export function craftFrameStatus(state: CraftHostState): FrameStatus | null {
 }
 
 function craftBaseStatus(state: CraftHostState): FrameStatus | null {
+  if (state.accessRemoved) return { key: "error", label: "Access removed", detail: "You can no longer read this document." }
   // The connection comes before everything else, and also while the editor is closed for it: only here is it said.
   if (state.offlineText) return OFFLINE_STATUS[state.offlineText] ?? { key: "offline", label: state.offlineText }
   if (state.resuming) return { key: "refreshing", label: "Reconnecting…", detail: "The connection is back. Your editing continues in a moment." }

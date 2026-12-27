@@ -252,6 +252,14 @@ describe('agent presence in a chat workbook',()=>{
   expect(document.querySelector('iframe')).toBeNull()
  })
 
+ it.each([['on its own',undefined],['beside its chat','chat-1']])('names the Sheet when reading it was taken away, %s',async(_where,chat)=>{
+  if(chat)realtimeCapabilities=true
+  await mount('xlsx',undefined,chat,chat&&'1')
+  await act(async()=>client.events.mock.calls[0][1]('session_retired',{delivery:'stopped',draft:'purge',reason:'read_revoked'}))
+  expect(screen.getByText('You no longer have access to this Sheet.').closest('[role="alert"]')).not.toBeNull()
+  expect(screen.queryByText(/latest changes/)).toBeNull();expect(document.querySelector('iframe')).toBeNull()
+ })
+
  it('names the current Craft operation only on its own realtime Sheet',async()=>{
   realtimeCapabilities=true
   await mount('xlsx',undefined,'chat-1','1',undefined,{agentName:'Morgan'})
@@ -1797,9 +1805,9 @@ describe('saving a workbook file',()=>{
   })
  })
  it.each([
-  ['nobody knows what it lacks',{},/^Copy from \d{1,2}:\d{2}:\d{2}.* · version 3Some of your latest changes may be missing, also ones typed before that time\. The last word or value may be only partly there\.$/],
-  ['something was typed after it',{proven:false},/^Incomplete copy from \d{1,2}:\d{2}:\d{2}.* · version 3Some of your latest changes may be missing from this copy, also ones typed before that time\. The last word or value may be only partly there\.$/],
-  ['it held everything typed by then',{proven:true},/^Local draft from \d{1,2}:\d{2}:\d{2}.* · version 3Later typing may be missing\. The last word or value may be only partly there\.$/],
+  ['nobody knows what it lacks',{},/^Copy from \d{1,2}:\d{2}:\d{2}.* · version 3Some of your latest changes may be missing, also ones typed before that time\. The last word or value may be only partly there\. To restore this copy, stop editing first\.$/],
+  ['something was typed after it',{proven:false},/^Incomplete copy from \d{1,2}:\d{2}:\d{2}.* · version 3Some of your latest changes may be missing from this copy, also ones typed before that time\. The last word or value may be only partly there\. To restore this copy, stop editing first\.$/],
+  ['it held everything typed by then',{proven:true},/^Local draft from \d{1,2}:\d{2}:\d{2}.* · version 3Later typing may be missing\. The last word or value may be only partly there\. To restore this copy, stop editing first\.$/],
  ])('says when a copy was made and what is not in it before it is put back, when %s',async(_name,proof,text)=>{
   const draft={applicationId:'gridcraft',enginePin:'pin',baseVersion:'3',generation:'1',sessionId:'old',editorRevision:'doc:5',format:'xlsx' as const,bytes:new Uint8Array([0x50,0x4b,1])}
   mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([{draft,actions:['compare','copy'],savedAt:Date.now()-60_000,...proof}]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn(),eraseOwnRow:vi.fn()})
