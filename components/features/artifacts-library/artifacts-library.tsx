@@ -29,7 +29,7 @@ import { craftApplicationsOf, libraryItems, withLibraryState, type LibraryItem }
 import { sharingKeys, useSharingApi } from "./sharing/sharing-api"
 import { BulkBar } from "./sharing/bulk-actions"
 import {
-  applyFilters, EMPTY_FILTERS, filtersFromParams, filtersToParams, groupItems, hiddenAsEmpty, inView, libraryTrail, serverCatalogParams, SERVER_PAGE_SIZE, sortItems, versioned,
+  applyFilters, EMPTY_FILTERS, filtersFromParams, filtersToParams, groupItems, hiddenAsEmpty, inView, libraryTrail, serverCatalogParams, SERVER_PAGE_SIZE, sortItems, sharedNow, sharedText, versioned,
   type GroupKey, type LibraryFilters, type Personal, type SortKey, type TrailStep,
 } from "./library-filter"
 import { attentionItems, attentionReason } from "./attention"
@@ -43,6 +43,7 @@ import { ArtifactLevelPanel, LibraryPanel } from "./library-panel"
 import { KindThumb } from "./kind-thumb"
 import { ContentPreview } from "./content-preview"
 import { useArtifactAccess } from "./use-artifact-access"
+import { useTryAgain } from "./use-try-again"
 import { UnfinishedImportsNotice } from "./unfinished-imports-notice"
 
 /** The server leaves archived and test-made Pages out unless asked (#4444); the Archive and Test items views need them. */
@@ -78,9 +79,8 @@ function CardState({ item, drafts }: { item: LibraryItem; drafts?: ReadonlySet<s
   if (reason) return <StatusPill tone="warn" label={reason === "draft" ? "Recovered draft" : reason === "failed" ? "Refresh failed" : "Stale data"} />
   if (item.archived) return <StatusPill tone="muted" label="Archived" />
   if (item.test) return <StatusPill tone="muted" label="Test" />
-  if (versioned(item)) return item.sharedVersion
-    ? <span className="text-xs text-muted-foreground" title={`People with access see version ${item.sharedVersion}`}>Shared v{item.sharedVersion}</span>
-    : <span className="text-xs text-muted-foreground" title="No version is shared yet">Not shared</span>
+  const shared = versioned(item) ? sharedText(item) : null
+  if (shared) return <span className="text-xs text-muted-foreground" title={item.private ? "Private: only the owner and workspace administrators can open it" : `People with access see version ${item.sharedVersion}`}>{shared}</span>
   return item.private ? <span title="Private"><Lock aria-hidden className="size-3.5 text-muted-foreground" /><span className="sr-only">Private</span></span> : null
 }
 
@@ -127,7 +127,7 @@ interface RowContext { kind: boolean; folder: boolean }
 function rowReason(item: LibraryItem, drafts?: ReadonlySet<string>, context?: RowContext): string {
   const reason = attentionReason(item, { drafts })
   const state = reason === "draft" ? "Recovered draft" : reason === "failed" ? "Refresh failed" : reason === "stale" ? "Stale data"
-    : versioned(item) ? item.sharedVersion ? `Shared v${item.sharedVersion}` : "Not shared" : null
+    : versioned(item) ? sharedText(item) : null
   return [context?.kind ? kindOf(item).badge : kindText(kindOf(item)), state, item.private ? "Private" : null, item.createdByAgent ? "Created by an agent" : null, context?.folder ? null : item.folder?.name].filter(Boolean).join(" · ")
 }
 
@@ -144,7 +144,7 @@ function ArtifactRow({ workspaceId, item, open, onToggle, onOpen, selection, fav
   const attention = attentionReason(item, { drafts }) !== null
   const facts: [string, React.ReactNode][] = [
     ["Version", versioned(item)
-      ? item.sharedVersion ? <StatusPill tone="success" label={`Shared v${item.sharedVersion}`} /> : <StatusPill tone="muted" label="Not shared" />
+      ? sharedText(item) === null ? "—" : <StatusPill tone={sharedNow(item) ? "success" : "muted"} label={sharedText(item) ?? ""} />
       : "No versions"],
     ["Folder", item.folder?.name ?? "Unfiled"],
     ["Who can open", <>
@@ -197,7 +197,7 @@ function LibraryTable({ items, onOpen }: { items: LibraryItem[]; onOpen: (slug: 
             </button>
           </td>
           <td className="px-3 py-2"><KindBadge resolved={kindOf(item)} neutral /></td>
-          <td className="px-3 py-2 text-xs">{versioned(item) ? item.sharedVersion ? <span className="font-mono">v{item.sharedVersion}</span> : <span className="text-muted-foreground">Not shared</span> : "—"}</td>
+          <td className="px-3 py-2 text-xs">{versioned(item) ? sharedNow(item) ? <span className="font-mono">v{item.sharedVersion}</span> : <span className="text-muted-foreground">{sharedText(item) ?? "—"}</span> : "—"}</td>
           <td className="max-w-[180px] truncate px-3 py-2 text-xs text-muted-foreground">{item.folder?.name ?? "—"}</td>
           <td className="whitespace-nowrap px-3 py-2 text-xs text-muted-foreground">{item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : "—"}</td>
         </tr>)}
@@ -378,6 +378,7 @@ const withoutSearch = (filters: LibraryFilters) => filtersToParams({ ...filters,
 
 export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect, onCanonical, filters: controlled, onFiltersChange, edit, onEditChange, clients, onClientsClose, onList }: ArtifactsLibraryProps) {
   const { pages, loading, error, refresh } = usePages(workspaceId, undefined, CATALOG)
+  const tryAgain = useTryAgain(workspaceId, refresh)
   const { folders } = usePageFolders(workspaceId)
   const caps = useArtifactCapabilities(workspaceId)
   const canCreateDocs = creatableKinds(caps).some(kind => kind.key === "docs")
@@ -513,7 +514,10 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   const subBar = item === null ? <SubBar icon={Library} title="Artifacts" ariaLabel="Artifacts" heading={false} path={crumbs(trail, true)}
     actions={<NewArtifactButton entries={newEntries} prefs={newPrefs} reasons={newReasons} onNew={startNew} open={newMenu} onOpenChange={setNewMenu} />} /> : null
   // Not in the catalog: ask the server why, so the frame can say signed out, no access or not there.
-  const access = useArtifactAccess(workspaceId, item === null ? null : bySlug ? item : "@" + item, item !== null && !selected && !loading)
+  const access = useArtifactAccess(workspaceId, item === null ? null : bySlug ? item : "@" + item, item !== null && !selected && !loading, Boolean(error))
+  // Somebody taken out of the workspace is refused the catalog too: what the server says about the open
+  // artifact comes before "could not be loaded", which would only offer to try again.
+  const answered = item !== null && !selected && access !== "ok" && access !== "unknown"
   // The list the open artifact came from: its level in the panel and the crumbs before its name.
   const listItems = useMemo(() => {
     const filtered = applyFilters(items, filters, personal)
@@ -533,7 +537,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
 
   let content: React.ReactNode
   if (loading) content = <div aria-label="Loading artifacts"><PageLoading variant="cards" /></div>
-  else if (error && !items.length) content = <PageError title="Artifacts could not be loaded" onRetry={refresh} retryLabel="Try again" />
+  else if (error && !items.length && !answered) content = <PageError title="Artifacts could not be loaded" onRetry={tryAgain} retryLabel="Try again" />
   // /artifacts?item=<slug> moves to another page, /artifacts/<id>: an artifact drawn here would be
   // thrown away a moment later, with a click or a place in it.
   else if (bySlug && canonical && onCanonical) content = <div aria-label="Loading artifact"><PageLoading variant="cards" /></div>
@@ -562,7 +566,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   } else if (serverParams && catalogWindow.loading) {
     content = <div aria-label="Loading artifacts"><PageLoading variant="cards" /></div>
   } else if (serverParams && catalogWindow.error) {
-    content = <PageError title="Artifacts could not be loaded" onRetry={refresh} retryLabel="Try again" />
+    content = <PageError title="Artifacts could not be loaded" onRetry={tryAgain} retryLabel="Try again" />
   } else {
     const filtered = serverParams ? windowItems : applyFilters(items, filters, personal)
     // Recently opened keeps its own order until another sort is chosen; a server window keeps the server's.

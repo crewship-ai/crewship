@@ -30,13 +30,15 @@ type designSnapshotResponse struct {
 	CanShare          bool                  `json:"can_share"`
 	CanComment        bool                  `json:"can_comment"`
 	// ReadOnly: Design is off for this workspace, so nobody can change it.
-	ReadOnly      bool                `json:"read_only"`
-	Nodes         []json.RawMessage   `json:"nodes"`
-	Order         []string            `json:"order"`
-	Version       int64               `json:"version"`
-	LatestVersion int64               `json:"latest_version"`
-	SharedVersion int64               `json:"shared_version"`
-	Actor         designActorResponse `json:"actor"`
+	ReadOnly      bool              `json:"read_only"`
+	Nodes         []json.RawMessage `json:"nodes"`
+	Order         []string          `json:"order"`
+	Version       int64             `json:"version"`
+	LatestVersion int64             `json:"latest_version"`
+	SharedVersion int64             `json:"shared_version"`
+	// PrivateAudience is read in the same transaction as SharedVersion.
+	PrivateAudience bool                `json:"private_audience"`
+	Actor           designActorResponse `json:"actor"`
 }
 type designOperationsResponse struct {
 	Nodes   []json.RawMessage `json:"nodes"`
@@ -47,6 +49,8 @@ type designVersionListResponse struct {
 	Versions      []artifacts.VersionInfo `json:"versions"`
 	LatestVersion int64                   `json:"latest_version"`
 	SharedVersion int64                   `json:"shared_version"`
+	// PrivateAudience is read in the same transaction as SharedVersion.
+	PrivateAudience bool `json:"private_audience"`
 }
 type designCommentsResponse struct {
 	Comments []artifactProjectComment `json:"comments"`

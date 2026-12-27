@@ -21,6 +21,8 @@ const (
 	artifactShareSeesShared = "shared"
 	artifactShareSeesLatest = "latest"
 	artifactShareSeesAll    = "all"
+	// artifactShareSeesName: the Page is listed for them, its contents stay closed.
+	artifactShareSeesName = "name"
 )
 
 // artifactShareLinksOffReason marks the links a share takes back.
@@ -54,6 +56,7 @@ type artifactShareOpeningSubject struct {
 	SubjectType string `json:"subject_type"`
 	Label       string `json:"label"`
 	// Sees is which version a person reads: shared or latest. Empty for a crew and an agent.
+	// name: only that the Page exists, for anyone a workbook does not open to.
 	Sees       string `json:"sees,omitempty"`
 	CanEdit    bool   `json:"can_edit"`
 	CanComment bool   `json:"can_comment"`
@@ -115,58 +118,90 @@ func (h *PageHandler) artifactShareReview(ctx context.Context, tx *sql.Tx, k art
 	if !found {
 		return nil, links, artifacts.ErrVersionNotFound
 	}
-	rec, err := h.loadPageForRead(ctx, k.WorkspaceID, "@"+k.PageID)
+	links, err := h.shareReview(ctx, tx, k, out, actor, shareReviewRules{Operation: "share-private-artifact", Base: *p.BaseVersion,
+		Share: func(ctx context.Context) error {
+			_, err := tx.ExecContext(ctx, `UPDATE artifact_version_heads SET shared_version=? WHERE page_id=? AND workspace_id=?`, p.Version, k.PageID, k.WorkspaceID)
+			return err
+		},
+		Sees: func(ctx context.Context, rec *pageRecord, user string, knows func(string) bool) (string, bool, error) {
+			return h.artifactShareSees(ctx, tx, k, rec, user, knows)
+		}})
 	if err != nil {
 		return nil, links, err
 	}
+	return out, links, nil
+}
+
+// shareReviewRules is what one way of sharing adds to the common review.
+type shareReviewRules struct {
+	Operation string
+	Base      int64
+	// Editor is the member this share names, so a review for one is not used for another.
+	Editor string
+	// Share makes the changes of the share besides ending the privacy.
+	Share func(context.Context) error
+	// Sees is which version one person reads afterwards, "" for none.
+	Sees func(ctx context.Context, rec *pageRecord, user string, knows func(crewID string) bool) (string, bool, error)
+	// PeopleOnly: contents open to named people alone, never to a crew or an agent.
+	PeopleOnly bool
+}
+
+// shareReview fills out with who can open the private Page once it is shared
+// by these rules. It leaves out alone when the Page is not private.
+func (h *PageHandler) shareReview(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, out *artifactShareOpening, actor string, rules shareReviewRules) (artifactShareLinks, error) {
+	var links artifactShareLinks
+	rec, err := h.loadPageForRead(ctx, k.WorkspaceID, "@"+k.PageID)
+	if err != nil {
+		return links, err
+	}
 	if !rec.PrivateAudience {
-		return out, links, nil
+		return links, nil
 	}
 	out.EndsPrivate = true
 	role, err := h.liveContentHumanRole(ctx, k.WorkspaceID, actor)
 	if err != nil {
-		return nil, links, err
+		return links, err
 	}
 	viewer, err := h.loadViewer(ctx, k.WorkspaceID, actor)
 	if err != nil {
-		return nil, links, err
+		return links, err
 	}
 	viewer.Role = role
 	folderAgents, err := h.artifactShareFolder(ctx, tx, k.WorkspaceID, rec, viewer, out)
 	if err != nil {
-		return nil, links, err
+		return links, err
 	}
 
 	// The answer comes from the state sharing leaves behind, by the rules that
 	// read it, and is undone before anything is decided.
 	if _, err = tx.ExecContext(ctx, `SAVEPOINT artifact_share_review`); err != nil {
-		return nil, links, err
+		return links, err
 	}
-	complete, err := h.artifactShareAfter(ctx, tx, k, p.Version, viewer, out, &links)
+	complete, err := h.artifactShareAfter(ctx, tx, k, rules, viewer, out, &links)
 	if _, undo := tx.ExecContext(ctx, `ROLLBACK TO artifact_share_review`); undo != nil {
-		return nil, links, errors.Join(err, undo)
+		return links, errors.Join(err, undo)
 	}
 	if _, undo := tx.ExecContext(ctx, `RELEASE artifact_share_review`); undo != nil {
-		return nil, links, errors.Join(err, undo)
+		return links, errors.Join(err, undo)
 	}
 	if err != nil {
-		return nil, links, err
+		return links, err
 	}
 	// The digest covers what the caller is not told, too: a change among hidden
 	// people makes the review stale like any other, without saying why. The
 	// pages_version ties it to this period of privacy: returning an artifact to
 	// private always moves it (ReturnPageToPrivate).
 	token, err := pageReviewToken(struct {
-		Operation, Actor, Workspace, Page, Owner, Folder string
-		PagesVersion, Base, Version                      int64
-		Shown                                            *artifactShareOpening
-		Complete, FolderAgents, Links                    any
-	}{"share-private-artifact", actor, k.WorkspaceID, k.PageID, rec.OwnerUserID, rec.FolderID, rec.PagesVersion, *p.BaseVersion, p.Version, out, complete, folderAgents, links.Exact})
+		Operation, Actor, Workspace, Page, Owner, Folder, Editor string
+		PagesVersion, Base, Version                              int64
+		Shown                                                    *artifactShareOpening
+		Complete, FolderAgents, Links                            any
+	}{rules.Operation, actor, k.WorkspaceID, k.PageID, rec.OwnerUserID, rec.FolderID, rules.Editor, rec.PagesVersion, rules.Base, out.Version, out, complete, folderAgents, links.Exact})
 	if err != nil {
-		return nil, links, err
+		return links, err
 	}
 	out.ReviewToken = token
-	return out, links, nil
+	return links, nil
 }
 
 // artifactShareFolder names the folder and its rule for agents, and returns the
@@ -222,11 +257,11 @@ type artifactShareAccess struct {
 }
 
 // artifactShareAfter runs inside the savepoint: it shares, and asks who reads.
-func (h *PageHandler) artifactShareAfter(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, version int64, viewer *pageViewer, out *artifactShareOpening, links *artifactShareLinks) ([]artifactShareAccess, error) {
+func (h *PageHandler) artifactShareAfter(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, rules shareReviewRules, viewer *pageViewer, out *artifactShareOpening, links *artifactShareLinks) ([]artifactShareAccess, error) {
 	if _, err := tx.ExecContext(ctx, `UPDATE pages SET private_audience=0 WHERE id=? AND workspace_id=?`, k.PageID, k.WorkspaceID); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE artifact_version_heads SET shared_version=? WHERE page_id=? AND workspace_id=?`, version, k.PageID, k.WorkspaceID); err != nil {
+	if err := rules.Share(ctx); err != nil {
 		return nil, err
 	}
 	rec, err := h.loadPageForRead(ctx, k.WorkspaceID, "@"+k.PageID)
@@ -257,7 +292,7 @@ func (h *PageHandler) artifactShareAfter(ctx context.Context, tx *sql.Tx, k arti
 		row := artifactShareOpeningSubject{SubjectType: s.SubjectType, Label: s.Label, CanEdit: s.EffectivePermissions.Edit, CanComment: s.EffectivePermissions.Comment, ViaFolder: !direct.Read}
 		switch s.SubjectType {
 		case pageSubjectUser:
-			sees, guest, err := h.artifactShareSees(ctx, tx, k, rec, s.SubjectID, knows)
+			sees, guest, err := rules.Sees(ctx, rec, s.SubjectID, knows)
 			if err != nil {
 				return nil, err
 			}
@@ -279,6 +314,9 @@ func (h *PageHandler) artifactShareAfter(ctx context.Context, tx *sql.Tx, k arti
 		if !s.EffectivePermissions.Read && row.Sees == "" {
 			continue
 		}
+		if rules.PeopleOnly && s.SubjectType != pageSubjectUser {
+			row.Sees, row.CanEdit, row.CanComment = artifactShareSeesName, false, false
+		}
 		out.Subjects = append(out.Subjects, row)
 	}
 	// The complete list with no crew hidden, only for the token.
@@ -291,7 +329,7 @@ func (h *PageHandler) artifactShareAfter(ctx context.Context, tx *sql.Tx, k arti
 		access := artifactShareAccess{Subject: s}
 		switch s.SubjectType {
 		case pageSubjectUser:
-			if access.Sees, _, err = h.artifactShareSees(ctx, tx, k, rec, s.SubjectID, nil); err != nil {
+			if access.Sees, _, err = rules.Sees(ctx, rec, s.SubjectID, nil); err != nil {
 				return nil, err
 			}
 			if access.Sees == "" {

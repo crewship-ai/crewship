@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { workspaceFetch, WorkspaceUnavailableError } from "@/lib/workspace-availability"
 import { registerNavigationGuard } from "@/hooks/use-navigation-guard"
+import { apiFetch } from "@/lib/api-fetch"
 
 const mockFetch = vi.fn()
 vi.stubGlobal("fetch", mockFetch)
@@ -41,6 +42,52 @@ describe("useWorkspace", () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  describe("a request refused with 403", () => {
+    const refusal = (body: object) => new Response(JSON.stringify(body), { status: 403 })
+    const reads = () => mockFetch.mock.calls.filter(([url]) => url === "/api/v1/workspaces").length
+    const open = async (refused: object, later: object[]) => {
+      let list: object[] = [WS_A, WS_B]
+      mockFetch.mockImplementation(async (url: string) => url === "/api/v1/workspaces" ? new Response(JSON.stringify(list)) : refusal(refused))
+      const { result } = renderHook(() => useWorkspace())
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      expect(reads()).toBe(1)
+      list = later
+      return result
+    }
+    const NOT_MEMBER = { error: "Not a member of this workspace", code: "not_workspace_member" }
+
+    it("shows at once that the person was removed, with one read for many refusals", async () => {
+      const result = await open(NOT_MEMBER, [WS_B])
+      const lists = ["pages", "issues", "crews", "pipelines"].map(name => apiFetch(`/api/v1/${name}?workspace_id=ws-a`))
+      // The caller still gets its own answer, with the body unread.
+      expect(await (await lists[0]).json()).toEqual(NOT_MEMBER)
+      await Promise.all(lists)
+      await waitFor(() => expect(result.current.workspaceUnavailable).toBe(true))
+      expect(result.current.workspaceId).toBe("ws-a")
+      expect(reads()).toBe(2)
+      // Nothing more goes out for the workspace, so nothing can be refused again.
+      await expect(apiFetch("/api/v1/pages?workspace_id=ws-a")).rejects.toThrow(WorkspaceUnavailableError)
+      expect(reads()).toBe(2)
+    })
+
+    it("does not ask again while the list still has the workspace", async () => {
+      const result = await open(NOT_MEMBER, [WS_A, WS_B])
+      await apiFetch("/api/v1/pages?workspace_id=ws-a")
+      await waitFor(() => expect(reads()).toBe(2))
+      await act(() => new Promise(done => setTimeout(done, 30)))
+      expect(reads()).toBe(2)
+      expect(result.current.workspaceUnavailable).toBe(false)
+    })
+
+    it("leaves a refusal for another reason to the page", async () => {
+      const result = await open({ error: "Forbidden" }, [WS_B])
+      expect((await apiFetch("/api/v1/pages?workspace_id=ws-a")).status).toBe(403)
+      await act(() => new Promise(done => setTimeout(done, 30)))
+      expect(reads()).toBe(1)
+      expect(result.current.workspaceUnavailable).toBe(false)
+    })
   })
 
   it("reads Page colors without starting another workspace request", () => {
@@ -393,6 +440,36 @@ describe("useWorkspace", () => {
     expect(result.current.workspaceId).toBe("ws-b")
     expect(result.current.workspaceUnavailable).toBe(true)
     expect(storage.get("crewship.workspaceId")).toBe("ws-b")
+  })
+
+  it("keeps the open workspace when a later partial directory leaves it out, and lets it go when a complete one does", async () => {
+    const answer = (complete: string, rows: object[]) => ({ ok: true, headers: new Headers({ "X-Workspace-Directory-Complete": complete }), json: async () => rows })
+    storage.set("crewship.workspaceId", "ws-b")
+    mockFetch.mockResolvedValueOnce(answer("true", [WS_A, WS_B]))
+    const { result } = renderHook(() => useWorkspace())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    mockFetch.mockResolvedValueOnce(answer("false", [WS_A]))
+    await act(() => result.current.refresh())
+    expect(result.current.workspaceUnavailable).toBe(false)
+    expect(result.current.workspace).toEqual(WS_B)
+    mockFetch.mockResolvedValueOnce(answer("true", [WS_A]))
+    await act(() => result.current.refresh())
+    expect(result.current.workspaceId).toBe("ws-b")
+    expect(result.current.workspaceUnavailable).toBe(true)
+  })
+
+  it.each([{ error: "proxy" }, null, "ok"])("an answer that is not a list (%j) is a failed read, not an empty list", async body => {
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => body })
+    const { result } = renderHook(() => useWorkspace())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.error).toBe(true)
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => [WS_A] })
+    await act(() => result.current.refresh())
+    expect(result.current.workspace).toEqual(WS_A)
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => body })
+    await act(() => result.current.refresh())
+    expect(result.current.workspace).toEqual(WS_A)
+    expect(result.current.workspaceUnavailable).toBe(false)
   })
 
   it("shares state across hook instances (module-level store)", async () => {

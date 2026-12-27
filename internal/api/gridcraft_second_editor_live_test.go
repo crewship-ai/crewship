@@ -46,7 +46,7 @@ func TestGridCraftSecondEditorLiveSessionsPushAndFeedFloor(t *testing.T) {
 	wantCode(t, f.do(ann, "POST", base+"/edits"+q, cellEdit(owner.SessionID, 1, 1, "B2", "private-draft")), 200, "owner private edit")
 	wantCode(t, f.do(bob, "POST", base+"/sessions"+q, ""), 404, "no session before sharing")
 
-	wantCode(t, f.do(ann, "POST", base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "share with bob")
+	wantCode(t, publishWorkbook(f.do, ann, base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "share with bob")
 
 	// The editor may subscribe to the Page channel the push uses.
 	auth := ws.NewDBChannelAuthorizer(f.db)
@@ -266,7 +266,7 @@ func TestGridCraftTicketDoesNotReturnWithAReissuedGrant(t *testing.T) {
 			bob := mintTokenFor(t, f.db, "bob", "workbookbob000000000000000")
 			q := "?workspace_id=ws-old"
 			base := liveWorkbook(t, f, ann, "ann", "live-shared")
-			wantCode(t, f.do(ann, "POST", base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "share")
+			wantCode(t, publishWorkbook(f.do, ann, base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "share")
 			editor := openEditorSession(t, f, bob, base)
 			mine := openEditorSession(t, f, ann, base)
 
@@ -365,7 +365,7 @@ func TestWorkbookShareInTheSameSecondIsANewIssuance(t *testing.T) {
 	ann := mintTokenFor(t, f.db, "ann", "workbookann000000000000000")
 	base := liveWorkbook(t, f, ann, "ann", "same-second-book")
 	q := "?workspace_id=ws-old"
-	wantCode(t, f.do(ann, "POST", base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish")
+	wantCode(t, publishWorkbook(f.do, ann, base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish")
 	cycle := func() {
 		mustExec(t, f.db, `UPDATE users SET suspended_at='2026-11-06T10:00:00Z' WHERE id='ann'`)
 		mustExec(t, f.db, `UPDATE users SET suspended_at=NULL WHERE id='ann'`)

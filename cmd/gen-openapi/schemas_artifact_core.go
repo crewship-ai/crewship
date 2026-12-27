@@ -126,7 +126,7 @@ func artifactProjectCoreComponents() map[string]any {
 		"ends_private": described(boolean(), "The artifact is private and sharing ends that. When false there is nothing to review."), "version": integer(1), "latest_version": integer(1),
 		"subjects": list(object(map[string]any{
 			"subject_type": map[string]any{"type": "string", "enum": []string{"user", "crew", "agent"}}, "label": str(),
-			"sees":     map[string]any{"type": "string", "enum": []string{"shared", "latest"}, "description": "Which version a person reads. Omitted for a crew and an agent."},
+			"sees":     map[string]any{"type": "string", "enum": []string{"shared", "latest", "name"}, "description": "Which version a person reads. Omitted for a crew and an agent. name is used for workbooks only: through this grant they see that it exists, not its contents."},
 			"can_edit": boolean(), "can_comment": boolean(), "via_folder": described(boolean(), "Only the folder lets them in; otherwise something on the artifact does."),
 		}, "subject_type", "label", "can_edit", "can_comment", "via_folder")),
 		"withheld_crews":    described(boolean(), "Crews the caller may not see get access too. Nobody is listed, or listed with more rights, for being in one."),

@@ -588,6 +588,10 @@ function renderEditor(
 ) {
   const calls: Call[] = []
   const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    // The list of workspaces is the shell's own request, and an answer that is no list blocks every other one.
+    if (String(input).endsWith("/api/v1/workspaces")) {
+      return okJSON([{ id: "ws-1", name: "Workspace", slug: "workspace", currentUserRole: "OWNER" }])
+    }
     const call: Call = {
       url: String(input),
       method: init?.method ?? "GET",

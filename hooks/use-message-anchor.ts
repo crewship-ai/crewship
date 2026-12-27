@@ -3,11 +3,14 @@
 import { useEffect, useRef, useState } from "react"
 import { useSearchParams } from "next/navigation"
 import { toast } from "@/lib/toast"
+import { onThreadTurns, revealThreadTurn, THREAD_SESSION_ATTR } from "@/components/features/chat/v5/thread/v5-thread-window"
 
 const WAIT_MS = 8000
 const MARK_MS = 2500
 const SETTLE_MS = 1000
 const USER_INPUT = ["wheel", "touchstart", "pointerdown", "keydown"] as const
+const WAITING_INPUT = ["touchmove", ...USER_INPUT] as const
+const TAPS = ["touchstart", "pointerdown"]
 
 /**
  * Fired (with `{ sessionId }`) each time a search hit is scrolled into view, so
@@ -53,8 +56,36 @@ export function useMessageAnchor(sessionId: string | null) {
   useEffect(() => {
     if (!sessionId || !target || handled.current === target) return
     if (target.session && target.session !== sessionId) { handled.current = target; setTarget(null); return }
-    const find = () => document.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(target.id)}"]`)
-    const reveal = (el: HTMLElement) => {
+    // Only the newest link counts: an earlier one may still be keeping its message in view.
+    settle.current?.()
+    const rows = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector)).filter((el) => {
+      const thread = el.closest(`[${THREAD_SESSION_ATTR}]`)
+      return !thread || thread.getAttribute(THREAD_SESSION_ATTR) === sessionId
+    })
+    const find = () => rows(`[data-turn-id="${CSS.escape(target.id)}"]`)[0] ?? null
+    // A long chat draws only the turns near the view. It is asked for this one again only when what it draws has changed.
+    const drawn = () => rows("[data-turn-id]").map((el) => el.dataset.turnId).join(" ")
+    let asked: string | null = null
+    const ask = () => {
+      const now = drawn()
+      if (now === asked) return
+      asked = now
+      revealThreadTurn(target.id, sessionId)
+    }
+    // The hit's own look and focus; its row may be drawn anew while the thread settles.
+    const land = (el: HTMLElement) => {
+      el.setAttribute("data-search-target", "true")
+      if (mark.current) clearTimeout(mark.current.timer)
+      if (mark.current && mark.current.el !== el) mark.current.el.removeAttribute("data-search-target")
+      mark.current = { el, timer: setTimeout(() => { el.removeAttribute("data-search-target"); mark.current = null }, MARK_MS) }
+      // Keyboard and screen-reader users land on the hit: focus without scrolling.
+      if (!el.hasAttribute("tabindex")) el.setAttribute("tabindex", "-1")
+      const active = document.activeElement
+      const typing = active instanceof HTMLElement && (active.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName))
+      if (!typing) el.focus({ preventScroll: true })
+    }
+    const reveal = (first: HTMLElement) => {
+      let el = first
       handled.current = target
       const place = () => {
         el.scrollIntoView({ block: "center" })
@@ -69,39 +100,59 @@ export function useMessageAnchor(sessionId: string | null) {
       const until = Date.now() + SETTLE_MS
       const stop = () => { cancelAnimationFrame(frame); USER_INPUT.forEach((t) => window.removeEventListener(t, stop)); settle.current = null }
       const tick = () => {
-        if (!el.isConnected || Date.now() >= until) { stop(); return }
-        place()
+        if (Date.now() >= until) { stop(); return }
+        // A list that is just opening makes its own first jump and takes the hit's row away again: ask for it again.
+        const now = el.isConnected ? el : find()
+        if (!now) ask()
+        else {
+          asked = null
+          if (now !== el) { el = now; land(el) }
+          place()
+        }
         frame = requestAnimationFrame(tick)
       }
       USER_INPUT.forEach((t) => window.addEventListener(t, stop, { passive: true }))
       settle.current = stop
       frame = requestAnimationFrame(tick)
-      el.setAttribute("data-search-target", "true")
-      if (mark.current) clearTimeout(mark.current.timer)
-      if (mark.current && mark.current.el !== el) mark.current.el.removeAttribute("data-search-target")
-      mark.current = { el, timer: setTimeout(() => { el.removeAttribute("data-search-target"); mark.current = null }, MARK_MS) }
-      // Keyboard and screen-reader users land on the hit: focus without scrolling, and say so.
-      if (!el.hasAttribute("tabindex")) el.setAttribute("tabindex", "-1")
-      const active = document.activeElement
-      const typing = active instanceof HTMLElement && (active.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName))
-      if (!typing) el.focus({ preventScroll: true })
+      land(el)
       toast.message("Jumped to message")
       setTarget(null)
     }
     const now = find()
     if (now) { reveal(now); return }
+    ask()
     let timer: ReturnType<typeof setTimeout> | undefined
+    let frame = 0
+    const askSoon = () => { frame ||= requestAnimationFrame(() => { frame = 0; ask() }) }
+    // The history may hold the message without drawing it.
+    const offTurns = onThreadTurns(sessionId, () => { asked = null; askSoon() })
+    const quit = () => {
+      observer.disconnect()
+      clearTimeout(timer)
+      cancelAnimationFrame(frame)
+      offTurns()
+      WAITING_INPUT.forEach((t) => window.removeEventListener(t, onInput))
+    }
+    // A reader who moves on is not pulled away by a message that turns up later. A tap on a page that shows no
+    // message yet moves nothing, so it does not lose the link.
+    const onInput = (event: Event) => {
+      if (TAPS.includes(event.type) && !drawn()) return
+      quit()
+      handled.current = target
+      setTarget(null)
+    }
+    WAITING_INPUT.forEach((t) => window.addEventListener(t, onInput, { passive: true }))
     const observer = new MutationObserver(() => {
       const el = find()
-      if (el) { observer.disconnect(); clearTimeout(timer); reveal(el) }
+      if (el) { quit(); reveal(el) } else askSoon()
     })
     observer.observe(document.body, { childList: true, subtree: true })
     timer = setTimeout(() => {
-      observer.disconnect()
+      quit()
       handled.current = target
       toast.message("Could not locate that message in this conversation view.")
       setTarget(null)
     }, WAIT_MS)
-    return () => { observer.disconnect(); clearTimeout(timer) }
+    return quit
   }, [sessionId, target])
 }

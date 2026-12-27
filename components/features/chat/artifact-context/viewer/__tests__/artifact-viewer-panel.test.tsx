@@ -5,7 +5,7 @@ vi.mock("@/lib/local-draft-seal", () => ({
 }))
 import { act, cleanup, fireEvent, render as renderPlain, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import type { ReactElement, ReactNode } from "react"
+import type { ReactElement } from "react"
 import { purgeOtherArtifactDrafts, setArtifactDraftStore, suspendOtherArtifactDrafts } from "@/lib/artifact-drafts"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "../../projects/types"
@@ -22,12 +22,6 @@ const state = vi.hoisted(() => ({
   sendToAgent: undefined as undefined | ((request: unknown) => Promise<boolean>),
 }))
 
-// The question itself has its own tests in the library: here only what follows from the answer.
-const privacy = vi.hoisted(() => ({ on: false }))
-vi.mock("@/components/features/artifacts-library/sharing/private-artifact", () => ({
-  usePrivateArtifact: () => ({ isPrivate: privacy.on, known: true, asking: false }),
-  WhilePrivate: ({ children }: { children: ReactNode }) => privacy.on ? children : null,
-}))
 vi.mock("@/hooks/use-artifact-agent-dispatch",()=>({useArtifactAgentDispatch:(...args:unknown[])=>{state.agentHook(...args);return {dispatch:vi.fn(),ready:false}}}))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: state.userId } } }) }))
 vi.mock("../../projects/artifact-viewer-context", () => ({
@@ -79,7 +73,7 @@ const err = (status: number, code: string) => Object.assign(new Error(code), { s
 beforeEach(() => {
   // Only desktop Chrome runs an App; elsewhere it shows its static view.
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/130.0")
-  vi.spyOn(projectClient, "fetchShareContents").mockResolvedValue({ files: [], live: false, notPictures: [] })
+  vi.spyOn(projectClient, "fetchShareContents").mockResolvedValue({ source: [], files: [], live: false, notPictures: [] })
   vi.spyOn(projectClient, "previewArtifactShare").mockResolvedValue({ endsPrivate: false, version: 3, latestVersion: 3, subjects: [], withheldCrews: false, withheldCanEdit: false, folder: "", folderAgents: "none", publicLinks: [], clientLinks: [], reviewToken: "" })
   state.userId = "user-me"
   state.target = { slug: "launch" }
@@ -127,16 +121,27 @@ it("hides the Shared segment when the latest version is shared", async () => {
 })
 
 it("offers the shared version again while the artifact is private", async () => {
-  privacy.on = true
-  try {
-    state.snapshot.data = snap({ shared_version: 3 })
-    vi.mocked(projectClient.previewArtifactShare).mockResolvedValue({ endsPrivate: true, version: 3, latestVersion: 3, subjects: [], withheldCrews: false, withheldCanEdit: false, folder: "", folderAgents: "none", publicLinks: [], clientLinks: [], reviewToken: "list-1" })
-    render(<ArtifactViewerPanel />)
-    fireEvent.click(screen.getByRole("button", { name: "Share" }))
-    expect(await screen.findByText(/This artifact stops being private./)).toBeInTheDocument()
-    await confirmShare()
-    expect(state.share).toHaveBeenCalledWith({ base_version: 3, version: 3, confirm: true, review_token: "list-1" }, expect.anything())
-  } finally { privacy.on = false }
+  state.snapshot.data = snap({ shared_version: 3, private_audience: true })
+  vi.mocked(projectClient.previewArtifactShare).mockResolvedValue({ endsPrivate: true, version: 3, latestVersion: 3, subjects: [], withheldCrews: false, withheldCanEdit: false, folder: "", folderAgents: "none", publicLinks: [], clientLinks: [], reviewToken: "list-1" })
+  render(<ArtifactViewerPanel />)
+  fireEvent.click(screen.getByRole("button", { name: "Share" }))
+  expect(await screen.findByText(/This artifact stops being private./)).toBeInTheDocument()
+  await confirmShare()
+  expect(state.share).toHaveBeenCalledWith({ base_version: 3, version: 3, confirm: true, review_token: "list-1" }, expect.anything())
+})
+
+it("never says Shared while the artifact is private: the header, the switch, the notice and the history", () => {
+  state.snapshot.data = snap({ shared_version: 3, private_audience: true })
+  const { unmount } = render(<ArtifactViewerPanel />)
+  expect(screen.getAllByText("Was shared").length).toBeGreaterThan(0)
+  expect(screen.queryByText("Shared")).toBeNull()
+  unmount()
+  state.snapshot.data = snap({ private_audience: true, manifest: { ...snap().manifest, version: 2 } })
+  render(<ArtifactViewerPanel />)
+  expect(screen.getByText("Draft")).toBeInTheDocument()
+  expect(screen.getByRole("radio", { name: "Was shared · v2" })).toBeInTheDocument()
+  expect(screen.getByText(/You see v2, which was shared. The artifact is private now, so readers can’t open it. Latest is v3./)).toBeInTheDocument()
+  expect(screen.queryByText(/people with the link/)).toBeNull()
 })
 
 it("switches to the shared version and offers to share the latest", async () => {

@@ -61,11 +61,11 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
       {open && versions && <ShareVersion workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} versions={versions} />}
       {open && app && <ShareAddress key={item.pageId ?? item.slug} workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} />}
       {open && app && <p className="mb-3 text-xs text-muted-foreground">
-        {!versions && <>{item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).` : "The owner must share a version before readers can open it."}{" "}</>}
+        {!versions && <>{item.sharedVersion ? item.private ? `v${item.sharedVersion} was shared, but the artifact is private now, so readers can’t open it.` : `Readers see only the shared version (v${item.sharedVersion}).` : "The owner must share a version before readers can open it."}{" "}</>}
         {item.private ? "Guests can’t access private apps." : "For guest access, select the guest by name and choose Read. Guests see a static view: an app’s own code doesn’t run for them."}
       </p>}
       {open && pinned && <p className="mb-3 text-xs text-muted-foreground">
-        {item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).`
+        {item.sharedVersion ? item.private ? `v${item.sharedVersion} was shared, but the artifact is private now, so readers can’t open it.` : `Readers see only the shared version (v${item.sharedVersion}).`
           : `No version is shared yet, so readers can’t open it. ${item.ownedByMe ? "Share one in Version history." : "Its owner must share one first."}`}
       </p>}
       {open && published && <p data-share-published className="mb-3 text-xs text-muted-foreground">{published}</p>}

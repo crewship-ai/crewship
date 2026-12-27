@@ -165,7 +165,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     recovery, hideComposer = false, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
   } = props
   // The header's red "Can't run" (reference 07) reads the same preflight the block above the composer reads (one request, shared cache).
-  const preflight = useChatRunPreflight({ chatId: sessionId, workspaceId: workspaceId ?? "", userId: currentUserId ?? "", enabled: !!canChat && !!verifiedChatReadScope })
+  const readsPreflight = !!canChat && !!verifiedChatReadScope
+  const preflight = useChatRunPreflight({ chatId: sessionId, workspaceId: workspaceId ?? "", userId: currentUserId ?? "", enabled: readsPreflight })
   const runBlock = v5RunBlock(preflight.data)
   const cannotRun = runBlock === "missing_credential" || runBlock === "login_expired" || runBlock === "budget_reached"
   // One cause, one message (PRD ch. 7): a run held by a missing credential or
@@ -368,6 +369,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
 
   return (
     <V5ChatSurface
+      chatKey={sessionId}
+      loaded={!historyLoading && !!agentMeta && (!readsPreflight || preflight.isFetched)}
       header={agentMeta ? (
         <V5ThreadHeader
           agent={agentMeta as V5AgentCardAgent}

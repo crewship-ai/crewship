@@ -15,7 +15,7 @@ import { Textarea } from "@/components/ui/textarea"
 import type { StatusTone } from "@/lib/format-status"
 import { fmtSize } from "@/lib/file-format"
 import { ShareVersionConfirm } from "@/components/features/artifacts-library/sharing/share-files"
-import { WhilePrivate } from "@/components/features/artifacts-library/sharing/private-artifact"
+import { sharedName as nameOfShared } from "@/components/features/artifacts-library/sharing/shared-label"
 import { timeAgo } from "@/lib/time"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { artifactDraftKey } from "@/lib/artifact-drafts"
@@ -75,7 +75,7 @@ export interface ArtifactViewerParts {
   /** Edit plus the server's send_to_agent grant. */
   maySend: boolean
   /** `kept` is on screen in place of `shown`, which waits for what the person is typing or is still being drawn. */
-  version: { latest: number; shared: number; shown: number; kept: number | null; viewingOld: boolean; pick: (value: "latest" | "shared" | number) => void }
+  version: { latest: number; shared: number; /** The artifact is private now: nobody else opens `shared`. */ wasShared?: boolean; shown: number; kept: number | null; viewingOld: boolean; pick: (value: "latest" | "shared" | number) => void }
   screens: string[]
   screen: string
   labelOf: (path: string) => string
@@ -364,7 +364,10 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
   const sharedVersion = data.shared_version
   const shown = data.manifest.version
   const viewingOld = shown !== latest
-  const isShared = sharedVersion > 0 && sharedVersion === latest
+  // The mark stays on the version when the artifact returns to private.
+  const wasShared = sharedVersion > 0 && data.private_audience === true
+  const sharedName = nameOfShared(wasShared)
+  const latestIsShared = sharedVersion > 0 && sharedVersion === latest
   // An app.json entry point is drawn from blocks, or refused. It never falls back to an HTML screen beside it.
   const appKit = useMemo(() => isAppKit(data.manifest) ? checkApp(data.manifest.files) : null, [data.manifest])
   const slidesMode = appKit ? null : artifactSlidesMode(data.artifact_kind, data.manifest.files)
@@ -562,7 +565,7 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
   const versionValue = !viewingOld ? "latest" : shown === sharedVersion ? "shared" : `v${shown}`
   const versionOptions = [
     { value: "latest", label: `Latest · v${latest}` },
-    ...(sharedVersion > 0 && sharedVersion !== latest ? [{ value: "shared", label: `Shared · v${sharedVersion}` }] : []),
+    ...(sharedVersion > 0 && sharedVersion !== latest ? [{ value: "shared", label: `${sharedName} · v${sharedVersion}` }] : []),
     ...(viewingOld && shown !== sharedVersion ? [{ value: `v${shown}`, label: `v${shown}` }] : []),
   ]
   const pickVersion = (value: string) => setViewing(value === "latest" ? undefined : value === "shared" ? sharedVersion : Number(value.slice(1)))
@@ -570,14 +573,14 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
   // The library detail names both versions in its header, Shared even when there is none yet.
   const librarySwitch = <Segmented ariaLabel="Version" size="xs" value={versionValue} onChange={pickVersion} options={[
     { value: "latest", label: <>Latest {versionNumber(`v${latest}`)}</> },
-    { value: "shared", label: <>Shared {versionNumber(sharedVersion > 0 ? `v${sharedVersion}` : "—")}</>, disabled: sharedVersion === 0, title: sharedVersion === 0 ? "No version is shared yet" : undefined },
+    { value: "shared", label: <>{sharedName} {versionNumber(sharedVersion > 0 ? `v${sharedVersion}` : "—")}</>, disabled: sharedVersion === 0, title: sharedVersion === 0 ? "No version is shared yet" : undefined },
     ...(viewingOld && shown !== sharedVersion ? [{ value: `v${shown}`, label: versionNumber(`v${shown}`) }] : []),
   ]} />
 
   const header = <>
     <h2 className="min-w-0 truncate text-sm font-semibold">{data.name ?? data.slug ?? target.slug}</h2>
     <Badge variant="outline" className="shrink-0">{slidesMode === "slides" ? "Slides" : slidesMode === "unsupported" ? "Artifact" : designSystem ? "Design System" : "App"}</Badge>
-    <StatusPill tone={isShared ? "success" : "muted"} label={isShared ? "Shared" : "Draft"} />
+    <StatusPill tone={latestIsShared && !wasShared ? "success" : "muted"} label={latestIsShared ? sharedName : "Draft"} />
     <div className="flex-1" />
     {library && librarySwitch}
     {/* The chat shows the artifact beside the conversation; its home, with the library, list and history, is Artifacts. */}
@@ -596,7 +599,7 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
   </Popover>
   const canShare = mayShare && shareTarget !== sharedVersion
   const shareButton = mayShare && askToShare(shareTarget, <Button type="button" variant="ghost" size="sm" className="h-7 gap-1.5"><Link2 className="size-3.5" aria-hidden />Share</Button>)
-  const shareControl = shareButton && shareTarget === sharedVersion ? <WhilePrivate workspaceId={workspaceId} slug={`@${data.page_id}`}>{shareButton}</WhilePrivate> : shareButton
+  const shareControl = shareTarget === sharedVersion && !wasShared ? null : shareButton
   // The App source editor opens inside the artifact's own frame, /artifacts/<id>?edit=1 (never Pages).
   const editSourceHref = artifactsEditHref(workspaceId, data.page_id)
   const toolbar = <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-3 py-2">
@@ -661,7 +664,7 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
       The comment is saved. Sending it to the agent in this chat did not go through.</ViewerBanner>}
     {viewingOld && shown === sharedVersion && <ViewerBanner tone="info" icon={Eye}
       action={mayShare && askToShare(latest, <Button type="button" size="sm" variant="secondary" className="h-7 shrink-0" disabled={share.isPending}>Share v{latest}…</Button>)}>
-      You see the shared version v{shown}, the one people with the link get. Latest is v{latest}.
+      {wasShared ? `You see v${shown}, which was shared. The artifact is private now, so readers can’t open it.` : `You see the shared version v${shown}, the one people with the link get.`} Latest is v{latest}.
     </ViewerBanner>}
     {viewingOld && shown !== sharedVersion && <ViewerBanner tone="info" icon={Eye} action={<Button type="button" size="sm" variant="secondary" className="h-7 shrink-0" onClick={() => setViewing(undefined)}>Back to latest</Button>}>
       You are viewing v{shown}. Latest is v{latest}.
@@ -678,7 +681,7 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
         <small className="text-xs text-muted-foreground">{[v.created_at && timeAgo(v.created_at), v.restored_from ? `Restored from v${v.restored_from}` : null].filter(Boolean).join(" · ")}</small>
       </div>
       {v.version === latest && <StatusPill tone="muted" label="Latest" />}
-      {v.version === sharedVersion && <StatusPill tone="success" label="Shared" />}
+      {v.version === sharedVersion && <StatusPill tone={wasShared ? "muted" : "success"} label={sharedName} />}
       {v.version !== shown && <Button type="button" size="sm" variant="ghost" className="h-7" onClick={() => setViewing(v.version === latest ? undefined : v.version)}>View</Button>}
       {mayRestore && v.version !== latest && <Button type="button" size="sm" variant="ghost" className="h-7" disabled={restore.isPending} onClick={() => doRestore(v.version)}>Restore as new version</Button>}
     </li>)}</ul>
@@ -788,7 +791,7 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
     const selectable = canComment && !appKit && slidesMode !== "unsupported" && !viewingOld
     const laidOut = render({
       data, previewKind, canWrite, canComment, maySend,
-      version: { latest, shared: sharedVersion, shown, kept, viewingOld, pick: value => setViewing(value === "latest" || value === latest ? undefined : value === "shared" ? sharedVersion : value) },
+      version: { latest, shared: sharedVersion, wasShared, shown, kept, viewingOld, pick: value => setViewing(value === "latest" || value === latest ? undefined : value === "shared" ? sharedVersion : value) },
       screens, screen, labelOf, setScreen: setScreenPath,
       select: { on: selectMode, available: selectable, toggle: () => { if (selectMode) setAnchor(null); else clearCommentNotice(); setSelectMode(on => !on) },
         hint: selectable && selectMode && !anchor && (anchorable

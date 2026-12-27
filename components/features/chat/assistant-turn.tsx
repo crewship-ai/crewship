@@ -1,5 +1,6 @@
 "use client"
 
+import { AGENT_LINKS } from "./links/agent-link"
 import { Check, Copy, ThumbsUp, ThumbsDown, AlertCircle, AlertTriangle, Crown, CheckCircle2, ChevronDown, Clock, FileText, DollarSign, Zap, CircleDot, FileCode } from "lucide-react"
 import { useArtifactStore } from "@/stores/artifact-store"
 import { useEffect, useRef, useState } from "react"
@@ -460,7 +461,7 @@ function StreamingProse({ content, streaming }: { content: string; streaming: bo
   const text = useSmoothText(content, streaming)
   return (
     <MessageContent>
-      <MessageResponse>{streaming ? text + " " : text}</MessageResponse>
+      <MessageResponse components={AGENT_LINKS}>{streaming ? text + " " : text}</MessageResponse>
     </MessageContent>
   )
 }

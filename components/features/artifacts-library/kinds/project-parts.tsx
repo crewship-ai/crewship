@@ -8,6 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import type { ArtifactViewerParts } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
 import { ArtifactAgentMode, ArtifactDrawerSection, ArtifactHeader, ArtifactTool, useArtifactFrame, useFrameMenu, type FrameAction, type FrameStatus } from "../frame"
 import type { ShareVersionState } from "../sharing/share-version"
+import { sharedName } from "../sharing/shared-label"
 
 /** What a kind body tells the detail about the open artifact: its chip and whether this person may change it. */
 export interface KindReport {
@@ -25,7 +26,7 @@ export interface KindReport {
 
 /** The versions Share offers, or nothing when the server does not let this person share. */
 export const shareState = ({ canWrite, data, version }: ArtifactViewerParts): ShareVersionState | undefined =>
-  canWrite && data.can_share === true ? { latest: version.latest, shared: version.shared, shown: version.kept ?? version.shown, waiting: version.kept !== null } : undefined
+  canWrite && data.can_share === true ? { latest: version.latest, shared: version.shared, isPrivate: data.private_audience, shown: version.kept ?? version.shown, waiting: version.kept !== null } : undefined
 
 /** Reports to the detail while mounted and clears the report when the body leaves. */
 export function useKindReport(onReport: ((report: KindReport | null) => void) | undefined, report: KindReport) {
@@ -35,8 +36,8 @@ export function useKindReport(onReport: ((report: KindReport | null) => void) | 
 }
 
 /** A reader: the server names the shared version as their latest, so a newer one stays unknown to them. An administrator who only reads still sees every version. */
-const onlyShared = ({ canWrite, version }: ArtifactViewerParts) => !canWrite && !version.viewingOld && version.latest === version.shared
-const versionName = (parts: ArtifactViewerParts) => onlyShared(parts) ? "Shared version" : !parts.version.viewingOld ? "Latest" : parts.version.shown === parts.version.shared ? "Shared" : "Older"
+const onlyShared = ({ canWrite, version }: ArtifactViewerParts) => !canWrite && !version.viewingOld && version.latest === version.shared && !version.wasShared
+const versionName = (parts: ArtifactViewerParts) => onlyShared(parts) ? "Shared version" : !parts.version.viewingOld ? "Latest" : parts.version.shown === parts.version.shared ? sharedName(parts.version.wasShared) : "Older"
 
 /** The version in the header: Latest and Shared, the shown older one, and the full history in the drawer. */
 export function VersionMenu({ parts }: { parts: ArtifactViewerParts }) {
@@ -52,7 +53,7 @@ export function VersionMenu({ parts }: { parts: ArtifactViewerParts }) {
       <DropdownMenuLabel className="text-xs text-muted-foreground">Versions</DropdownMenuLabel>
       {reader ? <DropdownMenuItem disabled>Shared version · v{shown}</DropdownMenuItem> : <>
         <DropdownMenuItem onSelect={() => parts.version.pick("latest")} data-on={!viewingOld}>Latest · v{latest}</DropdownMenuItem>
-        {shared > 0 && shared !== latest && <DropdownMenuItem onSelect={() => parts.version.pick("shared")} data-on={shown === shared}>Shared · v{shared}<small className="ml-auto text-xs text-muted-foreground">What readers see</small></DropdownMenuItem>}
+        {shared > 0 && shared !== latest && <DropdownMenuItem onSelect={() => parts.version.pick("shared")} data-on={shown === shared}>{sharedName(parts.version.wasShared)} · v{shared}<small className="ml-auto text-xs text-muted-foreground">{parts.version.wasShared ? "Private now" : "What readers see"}</small></DropdownMenuItem>}
         {shared === 0 && <DropdownMenuItem disabled>No version is shared yet</DropdownMenuItem>}
         {viewingOld && shown !== shared && <DropdownMenuItem data-on>v{shown}</DropdownMenuItem>}
       </>}
@@ -93,7 +94,7 @@ export function ProjectHeader({ parts, page, actions = [] }: { parts: ArtifactVi
     ...(short && fullScreen ? [{ id: "full-screen", label: "Open full screen", icon: Maximize2, onSelect: fullScreen }] : []),
     ...(least ? [{ id: "version", label: `Version: v${version.shown} · ${versionName(parts)}`, icon: History, items: !onlyShared(parts) ? [
       { id: "latest", label: `Latest · v${version.latest}`, checked: !version.viewingOld, onSelect: () => version.pick("latest") },
-      ...(version.shared > 0 && version.shared !== version.latest ? [{ id: "shared", label: `Shared · v${version.shared}`, checked: version.shown === version.shared, onSelect: () => version.pick("shared") }] : []),
+      ...(version.shared > 0 && version.shared !== version.latest ? [{ id: "shared", label: `${sharedName(parts.version.wasShared)} · v${version.shared}`, checked: version.shown === version.shared, onSelect: () => version.pick("shared") }] : []),
     ] : [{ id: "shared", label: `Shared version · v${version.shown}`, checked: true }] }] : []),
     ...(screens.length > 1 ? [{ id: "pages", label: `Page: ${parts.labelOf(screen)}`, icon: FileCode2,
       items: screens.map(path => ({ id: path, label: parts.labelOf(path), checked: path === screen, onSelect: () => parts.setScreen(path) })) }] : []),

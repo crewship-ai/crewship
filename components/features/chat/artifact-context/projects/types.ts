@@ -85,6 +85,8 @@ export interface ArtifactProjectSnapshot {
   latest_version: number
   /** 0 when no version is shared. */
   shared_version: number
+  /** The artifact is private now, also when `shared_version` still names a version. Absent when the server did not say. */
+  private_audience?: boolean
   manifest: ArtifactManifest
   /** Photos, PDFs and other files of the shown version; absent on a server without them. */
   attached_files?: VersionFile[]

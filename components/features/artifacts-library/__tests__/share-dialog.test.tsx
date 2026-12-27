@@ -103,7 +103,7 @@ const serve = (grants: unknown[], write?: (method: string, url: string) => Respo
   const method = init?.method ?? "GET"
   const answer = method === "GET" ? undefined : write?.(method, url)
   if (answer) return answer
-  if (url.includes("/artifact?")) return Response.json({ manifest: { version: Number(new URL(url, "http://x").searchParams.get("version")) }, attached_files: [] })
+  if (url.includes("/artifact?")) return Response.json({ manifest: { version: Number(new URL(url, "http://x").searchParams.get("version")), entrypoint: "index.html", files: [{ path: "index.html", media_type: "text/html", content: "<h1>x</h1>" }] }, attached_files: [] })
   return new Response(JSON.stringify(url.includes("/grants") ? { page: "brief", grants, recipient_levels: { u2: ["read","comment","write"], u3: ["read"] } } : { page: "brief", page_id: "p1", pages_version: 3, subjects }), { status: 200 })
 })
 
@@ -367,8 +367,9 @@ it("lists the shared version's attached files before a person is added", async (
   fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
   expect(screen.getByRole("button", { name: "Share" })).toBeDisabled()
   expect(flags.fetch.mock.calls[0][0]).toBe("/api/v1/pages/%40p1/artifact?workspace_id=ws1&version=2")
-  await act(async () => answer(Response.json({ manifest: { version: 2 }, attached_files: [{ path: "plan.pdf", sha256: "a".repeat(64), size: 5, media_type: "application/pdf", inline: true }] })))
+  await act(async () => answer(Response.json({ manifest: { version: 2, entrypoint: "index.html", files: [{ path: "index.html", media_type: "text/html", content: "<h1>x</h1>" }] }, attached_files: [{ path: "plan.pdf", sha256: "a".repeat(64), size: 5, media_type: "application/pdf", inline: true }] })))
   expect(await screen.findByText("Includes 1 attached file")).toBeInTheDocument()
+  expect(screen.getByText(/entire source of v2/)).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Share" })).toBeEnabled()
 })
 

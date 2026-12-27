@@ -25,6 +25,8 @@ export interface ArtifactProjectSnapshot {
  can_comment?: boolean
  latest_version: number
  shared_version: number
+ /** The artifact is private now, also when `shared_version` still names a version. */
+ private_audience?: boolean
  manifest: { version: number; entrypoint: string; files: ArtifactFile[] }
  attached_files?: VersionFile[]
  versions: { version: number; created_at?: string; message?: string }[]

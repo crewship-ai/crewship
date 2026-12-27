@@ -5,12 +5,13 @@ import type { ChatTurn } from "@/hooks/use-chat"
 
 // A stand-in for Virtuoso: a scroller, its fixed viewport box with the list and footer, the callbacks the
 // thread passes, and the handle methods the jump uses.
-const virtuoso = vi.hoisted(() => ({ atBottom: (_: boolean) => {}, scrollToIndex: vi.fn(), scrollTo: vi.fn() }))
+const virtuoso = vi.hoisted(() => ({ atBottom: (_: boolean) => {}, opensAt: undefined as unknown, scrollToIndex: vi.fn(), scrollTo: vi.fn() }))
 vi.mock("react-virtuoso", async () => {
   const React = await import("react")
   return {
-    Virtuoso: React.forwardRef(function FakeVirtuoso(props: { scrollerRef?: (el: HTMLElement | Window | null) => void; atBottomStateChange?: (b: boolean) => void }, ref) {
+    Virtuoso: React.forwardRef(function FakeVirtuoso(props: { scrollerRef?: (el: HTMLElement | Window | null) => void; atBottomStateChange?: (b: boolean) => void; initialTopMostItemIndex?: unknown }, ref) {
       React.useImperativeHandle(ref, () => ({ scrollToIndex: virtuoso.scrollToIndex, scrollTo: virtuoso.scrollTo }))
+      virtuoso.opensAt = props.initialTopMostItemIndex
       virtuoso.atBottom = props.atBottomStateChange ?? (() => {})
       return <div data-testid="scroller" ref={el => props.scrollerRef?.(el)}><div data-viewport-type="element" style={{ height: "100%" }}><div data-testid="list" /><div data-testid="footer" /></div></div>
     }),
@@ -23,6 +24,7 @@ vi.stubGlobal("ResizeObserver", class { constructor(private cb: () => void) {} o
 
 import { VirtualConversation } from "../../virtual-conversation"
 import { revealThreadTurn } from "../thread/v5-thread-window"
+import { MESSAGE_ANCHOR_EVENT } from "@/hooks/use-message-anchor"
 
 afterEach(() => { observers.length = 0; observed.length = 0 })
 
@@ -63,6 +65,20 @@ describe("V12 the virtual thread stays at the end after a jump", () => {
     scroller.scrollTop = 500
     grow(100)
     expect(scroller.scrollTop).toBe(500)
+  })
+
+  it("opens at the end when the list's own first jump comes last", () => {
+    const { scroller, grow } = setup()
+    // As recorded: the thread is drawn at the top, then the list jumps once to
+    // where it was told to open. The last reply starts 196 px down.
+    scroller.scrollTop = 0
+    grow(637)
+    const end = scroller.scrollHeight - scroller.clientHeight
+    const to = virtuoso.opensAt as number | { index: number | "LAST"; align?: string }
+    scroller.scrollTop = typeof to === "object" && to.align === "end" ? end : 196
+    fireEvent.scroll(scroller)
+    act(() => virtuoso.atBottom(true))
+    expect(scroller.scrollTop).toBe(end)
   })
 
   it("keeps following when the reader presses the scrollbar at the bottom without moving it", () => {
@@ -119,6 +135,18 @@ describe("V12 the virtual thread stays at the end after a jump", () => {
     const { scroller, grow } = setup()
     act(() => revealThreadTurn("u1"))
     expect(virtuoso.scrollToIndex).toHaveBeenLastCalledWith({ index: 0, align: "center" })
+    scroller.scrollTop = 100
+    grow(232)
+    expect(scroller.scrollTop).toBe(100)
+  })
+
+  it("stays at the message a link opened, in its own chat only", () => {
+    const { scroller, grow } = setup()
+    const anchored = (sessionId: string) => act(() => { window.dispatchEvent(new CustomEvent(MESSAGE_ANCHOR_EVENT, { detail: { sessionId } })) })
+    anchored("another")
+    grow(100)
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight)
+    anchored("s")
     scroller.scrollTop = 100
     grow(232)
     expect(scroller.scrollTop).toBe(100)

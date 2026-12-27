@@ -35,7 +35,8 @@ interface DesignState {
  actor?: { id: string; name: string }
 }
 export interface DesignVersion { version: number; message?: string; actor?: string; created_at?: string }
-interface DesignVersions { versions: DesignVersion[]; latest_version: number; shared_version: number }
+/** `private_audience`: the design is private now, also when `shared_version` still names a version. */
+interface DesignVersions { versions: DesignVersion[]; latest_version: number; shared_version: number; private_audience?: boolean }
 const COLORS = ["#2563eb", "#c026d3", "#059669", "#ea580c", "#9333ea", "#be123c", "#0e7490", "#4d7c0f"]
 /**
  * One colour per person on this canvas, the same for everyone looking at it:

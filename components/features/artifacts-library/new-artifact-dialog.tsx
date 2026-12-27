@@ -367,7 +367,7 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
           ? "An empty App. Crews add panels on their next run."
           : kind.make === "canvas" ? "A shared canvas with live presence and retained versions."
           : kind.key === "docs" ? "A blank document. Share it to write together."
-          : `Opens with you holding the lock. Nobody else sees it until you share a version.`}</p>}
+          : `Opens with you holding the lock. Until you share a version, only you and workspace administrators can open it.`}</p>}
       </>}
     </CreateSurfaceBody>
     <CreateSurfaceRefusal message={refusal} />

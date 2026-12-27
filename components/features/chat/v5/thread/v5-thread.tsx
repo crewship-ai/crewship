@@ -6,7 +6,7 @@ import { MessageAnchorRelease } from "../../message-anchor-release"
 import { PinToTopSpacer } from "../../pin-to-top-spacer"
 import { V5StickJump } from "./v5-jump-to-latest"
 import { V5Working, type WorkingClock } from "./v5-working"
-import { useThreadWindow, V5EarlierTurns } from "./v5-thread-window"
+import { THREAD_SESSION_ATTR, useThreadWindow, V5EarlierTurns } from "./v5-thread-window"
 import { V5ThreadSkeleton } from "./v5-thread-skeleton"
 
 /** The reading column every v5 row sits in; the composer shares its centre and width. */
@@ -62,7 +62,7 @@ export interface V5ThreadProps {
 export function V5Thread({ sessionId, turns, turnKeys, renderTurn, isStreaming, stopping = false, empty, header, footer, pinNonce, pinTurnId, historyLoading = false, workingSince, workingLabel = "Working on it…" }: V5ThreadProps) {
   const { start, showFrom } = useThreadWindow(sessionId, turns)
   return (
-    <Conversation data-testid="v5-thread">
+    <Conversation data-testid="v5-thread" {...{ [THREAD_SESSION_ATTR]: sessionId }}>
       <MessageAnchorRelease sessionId={sessionId} sendNonce={pinNonce} />
       <ConversationContent className={`${V5_COLUMN} gap-6 py-6`} scrollClassName={V5_SCROLLER_FOCUS}>
         {header}

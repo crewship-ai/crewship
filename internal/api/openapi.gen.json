@@ -6548,6 +6548,11 @@
           "page_id": {
             "type": "string"
           },
+          "private_audience": {
+            "description": "Whether the page is private now, read together with shared_version. True after a return to private even while shared_version still names a version: only the owner and workspace administrators can open it.",
+            "readOnly": true,
+            "type": "boolean"
+          },
           "quota": {
             "$ref": "#/components/schemas/ArtifactProjectQuota"
           },
@@ -6582,6 +6587,7 @@
           "can_comment",
           "latest_version",
           "shared_version",
+          "private_audience",
           "manifest",
           "versions",
           "attached_files",
@@ -7001,10 +7007,11 @@
                   "type": "string"
                 },
                 "sees": {
-                  "description": "Which version a person reads. Omitted for a crew and an agent.",
+                  "description": "Which version a person reads. Omitted for a crew and an agent. name is used for workbooks only: through this grant they see that it exists, not its contents.",
                   "enum": [
                     "shared",
-                    "latest"
+                    "latest",
+                    "name"
                   ],
                   "type": "string"
                 },
@@ -14167,6 +14174,11 @@
           "page_id": {
             "type": "string"
           },
+          "private_audience": {
+            "description": "Whether the page is private now, read together with shared_version. True after a return to private even while shared_version still names a version: only the owner and workspace administrators can open it.",
+            "readOnly": true,
+            "type": "boolean"
+          },
           "read_only": {
             "description": "Design is off for this workspace: the document, versions and comments can be read and nothing can be changed. The rights above are then all false.",
             "type": "boolean"
@@ -14196,6 +14208,7 @@
           "version",
           "latest_version",
           "shared_version",
+          "private_audience",
           "actor"
         ],
         "type": "object"
@@ -14244,6 +14257,11 @@
             "minimum": 1,
             "type": "integer"
           },
+          "private_audience": {
+            "description": "Whether the page is private now, read together with shared_version. True after a return to private even while shared_version still names a version: only the owner and workspace administrators can open it.",
+            "readOnly": true,
+            "type": "boolean"
+          },
           "shared_version": {
             "description": "Version pinned by the owner for read-only callers; 0 while nothing is shared.",
             "format": "int64",
@@ -14260,7 +14278,8 @@
         "required": [
           "versions",
           "latest_version",
-          "shared_version"
+          "shared_version",
+          "private_audience"
         ],
         "type": "object"
       },
@@ -201256,13 +201275,25 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "confirm": {
+                    "description": "Confirm exactly the list that review_token was returned with. Required with publish for a private workbook",
+                    "type": "boolean"
+                  },
+                  "dry_run": {
+                    "description": "Write nothing and return who can open the workbook once it is shared, the editor included",
+                    "type": "boolean"
+                  },
                   "editor": {
                     "description": "Workspace member email or user ID",
                     "type": "string"
                   },
                   "publish": {
-                    "description": "Required to end a private audience; publication is one-way and shares only the current head",
+                    "description": "Required to end a private audience; it shares only the current head and revokes every earlier public and client link",
                     "type": "boolean"
+                  },
+                  "review_token": {
+                    "description": "From the dry run. It covers the editor, the head revision, everyone who would get access and the links that end",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -201279,36 +201310,44 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "editor": {
-                      "type": "string"
+                  "description": "With dry_run: who can open the workbook once it is shared. Otherwise the named editor.",
+                  "oneOf": [
+                    {
+                      "properties": {
+                        "editor": {
+                          "type": "string"
+                        },
+                        "editor_user_id": {
+                          "type": "string"
+                        },
+                        "page": {
+                          "type": "string"
+                        },
+                        "published": {
+                          "type": "boolean"
+                        },
+                        "published_rev": {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "revoked_mandates": {
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "page",
+                        "editor",
+                        "editor_user_id",
+                        "published",
+                        "revoked_mandates"
+                      ],
+                      "type": "object"
                     },
-                    "editor_user_id": {
-                      "type": "string"
-                    },
-                    "page": {
-                      "type": "string"
-                    },
-                    "published": {
-                      "type": "boolean"
-                    },
-                    "published_rev": {
-                      "minimum": 1,
-                      "type": "integer"
-                    },
-                    "revoked_mandates": {
-                      "minimum": 0,
-                      "type": "integer"
+                    {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
-                  },
-                  "required": [
-                    "page",
-                    "editor",
-                    "editor_user_id",
-                    "published",
-                    "revoked_mandates"
-                  ],
-                  "type": "object"
+                  ]
                 }
               }
             },
@@ -201329,8 +201368,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -201347,8 +201393,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -201365,8 +201418,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -201383,8 +201443,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -201401,8 +201468,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -201419,8 +201493,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -201437,8 +201518,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -201455,8 +201543,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [

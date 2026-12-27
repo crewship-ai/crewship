@@ -177,7 +177,7 @@ export function parseArtifactProject(raw: unknown): ArtifactProjectSnapshot | nu
     ...(origin !== undefined ? { origin } : {}),
     ...(typeof raw.enabled === "boolean" ? { enabled: raw.enabled } : {}),
     can_write: raw.can_write,
-    ...Object.fromEntries(["can_share","can_restore","can_send_to_agent","can_comment"].filter(key=>typeof raw[key]==="boolean").map(key=>[key,raw[key]])),
+    ...Object.fromEntries(["can_share","can_restore","can_send_to_agent","can_comment","private_audience"].filter(key=>typeof raw[key]==="boolean").map(key=>[key,raw[key]])),
     latest_version: raw.latest_version,
     shared_version: raw.shared_version,
     manifest,
@@ -282,7 +282,11 @@ export function fetchArtifactProject(workspaceId: string, slug: string, version?
   return artifactRequest(pagePath(slug, "", params), parseArtifactProject, { signal })
 }
 
+export interface SourceFile { path: string; size: number; entry: boolean; code: boolean }
 export interface ShareContents {
+  /** Every source file: readers get them all, whether the App opens them or not. */
+  source: SourceFile[]
+  /** The attached files. */
   files: VersionFile[]
   /** An App made of blocks that shows live data. */
   live: boolean
@@ -290,21 +294,25 @@ export interface ShareContents {
   notPictures: string[]
 }
 
+/** Plain code by its name. It can contain data too; anything else is likelier to, so it is named openly. The CLI uses the same list (artifactSourceIsCode). */
+const CODE_FILE = /\.(html?|css|[cm]?js|jsx|tsx?)$/i
+
 /**
- * What readers get with one version. A list with anything unreadable in
- * it is an error, never a shorter list.
+ * What readers get with one version. A list with anything unreadable or
+ * missing in it is an error, never a shorter list.
  */
 export function fetchShareContents(workspaceId: string, slug: string, version: number, signal?: AbortSignal): Promise<ShareContents> {
   return artifactRequest(pagePath(slug, "", { workspace_id: workspaceId, version: String(version) }), raw => {
     if (!object(raw) || !object(raw.manifest) || raw.manifest.version !== version || !Array.isArray(raw.attached_files)) return null
     const files = raw.attached_files.map(parseVersionFile)
     if (!files.every((file): file is VersionFile => file !== null)) return null
-    if (!isAppKit({ entrypoint: entry(raw.manifest) ?? "" })) return { files, live: false, notPictures: [] }
     const manifest = parseManifest(raw.manifest)
-    if (!manifest) return null
+    if (!manifest || new Set(manifest.files.map(file => file.path)).size !== manifest.files.length || !manifest.files.some(file => file.path === manifest.entrypoint)) return null
+    const source = manifest.files.map(({ path, content }) => ({ path, size: new TextEncoder().encode(content).length, entry: path === manifest.entrypoint, code: CODE_FILE.test(path) }))
+    if (!isAppKit(manifest)) return { source, files, live: false, notPictures: [] }
     const { app } = checkApp(manifest.files)
     const pictures = new Set([...(app?.logo ? [app.logo.file] : []), ...(app?.screens.flatMap(item => picturesOf(item.blocks)) ?? [])])
-    return { files, live: manifest.files.some(file => file.path === "dashboard.json"), notPictures: files.filter(file => pictures.has(file.path) && !isVersionImage(file)).map(file => file.path) }
+    return { source, files, live: manifest.files.some(file => file.path === "dashboard.json"), notPictures: files.filter(file => pictures.has(file.path) && !isVersionImage(file)).map(file => file.path) }
   }, { signal })
 }
 

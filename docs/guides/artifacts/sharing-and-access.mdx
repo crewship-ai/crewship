@@ -239,8 +239,16 @@ way. When you are viewing the shared version and a newer one exists, a banner
 offers **Share v&lt;latest&gt;** directly.
 
 From the CLI, `crewship page artifact share <slug> --base-version <latest>
---version <n>` does the same: it prints the list and asks. An agent run cannot
+--version <n>` does the same: it prints the files and asks. When sharing ends
+the artifact's privacy, it also prints who can open it then. An agent run cannot
 share a version.
+
+<Note>
+Readers can download the entire source of the shared version, including files
+the app never opens. Code can contain data too. Remove data they should not have
+from the source, and share the new version. The same holds when you give someone
+access to an artifact that is shared already.
+</Note>
 
 ## Give an App a short address
 

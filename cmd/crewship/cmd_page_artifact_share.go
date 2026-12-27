@@ -34,6 +34,8 @@ type artifactShareReview struct {
 	KeepPublicLinks bool                `json:"keep_public_links" yaml:"keep_public_links"`
 	KeepClientLinks bool                `json:"keep_client_links" yaml:"keep_client_links"`
 	ReviewToken     string              `json:"review_token" yaml:"review_token"`
+	// workbook: its contents open to named people only, never through a crew.
+	workbook bool
 }
 
 type artifactShareLink struct {
@@ -47,8 +49,12 @@ func (r artifactShareReview) opensNothing() bool {
 }
 
 func (r artifactShareReview) String() string {
+	what := "artifact"
+	if r.workbook {
+		what = "workbook"
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "This artifact is private. Sharing v%d ends that.\n", r.Version)
+	fmt.Fprintf(&b, "This %s is private. Sharing v%d ends that.\n", what, r.Version)
 	if r.opensNothing() {
 		b.WriteString("Nobody new can open it yet.\n")
 	} else {
@@ -62,6 +68,9 @@ func (r artifactShareReview) String() string {
 		case s.CanComment:
 			line += ", can comment"
 		}
+		if s.Sees == "name" {
+			line += ", sees only its name through this grant"
+		}
 		if s.Sees == "latest" && r.LatestVersion != r.Version {
 			line += fmt.Sprintf(", sees the latest version (v%d)", r.LatestVersion)
 		}
@@ -71,11 +80,15 @@ func (r artifactShareReview) String() string {
 		b.WriteString(line + "\n")
 	}
 	if r.WithheldCrews {
-		b.WriteString("  one or more crews you cannot see. Their members can open it")
-		if r.WithheldCanEdit {
-			b.WriteString(" and some can edit")
+		if r.workbook {
+			b.WriteString("  one or more crews you cannot see. Their members see only its name.\n")
+		} else {
+			b.WriteString("  one or more crews you cannot see. Their members can open it")
+			if r.WithheldCanEdit {
+				b.WriteString(" and some can edit")
+			}
+			b.WriteString(", also people listed here with fewer rights.\n")
 		}
-		b.WriteString(", also people listed here with fewer rights.\n")
 	}
 	// Whoever edits through a crew is not listed one by one, so it is said once for all.
 	editors := r.WithheldCanEdit
@@ -95,9 +108,12 @@ func (r artifactShareReview) String() string {
 		if len(found) == 0 {
 			return
 		}
-		if keep {
+		switch {
+		case keep:
 			fmt.Fprintf(&b, "%s that work again:\n", kind)
-		} else {
+		case r.workbook:
+			fmt.Fprintf(&b, "%s from before are turned off for good:\n", kind)
+		default:
 			fmt.Fprintf(&b, "%s from before are turned off for good (%s keeps them):\n", kind, flag)
 		}
 		for _, l := range found {
@@ -130,8 +146,13 @@ func newPageArtifactShareCommand() *cobra.Command {
 	cmd := &cobra.Command{Use: "share <slug>", Args: cobra.ExactArgs(1), Short: "Choose the version that readers see",
 		Long: `Pin a retained version as the shared version, the one readers see.
 
-Sharing a private artifact ends its privacy. The command first prints who can
-open it then, and asks. --yes confirms exactly the printed list.
+Readers can download the entire source of the shared version, including files
+the app never opens. The command first lists all its files and asks, also when
+the artifact is shared already. Code can contain data too. If the list is not
+complete, the command shares nothing.
+
+Sharing a private artifact ends its privacy, so the command also prints who can
+open it then. --yes confirms exactly what was printed.
 
 Making an artifact private revokes its public and client links, and sharing
 again does not automatically reactivate them; create new ones after sharing. A
@@ -144,8 +165,8 @@ fails. Run it again to read the new list.`,
 		RunE:    runPageArtifactShare}
 	cmd.Flags().Int64("base-version", 0, "Exact latest version read before the operation")
 	cmd.Flags().Int64("version", 0, "Retained version to share")
-	cmd.Flags().Bool("dry-run", false, "Only show who can open the artifact once it is shared")
-	cmd.Flags().Bool("yes", false, "Confirm the printed list without asking")
+	cmd.Flags().Bool("dry-run", false, "Only show the files readers get and, when sharing ends the artifact's privacy, who can open it then")
+	cmd.Flags().Bool("yes", false, "Confirm the printed lists without asking")
 	cmd.Flags().Bool("keep-public-links", false, "Keep the public links in the printed list, if there are any")
 	cmd.Flags().Bool("keep-client-links", false, "Keep the client links in the printed list, if there are any")
 	return cmd
@@ -190,23 +211,26 @@ func runPageArtifactShare(cmd *cobra.Command, args []string) error {
 	if err = json.Unmarshal(raw, &review); err != nil {
 		return fmt.Errorf("decode response: %w", err)
 	}
-	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
-		if review.EndsPrivate {
-			if _, err = fmt.Fprint(cmd.ErrOrStderr(), review); err != nil {
-				return err
-			}
-		}
-		return pageEmitMachine(resolvedFormatter(cmd), raw, "{}")
+	source, err := readArtifactShareSource(client, args[0], version)
+	if err != nil {
+		return fmt.Errorf("nothing was shared; the files of v%d could not be listed: %w", version, err)
 	}
-	if !review.EndsPrivate {
-		return artifactCLIRequest(cmd, "POST", path, plain)
+	printed := source.String()
+	if review.EndsPrivate {
+		printed += review.String()
 	}
 	// --yes confirms what was printed, so a list that was not printed is not confirmed.
-	if _, err = fmt.Fprint(cmd.ErrOrStderr(), review); err != nil {
+	if _, err = fmt.Fprint(cmd.ErrOrStderr(), printed); err != nil {
 		return fmt.Errorf("nothing was shared; the list could not be printed: %w", err)
+	}
+	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
+		return pageEmitMachine(resolvedFormatter(cmd), raw, "{}")
 	}
 	if yes, _ := cmd.Flags().GetBool("yes"); !yes && !confirmInteractive("Share it?") {
 		return errors.New("nothing was shared; confirm the list, or pass --yes")
+	}
+	if !review.EndsPrivate {
+		return artifactCLIRequest(cmd, "POST", path, plain)
 	}
 	confirm := map[string]any{"base_version": base, "version": version, "confirm": true, "review_token": review.ReviewToken}
 	for name, on := range keep {

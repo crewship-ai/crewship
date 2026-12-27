@@ -364,6 +364,10 @@ func TestRequireWorkspace_NotMember(t *testing.T) {
 	if rr.Code != http.StatusForbidden {
 		t.Errorf("status = %d, want 403", rr.Code)
 	}
+	// The web app checks its membership on this code, not on the sentence.
+	if body := rr.Body.String(); !strings.Contains(body, `"code":"not_workspace_member"`) {
+		t.Errorf("body = %s, want code not_workspace_member", body)
+	}
 }
 
 func TestRequireWorkspace_OK(t *testing.T) {

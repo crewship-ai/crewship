@@ -79,7 +79,7 @@ it("shows an empty state when the server lists nobody", async () => {
   flags.mock = false
   serve([], [])
   renderTab()
-  expect(await screen.findByText("Nobody else can open it yet.")).toBeTruthy()
+  expect(await screen.findByText("Nobody else has been given access. Workspace administrators can open it.")).toBeTruthy()
 })
 
 it("shows a real server answer with a non-owner grant, never as private", async () => {
@@ -94,7 +94,7 @@ it("shows a real server answer with a non-owner grant, never as private", async 
   expect(groups.map(g => g.getAttribute("aria-label"))).toEqual(["Edit access", "Comment access"])
   expect(within(groups[1]).getByText("ann@example.test")).toBeTruthy()
   expect(within(groups[1]).getByText("Shared directly")).toBeTruthy()
-  expect(screen.queryByText("Nobody else can open it yet.")).toBeNull()
+  expect(screen.queryByText("Nobody else has been given access. Workspace administrators can open it.")).toBeNull()
 })
 
 it("an envelope it does not recognise is an error, not an empty list", async () => {
@@ -102,7 +102,7 @@ it("an envelope it does not recognise is an error, not an empty list", async () 
   flags.fetch.mockImplementation(async () => new Response(JSON.stringify({ entries: [] }), { status: 200 }))
   renderTab()
   expect((await screen.findByRole("alert")).textContent).toMatch(/could not be read/)
-  expect(screen.queryByText("Nobody else can open it yet.")).toBeNull()
+  expect(screen.queryByText("Nobody else has been given access. Workspace administrators can open it.")).toBeNull()
 })
 
 it("a new session in the same workspace never sees the previous one's list", async () => {
@@ -121,7 +121,7 @@ it("a new session in the same workspace never sees the previous one's list", asy
   serve([], [])
   view.rerender(<QueryClientProvider client={client}><AccessTab workspaceId="ws1" item={item()} onShare={vi.fn()} /></QueryClientProvider>)
   expect(screen.queryByText("ann@example.test")).toBeNull()
-  expect(await screen.findByText("Nobody else can open it yet.")).toBeTruthy()
+  expect(await screen.findByText("Nobody else has been given access. Workspace administrators can open it.")).toBeTruthy()
 })
 
 it("groups an agent's Propose grant under Can propose, between Edit and Read", async () => {

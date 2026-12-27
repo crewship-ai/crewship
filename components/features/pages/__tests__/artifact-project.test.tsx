@@ -45,10 +45,19 @@ async function editSource() {
  fireEvent.click(screen.getByRole("button",{name:"Edit source"}))
 }
 afterEach(() => { cleanup(); vi.clearAllMocks(); state.data.can_write = true; state.user = "owner"; localStorage.clear(); setArtifactDraftStore(undefined) })
+it.each([[true, "Version 1 · was shared", "Open the version that was shared: 1"], [false, "Version 1 · shared", "Open shared version 1"]])("names the version marked as shared by whether the snapshot is private: %s", (isPrivate, option, link) => {
+ const previous = state.data
+ state.data = { ...previous, private_audience: isPrivate } as typeof previous
+ try {
+  render(<ArtifactProject workspaceId="w" slug="demo" />)
+  expect(screen.getByRole("link", { name: link })).toBeInTheDocument()
+  expect(screen.getByRole("option", { name: option })).toBeInTheDocument()
+ } finally { state.data = previous }
+})
 it("switches screens, restores with the latest base and shares only the selected version", async () => {
  vi.mocked(apiFetch).mockImplementation(async url => String(url).includes("/artifact/share?")
   ? Response.json({ ends_private: true, version: 1, latest_version: 2, subjects: [{ subject_type: "user", label: "Ada", sees: "shared", can_edit: false, can_comment: false, via_folder: false }], withheld_crews: false, withheld_can_edit: false, folder_agents: "none", public_links: [], client_links: [], keep_public_links: false, keep_client_links: false, review_token: "list-1" })
-  : Response.json({ manifest: { version: 1 }, attached_files: [{ path: "photos/team.jpg", sha256: "a".repeat(64), size: 2048, media_type: "image/jpeg", inline: true }] }))
+  : Response.json({ manifest: { version: 1, entrypoint: "index.html", files: [{ path: "index.html", media_type: "text/html", content: "<h1>x</h1>" }] }, attached_files: [{ path: "photos/team.jpg", sha256: "a".repeat(64), size: 2048, media_type: "image/jpeg", inline: true }] }))
  render(<QueryClientProvider client={new QueryClient()}><ArtifactProject workspaceId="w" slug="demo" /></QueryClientProvider>)
  fireEvent.click(screen.getByRole("button", { name: "details.html" }))
  expect(screen.getByRole("button", { name: "details.html" })).toHaveAttribute("data-variant", "secondary")

@@ -27,6 +27,7 @@ import { UnconfirmedNote } from "../../unconfirmed-note"
 import { askProvenanceForTurn } from "../../asks/ask-provenance"
 import { turnContentKey } from "../../turn-renderer"
 import { isNetworkContinuationTurn, NetworkContinuationNotice } from "../../network-continuation-notice"
+import { AGENT_LINKS } from "../../links/agent-link"
 import { V5Activity } from "./v5-activity"
 import { V5Attachments, type V5Attachment } from "./v5-attachments"
 import { V5RunFiles } from "./v5-run-files"
@@ -63,7 +64,7 @@ export function V5Prose({ content, streaming }: { content: string; streaming: bo
   const text = useSmoothText(content, streaming)
   return (
     <div className={cn(V5_PROSE, "min-w-0 break-words [&_table]:text-body [&_pre]:text-label", V5_TABLES)} data-testid="v5-prose">
-      <MessageResponse tableMaxHeight={V5_TABLE_MAX_HEIGHT} remarkPlugins={V5_REMARK_PLUGINS}>{streaming ? text + " " : text}</MessageResponse>
+      <MessageResponse components={AGENT_LINKS} tableMaxHeight={V5_TABLE_MAX_HEIGHT} remarkPlugins={V5_REMARK_PLUGINS}>{streaming ? text + " " : text}</MessageResponse>
     </div>
   )
 }

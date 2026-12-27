@@ -162,6 +162,23 @@ const openNewMenu = () => { fireEvent.click(screen.getByRole("button", { name: "
 const newFrom = (name: string) => fireEvent.click(within(openNewMenu()).getByRole("button", { name }))
 const openAll = () => fireEvent.click(screen.getByRole("tab", { name: /All artifacts/ }))
 
+it("says who can open a private item, and claims nothing about a Word shared with a crew", () => {
+  state.pages = [
+    wire({ slug: "back", name: "Returned", artifact_kind: "project", artifact_shared_version: 3, private_audience: true }),
+    wire({ slug: "own", name: "Own notes", artifact_kind: "word", private_audience: true }),
+    wire({ slug: "crew", name: "Crew plan", artifact_kind: "word", private_audience: false }),
+  ]
+  renderLibrary()
+  openAll()
+  fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
+  const card = (name: string) => shelfCards().find(entry => within(entry).queryByRole("heading", { name }))!
+  const onlyThey = "Private: only the owner and workspace administrators can open it"
+  expect(within(card("Returned")).getByText("Was shared v3")).toHaveAttribute("title", onlyThey)
+  expect(within(card("Own notes")).getByText("Not shared")).toHaveAttribute("title", onlyThey)
+  expect(within(card("Crew plan")).queryByText(/shared/i)).toBeNull()
+  expect(card("Crew plan").querySelector("[title*='shared']")).toBeNull()
+})
+
 it("lists every kind with something in it, a panel Page as an App, and keeps empty items in their own view", () => {
   renderLibrary()
   openAll()
@@ -172,7 +189,8 @@ it("lists every kind with something in it, a panel Page as an App, and keeps emp
   expect(screen.getAllByRole("list", { name: "Artifacts" })).toHaveLength(1)
   expect(within(cards[0]).getByText("App")).toBeTruthy()
   expect(within(cards[0]).getByText("Shared v2")).toBeTruthy()
-  expect(within(cards[1]).getByText("Not shared")).toBeTruthy()
+  // People may open it through a crew or a folder without any shared version, so nothing is claimed.
+  expect(within(cards[1]).queryByText(/shared/i)).toBeNull()
   expect(within(cards[2]).queryByText(/shared/i)).toBeNull()
   // A Page of data panels is an App in the UI's words: neither "Page" nor "Dashboard" is a label.
   expect(within(cards[3]).getByText("App")).toBeTruthy()
@@ -655,6 +673,35 @@ it.each([
   expect(screen.getByRole("heading", { name: heading })).toBeTruthy()
   fireEvent.click(screen.getAllByRole("button", { name: /Back to Artifacts|All artifacts/ })[0])
   expect(state.select).toHaveBeenCalledWith(null)
+})
+
+it.each([
+  ["signedout", "Sign in to open this artifact"],
+  ["denied", "You don’t have access"],
+  ["missing", "This artifact doesn’t exist"],
+])("an open artifact shows the %s gate also when the server refuses the whole catalog", (access, heading) => {
+  state.item = "page-brief"
+  const view = renderLibrary()
+  // Taken out of the workspace while it is open: the next read of the catalog is refused.
+  state.pages = []; state.error = "Not a member of this workspace"; state.access = "loading"
+  view.rerender(withQuery(<ArtifactsLibrary workspaceId="ws1" item={state.item} onSelect={state.select} />))
+  expect(screen.getByLabelText("Loading artifact")).toBeTruthy()
+  expect(screen.queryByText("Artifacts could not be loaded")).toBeNull()
+  state.access = access
+  view.rerender(withQuery(<ArtifactsLibrary workspaceId="ws1" item={state.item} onSelect={state.select} />))
+  expect(screen.getByRole("heading", { name: heading })).toBeTruthy()
+  expect(screen.queryByText("Artifacts could not be loaded")).toBeNull()
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
+})
+
+it.each(["ok", "unknown"])("a catalog that failed offers Try again when the artifact's own answer is %s", access => {
+  state.pages = []; state.error = "pages: 503"; state.access = access; state.item = "page-brief"
+  const asked = ["artifact-access", "ws1", "@page-brief"]
+  client.setQueryData(asked, { status: 200, chatFile: false })
+  renderLibrary()
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+  expect(state.refresh).toHaveBeenCalled()
+  expect(client.getQueryState(asked)?.isInvalidated).toBe(true)
 })
 
 it("an open artifact is a level of the panel: ‹ the list it came from, its name, and that list to move along", () => {

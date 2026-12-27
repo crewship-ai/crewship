@@ -131,6 +131,8 @@ describe("layout breakpoints", () => {
 
   it("builds the band queries from the same edges", () => {
     expect(LAYOUT_BAND_QUERIES).toEqual({
+      phone: "(max-width: 767px)",
+      low: "(max-height: 640px)",
       tablet: "(min-width: 768px) and (max-width: 1279px)",
       wide: "(min-width: 1536px)",
     })

@@ -19,7 +19,7 @@ import {
 } from "./library-filter"
 
 const ACCESS_LABEL: Record<Access, string> = { open: "Everyone with access", private: "Private" }
-const VERSION_LABEL: Record<VersionState, string> = { shared: "Shared version", unshared: "Not shared yet", unversioned: "No versions" }
+const VERSION_LABEL: Record<VersionState, string> = { shared: "Has a shared version", unshared: "No shared version yet", unversioned: "No versions" }
 const ownerText = (owner: string) => (owner === OWNER_NONE ? "Someone else" : owner)
 
 /**

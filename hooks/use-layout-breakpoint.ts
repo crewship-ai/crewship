@@ -46,8 +46,11 @@ export function useLayoutBreakpoint(): LayoutBreakpoint {
 
 /** Media queries for the bands code asks about directly, built from LAYOUT_BREAKPOINTS. */
 export const LAYOUT_BAND_QUERIES = {
+  phone: `(max-width: ${LAYOUT_BREAKPOINTS.tablet - 1}px)`,
   tablet: `(min-width: ${LAYOUT_BREAKPOINTS.tablet}px) and (max-width: ${LAYOUT_BREAKPOINTS.desktop - 1}px)`,
   wide: `(min-width: ${LAYOUT_BREAKPOINTS.wide}px)`,
+  /** Not a width: a window too low for the bars around a chat and its messages. */
+  low: "(max-height: 640px)",
 } as const
 
 export type LayoutBand = keyof typeof LAYOUT_BAND_QUERIES
@@ -55,6 +58,14 @@ export type LayoutBand = keyof typeof LAYOUT_BAND_QUERIES
 /** Whether the viewport is in `band` now; false on the server or without matchMedia. */
 export function matchesLayoutBand(band: LayoutBand): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(LAYOUT_BAND_QUERIES[band]).matches
+}
+
+/** Calls `changed` whenever the viewport enters or leaves one of `bands`; returns the way to stop. */
+export function watchLayoutBands(bands: LayoutBand[], changed: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {}
+  const queries = bands.map((band) => window.matchMedia(LAYOUT_BAND_QUERIES[band]))
+  for (const query of queries) query.addEventListener?.("change", changed)
+  return () => { for (const query of queries) query.removeEventListener?.("change", changed) }
 }
 
 /**

@@ -109,6 +109,10 @@ version, and write the latest version; neither lets a member share a version.
 An agent never matches it. A guest and a non-member gain nothing on a Word,
 Sheet, project or Design. A private artifact refuses the grant with exit 5.
 
+Access to an HTML artifact, App or presentation includes the entire source of
+its shared version, including files the app never opens. The command says so on
+standard error before it grants anything.
+
 Two rules the server enforces and this command cannot talk it out of:
 
   A grant widens access to the PAGE, never to a crew's data. A grantee
@@ -171,10 +175,15 @@ with you. "crewship page grants <slug>" shows which rows are still live.`,
 		}
 		body := pageGrantWriteBody{SubjectType: subjectType, Subject: subject, Level: level, Panels: panels}
 		path := "/api/v1/pages/" + pagePathEscape(args[0]) + "/grants"
-		if replace, _ := cmd.Flags().GetBool("replace"); replace {
+		replace, _ := cmd.Flags().GetBool("replace")
+		if replace {
 			if subjectType != "user" || level == "produce" {
 				return cli.WithExitCode(errors.New("--replace requires --user ID and read, comment or write"), cli.ExitValidation)
 			}
+		}
+		// Said without looking: who grants may not be allowed to read the source.
+		fmt.Fprintf(cmd.ErrOrStderr(), "If %s is an HTML artifact, App or presentation, this access includes the entire source of its shared version, including files the app never opens.\n", args[0])
+		if replace {
 			return replacePageUserGrant(client, path, args[0], body)
 		}
 		resp, err := client.Put(path, body)

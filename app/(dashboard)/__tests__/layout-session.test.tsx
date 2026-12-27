@@ -31,7 +31,7 @@ vi.mock("@/lib/api-fetch", async (importOriginal) => {
     apiFetch: vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input).split("?")[0]
       if (url === "/api/v1/workspaces") {
-        return { ok: workspacesStatus < 300, status: workspacesStatus, headers: new Headers(), json: async () => ({ error: "down" }) } as unknown as Response
+        return { ok: workspacesStatus < 300, status: workspacesStatus, headers: new Headers(), json: async () => workspacesStatus < 300 ? [] : { error: "down" } } as unknown as Response
       }
       return new Promise<Response>(() => {})
     }),

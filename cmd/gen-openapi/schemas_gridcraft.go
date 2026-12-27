@@ -60,10 +60,17 @@ func gridcraftSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	routes["GET "+base+"/operations/{mutation}"] = DomainSchema{Response: ref("WorkbookStatus")}
 	routes["POST "+base+"/mandates"] = DomainSchema{Request: mandate, RequestRequired: true, Response: ref("WorkbookMandate")}
 	routes["DELETE "+base+"/mandates/{mandate}"] = DomainSchema{Response: obj(map[string]any{"status": str()}, "status")}
-	share := obj(map[string]any{"editor": map[string]any{"type": "string", "description": "Workspace member email or user ID"}, "publish": map[string]any{"type": "boolean", "description": "Required to end a private audience; publication is one-way and shares only the current head"}}, "editor")
+	share := obj(map[string]any{"editor": map[string]any{"type": "string", "description": "Workspace member email or user ID"}, "publish": map[string]any{"type": "boolean", "description": "Required to end a private audience; it shares only the current head and revokes every earlier public and client link"},
+		"dry_run":      map[string]any{"type": "boolean", "description": "Write nothing and return who can open the workbook once it is shared, the editor included"},
+		"confirm":      map[string]any{"type": "boolean", "description": "Confirm exactly the list that review_token was returned with. Required with publish for a private workbook"},
+		"review_token": map[string]any{"type": "string", "description": "From the dry run. It covers the editor, the head revision, everyone who would get access and the links that end"},
+	}, "editor")
 	share["additionalProperties"] = false
 	shared := obj(map[string]any{"page": str(), "editor": str(), "editor_user_id": str(), "published": map[string]any{"type": "boolean"}, "published_rev": integer(1), "revoked_mandates": integer(0)}, "page", "editor", "editor_user_id", "published", "revoked_mandates")
-	routes["POST "+base+"/editors"] = DomainSchema{Request: share, RequestRequired: true, Response: shared}
+	routes["POST "+base+"/editors"] = DomainSchema{Request: share, RequestRequired: true,
+		Response:      map[string]any{"oneOf": []any{shared, ref("ArtifactShareOpening")}, "description": "With dry_run: who can open the workbook once it is shared. Otherwise the named editor."},
+		ErrorMedia:    []string{"application/json"},
+		ErrorResponse: obj(map[string]any{"error": str(), "code": map[string]any{"type": "string", "description": "publication_required, review_required or stale_review"}, "preview": ref("ArtifactShareOpening")}, "error")}
 	live := map[string]DomainSchema{
 		"POST " + base + "/sessions":             {Request: openSession, Response: ref("WorkbookEditorSession"), SuccessStatuses: []string{"200", "201"}, ErrorStatuses: []string{"400", "401", "403", "404", "409", "429", "500", "503"}},
 		"DELETE " + base + "/sessions/{session}": {Response: obj(map[string]any{"status": str(), "session_id": sessionID}, "status", "session_id"), ErrorStatuses: []string{"400", "401", "403", "404", "500", "503"}},

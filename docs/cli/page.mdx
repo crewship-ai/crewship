@@ -1026,6 +1026,11 @@ crewship page grant fleet-201 --user  ops@example.com --level write
 crewship page grant fleet-201 --user  user-id --level read --replace
 ```
 
+Access to an HTML artifact, App or presentation includes the entire source of
+its shared version, including files the app never opens. The command says so on
+standard error before it grants anything. It does not list the files, because
+who grants may not be allowed to read them.
+
 | Flag | Description |
 |---|---|
 | `--user <email-or-id>` | Grant to a human user |

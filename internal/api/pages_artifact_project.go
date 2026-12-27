@@ -764,6 +764,7 @@ func artifactProjectManifest(m artifacts.VersionManifest) map[string]any {
 // artifactProjectReader is what artifactProjectView learned about the caller.
 type artifactProjectReader struct {
 	owner, canWrite, editor, adminRead, guest bool
+	private                                   bool
 	origin                                    any
 	name, slug                                string
 }
@@ -793,6 +794,7 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 			if loadErr != nil {
 				return "", artifacts.VersionSelection{}, loadErr
 			}
+			out.private = rec.PrivateAudience
 			if out.editor, e = h.unattendedOwnerWriteGrant(context.WithValue(ctx, pageAuthReaderKey{}, tx), u, rec); e != nil {
 				return "", artifacts.VersionSelection{}, e
 			}
@@ -829,6 +831,7 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 		if loadErr != nil {
 			return "", artifacts.VersionSelection{}, loadErr
 		}
+		out.private = rec.PrivateAudience
 		scopedRun := h.artifactRunModesRun(context.WithValue(ctx, pageAuthReaderKey{}, tx))
 		var viewer *pageViewer
 		var viewerErr error
@@ -952,7 +955,7 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 			delete(v, "actor")
 		}
 	}
-	writeJSON(w, 200, artifactProjectSnapshotResponse{ArtifactKind: kind, Interactive: h.artifactInteractiveFor(r, view.State.Manifest.Files), PageID: k.PageID, Name: reader.name, Slug: reader.slug, Origin: reader.origin, Enabled: true, CanWrite: reader.canWrite, CanShare: reader.owner && reader.canWrite, CanRestore: reader.owner && reader.canWrite, CanSendToAgent: reader.owner && reader.canWrite && reader.origin != nil, CanComment: !unattended && !reader.guest && h.artifactProjectCanComment(r, k, view.State.Manifest.Version), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion, Manifest: artifactProjectManifest(view.State.Manifest), Versions: versions, AttachedFiles: artifactFileEntries(view.Attached, false), Quota: view.State.Quota, RetentionPreview: view.Retention, Comments: comments})
+	writeJSON(w, 200, artifactProjectSnapshotResponse{ArtifactKind: kind, Interactive: h.artifactInteractiveFor(r, view.State.Manifest.Files), PageID: k.PageID, Name: reader.name, Slug: reader.slug, Origin: reader.origin, Enabled: true, CanWrite: reader.canWrite, CanShare: reader.owner && reader.canWrite, CanRestore: reader.owner && reader.canWrite, CanSendToAgent: reader.owner && reader.canWrite && reader.origin != nil, CanComment: !unattended && !reader.guest && h.artifactProjectCanComment(r, k, view.State.Manifest.Version), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion, PrivateAudience: reader.private, Manifest: artifactProjectManifest(view.State.Manifest), Versions: versions, AttachedFiles: artifactFileEntries(view.Attached, false), Quota: view.State.Quota, RetentionPreview: view.Retention, Comments: comments})
 }
 
 func (h *PageHandler) artifactProjectAttached(ctx context.Context, page string) (bool, error) {

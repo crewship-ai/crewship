@@ -99,7 +99,10 @@ func TestGridCraftSharedWorkbookAgentRequiresProposal(t *testing.T) {
 	// never applies directly on the shared workbook.
 	wantCode(t, serve(h.mandate, owner("POST", mandate("race-mandate", 2, "Sheet1!B2"))), 200, "race mandate")
 	var shared *httptest.ResponseRecorder
-	engine.before = func() { shared = serve(h.share, owner("POST", `{"editor":"grid-peer@example.test","publish":true}`)) }
+	engine.before = func() {
+		send := func(body string) *httptest.ResponseRecorder { return serve(h.share, owner("POST", body)) }
+		shared = send(readArtifactShare(`{"editor":"grid-peer@example.test","publish":true}`, send))
+	}
 	proposalRequired(agent(apply("race-mandate", 2, "race-write")), "publication during candidate")
 	engine.before = nil
 	if shared == nil {

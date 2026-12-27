@@ -44,7 +44,10 @@ function answeredNow(response: Response): boolean {
   return true
 }
 
-/** The same, but a failure to read the headers never becomes a failure of the request: then only the status counts. */
+/**
+ * The same, but a failure to read the headers never becomes a failure of the request. Such an answer counts only
+ * until the server's own header was first seen; after that, nothing shows that the server itself sent it.
+ */
 function countsAsAnswer(response: Response): boolean {
   try { return answeredNow(response) } catch { return !ownHeaderSeen }
 }

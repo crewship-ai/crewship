@@ -43,6 +43,7 @@ export function V5MissingCredential({ agentName, crewName, messageKept = false, 
     <V5StateBlock
       icon={KeyRound}
       testId="v5-missing-credential"
+      sharesLine
       title={`${agentName} can’t run yet`}
       actions={canManage
         ? <Button size="sm" asChild className="coarse:min-h-[44px]"><Link href={credentialsHref}>Add credential</Link></Button>
@@ -76,6 +77,7 @@ export function V5LoginExpired({ agentName, loginLabel, messageKept = false, wil
     <V5StateBlock
       icon={KeyRound}
       testId="v5-login-expired"
+      sharesLine
       title={`${agentName} can’t run: the provider login expired`}
       actions={canManage
         ? <Button size="sm" asChild className="coarse:min-h-[44px]"><Link href={providersHref}>Log in again</Link></Button>
@@ -93,6 +95,7 @@ export function V5BudgetReached({ agentName, canManage, onAskAdmin, budgetHref =
     <V5StateBlock
       icon={Wallet}
       testId="v5-budget-reached"
+      sharesLine
       title={`${agentName} reached its budget.`}
       actions={canManage
         ? <Button size="sm" asChild className="coarse:min-h-[44px]"><Link href={budgetHref}>Raise budget</Link></Button>

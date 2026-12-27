@@ -25,7 +25,7 @@ func TestWorkbookEditorEditBelowPublicationFloorRequiresSnapshot(t *testing.T) {
 	owner := openEditorSession(t, f, ann, base)
 	wantCode(t, f.do(ann, "POST", base+"/edits"+q, cellEdit(owner.SessionID, 1, 1, "B2", "draft-b2")), 200, "owner rev2")
 	wantCode(t, f.do(ann, "POST", base+"/edits"+q, cellEdit(owner.SessionID, 2, 2, "C3", "draft-c3")), 200, "owner rev3")
-	wantCode(t, f.do(ann, "POST", base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "share")
+	wantCode(t, publishWorkbook(f.do, ann, base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "share")
 
 	editor := openEditorSession(t, f, bob, base)
 	if editor.Rev != 3 {

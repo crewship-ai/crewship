@@ -6,7 +6,9 @@ import Link from "next/link"
 import { apiFetch } from "@/lib/api-fetch"
 import { useIsInstanceAdmin } from "@/hooks/use-auth"
 import { Button } from "@/components/ui/button"
-import { AppBanner, useAppBannerSlot } from "@/components/layout/app-banners"
+import { AppBanner } from "@/components/layout/app-banner"
+import { useAppBannerSlot } from "@/components/layout/app-banners"
+import { useFirstAnswer } from "@/components/layout/short-room-notices"
 
 export const DOCKER_HELP_URL = "https://docs.docker.com/get-docker/"
 
@@ -19,6 +21,7 @@ export const DOCKER_HELP_URL = "https://docs.docker.com/get-docker/"
 export function RuntimeBanner() {
   const [visible, setVisible] = useState(false)
   const [dismissed, setDismissed] = useState(false)
+  const [answered, setAnswered] = useState(false)
   const request = useRef<AbortController | null>(null)
   const instanceAdmin = useIsInstanceAdmin()
 
@@ -38,6 +41,8 @@ export function RuntimeBanner() {
       if (data.available) setDismissed(false)
     } catch {
       // silently ignore
+    } finally {
+      if (!controller.signal.aborted) setAnswered(true)
     }
   }, [])
 
@@ -53,12 +58,15 @@ export function RuntimeBanner() {
     }
   }, [check])
 
+  const first = useFirstAnswer(answered, visible)
   const slot = useAppBannerSlot("runtime", visible && !dismissed)
   if (!slot) return null
 
   return (
     <AppBanner
       tone="warn"
+      leads
+      first={first}
       icon={AlertTriangle}
       data-state="runtime"
       onDismiss={() => setDismissed(true)}

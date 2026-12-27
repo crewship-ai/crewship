@@ -104,6 +104,17 @@ describe("App view", () => {
     expect(screen.queryByText(/latest/i)).toBeNull()
   })
 
+  it("says Was shared in the menu while the artifact is private, also to an administrator who only reads", async () => {
+    inFrame(<AppProjectView workspaceId="w" parts={parts({ canWrite: false, version: { latest: 4, shared: 4, wasShared: true, shown: 4, kept: null, viewingOld: false, pick: vi.fn() } })} />)
+    expect(await screen.findByRole("button", { name: "Version: v4 · Latest" })).toBeInTheDocument()
+    cleanup()
+    inFrame(<AppProjectView workspaceId="w" parts={parts({ version: { latest: 4, shared: 3, wasShared: true, shown: 3, kept: null, viewingOld: true, pick: vi.fn() } })} />)
+    const trigger = await screen.findByRole("button", { name: "Version: v3 · Was shared" })
+    await act(async () => { trigger.focus(); fireEvent.keyDown(trigger, { key: "Enter" }) })
+    expect(await screen.findByRole("menuitem", { name: /Was shared · v3.*Private now/ })).toBeInTheDocument()
+    expect(screen.queryByText("What readers see")).toBeNull()
+  })
+
   it("never calls a version shared for an administrator who only reads: they see every version", async () => {
     inFrame(<AppProjectView workspaceId="w" parts={parts({ canWrite: false, version: { latest: 7, shared: 3, shown: 7, kept: null, viewingOld: false, pick: vi.fn() } })} />)
     const trigger = await screen.findByRole("button", { name: "Version: v7 · Latest" })
