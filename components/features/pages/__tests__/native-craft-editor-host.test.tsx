@@ -2,6 +2,7 @@ import {webcrypto} from "node:crypto"
 import {render,screen,fireEvent,waitFor,act,within,cleanup} from "@testing-library/react"
 import {beforeEach,afterEach,describe,it,expect,vi} from "vitest"
 import type {NativeDocumentClient} from "@/lib/mooring/native-document-client"
+import { WORDCRAFT_KEYBOARD_PATCHES } from "@/lib/mooring/wordcraft-keyboard-builds"
 import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
 import {NativeSaveError,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
 import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeLeave,type NativeLeaveOutcome} from "../native-craft-editor-host"
@@ -2279,6 +2280,52 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   if(kind==='read answer refused')await act(async()=>{portOptions[1].onError('native_port_protocol');await Promise.resolve()})
   expect(before.isConnected).toBe(false)
   for(const frame of frames())expect(seen(frame)).toBe(false)
+ })
+ describe('from Edit to a Word editor that can be written in',()=>{
+  const note=()=>document.querySelector('[data-craft-banner="click-to-type"]'),slot=(frame:HTMLElement)=>frame.parentElement!
+  /** Presses Edit and holds the editor that opens: `open` lets it open, `unlock` lets it be written in. */
+  async function pressEdit(build?:string){
+   mount();await ready()
+   const before=frames()[0],opened=deferred<unknown>(),unlocked=deferred<boolean>(),create=m.createPort.getMockImplementation()!
+   m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(opened.promise);const lock=port.setReadOnly.getMockImplementation();port.setReadOnly.mockImplementation((value:boolean,...rest:unknown[])=>value?lock?.(value,...rest)??Promise.resolve(true):unlocked.promise);if(build){const ready=options.onReady!;options.onReady=(version,_build,...rest)=>ready(version,build,...rest)}return port})
+   return {before,press:async()=>{fireEvent.click(screen.getByRole('button',{name:/^Edit$/}));await waitFor(()=>expect(ports[1]?.bootstrap).toHaveBeenCalled())},
+    open:async()=>{await act(async()=>opened.resolve({bytes:new TextEncoder().encode('{"body":[1]}'),editorRevision:'initial',documentId:'doc'}));await waitFor(()=>expect(ports[1].setReadOnly).toHaveBeenCalledWith(false,expect.any(AbortSignal)))},
+    unlock:async()=>{await act(async()=>unlocked.resolve(false));await waitFor(()=>expect(screen.getByRole('button',{name:/^Stop editing$/})).toBeEnabled())},
+    refuse:async()=>{await act(async()=>opened.reject(Error('refused')))}}
+  }
+  it('the view stays visible but takes no input, and the bar says Editing only once the new editor can be written in',async()=>{
+   const edit=await pressEdit();act(()=>edit.before.focus());await edit.press()
+   expect(seen(edit.before)).toBe(true);expect(edit.before).toHaveAttribute('inert');expect(document.activeElement).not.toBe(edit.before)
+   expect(screen.getAllByText('Opening the editor…').length).toBeGreaterThan(0);expect(screen.queryByText('Editing')).toBeNull()
+   await edit.open();expect(screen.queryByText('Editing')).toBeNull()
+   await edit.unlock();expect(screen.queryByText('Opening the editor…')).toBeNull();expect(screen.getAllByText('Editing').length).toBeGreaterThan(0)
+   // The keyboard was in the document: it is there again, and the person is told to click.
+   expect(document.activeElement).toBe(frames()[0]);expect(note()).toHaveTextContent('Click or tap in the text to continue typing.')
+  })
+  it.each(['click','key'] as const)('a %s in the document while the editor opens gets the keyboard once it can be written in',async kind=>{
+   const edit=await pressEdit();await edit.press()
+   if(kind==='click')fireEvent.pointerDown(slot(edit.before));else{act(()=>slot(edit.before).focus());fireEvent.keyDown(slot(edit.before),{key:'a'})}
+   await edit.open();expect(note()).toHaveTextContent('')
+   await edit.unlock();expect(document.activeElement).toBe(frames()[0]);expect(note()).toHaveTextContent('Click or tap in the text')
+  })
+  it('says nothing to who only pressed Edit, until a key misses the document',async()=>{
+   const edit=await pressEdit();await edit.press();await edit.open();await edit.unlock()
+   expect(note()).toHaveTextContent('')
+   act(()=>slot(frames()[0]).focus());fireEvent.keyDown(slot(frames()[0]),{key:'a'})
+   expect(document.activeElement).toBe(frames()[0]);expect(note()).toHaveTextContent('Click or tap in the text')
+  })
+  it('asks for no click when this Word takes the keyboard from the page',async()=>{
+   const edit=await pressEdit(`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`);act(()=>edit.before.focus());await edit.press();await edit.open();await edit.unlock()
+   expect(document.activeElement).toBe(frames()[0]);expect(note()).toHaveTextContent('')
+  })
+  it('puts the keyboard in the text for who only pressed Edit, when this Word takes it',async()=>{
+   const edit=await pressEdit(`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`);await edit.press();await edit.open();expect(document.activeElement).not.toBe(frames().at(-1))
+   await edit.unlock();expect(document.activeElement).toBe(frames()[0]);expect(note()).toHaveTextContent('')
+  })
+  it.each([undefined,`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`])('leaves the keyboard where the person went meanwhile (%s)',async build=>{
+   const field=document.body.appendChild(document.createElement('input'))
+   try{const edit=await pressEdit(build);act(()=>edit.before.focus());await edit.press();act(()=>field.focus());await edit.open();await edit.unlock();expect(document.activeElement).toBe(field);expect(note()).toHaveTextContent('')}finally{field.remove()}
+  })
  })
  it('a Word reader sees only the displayed version in the activity line',async()=>{
   client.lease.mockResolvedValue({...emptyLease,can_edit:false})

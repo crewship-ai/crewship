@@ -1,0 +1,1 @@
+- **Word no longer loses what you type right after Edit.** The page said "Editing" while the editor was still opening, and anything typed until the next click was dropped without a word. The bar now says "Opening the editor…" until you can type, the view takes no caret meanwhile, and if the keyboard is not in the text yet, a line asks you to click there.
