@@ -1,0 +1,1 @@
+- **Your unsaved work in Word and Sheet is within reach sooner after you close the page.** When you close or reload a page with unsaved changes and open the document again, you can edit and restore at once instead of waiting up to 15 seconds. Other people still wait as before. If the browser does not deliver the signal, the wait is the same as it was.

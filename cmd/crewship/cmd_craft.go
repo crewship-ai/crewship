@@ -286,6 +286,14 @@ func craftActions(cmd *cobra.Command, args []string, c *cli.Client, sessionID, t
 			r, e = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/lease/handoff", body)
 		case "reauthorize":
 			r, e = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/sessions/reauthorize", struct{}{})
+		case "end-session":
+			// Ends this connection's own session; the lease is not released.
+			r, e = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/sessions/end", nil)
+			raw, e := craftResponseRaw(r, e, token, 64<<10)
+			if e != nil {
+				return e
+			}
+			return craftEmit(cmd, raw, token)
 		case "proposals":
 			r, e = c.Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/proposals")
 		case "proposal":
