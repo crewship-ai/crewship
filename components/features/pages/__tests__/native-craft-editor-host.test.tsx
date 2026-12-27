@@ -3706,6 +3706,24 @@ describe('a document whose reading was taken away while it was open',()=>{
   act(()=>stream?.('lease',ownedLease));type('late');await act(async()=>{await new Promise(done=>setTimeout(done,400))})
   await says(GONE);expect(ports).toHaveLength(before);expect(client.save).not.toHaveBeenCalled()
  })
+ const PAUSED='Saving changes. Typing is paused.'
+ it('does not go on saying that changes are being saved when it is taken away right after it was saved and left',async()=>{
+  const ref:{current:null|(()=>Promise<NativeLeaveOutcome>)}={current:null},paused:(boolean|undefined)[]=[]
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref} onStatus={status=>paused.push(status.typingPaused)}/>);await ready();await acquire()
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  type('typed');let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(outcome).toEqual({state:'released'});expect(client.save).toHaveBeenCalledOnce();expect(screen.queryAllByText(PAUSED)).not.toHaveLength(0);expect(paused.at(-1)).toBe(true)
+  purge();await says(GONE);expect(screen.queryAllByText(PAUSED)).toHaveLength(0);expect(paused.at(-1)).toBeFalsy()
+  await act(async()=>{await new Promise(done=>setTimeout(done,2_300))});expect(screen.queryAllByText(PAUSED)).toHaveLength(0)
+ },10000)
+ it('stops saying it as soon as the session ends, while the save has no answer yet',async()=>{
+  const ref:{current:null|(()=>Promise<NativeLeaveOutcome>)}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref}/>);await ready();await acquire()
+  client.save.mockReturnValue(new Promise(()=>{}));type('typed')
+  await act(async()=>{void ref.current!();await Promise.resolve()});await waitFor(()=>expect(client.save).toHaveBeenCalled());expect(screen.queryAllByText(PAUSED)).not.toHaveLength(0)
+  act(()=>{void authSuspend!().catch(()=>{})});expect(screen.queryAllByText(PAUSED)).toHaveLength(0)
+ },10000)
  it('says it to somebody who only read it',async()=>{mount();await ready();purge();await says(GONE)})
  it('says that the latest changes were not saved when none of them went out',async()=>{
   mount();await ready();await acquire();type('typed');purge()

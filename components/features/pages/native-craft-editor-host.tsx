@@ -611,7 +611,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  // The frame has the focus again, but its editor gets no key until it is clicked: see `keysNeedClick`.
  const [clickToType,setClickToType]=React.useState<boolean|'unsure'>(false)
  // Word takes keys from the moment it is unlocked, before this page hears so: leaving has to ask it from then on.
- const [wordUnlocking,setWordUnlocking]=React.useState(false),[typingPaused,setTypingPaused]=React.useState(false)
+ const [wordUnlocking,setWordUnlocking]=React.useState(false),[pausedForSave,setTypingPaused]=React.useState(false)
  /** Editing was asked for and the editor that can be written in is not on screen yet. */
  const [openingToEdit,setOpeningToEdit]=React.useState(false)
  /** Typed text the Sheet could not write after a lock. It stays until the person copied or dismissed it, and never
@@ -653,6 +653,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  React.useEffect(()=>{if(takeNotice!=='taken'&&takeNotice!=='viewer'&&takeNotice!=='dropped')return;const timer=setTimeout(()=>setTakeNotice(undefined),takeNotice==='taken'?4000:8000);return()=>clearTimeout(timer)},[takeNotice])
  // Who holds it is said from the current lock; once it is free there is nothing to say.
  React.useEffect(()=>{if(!view.holder||view.mine)setTakeNotice(notice=>notice==='held'?undefined:notice)},[view.holder,view.mine])
+ // Without the access or the session nothing is being saved any more, and typing does not start again by itself.
+ const typingPaused=pausedForSave&&!authEnded&&!connectionRetired
  const statusSink=React.useRef(onStatus);statusSink.current=onStatus
  const openProposals=proposals.filter(proposal=>proposal.state==='open').length
  const agentConflicts=realtimeSheet?recoveries.filter(row=>row.overlap).length:0
