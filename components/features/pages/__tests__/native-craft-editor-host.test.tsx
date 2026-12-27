@@ -2999,7 +2999,7 @@ describe('the lease held by the person\'s own editor that ended',()=>{
  it('a click that already waits for the lapse goes on as soon as the earlier session says it is over',async()=>{
   client.lease.mockResolvedValue({...saidOver,holder:{...ended.holder}})
   let stream:((event:string,data:unknown)=>void)|undefined
-  client.events.mockImplementation((_signal:AbortSignal,onEvent:(event:string,data:unknown)=>void)=>{stream=onEvent;return new Promise(()=>{})})
+  client.events.mockImplementation((_signal:AbortSignal,onEvent:StreamListener)=>{stream=onEvent;return new Promise(()=>{})})
   let over=false
   client.leaseAction.mockImplementation(async(action:string)=>{
    if(action!=='acquire')return emptyLease
