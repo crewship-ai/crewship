@@ -1241,6 +1241,15 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    else keysLost.delete(r.frame)
    r.frame.focus({preventScroll:true})
   }
+  /** Word drops the keys that reach it in the same frame as the focus. So it gets the keyboard while it is still locked:
+   *  its answer to the unlock then comes from a frame that has it, and nothing typed after "Editing" is lost. */
+  async function keyboardBeforeUnlock(r:Runtime){
+   if(keyboardOwed.current!==identityKey&&!keyboardOffered||!takesKeyboard(r.editorBuild)||!live(r)||!r.ready||r.retiring||concealed===r||refusalHold.current.held)return
+   if(document.activeElement!==mount.current&&document.activeElement!==document.body)return
+   r.frame.removeAttribute('inert');r.frame.removeAttribute('tabindex');r.frame.style.pointerEvents='';keysLost.delete(r.frame);r.frame.focus({preventScroll:true})
+   // The focus reaches the frame on another way than messages do. A hidden page draws nothing, hence the limit.
+   await new Promise<void>(done=>{const limit=setTimeout(done,100);requestAnimationFrame(()=>requestAnimationFrame(()=>{clearTimeout(limit);done()}))})
+  }
   const wentElsewhere=(event:Event)=>{const at=event.target;if(at instanceof Node&&!mount.current?.contains(at)){keyboardOwed.current=undefined;keyboardOffered=false;personLeft=true}}
   document.addEventListener('focusin',wentElsewhere);document.addEventListener('pointerdown',wentElsewhere,true)
   // Word opens a second editor to write in. A click or a key in the document meanwhile is meant for that one: it is not
@@ -1259,6 +1268,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(!leavingView&&r)giveKeyboardBack(r)
   }
   document.addEventListener('keydown',meantForDocument);document.addEventListener('pointerdown',meantForDocument)
+  // Hidden while the access is checked, the editor still takes keys (see conceal), so a click where it is drawn gives it the keyboard.
+  const clickedHidden=(event:Event)=>{const r=current;if(r&&concealed===r&&r.writable&&live(r)&&!r.frame.hasAttribute('inert')&&takesKeyboard(r.editorBuild)&&event.target===mount.current){keysLost.delete(r.frame);r.frame.focus({preventScroll:true})}}
+  document.addEventListener('click',clickedHidden)
   // An editor frozen by an outage or opening again takes no keys: they reach the page, where Escape would close the
   // document. One hidden while the access is checked still takes keys, but only if it had the focus (see conceal).
   const beingChecked=()=>!networkRetired&&(frameWithdrawn||current!==undefined&&concealed===current)
@@ -2546,7 +2558,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(typeof navigator!=='undefined'&&navigator.onLine===false)coordinator.setOffline(true)
    if(concealed===r)coordinator.hold()
    // A kept frame stays focused and holds the keys itself until it is unlocked.
-   if(!kept)freezeInput(r)
+   if(!kept){freezeInput(r);await keyboardBeforeUnlock(r)}
    // A runtime already retiring (a custody transfer began) never becomes writable.
    if(r.retiring)throw Error('runtime_retiring')
    // The deadline of the whole take-over must not end an editor that still has its own time to turn writable.
@@ -2592,6 +2604,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     acquiring=false;leavingView=undefined;keyboardOffered=false;finishAdmission(startup)
     if(!dead){
      setOpeningToEdit(false)
+     // It had the keyboard before it was unlocked, and it was not: nobody goes on typing into a locked editor.
+     const locked=current;if(locked&&locked!==leaving&&!locked.writable&&document.activeElement===locked.frame){keyboardOwed.current=identityKey;locked.frame.blur();mount.current?.focus({preventScroll:true})}
      // Editing did not start: the view can be read, scrolled and copied from again.
      if(leaving&&current===leaving&&live(leaving)&&!leaving.writable&&!leaving.retiring){
       keyboardOwed.current=undefined
@@ -3169,7 +3183,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }).catch(cause=>{if(!dead&&client===own&&metadataOnly){retryMetadata();return}if(!dead&&client===own)void retireConnection('Connection lost. The write is not confirmed.',networkLoss()||cause instanceof NativeMetadataTransportError).catch(()=>stop('Editor access was not confirmed.'))})
   }
   motion?.addEventListener('change',paintPresence)
-  return()=>{heldThrough.current=(current?.held||current?.heldLost)&&!current.writable||!current&&heldThrough.current===identityKey?identityKey:undefined;if(realtimeSheet&&mount.current?.contains(document.activeElement))swappedUnderKeys.current=identityKey;if(current?.writable&&document.activeElement===current.frame)keyboardOwed.current=identityKey;document.removeEventListener('keydown',meantForDocument);document.removeEventListener('pointerdown',meantForDocument);document.removeEventListener('focusin',wentElsewhere);document.removeEventListener('pointerdown',wentElsewhere,true);window.removeEventListener('keydown',keepOpen,true);document.removeEventListener('keydown',typedBetween);document.removeEventListener('focusout',frameLeft);document.removeEventListener('focusin',keysNeedClick);motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);clearTimeout(agentChangeTimer);unsubscribeAgent();unsubscribeLeaseWanted();unregisterUndo();agentQueue.dispose();closed=true;unwatchSave();unwatchAdmission();endRenewal();clearTimeout(metadataRetry);clearTimeout(selfReopen);clearTimeout(offlineHide);clearTimeout(resumeTimer);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);window.removeEventListener('offline',wentOffline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};conflictTools.current={load:async()=>({error:'The Sheet is closed.'}),apply:async()=>{throw Error('The Sheet is closed.')}};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);clearTimeout(lapseTimer);window.removeEventListener('pagehide',leavePage);releaseOnExit();stop('Editor closed',true)}
+  return()=>{heldThrough.current=(current?.held||current?.heldLost)&&!current.writable||!current&&heldThrough.current===identityKey?identityKey:undefined;if(realtimeSheet&&mount.current?.contains(document.activeElement))swappedUnderKeys.current=identityKey;if(current?.writable&&document.activeElement===current.frame)keyboardOwed.current=identityKey;document.removeEventListener('click',clickedHidden);document.removeEventListener('keydown',meantForDocument);document.removeEventListener('pointerdown',meantForDocument);document.removeEventListener('focusin',wentElsewhere);document.removeEventListener('pointerdown',wentElsewhere,true);window.removeEventListener('keydown',keepOpen,true);document.removeEventListener('keydown',typedBetween);document.removeEventListener('focusout',frameLeft);document.removeEventListener('focusin',keysNeedClick);motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);clearTimeout(agentChangeTimer);unsubscribeAgent();unsubscribeLeaseWanted();unregisterUndo();agentQueue.dispose();closed=true;unwatchSave();unwatchAdmission();endRenewal();clearTimeout(metadataRetry);clearTimeout(selfReopen);clearTimeout(offlineHide);clearTimeout(resumeTimer);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);window.removeEventListener('offline',wentOffline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};conflictTools.current={load:async()=>({error:'The Sheet is closed.'}),apply:async()=>{throw Error('The Sheet is closed.')}};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);clearTimeout(lapseTimer);window.removeEventListener('pagehide',leavePage);releaseOnExit();stop('Editor closed',true)}
  },[enabled,humanId,workspaceId,pageId,scopeKey,identityKey,realtimeChatId,realtimeSheet])
  function copy(draft:NativeDraft){
   // A workbook file draft is downloaded as the workbook it is (it starts with the zip signature).

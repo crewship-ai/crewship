@@ -2291,6 +2291,8 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
    return {before,press:async()=>{fireEvent.click(screen.getByRole('button',{name:/^Edit$/}));await waitFor(()=>expect(ports[1]?.bootstrap).toHaveBeenCalled())},
     open:async()=>{await act(async()=>opened.resolve({bytes:new TextEncoder().encode('{"body":[1]}'),editorRevision:'initial',documentId:'doc'}));await waitFor(()=>expect(ports[1].setReadOnly).toHaveBeenCalledWith(false,expect.any(AbortSignal)))},
     unlock:async()=>{await act(async()=>unlocked.resolve(false));await waitFor(()=>expect(screen.getByRole('button',{name:/^Stop editing$/})).toBeEnabled())},
+    /** As the real port does when the answer to the unlock never comes: it ends the connection too. */
+    fail:async()=>{await act(async()=>{portOptions.at(-1)!.onError('timeout');unlocked.reject(Error('timeout'))})},
     refuse:async()=>{await act(async()=>opened.reject(Error('refused')))}}
   }
   it('the view stays visible but takes no input, and the bar says Editing only once the new editor can be written in',async()=>{
@@ -2319,8 +2321,28 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
    expect(document.activeElement).toBe(frames()[0]);expect(note()).toHaveTextContent('')
   })
   it('puts the keyboard in the text for who only pressed Edit, when this Word takes it',async()=>{
-   const edit=await pressEdit(`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`);await edit.press();await edit.open();expect(document.activeElement).not.toBe(frames().at(-1))
+   const edit=await pressEdit(`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`);await edit.press();await edit.open()
    await edit.unlock();expect(document.activeElement).toBe(frames()[0]);expect(note()).toHaveTextContent('')
+  })
+  it('gives this Word the keyboard before it is unlocked, and says Editing only after its answer',async()=>{
+   const edit=await pressEdit(`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`);await edit.press()
+   let had:Element|null=null;const lock=ports[1].setReadOnly.getMockImplementation()!;ports[1].setReadOnly.mockImplementation((value:boolean,...rest:unknown[])=>{if(!value)had=document.activeElement;return lock(value,...rest)})
+   await edit.open();expect(had).toBe(frames().at(-1));expect(frames().at(-1)).not.toHaveAttribute('inert');expect(screen.queryByText('Editing')).toBeNull();expect(screen.getAllByText('Opening the editor…').length).toBeGreaterThan(0)
+   await edit.unlock();expect(document.activeElement).toBe(frames()[0]);expect(screen.getAllByText('Editing').length).toBeGreaterThan(0)
+  })
+  it.each(['stays','goes away'] as const)('leaves the keyboard with who went to the chat between the focus and the unlock (the field %s)',async field=>{
+   const edit=await pressEdit(`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`);await edit.press();await edit.open();expect(document.activeElement).toBe(frames().at(-1))
+   const input=chat();try{if(field==='goes away')input.remove();await edit.unlock();expect(document.activeElement).toBe(field==='stays'?input:document.body);expect(note()).toHaveTextContent('')}finally{input.remove()}
+  })
+  it('nobody goes on typing into a Word that was not unlocked',async()=>{
+   client.leaseAction.mockImplementation(async(action:string)=>{const next=action==='acquire'?ownedLease:emptyLease;client.lease.mockResolvedValue(next);return next})
+   const edit=await pressEdit(`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`);await edit.press();await edit.open();const locked=frames().at(-1);expect(document.activeElement).toBe(locked)
+   await edit.fail();await waitFor(()=>expect(document.activeElement).not.toBe(locked));expect(screen.queryByText('Editing')).toBeNull();expect(screen.queryByText('Opening the editor…')).toBeNull()
+  })
+  it('a click where the Word is drawn, while the access is checked after a return, gives it the keyboard',async()=>{
+   const edit=await pressEdit(`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`);await edit.press();await edit.open();await edit.unlock();act(()=>frames()[0].blur())
+   const answer=deferred<{version:string;bytes:Uint8Array}>();client.read.mockReturnValueOnce(answer.promise);act(()=>{window.dispatchEvent(new Event('pageshow'))})
+   expect(frames()[0]).toHaveStyle({opacity:'0'});fireEvent.click(slot(frames()[0]));expect(document.activeElement).toBe(frames()[0]);expect(frames()[0]).toHaveStyle({opacity:'0'})
   })
   it.each([undefined,`0.11.0+b0fb5cb571b6 patch ${WORDCRAFT_KEYBOARD_PATCHES[0]}`])('leaves the keyboard where the person went meanwhile (%s)',async build=>{
    const field=document.body.appendChild(document.createElement('input'))
