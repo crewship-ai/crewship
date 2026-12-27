@@ -93,8 +93,8 @@ const OFFLINE_STATUS: Record<string, FrameStatus> = {
 }
 
 /**
- * The chip for a native Word or Sheet. The lost connection first. Then strongest first: a waiting proposal or
- * recovered draft needs the person, then the save in flight, then who holds
+ * The chip for a native Word or Sheet. The lost connection first. Then strongest first: a waiting proposal needs
+ * the person, then a recovered draft unless the person has unsaved work here, then the save in flight, then who holds
  * the lock. Saved only once the server acknowledged a version.
  */
 export function craftFrameStatus(state: CraftHostState): FrameStatus | null {
@@ -113,7 +113,9 @@ function craftBaseStatus(state: CraftHostState): FrameStatus | null {
   if (state.calculation?.state === "calculating") return { key: "refreshing", label: "Calculating…", detail }
   if (state.calculation?.state === "blocked") return { key: "stale", label: "Not calculated", detail }
   if (state.openProposals > 0) return { key: "proposal", label: state.openProposals === 1 ? "Proposal waiting" : `${state.openProposals} proposals waiting` }
-  if (state.recoveredDrafts > 0) return { key: "draft" }
+  // The kept draft has its own row under the bar; what is being typed now would otherwise look safe.
+  const ownWork = state.editing && (state.dirty || state.phase === "saving" || state.phase === "uncertain")
+  if (state.recoveredDrafts > 0 && !ownWork) return { key: "draft" }
   if (state.phase === "uncertain") return { key: "unconfirmed" }
   if (state.phase === "saving") return { key: "saving" }
   if (state.holder && !state.holderIsMe) {
@@ -123,7 +125,7 @@ function craftBaseStatus(state: CraftHostState): FrameStatus | null {
   }
   if (state.editing) {
     if (state.phase === "saved" && state.savedVersion) return { key: "saved", label: `Saved · v${state.savedVersion}` }
-    if (state.dirty) return { key: "unconfirmed" }
+    if (state.dirty) return { key: "unconfirmed", ...(state.recoveredDrafts > 0 ? { label: "Unsaved changes" } : {}) }
     return { key: "editing" }
   }
   if (!state.canEdit) return { key: "readonly" }

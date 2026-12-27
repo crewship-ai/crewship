@@ -265,6 +265,10 @@ describe("craftFrameStatus", () => {
     ["an agent at work", { editing: false, holderIsMe: false, holder: { kind: "agent", name: "Scout" } }, "agent"],
     ["a proposal first", { openProposals: 1, phase: "saving" }, "proposal"],
     ["a recovered draft", { recoveredDrafts: 1 }, "draft"],
+    ["unsaved work before a recovered draft", { recoveredDrafts: 1, dirty: true, phase: "draft" }, "unconfirmed"],
+    ["its save before a recovered draft", { recoveredDrafts: 1, dirty: true, phase: "saving" }, "saving"],
+    ["a recovered draft again once that is saved", { recoveredDrafts: 1, phase: "saved", savedVersion: "4" }, "draft"],
+    ["a recovered draft for who does not edit", { recoveredDrafts: 1, dirty: true, editing: false }, "draft"],
     ["read-only", { editing: false, canEdit: false }, "readonly"],
     ["free to take", { editing: false }, "free"],
     ["a Sheet being calculated", { editing: false, canEdit: false, calculation: { state: "calculating" } }, "refreshing"],
@@ -275,6 +279,9 @@ describe("craftFrameStatus", () => {
   })
   it("keeps a small mark on a Sheet edited anyway", () => {
     expect(craftFrameStatus({ ...base, phase: "saved", savedVersion: "4", calculation: { state: "confirmed", message: "Why" } })).toMatchObject({ label: "Saved · v4 · check totals", detail: "Why", warn: true })
+  })
+  it("calls work typed beside a recovered draft unsaved", () => {
+    expect(craftFrameStatus({ ...base, recoveredDrafts: 1, dirty: true })?.label).toBe("Unsaved changes")
   })
   it("names who holds the lock", () => {
     expect(craftFrameStatus({ ...base, editing: false, holderIsMe: false, holder: { kind: "human", name: "Jana" } })?.label).toBe("Jana is editing")

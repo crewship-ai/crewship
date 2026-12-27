@@ -1,0 +1,1 @@
+- **Unsaved work shows beside a recovered draft.** While a Word document or Sheet offered a recovered draft, its status said only "Recovered draft", also while you were typing. It now says "Unsaved changes" or "Saving…" until your work is on the server.
