@@ -31,8 +31,6 @@ type artifactShareReview struct {
 	FolderAgents    string              `json:"folder_agents" yaml:"folder_agents"`
 	PublicLinks     []artifactShareLink `json:"public_links" yaml:"public_links"`
 	ClientLinks     []artifactShareLink `json:"client_links" yaml:"client_links"`
-	KeepPublicLinks bool                `json:"keep_public_links" yaml:"keep_public_links"`
-	KeepClientLinks bool                `json:"keep_client_links" yaml:"keep_client_links"`
 	ReviewToken     string              `json:"review_token" yaml:"review_token"`
 	// workbook: its contents open to named people only, never through a crew.
 	workbook bool
@@ -45,7 +43,7 @@ type artifactShareLink struct {
 
 // opensNothing: nobody new gets in, by a person's name, a rule or a link.
 func (r artifactShareReview) opensNothing() bool {
-	return len(r.Subjects) == 0 && !r.WithheldCrews && (r.FolderAgents == "" || r.FolderAgents == "none") && !(r.KeepPublicLinks && len(r.PublicLinks) > 0) && !(r.KeepClientLinks && len(r.ClientLinks) > 0)
+	return len(r.Subjects) == 0 && !r.WithheldCrews && (r.FolderAgents == "" || r.FolderAgents == "none")
 }
 
 func (r artifactShareReview) String() string {
@@ -104,18 +102,11 @@ func (r artifactShareReview) String() string {
 	case "propose":
 		b.WriteString("By the folder's rule, agents of its crew can read it and propose changes.\n")
 	}
-	links := func(kind, flag string, found []artifactShareLink, keep bool) {
+	links := func(kind string, found []artifactShareLink) {
 		if len(found) == 0 {
 			return
 		}
-		switch {
-		case keep:
-			fmt.Fprintf(&b, "%s that work again:\n", kind)
-		case r.workbook:
-			fmt.Fprintf(&b, "%s from before are turned off for good:\n", kind)
-		default:
-			fmt.Fprintf(&b, "%s from before are turned off for good (%s keeps them):\n", kind, flag)
-		}
+		fmt.Fprintf(&b, "%s from before are turned off for good:\n", kind)
 		for _, l := range found {
 			name := l.Label
 			if name == "" {
@@ -127,18 +118,8 @@ func (r artifactShareReview) String() string {
 			b.WriteString("  " + name + "\n")
 		}
 	}
-	links("Public links", "--keep-public-links", r.PublicLinks, r.KeepPublicLinks)
-	links("Client links", "--keep-client-links", r.ClientLinks, r.KeepClientLinks)
-	var none []string
-	if r.KeepPublicLinks && len(r.PublicLinks) == 0 {
-		none = append(none, "public")
-	}
-	if r.KeepClientLinks && len(r.ClientLinks) == 0 {
-		none = append(none, "client")
-	}
-	if len(none) > 0 {
-		fmt.Fprintf(&b, "There are no %s links to keep: making an artifact private turns its links off for good, so create new ones after sharing.\n", strings.Join(none, " or "))
-	}
+	links("Public links", r.PublicLinks)
+	links("Client links", r.ClientLinks)
 	return b.String()
 }
 
@@ -156,8 +137,7 @@ open it then. --yes confirms exactly what was printed.
 
 Making an artifact private revokes its public and client links, and sharing
 again does not automatically reactivate them; create new ones after sharing. A
-link in the printed list is turned off too, unless you keep it with
---keep-public-links or --keep-client-links; --yes alone never keeps it.
+link in the printed list is turned off too.
 
 If the list changes before the share is done, nothing is shared and the command
 fails. Run it again to read the new list.`,
@@ -167,8 +147,6 @@ fails. Run it again to read the new list.`,
 	cmd.Flags().Int64("version", 0, "Retained version to share")
 	cmd.Flags().Bool("dry-run", false, "Only show the files readers get and, when sharing ends the artifact's privacy, who can open it then")
 	cmd.Flags().Bool("yes", false, "Confirm the printed lists without asking")
-	cmd.Flags().Bool("keep-public-links", false, "Keep the public links in the printed list, if there are any")
-	cmd.Flags().Bool("keep-client-links", false, "Keep the client links in the printed list, if there are any")
 	return cmd
 }
 
@@ -185,12 +163,6 @@ func runPageArtifactShare(cmd *cobra.Command, args []string) error {
 		return artifactCLIRequest(cmd, "POST", path, plain)
 	}
 	ask := map[string]any{"base_version": base, "version": version, "dry_run": true}
-	keep := map[string]any{}
-	for _, kind := range []string{"public", "client"} {
-		if on, _ := cmd.Flags().GetBool("keep-" + kind + "-links"); on {
-			ask["keep_"+kind+"_links"], keep["keep_"+kind+"_links"] = true, true
-		}
-	}
 	client, err := pageClient()
 	if err != nil {
 		return err
@@ -233,8 +205,5 @@ func runPageArtifactShare(cmd *cobra.Command, args []string) error {
 		return artifactCLIRequest(cmd, "POST", path, plain)
 	}
 	confirm := map[string]any{"base_version": base, "version": version, "confirm": true, "review_token": review.ReviewToken}
-	for name, on := range keep {
-		confirm[name] = on
-	}
 	return artifactCLIRequest(cmd, "POST", path, confirm)
 }

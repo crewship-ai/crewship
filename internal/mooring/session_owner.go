@@ -20,6 +20,11 @@ var (
 	ErrOwnerStale    = errors.New("stale_owner")
 )
 
+// ErrOwnerClockUnsupported: Crewship knows no suspend-aware clock for this
+// operating system. Any other error of NewBootOwnerClock is a failure to read
+// the clock of a system it does know.
+var ErrOwnerClockUnsupported = errors.New("Mooring owner leases require Linux or macOS")
+
 // OwnerClock must identify the OS boot and measure elapsed time including suspend.
 // An enabled owner store requires this trusted clock; wall time is not a fallback.
 type OwnerClock interface {

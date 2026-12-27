@@ -2,6 +2,8 @@ package memory
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,25 +81,51 @@ func TestWriteFile_TempfileOpenFailure_ReadOnlyDirWithPreexistingLock(t *testing
 	}
 }
 
-func TestWriteFile_ParentDirFsyncOpenFailure_WriteOnlyDir(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "AGENT.md")
-	// Write+search but NO read permission: every write syscall in the
-	// sequence works, but the final os.Open(dir) for the fsync fails.
-	if err := os.Chmod(dir, 0o333); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-	_, err := WriteFile(context.Background(), path, []byte("b"), WriteConfig{})
-	if err == nil || !strings.Contains(err.Error(), "open parent dir for fsync") {
-		t.Fatalf("err = %v, want parent-dir-fsync open error", err)
-	}
-	// The data file itself IS on disk — the dir-entry fsync is what
-	// failed, and WriteFile documents it does not roll back.
-	_ = os.Chmod(dir, 0o755)
-	data, readErr := os.ReadFile(path)
-	if readErr != nil || string(data) != "b" {
-		t.Errorf("renamed file = %q (%v), want b on disk despite fsync-open failure", data, readErr)
+// The directory is opened before anything is written, so one that could not be
+// fsynced afterwards is refused up front, with nothing on disk.
+func TestWriteFile_WriteOnlyDirIsRefusedBeforeWriting(t *testing.T) {
+	for name, below := range map[string]string{
+		"outside a crew": "memory",
+		"inside a crew":  filepath.Join("crews", "c1", "shared", ".memory"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), below)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "AGENT.md")
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+			refused := func() []os.DirEntry {
+				t.Helper()
+				if err := os.Chmod(dir, 0o333); err != nil {
+					t.Fatal(err)
+				}
+				_, err := WriteFile(context.Background(), path, []byte("new"), WriteConfig{})
+				if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "open memory directory") {
+					t.Fatalf("err = %v, want the directory refused for its permissions", err)
+				}
+				if err := os.Chmod(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return entries
+			}
+			if entries := refused(); len(entries) != 0 {
+				t.Errorf("the refused write left %v behind", entries)
+			}
+			if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if entries := refused(); len(entries) != 1 {
+				t.Errorf("the refused write left %v, want only the old file", entries)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != "old" {
+				t.Errorf("the old file reads %q, %v", got, err)
+			}
+		})
 	}
 }
 

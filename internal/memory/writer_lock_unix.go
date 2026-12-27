@@ -17,12 +17,12 @@ import (
 // sentinel is created on first call; subsequent calls re-open it. The
 // flock(2) state lives per-fd, so a persistent on-disk lockfile does
 // not "stay locked" across runs.
-func (l *writeLock) Lock() error {
+func (l *FileLock) Lock() error {
 	return l.LockContext(context.Background())
 }
 
 // LockContext waits for the sentinel while the context is active.
-func (l *writeLock) LockContext(ctx context.Context) error {
+func (l *FileLock) LockContext(ctx context.Context) error {
 	// O_NOFOLLOW refuses to open the sentinel if its final component is a
 	// symlink (open fails with ELOOP), so an attacker who can plant a symlink
 	// where the lockfile lives can't steer this O_CREATE|O_RDWR open onto an
@@ -169,8 +169,8 @@ func (l *RootFileLock) Unlock() error {
 }
 
 // Unlock releases the advisory lock and closes the underlying fd.
-// Idempotent — calling Unlock on an unlocked writeLock is a no-op.
-func (l *writeLock) Unlock() error {
+// Idempotent — calling Unlock on an unlocked FileLock is a no-op.
+func (l *FileLock) Unlock() error {
 	if l.f == nil {
 		return nil
 	}

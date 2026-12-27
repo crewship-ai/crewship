@@ -58,6 +58,8 @@ type craftNativeHTTP struct {
 	pages          *PageHandler
 	enabled        bool
 	clock          mooring.OwnerClock
+	unsupported    bool // Word and Sheet cannot run on this operating system
+	clockFailed    bool // they could, but this server could not read its clock
 	leases         *mooring.EditLeaseStore
 	mu             sync.Mutex
 	sessionsByHash map[[sha256.Size]byte]*craftNativeSession

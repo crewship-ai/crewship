@@ -133,6 +133,7 @@ name as proof that it never contacts a server.
 | [ci/managed-environments.py](ci/managed-environments.py) | Requires preloaded `alpine:3`, `postgres:16` and `redis:7` on an isolated GitHub-hosted Docker runner. Checks synthetic fixtures for both run and pass events. Uses no provider credentials or global cleanup |
 | [api-contract/](api-contract/README.md) | API contract/fuzz checks; use its isolation, authentication and pacing instructions |
 | [test-harness/](test-harness/) | CLI-driven acceptance scenarios; may create and delete resources on the selected server |
+| [acceptance-macos-sleep-lock.sh](acceptance-macos-sleep-lock.sh) | Word and Sheet edit locks across a real sleep of a Mac; without `--sleep-this-mac` it only rehearses the steps |
 | [test-pages-apps.sh](test-pages-apps.sh) | Pages application acceptance checks; inspect required build/runtime setup |
 | [demo/](demo/), [setup-shipfast.sh](setup-shipfast.sh) | Creates/configures demo resources; some scenarios run agents and use provider credits |
 | [validate-flow.sh](validate-flow.sh) | CLI → API → Docker flow; includes an optional provider-backed agent run and cleanup |

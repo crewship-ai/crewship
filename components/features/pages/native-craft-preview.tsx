@@ -165,13 +165,16 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
    reading=true
    readDeadline=setTimeout(()=>fail(),10000)
    try{
-    const asked=Date.now(),snapshot=await load()
+    // Once it is on screen, the server only has to confirm it.
+    const shown=!reader.current&&(drawn||current?.format==='native')?current:undefined
+    const asked=Date.now(),snapshot=shown?await readNativePreview({workspaceId,pageId},abort.signal,undefined,shown):await load()
     if(dead||abort.signal.aborted)return
     if(!readConfirmed(asked)){again=true;return}
     // A delivered version is a read of this Page, so older draft proofs are stale.
     confirmNativeRead({human:humanId,workspace:workspaceId,page:pageId})
+    if(!snapshot)return
     if(!current||snapshot.version!==current.version||snapshot.format!==current.format||snapshot.enginePin!==current.enginePin||snapshot.editorBundle!==current.editorBundle||snapshot.editorURL!==current.editorURL||snapshot.applicationId!==current.applicationId||snapshot.latest!==current.latest)show(snapshot)
-    else if(drawn)displayed(snapshot)
+    else if(drawn){current=snapshot;displayed(snapshot)}
    }catch(cause){fail(cause)}finally{clearTimeout(readDeadline);reading=false;if(again&&!dead){again=false;void read()}}
   }
   downloadLegacy.current=()=>{void(async()=>{

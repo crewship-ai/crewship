@@ -1217,7 +1217,9 @@ which only the server configuration turns on: `state` is `disabled`, `ready`, or
 
 Reasons: `app_disabled`, `app_draining`, `component_not_installed`,
 `component_installing`, `component_install_failed`, `component_missing`,
-`component_integrity`, `clock_unsupported`, `engine_start_failed`,
+`component_integrity`, `clock_unsupported` (Word and Sheet do not run on this
+operating system), `clock_unreadable` (they do, but this server could not read
+its clock; `detail` says why), `engine_start_failed`,
 `engine_selftest_failed`, `editor_isolation_failed`, `agents_need_application`; for `mooring`,
 `live_runtime_missing`.
 

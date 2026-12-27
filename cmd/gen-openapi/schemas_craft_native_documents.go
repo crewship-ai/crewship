@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"slices"
 
 	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 )
@@ -26,6 +27,17 @@ func addWorkbookTransfers(routes map[string]DomainSchema, prefix string) {
 			"application/json": map[string]any{"schema": route.Response},
 			media:              map[string]any{"schema": map[string]any{"type": "string", "format": "binary", "description": "With Accept: application/octet-stream, workbook reads and merged save receipts carry a four-byte unsigned big-endian metadata length, the UTF-8 JSON response without bytes, then the XLSX or XLSM. Proposal metadata also includes applicationId and format. Ordinary receipts remain JSON."}},
 		}}}
+		routes[key] = route
+	}
+	// The two reads an open page repeats. Both check and audit the read before they compare.
+	for _, key := range []string{"GET " + prefix + "/document", "GET " + prefix + "/preview"} {
+		route := routes[key]
+		route.SuccessStatuses = append(slices.Clone(route.SuccessStatuses), "304")
+		route.StatusResponses["304"] = map[string]any{"description": "The caller may still read this and already has exactly this answer"}
+		route.Parameters = append(slices.Clone(route.Parameters), map[string]any{
+			"name": "If-None-Match", "in": "header", "required": false, "schema": map[string]any{"type": "string"},
+			"description": "The ETag of the answer the caller still shows. When the same request would get exactly that answer again, metadata included, it gets 304 without content. Access is checked and an administrator's read is audited as for the whole answer.",
+		})
 		routes[key] = route
 	}
 }

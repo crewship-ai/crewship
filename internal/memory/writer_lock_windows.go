@@ -24,12 +24,12 @@ import (
 // instead pass (0xFFFFFFFF, 0xFFFFFFFF) which encodes a 64-bit-max
 // byte range, matching Microsoft's documented "lock the entire
 // file" convention.
-func (l *writeLock) Lock() error {
+func (l *FileLock) Lock() error {
 	return l.LockContext(context.Background())
 }
 
 // LockContext waits for the sentinel while the context is active.
-func (l *writeLock) LockContext(ctx context.Context) error {
+func (l *FileLock) LockContext(ctx context.Context) error {
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open lockfile: %w", err)
@@ -112,7 +112,7 @@ func (l *RootFileLock) Unlock() error {
 
 // Unlock releases the lock and closes the underlying fd. Idempotent.
 // Must release the same byte range that Lock acquired.
-func (l *writeLock) Unlock() error {
+func (l *FileLock) Unlock() error {
 	if l.f == nil {
 		return nil
 	}

@@ -62,25 +62,21 @@ func TestPageArtifactShareConfirmsOnlyThePrintedList(t *testing.T) {
 		t.Fatalf("%v %v", err, sent)
 	}
 	for _, says := range []string{"Sharing v2 ends that", "user eva@example.com, can edit, sees the latest version (v3), through the folder", "one or more crews you cannot see", "propose changes",
-		"Public links from before are turned off for good (--keep-public-links keeps them):", "until 2027-01-01T00:00:00Z", "Client links from before are turned off for good (--keep-client-links keeps them):", "Jana (jana@example.com)"} {
+		"Public links from before are turned off for good:", "until 2027-01-01T00:00:00Z", "Client links from before are turned off for good:", "Jana (jana@example.com)"} {
 		if !strings.Contains(list, says) {
 			t.Errorf("the list lacks %q:\n%s", says, list)
 		}
 	}
 	got := sent[1]
-	if got["confirm"] != true || got["review_token"] != "read-once" || got["keep_public_links"] != nil || got["keep_client_links"] != nil {
+	if got["confirm"] != true || got["review_token"] != "read-once" || len(got) != 4 {
 		t.Errorf("--yes sent %v", got)
 	}
 }
 
-func TestPageArtifactShareKeepsLinksOnlyByTheirFlag(t *testing.T) {
-	_, sent, err := runShare(t, strings.Replace(shareReviewJSON, `"review_token"`, `"keep_client_links":true,"review_token"`, 1), 200, "--yes", "--keep-client-links")
-	if err != nil || len(sent) != 2 {
-		t.Fatalf("%v %v", err, sent)
-	}
-	for i, body := range sent {
-		if body["keep_client_links"] != true || body["keep_public_links"] != nil {
-			t.Errorf("request %d: %v", i, body)
+func TestPageArtifactShareKeepsNoLinks(t *testing.T) {
+	for _, flag := range []string{"--keep-public-links", "--keep-client-links"} {
+		if _, sent, err := runShare(t, shareReviewJSON, 200, "--yes", flag); err == nil || !strings.Contains(err.Error(), "unknown flag") || len(sent) != 0 {
+			t.Errorf("%s: %v, sent %v", flag, err, sent)
 		}
 	}
 }
@@ -104,12 +100,11 @@ func TestPageArtifactShareStopsWithoutAYesOrWithANewList(t *testing.T) {
 func TestPageArtifactShareSaysNobodyOnlyWhenNobodyGetsIn(t *testing.T) {
 	const nobody = "Nobody new can open it yet."
 	for more, says := range map[string]bool{
-		`"folder_agents":"none"`:                       true,
-		`"folder_agents":"read"`:                       false,
-		`"withheld_crews":true`:                        false,
-		`"public_links":[{}]`:                          true,
-		`"public_links":[{}],"keep_public_links":true`: false,
-		`"client_links":[{}],"keep_client_links":true`: false,
+		`"folder_agents":"none"`: true,
+		`"folder_agents":"read"`: false,
+		`"withheld_crews":true`:  false,
+		`"public_links":[{}]`:    true,
+		`"client_links":[{}]`:    true,
 	} {
 		list, _, err := runShare(t, `{"ends_private":true,"version":2,"latest_version":3,"subjects":[],`+more+`,"review_token":"x"}`, 200, "--yes")
 		if err != nil || strings.Contains(list, nobody) != says {
@@ -232,31 +227,5 @@ func TestArtifactShareNamesCannotReadAsAnother(t *testing.T) {
 		if artifactSourceIsCode(name) != code {
 			t.Errorf("%s: code is not %v", name, code)
 		}
-	}
-}
-
-func TestPageArtifactShareSaysWhenThereIsNoLinkToKeep(t *testing.T) {
-	const say = "links to keep: making an artifact private turns its links off for good, so create new ones after sharing.\n"
-	for _, c := range []struct {
-		name, answer string
-		args         []string
-		want         string
-	}{
-		{"public", `"public_links":[],"client_links":[],"keep_public_links":true,`, []string{"--keep-public-links"}, "There are no public " + say},
-		{"client", `"public_links":[],"client_links":[],"keep_client_links":true,`, []string{"--keep-client-links"}, "There are no client " + say},
-		{"both, said once", `"public_links":[],"client_links":[],"keep_public_links":true,"keep_client_links":true,`, []string{"--keep-public-links", "--keep-client-links"}, "There are no public or client " + say},
-		{"only the missing kind", `"public_links":[{"label":""}],"client_links":[],"keep_public_links":true,"keep_client_links":true,`, []string{"--keep-public-links", "--keep-client-links"}, "There are no client " + say},
-		{"not asked", `"public_links":[],"client_links":[],`, nil, ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			review := `{"ends_private":true,"version":2,"latest_version":2,"subjects":[],"folder_agents":"none",` + c.answer + `"review_token":"read-once"}`
-			stderr, sent, err := runShare(t, review, 200, append([]string{"--yes"}, c.args...)...)
-			if err != nil || len(sent) != 2 {
-				t.Fatalf("err %v, requests %d", err, len(sent))
-			}
-			if got := strings.Count(stderr, "links to keep"); (c.want == "") != (got == 0) || got > 1 || !strings.Contains(stderr, c.want) {
-				t.Errorf("printed %q, want once %q", stderr, c.want)
-			}
-		})
 	}
 }

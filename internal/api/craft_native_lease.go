@@ -35,6 +35,12 @@ type craftNativeAvailabilityResponse struct {
 	// "app_disabled", the reason lease/acquire answers with). can_edit is
 	// then false.
 	EditRefusal craftapps.Reason `json:"edit_refusal,omitempty"`
+	// ServerUnsupported says that Word and Sheet cannot run on this server's
+	// operating system at all, so asking again later does not help.
+	ServerUnsupported bool `json:"server_unsupported,omitempty"`
+	// ServerFailed says that Word and Sheet could not start on this server,
+	// though they run on its operating system. Only an administrator is told why.
+	ServerFailed bool `json:"server_failed,omitempty"`
 	// EditorState is set while this server cannot open the document's editor:
 	// "preparing" (it is being installed), "failed" (an administrator has to
 	// finish the installation) or "off" (turned off). Ask again to learn that
@@ -166,7 +172,7 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, craftNativeAvailabilityResponse{Enabled: enabled, CanEdit: canEdit, PreviewEnabled: previewEnabled, AgentsEnabled: agentsEnabled, AgentsRefusal: agentsRefusal, Applications: modes, Application: application, EditRefusal: refusal, EditorState: editorState, EditorCode: editorCode})
+	writeJSON(w, 200, craftNativeAvailabilityResponse{Enabled: enabled, CanEdit: canEdit, PreviewEnabled: previewEnabled, AgentsEnabled: agentsEnabled, AgentsRefusal: agentsRefusal, Applications: modes, Application: application, EditRefusal: refusal, ServerUnsupported: m.unsupported, ServerFailed: m.clockFailed, EditorState: editorState, EditorCode: editorCode})
 }
 
 // CraftLeaseChanged is the sentence of the 409 for a lease somebody else holds

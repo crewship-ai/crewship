@@ -39,7 +39,7 @@ beforeEach(() => {
     if (url.includes("/artifact/data/rows?")) return Response.json({ collection: "rows", code_version: Number(new URL(url, "http://x").searchParams.get("version")), documents: [] })
     if (url.includes("/artifact/share")) {
       const body = JSON.parse(String(init?.body))
-      if (body.dry_run) return Response.json({ ends_private: false, version: body.version, latest_version: body.base_version, subjects: [], withheld_crews: false, withheld_can_edit: false, folder_agents: "none", public_links: [], client_links: [], keep_public_links: false, keep_client_links: false })
+      if (body.dry_run) return Response.json({ ends_private: false, version: body.version, latest_version: body.base_version, subjects: [], withheld_crews: false, withheld_can_edit: false, folder_agents: "none", public_links: [], client_links: [] })
       shares.push(body); return Response.json({ shared_version: 3 }) }
     if (!/^\/api\/v1\/pages\/(weekly|%40weekly-id)\/artifact\?/.test(url)) return Response.json({}, { status: 404 })
     return Response.json({

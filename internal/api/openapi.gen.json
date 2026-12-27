@@ -6414,15 +6414,15 @@
             "type": "boolean"
           },
           "keep_client_links": {
-            "description": "The same for the listed client links.",
+            "description": "Leave it out, like `keep_public_links`.",
             "type": "boolean"
           },
           "keep_public_links": {
-            "description": "Keep the listed public links, if there are any. Without it they are revoked. Send it in the dry run and in the confirmation.",
+            "description": "Leave it out. A share that ends privacy keeps no links from before: true returns 400 `share_keeps_no_links` and nothing is shared.",
             "type": "boolean"
           },
           "review_token": {
-            "description": "From the dry run. It covers the versions, everyone who would get access and the chosen links.",
+            "description": "From the dry run. It covers the versions, everyone who would get access and the listed links.",
             "type": "string"
           },
           "version": {
@@ -6961,19 +6961,13 @@
             ],
             "type": "string"
           },
-          "keep_client_links": {
-            "type": "boolean"
-          },
-          "keep_public_links": {
-            "type": "boolean"
-          },
           "latest_version": {
             "format": "int64",
             "minimum": 1,
             "type": "integer"
           },
           "public_links": {
-            "description": "Links to decide about. Those not kept are revoked by the share.",
+            "description": "Links that the share revokes.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -7083,9 +7077,7 @@
           "withheld_can_edit",
           "folder_agents",
           "public_links",
-          "client_links",
-          "keep_public_links",
-          "keep_client_links"
+          "client_links"
         ],
         "type": "object"
       },
@@ -21814,6 +21806,14 @@
             "type": "boolean"
           },
           "preview_enabled": {
+            "type": "boolean"
+          },
+          "server_failed": {
+            "description": "Present and true when Word and Sheet could not start on this server although they run on its operating system; an administrator sees the cause in the applications list. enabled is then false.",
+            "type": "boolean"
+          },
+          "server_unsupported": {
+            "description": "Present and true when Word and Sheet cannot run on this server's operating system at all; enabled is then false and asking again later does not help.",
             "type": "boolean"
           }
         },
@@ -171090,7 +171090,7 @@
     },
     "/api/v1/pages/{slug}/artifact/share": {
       "post": {
-        "description": "Pin `version` as the shared version that readers see and record an audit entry. Sharing a private artifact ends its privacy: first send `dry_run` to read who can open it then, and confirm that list with `confirm` and its `review_token`. Without it the answer is 409 `review_required`; when the list changed meanwhile, 409 `stale_review` with the new one in `preview`, and nothing is shared. Returning an artifact to private already revokes its public and client links, and sharing again does not automatically reactivate them. Links in the list are revoked too unless kept. `base_version` must equal the current latest version, otherwise 409 `artifact_version_conflict`. An App that shows files not attached to the version returns 409 `app_files_missing` with `missing`. An App whose `app.json` does not pass the check of a save returns 400 `app_invalid` with `problems`. Owner only; an Edit grant or an agent run cannot change the shared version.",
+        "description": "Pin `version` as the shared version that readers see and record an audit entry. Sharing a private artifact ends its privacy: first send `dry_run` to read who can open it then, and confirm that list with `confirm` and its `review_token`. Without it the answer is 409 `review_required`; when the list changed meanwhile, 409 `stale_review` with the new one in `preview`, and nothing is shared. Returning an artifact to private already revokes its public and client links, and sharing again does not automatically reactivate them. Links in the list are revoked too. `base_version` must equal the current latest version, otherwise 409 `artifact_version_conflict`. An App that shows files not attached to the version returns 409 `app_files_missing` with `missing`. An App whose `app.json` does not pass the check of a save returns 400 `app_invalid` with `problems`. Owner only; an Edit grant or an agent run cannot change the shared version.",
         "operationId": "post_api_v1_pages_slug_artifact_share",
         "parameters": [
           {
@@ -172196,6 +172196,15 @@
               "pattern": "^[a-f0-9]{64}$",
               "type": "string"
             }
+          },
+          {
+            "description": "The ETag of the answer the caller still shows. When the same request would get exactly that answer again, metadata included, it gets 304 without content. Access is checked and an administrator's read is audited as for the whole answer.",
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -172215,6 +172224,9 @@
               }
             },
             "description": "OK"
+          },
+          "304": {
+            "description": "The caller may still read this and already has exactly this answer"
           },
           "400": {
             "content": {
@@ -178376,6 +178388,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The ETag of the answer the caller still shows. When the same request would get exactly that answer again, metadata included, it gets 304 without content. Access is checked and an administrator's read is audited as for the whole answer.",
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -178395,6 +178416,9 @@
               }
             },
             "description": "OK"
+          },
+          "304": {
+            "description": "The caller may still read this and already has exactly this answer"
           },
           "400": {
             "content": {

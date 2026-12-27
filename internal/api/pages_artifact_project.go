@@ -654,6 +654,10 @@ func (h *PageHandler) ShareArtifactProject(w http.ResponseWriter, r *http.Reques
 	if !artifactProjectDecode(w, r, &p) {
 		return
 	}
+	if p.keepsLinks() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Links cannot be kept when an artifact is shared. Nothing was shared. Leave out keep_public_links and keep_client_links, and create new links after sharing.", "code": "share_keeps_no_links"})
+		return
+	}
 	if !p.valid() {
 		artifactProjectError(w, artifacts.ErrVersionInvalid)
 		return
@@ -675,7 +679,7 @@ func (h *PageHandler) ShareArtifactProject(w http.ResponseWriter, r *http.Reques
 			// The store checked the version and the right to share once more: a dry run ends here.
 			return "", errArtifactShareReviewed
 		}
-		reviewed, links, e := h.artifactShareReview(ctx, tx, k, p, actor)
+		reviewed, e := h.artifactShareReview(ctx, tx, k, p, actor)
 		if e != nil {
 			return "", e
 		}
@@ -697,7 +701,7 @@ func (h *PageHandler) ShareArtifactProject(w http.ResponseWriter, r *http.Reques
 		}
 		stamp := tsformat.Format(h.clock.Now())
 		if reviewed.EndsPrivate {
-			if notify, e = h.artifactShareEndLinks(ctx, tx, k, p, links, actor, stamp); e != nil {
+			if notify, e = h.artifactShareEndLinks(ctx, tx, k, actor, stamp); e != nil {
 				return "", e
 			}
 		}

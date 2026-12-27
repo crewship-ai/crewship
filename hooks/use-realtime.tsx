@@ -432,7 +432,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     const res = await apiFetch("/api/v1/ws-token")
     if (res.status === 401 || res.status === 403) return null
     if (res.status === 404) {
-      void refreshWorkspaces?.()
+      void refreshWorkspaces?.({ automatic: true })
       throw new WsUnavailableError("/api/v1/ws-token returned 404")
     }
     if (!res.ok) {

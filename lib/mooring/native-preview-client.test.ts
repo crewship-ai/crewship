@@ -25,3 +25,17 @@ it('marks a crew reader\'s latest version only when the server says so',async()=
  expect((await read({})).latest).toBeUndefined()
  expect((await read({latest:'yes'})).latest).toBeUndefined()
 })
+it('has what is on screen confirmed without its content, for the page it came from only',async()=>{
+ const fetch=vi.fn(async(_:unknown,init?:RequestInit)=>new Headers(init?.headers).get('If-None-Match')==='"one"'?new Response(null,{status:304}):new Response(JSON.stringify(body()),{headers:{ETag:'"one"'}}))
+ const signal=new AbortController().signal,send=fetch as unknown as typeof globalThis.fetch
+ const shown=await readNativePreview({workspaceId:'w',pageId:'p'},signal,send)
+ expect(await readNativePreview({workspaceId:'w',pageId:'p'},signal,send,shown)).toBeNull()
+ expect((await readNativePreview({workspaceId:'w',pageId:'other'},signal,send,shown))?.version).toBe('2')
+ expect((await readNativePreview({workspaceId:'other',pageId:'p'},signal,send,shown))?.version).toBe('2')
+ expect((await readNativePreview({workspaceId:'w',pageId:'p'},signal,send,{...shown}))?.version).toBe('2')
+})
+it.each([304,403,404,503])('an unasked confirmation or a refusal (%s) is no content',async status=>{
+ const fetch=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(body()),{headers:status===304?{}:{ETag:'"one"'}})).mockResolvedValue(new Response(status===304?null:'{}',{status}))
+ const scope={workspaceId:'w',pageId:'p'},signal=new AbortController().signal,shown=await readNativePreview(scope,signal,fetch)
+ await expect(readNativePreview(scope,signal,fetch,shown)).rejects.toThrow()
+})

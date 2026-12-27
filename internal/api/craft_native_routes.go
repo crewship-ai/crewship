@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"net/http"
 
@@ -84,6 +85,7 @@ func WithCraftNativeHTTP(c CraftNativeHTTPConfig) RouterOption {
 func (r *Router) registerCraftNativeRoutes() {
 	var clock mooring.OwnerClock
 	var applications map[string]craftNativeApplication
+	unsupported, clockFailed := false, false
 	if r.craftNativeHTTPConfig.Enabled {
 		var err error
 		applications, r.craftNativeHTTPConfig.Profiles, err = r.qualifyStartupProfiles()
@@ -101,17 +103,24 @@ func (r *Router) registerCraftNativeRoutes() {
 			return
 		}
 		if err != nil {
-			// Release components on a system without a suspend-aware clock:
-			// the server starts, Word and Sheet are unavailable and say why.
-			r.logger.Warn("Word and Sheet are unavailable: no suspend-aware clock for edit locks", "error", err)
+			// Release components without a suspend-aware clock: the server
+			// starts, Word and Sheet are unavailable and say why. A system
+			// Crewship knows no clock for differs from one that failed here.
+			unavailable := craftapps.Component{Reason: craftapps.ReasonClockUnsupported}
+			if unsupported = errors.Is(err, mooring.ErrOwnerClockUnsupported); !unsupported {
+				clockFailed = true
+				unavailable = craftapps.Component{Reason: craftapps.ReasonClockUnreadable, Detail: err.Error()}
+			}
+			r.logger.Warn("Word and Sheet are unavailable: no suspend-aware clock for edit locks", "reason", unavailable.Reason, "error", err)
 			for app := range r.craftNativeHTTPConfig.Components {
-				r.craftNativeHTTPConfig.Components[app] = craftapps.Component{Reason: craftapps.ReasonClockUnsupported}
+				r.craftNativeHTTPConfig.Components[app] = unavailable
 			}
 			r.craftNativeHTTPConfig.Enabled, r.craftNativeHTTPConfig.AgentsEnabled, r.craftNativeHTTPConfig.Install = false, false, nil
 			r.craftNativeHTTPConfig.Profiles, applications, clock = map[string]CraftNativeDocumentProfile{}, nil, nil
 		}
 	}
 	m := newCraftNativeHTTP(r.pages, r.craftNativeHTTPConfig.Enabled, clock)
+	m.unsupported, m.clockFailed = unsupported, clockFailed
 	if r.pages != nil {
 		m.apps = newCraftAppsGate(r.craftNativeHTTPConfig.Policy, r.pages.db)
 	}

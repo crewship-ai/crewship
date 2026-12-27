@@ -82,6 +82,8 @@ func newProposedHandlerTest(t *testing.T) (*ProposedHandler, *sql.DB, string, st
 	wsID := seedTestWorkspace(t, db, userID)
 	crewID := seedTestCrew(t, db, wsID)
 	h := NewProposedHandler(db, newTestLogger())
+	// seedProposalRow stages its files in another temp dir of the same test.
+	h.SetStorageBasePath(filepath.Dir(t.TempDir()))
 	w := journal.NewWriter(db, newTestLogger(), journal.WriterOptions{FlushSize: 1})
 	t.Cleanup(func() { _ = w.Close() })
 	h.SetJournal(w)

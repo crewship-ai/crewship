@@ -907,7 +907,9 @@ on downloads it), `component_installing`, `component_install_failed` (the
 component's `detail` says why), `component_missing` (this build trusts no
 package: install an official release), `component_integrity` (the installed
 files do not match the trusted package: install it again),
-`clock_unsupported`, `engine_start_failed`, `engine_selftest_failed`,
+`clock_unsupported` (Word and Sheet do not run on this operating system),
+`clock_unreadable` (they do, but this server could not read its clock; `detail`
+says why), `engine_start_failed`, `engine_selftest_failed`,
 `editor_isolation_failed` (a proxy rewrites `/_editor/`),
 `agents_need_application`.
 

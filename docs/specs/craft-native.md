@@ -22,8 +22,9 @@ build`) trusts no package. The server's operator can replace the pins with
 `CREWSHIP_CRAFT_COMPONENT_PINS`, in a release binary too (logged at every start;
 the components report `development: true`), and name a mirror with
 `CREWSHIP_CRAFT_COMPONENT_URL`, which does not change what is trusted.
-On a system without a suspend-aware clock (today: not Linux) the server starts
-and both applications report `clock_unsupported`. Whether people may use an application is the instance
+On a system without a suspend-aware clock (today: neither Linux nor macOS) the server starts
+and both applications report `clock_unsupported`; when the clock of a known
+system cannot be read, they report `clock_unreadable` with the cause. Whether people may use an application is the instance
 administrator's setting (`craft_application_settings`, Admin › Artifacts ›
 Applications, `crewship admin instance applications`). Every application this
 build trusts a package of starts **on** until an administrator chooses; that
@@ -78,8 +79,9 @@ turned off on this server by an administrator instead of not available.
 An operator can still configure a native development profile
 (`craft_native.enabled: true` or `CREWSHIP_CRAFT_NATIVE_ENABLED=true` with the
 profile variables below). It replaces the downloaded component of that
-application, runs only on Linux, and fixes the setting (`server_config`). It
-requires a Linux boot-aware clock. A qualified Word profile is advertised as `wordcraft_native` by the authenticated
+application and fixes the setting (`server_config`). It runs only on Linux,
+because its engine is started as a native program; the clock for edit locks is
+not the reason, macOS has one too. A qualified Word profile is advertised as `wordcraft_native` by the authenticated
 workspace document status endpoint. New Doc then creates a fresh empty personal
 Page, initializes its native Word model and releases the initial lease before
 opening the full editor. An ambiguous initialization is never blindly replayed. Native format metadata on

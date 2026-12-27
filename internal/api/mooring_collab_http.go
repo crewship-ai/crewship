@@ -124,6 +124,10 @@ func newCollaborationHTTPManager(pages *PageHandler, c MooringHTTPConfig) (*coll
 	if !c.Enabled || pages == nil || pages.db == nil || c.Binary == "" || len(c.BinarySHA256) != 64 {
 		return nil, errCollaborationHTTP
 	}
+	// A clock is not enough: the runtime itself runs only on Linux.
+	if !mooring.RuntimeSupported {
+		return nil, errCollaborationHTTP
+	}
 	if c.DeliveryTTL == 0 {
 		c.DeliveryTTL = 5 * time.Second
 	}
