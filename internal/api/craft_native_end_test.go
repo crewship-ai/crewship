@@ -275,3 +275,48 @@ func TestCraftNativeMissingEndStillWaitsForTheLapse(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 }
+
+// Only the session's own person with its own token ends it. A request without a
+// token, with a made-up one, by somebody else who holds the token, or for
+// another page is refused, and the session goes on as if nothing had come.
+func TestCraftNativeEndNeedsItsOwnTokenAndPerson(t *testing.T) {
+	f, m, owner := craftNativeHTTPFixture(t)
+	coeditor := craftNativeProposalPerson(t, f, "end-stranger", f.wsID, "write")
+	token, id := craftNativeIssued(t, m, owner)
+	if w := craftNativeLeaseCall(m, owner, token, "native-page", "acquire", `{}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	end := func(ctx context.Context, slug string, header http.Header) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/pages/"+slug+"/craft/sessions/end", nil).WithContext(ctx)
+		r.SetPathValue("slug", slug)
+		r.Header = header
+		w := httptest.NewRecorder()
+		m.endSession(w, r)
+		return w
+	}
+	own := http.Header{"X-Craft-Session": {token}}
+	for _, refused := range []struct {
+		name   string
+		ctx    context.Context
+		slug   string
+		header http.Header
+	}{
+		{"no token", owner, "native-page", http.Header{}},
+		{"empty token", owner, "native-page", http.Header{"X-Craft-Session": {""}}},
+		{"public session id instead of the token", owner, "native-page", http.Header{"X-Craft-Session": {id}}},
+		{"another person with the token", coeditor, "native-page", own},
+		{"nobody signed in", context.Background(), "native-page", own},
+		{"another page", owner, "no-such-page", own},
+	} {
+		w := end(refused.ctx, refused.slug, refused.header)
+		if w.Code < 400 || w.Code >= 500 {
+			t.Errorf("%s: %d %s", refused.name, w.Code, w.Body)
+		}
+		if w := craftNativeLeaseCall(m, owner, token, "native-page", "renew", `{"generation":"1"}`); w.Code != 200 {
+			t.Fatalf("%s ended the session: %d %s", refused.name, w.Code, w.Body)
+		}
+	}
+	if w := end(owner, "native-page", own); w.Code != 200 {
+		t.Fatal("its own signal was refused", w.Code, w.Body)
+	}
+}
