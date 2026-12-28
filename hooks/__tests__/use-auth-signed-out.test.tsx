@@ -43,6 +43,8 @@ describe("AuthProvider → signed-out screens", () => {
     sessionStorage.clear()
     // vitest.setup.ts stubs localStorage with no-op mocks; give it a memory.
     const store = new Map<string, string>()
+    Object.defineProperty(localStorage, "length", { configurable: true, get: () => store.size })
+    localStorage.key = i => [...store.keys()][i] ?? null
     vi.mocked(localStorage.getItem).mockImplementation((k: string) => store.get(k) ?? null)
     vi.mocked(localStorage.setItem).mockImplementation((k: string, v: string) => { store.set(k, String(v)) })
     sessionRetryPolicy.baseMs = 1

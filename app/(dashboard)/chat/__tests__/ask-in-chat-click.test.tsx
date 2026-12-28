@@ -26,7 +26,7 @@ import { ChatClient } from "../chat-client"
 import { UnifiedChatProvider } from "@/components/features/conversations/unified-chat"
 import { chatAskHref } from "@/components/features/artifacts-library/artifact-detail"
 import { AgentDrawer } from "@/components/features/artifacts-library/frame/agent-drawer"
-import { keepAskDraft } from "@/components/features/chat/ask-draft"
+import { keepAskDraft, readAskDraft } from "@/components/features/chat/ask-draft"
 import { useNavigationGuard } from "@/hooks/use-navigation-guard"
 import { useComposerStore } from "@/stores/composer-store"
 
@@ -161,4 +161,19 @@ it("sends a question typed by hand into the chat that lost it, with the artifact
   fireEvent.click(submit)
   await waitFor(() => expect(state.send).toHaveBeenCalledTimes(1))
   expect(state.send.mock.calls[0]).toMatchObject(["Typed again", { page_context: { slug: "brief", version: 3 } }])
+})
+
+it("keeps both questions when the second link opens before the first tab loads", async () => {
+  const shown = panel()
+  const open = async (text: string) => {
+    const link = await typed(text)
+    fireEvent.contextMenu(link)
+    return new URL(link.href).searchParams.get("ask")!
+  }
+  const first = await open(QUESTION)
+  const second = await open("Another question")
+  shown.unmount()
+  expect(readAskDraft(first, "me")).toEqual({ text: QUESTION.trim() })
+  expect(readAskDraft(second, "me")).toEqual({ text: "Another question" })
+  expect(state.send).not.toHaveBeenCalled()
 })

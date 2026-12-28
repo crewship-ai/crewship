@@ -4,6 +4,8 @@ import { forgetAskDraft, keepAskDraft, readAskDraft, sweepAskDrafts } from "../a
 const storage = new Map<string, string>()
 beforeEach(() => {
   storage.clear()
+  Object.defineProperty(localStorage, "length", { configurable: true, get: () => storage.size })
+  localStorage.key = i => [...storage.keys()][i] ?? null
   vi.mocked(localStorage.getItem).mockImplementation(key => storage.get(key) ?? null)
   vi.mocked(localStorage.setItem).mockImplementation((key, value) => { storage.set(key, value) })
   vi.mocked(localStorage.removeItem).mockImplementation(key => { storage.delete(key) })
@@ -41,9 +43,16 @@ it("erases the questions of the person who signs out, and only theirs", () => {
 })
 
 it("reads broken storage as a missing question and clears it", () => {
-  storage.set("crewship.askDrafts", "{broken")
+  storage.set("crewship.askDrafts.a", "{broken")
   expect(readAskDraft("a", "me")).toEqual({ lost: "missing" })
   expect(readAskDraft("constructor", "me")).toEqual({ lost: "missing" })
   sweepAskDrafts()
   expect(storage.size).toBe(0)
+})
+
+it("keeps another tab's question when a new one does not fit", () => {
+  expect(keepAskDraft("a", "First", "me")).toBe(true)
+  vi.mocked(localStorage.setItem).mockImplementationOnce(() => { throw new DOMException("full", "QuotaExceededError") })
+  expect(keepAskDraft("b", "Second", "me")).toBe(false)
+  expect(readAskDraft("a", "me")).toEqual({ text: "First" })
 })
