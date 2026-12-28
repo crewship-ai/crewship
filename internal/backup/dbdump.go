@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -13,6 +14,13 @@ import (
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"github.com/crewship-ai/crewship/internal/skills"
 )
+
+// copyRestoreRow returns a writable shallow copy even for a nil source.
+func copyRestoreRow(row map[string]any) map[string]any {
+	dst := make(map[string]any, len(row))
+	maps.Copy(dst, row)
+	return dst
+}
 
 // BackupTables is the ordered list of tables exported in workspace /
 // crew scope bundles. The order matters for restore — children are
@@ -1712,10 +1720,7 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 				}
 			}
 			if table == "hooks_config" {
-				copy := make(map[string]any, len(row)+1)
-				for k, v := range row {
-					copy[k] = v
-				}
+				copy := copyRestoreRow(row)
 				if allowed["host_authorization"] {
 					copy["host_authorization"] = ""
 				}
@@ -1747,10 +1752,7 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 						return stats, fmt.Errorf("backup: read held work: %w", err)
 					}
 					if held {
-						copy := make(map[string]any, len(row)+1)
-						for k, v := range row {
-							copy[k] = v
-						}
+						copy := copyRestoreRow(row)
 						copy["status"], copy["outcome"] = "CANCELLED", "CANCELLED"
 						row = copy
 					}
