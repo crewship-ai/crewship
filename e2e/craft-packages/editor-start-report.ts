@@ -39,11 +39,18 @@ export async function watchEditorStart(page: Page, app: string, mark: (stage: st
   page.on("crash", crashed)
   const watching = page.evaluate(app => {
     const say = (step: string) => console.debug("craft-gate-start:" + step)
-    const message = ({ data }: MessageEvent) => {
+    const title = app === "wordcraft" ? "WordCraft editor" : "GridCraft editor"
+    const selector = `iframe[title="${title}"][sandbox="allow-scripts"]`
+    const message = (event: MessageEvent) => {
+      // The sandbox makes the origin opaque. Only an editor window can report a step.
+      if (event.origin !== "null" || !event.source) return
+      const frames = document.querySelectorAll<HTMLIFrameElement>(selector)
+      if (!Array.from(frames).some(frame => event.source === frame.contentWindow)) return
+      const { data } = event
       if (data?.type === "crewship:editor-code") say("code-asked")
       else if (data?.type === app + ":hello") say("hello")
     }
-    const load = ({ target }: Event) => { if (target instanceof HTMLIFrameElement) say("loaded") }
+    const load = ({ target }: Event) => { if (target instanceof HTMLIFrameElement && target.matches(selector)) say("loaded") }
     let last = performance.now(), longest = 0
     const beat = setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last - 100); last = now }, 100)
     window.addEventListener("message", message)

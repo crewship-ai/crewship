@@ -685,10 +685,22 @@ test("taking over a document stops on the editor's refusal without logging docum
     document.querySelector("button")!.onclick = async () => {
       await fetch("/craft/lease/acquire?private=PRIVATE", { method: "POST" })
       const frame = document.createElement("iframe")
-      const hello = new Promise<void>(resolve => window.addEventListener("message", ({ data }) => { if (data.type === "wordcraft:hello") resolve() }))
+      frame.title = "WordCraft editor"
+      frame.setAttribute("sandbox", "allow-scripts")
+      const hello = new Promise<void>(resolve => {
+        const receive = (event: MessageEvent) => {
+          if (event.origin !== "null" || !frame.contentWindow || event.source !== frame.contentWindow) return
+          if (event.data?.type !== "wordcraft:hello") return
+          window.removeEventListener("message", receive)
+          resolve()
+        }
+        window.addEventListener("message", receive)
+      })
       frame.src = bundle + "index.html"
       const reported = new Promise<void>(resolve => Object.assign(window, { stepsReported: resolve }))
       document.body.append(frame)
+      // A different window with the same opaque origin must not advance the report.
+      window.dispatchEvent(new MessageEvent("message", { origin: "null", source: window, data: { type: "wordcraft:hello" } }))
       await hello
       await reported
       const channel = new MessageChannel()
@@ -713,6 +725,7 @@ test("taking over a document stops on the editor's refusal without logging docum
   expect(log.join(" ")).toMatch(/lease\/acquire HTTP 200.*editor ready.*refused at mount/)
   // A start that stops half way shows the last step it reached.
   for (const step of steps) expect(log.join(" ")).toContain(step)
+  expect(log.filter(line => line.endsWith("editor said hello"))).toHaveLength(1)
   expect(log.join(" ")).toMatch(/page's longest stall \d+ms/)
   expect(log.join(" ")).not.toContain("PRIVATE")
 })
