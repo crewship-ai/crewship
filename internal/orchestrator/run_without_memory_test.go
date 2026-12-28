@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -84,5 +85,44 @@ func TestCrewServiceMemorySurvivesRunRestrictions(t *testing.T) {
 				t.Fatal("restricted run received memory tools")
 			}
 		})
+	}
+}
+
+func TestRunMemoryRevisionSurvivesHostRestart(t *testing.T) {
+	path := t.TempDir() + "/state.db"
+	state := openRunState(t, path)
+	raw, err := json.Marshal(RunState{ID: "run", WorkspaceID: "ws", AgentID: "alpha", MemoryAllowed: true, MemoryRevision: 3, Status: "running"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, data := range map[string][]byte{"run": raw, "old": []byte(`{"id":"old","workspace_id":"ws","agent_id":"alpha","memory_allowed":true}`), "legacy": []byte(`{"id":"legacy","workspace_id":"ws","agent_id":"alpha"}`)} {
+		if err := state.Set(t.Context(), "agent_runs", id, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := state.Close(); err != nil {
+		t.Fatal(err)
+	}
+	o := New(&mockContainer{}, openRunState(t, path), covQuietLogger())
+	for id, want := range map[string]int64{"run": 3, "old": 0, "legacy": 0} {
+		if got, err := o.RunMemoryRevision(t.Context(), "ws", "alpha", id); err != nil || got != want {
+			t.Fatalf("%s revision = %d, %v", id, got, err)
+		}
+	}
+	for _, id := range []string{"run", "missing"} {
+		if revision, err := o.RunMemoryRevision(t.Context(), "ws", "beta", id); revision != 0 || err == nil {
+			t.Fatalf("unknown identity %s = %v %v", id, revision, err)
+		}
+	}
+}
+
+func TestCrewMemoryPrepExcludesDisabledAgents(t *testing.T) {
+	cfg := crewServiceMemory(AgentRunRequest{CrewID: "crew", AgentSlug: "alpha", CrewMembers: []CrewMember{{Slug: "beta", MemoryEnabled: true}, {Slug: "gamma"}}})
+	if cfg == nil || !cfg.SkipAgentIndex {
+		t.Fatal("disabled boot agent would be indexed")
+	}
+	paths := memoryPrepPaths(cfg, []SidecarCrewMember{{Slug: "beta"}, {Slug: "gamma", SkipMemoryPrep: true}})
+	if len(paths) != 2 || paths[0] != memory.ContainerCrewMemoryRoot || paths[1] != "/crew/agents/beta/.memory" {
+		t.Fatalf("prepared paths: %q", paths)
 	}
 }

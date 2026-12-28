@@ -2,6 +2,8 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -77,4 +79,27 @@ func (o *Orchestrator) savesMemoryOnRequest(ctx context.Context, req AgentRunReq
 		return true
 	}
 	return worked
+}
+
+// RunMemoryRevision returns the immutable permission captured at dispatch.
+// Zero never grants access, including for records from before this field existed.
+func (o *Orchestrator) RunMemoryRevision(ctx context.Context, workspaceID, agentID, runID string) (int64, error) {
+	if o.state == nil || runID == "" {
+		return 0, errors.New("run state unavailable")
+	}
+	raw, err := o.state.Get(ctx, "agent_runs", runID)
+	if err != nil {
+		return 0, err
+	}
+	var r RunState
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return 0, err
+	}
+	if r.ID != runID || r.AgentID != agentID || r.WorkspaceID != workspaceID {
+		return 0, errors.New("memory run identity mismatch")
+	}
+	if !r.MemoryAllowed {
+		return 0, nil
+	}
+	return r.MemoryRevision, nil
 }

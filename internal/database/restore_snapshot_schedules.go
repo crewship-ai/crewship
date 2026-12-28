@@ -42,7 +42,7 @@ var scheduleKinds = []scheduleKind{
 		setup: "description role_title agent_role cli_adapter llm_provider llm_model system_prompt_legacy temperature max_tokens timeout_seconds tool_profile " +
 			"cli_tools mcp_config_json memory_enabled memory_config lead_mode restricted_execution_profile",
 		rest: "name slug status deleted_at schedule_enabled schedule_next_run schedule_last_run schedule_set_by_user_id schedule_set_by_member_id schedule_set_at " +
-			"schedule_set_config_sha256 persona_revision created_at updated_at created_by_user_id webhook_secret previous_webhook_secret previous_webhook_secret_expires_at " +
+			"schedule_set_config_sha256 persona_revision memory_revision created_at updated_at created_by_user_id webhook_secret previous_webhook_secret previous_webhook_secret_expires_at " +
 			"webhook_require_timestamp webhook_secret_set_by_user_id webhook_secret_set_by_member_id webhook_secret_set_at webhook_secret_set_config_sha256 " +
 			"delegation_timeout_s max_delegation_depth max_parallel_delegates avatar_seed avatar_style avatar_svg avatar_svg_hash ephemeral expires_at expired_at " +
 			"parent_lead_id hire_reason self_learning_enabled self_learning_set_by_user_id self_learning_set_at self_learning_reason suggested_prompts ask_forms",

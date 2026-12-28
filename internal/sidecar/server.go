@@ -30,10 +30,11 @@ const DefaultAddr = "127.0.0.1:9119"
 // MemoryConfig configures the sidecar memory engine.
 type MemoryConfig struct {
 	TrustedStorageRoot string `json:"trusted_storage_root"`
+	SkipAgentIndex     bool   `json:"skip_agent_index,omitempty"`
 	Enabled            bool   `json:"enabled"`
 	BasePath           string `json:"base_path"`
 	AgentSlug          string `json:"agent_slug"`
-	AgentRole          string `json:"agent_role"`       // "lead" or "agent" — lead owns crew memory index
+	AgentRole          string `json:"agent_role"`       // "lead" or "agent"
 	CrewMemoryPath     string `json:"crew_memory_path"` // path to crew shared memory (e.g. /crew/shared/.memory)
 }
 
@@ -202,7 +203,7 @@ type Server struct {
 	allowlist        *DomainAllowlist
 	proxy            *Proxy
 	memoryEngine     *memory.Engine
-	crewMemoryEngine *memory.Engine // crew shared memory — only initialized for lead agents
+	crewMemoryEngine *memory.Engine // one shared index for the crew
 	// peerMemoryEngines caches per-sibling FTS5 engines for the legacy
 	// /memory/{search,status,reindex} routes (#1301): each sibling now gets
 	// its OWN agent-tier engine instead of always resolving to memoryEngine
@@ -244,6 +245,7 @@ type Server struct {
 	// resolve their own .memory dir relative to agentMemoryBase's
 	// parent — see memoryAgentContextFor.
 	memoryAgentSlug string
+	deferAgentIndex bool
 	// scrubber is the shared credential-pattern detector applied to
 	// memory writes in ModeBlock. nil disables scrubbing — primarily
 	// used in tests; production paths always wire one.
@@ -528,31 +530,34 @@ func NewServer(cfg ServerConfig) *Server {
 		s.agentMemoryBase = cfg.Memory.BasePath
 		s.memoryStorageRoot = cfg.Memory.TrustedStorageRoot
 		s.memoryAgentSlug = cfg.Memory.AgentSlug
+		s.deferAgentIndex = cfg.Memory.SkipAgentIndex
 		proxy.memoryConfigured = true
-		// Ensure the base directory exists before SQLite tries to open
-		// {basePath}/index.sqlite — on a freshly provisioned crew the
-		// `.memory` directory hasn't been created by anything else yet,
-		// and SQLite errors `SQLITE_CANTOPEN (14)` rather than auto-
-		// creating parent paths. (Mirrors the existing CrewMemoryPath
-		// branch below.) Without this, memory-enabled crews that were
-		// never seeded with `--with-memory` permanently lose mid-session
-		// tools on first boot. (Issue #530.)
-		if err := memory.EnsureDirNoFollow(s.memoryStorageRoot, cfg.Memory.BasePath); err != nil {
-			cfg.Logger.Error("failed to create agent memory dir", "error", err, "path", cfg.Memory.BasePath)
-		}
-		engine, err := s.newMemoryEngine(cfg.Memory.BasePath)
-		if err != nil {
-			cfg.Logger.Error("failed to init memory engine (path-based memory tools still functional; FTS5 search disabled)",
-				"error", err, "path", cfg.Memory.BasePath)
-		} else {
-			s.memoryEngine = engine
-			// Index existing memory files on startup
-			if err := engine.Reindex(); err != nil {
-				cfg.Logger.Warn("initial memory reindex failed", "error", err)
+		if !cfg.Memory.SkipAgentIndex {
+			// Ensure the base directory exists before SQLite tries to open
+			// {basePath}/index.sqlite — on a freshly provisioned crew the
+			// `.memory` directory hasn't been created by anything else yet,
+			// and SQLite errors `SQLITE_CANTOPEN (14)` rather than auto-
+			// creating parent paths. (Mirrors the existing CrewMemoryPath
+			// branch below.) Without this, memory-enabled crews that were
+			// never seeded with `--with-memory` permanently lose mid-session
+			// tools on first boot. (Issue #530.)
+			if err := memory.EnsureDirNoFollow(s.memoryStorageRoot, cfg.Memory.BasePath); err != nil {
+				cfg.Logger.Error("failed to create agent memory dir", "error", err, "path", cfg.Memory.BasePath)
 			}
-			cfg.Logger.Info("memory engine initialized", "path", cfg.Memory.BasePath)
-		}
+			engine, err := s.newMemoryEngine(cfg.Memory.BasePath)
+			if err != nil {
+				cfg.Logger.Error("failed to init memory engine (path-based memory tools still functional; FTS5 search disabled)",
+					"error", err, "path", cfg.Memory.BasePath)
+			} else {
+				s.memoryEngine = engine
+				// Index existing memory files on startup
+				if err := engine.Reindex(); err != nil {
+					cfg.Logger.Warn("initial memory reindex failed", "error", err)
+				}
+				cfg.Logger.Info("memory engine initialized", "path", cfg.Memory.BasePath)
+			}
 
+		}
 		// Crew shared memory, whoever's run started this sidecar: the crew has
 		// one sidecar, so its FTS5 index still has a single writer.
 		if cfg.Memory.CrewMemoryPath != "" {

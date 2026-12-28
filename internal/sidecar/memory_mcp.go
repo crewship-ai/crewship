@@ -202,14 +202,23 @@ func (s *Server) handleMemoryMCPForAgent(w http.ResponseWriter, r *http.Request,
 	if req.Method == "tools/call" {
 		if refusal := s.withheldMemoryRefusal(r); refusal != nil {
 			var params struct {
-				Name string `json:"name"`
+				Name      string `json:"name"`
+				Arguments struct {
+					OperationID string `json:"operation_id"`
+				} `json:"arguments"`
 			}
 			_ = json.Unmarshal(req.Params, &params)
 			code := refusal.code
 			if code == "memory_not_allowed" && params.Name != "memory.read" && params.Name != "memory.search" {
 				code = "memory_write_not_allowed"
 			}
-			result, _ := json.Marshal(mcpToolError(params.Name, code, refusal.message, nil))
+			var extra map[string]any
+			if id := strings.TrimSpace(params.Arguments.OperationID); refusal.status == http.StatusServiceUnavailable && (params.Name == "memory.write" || params.Name == "memory.append_daily") && s.memoryOpUnconfirmed(id) {
+				unknown := memoryRetryNeedsHost(id, refusal.message)
+				code, refusal.message = unknown.Code, unknown.Message
+				extra = map[string]any{"operation_id": id, "retryable": true, "sent": true, "reason": unknown.Reason}
+			}
+			result, _ := json.Marshal(mcpToolError(params.Name, code, refusal.message, extra))
 			writeJSONResponse(w, http.StatusOK, memoryMCPResponse{JSONRPC: "2.0", ID: req.ID, Result: result})
 			return
 		}
@@ -420,8 +429,8 @@ func (s *Server) respondMemoryMCPToolsCall(w http.ResponseWriter, r *http.Reques
 }
 
 // memoryIndexFor resolves the FTS5 engines the dispatcher ranks
-// memory.search against — the acting agent's own tier engine and, for a
-// lead, the crew one. Until #1651 the dispatcher was built without
+// memory.search against — the acting agent's own tier engine and the
+// shared crew engine. Until #1651 the dispatcher was built without
 // them, so the tool the model calls ran a substring scan while these
 // indexes were maintained for nobody.
 //
@@ -550,9 +559,9 @@ func (s *Server) legacyMemoryEffectiveSlug(r *http.Request) (string, error) {
 
 // peerMemoryEngineFor returns the FTS5 engine + base path for slug's OWN
 // agent tier, constructing and caching it on first access. Empty slug (or
-// the sidecar's own configured slug) returns the existing boot-agent engine
-// with no cache involved — zero behaviour change for the boot agent or a
-// legacy/un-upgraded (no-tokens) deployment.
+// the sidecar's own configured slug) normally uses the boot agent engine.
+// If the boot agent had memory off, its first authorized run builds the
+// index through the lazy cache too.
 //
 // The cache is bounded by crew roster size (peerCrewMember refuses any slug
 // that isn't a known crew member before an entry is ever created), so no
@@ -570,12 +579,19 @@ func (s *Server) legacyMemoryEffectiveSlug(r *http.Request) (string, error) {
 // index catches up on the next reindex), matching the previous behaviour
 // where a failed initial reindex was logged and the engine kept.
 func (s *Server) peerMemoryEngineFor(ctx context.Context, slug string) (engine *memory.Engine, basePath string, err error) {
+	dir := s.agentMemoryBase
 	if slug == "" || slug == s.memoryAgentSlug {
-		return s.memoryEngine, s.agentMemoryBase, nil
-	}
-	_, dir, err := s.peerCrewMember(slug)
-	if err != nil {
-		return nil, "", err
+		if !s.deferAgentIndex || slug == "" {
+			return s.memoryEngine, dir, nil
+		}
+		// A later run may opt back in. Use the same lazy cache as a peer,
+		// only after the run has passed the memory permission check.
+	} else {
+		var err error
+		_, dir, err = s.peerCrewMember(slug)
+		if err != nil {
+			return nil, "", err
+		}
 	}
 
 	if s.memoryStorageRoot == "" {

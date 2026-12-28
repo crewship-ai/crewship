@@ -12,7 +12,7 @@ import (
 func TestRunsStartedWithoutMemoryAreWithheld(t *testing.T) {
 	check := func(t *testing.T, s *chatRunScenario, run string, want bool) {
 		t.Helper()
-		if got, err := memoryWithheldRun(t.Context(), s.f.rig.db, s.f.a.AgentID, run); err != nil || got != want {
+		if got, err := memoryWithheldRun(t.Context(), s.f.rig.db, s.f.a.AgentID, run, 1); err != nil || got != want {
 			t.Fatalf("withheld = %v, %v, want %v", got, err, want)
 		}
 	}
@@ -42,7 +42,7 @@ func TestRunsStartedWithoutMemoryAreWithheld(t *testing.T) {
 		}
 		g.unattended(t, "withheld-run", g.f.a.AgentID, "SCHEDULED")
 		for run, want := range map[string]bool{"withheld-run": true, g.f.a.RunID: false} {
-			if got, err := memoryWithheldRun(t.Context(), g.f.rig.db, g.f.a.AgentID, run); err != nil || got != want {
+			if got, err := memoryWithheldRun(t.Context(), g.f.rig.db, g.f.a.AgentID, run, 1); err != nil || got != want {
 				t.Fatalf("%s withheld = %v, %v, want %v", run, got, err, want)
 			}
 		}

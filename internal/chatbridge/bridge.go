@@ -127,11 +127,12 @@ type ChatInfo struct {
 	Credentials          []orchestrator.Credential
 	// ExpiredLogins: provider logins left out of Credentials because their
 	// access token expired and could not be renewed (resolve expired_logins).
-	ExpiredLogins []orchestrator.ExpiredLogin
-	TimeoutSecs   int
-	WorkspaceID   string
-	MemoryEnabled bool
-	CrewMembers   []orchestrator.CrewMember
+	ExpiredLogins  []orchestrator.ExpiredLogin
+	TimeoutSecs    int
+	WorkspaceID    string
+	MemoryEnabled  bool
+	MemoryRevision int64
+	CrewMembers    []orchestrator.CrewMember
 	// ConnectedCrews is what a LEAD may dispatch across. Empty for every
 	// other role: only a lead orchestrates.
 	ConnectedCrews        []orchestrator.ConnectedCrew

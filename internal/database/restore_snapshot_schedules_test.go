@@ -159,6 +159,21 @@ func TestRestoreSnapshotSwitchesOffChangedSchedules(t *testing.T) {
 		}
 		copies[k.table] = func(t *testing.T) (string, string) { return copyFixture(t, dbPath, snapshot) }
 	}
+	t.Run("memory revision alone keeps the agent schedule", func(t *testing.T) {
+		dbPath, snapshot := copies[agents.table](t)
+		execAt(t, dbPath, `UPDATE agents SET memory_revision=memory_revision+1 WHERE id='a1'`)
+		before := column(t, snapshot, agents.state)
+		require.Equal(t, "1 2026-12-01T03:00:00Z", before)
+		preview, err := CompareSnapshotAccess(dbPath, snapshot)
+		require.NoError(t, err)
+		require.Empty(t, preview.Work.Schedules)
+		require.Empty(t, preview.Work.Agents)
+		result, err := RestoreSnapshotReport(dbPath, snapshot)
+		require.NoError(t, err)
+		require.Empty(t, result.Work.Schedules)
+		require.Empty(t, result.Work.Agents)
+		require.Equal(t, before, column(t, dbPath, agents.state))
+	})
 	seen := map[string]bool{}
 	for _, tc := range []struct {
 		kind

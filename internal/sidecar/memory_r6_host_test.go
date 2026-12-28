@@ -14,6 +14,7 @@ package sidecar
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -25,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,6 +35,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/memory/memdiff"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
@@ -47,7 +50,39 @@ const (
 	r6RunB    = "run-r6-b"
 )
 
+type firstRunState struct{ sync.Map }
+
+func (s *firstRunState) Get(_ context.Context, b, k string) ([]byte, error) {
+	if v, ok := s.Load(b + "/" + k); ok {
+		return v.([]byte), nil
+	}
+	return nil, nil
+}
+func (s *firstRunState) Set(_ context.Context, b, k string, v []byte) error {
+	s.Store(b+"/"+k, v)
+	return nil
+}
+func (s *firstRunState) Delete(_ context.Context, b, k string) error {
+	s.Map.Delete(b + "/" + k)
+	return nil
+}
+func (s *firstRunState) List(ctx context.Context, b string) (map[string][]byte, error) {
+	return s.ListByPrefix(ctx, b, "")
+}
+func (s *firstRunState) ListByPrefix(_ context.Context, b, p string) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	s.Range(func(k, v any) bool {
+		if key, ok := strings.CutPrefix(k.(string), b+"/"); ok && strings.HasPrefix(key, p) {
+			out[key] = v.([]byte)
+		}
+		return true
+	})
+	return out, nil
+}
+func (s *firstRunState) Close() error { return nil }
+
 type r6Host struct {
+	state   *firstRunState
 	srv     *httptest.Server
 	db      *sql.DB
 	storage string
@@ -70,19 +105,24 @@ func newR6Host(t *testing.T) *r6Host {
 	storage, blobs := t.TempDir(), t.TempDir()
 	writer := journal.NewWriter(db, runTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-memory-journal-chain-key")})
 	t.Cleanup(func() { _ = writer.Close() })
-	router, err := api.NewRouter(db, r6JWT, runTestLogger(), api.WithJournal(writer),
+	state := &firstRunState{}
+	router, err := api.NewRouter(db, r6JWT, runTestLogger(), api.WithOrchestrator(orchestrator.New(nil, state, runTestLogger())), api.WithJournal(writer),
 		api.WithInternalToken(r6Master), api.WithStoragePath(storage), api.WithMemoryVersionsBlobRoot(blobs))
 	if err != nil {
 		t.Fatalf("build the real api router: %v", err)
 	}
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
-	return &r6Host{srv: srv, db: db, storage: storage, writer: writer}
+	return &r6Host{state: state, srv: srv, db: db, storage: storage, writer: writer}
 }
 
 func (h *r6Host) seedAttempt(t *testing.T, workID, runID string, generation int64) {
 	t.Helper()
 	h.seedAgentAttempt(t, workID, runID, generation, r6AgentID)
+	raw, _ := json.Marshal(orchestrator.RunState{ID: runID, WorkspaceID: r6WS, AgentID: r6AgentID, MemoryAllowed: true, MemoryRevision: 1})
+	if err := h.state.Set(t.Context(), "agent_runs", runID, raw); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (h *r6Host) seedAgentAttempt(t *testing.T, workID, runID string, generation int64, agentID string) {
@@ -491,6 +531,7 @@ func TestR6_MCPMemoryRefusalJournal(t *testing.T) {
 			}
 			if tc.route == "local" {
 				// A legacy roster identity has journal IPC but no guaranteed mutation channel.
+				s.ipc.AgentRunKey = "" // A legacy-only sidecar has no run authority.
 				s.ipc.AgentToken = "legacy"
 				token = "legacy"
 			}
@@ -981,5 +1022,40 @@ func TestR6_ARunThatEndsDuringTheRequestWritesNothing(t *testing.T) {
 				t.Fatalf("the host wrote %q", got)
 			}
 		})
+	}
+}
+
+func TestMemoryRequiresExplicitHostDecision(t *testing.T) {
+	for name, body := range map[string]string{
+		"missing":       `{"run_id":"run-r6-a","may_write":true}`,
+		"contradiction": `{"run_id":"run-r6-a","may_write":true,"withheld":true}`,
+		"wrong run":     `{"run_id":"run-r6-b","may_write":true,"withheld":false}`,
+		"incomplete":    `{"run_id":"run-r6-a","withheld":false}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
+			defer host.Close()
+			s, _ := newR6Sidecar(t, host.URL)
+			if got := mcpCall(t, s, r6RunToken(r6RunA), "memory.read", map[string]any{"tier": "AGENT"}).errorCode(t); got != "memory_permission_unavailable" {
+				t.Errorf("MCP = %s", got)
+			}
+			req := httptest.NewRequest("GET", "/memory/read?file=AGENT.md", nil)
+			req.Host, req.RemoteAddr = "127.0.0.1:9119", "127.0.0.1:40000"
+			req.Header.Set("Authorization", "Bearer "+r6RunToken(r6RunA))
+			w := httptest.NewRecorder()
+			s.buildHandler(nil).ServeHTTP(w, req)
+			if w.Code != 503 {
+				t.Fatalf("direct read: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestMemoryRequiresRunIdentityOnRunAwareSidecar(t *testing.T) {
+	s, _ := newR6Sidecar(t, "http://127.0.0.1:0")
+	s.ipc.AgentToken = "legacy"
+	got := mcpCall(t, s, "legacy", "memory.read", map[string]any{"tier": "AGENT"})
+	if got.errorCode(t) != "memory_permission_unavailable" {
+		t.Fatalf("memory decision = %+v", got)
 	}
 }

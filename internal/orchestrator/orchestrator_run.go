@@ -584,6 +584,8 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	spans.Mark("runtime_checks")
 	defer o.trackStopAdapter(req.RunID, req.CLIAdapter)()
 	runState := RunState{
+		MemoryRevision: req.MemoryRevision,
+		MemoryAllowed:  req.MemoryEnabled && !req.withoutMemory && !req.strictContentPrivacy,
 		ManagedLaunch:  req.managedLaunch,
 		WorkspaceID:    req.WorkspaceID,
 		CrewID:         req.CrewID,
@@ -2137,12 +2139,13 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		var sidecarMembers []SidecarCrewMember
 		for _, m := range req.CrewMembers {
 			sidecarMembers = append(sidecarMembers, SidecarCrewMember{
-				ID:        m.ID,
-				Slug:      m.Slug,
-				Name:      m.Name,
-				RoleTitle: m.RoleTitle,
-				ChatID:    m.ChatID,
-				AuthToken: agentAuthToken(ipcToken, req.WorkspaceID, m.ID, o.loggerForRun(*req)),
+				SkipMemoryPrep: !m.MemoryEnabled,
+				ID:             m.ID,
+				Slug:           m.Slug,
+				Name:           m.Name,
+				RoleTitle:      m.RoleTitle,
+				ChatID:         m.ChatID,
+				AuthToken:      agentAuthToken(ipcToken, req.WorkspaceID, m.ID, o.loggerForRun(*req)),
 			})
 		}
 		// Build network policy for sidecar.

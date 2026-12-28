@@ -90,6 +90,7 @@ type chatResolveResponse struct {
 	WorkspaceID           string                   `json:"workspace_id"`
 	PreferredLanguage     string                   `json:"preferred_language,omitempty"`
 	MemoryEnabled         bool                     `json:"memory_enabled"`
+	MemoryRevision        int64                    `json:"memory_revision"`
 	CrewMembers           []crewMemberResponse     `json:"crew_members"`
 	ConnectedCrews        []connectedCrewResponse  `json:"connected_crews,omitempty"`
 	AllCrews              []crewInfoResponse       `json:"all_crews,omitempty"`
@@ -977,6 +978,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 		WorkspaceID:           data.WorkspaceID,
 		PreferredLanguage:     data.PreferredLanguage,
 		MemoryEnabled:         data.MemoryEnabled,
+		MemoryRevision:        data.MemoryRevision,
 		CrewMembers:           crewMembers,
 		ConnectedCrews:        connectedCrews,
 		NetworkMode:           networkMode,

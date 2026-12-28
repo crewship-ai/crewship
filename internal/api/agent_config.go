@@ -33,21 +33,22 @@ import (
 
 // agentConfigData holds the intermediate state during agent config resolution.
 type agentConfigData struct {
-	agentID       string
-	askForms      sql.NullString
-	agentSlug     string
-	agentName     string
-	agentStatus   string
-	roleTitle     sql.NullString
-	agentRole     sql.NullString
-	cliAdapter    string
-	toolProfile   string
-	wsID          string
-	systemPrompt  sql.NullString
-	llmModel      sql.NullString
-	llmProvider   sql.NullString
-	timeoutSecs   int
-	memoryEnabled bool
+	agentID        string
+	askForms       sql.NullString
+	agentSlug      string
+	agentName      string
+	agentStatus    string
+	roleTitle      sql.NullString
+	agentRole      sql.NullString
+	cliAdapter     string
+	toolProfile    string
+	wsID           string
+	systemPrompt   sql.NullString
+	llmModel       sql.NullString
+	llmProvider    sql.NullString
+	timeoutSecs    int
+	memoryEnabled  bool
+	memoryRevision int64
 
 	// preferredLanguage is the workspace's preferred language (e.g. "Czech").
 	// Resolved while building the system prompt and surfaced in the agent-config
@@ -471,6 +472,7 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 		"workspace_id":       data.wsID,
 		"preferred_language": data.preferredLanguage,
 		"memory_enabled":     data.memoryEnabled,
+		"memory_revision":    data.memoryRevision,
 		"crew_members":       crewMembers,
 		"connected_crews":    connectedCrews,
 		// network_mode is the CONFIGURED policy; network_mode_enforced says
@@ -753,7 +755,7 @@ func (h *InternalHandler) loadAgentData(r *http.Request, agentID string) (*agent
 	d := &agentConfigData{agentID: agentID}
 	query := `
 		SELECT a.slug, a.name, a.status, a.role_title, a.agent_role, a.cli_adapter, a.system_prompt_legacy,
-			a.tool_profile, a.timeout_seconds, a.memory_enabled, a.ask_forms,
+			a.tool_profile, a.timeout_seconds, a.memory_enabled, a.memory_revision, a.ask_forms,
 			c2.id, c2.slug, c2.name, a.workspace_id, a.llm_model, a.llm_provider,
 			c2.network_mode, COALESCE(c2.network_runtime_domains,c2.allowed_domains), COALESCE(c2.allow_private_endpoints, 0),
 			c2.container_memory_mb, c2.container_cpus, c2.container_ttl_hours,
@@ -778,7 +780,7 @@ func (h *InternalHandler) loadAgentData(r *http.Request, agentID string) (*agent
 		args = append(args, crew)
 	}
 	err := h.db.QueryRowContext(r.Context(), query, args...).Scan(&d.agentSlug, &d.agentName, &d.agentStatus, &d.roleTitle, &d.agentRole, &d.cliAdapter, &d.systemPrompt,
-		&d.toolProfile, &d.timeoutSecs, &d.memoryEnabled, &d.askForms,
+		&d.toolProfile, &d.timeoutSecs, &d.memoryEnabled, &d.memoryRevision, &d.askForms,
 		&d.crewID, &d.crewSlug, &d.crewName, &d.wsID, &d.llmModel, &d.llmProvider,
 		&d.crewNetworkMode, &d.crewAllowedDomains, &d.crewAllowPrivateEndpoints,
 		&d.crewMemoryMB, &d.crewCPUs, &d.crewTTLHours,

@@ -88,7 +88,7 @@ var exportColumnNames = map[string]string{
 	"agent_slug_reservations":   "crew_id slug workspace_id agent_id reason created_at",
 	"agent_user_preferences":    "id workspace_id agent_id user_id feedback_id source_revision revision chat_id message_id reason value attempts retry_after status updated_at",
 	"agents": `id crew_id workspace_id name slug description role_title agent_role status cli_adapter llm_provider llm_model system_prompt_legacy temperature
-		max_tokens timeout_seconds tool_profile memory_enabled webhook_secret created_at updated_at deleted_at delegation_timeout_s max_delegation_depth
+		max_tokens timeout_seconds tool_profile memory_enabled memory_revision webhook_secret created_at updated_at deleted_at delegation_timeout_s max_delegation_depth
 		max_parallel_delegates memory_config lead_mode avatar_seed avatar_style cli_tools schedule_cron schedule_prompt schedule_enabled schedule_last_run
 		schedule_next_run mcp_config_json created_by_user_id ephemeral expires_at expired_at parent_lead_id hire_reason self_learning_enabled
 		self_learning_set_by_user_id self_learning_set_at self_learning_reason webhook_require_timestamp avatar_svg avatar_svg_hash suggested_prompts

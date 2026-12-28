@@ -124,6 +124,13 @@ func (s *Server) refuseUnauthorizedMemory(w http.ResponseWriter, r *http.Request
 	// opening it reveals nothing, and a client drops a server that fails there.
 	if !isMemoryMCPPath(r.URL.Path) {
 		if refusal := s.withheldMemoryRefusal(r); refusal != nil {
+			if refusal.status == http.StatusServiceUnavailable && r.URL.Path == "/memory/write" && r.Body != nil {
+				var req MemoryWriteRequest
+				if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMemoryWriteRequestBytes)).Decode(&req) == nil && s.memoryOpUnconfirmed(req.OperationID) {
+					writeJSONResponse(w, refusal.status, memoryRetryNeedsHost(req.OperationID, refusal.message))
+					return true
+				}
+			}
 			code := refusal.code
 			if code == "memory_not_allowed" && r.URL.Path == "/memory/write" {
 				code = "memory_write_not_allowed"
@@ -148,23 +155,21 @@ func (s *Server) withheldMemoryRefusal(r *http.Request) *localMemoryRefusal {
 	}
 	if withheld {
 		return &localMemoryRefusal{http.StatusForbidden, "memory_not_allowed",
-			"Memory is off for this run: nothing was read or saved. Do not retry or use another way."}
+			"Memory is off or this is not the current live attempt. Nothing was read or saved. Do not retry or use another way."}
 	}
 	return nil
 }
 
-// runMemoryWithheld asks the host whether the calling run was started without
-// memory (attached artifacts, or an agent with memory off). The sidecar serves
-// the whole crew, so its own configuration cannot tell. The answer holds for
-// the whole run and is kept with it. A caller that names no run, and a sidecar
-// with no host channel, have nobody to ask about and keep what they had.
+// Recheck every call. The host can revoke a running agent's memory.
 func (s *Server) runMemoryWithheld(r *http.Request) (bool, error) {
 	runID, ready := s.mcpHostBridgeReady(r)
 	if !ready {
+		if _, _, id, present, ok := s.actingRunIdentity(r); present && !ok {
+			return true, nil
+		} else if id != "" || (s.ipc != nil && s.ipc.AgentRunKey != "") {
+			return false, errors.New("run memory authority unavailable")
+		}
 		return false, nil
-	}
-	if withheld, known := s.runs.memoryWithheld(runID); known {
-		return withheld, nil
 	}
 	resp, err := s.memoryHostRequest(r, http.MethodGet, memoryHostPermissionPath, nil)
 	if err != nil {
@@ -172,6 +177,7 @@ func (s *Server) runMemoryWithheld(r *http.Request) (bool, error) {
 	}
 	var answer struct {
 		RunID    string `json:"run_id"`
+		MayWrite *bool  `json:"may_write"`
 		Withheld *bool  `json:"withheld"`
 	}
 	if resp.status != http.StatusOK {
@@ -183,10 +189,9 @@ func (s *Server) runMemoryWithheld(r *http.Request) (bool, error) {
 	if answer.RunID != runID {
 		return false, errors.New("host answered for another run")
 	}
-	if answer.Withheld == nil {
+	if answer.Withheld == nil || answer.MayWrite == nil || (*answer.MayWrite && *answer.Withheld) {
 		return false, errors.New("host omitted the run memory decision")
 	}
-	s.runs.setMemoryWithheld(runID, *answer.Withheld)
 	return *answer.Withheld, nil
 }
 

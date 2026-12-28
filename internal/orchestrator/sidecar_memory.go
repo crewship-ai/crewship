@@ -24,6 +24,7 @@ func crewServiceMemory(req AgentRunRequest) *SidecarMemoryConfig {
 	cfg := &SidecarMemoryConfig{
 		TrustedStorageRoot: "/crew",
 		Enabled:            true,
+		SkipAgentIndex:     !req.MemoryEnabled && !req.agentMemory,
 		BasePath:           path.Join("/crew", "agents", req.AgentSlug, ".memory"),
 		AgentSlug:          req.AgentSlug,
 		AgentRole:          strings.ToLower(req.AgentRole),

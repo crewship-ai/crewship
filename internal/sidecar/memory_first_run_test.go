@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,50 +29,22 @@ import (
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
-type firstRunState struct{ sync.Map }
-
-func (s *firstRunState) Get(_ context.Context, b, k string) ([]byte, error) {
-	if v, ok := s.Load(b + "/" + k); ok {
-		return v.([]byte), nil
-	}
-	return nil, nil
-}
-func (s *firstRunState) Set(_ context.Context, b, k string, v []byte) error {
-	s.Store(b+"/"+k, v)
-	return nil
-}
-func (s *firstRunState) Delete(_ context.Context, b, k string) error {
-	s.Map.Delete(b + "/" + k)
-	return nil
-}
-func (s *firstRunState) List(ctx context.Context, b string) (map[string][]byte, error) {
-	return s.ListByPrefix(ctx, b, "")
-}
-func (s *firstRunState) ListByPrefix(_ context.Context, b, p string) (map[string][]byte, error) {
-	out := map[string][]byte{}
-	s.Range(func(k, v any) bool {
-		if key, ok := strings.CutPrefix(k.(string), b+"/"); ok && strings.HasPrefix(key, p) {
-			out[key] = v.([]byte)
-		}
-		return true
-	})
-	return out, nil
-}
-func (s *firstRunState) Close() error { return nil }
-
 // firstRunCrew is the crew container: it runs the sidecar the launch script
 // asks for and records which runs were given the memory tools.
 type firstRunCrew struct {
 	provider.ContainerProvider
-	t      *testing.T
-	host   *r6Host
-	root   string // what the container sees as /crew
-	o      *orchestrator.Orchestrator
-	mu     sync.Mutex
-	base   string
-	starts int
-	stops  int
-	tools  map[string]bool // agent slug → its MCP config names the memory server
+	t        *testing.T
+	host     *r6Host
+	root     string // what the container sees as /crew
+	o        *orchestrator.Orchestrator
+	mu       sync.Mutex
+	base     string
+	script   string
+	shutdown func()
+	server   *Server
+	starts   int
+	stops    int
+	tools    map[string]bool // agent slug → its MCP config names the memory server
 }
 
 var launchPayload = regexp.MustCompile(`echo '([A-Za-z0-9+/=]+)'`)
@@ -91,7 +64,7 @@ func newFirstRunCrew(t *testing.T, memory map[string]bool) *firstRunCrew {
 			t.Fatal(err)
 		}
 	}
-	c.o = orchestrator.New(c, &firstRunState{}, runTestLogger())
+	c.o = orchestrator.New(c, host.state, runTestLogger())
 	c.o.SetSidecarEnabled(true)
 	c.o.SetIPCConfig(host.srv.URL, r6Master)
 	return c
@@ -185,10 +158,14 @@ func (c *firstRunCrew) start(script string) {
 	go func() { done <- srv.Start(ctx) }()
 	select {
 	case err := <-done:
+		cancel()
 		c.t.Errorf("sidecar start: %v", err)
+		return
 	case <-srv.Ready():
 	}
-	c.t.Cleanup(func() { cancel(); <-done })
+	c.script, c.server = script, srv
+	c.shutdown = sync.OnceFunc(func() { cancel(); <-done })
+	c.t.Cleanup(c.shutdown)
 	c.base = "http://" + srv.httpServer.Addr
 }
 
@@ -204,10 +181,16 @@ func (c *firstRunCrew) run(slug, runID string, memory map[string]bool, kind stri
 		ChatID: "chat-" + runID, RunID: runID, ContainerID: "container-r6", CLIAdapter: "CLAUDE_CODE", UserMessage: "go",
 		TimeoutSecs: 20, MemoryEnabled: memory[slug],
 	}
+	if err := c.host.db.QueryRow("SELECT memory_revision FROM agents WHERE id=?", req.AgentID).Scan(&req.MemoryRevision); err != nil {
+		c.t.Fatal(err)
+	}
 	for other, on := range memory {
 		if other != slug {
 			req.CrewMembers = append(req.CrewMembers, orchestrator.CrewMember{ID: firstRunAgentID(other), Slug: other, Name: other, MemoryEnabled: on})
 		}
+	}
+	if kind == "private" {
+		req = req.WithStrictContentPrivacy()
 	}
 	if kind == "document" {
 		c.attachDocument(slug, runID)
@@ -281,7 +264,32 @@ func (c *firstRunCrew) refused(slug, runID string) {
 	if code, body := c.call(slug, runID, "POST", "/mcp/notify", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); code != 200 || !strings.Contains(body, "list_notification_channels") {
 		c.t.Errorf("notify tools = %d %s", code, body)
 	}
-	before, _ := os.ReadFile(filepath.Join(c.host.agentMemory(slug), "AGENT.md"))
+	snapshot := func() map[string]string {
+		files := map[string]string{}
+		for _, dir := range []string{c.host.agentMemory(slug), filepath.Join(c.root, "shared", ".memory")} {
+			err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+				if os.IsNotExist(err) && path == dir {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if !d.IsDir() && strings.HasSuffix(path, ".md") {
+					b, err := os.ReadFile(path)
+					if err != nil {
+						return err
+					}
+					files[path] = string(b)
+				}
+				return nil
+			})
+			if err != nil {
+				c.t.Fatal(err)
+			}
+		}
+		return files
+	}
+	before := snapshot()
 	for _, tc := range [][3]string{
 		{"GET", "/memory/read?scope=agent&file=AGENT.md", ""},
 		{"GET", "/memory/read?scope=crew&file=CREW.md", ""},
@@ -290,11 +298,13 @@ func (c *firstRunCrew) refused(slug, runID string) {
 		{"GET", "/memory/status", ""},
 		{"POST", "/memory/write", `{"file":"AGENT.md","content":"stolen","mode":"append"}`},
 		{"POST", "/memory/write", `{"file":"CREW.md","scope":"crew","content":"stolen","mode":"append"}`},
+		{"POST", "/memory/write", `{"file":"daily/2026-09-14.md","scope":"agent","content":"stolen","mode":"append"}`},
+		{"POST", "/mcp/memory/" + slug, memoryTool("memory.write", `{"tier":"CREW","content":"stolen","mode":"append"}`)},
 		{"POST", "/mcp/memory", memoryTool("memory.read", `{"tier":"AGENT"}`)},
 		{"POST", "/mcp/memory/" + slug, memoryTool("memory.read", `{"tier":"AGENT"}`)},
 		{"POST", "/mcp/memory/" + slug, memoryTool("memory.search", `{"query":"canary"}`)},
 		{"POST", "/mcp/memory/" + slug, memoryTool("memory.write", `{"tier":"AGENT","content":"stolen","mode":"append"}`)},
-		{"POST", "/mcp/memory/" + slug, memoryTool("memory.append_daily", `{"entry":"stolen"}`)},
+		{"POST", "/mcp/memory/" + slug, memoryTool("memory.append_daily", `{"entry":"stolen","date":"2026-09-14","at":"2026-09-14T10:00:00Z","operation_id":"refused-daily"}`)},
 	} {
 		code, body := c.call(slug, runID, tc[0], tc[1], tc[2])
 		ok := code == http.StatusForbidden
@@ -305,8 +315,8 @@ func (c *firstRunCrew) refused(slug, runID string) {
 			c.t.Errorf("%s %s %s = %d %s, want a refusal", runID, tc[1], tc[2], code, body)
 		}
 	}
-	after, _ := os.ReadFile(filepath.Join(c.host.agentMemory(slug), "AGENT.md"))
-	if !bytes.Equal(before, after) {
+	after := snapshot()
+	if !maps.Equal(before, after) {
 		c.t.Errorf("%s changed the memory: %q", runID, after)
 	}
 }
@@ -401,6 +411,9 @@ func TestTheFirstRunDoesNotDecideTheCrewsMemory(t *testing.T) {
 			t.Error("an agent with memory off was given the memory tools")
 		}
 		c.refused("alpha", "off-1")
+		if _, err := os.Stat(filepath.Join(c.host.agentMemory("alpha"), "index.sqlite")); !os.IsNotExist(err) || c.server.memoryEngine != nil {
+			t.Fatalf("disabled agent index opened: %v", err)
+		}
 		if !c.run("beta", "chat-2", mixed, "chat") {
 			t.Error("the other agent got no memory tools")
 		}
@@ -445,4 +458,120 @@ func TestMemoryIsRefusedWhileTheHostCannotSayWhoTheRunIs(t *testing.T) {
 	if code, body := c.call("alpha", "chat-1", "GET", "/memory/read?file=AGENT.md", ""); code != http.StatusServiceUnavailable || strings.Contains(body, "canary") {
 		t.Fatalf("read = %d %s, want 503", code, body)
 	}
+}
+
+func TestRunMemoryCannotExpandAfterRestart(t *testing.T) {
+	for _, kind := range []string{"private", "disabled", "revoked", "document", "scheduled"} {
+		t.Run(kind, func(t *testing.T) {
+			settings := map[string]bool{"alpha": kind != "disabled", "beta": true}
+			c := newFirstRunCrew(t, settings)
+			for _, file := range []string{filepath.Join(c.root, "shared", ".memory", "CREW.md"), filepath.Join(c.host.agentMemory("alpha"), "daily", "2026-09-14.md")} {
+				if err := os.MkdirAll(filepath.Dir(file), 0750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte("canary"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := c.run("alpha", "immutable", settings, kind); got != (kind == "revoked") {
+				t.Fatalf("tools = %v", got)
+			}
+			set := func(on bool) {
+				if _, err := c.host.db.Exec("UPDATE agents SET memory_enabled=? WHERE id=?", on, r6AgentID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if kind == "revoked" {
+				c.works("alpha", "immutable")
+				set(false) // No memory call may be needed to observe the revocation.
+			}
+			set(true)
+			c.refused("alpha", "immutable")
+			c.shutdown()
+			c.start(c.script)
+			c.refused("alpha", "immutable")
+			settings["alpha"] = true
+			if !c.run("alpha", "reenabled", settings, "chat") {
+				t.Fatal("fresh run did not get memory")
+			}
+			c.works("alpha", "reenabled")
+			c.refused("alpha", "immutable")
+			if !c.run("beta", "ordinary", settings, "chat") {
+				t.Fatal("peer tools missing")
+			}
+			c.works("beta", "ordinary")
+		})
+	}
+}
+
+func TestConcurrentFirstMemoryLaunch(t *testing.T) {
+	settings := map[string]bool{"alpha": false, "beta": true}
+	c := newFirstRunCrew(t, settings)
+	ready := make(chan struct{})
+	var wg sync.WaitGroup
+	for slug, on := range settings {
+		wg.Go(func() {
+			<-ready
+			if got := c.run(slug, "first-"+slug, settings, "chat"); got != on {
+				t.Errorf("%s tools = %v", slug, got)
+			}
+		})
+	}
+	close(ready)
+	wg.Wait()
+	c.oneSidecar()
+	c.refused("alpha", "first-alpha")
+	c.works("beta", "first-beta")
+	if _, err := os.Stat(filepath.Join(c.host.agentMemory("alpha"), "index.sqlite")); !os.IsNotExist(err) {
+		t.Fatalf("disabled index: %v", err)
+	}
+}
+
+// Both attempts predate the change. Neither contacts the host while memory
+// is off, and the second one has never made a memory call at all.
+func TestMemoryToggleBetweenCallsRevokesAllEarlierRuns(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) {
+			settings := map[string]bool{"alpha": true, "beta": true}
+			c := newFirstRunCrew(t, settings)
+			for _, id := range []string{"active", "quiet"} {
+				if !c.run("alpha", id, settings, "chat") {
+					t.Fatal("missing initial memory tools")
+				}
+			}
+			c.works("alpha", "active")
+			for _, on := range []bool{false, true} {
+				if _, err := c.host.db.ExecContext(t.Context(), "UPDATE agents SET memory_enabled=? WHERE id=?", on, r6AgentID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if restart {
+				c.shutdown()
+				c.start(c.script)
+			}
+			if !c.run("alpha", "fresh", settings, "chat") {
+				t.Fatal("missing new memory tools")
+			}
+			var wg sync.WaitGroup
+			for _, id := range []string{"active", "quiet"} {
+				wg.Go(func() { c.refusedReads("alpha", id, 5) })
+			}
+			wg.Go(func() { c.works("alpha", "fresh") })
+			wg.Wait()
+			for _, id := range []string{"active", "quiet"} {
+				c.refused("alpha", id)
+			}
+		})
+	}
+}
+
+func TestMemoryWithoutRecordedRevisionIsRefused(t *testing.T) {
+	settings := map[string]bool{"alpha": true, "beta": true}
+	c := newFirstRunCrew(t, settings)
+	c.run("alpha", "old", settings, "chat")
+	legacy := []byte(`{"id":"old","workspace_id":"ws-r6","agent_id":"agent-r6-alpha","memory_allowed":true}`)
+	if err := c.host.state.Set(t.Context(), "agent_runs", "old", legacy); err != nil {
+		t.Fatal(err)
+	}
+	c.refused("alpha", "old")
 }

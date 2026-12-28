@@ -270,7 +270,12 @@ func writeFakeSidecar(t *testing.T, content string) (string, string) {
 // stamp ("" = no stamp, as on a container from before #3964) in state status.
 func newSidecarRefreshFixture(t *testing.T, stamp, status string) (*Provider, *sidecarFakeDaemon, string) {
 	t.Helper()
-	sidecarPath, hash := writeFakeSidecar(t, "new-sidecar-"+t.Name())
+	return sidecarRefreshWithBinary(t, stamp, status, "new-sidecar-"+t.Name())
+}
+
+func sidecarRefreshWithBinary(t *testing.T, stamp, status, binary string) (*Provider, *sidecarFakeDaemon, string) {
+	t.Helper()
+	sidecarPath, hash := writeFakeSidecar(t, binary)
 
 	d := &sidecarFakeDaemon{containers: map[string]*fakeCrewContainer{}}
 	srv := httptest.NewServer(d.handler())
@@ -489,33 +494,38 @@ func TestSidecarRefreshReconcile(t *testing.T) {
 // waiting for the holder), and nothing is stopped or removed. Once the holder
 // is gone, the next start replaces it.
 func TestSidecarRefreshNeverTouchesHeldRuntime(t *testing.T) {
-	p, d, hash := newSidecarRefreshFixture(t, "0b6348e06bf8", "running")
-	p.SetRuntimeIdleVerifier(func(context.Context, string, string) error { return nil })
+	for name, versions := range map[string][2]string{"upgrade": {"previous", "current"}, "rollback": {"current", "previous"}} {
+		t.Run(name, func(t *testing.T) {
+			_, old := writeFakeSidecar(t, versions[0])
+			p, d, hash := sidecarRefreshWithBinary(t, old, "running", versions[1])
+			p.SetRuntimeIdleVerifier(func(context.Context, string, string) error { return nil })
 
-	held, err := p.RetainCrewRuntimeUse(t.Context(), refreshCrewID, refreshOldID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	use, err := p.AcquireCrewRuntimeUse(t.Context(), refreshCrew())
-	if err != nil {
-		t.Fatalf("acquire beside an active run: %v", err)
-	}
-	if use.ContainerID() != refreshOldID || d.count("stop ") != 0 || d.count("remove ") != 0 {
-		t.Fatalf("active runtime disturbed: id=%s calls=%v", use.ContainerID(), d.snapshot())
-	}
-	use.Release()
-	held.Release()
+			held, err := p.RetainCrewRuntimeUse(t.Context(), refreshCrewID, refreshOldID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			use, err := p.AcquireCrewRuntimeUse(t.Context(), refreshCrew())
+			if err != nil {
+				t.Fatalf("acquire beside an active run: %v", err)
+			}
+			if use.ContainerID() != refreshOldID || d.count("stop ") != 0 || d.count("remove ") != 0 {
+				t.Fatalf("active runtime disturbed: id=%s calls=%v", use.ContainerID(), d.snapshot())
+			}
+			use.Release()
+			held.Release()
 
-	// Inside the warm TTL: the outdated runtime must not have been cached as
-	// ready, so this start reconciles and replaces it.
-	next, err := p.AcquireCrewRuntimeUse(t.Context(), refreshCrew())
-	if err != nil {
-		t.Fatalf("acquire after the run ended: %v", err)
-	}
-	defer next.Release()
-	c := d.crewContainer()
-	if next.ContainerID() == refreshOldID || c == nil || c.id != next.ContainerID() || c.labels["crewship.sidecar-hash"] != hash {
-		t.Fatalf("idle outdated runtime not replaced: id=%s calls=%v", next.ContainerID(), d.snapshot())
+			// Inside the warm TTL: the outdated runtime must not have been cached as
+			// ready, so this start reconciles and replaces it.
+			next, err := p.AcquireCrewRuntimeUse(t.Context(), refreshCrew())
+			if err != nil {
+				t.Fatalf("acquire after the run ended: %v", err)
+			}
+			defer next.Release()
+			c := d.crewContainer()
+			if next.ContainerID() == refreshOldID || c == nil || c.id != next.ContainerID() || c.labels["crewship.sidecar-hash"] != hash {
+				t.Fatalf("idle outdated runtime not replaced: id=%s calls=%v", next.ContainerID(), d.snapshot())
+			}
+		})
 	}
 }
 

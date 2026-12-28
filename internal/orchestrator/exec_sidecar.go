@@ -1176,6 +1176,7 @@ func sidecarNeedsRestart(health *sidecarHealth, desiredMode string, desiredDomai
 // SidecarMemoryConfig is passed to the sidecar binary via stdin when memory is enabled.
 type SidecarMemoryConfig struct {
 	TrustedStorageRoot string `json:"trusted_storage_root"`
+	SkipAgentIndex     bool   `json:"skip_agent_index,omitempty"`
 	Enabled            bool   `json:"enabled"`
 	BasePath           string `json:"base_path"`
 	AgentSlug          string `json:"agent_slug"`
@@ -1235,11 +1236,12 @@ type SidecarRouteAuth struct {
 
 // SidecarCrewMember describes a crew member accessible to lead agents for assignment.
 type SidecarCrewMember struct {
-	ID        string `json:"id"`
-	Slug      string `json:"slug"`
-	Name      string `json:"name"`
-	RoleTitle string `json:"role_title"`
-	ChatID    string `json:"chat_id,omitempty"`
+	SkipMemoryPrep bool   `json:"-"`
+	ID             string `json:"id"`
+	Slug           string `json:"slug"`
+	Name           string `json:"name"`
+	RoleTitle      string `json:"role_title"`
+	ChatID         string `json:"chat_id,omitempty"`
 	// AuthToken is this member's per-agent bearer token (#812) — see
 	// SidecarIPCConfig.AgentToken.
 	AuthToken string `json:"auth_token,omitempty"`
@@ -1386,7 +1388,7 @@ func startSidecarWithOptions(
 	// don't block sidecar startup — without these perms the path-validator
 	// fallback path still works for boot-context recall.
 	if memoryCfg != nil && memoryCfg.Enabled && memoryCfg.BasePath != "" {
-		// Prep EVERY crew member's memory dir, not just the requesting
+		// Prep each enabled crew member's memory dir, not just the requesting
 		// agent's: members share this sidecar, and the per-agent MCP
 		// path (/mcp/memory/<slug>, CRE-137) lets any of them write
 		// their own tier — which needs the same 1001:1002 g+rwXs perms
@@ -1786,11 +1788,13 @@ func memoryPrepPaths(memoryCfg *SidecarMemoryConfig, crewMembers []SidecarCrewMe
 			paths = append(paths, p)
 		}
 	}
-	add(memoryCfg.BasePath)
+	if !memoryCfg.SkipAgentIndex {
+		add(memoryCfg.BasePath)
+	}
 	add(memoryCfg.CrewMemoryPath)
 	agentsRoot := path.Dir(path.Dir(memoryCfg.BasePath))
 	for _, m := range crewMembers {
-		if m.Slug == "" {
+		if m.Slug == "" || m.SkipMemoryPrep {
 			continue
 		}
 		add(path.Join(agentsRoot, m.Slug, ".memory"))
