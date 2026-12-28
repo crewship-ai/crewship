@@ -2585,6 +2585,19 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
     client.lease.mockResolvedValue(next);await act(async()=>{stream?.('lease',next)});await waitFor(()=>expect(screen.queryByText('Editing')).toBeNull())
     expect(await screen.findByText('Unsaved draft')).toBeInTheDocument();expect(closes()).toBe(false)
    })
+   it.each([['stopped editing','stop'],['lost the edit access','lost']] as const)('asks who %s until the editor was read out: it may hold a change nobody has heard of',async(_,how)=>{
+    using(false);const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();await edit.answer()
+    // Typed just now, and a large document takes long to say so.
+    using(true);expect(closes()).toBe(false)
+    const read=deferred<{bytes:Uint8Array;editorRevision:string;documentId:string}>();ports[1].snapshot.mockReturnValue(read.promise)
+    if(how==='stop')fireEvent.click(screen.getByRole('button',{name:/^Stop editing$/}))
+    else{const next={...emptyLease,holder:{actor_id:'user:other',display_name:'Eva',kind:'human'},generation:'9007199254740996'};client.lease.mockResolvedValue(next);await act(async()=>{stream?.('lease',next)})}
+    await waitFor(()=>expect(ports[1].snapshot).toHaveBeenCalled());using(false);const input=chat()
+    try{expect(closes()).toBe(false)
+    await act(async()=>read.resolve({bytes:new TextEncoder().encode('{"body":[1]}'),editorRevision:'initial',documentId:'doc'}))
+    // Taken away, what was read out stays as a draft, which is asked about too.
+    if(how==='stop')await waitFor(()=>expect(closes()).toBe(true),{timeout:4000});else{expect(await screen.findByText('Unsaved draft')).toBeInTheDocument();expect(closes()).toBe(false)}}finally{input.remove()}
+   },10_000)
    it('stops asking once the person stopped editing',async()=>{
     using(true);const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();await edit.answer();expect(closes()).toBe(false)
     fireEvent.click(screen.getByRole('button',{name:/^Stop editing$/}));await waitFor(()=>expect(screen.getByRole('button',{name:/^Edit$/})).toBeEnabled());expect(closes()).toBe(true)

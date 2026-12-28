@@ -124,13 +124,14 @@ export const BACK_TO_TYPING_MS = 25_000
 /** Where the keyboard is after it was put into the document. "locked": the document can't be typed in now, or isn't seen.
  * "gone": nor will it be until the person asks for it again. */
 export type EditorFocus = "document" | "elsewhere" | "locked" | "gone"
-const TEXT_FIELD = "input, textarea, select, [contenteditable]:not([contenteditable='false'])"
 const NOT_YET = "You can’t type yet. Getting your edit access back…"
 
 /** Puts the keyboard into the document, and tells where it is then. */
 export type FocusEditor = (() => EditorFocus) & {
   /** Whether a press that reached the page was on the document, which was locked or still under the closing question. */
   meant?: (press: MouseEvent) => boolean
+  /** Whether this is the document itself or its place on the page. */
+  holds?: (at: Element) => boolean
   /** Something was typed before the document took it: the editor says so. */
   missed?: () => void
 }
@@ -138,13 +139,12 @@ export type FocusEditor = (() => EditorFocus) & {
 /** The same way back to the document, taken only while that is in sight: never into one that something covers. */
 export const whileInSight = (focusEditor: FocusEditor | undefined, inSight: () => boolean): FocusEditor | undefined =>
   focusEditor && Object.assign(() => inSight() ? focusEditor() : "elsewhere" as const, {
-    meant: (press: MouseEvent) => inSight() && Boolean(focusEditor.meant?.(press)), missed: focusEditor.missed,
+    meant: (press: MouseEvent) => inSight() && Boolean(focusEditor.meant?.(press)), holds: focusEditor.holds, missed: focusEditor.missed,
   })
 
 /** A key that would have changed the document. */
 const types = (event: KeyboardEvent) => !event.ctrlKey && !event.metaKey && !event.altKey && (event.key.length === 1 || event.key === "Enter" || event.key === "Backspace" || event.key === "Delete")
-/** Nothing of the page has the keyboard, or only the question that is fading out. */
-const nobodys = (at: EventTarget | null) => at instanceof Element && (at.matches("html, body, [data-craft-surface]") || at.closest("[role=alertdialog]") !== null)
+const QUESTION = "[role=alertdialog]"
 
 /**
  * The person chose to keep editing: once the document can be typed in, the next key belongs to it, not to the link or
@@ -152,14 +152,30 @@ const nobodys = (at: EventTarget | null) => at instanceof Element && (at.matches
  * getting its edit access back, so this goes on until the document has kept the keyboard for a moment. A wait is said.
  * A press on the document meanwhile asks for the same. The question lies over it until it has faded out, so the press
  * reaches only the page. What is typed until then is not entered later, and the person is told once.
- * Whatever else the person presses or picks meanwhile comes first, and a page that was put away is left as it is: its
- * timers stop, and what the person returns to is not theirs to type in before the access is checked again.
+ * Whatever else has the keyboard meanwhile keeps it, however it got there: a button a screen reader went to, a menu,
+ * another question. The waiting ends there, and its keys are its own. A press elsewhere ends it too. A page that was put
+ * away is left as it is: its timers stop, and what the person returns to is not theirs to type in before the access is
+ * checked again.
  */
 export function keepTyping(focusEditor: FocusEditor | undefined): void {
   if (!focusEditor) return
   // The clock, not a count of ticks: a paused page's ticks come late.
   const began = performance.now(), release = claimKeyboard(), before = document.activeElement
-  let own: Element | null = null
+  /** The question that was just answered. It may be drawn as open for a moment yet, and be asked anew later. */
+  let asked = before?.closest<HTMLElement>(QUESTION) ?? null
+  /** What had the keyboard when the person chose to stay, until it is somewhere else. */
+  let from = before, own: Element | null = null
+  const closes = (question: HTMLElement) => {
+    const closed = question.dataset.state === "closed"
+    if (closed && question === asked) asked = null
+    return closed || question === asked
+  }
+  /** Nothing of the page has the keyboard: only the document's own place, or the question that is fading out. */
+  const nobodys = (at: Element | null) => {
+    if (!at || at.matches("html, body") || focusEditor.holds?.(at)) return true
+    const question = at.closest<HTMLElement>(QUESTION)
+    return question !== null && closes(question)
+  }
   let since: number | undefined, shown: string | number | undefined, lost = false
   const stop = (giveBack = false) => {
     clearInterval(timer); release(giveBack)
@@ -172,7 +188,8 @@ export function keepTyping(focusEditor: FocusEditor | undefined): void {
   const moves = (event: KeyboardEvent) => {
     // The editor itself took note of it.
     if (event.defaultPrevented) return
-    if (types(event) && nobodys(event.target)) {
+    if (event.target instanceof Element && !nobodys(event.target)) { stop(); return }
+    if (types(event)) {
       // The key that answered the question, held down, is no typing.
       if (!event.repeat) lost = true
       event.preventDefault(); event.stopPropagation(); return
@@ -183,9 +200,9 @@ export function keepTyping(focusEditor: FocusEditor | undefined): void {
   const attempt = () => {
     const now = performance.now()
     if (now - began >= BACK_TO_TYPING_MS || document.visibilityState !== "visible") { stop(); return }
-    // A shortcut or the page itself put the keyboard into a field meanwhile, such as a search: that stays there.
     const at = document.activeElement
-    if (at !== before && at !== own && at?.matches(TEXT_FIELD)) { stop(); return }
+    if (at !== from) from = null
+    if (at !== from && at !== own && !nobodys(at)) { stop(); return }
     const focus = focusEditor()
     if (focus === "gone") { stop(); return }
     if (focus === "document") own = document.activeElement

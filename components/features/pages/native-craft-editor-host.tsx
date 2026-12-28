@@ -351,6 +351,14 @@ function lockSentence(lock:InputLock):string{
 }
 /** Between two steps of the way back nothing is under way for a moment: the lock is over only after this long. */
 const LOCK_SETTLES_MS=300
+/** While somebody types, the copy in this browser is behind for a moment again and again: the words about it stay as
+ * they were for this long. */
+const KEPT_HOLDS_MS=3_000
+function useStays(on:boolean,ms:number):boolean{
+ const [stays,setStays]=React.useState(on)
+ React.useEffect(()=>{if(on){setStays(true);return}const timer=setTimeout(()=>setStays(false),ms);return()=>clearTimeout(timer)},[on,ms])
+ return on||stays
+}
 /** D12: what a lost network means for the unsaved changes; "kept in this browser" only once the draft journal holds every edit. */
 function offlineFor(offline:'kept'|'clean'|undefined,networkDown:boolean,editing:boolean,retired:boolean,dirty:boolean,localKept:boolean,uncertain:boolean,drafts:boolean):string|undefined{
  if(!offline&&!(networkDown&&(editing||retired)))return undefined
@@ -461,7 +469,7 @@ interface LostDraft {draft:NativeDraft;fresh:boolean}
 /** What became of this editor's changes, as its saves last said; kept apart from the editor, which goes with the access. */
 export interface EditorWork{/** Changes made in it so far. */edits:number;/** Saves sent whose outcome is not known. */unanswered:Set<string>;dirty:boolean;/** How many of them the save holds that went out and has no answer yet. */sent?:number;/** How many of them the server confirmed. */confirmed?:number;/** Both as they were before the last answer. */before?:{id?:string;sent?:number;confirmed?:number}}
 type LostChanges='none'|'unsaved'|'unknown'
-interface Runtime {work?:EditorWork;/** What it held when its input was locked: whether a change was unsaved, and how many were made. */atLock?:{unsaved:boolean;edits:number};/** Leaving locked this Sheet: neither a click nor a key gets into it until it is opened again. */inputPaused?:boolean;/** Its input is locked for a save, and the page says so. */paused?:boolean;/** Typed while it was. */lostPaused?:boolean;/** The editor this frame loaded, also after the server moved on to a newer one. */editorBundle:string;/** The revision of the copy its last retirement asked for itself, after input had stopped. */frozenRevision?:string;/** What `heard` said when the question about its access left that nobody answered and that stopped its input. */unanswered?:number;/** When `capture` was asked for from the editor. */capturedAt?:number;/** Typed input is still going into the Sheet: unsaved work that no revision names yet. */inputWaiting?:boolean;/** The server's answer this editor shows; its metadata may be newer than the opening. */shown?:NativeDocumentSnapshot;/** Editing is being turned on in the frame: from here on a key may change the document. */unlocking?:boolean;/** A change arrived since editing was turned on. */heardChange?:boolean;/** Until when the keys the Sheet held before it was unlocked may still be going in. */replayUntil?:number;/** When the first key it still holds was typed. */heldSince?:number;/** When it last threw such keys away without the person having had time to read about it. */keysLostAt?:number;/** The Sheet threw held keys away because it was locked first. */heldLost?:boolean;lineVersion?:string;/** The bytes this editor was opened with, and their workbook file format (none for a native document). */loadedBytes?:Uint8Array;format?:string;capabilities?:readonly SheetRealtimeCapability[];/** The engine build the editor named in ready. */editorBuild?:string;/** The engine build the server named for this Sheet. */engineBuild?:string;/** The editor revision of the version last saved (or opened): the base a replay keeping the person's cells names. */savedRevision?:string;held?:boolean;/** Values are being typed in and are not proven yet: nothing is saved. */proving?:boolean;/** Rebases after a save refused as moved, in a row. */movedTries?:number;mountedVersion:string;bundle:string;revision?:string;transferSaved?:boolean;transferVersion?:string;enginePin:string;sessionId:string;port:NativeEditorPort;frame:HTMLIFrameElement;abort:AbortController;version:string;generation:string;ready:boolean;writable:boolean;nativeReadOnly:boolean;coordinator?:Coordinator;journal?:NativeDraftJournal;phase?:NativeSaveState;ackedVersion?:string;receiptAck?:Promise<boolean>;receiptVersion?:string;lastAck?:Promise<boolean>;lastAckVersion?:string;edit:number;blocked:boolean;capture?:NativeDraft;retiring?:Promise<boolean>;retirementFinished?:boolean;mountedState?:string}
+interface Runtime {work?:EditorWork;/** Its input was stopped while it may have held a change this page had not heard of, until it was read out. */mayHold?:boolean;/** What it held when its input was locked: whether a change was unsaved, and how many were made. */atLock?:{unsaved:boolean;edits:number};/** Leaving locked this Sheet: neither a click nor a key gets into it until it is opened again. */inputPaused?:boolean;/** Its input is locked for a save, and the page says so. */paused?:boolean;/** Typed while it was. */lostPaused?:boolean;/** The editor this frame loaded, also after the server moved on to a newer one. */editorBundle:string;/** The revision of the copy its last retirement asked for itself, after input had stopped. */frozenRevision?:string;/** What `heard` said when the question about its access left that nobody answered and that stopped its input. */unanswered?:number;/** When `capture` was asked for from the editor. */capturedAt?:number;/** Typed input is still going into the Sheet: unsaved work that no revision names yet. */inputWaiting?:boolean;/** The server's answer this editor shows; its metadata may be newer than the opening. */shown?:NativeDocumentSnapshot;/** Editing is being turned on in the frame: from here on a key may change the document. */unlocking?:boolean;/** A change arrived since editing was turned on. */heardChange?:boolean;/** Until when the keys the Sheet held before it was unlocked may still be going in. */replayUntil?:number;/** When the first key it still holds was typed. */heldSince?:number;/** When it last threw such keys away without the person having had time to read about it. */keysLostAt?:number;/** The Sheet threw held keys away because it was locked first. */heldLost?:boolean;lineVersion?:string;/** The bytes this editor was opened with, and their workbook file format (none for a native document). */loadedBytes?:Uint8Array;format?:string;capabilities?:readonly SheetRealtimeCapability[];/** The engine build the editor named in ready. */editorBuild?:string;/** The engine build the server named for this Sheet. */engineBuild?:string;/** The editor revision of the version last saved (or opened): the base a replay keeping the person's cells names. */savedRevision?:string;held?:boolean;/** Values are being typed in and are not proven yet: nothing is saved. */proving?:boolean;/** Rebases after a save refused as moved, in a row. */movedTries?:number;mountedVersion:string;bundle:string;revision?:string;transferSaved?:boolean;transferVersion?:string;enginePin:string;sessionId:string;port:NativeEditorPort;frame:HTMLIFrameElement;abort:AbortController;version:string;generation:string;ready:boolean;writable:boolean;nativeReadOnly:boolean;coordinator?:Coordinator;journal?:NativeDraftJournal;phase?:NativeSaveState;ackedVersion?:string;receiptAck?:Promise<boolean>;receiptVersion?:string;lastAck?:Promise<boolean>;lastAckVersion?:string;edit:number;blocked:boolean;capture?:NativeDraft;retiring?:Promise<boolean>;retirementFinished?:boolean;mountedState?:string}
 
 /** The same version, but for another engine or editor than the one that shows it. */
 function otherEditor(shown:NativeDocumentSnapshot|undefined,next:NativeDocumentSnapshot):boolean{
@@ -635,8 +643,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [keyboardWay]=React.useState<FocusEditor>(()=>Object.assign(()=>mount.current?focusEditor.current():'gone',{
   meant:(press:MouseEvent)=>{
    const at=press.target,box=mount.current?.getBoundingClientRect()
-   return !!box&&press.clientX>=box.left&&press.clientX<box.right&&press.clientY>=box.top&&press.clientY<box.bottom&&at instanceof Element&&(mount.current!.contains(at)||at===document.body||at===document.documentElement||at.closest('[data-slot^="alert-dialog"]')!==null)
+   return !!box&&press.clientX>=box.left&&press.clientX<box.right&&press.clientY>=box.top&&press.clientY<box.bottom&&at instanceof Element&&(mount.current!.contains(at)||at===document.body||at===document.documentElement||at.closest('[data-slot^="alert-dialog"]')!==null&&at.closest('[data-state="open"]')===null)
   },
+  holds:(at:Element)=>at===mount.current||at.tagName==='IFRAME'&&mount.current?.contains(at)===true,
   missed:()=>setTakeNotice('paused'),
  }))
  const [saveTrace,setSaveTrace]=React.useState<{phase:string;reason?:string;parts?:NativeRefusedPart[];mergeBlocked?:boolean;retrying?:boolean;refused?:NativeSaveState['refused']}>()
@@ -681,7 +690,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const agentConflicts=realtimeSheet?recoveries.filter(row=>row.overlap).length:0
  // Only in the open editor until the server confirms it.
  const onlyHere=copyRefused!==undefined&&dirty
- const offlineText=accessLost?undefined:inputLock&&(offline||networkDown||inputLock.silent)?lockSentence(inputLock):offlineFor(offline,networkDown,ownsEditor,connectionRetired,dirty,localKept,uncertain,readVerified&&!offerWithdrawn&&recoveries.length>0)
+ const keptLately=useStays(localKept,KEPT_HOLDS_MS)&&copyRefused===undefined
+ const offlineText=accessLost?undefined:inputLock&&(offline||networkDown||inputLock.silent)?lockSentence(inputLock):offlineFor(offline,networkDown,ownsEditor,connectionRetired,dirty,localKept||keptLately,uncertain,readVerified&&!offerWithdrawn&&recoveries.length>0)
  // The sentence comes when no save goes out either; before each save it would only come and go.
  const notKept=onlyHere&&ownsEditor&&(copyRefused==='failed'||offlineText!==undefined||uncertain||saveTrace?.phase==='draft')?copyRefused:undefined
  const noCopyText=onlyHere&&ownsEditor&&!notKept?NO_COPY:''
@@ -1140,7 +1150,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   }
   function letSave(r:Runtime){r.proving=false;if(concealed!==r)r.coordinator?.release()}
   // Edit was lost while something else had the editor.
-  function retireLost(r:Runtime){r.writable=false;freezeInput(r);queueMicrotask(()=>{if(live(r))void retireWrite(r).catch(()=>stop('Writing was stopped; editor access was not confirmed.'))})}
+  function retireLost(r:Runtime){r.mayHold||=mayLoseInput();r.writable=false;freezeInput(r);queueMicrotask(()=>{if(live(r))void retireWrite(r).catch(()=>stop('Writing was stopped; editor access was not confirmed.'))})}
   // The person's unsaved cells kept while the editor moves to a version it cannot take in place, until they are back.
   let carrying:{draft:NativeDraft;rows:NativeRecovery[]}|undefined
   // Opens the newest version and types the person's unsaved cells in again, when every one of them can be and nobody
@@ -2032,6 +2042,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(r.retiring)return r.retiring
    const retiring=(async()=>{
    if(!live(r))return false
+   r.mayHold||=mayLoseInput()
    if(r.writable){
     r.atLock??=atLockOf(r)
     // Its time ran out unheard, with or without the browser's word that the network is gone: that is an outage already.
@@ -2040,7 +2051,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    freezeInput(r);r.writable=false;setOwnsEditor(false);setClickToType(false);r.ackedVersion=undefined
    const captured=r.coordinator?await r.coordinator.revokeWrite():true
    r.frozenRevision=r.coordinator?.frozenCopy()?.editorRevision
-   if(captured)lockKept(r)
+   if(captured){r.mayHold=false;lockKept(r)}
    if(!live(r))return false
    // A failed capture keeps the live iframe and local data. It cannot authorize custody transfer.
    if(!captured){
@@ -3201,7 +3212,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   function mayLoseInput(){
    const r=current,sheet=sessionApplication==='gridcraft'
    if(dead||!r)return false
-   if(r.phase?.dirty||r.phase?.phase==='saving'||r.inputWaiting||r.held===true&&mayEditSoon.current)return true
+   if(r.mayHold||r.phase?.dirty||r.phase?.phase==='saving'||r.inputWaiting||r.held===true&&mayEditSoon.current)return true
    // Being unlocked, wherever the keyboard is: it may take keys before this page hears that it does.
    if(acquiring&&r.unlocking)return true
    // A Sheet keeps what is typed into it before it can be edited.

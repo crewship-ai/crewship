@@ -1002,3 +1002,31 @@ describe('going on in Word right after Keep editing',()=>{
   expect(document.activeElement).not.toBe(frame());expect(told()).toBe(0)
  })
 })
+
+describe('a Word document while the network is away and right after it is back',()=>{
+ it('does not flicker between not saved and kept while somebody goes on typing',async()=>{
+  await edit();online=false;server.reachable=false;act(()=>{window.dispatchEvent(new Event('offline'))})
+  const seen:string[]=[],look=()=>{const text=/Offline · (not saved yet|your changes are kept)/.exec(barText())?.[1];if(text&&seen.at(-1)!==text)seen.push(text)}
+  for(let i=0;i<40;i++){if(i%4===0)act(()=>options.at(-1)!.onChanged('r'+i,'doc'));await advance(200);await new Promise(resolve=>realTimeout(resolve,2));look()}
+  expect(seen).toEqual(['your changes are kept'])
+ })
+ it('says not saved yet when a copy does not come for longer',async()=>{
+  await edit();online=false;server.reachable=false;act(()=>{window.dispatchEvent(new Event('offline'))})
+  act(()=>options.at(-1)!.onChanged('r1','doc'));await settle(()=>barText().includes('your changes are kept'),200);expect(barText()).toContain('your changes are kept')
+  journal.persist.mockImplementation(()=>new Promise(()=>{}))
+  act(()=>options.at(-1)!.onChanged('r2','doc'));await advance(1_000);expect(barText()).toContain('your changes are kept')
+  await advance(3_000);expect(barText()).toContain('Offline · not saved yet')
+ })
+ it.each([100,1_200,5_000])('takes the editing back by itself when the network returns %s ms after the lock',async after=>{
+  // The lease outlives the wait for the lost connection, which then is what locks the document.
+  leaseDurationMs=60_000
+  await edit();journal.recovery.mockImplementation(async()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()})).slice(-1))
+  act(()=>options.at(-1)!.onChanged('r1','doc'));await goOffline()
+  await settle(()=>barText().includes('Offline. Typing is paused.'),2_000);expect(barText()).toContain('Offline. Typing is paused.')
+  await advance(after);const granted=server.count('action');leaseNow=vacant;actionNow=leaseByAction
+  await comeBack()
+  await settle(()=>server.count('action')>granted&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/}))&&!/Reconnecting|Offline/.test(barText()),1_000)
+  expect(screen.getByRole('button',{name:/^(Stop editing|Done)$/})).toBeEnabled();expect(barText()).not.toMatch(/Reconnecting|Offline|View only/)
+  expect((m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]).toBe(false)
+ })
+})

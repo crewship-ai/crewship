@@ -77,7 +77,7 @@ it("leaves it in a field that got it meanwhile without a click, such as a search
 it("goes on when the editor itself takes the keyboard into its frame before it can be typed in", async () => {
   render(<iframe title="Editor" />)
   const frame = screen.getByTitle<HTMLIFrameElement>("Editor")
-  keepTyping(() => { if (locked) return "locked"; frame.focus(); return document.activeElement === frame ? "document" : "elsewhere" })
+  keepTyping(Object.assign((): EditorFocus => { if (locked) return "locked"; frame.focus(); return document.activeElement === frame ? "document" : "elsewhere" }, { holds: (at: Element) => at === frame }))
   await later(100)
   // Whatever has the keyboard in the editor, such as its hidden text field, the page sees only the frame.
   act(() => { frame.focus() })
@@ -99,6 +99,15 @@ it("takes it from the field that had it when the person chose to stay, and again
   act(() => { field().blur() })
   await later(40)
   expect(field()).toHaveFocus()
+})
+it("leaves it in the field that had it, once the person came back there", async () => {
+  render(<><input aria-label="Message" /><textarea aria-label="Document" /></>)
+  const message = screen.getByLabelText("Message"); message.focus()
+  keepTyping(focusEditor)
+  await later(60); act(() => message.blur()); await later(60); act(() => message.focus()); await later(60)
+  locked = false
+  await later(1_000)
+  expect(message).toHaveFocus()
 })
 it("another question still gives it back to where it was", async () => {
   await keepsEditing()
@@ -131,6 +140,47 @@ describe("pressing and typing right after Keep editing", () => {
     try { fireEvent.pointerDown(fading, { clientX: at.document, clientY: 100 }) } finally { fading.remove() }
     locked = false; await later(60)
     expect(field()).toHaveFocus()
+  })
+  /** Something on the page that a screen reader, a shortcut or the page itself can move the keyboard to. */
+  const elsewhere = (html: string) => { const box = document.body.appendChild(document.createElement("div")); box.innerHTML = html; return { box, at: box.querySelector<HTMLElement>("[data-at]")! } }
+  it.each([
+    ["a button", "<button data-at>Publish</button>"],
+    ["a menu", '<div role="menu"><div role="menuitem" tabindex="-1" data-at>Rename</div></div>'],
+    ["another question", '<div role="alertdialog" data-state="open"><button data-at>Delete</button></div>'],
+    ["a question of the document itself", '<div role="alertdialog"><button data-at>Save again</button></div>'],
+  ])("leaves the keyboard on %s that got it without a press, and its keys too", async (_, html) => {
+    for (const key of ["Enter", " ", "a"]) for (const seen of [false, true]) {
+      locked = true
+      await keepsEditing(150, keyboard)
+      const { box, at } = elsewhere(html), heard = vi.fn(); at.addEventListener("keydown", heard)
+      try {
+        act(() => at.focus())
+        // Also in the moment before the waiting notices.
+        if (seen) await later(60)
+        expect(type(key, at), key).toBe(true); expect(heard, key).toHaveBeenCalledOnce()
+        locked = false; await later(1_000)
+        expect(at).toHaveFocus()
+        expect(type(key, document.body), "nor is a key on the page taken any more").toBe(true)
+      } finally { box.remove(); cleanup() }
+    }
+    expect(missed).not.toHaveBeenCalled()
+  })
+  it("leaves it on a button also when the document had it for a moment", async () => {
+    await keepsEditing(150, keyboard)
+    locked = false; await later(40); expect(field()).toHaveFocus()
+    const { box, at } = elsewhere("<button data-at>Publish</button>")
+    try { act(() => at.focus()); await later(1_000); expect(at).toHaveFocus() } finally { box.remove() }
+  })
+  it("the answered question asked anew keeps its keys", async () => {
+    const { box, at } = elsewhere('<div role="alertdialog" data-state="open"><button data-at>Keep editing</button></div>'), question = at.parentElement!
+    try {
+      act(() => at.focus()); keepTyping(keyboard)
+      // Answered, not drawn as closed yet, and then fading out: nobody types into it.
+      expect(type("a", at)).toBe(false); await later(40)
+      question.dataset.state = "closed"; expect(type("a", at)).toBe(false); await later(40)
+      question.dataset.state = "open"; expect(type("Enter", at)).toBe(true)
+      locked = false
+    } finally { box.remove() }
   })
   it("a press elsewhere ends it", async () => {
     await keepsEditing(150, keyboard)
