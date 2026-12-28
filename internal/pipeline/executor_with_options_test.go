@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -22,11 +24,30 @@ import (
 // the field that each builder targets.
 // ---------------------------------------------------------------------------
 
-// captureWSBroadcaster is a tiny WSBroadcaster fake. The interface is
-// narrow (single method) so a struct with one channel field is enough.
-type captureWSBroadcaster struct{ calls int }
+// Resumed runs share a broadcaster and can publish steps concurrently.
+type captureWSBroadcaster struct{ calls atomic.Int64 }
 
-func (c *captureWSBroadcaster) BroadcastWorkspace(_, _ string, _ any) { c.calls++ }
+func (c *captureWSBroadcaster) BroadcastWorkspace(_, _ string, _ any) { c.calls.Add(1) }
+
+func TestCaptureWSBroadcasterConcurrentRuns(t *testing.T) {
+	var b captureWSBroadcaster
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	const steps = 100
+	for range 2 {
+		wg.Go(func() {
+			<-start
+			for range steps {
+				b.BroadcastWorkspace("ws-1", "pipeline.step.started", nil)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if got := b.calls.Load(); got != 2*steps {
+		t.Errorf("broadcaster received %d calls, want %d", got, 2*steps)
+	}
+}
 
 // captureWaitpointStore is a tiny WaitpointStore fake — same shape.
 type captureWaitpointStore struct{ calls int }
@@ -105,8 +126,8 @@ func TestExecutor_WithWSBroadcaster_AssignsFieldAndChains(t *testing.T) {
 	}
 	// Sanity: the stored broadcaster actually dispatches when called.
 	e.ws.BroadcastWorkspace("ws-1", "pipeline.run.started", nil)
-	if b.calls != 1 {
-		t.Errorf("broadcaster received %d calls, want 1", b.calls)
+	if calls := b.calls.Load(); calls != 1 {
+		t.Errorf("broadcaster received %d calls, want 1", calls)
 	}
 	e.WithWSBroadcaster(nil)
 	if e.ws != nil {
