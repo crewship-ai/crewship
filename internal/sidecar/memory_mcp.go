@@ -165,15 +165,6 @@ func (s *Server) handleMemoryMCPForAgent(w http.ResponseWriter, r *http.Request,
 		}
 		effectiveSlug = actorSlug
 	}
-	ac, acErr := s.memoryAgentContextFor(effectiveSlug)
-	if acErr != nil {
-		writeJSONResponse(w, http.StatusOK, memoryMCPResponse{
-			JSONRPC: "2.0",
-			ID:      mcpNullID,
-			Error:   &memoryMCPRPCError{Code: -32602, Message: acErr.Error()},
-		})
-		return
-	}
 	defer r.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)) // 1 MiB cap — MCP requests are tiny
 	if err != nil {
@@ -202,6 +193,33 @@ func (s *Server) handleMemoryMCPForAgent(w http.ResponseWriter, r *http.Request,
 			JSONRPC: "2.0",
 			ID:      id,
 			Error:   &memoryMCPRPCError{Code: -32600, Message: "jsonrpc must be \"2.0\""},
+		})
+		return
+	}
+
+	// A crew with memory off has no agent memory root. Refuse the run
+	// before resolving that root, while keeping initialization checks.
+	if req.Method == "tools/call" {
+		if refusal := s.withheldMemoryRefusal(r); refusal != nil {
+			var params struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(req.Params, &params)
+			code := refusal.code
+			if code == "memory_not_allowed" && params.Name != "memory.read" && params.Name != "memory.search" {
+				code = "memory_write_not_allowed"
+			}
+			result, _ := json.Marshal(mcpToolError(params.Name, code, refusal.message, nil))
+			writeJSONResponse(w, http.StatusOK, memoryMCPResponse{JSONRPC: "2.0", ID: req.ID, Result: result})
+			return
+		}
+	}
+	ac, acErr := s.memoryAgentContextFor(effectiveSlug)
+	if acErr != nil {
+		writeJSONResponse(w, http.StatusOK, memoryMCPResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &memoryMCPRPCError{Code: -32602, Message: acErr.Error()},
 		})
 		return
 	}

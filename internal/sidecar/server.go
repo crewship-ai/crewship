@@ -553,9 +553,9 @@ func NewServer(cfg ServerConfig) *Server {
 			cfg.Logger.Info("memory engine initialized", "path", cfg.Memory.BasePath)
 		}
 
-		// Initialize crew shared memory engine for lead agents only.
-		// The lead sidecar owns the crew FTS5 index — single writer, zero contention.
-		if cfg.Memory.AgentRole == "lead" && cfg.Memory.CrewMemoryPath != "" {
+		// Crew shared memory, whoever's run started this sidecar: the crew has
+		// one sidecar, so its FTS5 index still has a single writer.
+		if cfg.Memory.CrewMemoryPath != "" {
 			s.crewMemoryBase = cfg.Memory.CrewMemoryPath
 			// Ensure crew memory directory exists (may not on first run)
 			if err := memory.EnsureDirNoFollow(s.memoryStorageRoot, cfg.Memory.CrewMemoryPath); err != nil {

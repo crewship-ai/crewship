@@ -2088,21 +2088,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			"env_count", len(env),
 		)
 		o.loggerForRun(*req).Info("sidecar proxy starting", "agent_id", req.AgentID)
-		var memoryCfg *SidecarMemoryConfig
-		if req.MemoryEnabled {
-			memoryCfg = &SidecarMemoryConfig{
-				TrustedStorageRoot: "/crew",
-				Enabled:            true,
-				BasePath:           path.Join("/crew", "agents", req.AgentSlug, ".memory"),
-				AgentSlug:          req.AgentSlug,
-				AgentRole:          strings.ToLower(req.AgentRole),
-			}
-			// Lead agents own the crew shared memory FTS5 index
-			if req.CrewID != "" {
-				// Container path: handed to the in-container sidecar.
-				memoryCfg.CrewMemoryPath = memory.ContainerCrewMemoryRoot
-			}
-		}
+		memoryCfg := crewServiceMemory(*req)
 		// Every agent needs IPC for usage accounting and credential reaping,
 		// including a lone non-lead without peers. Role-specific handlers still
 		// authorize assignment requests independently.
@@ -2236,7 +2222,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 				// re-normalizes ownership of files written since the last
 				// prep, keeping the agent(1001)/sidecar(1002) dual-writer
 				// arrangement healthy.
-				if memoryCfg != nil && memoryCfg.Enabled && memoryCfg.BasePath != "" {
+				if req.MemoryEnabled && memoryCfg != nil {
 					prepMemoryDirs(ctx, o.container, req.ContainerID,
 						memoryPrepPaths(memoryCfg, nil), o.loggerForRun(*req))
 				}

@@ -2,6 +2,8 @@ package sidecar
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -118,7 +120,74 @@ func (s *Server) refuseUnauthorizedMemory(w http.ResponseWriter, r *http.Request
 			"memory route: refusing a token that resolves to an empty agent slug")
 	}
 
+	// The MCP transport asks per tool call (handleMemoryMCPForAgent):
+	// opening it reveals nothing, and a client drops a server that fails there.
+	if !isMemoryMCPPath(r.URL.Path) {
+		if refusal := s.withheldMemoryRefusal(r); refusal != nil {
+			code := refusal.code
+			if code == "memory_not_allowed" && r.URL.Path == "/memory/write" {
+				code = "memory_write_not_allowed"
+			}
+			writeJSONResponse(w, refusal.status, map[string]string{"error": refusal.message, "code": code})
+			return true
+		}
+	}
 	return false
+}
+
+// withheldMemoryRefusal refuses a run that was started without memory, and any
+// run while the host cannot be asked. nil means the call may proceed.
+func (s *Server) withheldMemoryRefusal(r *http.Request) *localMemoryRefusal {
+	withheld, err := s.runMemoryWithheld(r)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("memory refused: the host did not say whether this run may use it", "error", err)
+		}
+		return &localMemoryRefusal{http.StatusServiceUnavailable, "memory_permission_unavailable",
+			"Crewship could not confirm that this run may use memory. Try once more in a moment."}
+	}
+	if withheld {
+		return &localMemoryRefusal{http.StatusForbidden, "memory_not_allowed",
+			"Memory is off for this run: nothing was read or saved. Do not retry or use another way."}
+	}
+	return nil
+}
+
+// runMemoryWithheld asks the host whether the calling run was started without
+// memory (attached artifacts, or an agent with memory off). The sidecar serves
+// the whole crew, so its own configuration cannot tell. The answer holds for
+// the whole run and is kept with it. A caller that names no run, and a sidecar
+// with no host channel, have nobody to ask about and keep what they had.
+func (s *Server) runMemoryWithheld(r *http.Request) (bool, error) {
+	runID, ready := s.mcpHostBridgeReady(r)
+	if !ready {
+		return false, nil
+	}
+	if withheld, known := s.runs.memoryWithheld(runID); known {
+		return withheld, nil
+	}
+	resp, err := s.memoryHostRequest(r, http.MethodGet, memoryHostPermissionPath, nil)
+	if err != nil {
+		return false, err
+	}
+	var answer struct {
+		RunID    string `json:"run_id"`
+		Withheld *bool  `json:"withheld"`
+	}
+	if resp.status != http.StatusOK {
+		return false, fmt.Errorf("host answered %d", resp.status)
+	}
+	if err := json.Unmarshal(resp.body, &answer); err != nil {
+		return false, err
+	}
+	if answer.RunID != runID {
+		return false, errors.New("host answered for another run")
+	}
+	if answer.Withheld == nil {
+		return false, errors.New("host omitted the run memory decision")
+	}
+	s.runs.setMemoryWithheld(runID, *answer.Withheld)
+	return *answer.Withheld, nil
 }
 
 // writeMemoryRefusal logs the refusal and writes it in the shape the route

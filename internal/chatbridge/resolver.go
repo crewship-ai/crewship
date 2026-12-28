@@ -228,14 +228,15 @@ type memberIntegrationResponse struct {
 }
 
 type crewMemberResponse struct {
-	ID           string                      `json:"id"`
-	Name         string                      `json:"name"`
-	Slug         string                      `json:"slug"`
-	RoleTitle    string                      `json:"role_title"`
-	Description  string                      `json:"description"`
-	Status       string                      `json:"status"`
-	ChatID       string                      `json:"chat_id,omitempty"`
-	Integrations []memberIntegrationResponse `json:"integrations,omitempty"`
+	ID            string                      `json:"id"`
+	Name          string                      `json:"name"`
+	Slug          string                      `json:"slug"`
+	RoleTitle     string                      `json:"role_title"`
+	Description   string                      `json:"description"`
+	Status        string                      `json:"status"`
+	ChatID        string                      `json:"chat_id,omitempty"`
+	Integrations  []memberIntegrationResponse `json:"integrations,omitempty"`
+	MemoryEnabled bool                        `json:"memory_enabled,omitempty"`
 }
 
 // connectedCrewResponse mirrors the agent-config payload's connected_crews:
@@ -818,13 +819,14 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 	var crewMembers []orchestrator.CrewMember
 	for _, m := range data.CrewMembers {
 		cm := orchestrator.CrewMember{
-			ID:          m.ID,
-			Name:        m.Name,
-			Slug:        m.Slug,
-			RoleTitle:   m.RoleTitle,
-			Description: m.Description,
-			Status:      m.Status,
-			ChatID:      m.ChatID,
+			ID:            m.ID,
+			Name:          m.Name,
+			Slug:          m.Slug,
+			RoleTitle:     m.RoleTitle,
+			Description:   m.Description,
+			Status:        m.Status,
+			ChatID:        m.ChatID,
+			MemoryEnabled: m.MemoryEnabled,
 		}
 		for _, ig := range m.Integrations {
 			cm.Integrations = append(cm.Integrations, orchestrator.MemberIntegration{

@@ -656,7 +656,7 @@ func (h *AssignmentHandler) DispatchAssignment(ctx context.Context, req orchestr
 
 func (h *AssignmentHandler) loadCrewMembers(ctx context.Context, crewID, excludeAgentID string) []orchestrator.CrewMember {
 	rows, err := h.db.QueryContext(ctx, `
-		SELECT a.id, a.slug, a.name, COALESCE(a.role_title, ''), COALESCE(a.description, '')
+		SELECT a.id, a.slug, a.name, COALESCE(a.role_title, ''), COALESCE(a.description, ''), a.memory_enabled
 		FROM agents a
 		WHERE a.crew_id = ? AND a.deleted_at IS NULL AND a.id != ?
 		ORDER BY a.name ASC`, crewID, excludeAgentID)
@@ -669,7 +669,7 @@ func (h *AssignmentHandler) loadCrewMembers(ctx context.Context, crewID, exclude
 	var members []orchestrator.CrewMember
 	for rows.Next() {
 		var m orchestrator.CrewMember
-		if err := rows.Scan(&m.ID, &m.Slug, &m.Name, &m.RoleTitle, &m.Description); err != nil {
+		if err := rows.Scan(&m.ID, &m.Slug, &m.Name, &m.RoleTitle, &m.Description, &m.MemoryEnabled); err != nil {
 			continue
 		}
 		members = append(members, m)

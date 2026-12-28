@@ -128,6 +128,26 @@ type runState struct {
 	HumanInboxGranted bool
 	StartedAt         time.Time
 	EndedAt           time.Time // zero while live
+	// MemoryWithheld is the host's answer for this run, nil until asked. It is
+	// not journaled: a restarted sidecar asks again.
+	MemoryWithheld *bool
+}
+
+func (r *runRegistry) memoryWithheld(runID string) (withheld, known bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if st := r.runs[runID]; st != nil && st.MemoryWithheld != nil {
+		return *st.MemoryWithheld, true
+	}
+	return false, false
+}
+
+func (r *runRegistry) setMemoryWithheld(runID string, withheld bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if st := r.runs[runID]; st != nil {
+		st.MemoryWithheld = &withheld
+	}
 }
 
 func newRunRegistry() *runRegistry {

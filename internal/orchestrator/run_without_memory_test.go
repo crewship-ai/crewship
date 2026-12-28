@@ -68,3 +68,21 @@ func TestAnArtifactRunReadsNoMemory(t *testing.T) {
 		}
 	}
 }
+
+func TestCrewServiceMemorySurvivesRunRestrictions(t *testing.T) {
+	base := AgentRunRequest{CrewID: "crew", AgentSlug: "alpha", MemoryEnabled: true, sidecarHealthy: true}
+	for name, req := range map[string]AgentRunRequest{
+		"attached": base.WithoutMemory(),
+		"headless": base.WithArtifactRun("urcv1.test"),
+		"private":  base.WithStrictContentPrivacy().WithStrictContentPrivacy(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if cfg := crewServiceMemory(req); cfg == nil || !cfg.Enabled || cfg.CrewMemoryPath != memory.ContainerCrewMemoryRoot {
+				t.Fatalf("shared service lost memory: %+v", cfg)
+			}
+			if memorySinkReady(req.sidecarContext(t.Context()), nil, "container") {
+				t.Fatal("restricted run received memory tools")
+			}
+		})
+	}
+}

@@ -476,8 +476,9 @@ func TestResolveChatParsesCrewMembersAndIntegrations(t *testing.T) {
 		CLIAdapter: "CLAUDE_CODE",
 		CrewMembers: []crewMemberResponse{
 			{
-				ID:   "m1",
-				Slug: "viktor",
+				ID:            "m1",
+				Slug:          "viktor",
+				MemoryEnabled: true,
 				Integrations: []memberIntegrationResponse{
 					{Name: "github", ServerName: "gh", Tools: []string{"create_pr"}},
 				},
@@ -494,7 +495,7 @@ func TestResolveChatParsesCrewMembersAndIntegrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(info.CrewMembers) != 1 || info.CrewMembers[0].Slug != "viktor" {
+	if len(info.CrewMembers) != 1 || info.CrewMembers[0].Slug != "viktor" || !info.CrewMembers[0].MemoryEnabled {
 		t.Errorf("CrewMembers = %+v", info.CrewMembers)
 	}
 	if len(info.CrewMembers[0].Integrations) != 1 ||

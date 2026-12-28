@@ -47,6 +47,9 @@ type CrewMember struct {
 	Status       string
 	ChatID       string
 	Integrations []MemberIntegration
+	// MemoryEnabled is the member's own setting: the crew's shared service
+	// serves memory when any member has it on.
+	MemoryEnabled bool
 }
 
 // leadContextStaticTail is the static orchestration cheat-sheet appended after

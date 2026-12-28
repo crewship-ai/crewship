@@ -14,6 +14,7 @@ import (
 // this is the half that does not offer them.
 func (r AgentRunRequest) WithoutMemory() AgentRunRequest {
 	r.withoutMemory = true
+	r.agentMemory = r.agentMemory || r.MemoryEnabled
 	r.MemoryEnabled = false
 	return r
 }

@@ -26,6 +26,7 @@ func (r AgentRunRequest) WithStrictContentPrivacy() AgentRunRequest {
 	r.strictContentPrivacy = true
 	r.SuppressSessionStream = true
 	r.SkipConvHistory = true
+	r.agentMemory = r.agentMemory || r.MemoryEnabled
 	r.MemoryEnabled = false
 	return r
 }

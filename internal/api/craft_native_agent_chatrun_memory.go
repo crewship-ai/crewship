@@ -23,6 +23,21 @@ func artifactScopedRun(ctx context.Context, q interface {
 	return scoped, err
 }
 
+// memoryWithheldRun reports whether this run was started without memory: its
+// message attached artifacts, it runs without a person and may reach them, or
+// its agent has memory off. Such a run reads no memory either. An artifact
+// opened later through standing access is not here: that run had memory from
+// its start and only its writes are refused (artifactScopedRun).
+func memoryWithheldRun(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, agentID, runID string) (bool, error) {
+	var withheld bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_run_scope WHERE run_id=?1)
+ OR EXISTS(SELECT 1 FROM artifact_unattended_runs WHERE run_id=?1)
+ OR EXISTS(SELECT 1 FROM agents WHERE id=?2 AND memory_enabled=0)`, runID, agentID).Scan(&withheld)
+	return withheld, err
+}
+
 // artifactLearningBlockedSQL asks about the chat of run ?1. It looks the runs of
 // that chat up in idx_journal_run_started_chat, which is named because the
 // planner otherwise reads every started run on the server; +c.id drops the

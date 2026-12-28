@@ -218,6 +218,7 @@ type AgentRunRequest struct {
 	RecordChatAudit      func(context.Context, string, []byte) error
 	strictContentPrivacy bool // Host-only; JSON cannot create or clear this policy.
 	withoutMemory        bool // Host-only: no memory read, no memory tools (WithoutMemory).
+	agentMemory          bool // Host-only: the agent has memory on, whatever this run may use.
 	memoryOnRequest      bool // Host-only: told to save only what a person asks for (savesMemoryOnRequest).
 	mooringDocumentTools bool // Host-only actual D1 task: fixed MCP surface, no builtin tools.
 	nativeCraftTools     bool // Host-only confirmed whole-native-document task.

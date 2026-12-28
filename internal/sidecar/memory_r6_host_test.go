@@ -82,13 +82,18 @@ func newR6Host(t *testing.T) *r6Host {
 
 func (h *r6Host) seedAttempt(t *testing.T, workID, runID string, generation int64) {
 	t.Helper()
+	h.seedAgentAttempt(t, workID, runID, generation, r6AgentID)
+}
+
+func (h *r6Host) seedAgentAttempt(t *testing.T, workID, runID string, generation int64, agentID string) {
+	t.Helper()
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
 	if _, err := h.db.Exec(`
 		INSERT INTO work_items (id, workspace_id, source, source_ref, agent_id, crew_id, session_id,
 			class, input_json, input_sha256, target_revision, state, generation, attempts,
 			priority, eligible_at, created_at, updated_at)
 		VALUES (?,?,'webhook','',?,?,'','background','{}','sha','rev-1','running',?,1,0,?,?,?)`,
-		workID, r6WS, r6AgentID, r6Crew, generation, now, now, now); err != nil {
+		workID, r6WS, agentID, r6Crew, generation, now, now, now); err != nil {
 		t.Fatalf("seed work item: %v", err)
 	}
 	if _, err := h.db.Exec(`

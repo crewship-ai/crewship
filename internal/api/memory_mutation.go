@@ -572,6 +572,8 @@ type MemoryWritePermission struct {
 	RunID    string `json:"run_id"`
 	MayWrite bool   `json:"may_write"`
 	Reason   string `json:"reason,omitempty"`
+	// Withheld: the run may not use memory at all, reading included.
+	Withheld bool `json:"withheld"`
 }
 
 // WritePermission serves GET /api/v1/internal/memory/write-permission behind
@@ -591,15 +593,21 @@ func (h *MemoryMutationHandler) WritePermission(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	generation, err := h.attemptGeneration(r.Context(), runID)
+	withheld, err := memoryWithheldRun(r.Context(), h.db, target.agentID, runID)
+	var generation int64
+	if err == nil {
+		generation, err = h.attemptGeneration(r.Context(), runID)
+	}
 	if err == nil {
 		err = h.authorizeRun(wsID, target.agentID, runID, generation)(r.Context())
 	}
 	switch {
+	case err == nil && withheld:
+		writeJSON(w, http.StatusOK, MemoryWritePermission{RunID: runID, Withheld: true, Reason: "memory is off for this run"})
 	case err == nil:
 		writeJSON(w, http.StatusOK, MemoryWritePermission{RunID: runID, MayWrite: true})
 	case errors.Is(err, errMemoryRunNotCurrent), errors.Is(err, errMemoryArtifactRun):
-		writeJSON(w, http.StatusOK, MemoryWritePermission{RunID: runID, Reason: err.Error()})
+		writeJSON(w, http.StatusOK, MemoryWritePermission{RunID: runID, Withheld: withheld, Reason: err.Error()})
 	default:
 		if h.logger != nil {
 			h.logger.Warn("internal memory write permission: authority unavailable", "error", err, "agent_id", target.agentID)

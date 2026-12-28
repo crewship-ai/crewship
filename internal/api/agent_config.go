@@ -90,14 +90,15 @@ type memberIntegrationEntry struct {
 
 // crewMemberEntry describes a peer agent within a crew.
 type crewMemberEntry struct {
-	ID           string                   `json:"id"`
-	Name         string                   `json:"name"`
-	Slug         string                   `json:"slug"`
-	RoleTitle    string                   `json:"role_title"`
-	Description  string                   `json:"description"`
-	Status       string                   `json:"status"`
-	ChatID       string                   `json:"chat_id,omitempty"`
-	Integrations []memberIntegrationEntry `json:"integrations,omitempty"`
+	ID            string                   `json:"id"`
+	Name          string                   `json:"name"`
+	Slug          string                   `json:"slug"`
+	RoleTitle     string                   `json:"role_title"`
+	Description   string                   `json:"description"`
+	Status        string                   `json:"status"`
+	ChatID        string                   `json:"chat_id,omitempty"`
+	Integrations  []memberIntegrationEntry `json:"integrations,omitempty"`
+	MemoryEnabled bool                     `json:"memory_enabled,omitempty"`
 }
 
 // mcpServerEntry describes a resolved MCP server for the agent.
@@ -1297,7 +1298,7 @@ func (h *InternalHandler) resolveCrewMembers(r *http.Request, data *agentConfigD
 
 	memberRows, err := h.db.QueryContext(r.Context(), `
 		SELECT a.id, a.name, a.slug, COALESCE(a.role_title, ''), COALESCE(a.description, ''), a.status,
-		       COALESCE((SELECT c.id FROM chats c WHERE c.agent_id = a.id AND c.status = 'ACTIVE' ORDER BY c.created_at DESC LIMIT 1), '')
+		       COALESCE((SELECT c.id FROM chats c WHERE c.agent_id = a.id AND c.status = 'ACTIVE' ORDER BY c.created_at DESC LIMIT 1), ''), a.memory_enabled
 		FROM agents a
 		WHERE a.crew_id = ? AND a.deleted_at IS NULL AND a.id != ?
 		ORDER BY a.name
@@ -1308,7 +1309,7 @@ func (h *InternalHandler) resolveCrewMembers(r *http.Request, data *agentConfigD
 	defer memberRows.Close()
 	for memberRows.Next() {
 		var m crewMemberEntry
-		if err := memberRows.Scan(&m.ID, &m.Name, &m.Slug, &m.RoleTitle, &m.Description, &m.Status, &m.ChatID); err != nil {
+		if err := memberRows.Scan(&m.ID, &m.Name, &m.Slug, &m.RoleTitle, &m.Description, &m.Status, &m.ChatID, &m.MemoryEnabled); err != nil {
 			h.logger.Error("scan crew member", "error", err)
 			continue
 		}
