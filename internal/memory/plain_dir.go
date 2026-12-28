@@ -24,17 +24,8 @@ import (
 //
 // A directory outside that layout (tests, tools) must itself not be a link.
 func openPlainDir(dir string) (*os.Root, error) {
-	if crew, rel, ok := splitCrewDir(dir); ok {
-		root, err := os.OpenRoot(crew)
-		if err != nil {
-			return nil, err
-		}
-		defer root.Close()
-		sub, err := root.OpenRoot(rel)
-		if err != nil {
-			return nil, fmt.Errorf("memory: %s is not inside its crew directory: %w", dir, err)
-		}
-		return sub, nil
+	if root, inCrew, err := openCrewMemoryDir(dir); inCrew || err != nil {
+		return root, err
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
@@ -44,6 +35,27 @@ func openPlainDir(dir string) (*os.Root, error) {
 		return nil, fmt.Errorf("memory: %s is not a plain directory", dir)
 	}
 	return os.OpenRoot(dir)
+}
+
+// openCrewMemoryDir pins the server-managed crew directory before walking
+// any agent-writable components. Reject parent components before splitCrewDir
+// cleans the path, or a traversal could erase the boundary or select a sibling.
+func openCrewMemoryDir(dir string) (*os.Root, bool, error) {
+	for _, part := range strings.Split(filepath.ToSlash(dir), "/") {
+		if part == ".." {
+			return nil, false, fs.ErrInvalid
+		}
+	}
+	root, rel, inCrew, err := crewRootFor(dir)
+	if err != nil || !inCrew {
+		return nil, inCrew, err
+	}
+	defer root.Close()
+	sub, err := root.OpenRoot(rel)
+	if err != nil {
+		return nil, true, fmt.Errorf("memory: %s is not inside its crew directory: %w", dir, err)
+	}
+	return sub, true, nil
 }
 
 // maxPlainFileBytes bounds one server-side read from a crew tree. The files
@@ -104,14 +116,19 @@ func readPlainDir(dir string) ([]os.DirEntry, error) {
 	return fs.ReadDir(root.FS(), ".")
 }
 
-// RemovePlainFile removes a single entry from a confined memory directory.
+// RemovePlainFile removes one staged skill from a crew memory directory.
+// Approval and rejection resolve the request's crew ID and stored slug via
+// HostCrewTopicsDir. Never fall back to a standalone directory for deletion.
 func RemovePlainFile(dir, name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return fs.ErrInvalid
 	}
-	root, err := openPlainDir(dir)
+	root, inCrew, err := openCrewMemoryDir(dir)
 	if err != nil {
 		return err
+	}
+	if !inCrew {
+		return fs.ErrInvalid
 	}
 	defer root.Close()
 	info, err := root.Lstat(name)

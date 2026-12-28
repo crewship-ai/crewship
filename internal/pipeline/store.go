@@ -229,7 +229,7 @@ func (s *Store) save(ctx context.Context, in SaveInput, trigger *TriggerInput) (
 	// this also matches a tombstoned row — see the wasDeleted handling
 	// below for why THAT case resets invocation stats and journal
 	// history instead of preserving them.
-	existingID, existingCreatedAt, wasDeleted, err := s.findIDBySlug(ctx, in.WorkspaceID, in.Slug)
+	existingID, existingCreatedAt, _, err := s.findIDBySlug(ctx, in.WorkspaceID, in.Slug)
 	switch {
 	case errors.Is(err, ErrNotFound):
 		if in.Expected != nil {
@@ -257,7 +257,7 @@ func (s *Store) save(ctx context.Context, in SaveInput, trigger *TriggerInput) (
 		} else if err != nil {
 			return nil, nil, fmt.Errorf("pipeline: read existing routine: %w", err)
 		}
-		wasDeleted = deletedAt.Valid
+		wasDeleted := deletedAt.Valid
 		// The caller checked this before validating; the routine may have
 		// appeared or changed hands since.
 		if in.OwnerCrewID != nil {

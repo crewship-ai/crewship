@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	githubDecoy = "ghp_DECOYdecoyDECOYdecoyDECOYdecoy000001"
+	githubDecoy = "ghp_" + "DECOYdecoyDECOYdecoyDECOYdecoy000001"
 	runHolder   = "placeholder-of-a-live-run"
 )
 

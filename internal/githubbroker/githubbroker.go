@@ -2,13 +2,16 @@
 // agents that use it have to agree on. The broker itself is in the sidecar.
 package githubbroker
 
+import "github.com/crewship-ai/crewship/internal/config"
+
 // Provider marks a GitHub token in the sidecar's credentials.
 const Provider = "GITHUB"
 
 const (
 	// Dir holds what gh and git need to find the broker: a
 	// socket and a certificate. Neither is a secret and neither grants anything.
-	Dir = "/tmp/crewship-github"
+	// It is inside the crew container, never on the host.
+	Dir = config.ContainerTempMount + "/crewship-github"
 	// Socket is where gh sends its requests.
 	Socket = "gh.sock"
 	// CA is the certificate git trusts for github.com alone.

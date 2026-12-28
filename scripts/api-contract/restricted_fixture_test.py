@@ -36,11 +36,15 @@ class Stub:
         return self.answers[(method, path)]
 
 
-def provisioning_answers(mode="trusted", invite=200, signup=202):
+ADDED = {"user_id": "u1", "created_user": True,
+         "setup_url": "http://elsewhere.invalid/reset-password?token=synthetic-setup-proof"}
+
+
+def provisioning_answers(mode="trusted", add=201, added=ADDED, setup=200):
     access = f"/api/v1/workspaces/{WS}/members/m1/access"
     return {
-        ("POST", f"/api/v1/workspaces/{WS}/invitations?workspace_id={WS}"): (invite, {"token": "synthetic-invitation-proof"}),
-        ("POST", "/api/v1/auth/signup"): (signup, {}),
+        ("POST", f"/api/v1/workspaces/{WS}/members/provision?workspace_id={WS}"): (add, added),
+        ("POST", "/api/v1/auth/reset"): (setup, {}),
         ("GET", f"/api/v1/admin/users?workspace_id={WS}"): (200, [{"id": "u1", "email": restricted_fixture.EMAIL}]),
         ("GET", f"/api/v1/workspaces/{WS}/members"): (200, [{"id": "m1", "user_id": "u1"}]),
         ("GET", access): (200, {"id": "m1", "revision": 3, "mode": mode, "rights": []}),
@@ -53,26 +57,40 @@ class Provision(unittest.TestCase):
         stub = Stub(provisioning_answers())
         path = restricted_fixture.provision(stub, WS)
         self.assertEqual(path, f"/api/v1/workspaces/{WS}/members/m1/access")
-        invite = next(c for c in stub.calls if "invitations" in c[1])
-        self.assertEqual(invite[2]["role"], "MANAGER")  # manualPolicy needs OWNER/ADMIN/MANAGER
+        add = next(c for c in stub.calls if "/members/provision" in c[1])
+        self.assertEqual(add[2]["role"], "MANAGER")  # manualPolicy needs OWNER/ADMIN/MANAGER
 
-    def test_signup_presents_issuer_proof(self):
+    def test_new_account_is_set_up_with_the_proof_of_its_link(self):
         stub = Stub(provisioning_answers())
         restricted_fixture.provision(stub, WS)
-        signup = next(c for c in stub.calls if c[1] == "/api/v1/auth/signup")
-        self.assertEqual(signup[2].get("invitation_token"), "synthetic-invitation-proof")
+        setup = next(c for c in stub.calls if c[1] == "/api/v1/auth/reset")
+        self.assertEqual(setup[2], {"token": "synthetic-setup-proof", "new_password": restricted_fixture.PASSWORD})
 
-    def test_existing_invitation_409_is_fine(self):
-        restricted_fixture.provision(Stub(provisioning_answers(invite=409)), WS)
+    def test_second_run_finds_the_member_and_sets_nothing_up(self):
+        for answers in (provisioning_answers(add=409, added={"error": "already a member"}),
+                        provisioning_answers(added={"user_id": "u1", "created_user": False, "setup_url": ""})):
+            stub = Stub(answers)
+            restricted_fixture.provision(stub, WS)
+            self.assertFalse(any(c[1] == "/api/v1/auth/reset" for c in stub.calls))
 
-    def test_invite_failure_is_fatal(self):
-        with self.assertRaises(SystemExit):
-            restricted_fixture.provision(Stub(provisioning_answers(invite=500)), WS)
-
-    def test_signup_refused_names_the_flag(self):
+    def refused(self, **answers):
         with self.assertRaises(SystemExit) as ctx:
-            restricted_fixture.provision(Stub(provisioning_answers(signup=403)), WS)
-        self.assertIn("CREWSHIP_ALLOW_SIGNUP", str(ctx.exception))
+            restricted_fixture.provision(Stub(provisioning_answers(**answers)), WS)
+        self.assertNotIn("synthetic-setup-proof", str(ctx.exception))
+        return str(ctx.exception)
+
+    def test_failing_to_add_is_fatal(self):
+        self.refused(add=500, added={"error": "x"})
+
+    def test_an_invitation_instead_of_a_member_names_the_missing_right(self):
+        self.assertIn("administrator of the instance", self.refused(add=202, added={"status": "pending"}))
+
+    def test_new_account_without_a_link_or_proof_is_fatal(self):
+        self.refused(added={"user_id": "u1", "created_user": True, "setup_url": ""})
+        self.refused(added=dict(ADDED, setup_url="http://elsewhere.invalid/reset-password"))
+
+    def test_refused_setup_is_fatal(self):
+        self.refused(setup=400)
 
     def test_member_missing_from_roster_is_fatal(self):
         answers = provisioning_answers()

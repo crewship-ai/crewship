@@ -43,9 +43,9 @@ func TestProvisioningOfAnotherWorkspacesCrew(t *testing.T) {
 	if got := call(h.RestartCrewAgents, wsID, crewID); got.Code/100 != 2 || restarted != 1 {
 		t.Fatalf("own crew: %d %s, restarts %d", got.Code, got.Body, restarted)
 	}
-	for name, handle := range map[string]http.HandlerFunc{"provision": h.ProvisionTrigger, "rebuild": h.ProvisionRebuild} {
+	for _, name := range []string{"provision", "rebuild"} {
 		fresh, ws, crew := covProvRig(t, &covCommitClient{}, `{"image":"ubuntu:22.04"}`)
-		handle = map[string]http.HandlerFunc{"provision": fresh.ProvisionTrigger, "rebuild": fresh.ProvisionRebuild}[name]
+		handle := map[string]http.HandlerFunc{"provision": fresh.ProvisionTrigger, "rebuild": fresh.ProvisionRebuild}[name]
 		if got := call(handle, ws, crew); got.Code != http.StatusAccepted {
 			t.Errorf("own %s: %d %s", name, got.Code, got.Body)
 		}

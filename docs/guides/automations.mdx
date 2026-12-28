@@ -454,11 +454,9 @@ folded into it in the run metadata, so a run can always explain why it exists.
 
 ## Permissions
 
-Reading the list is available to any workspace member — "what fires here" is
-the first thing anyone debugging an unexpected run needs. Creating, editing
-and deleting are **ADMIN or OWNER**: a rule grants autonomous routine
-execution across the workspace, on events its author may never produce
-themselves.
+Workspace members can list rules. A MANAGER, ADMIN or OWNER can preview
+a rule against journal entries they can read. Only an ADMIN or OWNER can
+create, edit or delete rules.
 
 ## Deleting
 
@@ -471,6 +469,7 @@ it — hard-deleting turns those runs into orphans.
 | Method | Route | Role |
 |---|---|---|
 | `GET` | `/api/v1/automations` | member |
+| `POST` | `/api/v1/automations/preview` | MANAGER+ |
 | `POST` | `/api/v1/automations` | ADMIN+ |
 | `PATCH` | `/api/v1/automations/{id}` | ADMIN+ |
 | `DELETE` | `/api/v1/automations/{id}` | ADMIN+ |

@@ -120,9 +120,8 @@ auto-assigns the first available one (`API_KEY` / `AI_CLI_TOKEN`, ordered by
 creation date) right after the agent row is committed, so the agent can
 authenticate on its first chat. If the workspace has no Anthropic credential
 yet, the hire still succeeds but the agent journals `credential.auto_assign_empty`
-and won't be able to chat until one exists. Add one (Settings → Credentials, or
-`crewship credential add`), then rehire to trigger assignment — or assign
-manually with `crewship credential assign <agent> <credential>`. See the
+and won't be able to chat until one exists. Create one with [`crewship credential create`](/cli/credential).
+A workspace owner or admin can assign it to the existing agent with `crewship credential assign <name-or-id> <agent-slug>`. See the
 [Credentials guide](/guides/credentials).
 
 ## The live state

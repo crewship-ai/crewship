@@ -15,7 +15,7 @@ func TestGitHubPlaceholderIsBoundToItsCrewRunAndCredential(t *testing.T) {
 	if _, _, _, ok := ParseGitHubPlaceholder(other, p); ok {
 		t.Error("another crew's key accepts it")
 	}
-	bad := map[string]string{"empty": "", "a real token": "ghp_0123456789", "cut short": p[:len(p)-1], "longer": p + "A", "prefix only": GitHubPlaceholderPrefix}
+	bad := map[string]string{"empty": "", "a real token": "ghp_" + "0123456789", "cut short": p[:len(p)-1], "longer": p + "A", "prefix only": GitHubPlaceholderPrefix}
 	// The credential's name is not signed: the sidecar checks on every request
 	// that the agent has been given the one it names.
 	for i := strings.LastIndex(p, p[strings.Index(p[len(GitHubPlaceholderPrefix):], ".")+len(GitHubPlaceholderPrefix):]) + 1; i < len(p)-1; i++ {

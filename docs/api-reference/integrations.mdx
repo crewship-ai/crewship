@@ -556,8 +556,11 @@ is stored only at Composio. It is absent when Crewship does not know the list,
 as for an app saved before the hash was kept.
 
 `POST` returns `404` for an unknown/foreign agent and `400` when Composio is
-unconfigured or no apps resolve. CLI:
-`crewship integration composio {bind,unbind,bindings} <agent> --user <id> [--app toolkit[:mode[:t1,t2]]]…`.
+unconfigured or no apps resolve. Use these CLI commands.
+
+- `crewship integration composio bind <agent> --user <id> [--app toolkit[:mode[:t1,t2]]]…`
+- `crewship integration composio unbind <agent> [--app toolkit]`
+- `crewship integration composio bindings <agent>`
 
 ### Composio Connected-Account Management
 
@@ -1042,7 +1045,7 @@ Content-Type: application/json
 
 Upsert a single tool's binding for this crew. If no row exists for the
 tool it is materialised (a fresh row defaults to `enabled = true`).
-Wraps the `crewship integration tool enable/disable` CLI subcommands.
+Wraps the `crewship integration tools enable` and `crewship integration tools disable` CLI subcommands.
 
 **Auth:** `OWNER` or `ADMIN` role (`canRole(role, "manage")`)
 

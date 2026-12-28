@@ -194,7 +194,6 @@ The declarative flow:
 | Command | Description |
 |---|---|
 | `crewship apply --file integration.yaml` | Declarative create/update (workspace or crew scope). |
-| `crewship apply --dir ./manifests/` | Walk a directory; crews resolve before crew-scoped integrations. |
 | `crewship apply --file integration.yaml --dry-run` | Plan only — surfaces a dangling `crew_slug` and shows scope-change replaces. |
 | `crewship export workspace` | Round-trip — emits one document per integration across both scopes. |
 

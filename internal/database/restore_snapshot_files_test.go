@@ -439,9 +439,8 @@ func TestRestoreSnapshotDoesNotCopyIntoACleanedFolder(t *testing.T) {
 
 // The copied repository of a page opens and has its history.
 func TestRestoreSnapshotCopiesARepositoryThatOpens(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is not installed")
-	}
+	_, err := exec.LookPath("git")
+	require.NoError(t, err, "this test needs git")
 	r := newFilesRig(t)
 	repo := filepath.Join(r.options.Pages, r.wsH, "git", hexDigest("pg1"))
 	git := func(dir string, args ...string) string {

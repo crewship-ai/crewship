@@ -281,7 +281,7 @@ crewship approvals list                             # inbox
 crewship approvals list --status approved --limit 100
 crewship approvals approve <id> --comment "looks safe"
 crewship approvals deny <id>   --comment "wrong mission"
-crewship approvals cancel <id> --comment "request is moot"   # withdraw, no decision
+crewship approvals cancel <id> --reason "request is moot"   # withdraw, no decision
 ```
 
 See [`crewship approvals`](/cli/approvals) for the full command surface. Pending requests resolve by `approve`, `deny`, `cancel`, or the server-side timeout sweeper.

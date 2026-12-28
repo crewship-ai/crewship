@@ -2,7 +2,7 @@
   Where a second approver is required, everybody who may decide a request can now
   reject it, also the person who created the agent, and also when the agent has no
   recorded creator. Until now such a request could not be closed at all.
-- **The second approver is really a second person.** The approval is now refused also
+- ⚠️ **Behaviour change:** **The second approver is really a second person.** The approval is now refused also
   to the person who started the run, and to whoever set up or last changed the
   schedule, webhook or automation that started it. Keeper requests follow the same
   rule as escalations. Crewship stores these people when the agent asks and checks

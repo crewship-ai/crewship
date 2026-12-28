@@ -22,7 +22,7 @@ func (r *secretScriptRunner) RunScript(_ context.Context, req pipeline.ScriptRun
 // An agent's routine that hands a credential to a script waits for a person,
 // and the script gets nothing before that.
 func TestGovernance_SecretInScript_WaitsForApproval(t *testing.T) {
-	t.Setenv("ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	t.Setenv("ENCRYPTION_KEY", strings.Repeat("0123456789abcdef", 4))
 	h, user, ws := newPipelineHandlerForCRUDTest(t)
 	runner := &secretScriptRunner{}
 	h.SetRunner(fenceNoopRunner{})
@@ -156,7 +156,7 @@ func (r *promptRunner) RunStep(_ context.Context, req pipeline.AgentStepRequest)
 // What is put in after the approval, a step's override or an input, is text: a
 // reference inside it brings no credential to an agent or a script.
 func TestGovernance_SecretReferenceInOverrideOrInput_IsNotResolved(t *testing.T) {
-	t.Setenv("ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	t.Setenv("ENCRYPTION_KEY", strings.Repeat("0123456789abcdef", 4))
 	h, user, ws := newPipelineHandlerForCRUDTest(t)
 	agent, script := &promptRunner{}, &secretScriptRunner{}
 	h.SetRunner(agent)

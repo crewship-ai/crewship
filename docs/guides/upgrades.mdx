@@ -27,7 +27,7 @@ check alone cannot tell you whether the database changed.
 | Database state | What to do before starting the previous release |
 |---|---|
 | The new server never started, or you confirmed that no migrations ran | Reinstall the previous release through the same channel. Leave the database in place. |
-| The new server applied migrations | Use the current binary to restore the matching pre-upgrade snapshot first. Then return to the previous release. Follow [Rollback / downgrade](#rollback-downgrade). |
+| The new server applied migrations | Use the current binary to restore the matching pre-upgrade snapshot first. Then return to the previous release. Follow [Rollback / downgrade](#rollback-/-downgrade). |
 | You cannot establish what ran, or the required snapshot is missing | Keep the server stopped while you check the migration history and available copies. Avoid starting an older binary against an unknown schema. |
 
 A **pre-migration snapshot** is a local copy of the entire database.
@@ -47,7 +47,7 @@ Before the update:
    Migrations only go forward. The automatic snapshot next to the database is
    not a replacement: it may not go in when the database is damaged, or when
    access changed since, and from a release before `v0.1.0-rc.5` the upgrade itself
-   may count as such a change, see [Rollback / downgrade](#rollback-downgrade).
+   may count as such a change, see [Rollback / downgrade](#rollback-/-downgrade).
 2. **Check the database.** Run
    [`crewship db upgrade-check --local`](/cli/db#crewship-db-upgrade-check) with the
    new version, on the server, while the server runs. Do not upgrade when it ends
@@ -56,7 +56,9 @@ Before the update:
    [Check a container installation first](#check-a-container-installation-first).
 3. Run [`crewship doctor automation-stops`](/cli/doctor#crewship-doctor-automation-stops)
    with the new version of the CLI, on the server. It lists the automations that
-   will stop or do less, and changes nothing.
+   will stop or do less, and changes nothing. Check the totals. By default
+   the report lists up to 200 automations and 200 agent and routine pairs.
+   Use `--limit 1000` for a longer list.
 4. **See whom the upgrade suspends.** Run
    [`crewship doctor setup-links`](/cli/doctor#crewship-doctor-setup-links) with
    the new version, on the server. It changes nothing. Read
@@ -452,7 +454,7 @@ crewship db restore-snapshot --list --local  # identify the matching snapshot be
 ```
 
 This only lists the snapshots. Stop the service, then follow
-[Rollback / downgrade](#rollback-downgrade) to restore the matching one with
+[Rollback / downgrade](#rollback-/-downgrade) to restore the matching one with
 `crewship db restore-snapshot <file>.bak --local` before you start it again.
 
 <Note>
@@ -778,6 +780,12 @@ If the older version is from before each workspace had only its own Composio
 key, `--yes` alone stops: see
 [Composio connections stay off](/cli/db#composio-connections-stay-off).
 
+If the snapshot omits crews, follow the instructions to
+[protect their volumes](/cli/db#volumes-of-crews-that-the-snapshot-does-not-have).
+Keep the listed containers in place. Removing them can cost you the data.
+For a scripted restore, review the list before adding `--accept-kept-volumes`
+to `--yes`.
+
 3. **Reinstall the older binary.** Homebrew: `brew install crewship-ai/tap/crewship@<version>` (or `brew uninstall` + install the pinned tag). For the installer, replace `vX.Y.Z` with the previous release tag. Pass the version to the shell running the installer.
 
 ```bash
@@ -871,7 +879,7 @@ sudo -u crewship CREWSHIP_DATA_DIR=/var/lib/crewship \
   crewship db restore-snapshot --list --local
 sudo -u crewship CREWSHIP_DATA_DIR=/var/lib/crewship \
   crewship db restore-snapshot <file>.bak --local --yes
-#    It says when it also needs --config and --composio-key-revoked.
+#    It says when it also needs --config, --composio-key-revoked or --accept-kept-volumes.
 
 # 3. Install the older package.
 sudo dnf downgrade crewship-<version>                   # Fedora / RHEL, from a repository

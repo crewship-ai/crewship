@@ -2449,7 +2449,13 @@ The estimate is intentionally labelled "estimated" everywhere it surfaces — it
 
 ## Versioning + rollback
 
-Publishing a changed definition creates a new immutable row in `pipeline_versions` (v79 migration); saving a draft does not. The `pipelines.head_version` column points at the current. Rollback repoints HEAD at the target version and makes its definition live — no new row is created (versions are deduped by content hash), and `routine versions` marks the new HEAD:
+Saving a draft leaves the live version unchanged. A workspace OWNER or ADMIN
+can roll back to a stored version. This moves HEAD and records approval of
+that version without creating a new one.
+
+**Review the target before rollback.** Rollback can also approve HTTP steps
+that send credentials. The CLI shows the diff after the change. To inspect
+the target first, run `crewship routine versions show email-fetch --version 3`.
 
 ```bash
 crewship routine versions email-fetch
@@ -2786,7 +2792,7 @@ crewship routine run cost-spike-probe \
   --metadata '{"source":"manual","ticket":"OPS-42"}'
 ```
 
-**Tags** are workspace-scoped labels (max 10/run, lowercased) surfaced on the run detail and usable as a filter (`crewship routine runs <slug> --tag prod`); replays inherit the source run's tags. **Metadata** is a free-form JSON object stored on the run and returned by `GET /api/v1/workspaces/{ws}/pipeline-runs/{runId}` — set at invoke time today (mid-run mutation and `{{ run.metadata.X }}` templating are a follow-up).
+**Tags** are workspace-scoped labels (max 10/run, lowercased) surfaced on the run detail and usable as a filter (`crewship routine records <slug> --tag prod`); replays inherit the source run's tags. **Metadata** is a free-form JSON object stored on the run and returned by `GET /api/v1/workspaces/{ws}/pipeline-runs/{runId}` — set at invoke time today (mid-run mutation and `{{ run.metadata.X }}` templating are a follow-up).
 
 ### Replay & error fingerprinting
 

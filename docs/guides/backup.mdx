@@ -961,13 +961,12 @@ User=crewship
 Environment=CREWSHIP_DATA_DIR=/var/lib/crewship
 ExecStart=/usr/bin/crewship backup create \
   --scope=workspace \
-  --passphrase-file=/etc/crewship/backup.pw \
-  --use-keyring
-ExecStartPost=/usr/bin/rsync -a --remove-source-files \
+  --passphrase-file=/etc/crewship/backup.pw
+ExecStartPost=/usr/bin/rsync -a \
   /var/lib/crewship/backups/ \
   backup-host:/srv/crewship-backups/prod/
 ExecStartPost=/usr/bin/crewship backup rotate \
-  --keep-last=14 --keep-days=14 --force
+  --keep-last=14 --keep-days=14
 ```
 
 The paths are the ones the `.deb` and `.rpm` packages use: the binary in
@@ -976,7 +975,7 @@ The paths are the ones the `.deb` and `.rpm` packages use: the binary in
 tarball or installer script puts the binary where you chose; adjust
 `ExecStart` to match.
 
-Paired with a `crewship-backup.timer` that fires at 02:37 daily (off-the-hour to avoid clustering with the rest of the fleet). The `--use-keyring` flag means the passphrase is read once and cached — the timer doesn't have to redeliver it. The `rotate` step runs after the rsync so local-disk pressure is bounded even on long runs without a remote-side sweep.
+Pair this service with a `crewship-backup.timer` that runs daily at 02:37. The `crewship` user needs an authenticated CLI profile with the target workspace selected, read access to the passphrase file and permission to copy the backup directory to the remote host. The service reads the file on every run. After a successful copy, rotation keeps the 14 newest local bundles and any others from the last 14 days. Configure retention separately on the remote host.
 
 ### Moving to a new host
 
@@ -1176,7 +1175,7 @@ recipients are preferred over a passphrase.
 # Take one now and wait for it
 crewship admin instance backups run --scope instance --recipient age1… --wait
 
-# Prove its contents (proof level 2), then prove it restores (proof level 3)
+# Check the server address first. The contents check sends the key to that server.
 crewship admin instance backups check <path> --identity ops.key
 crewship backup drill --bundle <path> --identity ops.key --post
 
@@ -1508,8 +1507,13 @@ Three proofs, never collapsed into one flag:
 | Proof | How | What it shows |
 |---|---|---|
 | 1 · checksum | every new bundle | the file is the one that was written |
-| 2 · contents checked | `crewship admin instance backups check <path>` | decrypted, every section read, row counts and file digests match the manifest, and SQLite's `integrity_check` and `foreign_key_check` find nothing in the database snapshot (a bundle that predates the recorded check reads as unverified) |
-| 3 · test restore | `crewship backup drill --bundle <path> --post` | restored in isolation; the database passes its integrity checks, attachments open, chats are readable and hold every message in the search index, memory loads, credentials unlock, journals verify, routines stay held, service data and environments are staged |
+| 2 · contents checked | `crewship admin instance backups check <path> --identity <key-file>` | decrypted, every section read, row counts and file digests match the manifest, and SQLite's `integrity_check` and `foreign_key_check` find nothing in the database snapshot (a bundle that predates the recorded check reads as unverified) |
+| 3 · test restore | `crewship backup drill --bundle <path> --identity <key-file> --post` | restored in isolation; the database passes its integrity checks, attachments open, chats are readable and hold every message in the search index, memory loads, credentials unlock, journals verify, routines stay held, service data and environments are staged |
+
+The contents check sends the key or passphrase to the server for this
+request. Verify the server address first. A drill decrypts locally.
+For a passphrase-encrypted bundle, replace `--identity <key-file>` with
+`--passphrase-file <file>`. Supply exactly one of these options.
 
 A drill runs the same restore as `crewship recover` into a throwaway directory
 with nothing started — no message sent, no webhook called, no model run paid
@@ -2155,7 +2159,7 @@ instance. One incident per plan and kind:
 | `stale` | The plan's newest good backup is older than `stale_alert_hours` (36). | A good run. |
 | `offsite` | An upload failed or did not verify. | The next verified upload. |
 | `drill` | A recorded test restore failed or was partial. | A drill that passes. |
-| `drill` (reminder) | No test restore for longer than `drill_reminder`: weekly (7 days) or monthly (31 days, the default). Counts from the oldest backup when none was ever drilled; nothing is raised while no backup exists. One instance-wide incident, not per plan. | Any recorded drill (`crewship backup drill --post`, or a drill recorded under Recovery), or `drill_reminder` set to `off`. |
+| `drill` (reminder) | No test restore for longer than `drill_reminder`: weekly (7 days) or monthly (31 days, the default). Counts from the oldest backup when none was ever drilled; nothing is raised while no backup exists. One instance-wide incident, not per plan. | Any drill recorded with `--post` or under Recovery, or `drill_reminder` set to `off`. |
 
 A single skipped run pages nobody: one night the server stayed busy, or the
 writes in progress did not drain in time, is shown as `skipped` with its reason
@@ -2725,7 +2729,11 @@ runtime errors that point at schema drift:
     ```bash
     crewship db restore-snapshot crewship.db.pre-migrate-v66-to-v87-20260514T143012Z.bak --local
     ```
-    It first compares who can get in. If the snapshot would bring back access
+    If the command lists crew volumes, follow its instructions to
+    [protect them](/cli/db#volumes-of-crews-that-the-snapshot-does-not-have)
+    before retrying. Keep the listed containers in place after rollback.
+
+    The command compares who can get in. If the snapshot would bring back access
     that was removed or changed since, it stops, leaves the current database in place and lists what
     would return: stay on the current version then, see
     [Rollback / downgrade](/guides/upgrades#rollback-/-downgrade). Otherwise it

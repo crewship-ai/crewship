@@ -379,7 +379,7 @@ func prepareEntry(ctx context.Context, e Entry) (Entry, error) {
 		}
 	}
 	if key, origin := routineChatFromContext(ctx); origin != "" {
-		payload := make(map[string]any, len(e.Payload)+1)
+		payload := make(map[string]any, len(e.Payload))
 		for k, v := range e.Payload {
 			payload[k] = v
 		}

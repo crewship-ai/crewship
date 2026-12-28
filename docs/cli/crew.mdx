@@ -1068,7 +1068,7 @@ List, for the whole workspace and in one request, the crews whose latest image b
 
 ```bash
 crewship crew provision summary
-crewship crew provision summary -o json
+crewship crew provision summary --format json
 ```
 
 Columns: slug, name, state (`failed` or `needs_provision`) and the build error when there is one. Calls `GET /api/v1/crews/provisioning-summary`.

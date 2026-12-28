@@ -43,8 +43,8 @@ The Artifacts library, projects, Dashboards and Slides need no build variable.
 `artifact_projects` and `artifact_dashboard_data` are on by default.
 `artifact_slides` guards only new decks: creating one, or publishing one as a new
 version of an App that has none. Every other workspace
-flag in the table is seeded with its instance default off. Enable or disable one for the current
-workspace, or check what a workspace resolves to:
+flag in the table is seeded with its instance default off. A workspace owner or admin can
+set or remove an override for the current workspace.
 
 ```bash
 crewship feature-flag list                             # DEFAULT, WORKSPACE override, EFFECTIVE

@@ -79,15 +79,20 @@ func (h *KeeperHandler) HandleAsk(w http.ResponseWriter, r *http.Request) {
 // writeKeeperOutcome answers a person who asked the judge with how it ended: the
 // decision and the risk. What the judge wrote can repeat a chat of the agent the
 // question was about, and asking is no right to that chat. It stays with the
-// request in the database. A refusal is passed on as it is. An answer without a
-// decision is not: nobody can tell what it holds.
+// request in the database. For refusals, only the error text and retry
+// interval belong to the caller. Never relay the inner response verbatim.
 func writeKeeperOutcome(w http.ResponseWriter, answer *bufferedResponse, add func(map[string]any)) {
 	if answer.status != http.StatusOK {
-		for name, values := range answer.header {
-			w.Header()[name] = values
+		var refusal struct {
+			Error string `json:"error"`
 		}
-		w.WriteHeader(answer.status)
-		_, _ = w.Write(answer.body.Bytes())
+		if err := json.Unmarshal(answer.body.Bytes(), &refusal); err != nil || refusal.Error == "" {
+			refusal.Error = "the refusal of the Keeper could not be read"
+		}
+		if retry := answer.header.Get("Retry-After"); retry != "" {
+			w.Header().Set("Retry-After", retry)
+		}
+		replyError(w, answer.status, refusal.Error)
 		return
 	}
 	var full map[string]any

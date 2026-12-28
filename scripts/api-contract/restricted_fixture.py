@@ -10,11 +10,13 @@ fully wired restricted runtime grades only the 404 — registration alone proves
 nothing. This script installs the missing precondition for real, through the
 product's own surfaces, never a global auth bypass:
 
-  1. invites an address into the workspace as MANAGER (the catalog route
+  1. adds an address to the workspace as MANAGER (the catalog route
      also demands manualPolicy: OWNER/ADMIN/MANAGER or the routine-run
      capability — restricted mode narrows what that role may do, it does not
-     replace the role check), signs it up with the issuer-returned proof (the invitation is
-     redeemed inside the signup transaction) — needs CREWSHIP_ALLOW_SIGNUP;
+     replace the role check) and sets the new account up with the one-time
+     link of the answer. The server gives that link only to an administrator
+     of the instance, which the seeded OWNER is; an invitation goes to the
+     invited address and never comes back in an answer;
   2. mints that user's own CLI token with the shipped `crewship login` +
      `crewship token create` (token minting is self-scoped, so the member
      must sign in as itself — and it must happen BEFORE step 3, because
@@ -58,29 +60,31 @@ PASSWORD = "restricted-fixture-pass1"
 def provision(api, workspace, email=EMAIL):
     """Place `email` in the workspace; return the member's access-policy path."""
     q = urllib.parse.quote(workspace)
-    status, body = api.send("POST", f"/api/v1/workspaces/{q}/invitations?workspace_id={q}",
-                            {"email": email, "role": "MANAGER"})
-    if status not in (200, 201, 409):
-        raise SystemExit(f"invite {email}: HTTP {status}: {body}")
-    token = body.get("token") if isinstance(body, dict) else None
-    if status != 409 and (not isinstance(token, str) or not token):
-        raise SystemExit("invitation creation returned no recipient proof")
-    signup = {"email": email, "full_name": FULL_NAME, "password": PASSWORD}
-    if isinstance(token, str) and token:
-        signup["invitation_token"] = token
-    # A conflict can reuse an existing membership, but never recover a pending
-    # invitation proof from its metadata listing. The membership check below
-    # fails closed if a pending invitation has not been redeemed.
-    status, body = api.send("POST", "/api/v1/auth/signup", signup)
-    if status not in (200, 201, 202):
-        raise SystemExit(
-            f"signup {email}: HTTP {status}: {body} (is CREWSHIP_ALLOW_SIGNUP=true on the server?)")
+    status, body = api.send("POST", f"/api/v1/workspaces/{q}/members/provision?workspace_id={q}",
+                            {"email": email, "full_name": FULL_NAME, "role": "MANAGER"})
+    if status == 202:
+        raise SystemExit(f"add {email}: the server sent an invitation instead; "
+                         "the token must belong to an administrator of the instance")
+    if status not in (201, 409):
+        raise SystemExit(f"add {email}: HTTP {status}: {body}")
+    # 409: a second run, the person is a member already. No link: the account
+    # was set up before. Signing in as the member proves the password in both.
+    link = body.get("setup_url") if status == 201 and isinstance(body, dict) else None
+    if status == 201 and not link and (not isinstance(body, dict) or body.get("created_user") is not False):
+        raise SystemExit(f"add {email}: the new account came without a setup link")
+    if link:
+        # Only the proof is taken from the link; it is redeemed on this server.
+        proof = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query).get("token", [""])[0]
+        if not proof:
+            raise SystemExit(f"add {email}: the setup link carries no proof")
+        status, body = api.send("POST", "/api/v1/auth/reset", {"token": proof, "new_password": PASSWORD})
+        if status != 200:
+            raise SystemExit(f"set up {email}: HTTP {status}: {body}")
     status, users = api.get(f"/api/v1/admin/users?workspace_id={q}")
     user_id = next((u.get("id") for u in users or [] if str(u.get("email", "")).lower() == email), None) \
         if status == 200 and isinstance(users, list) else None
     if not user_id:
-        raise SystemExit(f"{email} is not in the workspace roster after invite+signup (HTTP {status}); "
-                         "the account may predate this fixture without the invitation being redeemed")
+        raise SystemExit(f"{email} is not in the workspace roster after it was added (HTTP {status})")
     status, members = api.get(f"/api/v1/workspaces/{q}/members")
     member = next((m for m in members or [] if m.get("user_id") == user_id), None) \
         if status == 200 and isinstance(members, list) else None

@@ -684,7 +684,7 @@ export function AgentConnectorsCard({
               </span>
             )}
             {bindings.map((b) => b.suspended ? (
-              <span key={b.toolkit} className="text-[12px] text-muted-foreground">{b.toolkit}: off, connect it again</span>
+              <span key={b.toolkit} className="text-label text-muted-foreground">{b.toolkit}: off, connect it again</span>
             ) : (
               <ScopeChip
                 key={b.toolkit}

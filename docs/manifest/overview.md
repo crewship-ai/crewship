@@ -1,6 +1,6 @@
 # Crewship manifest reference
 
-The manifest is Crewship's declarative deployment surface: a YAML (or JSON, since JSON is YAML 1.2) file that captures every user-creatable entity as data. One `crewship apply --file foo.yaml` (or `crewship apply --dir ./manifests/`) converges the workspace to match. `crewship export workspace` round-trips back.
+The manifest is Crewship's declarative deployment surface: a YAML (or JSON, since JSON is YAML 1.2) file that captures every user-creatable entity as data. One `crewship apply --file foo.yaml` converges the workspace to match. `crewship export workspace` round-trips back.
 
 This page is the index. Per-kind details live in `docs/manifest/<kind>.md`.
 
@@ -116,7 +116,7 @@ crewship apply --file foo.yaml                # ApplyUpsert (default): create/up
 crewship apply --file foo.yaml --strict       # Fail if any slug already exists
 crewship apply --file foo.yaml --replace --yes # Destructive: delete existing, recreate fresh
 crewship apply --file foo.yaml --dry-run      # Plan only — no mutations
-crewship apply --dir ./manifests/             # Walk a directory; apply every YAML/JSON in topo order
+crewship apply --file team.yaml              # Separate documents in one YAML file with ---
 ```
 
 ## Round-trip via export

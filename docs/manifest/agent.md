@@ -158,7 +158,6 @@ CLI surface is the global apply/export flow:
 | Command | Description |
 |---|---|
 | `crewship apply --file agent.yaml` | Declarative upsert (Create + bind skills/credentials, or Update). |
-| `crewship apply --dir ./manifests/` | Walk a directory; crews + agents run before projects/labels in topo order. |
 | `crewship apply --file agent.yaml --dry-run` | Plan only — surfaces a dangling `crew_slug` before any mutation. |
 | `crewship export workspace` | Round-trip — emits one `kind: Agent` document per agent, with bindings folded back in. |
 

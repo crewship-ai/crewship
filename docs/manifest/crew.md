@@ -375,7 +375,6 @@ spec:
 |---|---|
 | `crewship crew delete <slug>` | Imperative delete (also used to free a slug before re-deploying a template). |
 | `crewship apply --file crew.yaml` | Declarative upsert (Create / Update / Unchanged). |
-| `crewship apply --dir ./manifests/` | Walk a directory; crews + agents run before projects/labels in topo order. |
 | `crewship export workspace` | Round-trip — emits one `kind: Crew` document per crew (see "Round-trip via export"); refused for a crew with [private service settings](#private-service-settings). |
 | `crewship export crew <slug>` | Export just one crew + everything labelled `crew: <slug>`. |
 

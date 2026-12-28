@@ -15,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/llm"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -65,6 +67,24 @@ func (p *nativeKeeperRuntimeProxy) ContainerUser(ctx context.Context, id string)
 	return resolver.ContainerUser(ctx, id)
 }
 
+// nativeCrewKeeperChats gives the Keeper the stored chat, as the server does.
+type nativeCrewKeeperChats struct{ store *conversation.Store }
+
+func (c nativeCrewKeeperChats) Read(ctx context.Context, chat string, offset, limit int) ([]api.ConversationMessage, error) {
+	said, err := c.store.Read(ctx, chat, offset, limit)
+	return c.view(said), err
+}
+func (c nativeCrewKeeperChats) ReadTail(ctx context.Context, chat string, last int) ([]api.ConversationMessage, error) {
+	said, err := c.store.ReadTail(ctx, chat, last)
+	return c.view(said), err
+}
+func (nativeCrewKeeperChats) view(said []conversation.Message) (out []api.ConversationMessage) {
+	for _, m := range said {
+		out = append(out, api.ConversationMessage{Role: string(m.Role), Content: m.Content})
+	}
+	return out
+}
+
 type nativeCrewKeeperEmptyCache struct{}
 
 func (nativeCrewKeeperEmptyCache) Get(string) (string, bool) { return "", false }
@@ -111,7 +131,7 @@ func nativeKeeperCrewScenario(t *testing.T, ctx context.Context, db *sql.DB, ctr
 		}
 	}
 	now := tsformat.Format(time.Now())
-	for i, run := range []string{"native-live", "native-peer", "native-ended"} {
+	for i, run := range []string{"native-live", "native-peer", "native-ended", "native-unattended"} {
 		id, state := agent, "running"
 		var terminal any
 		if i == 1 {
@@ -120,9 +140,13 @@ func nativeKeeperCrewScenario(t *testing.T, ctx context.Context, db *sql.DB, ctr
 		if i == 2 {
 			state, terminal = "succeeded", now
 		}
+		start := `{"chat_id":"chat-` + id + `"}`
+		if run == "native-unattended" {
+			start = `{}` // nobody asked for it in a chat
+		}
 		seed(`INSERT INTO work_items(id,workspace_id,source,source_ref,agent_id,crew_id,session_id,class,input_json,input_sha256,target_revision,state,generation,attempts,priority,eligible_at,created_at,updated_at,terminal_at) VALUES(?,?,'manual','',?,?,'','background','{}','sha','rev',?,1,0,0,?,?,?,?)`, "work-"+run, ws, id, crew, state, now, now, now, terminal)
 		seed(`INSERT INTO work_attempts(run_id,work_id,attempt,generation,lease_owner,lease_expires_at,heartbeat_at,started_at,runtime_phase,ended_at) VALUES(?,?,1,1,'fixture',?,?,?,'confirmed',?)`, run, "work-"+run, tsformat.Format(time.Now().Add(time.Hour)), now, now, terminal)
-		seed(`INSERT INTO journal_entries(id,workspace_id,crew_id,agent_id,entry_type,actor_type,summary,payload,trace_id) VALUES(?,?,?,?,'run.started','orchestrator','fixture run','{}',?)`, "journal-"+run, ws, crew, id, run)
+		seed(`INSERT INTO journal_entries(id,workspace_id,crew_id,agent_id,entry_type,actor_type,summary,payload,trace_id) VALUES(?,?,?,?,'run.started','orchestrator','fixture run',?,?)`, "journal-"+run, ws, crew, id, start, run)
 		if terminal != nil {
 			seed(`INSERT INTO journal_entries(id,workspace_id,crew_id,agent_id,entry_type,actor_type,summary,payload,trace_id) VALUES(?,?,?,?,'run.completed','orchestrator','fixture end','{}',?)`, "journal-end-"+run, ws, crew, id, run)
 		}
@@ -180,7 +204,13 @@ func nativeKeeperCrewScenario(t *testing.T, ctx context.Context, db *sql.DB, ctr
 	request, code := call(capability, "", "keeper", "request", created.ID, "--id", "--intent", intent)
 	var decision nativeCrewKeeperReply
 	if code != 0 || decodeNativeKeeperCrewReply(request, code, &decision) != nil || decision.Decision != "ALLOW" || decision.RequestID == "" {
-		t.Fatalf("native request was not allowed: exit=%d", code)
+		t.Fatalf("native request was not allowed: exit=%d decision=%s reason=%s", code, decision.Decision, decision.Reason)
+	}
+	// The same request of a run without a chat waits for a person, although the judge allows it.
+	unattended, code := call(internaltoken.DeriveAgentRunToken(runKey, ws, agent, "native-unattended"), "", "keeper", "request", created.ID, "--id", "--intent", intent)
+	var waiting nativeCrewKeeperReply
+	if code != 5 || decodeNativeKeeperCrewReply(unattended, code, &waiting) != nil || waiting.Decision != "ESCALATE" || !strings.Contains(waiting.Reason, "no conversation") {
+		t.Fatalf("request of a run without a chat: exit=%d decision=%s reason=%s", code, waiting.Decision, waiting.Reason)
 	}
 	peerCap := internaltoken.DeriveAgentRunToken(runKey, ws, peer, "native-peer")
 	require("", "credential", "assign", created.ID, peer, "--env-var-name", "GITLAB_TOKEN", "--ttl", "30m")

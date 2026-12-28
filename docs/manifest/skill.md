@@ -172,7 +172,6 @@ new per-kind subcommands ship with this kind.
 | Command | Description |
 |---|---|
 | `crewship apply --file skill.yaml` | Declarative upsert from manifest (Create or Update). |
-| `crewship apply --dir ./manifests/` | Walk a directory; apply every Skill in topo order (workspace credentials + skills run first). |
 | `crewship export workspace` | Round-trip — emits one `kind: Skill` document per non-`BUNDLED` row (see "Round-trip via export"). |
 
 ## REST endpoint mapping

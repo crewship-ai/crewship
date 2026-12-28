@@ -10,7 +10,7 @@ tag: Stable
 
 ## Overview
 
-**Conversation search** lets you (or an agent) find earlier chat turns by
+**Conversation search** lets you find earlier chat turns by
 keyword. Every message in a chat session is persisted twice: as the durable
 JSONL session log on disk, and as a searchable row in a full-text index. The
 search runs over that index and returns the matching messages ranked by
@@ -30,17 +30,16 @@ A search runs in one of two scopes, and both are decided by the server:
 
 - **Agent scope** — you name an agent. The query is filtered to that agent's
   `agent_id`, and the API verifies the agent belongs to your workspace first.
-  This is the only scope an agent-initiated search can ever have: the agent
-  identity comes from the runtime, so one agent can never read another's
-  chats through this surface.
 - **Workspace scope** — you name none. The API reads the agents in *your*
   workspace — from your session, never from the request body — and runs one
   ranked query across them. This is what ⌘K in the dashboard sends, and what
   the CLI does by default. It spans at most 400 agents (the most recently
   created ones).
 
-In both scopes the search backend only filters; the API decides which agent
-ids it may ever see, and drops any hit outside that set.
+In both scopes, Crewship checks which chats you can read before ranking
+matches. Results can include ordinary private and group agent chats you
+can read as a workspace owner, admin or manager. Crewship records those
+[reads by role](/security/rbac#who-can-read-a-private-chat).
 
 Two limits apply to both scopes:
 
@@ -155,20 +154,8 @@ Status codes:
 
 ## Agent tool
 
-<Warning>
-  `conversation.search` is **not advertised to agents today**. The memory MCP
-  server's `tools/list` publishes `memory.read`, `memory.write`,
-  `memory.search` and `memory.append_daily` only, so a model never sees the
-  tool — and its backend is the host database, which the in-container
-  dispatcher cannot reach. Search conversations from the HTTP API or the CLI
-  above.
-</Warning>
-
-The tool's schema and handler ship, ready for a transport that can reach the
-mirror from a sandbox. It is agent-scoped by construction — the agent identity
-comes from the runtime, never from the model, so an agent could only ever
-search its own history — and where the mirror is not reachable it returns a
-recoverable "not available" result rather than failing the run.
+Agents cannot run conversation search. Use the dashboard, CLI or HTTP API.
+The agent filter selects whose chats to search.
 
 ## How it works
 

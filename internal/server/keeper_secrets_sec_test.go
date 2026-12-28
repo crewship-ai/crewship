@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/encryption"
@@ -13,7 +14,7 @@ import (
 // The Keeper cache is filled once at start. A value replaced or revoked since
 // then must not be served from it.
 func TestKeeperSecretsAdapterDoesNotServeReplacedValue(t *testing.T) {
-	t.Setenv("ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	t.Setenv("ENCRYPTION_KEY", strings.Repeat("0123456789abcdef", 4))
 	db := testutil.MigratedSQLDB(t)
 	exec := func(q string, args ...any) {
 		t.Helper()

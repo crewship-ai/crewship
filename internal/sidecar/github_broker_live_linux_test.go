@@ -1,3 +1,5 @@
+//go:build linux && github_broker_live
+
 package sidecar
 
 import (
@@ -25,7 +27,8 @@ import (
 // TestGitHubBrokerLive runs the real gh and git as the agent's user against a
 // sidecar of another user, in front of a stand-in for GitHub, and then looks
 // for the token everywhere the agent can read. The token is made up for the
-// run. It needs root in a throwaway container without a network:
+// run. It needs root in a throwaway container without a network, and a test
+// binary built with -tags github_broker_live:
 //
 //	docker run --rm --network none -e CREWSHIP_GITHUB_LIVE=1 ... sidecar.test -test.run TestGitHubBrokerLive -test.v
 const (
@@ -42,7 +45,7 @@ func TestGitHubBrokerLive(t *testing.T) {
 		liveSidecar(t)
 		return
 	default:
-		t.Skip("needs a throwaway container; see the comment")
+		t.Fatal("needs a throwaway container; see the comment")
 	}
 	raw := make([]byte, 24)
 	if _, err := rand.Read(raw); err != nil {

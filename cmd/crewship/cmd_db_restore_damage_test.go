@@ -138,9 +138,7 @@ func TestRestoreSnapshotStopsAtOneDamagedTable(t *testing.T) {
 
 // A lock or a missing right is neither damage nor an unknown origin.
 func TestRestoreSnapshotSaysWhenTheDatabaseCannotBeOpened(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can read every file")
-	}
+	require.NotZero(t, os.Geteuid(), "run this test as an ordinary user: root can read every file")
 	dbPath := stageRestoreFixture(t)
 	snapshots, err := database.ListSnapshots(dbPath)
 	require.NoError(t, err)

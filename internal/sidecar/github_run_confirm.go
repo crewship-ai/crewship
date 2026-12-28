@@ -50,10 +50,10 @@ func newGitHubRunAuthority(ipc *IPCConfig) runAuthority {
 		return nil
 	}
 	return &hostRunAuthority{
-		baseURL: strings.TrimSuffix(ipc.BaseURL, "/"),
-		token:   ipc.Token,
-		client:  ipc.client(&http.Client{Timeout: runAuthorityTimeout}),
-		pathFmt: githubRunPathFmt,
+		baseURL:   strings.TrimSuffix(ipc.BaseURL, "/"),
+		token:     ipc.Token,
+		client:    ipc.client(&http.Client{Timeout: runAuthorityTimeout}),
+		executing: true,
 	}
 }
 

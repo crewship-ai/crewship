@@ -73,7 +73,7 @@ The reasons you may see:
 | `registry unreachable` | The manifest lookup returned nothing — air-gapped host, blocked egress, a wedged credential helper, or a throttling registry. |
 | `no container` | The crew has nothing running. The next start ensures the image first, so there is nothing to be behind. |
 | `image has no registry digest` | The image the container was created from carries no `RepoDigests` entry for this repository. |
-| `locally built image` | The crew runs a `crewship-cache:<hash>` image built by the [devcontainer](/guides/devcontainers) pipeline. Those exist in no registry; their freshness question is "was the devcontainer rebuilt?", which `crewship crew provision --status` answers. |
+| `locally built image` | The crew runs a `crewship-cache:<hash>` image built by the [devcontainer](/guides/devcontainers) pipeline. Those exist in no registry; their freshness question is "was the devcontainer rebuilt?", which `crewship crew provision status <slug>` answers. |
 
 ## Fixing it
 

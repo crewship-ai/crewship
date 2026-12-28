@@ -202,7 +202,7 @@ func TestGitHubBrokerKeepsTheTokensOfTheWholeCrew(t *testing.T) {
 func TestGitHubBrokerEnvIsReadByGit(t *testing.T) {
 	git, err := exec.LookPath("git")
 	if err != nil {
-		t.Skip("git is not installed")
+		t.Fatalf("this test needs git: %v", err)
 	}
 	req := githubRun(githubCred())
 	if err := brokerOrchestrator(true).brokerGitHubTokens(&req); err != nil {

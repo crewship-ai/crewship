@@ -37,7 +37,7 @@ crewship backup <subcommand> [flags]
 | `inspect` | Show the manifest of a bundle without decrypting the payload. |
 | `verify` | Check the bundle SHA-256 and, for an unencrypted bundle, that the payload's per-table row counts match the manifest — without restoring. |
 | `restore` | Restore a workspace or crew from a bundle. |
-| `rotate` | Apply retention — drop bundles over `--keep-last` / `--keep-days`. |
+| `rotate` | Apply retention with `--keep-last` as a minimum and `--keep-days` for older bundles. |
 | `delete` | Remove a single bundle from disk. |
 | `status` | Show the active advisory lock for this workspace. |
 | `unlock` | Force-release a stale advisory lock (emergency only). |
@@ -422,7 +422,7 @@ crewship backup rotate --keep-last 10 --keep-days 30 --dry-run
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--keep-last` | `int` | `0` | Always keep the N newest bundles; with no `--keep-days`, drop the rest (0 disables). |
+| `--keep-last` | `int` | `0` | Keep at least the N newest bundles (at least one even at 0). Without `--keep-days`, drop the remaining unpinned bundles. |
 | `--keep-days` | `int` | `0` | Beyond the kept newest, keep bundles younger than N days (0 disables). |
 | `--dry-run` | `bool` | `false` | List bundles that would be deleted without touching disk. |
 

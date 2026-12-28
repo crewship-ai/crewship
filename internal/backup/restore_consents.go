@@ -165,7 +165,7 @@ func (r *todaysRights) askAgain(ctx context.Context, tx *sql.Tx, dump *DBDump, n
 				continue
 			}
 			name := names.of(table, row)
-			drop, matters := false, true
+			var drop, matters bool
 			switch {
 			case rule.state == RestoredNot:
 				drop = true

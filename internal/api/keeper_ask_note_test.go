@@ -77,8 +77,30 @@ func TestAnUnreadableAnswerOfTheJudgeIsNotPassedOn(t *testing.T) {
 		w := httptest.NewRecorder()
 		writeKeeperOutcome(w, answer, nil)
 		told := w.Body.String()
-		if w.Code != tc.want || tc.passed != (told == tc.body) || !strings.Contains(told, "error") || !tc.passed && (strings.Contains(told, "zebra") || w.Header().Get("X-Zebra") != "") {
+		if w.Code != tc.want || tc.passed != (strings.TrimSpace(told) == tc.body) || !strings.Contains(told, "error") || strings.Contains(told, "zebra") || w.Header().Get("X-Zebra") != "" {
 			t.Errorf("%s: %d %v %s", name, w.Code, w.Header(), told)
 		}
+	}
+}
+
+func TestKeeperRefusalOnlyReturnsJSONErrorAndRetry(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"error", `{"error":"missing <tag> & name","reason":"private","decision":"DENY"}`, "missing <tag> & name"},
+		{"malformed", `{"error":"private"} trailing`, "the refusal of the Keeper could not be read"},
+		{"wrong type", `{"error":{"text":"private"}}`, "the refusal of the Keeper could not be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := &bufferedResponse{status: http.StatusTooManyRequests, header: http.Header{"Content-Type": {"text/html"}, "Retry-After": {"17"}, "Set-Cookie": {"private"}}}
+			answer.body.WriteString(tc.body)
+			w := httptest.NewRecorder()
+			writeKeeperOutcome(w, answer, func(map[string]any) { t.Fatal("unexpected success callback") })
+			if w.Code != http.StatusTooManyRequests || w.Header().Get("Content-Type") != "application/json" || w.Header().Get("Retry-After") != "17" || len(w.Header()) != 2 {
+				t.Fatalf("status %d headers %v", w.Code, w.Header())
+			}
+			var got map[string]string
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got) != 1 || got["error"] != tc.want || strings.Contains(w.Body.String(), "<") {
+				t.Fatalf("unexpected refusal: %s", w.Body)
+			}
+		})
 	}
 }

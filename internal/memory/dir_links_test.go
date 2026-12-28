@@ -333,3 +333,50 @@ func TestCrewBoundaryWithABaseThatLooksLikeACrewDirectory(t *testing.T) {
 		t.Errorf("an ordinary write failed: %v", err)
 	}
 }
+
+func TestRemovePlainFileStaysUnderCrewRoot(t *testing.T) {
+	base := t.TempDir()
+	topics, err := HostCrewTopicsDir(base, "one", "team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(topics, ".proposed")
+	other, err := HostCrewTopicsDir(base, "two", "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "skill-example.md"
+	for _, d := range []string{dir, other, base} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, name), []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(topics, "redirect")
+	target, err := filepath.Rel(topics, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	// Keep ".." intact until the function under test receives it.
+	for _, bad := range []string{topics + string(filepath.Separator) + target, link, base} {
+		if err := RemovePlainFile(bad, name); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	for _, d := range []string{base, other} {
+		if _, err := os.Stat(filepath.Join(d, name)); err != nil {
+			t.Errorf("outside file changed: %v", err)
+		}
+	}
+	if err := RemovePlainFile(dir, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+		t.Fatalf("staged file still present: %v", err)
+	}
+}
