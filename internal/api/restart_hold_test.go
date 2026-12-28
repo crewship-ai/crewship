@@ -51,7 +51,7 @@ func (p *unknownStartContainer) asked() int {
 // The real way of a schedule and a webhook: their agent's start is unknown, a
 // person closes the work, the server restarts and the next work is due.
 func TestNextWorkAfterAnUnknownStartAndARestart(t *testing.T) {
-	for _, source := range []string{"schedule", "webhook"} {
+	for _, source := range []string{"schedule", "webhook", "webhook fourth claim"} {
 		t.Run(source, func(t *testing.T) {
 			rig := newVerticalRig(t)
 			p := &unknownStartContainer{stoppableContainer: stoppableContainer{started: make(chan struct{})}}
@@ -93,6 +93,24 @@ func TestNextWorkAfterAnUnknownStartAndARestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			stop()
+			// A claim commits starting before authorization. Hold the fourth
+			// webhook decision so the final read observes that exact boundary.
+			var entered, release chan struct{}
+			if source == "webhook fourth claim" {
+				entered, release = make(chan struct{}), make(chan struct{})
+				decisions := 0
+				rig.router.webhookAuthorizer = NewWebhookAuthorizer(rig.db)
+				rig.router.webhookAuthorizer.beforeDecide = func(ctx context.Context) {
+					decisions++
+					if decisions == 4 {
+						close(entered)
+						select {
+						case <-release:
+						case <-ctx.Done():
+						}
+					}
+				}
+			}
 			_, hint = server()
 			second := next("second")
 			if second == first {
@@ -101,7 +119,20 @@ func TestNextWorkAfterAnUnknownStartAndARestart(t *testing.T) {
 			hint(second)
 			for until := time.Now().Add(8 * time.Second); time.Now().Before(until) && p.asked() == 1; time.Sleep(50 * time.Millisecond) {
 			}
+			if entered != nil {
+				select {
+				case <-entered:
+				case <-time.After(20 * time.Second):
+					t.Fatal("the fourth webhook claim did not reach authorization")
+				}
+			}
 			got, err := rig.store.Get(t.Context(), second)
+			if release != nil {
+				close(release)
+				if err == nil && (got.State != work.StateStarting || got.Attempts != 4) {
+					t.Fatalf("held claim: got %s after %d attempts, want starting after 4", got.State, got.Attempts)
+				}
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
