@@ -3648,7 +3648,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   ...(mayPublish?[{key:'publish',label:'Publish preview',detail:calculation.state?.confirmed?'Some totals may be wrong. Readers see a note.':undefined,disabled:busy,onSelect:()=>publishPreview.current()}]:[]),
   ...(keeps?[{key:'keeps',label:'What this editor keeps',onSelect:()=>setKeepsOpen(true)}]:[]),
  ]
- const statusBar=<CraftStatusBar tone={status.tone} text={status.text} note={<><SheetCalculationMark state={calculation.state}/>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
+ const statusBar=<CraftStatusBar tone={status.tone} text={status.text} saidElsewhere={offlineText!==undefined&&said.text===offlineText&&Boolean(placeLease||inputLock)} note={<><SheetCalculationMark state={calculation.state}/>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
   actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:`Opens this copy in the editor and immediately tries to save it to the server. ${copyName(newestDraft)}: ${copySaid(newestDraft)}`,onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
   info={openedFile?<>{savedValues&&<p>{SAVED_VALUES_HINT}</p>}<p>{SHEET_SAVES_CELLS}</p></>:undefined} infoLabel={savedValues?SAVED_VALUES:'What saving keeps'} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
  // A running tool names the change, then the live presence or the saved version does. Without either only the opening itself is said.

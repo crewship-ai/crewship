@@ -1074,6 +1074,15 @@ describe('a Word document while the network is away and right after it is back',
   act(()=>options.at(-1)!.onChanged('r1','doc'));expect(said()).toBe(NOT_YET)
   await settle(()=>said()===KEPT,200);expect(said()).toBe(KEPT)
  }
+ it('says it aloud once, and what the document is ready for once the network is back',async()=>{
+  await withFirstCopy()
+  const aloud=(text:string)=>[...document.querySelectorAll('[aria-live="polite"],[role="status"]')].filter(at=>at.textContent!.includes(text)).length,hidden=()=>document.querySelector('div.sr-only[role="status"]')!
+  expect(aloud(KEPT)).toBe(1);expect(hidden()).toHaveAttribute('data-save-phase')
+  server.dropStream();await untilKept()
+  expect(document.querySelector('[data-slot="craft-status-text"]')).toHaveTextContent('Offline. Typing is paused.');expect(aloud('Offline. Typing is paused.')).toBe(1)
+  await comeBack();await settle(()=>aloud('Offline')===0,600)
+  expect(aloud('Offline')).toBe(0);expect(hidden()).toHaveTextContent('Ready to edit')
+ })
  it('calls the changes kept only while the newest one is confirmed in this browser',async()=>{
   await withFirstCopy()
   let wrote!:()=>void
