@@ -226,7 +226,7 @@ func runAdminSessionsList(cmd *cobra.Command, _ []string) error {
 	email, _ := cmd.Flags().GetString("email")
 	activeOnly, _ := cmd.Flags().GetBool("active-only")
 	limit, _ := cmd.Flags().GetInt("limit")
-	email = strings.ToLower(strings.TrimSpace(email))
+	email = strings.TrimSpace(email)
 	if email == "" {
 		return errors.New("--email is required")
 	}
@@ -467,7 +467,7 @@ func shortAdminTime(raw string) string {
 // "log out from all devices" in the UI, typically 'user_logout').
 func runAdminInvalidateSessions(cmd *cobra.Command, _ []string) error {
 	email, _ := cmd.Flags().GetString("email")
-	email = strings.ToLower(strings.TrimSpace(email))
+	email = strings.TrimSpace(email)
 	if email == "" {
 		return errors.New("--email is required")
 	}
@@ -550,7 +550,7 @@ func runAdminResetPassword(cmd *cobra.Command, _ []string) error {
 	email, _ := cmd.Flags().GetString("email")
 	passwordFlag, _ := cmd.Flags().GetString("password")
 	passwordStdin, _ := cmd.Flags().GetBool("password-stdin")
-	email = strings.ToLower(strings.TrimSpace(email))
+	email = strings.TrimSpace(email)
 	if email == "" {
 		return errors.New("--email is required")
 	}
@@ -586,10 +586,11 @@ func runAdminResetPassword(cmd *cobra.Command, _ []string) error {
 	}
 
 	var userID, fullName string
-	if err := lookupLocalUser(ctx, db, "SELECT id, COALESCE(full_name, '') FROM users", email, &userID, &fullName); err != nil {
+	if err := lookupLocalUser(ctx, db, "SELECT id, email, COALESCE(full_name, '') FROM users", email, &userID, &email, &fullName); err != nil {
 		return err
 	}
 
+	fmt.Fprintf(cmd.OutOrStdout(), "Resetting password for %q (account ID %q).\n", email, userID)
 	if password == "" {
 		pw, err := promptPasswordTwice()
 		if err != nil {
@@ -1022,7 +1023,7 @@ func runAdminPromote(cmd *cobra.Command, _ []string) error {
 	role, _ := cmd.Flags().GetString("role")
 	workspaceSlug, _ := cmd.Flags().GetString("workspace")
 
-	email = strings.ToLower(strings.TrimSpace(email))
+	email = strings.TrimSpace(email)
 	role = strings.ToUpper(strings.TrimSpace(role))
 
 	switch role {
@@ -1165,7 +1166,7 @@ func lookupLocalUser(ctx context.Context, db emailidentity.Querier, selectFrom, 
 	case emailidentity.None:
 		return fmt.Errorf("no user with email %q", email)
 	case emailidentity.Ambiguous:
-		return fmt.Errorf("more than one account has the address %q in different letter case; merge or rename them first", email)
+		return fmt.Errorf("more than one account matches %q. Run crewship admin list-users --local and enter the exact stored address, including letter case", email)
 	}
 	return nil
 }

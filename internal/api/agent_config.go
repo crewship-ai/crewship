@@ -2083,8 +2083,10 @@ func (h *InternalHandler) buildDefaultComposioEntryGated(r *http.Request, agentI
 	var encVal string
 	meta, err := scanCredDeliveryMeta(h.db.QueryRowContext(r.Context(),
 		`SELECT `+credDeliveryMetaColumns+`, c.encrypted_value FROM credentials c
-		 WHERE c.workspace_id = ? AND c.name = ? AND c.deleted_at IS NULL AND c.status = 'ACTIVE'`,
-		wsID, composioManagedKeyName), &encVal)
+		 WHERE c.workspace_id = ? AND c.id = (SELECT managed_credential_id FROM composio_settings
+        WHERE workspace_id=c.workspace_id AND default_user_id=? AND default_mcp_server_id=?)
+        AND c.deleted_at IS NULL AND c.status = 'ACTIVE'`,
+		wsID, userID, serverID), &encVal)
 	credID := meta.ID
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {

@@ -75,6 +75,9 @@ func TestRestoreReplaySuspendsComposioConnections(t *testing.T) {
 
 			fresh := openMigratedDBCov(t)
 			restore(fresh)
+			if tc.label == nil && countRows(t, fresh, `SELECT count(*) FROM credentials WHERE id='c_old' AND status='REVOKED' AND name='composio-managed-key [retired:c_old]'`) != 1 {
+				t.Error("restored server copy still reserves the managed credential name")
+			}
 			if got := state(fresh, "old"); got != "0/-/0" {
 				t.Errorf("restored into a new database: %s, want it off", got)
 			}

@@ -226,3 +226,33 @@ func revisionOf(t *testing.T, s *ScheduleStore, id string) string {
 	}
 	return review.Revision
 }
+
+func TestDraftReviewBindsExecutingAgents(t *testing.T) {
+	for _, changed := range []string{"target", "child", "grandchild", "wake"} {
+		t.Run(changed, func(t *testing.T) {
+			db := openStoreTestDB(t)
+			defer db.Close()
+			for _, slug := range []string{"target", "child", "grandchild", "wake"} {
+				seedPipeline(t, db, slug, slug)
+			}
+			mustExec(t, db, `UPDATE pipelines SET author_agent_id='original';
+ UPDATE pipelines SET definition_json='{"name":"target","steps":[{"id":"call","type":"call_pipeline","pipeline_slug":"child"}]}' WHERE id='target';
+ UPDATE pipelines SET definition_json='{"name":"child","steps":[{"id":"call","type":"call_pipeline","pipeline_slug":"grandchild"}]}' WHERE id='child'`)
+			store := NewScheduleStore(db)
+			draft, err := store.Save(t.Context(), SaveScheduleInput{WorkspaceID: "ws_test", Name: "Draft", TargetPipelineID: "target", WakePipelineID: "wake", CronExpr: "0 9 * * *", Timezone: "UTC", Activation: TriggerActivationDraft})
+			if err != nil {
+				t.Fatal(err)
+			}
+			review, err := store.ReviewDraft(t.Context(), draft.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = db.Exec(`UPDATE pipelines SET author_agent_id='replacement' WHERE id=?`, changed); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = store.ActivateValidated(t.Context(), draft.ID, review.Revision); !errors.Is(err, ErrDraftChanged) {
+				t.Fatalf("activation = %v, want ErrDraftChanged", err)
+			}
+		})
+	}
+}

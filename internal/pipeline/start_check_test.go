@@ -34,7 +34,7 @@ func TestOnlyABusyDatabaseIsWorthAnotherTry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	busy := NewRunStore(other).insertBeforeHooks(t.Context(), &RunRecord{ID: "r"}, func(*sql.Tx) error { return nil })
+	busy := NewRunStore(other).insertBeforeHooks(t.Context(), &RunRecord{ID: "r"}, &RunInput{}, func(*sql.Tx) error { return nil })
 	_, broken := holder.ExecContext(t.Context(), `SELECT * FROM missing`)
 	for name, c := range map[string]struct {
 		err             error

@@ -57,11 +57,8 @@ INSERT INTO cli_tokens(id,user_id,name,token_hash) VALUES('c1','linked','n','h1'
 func beforeAccountReviews(t *testing.T, seed string) *DB {
 	t.Helper()
 	t.Setenv("CREWSHIP_OWNER_EMAIL", "")
-	db, err := Open("file:" + t.TempDir() + "/crewship.db")
-	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
-	require.NoError(t, applyMigrationsUpTo(t.Context(), db.DB, setupLinkAccountsVersion-1, slog.New(slog.DiscardHandler)))
-	_, err = db.Exec(seed)
+	db := openBeforeMigration(t, setupLinkAccountsVersion)
+	_, err := db.Exec(seed)
 	require.NoError(t, err)
 	return db
 }

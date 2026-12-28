@@ -81,6 +81,9 @@ func NewRestoreReplayScope(workspaceIDs []string, versions []int) RestoreReplayS
 			scope.Inserted["workspace_artifact_creation_policy"] = nil
 		case 20261224145858:
 			scope.Inserted["agents"] = nil
+		case 20261228094048:
+			scope.Inserted["composio_settings"] = nil
+			scope.Inserted["credentials"] = nil
 		case composioOwnKeysVersion:
 			for _, table := range []string{"composio_settings", "credentials", "workspace_mcp_servers", "agent_mcp_bindings"} {
 				scope.Inserted[table] = nil
@@ -137,10 +140,37 @@ var restoreReplays = map[int]RestoreReplayFunc{
 	20261224080000: replayChatRunCreateCap,
 	20261224145858: replayCraftSkillForExistingAgents,
 	20261225021448: replayRoutineVersionApprovals,
+	20261228094048: replayComposioManagedCredential,
 
 	privateArtifactGroupChatsVersion: replayPrivateArtifactGroupChats,
 	composioOwnKeysVersion:           replayComposioOwnKeys,
 	invitationApprovalVersion:        replayWithdrawInvitations,
+}
+
+// Only link a restored settings row to a credential inserted by the same restore.
+func replayComposioManagedCredential(ctx context.Context, tx *sql.Tx, scope RestoreReplayScope) error {
+	if len(scope.Inserted["credentials"]) == 0 || len(scope.Inserted["composio_settings"]) == 0 {
+		return nil
+	}
+	workspaces, ok, err := workspaceScopeJSON(scope.WorkspaceIDs)
+	if !ok || err != nil {
+		return err
+	}
+	settings, err := json.Marshal(scope.Inserted["composio_settings"])
+	if err != nil {
+		return err
+	}
+	ids, err := json.Marshal(scope.Inserted["credentials"])
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE composio_settings SET managed_credential_id = (
+    SELECT c.id FROM credentials c JOIN credential_audit ca ON ca.credential_id = c.id
+    WHERE c.workspace_id = composio_settings.workspace_id AND ca.workspace_id = c.workspace_id
+      AND c.rowid IN (SELECT value FROM json_each(?3)) AND c.name = 'composio-managed-key' AND c.deleted_at IS NULL AND ca.event_type = 'COMPOSIO_COPY'
+)
+WHERE managed_credential_id IS NULL AND workspace_id IN (SELECT value FROM json_each(?1)) AND rowid IN (SELECT value FROM json_each(?2))`, workspaces, string(settings), string(ids))
+	return err
 }
 
 const invitationApprovalVersion = 20261227200000
@@ -149,8 +179,8 @@ const invitationApprovalVersion = 20261227200000
 // invitations from an older bundle: the people who ran the workspace were
 // handed their codes. Invitations the target had stay open.
 func replayWithdrawInvitations(ctx context.Context, tx *sql.Tx, scope RestoreReplayScope) error {
-	return scope.runInserted(ctx, tx, "workspace_invitations", `UPDATE workspace_invitations SET token = 'revoked:upgrade:' || id
-		WHERE accepted_at IS NULL AND token NOT LIKE 'revoked:%'
+	return scope.runInserted(ctx, tx, "workspace_invitations", `UPDATE workspace_invitations SET token = CASE WHEN token LIKE 'revoked:%' THEN token ELSE 'revoked:upgrade:' || id END, expires_at='1970-01-01T00:00:00Z'
+		WHERE accepted_at IS NULL
 		  AND workspace_id IN (SELECT value FROM json_each(?1)) AND rowid IN (SELECT value FROM json_each(?2))`)
 }
 

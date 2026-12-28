@@ -26,20 +26,19 @@ func TestInvitationApprovalReplayReachesOnlyRestoredRows(t *testing.T) {
 	require.NoError(t, tx.Commit())
 	for id, want := range map[string]string{"own": "t1", "restored": "revoked:upgrade:restored", "joined": "t3"} {
 		var token string
-		require.NoError(t, db.QueryRow(`SELECT token FROM workspace_invitations WHERE id=?`, id).Scan(&token))
+		var expired bool
+		require.NoError(t, db.QueryRow(`SELECT token, julianday(expires_at)<=julianday('now') FROM workspace_invitations WHERE id=?`, id).Scan(&token, &expired))
 		require.Equal(t, want, token, id)
+		require.Equal(t, id == "restored", expired, id)
 	}
 }
 
 // The upgrade ends every link and code handed out before it. Accepted
 // invitations and password resets are not among them.
 func TestInvitationApprovalUpgradeEndsUnusedLinks(t *testing.T) {
-	db, err := Open("file:" + t.TempDir() + "/crewship.db")
-	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
+	db := openBeforeMigration(t, invitationApprovalVersion)
 	quiet := slog.New(slog.DiscardHandler)
-	require.NoError(t, applyMigrationsUpTo(t.Context(), db.DB, invitationApprovalVersion-1, quiet))
-	_, err = db.Exec(`INSERT INTO users(id,email) VALUES('u','u@example.test');
+	_, err := db.Exec(`INSERT INTO users(id,email) VALUES('u','u@example.test');
 		INSERT INTO workspaces(id,name,slug) VALUES('w','W','w');
 		INSERT INTO workspace_invitations(id,workspace_id,email,role,invited_by,token,expires_at,accepted_at) VALUES
 		 ('open','w','b@example.test','MEMBER','u','t2','2099-01-01T00:00:00Z',NULL),
@@ -52,8 +51,10 @@ func TestInvitationApprovalUpgradeEndsUnusedLinks(t *testing.T) {
 		require.NoError(t, Migrate(t.Context(), db.DB, quiet))
 		for id, want := range map[string]string{"open": "revoked:upgrade:open", "joined": "t3", "ended": "revoked:before"} {
 			var token string
-			require.NoError(t, db.QueryRow(`SELECT token FROM workspace_invitations WHERE id=?`, id).Scan(&token))
+			var expired bool
+			require.NoError(t, db.QueryRow(`SELECT token, julianday(expires_at)<=julianday('now') FROM workspace_invitations WHERE id=?`, id).Scan(&token, &expired))
 			require.Equal(t, want, token, id)
+			require.Equal(t, id != "joined", expired, id)
 		}
 		var left string
 		require.NoError(t, db.QueryRow(`SELECT group_concat(token) FROM verification_tokens`).Scan(&left))

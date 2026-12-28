@@ -380,3 +380,70 @@ func TestRemovePlainFileStaysUnderCrewRoot(t *testing.T) {
 		t.Fatalf("staged file still present: %v", err)
 	}
 }
+
+func TestReadPlainFileWithRelativeDataDirectory(t *testing.T) {
+	base := t.TempDir()
+	work := filepath.Join(base, "server")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(work)
+	dir := filepath.Join("..", "data", "crews", "one", "shared", ".memory")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const name = "topic.md"
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("remember"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemovePlainFile(dir, name); err == nil {
+		t.Fatal("allowed deletion through a parent component")
+	}
+	data, err := ReadPlainFile(path)
+	if err != nil || string(data) != "remember" {
+		t.Fatalf("read from relative data directory failed: %v", err)
+	}
+	entries, err := readPlainDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != name {
+		t.Fatalf("listing relative data directory failed: %v", err)
+	}
+}
+
+func TestRelativeDataDirectoryMemoryChanges(t *testing.T) {
+	work := filepath.Join(t.TempDir(), "server")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(work)
+	crew := filepath.Join("..", "data", "crews", "one")
+	if err := os.MkdirAll(crew, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := PersonaPaths{AgentDir: filepath.Join(crew, "agents", "alice", ".memory")}
+	if err := WritePersona(p, PersonaAgent, "Be concise."); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LoadPersona(p); err != nil || got.Content != "Be concise." {
+		t.Fatalf("read written persona: %v", err)
+	}
+	if err := ResetPersona(p, PersonaAgent); err != nil {
+		t.Errorf("reset persona: %v", err)
+	}
+	models := UserModelPaths{SharedDir: filepath.Join(crew, "shared", ".memory")}
+	if err := WriteUserModel(models, "user", "workspace", "Prefers short replies."); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteUserModel(models, "user", "workspace"); err != nil {
+		t.Errorf("erase user model: %v", err)
+	}
+	model := models.ModelPath(UserSlug("user", "workspace"))
+	for _, path := range []string{p.AgentPath(), model, model + lockSuffix} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("%s was not removed: %v", path, err)
+		}
+	}
+	if _, _, err := Quarantine(p.AgentDir, "AGENT.md", "flagged content", &ScanHit{}); err != nil {
+		t.Errorf("quarantine: %v", err)
+	}
+}

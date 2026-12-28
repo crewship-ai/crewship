@@ -99,6 +99,7 @@ describe("<RoutineTriggersTab>", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }))
     const dialog = await screen.findByTestId("confirm-dialog")
     expect(confirm).not.toHaveBeenCalled()
+    expect(dialog).toHaveTextContent("Runs already queued may still start. Runs in progress will continue.")
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete schedule" }))
     await waitFor(() => expect(h.remove).toHaveBeenCalledWith("s1"))
   })

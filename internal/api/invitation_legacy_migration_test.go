@@ -72,7 +72,7 @@ func TestInvitationLegacyInvalidationAndReplacement(t *testing.T) {
 			if rr := accept("tok-legacy-pending"); rr.Code != 404 {
 				t.Fatalf("old proof status%d want404", rr.Code)
 			}
-			if rr := accept("revoked:legacy:legacy-pending"); rr.Code != 404 {
+			if rr := accept("revoked:legacy:legacy-pending"); rr.Code != 400 {
 				t.Fatalf("migration marker accepted: %d", rr.Code)
 			}
 			path := "/api/v1/workspaces/" + ws + "/invitations"

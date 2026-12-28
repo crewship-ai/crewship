@@ -150,6 +150,15 @@ func TestRestoreSnapshotSwitchesOffChangedSchedules(t *testing.T) {
 	version := func(hash string) string {
 		return `INSERT INTO pipeline_versions(id,pipeline_id,version,definition_json,definition_hash,author_type,author_id) VALUES('v7','p1',7,'{}','` + hash + `','user','u1');UPDATE pipeline_schedules SET target_pipeline_version=7;`
 	}
+	// Seed the three schedule kinds once, before changing individual columns.
+	copies := make(map[string]func(*testing.T) (string, string))
+	for _, k := range []kind{routine, agents, issues} {
+		dbPath, snapshot := copyFixture(t, original, originalSnapshot)
+		for _, path := range []string{dbPath, snapshot} {
+			execAt(t, path, `PRAGMA foreign_keys=OFF;`+k.seed)
+		}
+		copies[k.table] = func(t *testing.T) (string, string) { return copyFixture(t, dbPath, snapshot) }
+	}
 	seen := map[string]bool{}
 	for _, tc := range []struct {
 		kind
@@ -185,13 +194,12 @@ func TestRestoreSnapshotSwitchesOffChangedSchedules(t *testing.T) {
 	} {
 		t.Run(tc.table+"/"+tc.column, func(t *testing.T) {
 			seen[tc.table+"."+tc.column] = true
-			dbPath, snapshot := copyFixture(t, original, originalSnapshot)
+			dbPath, snapshot := copies[tc.table](t)
 			change := tc.value
 			if !strings.HasPrefix(change, "UPDATE") {
 				change = `UPDATE ` + tc.table + ` SET ` + tc.column + `=` + tc.value
 			}
-			execAt(t, dbPath, `PRAGMA foreign_keys=OFF;`+tc.seed+change)
-			execAt(t, snapshot, `PRAGMA foreign_keys=OFF;`+tc.seed)
+			execAt(t, dbPath, `PRAGMA foreign_keys=OFF;`+change)
 			access, err := CompareSnapshotAccess(dbPath, snapshot)
 			require.NoError(t, err)
 			require.Empty(t, access.Returns)

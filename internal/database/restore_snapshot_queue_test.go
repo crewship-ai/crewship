@@ -155,6 +155,7 @@ func TestRestoreSnapshotOfRC5EndsQueuedWork(t *testing.T) {
 // The same row can wait today for another reason than in the snapshot. Bringing
 // the older wait back would forget the attempts and the delay since then.
 func TestRestoreSnapshotEndsAWaitThatChanged(t *testing.T) {
+	copies := seededAccessCopies(t, queueSeed())
 	const (
 		item   = `SELECT state FROM work_items WHERE id='hook-waits'`
 		task   = `SELECT state FROM work_items WHERE id='as-waits'`
@@ -197,9 +198,10 @@ func TestRestoreSnapshotEndsAWaitThatChanged(t *testing.T) {
 		"notification of another state": {"", note(`status='failed'`), notice, "failed 5"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dbPath, snapshot := accessFixture(t)
-			for _, path := range []string{dbPath, snapshot} {
-				execAt(t, path, queueSeed()+tc.both)
+			dbPath, snapshot := copies(t)
+			if tc.both != "" {
+				execAt(t, dbPath, tc.both)
+				execAt(t, snapshot, tc.both)
 			}
 			if tc.today != "" {
 				execAt(t, dbPath, tc.today)

@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
@@ -14,16 +13,13 @@ import (
 // text stays with owners, admins and managers, also after somebody starts the
 // old issue again. New work on it is open.
 func TestUpgradeKeepsFinishedWorkFromMembers(t *testing.T) {
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "upgrade.db"))
+	db, err := sql.Open("sqlite", "file:"+beforeMigrationPath(t, 20261013174958))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := applyMigrationsUpTo(t.Context(), db, 20261013174958-1, logger); err != nil {
-		t.Fatal(err)
-	}
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, err := db.ExecContext(t.Context(), q, args...); err != nil {

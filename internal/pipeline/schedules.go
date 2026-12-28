@@ -33,6 +33,7 @@ import (
 // version pins production schedules so an agent edit can't
 // accidentally change what the 8 AM run does.
 type Schedule struct {
+	authors               cronOrigin
 	CreateReplayed        bool   `json:"-"` // Set only on a matching create receipt, never stored.
 	ChatOriginID          string `json:"-"` // Server-owned inherited chat authority; never authored metadata.
 	ID                    string
@@ -1638,6 +1639,7 @@ func (s *PipelineScheduler) fireSingleOccurrence(ctx context.Context, sched *Sch
 		// so its steps may be judged by the schedule's creator. A queued
 		// (capacity-blocked) occurrence dispatched later does not carry it.
 		ArtifactScheduleID: sched.ID,
+		cronOrigin:         sched.authors,
 		// The occurrence itself, persisted on the run as due_at so the
 		// punctuality of this fire (started_at - due_at) is a fact the
 		// schema holds, not one that has to be inferred from the schedule
@@ -2212,7 +2214,11 @@ SELECT id, workspace_id, name, target_pipeline_id, target_pipeline_version,
        COALESCE(activation, ''),
        created_at, updated_at, deleted_at, COALESCE(chat_origin_id,''),
        COALESCE(creator_kind,''), COALESCE(creator_user_id,''), COALESCE(creator_set_at,''), COALESCE(creator_member_id,''),
-       COALESCE(creator_setup_sha256,'')
+       COALESCE(creator_setup_sha256,''),
+       (SELECT founder_user_id FROM trigger_authors WHERE kind='routine_schedule'
+          AND trigger_id=pipeline_schedules.id AND workspace_id=pipeline_schedules.workspace_id),
+       (SELECT editor_user_id FROM trigger_authors WHERE kind='routine_schedule'
+          AND trigger_id=pipeline_schedules.id AND workspace_id=pipeline_schedules.workspace_id)
 FROM pipeline_schedules`
 
 func scanSchedule(rs rowScanner) (*Schedule, error) {
@@ -2244,11 +2250,12 @@ func scanSchedule(rs rowScanner) (*Schedule, error) {
 		&s.Activation,
 		&createdAt, &updatedAt, &deletedAt, &s.ChatOriginID,
 		&s.CreatorKind, &s.CreatorUserID, &s.CreatorSetAt, &s.CreatorMemberID,
-		&s.CreatorSetup,
+		&s.CreatorSetup, &s.authors.founder, &s.authors.editor,
 	)
 	if err != nil {
 		return nil, err
 	}
+	s.authors.target, s.authors.inputs, s.authors.version = s.TargetPipelineID, s.InputsJSON, targetVersion
 	s.Enabled = enabled != 0
 	s.WakeFailClosed = wakeFailClsd != 0
 	if targetVersion.Valid {
@@ -2339,15 +2346,26 @@ WHERE workspace_id=? AND triggered_via=? AND triggered_by_id=?
 			skipReason = ScheduleSkipCapacity
 			missedCount++ // The current occurrence, in addition to catch-up misses.
 		} else {
+			pin := sched.TargetPipelineVersion
+			authors := sched.authors
+			if pin == nil {
+				pin, err = authors.schedulePin(ctx, tx, sched.WorkspaceID, sched.ID, target.ID)
+				if err != nil {
+					return err
+				}
+			}
 			expires := now.Add(time.Hour)
 			_, _, err = pending.Enqueue(ctx, PendingRun{
 				ID: pendingID, WorkspaceID: sched.WorkspaceID, PipelineID: target.ID, PipelineSlug: target.Slug,
 				RunID: NewRunID(), IdempotencyKey: in.IdempotencyKey, DueAt: in.DueAt, ReasonCode: "routine_capacity",
 				InputsJSON: sched.InputsJSON, FireAt: now, ExpiresAt: &expires,
-				PinnedVersion: sched.TargetPipelineVersion, ChatOriginID: sched.ChatOriginID,
+				PinnedVersion: pin, ChatOriginID: sched.ChatOriginID,
 				TriggeredVia: TriggeredViaSchedule, TriggeredByID: sched.ID,
 			})
 			if err != nil {
+				return err
+			}
+			if err := authors.record(ctx, tx, "pending", pendingID, sched.WorkspaceID, sched.ID); err != nil {
 				return err
 			}
 		}
@@ -2374,4 +2392,29 @@ WHERE workspace_id=? AND id=? AND deleted_at IS NULL`, now, status, skipReason, 
 	}
 	NotifyPendingRuns(s.store.db)
 	return nil
+}
+
+// Read the pin and the definition in one snapshot. A strict save can pin a
+// schedule after the tick listed it, or a waiting occurrence after its claim.
+func (s *Store) loadRunSelection(ctx context.Context, in *RunInput) (*Pipeline, error) {
+	// Run now carries the host schedule marker without a cron due time.
+	if in.resume || in.PinnedVersion != nil || in.TriggeredVia != TriggeredViaSchedule || (in.DueAt == nil && in.ArtifactScheduleID == "" && in.cronOrigin.pendingID == "") {
+		return s.loadGenericSelected(ctx, in.PipelineID, in.WorkspaceID, in.PinnedVersion)
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, NewStartCheckFailed(err)
+	}
+	defer tx.Rollback()
+	if in.cronOrigin.pendingID != "" {
+		err = tx.QueryRowContext(ctx, `SELECT pinned_version FROM pending_runs
+			WHERE workspace_id=? AND id=? AND pipeline_id=? AND triggered_via='schedule' AND triggered_by_id=?`,
+			in.WorkspaceID, in.cronOrigin.pendingID, in.PipelineID, in.TriggeredByID).Scan(&in.PinnedVersion)
+	} else {
+		in.PinnedVersion, err = in.cronOrigin.schedulePin(ctx, tx, in.WorkspaceID, in.TriggeredByID, in.PipelineID)
+	}
+	if err != nil {
+		return nil, NewStartCheckFailed(err)
+	}
+	return loadGenericSelected(ctx, tx, in.PipelineID, in.WorkspaceID, in.PinnedVersion)
 }

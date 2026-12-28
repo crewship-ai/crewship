@@ -59,7 +59,7 @@ func (h *AuthHandler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	if !request.ConfirmAccountRestriction {
 		var guest bool
-		err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id AND w.deleted_at IS NULL WHERE (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?)) AND LOWER(i.email)=LOWER(?) AND i.access_mode='restricted' AND i.accepted_at IS NULL AND julianday(i.expires_at)>julianday('now'))`, proof, legacy, email).Scan(&guest)
+		err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id AND w.deleted_at IS NULL WHERE i.token NOT LIKE 'revoked:%' AND (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?)) AND LOWER(i.email)=LOWER(?) AND i.access_mode='restricted' AND i.accepted_at IS NULL AND julianday(i.expires_at)>julianday('now'))`, proof, legacy, email).Scan(&guest)
 		if err != nil {
 			replyInternalError(w, h.logger, "check Guest invitation", err)
 			return
@@ -85,7 +85,7 @@ func (h *AuthHandler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 		FROM workspace_invitations i
 		JOIN workspaces w ON w.id=i.workspace_id AND w.deleted_at IS NULL
 		JOIN workspace_members m ON m.workspace_id=i.workspace_id AND m.user_id=?
-		WHERE (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?))
+		WHERE i.token NOT LIKE 'revoked:%' AND (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?))
 		AND LOWER(i.email)=LOWER(?) AND i.accepted_at IS NOT NULL
 		AND julianday(i.expires_at)>julianday('now')`,
 		user.ID, proof, legacy, email).Scan(&workspaceID)

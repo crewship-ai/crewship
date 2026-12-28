@@ -169,6 +169,7 @@ func TestRestoreSnapshotKeepsAChatPrivateWithoutItsConsents(t *testing.T) {
 
 func TestRestoreSnapshotJoinsHolds(t *testing.T) {
 	const quiet = `UPDATE agents SET webhook_secret=NULL; UPDATE pipeline_webhooks SET enabled=0`
+	copies := seededAccessCopies(t, quiet)
 	hold := func(keys ...string) string {
 		var b strings.Builder
 		for _, key := range keys {
@@ -192,9 +193,8 @@ func TestRestoreSnapshotJoinsHolds(t *testing.T) {
 		{name: "a webhook", both: `UPDATE pipeline_webhooks SET enabled=1`, want: "webhooks"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dbPath, snapshot := accessFixture(t)
+			dbPath, snapshot := copies(t)
 			for _, path := range []string{dbPath, snapshot} {
-				execAt(t, path, quiet)
 				if tc.both != "" {
 					execAt(t, path, tc.both)
 				}

@@ -62,6 +62,7 @@ func workingTokens(t *testing.T, path string) []string {
 }
 
 func TestRestoreSnapshotKeepsOnlyUnchangedCLITokens(t *testing.T) {
+	original, originalSnapshot := tokenRestoreFixture(t, "")
 	for _, tc := range []struct {
 		name, change string
 		want         []string
@@ -84,7 +85,14 @@ func TestRestoreSnapshotKeepsOnlyUnchangedCLITokens(t *testing.T) {
 		{"new token", `INSERT INTO cli_tokens(id,user_id,name,token_hash) VALUES('new','u1','n','h5')`, []string{"admin", "plain", "scoped"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dbPath, snapshot := tokenRestoreFixture(t, tc.change)
+			dbPath, snapshot := copyFixture(t, original, originalSnapshot)
+			if tc.change != "" {
+				db, err := Open(dbPath)
+				require.NoError(t, err)
+				_, err = db.Exec(tc.change)
+				require.NoError(t, db.Close())
+				require.NoError(t, err)
+			}
 			require.NoError(t, swapOnly(dbPath, snapshot))
 			require.Equal(t, tc.want, workingTokens(t, dbPath))
 			restored, err := sql.Open("sqlite", dbPath)
@@ -140,6 +148,7 @@ func TestRestoreSnapshotReadsRevocationFromTheWAL(t *testing.T) {
 }
 
 func TestRestoreSnapshotKeepsNoCLITokenItCannotProve(t *testing.T) {
+	original, originalSnapshot := tokenRestoreFixture(t, "")
 	for _, tc := range []struct {
 		name   string
 		damage func(t *testing.T, path string)
@@ -169,7 +178,7 @@ func TestRestoreSnapshotKeepsNoCLITokenItCannotProve(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dbPath, snapshot := tokenRestoreFixture(t, "")
+			dbPath, snapshot := copyFixture(t, original, originalSnapshot)
 			tc.damage(t, dbPath)
 			require.NoError(t, swapOnly(dbPath, snapshot))
 			require.Empty(t, workingTokens(t, dbPath))

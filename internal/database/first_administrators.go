@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/emailidentity"
 )
 
 // The first instance administrators are chosen once: while nobody is named, the
@@ -130,7 +132,13 @@ func settleFirstAdministrators(ctx context.Context, tx *sql.Tx, suspend map[stri
 	return err
 }
 
-// configuredOwner is CREWSHIP_OWNER_EMAIL as this process has it.
-func configuredOwner() string {
-	return strings.ToLower(strings.TrimSpace(os.Getenv("CREWSHIP_OWNER_EMAIL")))
+// ConfiguredInstanceOwner resolves one account using the server's address rule.
+// Even an unmatched or ambiguous address disables the workspace owner fallback.
+func ConfiguredInstanceOwner(ctx context.Context, q emailidentity.Querier) (id string, configured bool, err error) {
+	address := strings.TrimSpace(os.Getenv("CREWSHIP_OWNER_EMAIL"))
+	if address == "" {
+		return "", false, nil
+	}
+	id, _, err = emailidentity.LookupID(ctx, q, address)
+	return id, true, err
 }

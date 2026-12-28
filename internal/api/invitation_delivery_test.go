@@ -354,3 +354,36 @@ func TestInvitation_ListHoldsOnlyTheCallersOwn(t *testing.T) {
 		t.Errorf("suspended: %d %s", rr.Code, rr.Body)
 	}
 }
+
+func TestRevokedInvitationCannotBeRedeemed(t *testing.T) {
+	h, admin, _ := provisionRig(t)
+	owner, ws := secondWorkspace(t, h)
+	execOrFatal(t, h.db, `INSERT INTO users(id,email) VALUES('invited','invited@example.com')`)
+	const marker = "revoked:upgrade:old"
+	execOrFatal(t, h.db, `INSERT INTO workspace_invitations(id, workspace_id, email, role, invited_by, token, expires_at, approved_at)
+		VALUES('old',?,'invited@example.com','MEMBER',?,?,'2099-01-01T00:00:00Z','2026-01-01')`, ws, owner, marker)
+	if validInvitationProof(marker) || validInvitationProof("REVOKED:old") {
+		t.Error("accepted a revocation marker as proof")
+	}
+	if rr, _ := approveInvitation(t, h, admin, "old", `{"workspace_id":"`+ws+`","email":"invited@example.com","role":"MEMBER"}`); rr.Code != http.StatusConflict {
+		t.Fatalf("approve returned %d", rr.Code)
+	}
+	for _, body := range []string{`{"invitation_id":"old"}`, `{"token":"` + marker + `"}`} {
+		if rr := acceptInvitationAs(t, h, "invited", body); rr.Code != http.StatusBadRequest && rr.Code != http.StatusNotFound {
+			t.Errorf("accept returned %d", rr.Code)
+		}
+	}
+	tx, err := h.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	n, err := redeemInvitations(t.Context(), tx, "invited", "invited@example.com", marker, marker, "2026-01-01")
+	if err != nil || n != 0 {
+		t.Fatalf("revoked row matched: %d, %v", n, err)
+	}
+	var members int
+	if err := tx.QueryRow("SELECT count(*) FROM workspace_members WHERE user_id='invited'").Scan(&members); err != nil || members != 0 {
+		t.Fatalf("memberships: %d, %v", members, err)
+	}
+}

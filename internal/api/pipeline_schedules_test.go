@@ -815,3 +815,38 @@ func TestScheduleNowRetryAfterRetarget(t *testing.T) {
 	}
 	checkRuns("target_b", 1)
 }
+
+func TestRunScheduleAuthorsAtAdmission(t *testing.T) {
+	for _, edited := range []bool{false, true} {
+		h, db, user, ws := scheduleHandlerRig(t)
+		h.SetRunner(&markerRunner{})
+		h.SetRunStore(pipeline.NewRunStore(db))
+		p := seedRoutineForPreset(t, h, ws, "run-now", plainRecipe)
+		sched, err := h.schedules.Save(t.Context(), pipeline.SaveScheduleInput{WorkspaceID: ws, Name: "Run now", TargetPipelineID: p.ID, CronExpr: "0 9 * * *", Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, db, `INSERT OR REPLACE INTO trigger_authors(kind,trigger_id,workspace_id,founder_user_id,editor_user_id,updated_at)
+ VALUES('routine_schedule',?,?,?,?, 'now')`, sched.ID, ws, user, user)
+		if edited {
+			// Simulate an edit after the handler has loaded the schedule.
+			mustExec(t, db, `CREATE TRIGGER edit_before_run BEFORE INSERT ON pipeline_runs BEGIN
+ UPDATE pipeline_schedules SET inputs_json='{"changed":true}' WHERE id=NEW.triggered_by_id;
+ END`)
+		}
+		req := withWorkspaceUser(httptest.NewRequest("POST", "/schedule/run", nil), user, ws, "OWNER")
+		req.SetPathValue("scheduleId", sched.ID)
+		rr := httptest.NewRecorder()
+		h.RunSchedule(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("RunSchedule returned %d", rr.Code)
+		}
+		var founder, editor sql.NullString
+		if err := db.QueryRow(`SELECT founder_user_id,editor_user_id FROM run_trigger_authors WHERE run_kind='routine' AND trigger_id=?`, sched.ID).Scan(&founder, &editor); err != nil {
+			t.Fatal(err)
+		}
+		if edited && (founder.Valid || editor.Valid) || !edited && (founder.String != user || editor.String != user) {
+			t.Errorf("wrong Run now authors (edited=%t)", edited)
+		}
+	}
+}

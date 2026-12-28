@@ -26,6 +26,7 @@ import {
   CommandList,
 } from "@/components/ui/command"
 import { cn } from "@/lib/utils"
+import { expectedApps } from "../tools-model"
 import { apiFetch } from "@/lib/api-fetch"
 import {
   ToolkitIcon,
@@ -100,6 +101,8 @@ export function AccessEditor({
   const [addOpen, setAddOpen] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [err, setErr] = React.useState<string | null>(null)
+  const [original, setOriginal] = React.useState<AgentBinding[]>([])
+  const [reload, setReload] = React.useState(0)
   const scopeGeneration = React.useRef(0)
   const { confirmAgentTools } = useConfirmAgentReach()
 
@@ -110,7 +113,7 @@ export function AccessEditor({
     setLoading(true)
     setLoadErr(null)
     setBusy(false)
-    setErr(null)
+    if (!reload) setErr(null)
     ;(async () => {
       try {
         const [invR, bindR] = await Promise.all([
@@ -132,6 +135,7 @@ export function AccessEditor({
           }),
         )
 
+        setOriginal(bindings)
         setInventory(inv)
         const firstUser = bindings[0]?.user_id || inv.users[0]?.user_id || ""
         setUserId(firstUser)
@@ -153,7 +157,7 @@ export function AccessEditor({
       alive = false
       scopeGeneration.current += 1
     }
-  }, [workspaceId, agentId])
+  }, [workspaceId, agentId, reload])
 
   const users = React.useMemo(
     () => (inventory?.users ?? []).map((u) => u.user_id),
@@ -212,6 +216,7 @@ export function AccessEditor({
     try {
       const payload = {
         user_id: uid,
+        expected: expectedApps(original),
         apps: apps
           .filter((a) => a.mode !== "off")
           .map((a) => ({
@@ -220,17 +225,20 @@ export function AccessEditor({
             ...(a.mode === "custom" && a.tools ? { tools: Array.from(a.tools) } : {}),
           })),
       }
-      // No app left is a removal of all of them, not a grant with an empty list.
+      // An explicit empty list removes all apps and still checks the original grants.
       const none = payload.apps.length === 0
       const r = await apiFetch(
         agentBindingURL(workspaceId, agentId),
-        none
-          ? { method: "DELETE" }
-          : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) },
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) },
       )
       if (!r.ok) {
         const body = await r.json().catch(() => null)
-        throw new Error(body?.detail || `Failed (${r.status})`)
+        if (r.status === 409 && generation === scopeGeneration.current) {
+          setErr(body?.error || body?.detail || "Access changed elsewhere. Review the current access before saving again.")
+          setReload((n) => n + 1)
+          return
+        }
+        throw new Error(body?.detail || body?.error || `Failed (${r.status})`)
       }
       // Before the guard below: the change holds even when this editor has moved on,
       // and is kept only for the person who made it.

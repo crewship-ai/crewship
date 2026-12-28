@@ -11,6 +11,7 @@ import (
 const backupPlanSeed = `INSERT INTO backup_plans(id,name,preset,scope,cadence,next_run_at) VALUES('b1','Nightly','complete','instance','daily','2026-12-01T03:00:00Z');`
 
 func TestRestoreSnapshotSwitchesOffChangedBackupPlans(t *testing.T) {
+	copies := seededAccessCopies(t, backupPlanSeed)
 	const changed = "Nightly: its time, content, destination or what it keeps changed since the snapshot"
 	for _, tc := range []struct{ name, live, old, want, row string }{
 		{"unchanged", ``, ``, "", "1 2026-12-01T03:00:00Z"},
@@ -41,9 +42,13 @@ func TestRestoreSnapshotSwitchesOffChangedBackupPlans(t *testing.T) {
 		{"off in the snapshot", ``, `UPDATE backup_plans SET enabled=0`, "", "0 2026-12-01T03:00:00Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dbPath, snapshot := accessFixture(t)
-			execAt(t, dbPath, backupPlanSeed+tc.live)
-			execAt(t, snapshot, backupPlanSeed+tc.old)
+			dbPath, snapshot := copies(t)
+			if tc.live != "" {
+				execAt(t, dbPath, tc.live)
+			}
+			if tc.old != "" {
+				execAt(t, snapshot, tc.old)
+			}
 			access, err := CompareSnapshotAccess(dbPath, snapshot)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, strings.Join(access.Work.Backups, ";"))
@@ -56,9 +61,9 @@ func TestRestoreSnapshotSwitchesOffChangedBackupPlans(t *testing.T) {
 			require.Contains(t, string(record), tc.want)
 		})
 	}
-	dbPath, snapshot := accessFixture(t)
-	execAt(t, dbPath, backupPlanSeed+`UPDATE backup_plans SET enabled=0`)
-	execAt(t, snapshot, backupPlanSeed+`CREATE TRIGGER again AFTER UPDATE OF enabled ON backup_plans WHEN NEW.enabled=0 BEGIN UPDATE backup_plans SET enabled=1 WHERE id=NEW.id; END`)
+	dbPath, snapshot := copies(t)
+	execAt(t, dbPath, `UPDATE backup_plans SET enabled=0`)
+	execAt(t, snapshot, `CREATE TRIGGER again AFTER UPDATE OF enabled ON backup_plans WHEN NEW.enabled=0 BEGIN UPDATE backup_plans SET enabled=1 WHERE id=NEW.id; END`)
 	_, err := RestoreSnapshotReport(dbPath, snapshot)
 	require.ErrorContains(t, err, "would still run")
 	require.Equal(t, "0", column(t, dbPath, `SELECT enabled FROM backup_plans`))

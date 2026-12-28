@@ -74,32 +74,33 @@ export function agentsByCrew(agents: AgentLite[]): { crew: string; agents: Agent
   return [...m.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([crew, list]) => ({ crew, agents: list }))
 }
 
+// Compare the entire original list, including disabled apps and custom
+// grants whose tools are known only to Composio.
+export function expectedApps(bindings: AgentBinding[]) {
+  return bindings.map(({ toolkit, mode, user_id, tools_hash, suspended }) => ({
+    toolkit, mode, user_id, tools_hash: tools_hash ?? "", suspended: !!suspended,
+  }))
+}
+
 export interface BindPayload {
   user_id: string
   apps: { toolkit: string; mode: BindingMode; tools?: string[] }[]
+  expected: ReturnType<typeof expectedApps>
 }
-
-export type AccessChange = { kind: "unbind"; toolkit: string } | { kind: "bind"; payload: BindPayload }
 
 // The server keeps a custom list that is left out, and refuses an empty one.
 const knownTools = (b?: AgentBinding) => (b?.tools?.length ? { tools: b.tools } : {})
 
-/**
- * What to send for one agent × one app. Off removes just that app
- * (DELETE …/bind?toolkit=) — a bind with an empty app list would grant every
- * connected app. Otherwise the agent's whole app list is posted with this app
- * changed; a custom grant keeps its tool list. Null when the agent acts as
- * another Composio user than this account's — that is changed on the agent.
- */
-export function accessChange(current: AgentBinding[], toolkit: string, level: AccessLevel, accountUser: string): AccessChange | null {
-  if (level === "off") return { kind: "unbind", toolkit }
-  const others = current.filter((b) => b.toolkit !== toolkit)
+/** An explicit empty apps array removes the last grant with the same conflict check. */
+export function accessChange(original: AgentBinding[], toolkit: string, level: AccessLevel, accountUser: string): BindPayload | null {
+  const current = original.filter((b) => !b.suspended)
   const user = current[0]?.user_id ?? accountUser
-  if (user !== accountUser) return null
+  if (level !== "off" && user !== accountUser) return null
+  const apps = current.filter((b) => b.toolkit !== toolkit)
+    .map((b) => ({ toolkit: b.toolkit, mode: b.mode, ...(b.mode === "custom" ? knownTools(b) : {}) }))
   const existing = current.find((b) => b.toolkit === toolkit)
-  const apps = others.map((b) => ({ toolkit: b.toolkit, mode: b.mode, ...(b.mode === "custom" ? knownTools(b) : {}) }))
-  apps.push({ toolkit, mode: level, ...(level === "custom" ? knownTools(existing) : {}) })
-  return { kind: "bind", payload: { user_id: user, apps } }
+  if (level !== "off") apps.push({ toolkit, mode: level, ...(level === "custom" ? knownTools(existing) : {}) })
+  return { user_id: user, apps, expected: expectedApps(original) }
 }
 
 /** Shorter queries would ask every connected app for half its tools. */

@@ -84,6 +84,7 @@ export interface ComposioStatus {
   /** Agents + their bindings, so a detail can answer "who can act through it". */
   agents: AgentLite[]
   bindings: AgentBindingsMap
+  originalBindings?: AgentBindingsMap
   /** The catalog page for the current search, and Composio's total. */
   catalog?: ToolkitInfo[]
   catalogLoading?: boolean
@@ -263,7 +264,10 @@ export function ComposioIntegrations({
 
   // ── Agents + their Composio bindings (agent-access + MCP + KPI) ──
   const [agents, setAgents] = React.useState<AgentLite[]>([])
-  const [bindings, setBindings] = React.useState<AgentBindingsMap>({})
+  const [originalBindings, setBindings] = React.useState<AgentBindingsMap>({})
+  const bindings = React.useMemo(() => Object.fromEntries(
+    Object.entries(originalBindings).map(([id, apps]) => [id, apps.filter((app) => !app.suspended)]),
+  ) as AgentBindingsMap, [originalBindings])
   const [agentsLoading, setAgentsLoading] = React.useState(true)
 
   const loadAgents = React.useCallback(async (wid: string) => {
@@ -287,8 +291,7 @@ export function ComposioIntegrations({
             )
             if (!br.ok) return [a.id, []]
             const bj = (await br.json()) as { bindings?: AgentBindingsMap[string] }
-            // A switched-off app counts as not given.
-            return [a.id, (bj.bindings ?? []).filter((b) => !b.suspended)]
+            return [a.id, bj.bindings ?? []]
           } catch {
             return [a.id, []]
           }
@@ -480,6 +483,7 @@ export function ComposioIntegrations({
       accounts: allAccounts,
       agents,
       bindings,
+      originalBindings,
       catalog: toolkits,
       catalogLoading: tkLoading,
       error,
@@ -500,6 +504,7 @@ export function ComposioIntegrations({
     agentsBound,
     agents,
     bindings,
+    originalBindings,
     allAccounts,
     endpointCount,
     toolkitCounts,
@@ -822,6 +827,11 @@ function ApiKeyModal({
             className="w-full rounded-lg border border-foreground/10 bg-background px-3 py-2 text-sm focus:border-primary/50 focus:outline-none"
           />
         </div>
+        {current?.source === "workspace" && (
+          <p className="text-xs text-muted-foreground">
+            Replacing the key disconnects all agent apps and the default connector. Connect them again after saving.
+          </p>
+        )}
         {current?.suspended_key && (
           <p className="text-xs text-muted-foreground">
             A key from before the upgrade is still stored here. It is not used, because it may be a copy of a key
@@ -849,8 +859,8 @@ function ApiKeyModal({
         onOpenChange={setConfirmRemove}
         title="Remove the Composio key?"
         consequences={[
-          { tone: "lost", text: "Connected apps stop working for every agent" },
-          { tone: "kept", text: "Connected accounts stay at Composio; agents get their apps again once a key is saved and each app is connected again" },
+          { tone: "lost", text: "Crewship stops using this key for new runs and disconnects all agent apps and the default connector" },
+          { tone: "kept", text: "The key and accounts remain at Composio. To revoke the key, do so in Composio." },
         ]}
         confirmLabel="Remove key"
         destructive

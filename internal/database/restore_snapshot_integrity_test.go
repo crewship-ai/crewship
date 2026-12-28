@@ -163,11 +163,7 @@ func TestRestoreSnapshotStopsAtAnUnknownTable(t *testing.T) {
 
 // What the released version has must not be unknown.
 func TestRestoreSnapshotKnowsTheTablesOfTheReleasedVersion(t *testing.T) {
-	name := filepath.Join(t.TempDir(), "crewship.db")
-	db, err := Open("file:" + name)
-	require.NoError(t, err)
-	defer db.Close()
-	require.NoError(t, applyMigrationsUpTo(t.Context(), db.DB, rc5Version, slog.New(slog.DiscardHandler)))
+	db, _ := upgradeFixture(t)
 	require.NoError(t, knownTables(db.DB))
 	// An upgrade can stop after any of its steps, and the way back stays open.
 	log := slog.New(slog.DiscardHandler)
@@ -252,9 +248,10 @@ func killedDatabase(t *testing.T, db, snapshot, change string) string {
 
 // The copy that is put aside has what was only in the -wal file.
 func TestRestoreSnapshotKeepsWhatIsOnlyInTheWAL(t *testing.T) {
+	original, originalSnapshot := accessFixture(t)
 	for _, damaged := range []bool{false, true} {
 		t.Run(fmt.Sprintf("damaged %v", damaged), func(t *testing.T) {
-			db, snapshot := accessFixture(t)
+			db, snapshot := copyFixture(t, original, originalSnapshot)
 			if damaged {
 				hideFromIndex(t, db, "audit_logs")
 			}

@@ -215,8 +215,9 @@ schedule that was never created as a draft, or was already activated, answers
 `409`; a missing or foreign schedule is `404`. Re-enabling an ordinary
 disabled plan through `PATCH {"enabled": true}` runs the same re-validation.
 
-`DELETE` is a soft delete: the row is retained, future cron ticks stop, and an
-already-running invocation is not cancelled. The successful response is empty
+Deleting this schedule stops future scheduling. Runs already queued may still start. Runs in progress will continue.
+
+`DELETE` retains the schedule row. The successful response is empty
 (`204`). A missing or foreign schedule is `404`. Deleting a schedule still
 awaiting activation also resolves its approval item (as dismissed).
 

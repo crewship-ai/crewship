@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // The upgrade ended every account setup link and every invitation that nobody
@@ -18,14 +19,23 @@ type SnapshotEndedLinks struct {
 	Links       int `json:"account_setup_links"`
 }
 
+// An invitation can expire between inspection and repair of the staged copy.
+// Use the same cutoff for both so the expected row count remains valid.
+type snapshotLinkRepair struct {
+	SnapshotEndedLinks
+	cutoff string
+}
+
 const (
-	unusedInvitations = ` FROM workspace_invitations WHERE accepted_at IS NULL AND token NOT LIKE 'revoked:%'`
+	// Older servers can accept a revocation marker as a legacy proof until expiry.
+	invitationsToEnd  = ` WHERE accepted_at IS NULL AND (token NOT LIKE 'revoked:%' OR julianday(expires_at)>julianday(?))`
+	unusedInvitations = ` FROM workspace_invitations` + invitationsToEnd
 	unusedSetupLinks  = ` FROM verification_tokens WHERE purpose='account_setup'`
 )
 
 // readEndedLinks returns what the snapshot still has when it is from before that
 // upgrade and the current database is not. Nil means there is nothing to end.
-func readEndedLinks(current, snapshot *sql.DB) (*SnapshotEndedLinks, error) {
+func readEndedLinks(current, snapshot *sql.DB, now time.Time) (*snapshotLinkRepair, error) {
 	for _, side := range []struct {
 		db   *sql.DB
 		want bool
@@ -38,20 +48,20 @@ func readEndedLinks(current, snapshot *sql.DB) (*SnapshotEndedLinks, error) {
 			return nil, nil
 		}
 	}
-	var ended SnapshotEndedLinks
+	ended := snapshotLinkRepair{cutoff: now.UTC().Format(time.RFC3339Nano)}
 	if err := errors.Join(
-		snapshot.QueryRow(`SELECT count(*)`+unusedInvitations).Scan(&ended.Invitations),
+		snapshot.QueryRow(`SELECT count(*)`+unusedInvitations, ended.cutoff).Scan(&ended.Invitations),
 		snapshot.QueryRow(`SELECT count(*)`+unusedSetupLinks).Scan(&ended.Links)); err != nil {
 		return nil, fmt.Errorf("snapshot: %w", err)
 	}
-	if ended == (SnapshotEndedLinks{}) {
+	if ended.SnapshotEndedLinks == (SnapshotEndedLinks{}) {
 		return nil, nil
 	}
 	return &ended, nil
 }
 
 // endIn does in a copy of the snapshot what the upgrade did.
-func (e *SnapshotEndedLinks) endIn(path string) error {
+func (e *snapshotLinkRepair) endIn(path string) error {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return err
@@ -66,11 +76,12 @@ func (e *SnapshotEndedLinks) endIn(path string) error {
 	for _, step := range []struct {
 		query string
 		rows  int
+		args  []any
 	}{
-		{`UPDATE workspace_invitations SET token='revoked:upgrade:'||id WHERE accepted_at IS NULL AND token NOT LIKE 'revoked:%'`, e.Invitations},
-		{`DELETE` + unusedSetupLinks, e.Links},
+		{`UPDATE workspace_invitations SET token=CASE WHEN token LIKE 'revoked:%' THEN token ELSE 'revoked:upgrade:'||id END, expires_at='1970-01-01T00:00:00Z'` + invitationsToEnd, e.Invitations, []any{e.cutoff}},
+		{`DELETE` + unusedSetupLinks, e.Links, nil},
 	} {
-		done, err := tx.Exec(step.query)
+		done, err := tx.Exec(step.query, step.args...)
 		if err != nil {
 			return fmt.Errorf("keep unused links ended: %w", err)
 		}

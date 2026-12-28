@@ -14,10 +14,9 @@ an upgrade changes. Everything an artifact holds lives in the instance database:
 there is no separate file store to size, mount or back up.
 
 <Warning>
-Projects are on by default on the server; every other artifact kind is off,
-and the web screens need build-time variables. An upgrade adds the tables and
-the workspace feature flags and turns on only the `artifact_projects` default,
-unless an administrator had already changed it. See
+Projects and Dashboard data are on by default on a new server. The other kinds
+are off, and the Design screens need build-time variables. An upgrade from rc.5
+keeps Dashboard data off if it was off. See
 [Turning Artifacts on](#turning-artifacts-on) and
 [Turning Projects off](/configuration/artifacts#turning-projects-off).
 </Warning>
@@ -40,7 +39,7 @@ UI when it is built.
 
 The Artifacts library, projects, Dashboards and Slides need no build variable.
 
-`artifact_projects` and `artifact_dashboard_data` are on by default.
+On a new server, `artifact_projects` and `artifact_dashboard_data` are on by default.
 `artifact_slides` guards only new decks: creating one, or publishing one as a new
 version of an App that has none. Every other workspace
 flag in the table is seeded with its instance default off. A workspace owner or admin can
@@ -225,7 +224,7 @@ document again and an agent needs a fresh permission. See
 
 The Artifacts tables arrive through ordinary migrations that run on the next
 start after an upgrade, after the automatic pre-migration snapshot. They add
-empty tables and off-by-default flags; existing Pages are not converted. A
+tables and feature flags. Existing Pages are not converted. A
 rollback across them follows the usual snapshot procedure in
 [Upgrading & Downgrading](/guides/upgrades#rollback-/-downgrade). The individual
 migrations are listed in the [Migrations Catalog](/guides/migrations).

@@ -56,7 +56,7 @@ describe("AccessEditor grant editing", () => {
     expect(onSaved).not.toHaveBeenCalled()
     await act(async () => { saved.resolve(response({})) })
     expect(onSaved).toHaveBeenCalledTimes(1)
-    expect(posted()).toEqual({ user_id: "alice", apps: [{ toolkit: "gmail", mode: "read" }] })
+    expect(posted()).toEqual({ user_id: "alice", expected: [{ toolkit: "gmail", user_id: "alice", mode: "full", tools_hash: "", suspended: false }], apps: [{ toolkit: "gmail", mode: "read" }] })
   })
   it.each(["turned off", "removed", "turned off or removed"])("saves an agent with every app %s as a removal, shown at once", async (how) => {
     routes([binding, { ...binding, toolkit: "github" }])
@@ -78,8 +78,27 @@ describe("AccessEditor grant editing", () => {
     fireEvent.click(saveButton())
     expect(await screen.findByText("— no connector access —")).toBeInTheDocument()
     const writes = api.mock.calls.filter(([, init]) => init?.method)
-    expect(writes).toEqual([["/api/v1/integrations/composio/agents/agent1/bind?workspace_id=ws1", { method: "DELETE" }]])
+    expect(writes).toHaveLength(1)
+    expect(posted()).toEqual({
+      user_id: "alice", apps: [],
+      expected: ["gmail", "github"].map((toolkit) => ({ toolkit, user_id: "alice", mode: "full", tools_hash: "", suspended: false })),
+    })
   })
+  it("reloads the current grants after a conflict on the last removal", async () => {
+    routes()
+    const original = api.getMockImplementation()!
+    const { onSaved } = editor()
+    await screen.findByText("Gmail")
+    fireEvent.change(scope(), { target: { value: "off" } })
+    api.mockImplementation((url, init) => init?.method === "POST"
+      ? Promise.resolve(response({ error: "Access changed elsewhere" }, 409))
+      : url.includes("/bind?") ? Promise.resolve(response({ bindings: [{ ...binding, mode: "read" }] })) : original(url, init))
+    fireEvent.click(saveButton())
+    expect(await screen.findByText("Access changed elsewhere")).toBeInTheDocument()
+    await waitFor(() => expect(scope()).toHaveValue("read"))
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+
   it.each(["save", "read"])("a %s answered after somebody else signed in stays out of their lists", async (which) => {
     routes()
     const original = api.getMockImplementation()!
@@ -213,7 +232,7 @@ describe("custom tool scopes", () => {
     fireEvent.click(write)
     fireEvent.click(read)
     fireEvent.click(saveButton())
-    await waitFor(() => expect(posted()).toEqual({ user_id: "alice", apps: [{ toolkit: "gmail", mode: "custom", tools: ["HIDDEN_TOOL", "GMAIL_LIST_MESSAGES"] }] }))
+    await waitFor(() => expect(posted()).toEqual({ user_id: "alice", expected: [{ toolkit: "gmail", user_id: "alice", mode: "custom", tools_hash: "", suspended: false }], apps: [{ toolkit: "gmail", mode: "custom", tools: ["HIDDEN_TOOL", "GMAIL_LIST_MESSAGES"] }] }))
   })
   it("leaves out a list the server did not tell until it is changed, and sends one cleared by hand as empty", async () => {
     routes([{ ...binding, mode: "custom" }])
@@ -221,7 +240,7 @@ describe("custom tool scopes", () => {
     await screen.findByRole("checkbox", { name: /GMAIL_SEND_EMAIL/ })
     fireEvent.click(saveButton())
     await waitFor(() => expect(first.onSaved).toHaveBeenCalled())
-    expect(posted()).toEqual({ user_id: "alice", apps: [{ toolkit: "gmail", mode: "custom" }] })
+    expect(posted()).toEqual({ user_id: "alice", expected: [{ toolkit: "gmail", user_id: "alice", mode: "custom", tools_hash: "", suspended: false }], apps: [{ toolkit: "gmail", mode: "custom" }] })
     first.unmount()
 
     routes([{ ...binding, mode: "custom" }])
@@ -234,7 +253,7 @@ describe("custom tool scopes", () => {
     fireEvent.click(box)
     fireEvent.click(saveButton())
     expect(await screen.findByText("the tool list of gmail is empty")).toBeInTheDocument()
-    expect(posted()).toEqual({ user_id: "alice", apps: [{ toolkit: "gmail", mode: "custom", tools: [] }] })
+    expect(posted()).toEqual({ user_id: "alice", expected: [{ toolkit: "gmail", user_id: "alice", mode: "custom", tools_hash: "", suspended: false }], apps: [{ toolkit: "gmail", mode: "custom", tools: [] }] })
     expect(second.onSaved).not.toHaveBeenCalled()
   })
   it("keeps current search results when an aborted request resolves late", async () => {

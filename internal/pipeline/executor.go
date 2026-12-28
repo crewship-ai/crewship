@@ -790,7 +790,7 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 	}
 	var p *Pipeline
 	if in.Mode == ModeRun {
-		p, err = e.store.loadGenericSelected(ctx, in.PipelineID, in.WorkspaceID, in.PinnedVersion)
+		p, err = e.store.loadRunSelection(ctx, &in)
 	} else {
 		p, err = e.store.GetByID(ctx, in.PipelineID)
 	}
@@ -1270,6 +1270,8 @@ type RunInput struct {
 	// of the run API, so they alone never let a schedule's creator vouch for
 	// a run's artifact access (#5339). Nested runs do not inherit it.
 	ArtifactScheduleID string
+	// Carries the accepted authors or pending row without granting creator rights.
+	cronOrigin cronOrigin
 	// inScheduleFire marks a run nested in the host's own schedule fire.
 	inScheduleFire bool
 	// calledFromWebhook marks a run nested in one an inbound webhook started:
@@ -3037,7 +3039,7 @@ func (e *Executor) persistRunStart(ctx context.Context, in RunInput, runID, pipe
 	insert := e.runStore.Insert
 	if in.startPrepared {
 		insert = func(ctx context.Context, rec *RunRecord) error {
-			return e.runStore.insertBeforeHooks(ctx, rec, func(tx *sql.Tx) error {
+			return e.runStore.insertBeforeHooks(ctx, rec, &in, func(tx *sql.Tx) error {
 				if in.Mode != ModeRun || in.pipeline == nil {
 					return nil
 				}

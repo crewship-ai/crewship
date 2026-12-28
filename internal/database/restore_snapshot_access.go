@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -54,10 +55,11 @@ func (e *SnapshotAccessError) Unwrap() error { return e.Err }
 // accessColumn is one compared property. Its expression names columns of the
 // table in braces. A property without show never has its value printed.
 type accessColumn struct {
-	label, expr string
-	show        bool
-	least       string // the value that gives the least; going back to it is a plain loss
-	amount      bool   // a number or 'unlimited'; only going up is a difference
+	compareIfPresent string // internal link that only has meaning when both schemas store it
+	label, expr      string
+	show             bool
+	least            string // the value that gives the least; going back to it is a plain loss
+	amount           bool   // a number or 'unlimited'; only going up is a difference
 }
 
 // accessKind is one table that lets somebody in. Every column of the table has
@@ -424,6 +426,7 @@ func accessKinds() []accessKind {
 }
 
 type accessRow struct {
+	schema  map[string]bool // shared across rows of this table
 	who     string
 	gives   bool
 	narrows bool // it also takes something away
@@ -507,7 +510,7 @@ func readAccess(db *sql.DB, kind accessKind, now time.Time) (map[string]accessRo
 	for rows.Next() {
 		var key, who sql.NullString
 		var gives sql.NullBool
-		row := accessRow{values: make([]sql.NullString, len(kind.columns))}
+		row := accessRow{schema: columns, values: make([]sql.NullString, len(kind.columns))}
 		into := []any{&key, &row.owner, &who, &row.narrows, &gives}
 		for i := range row.values {
 			into = append(into, &row.values[i])
@@ -635,7 +638,7 @@ func compareSnapshotAccess(dbPath, snapshotPath string, staged *snapshotRepair) 
 	if result.Damaged, err = damagedSideTables(current); err != nil {
 		return SnapshotAccess{}, err
 	}
-	if err := wholeDatabase(snapshot, true); err != nil {
+	if err := wholeDatabase(context.Background(), snapshot, true); err != nil {
 		return SnapshotAccess{}, err
 	}
 	if err := knownTables(current); err != nil {
@@ -644,6 +647,7 @@ func compareSnapshotAccess(dbPath, snapshotPath string, staged *snapshotRepair) 
 	if err := knownTables(snapshot); err != nil {
 		return SnapshotAccess{}, fmt.Errorf("snapshot: %w", err)
 	}
+	now := time.Now()
 	if staged != nil {
 		result.repair = *staged
 	} else {
@@ -653,7 +657,7 @@ func compareSnapshotAccess(dbPath, snapshotPath string, staged *snapshotRepair) 
 		if result.repair.composio, result.Composio.Before, err = readComposioOff(current, snapshot, snapshotPath); err != nil {
 			return SnapshotAccess{}, err
 		}
-		if result.repair.links, err = readEndedLinks(current, snapshot); err != nil {
+		if result.repair.links, err = readEndedLinks(current, snapshot, now); err != nil {
 			return SnapshotAccess{}, err
 		}
 		if result.repair.accounts, err = readReviewedAccounts(current, snapshot); err != nil {
@@ -665,7 +669,7 @@ func compareSnapshotAccess(dbPath, snapshotPath string, staged *snapshotRepair) 
 	}
 	result.Chats = snapshotChats(result.repair.chats)
 	if result.repair.links != nil {
-		result.Ended = *result.repair.links
+		result.Ended = result.repair.links.SnapshotEndedLinks
 	}
 	result.Suspended = len(result.repair.accounts)
 	if result.repair.composio != nil {
@@ -681,7 +685,6 @@ func compareSnapshotAccess(dbPath, snapshotPath string, staged *snapshotRepair) 
 		snapshot = repaired
 	}
 
-	now := time.Now()
 	for _, kind := range accessKinds() {
 		live, liveAll, err := readAccess(current, kind, now)
 		if err != nil {
@@ -708,6 +711,9 @@ func compareSnapshotAccess(dbPath, snapshotPath string, staged *snapshotRepair) 
 			}
 			var changes []string
 			for i, column := range kind.columns {
+				if name := column.compareIfPresent; name != "" && (!was.schema[name] || !is.schema[name]) {
+					continue
+				}
 				if was.values[i] == is.values[i] {
 					continue
 				}

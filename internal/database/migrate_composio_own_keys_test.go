@@ -222,6 +222,34 @@ func TestComposioOwnKeys_LeavesOtherCredentialsAlone(t *testing.T) {
 	}
 }
 
+// Connecting an app wrote the key in use over a credential of the reserved name,
+// also over one a person had entered.
+func TestComposioOwnKeys_CredentialAPersonEntered(t *testing.T) {
+	const later = `UPDATE credentials SET updated_at = '2026-01-03T00:00:00Z' WHERE workspace_id = ?`
+	cases := []struct{ ws, name, change, want string }{
+		{"untouched", composioManagedKey, `SELECT ?`, "kept"},
+		{"written-over", composioManagedKey, later, "suspended"},
+		{"retired", composioManagedKey + " [retired:c-retired]", later, "suspended"},
+	}
+	k := newComposioKeys(t)
+	for _, tc := range cases {
+		k.workspace(tc.ws, "", "")
+		k.credential("c-"+tc.ws, tc.ws, tc.name, "ak_unknown")
+		k.entered("c-" + tc.ws)
+		k.exec(`UPDATE credentials SET created_at = '2026-01-01T00:00:00Z', updated_at = '2026-01-01T00:00:00Z' WHERE workspace_id = ?`, tc.ws)
+		k.exec(tc.change, tc.ws)
+	}
+	k.migrate()
+	for _, tc := range cases {
+		if got := k.key(tc.ws); got != tc.want {
+			t.Errorf("%s: key %s, want %s", tc.ws, got, tc.want)
+		}
+		if got := k.text(`SELECT name FROM credentials WHERE workspace_id = ?`, tc.ws); got != tc.name {
+			t.Errorf("%s: the person's credential is now called %q", tc.ws, got)
+		}
+	}
+}
+
 // The next starts change nothing, also after a manager connected the app again.
 func TestComposioOwnKeys_LaterStarts(t *testing.T) {
 	k := newComposioKeys(t)

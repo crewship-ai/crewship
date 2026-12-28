@@ -17,6 +17,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/auth/sessions"
 	"github.com/crewship-ai/crewship/internal/chatentities"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -174,6 +175,7 @@ func TestExistingRecordsOfAnotherWorkspace(t *testing.T) {
 			return value
 		})
 	}
+	var ahead time.Duration
 	for _, record := range existingRecords {
 		count := len(names.FindAllString(record.path, -1))
 		asked := engine[strings.TrimPrefix(owner.ids["letter"], "@")]
@@ -204,6 +206,11 @@ func TestExistingRecordsOfAnotherWorkspace(t *testing.T) {
 				mustExec(t, db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('existing-viewer',?,?,'VIEWER')`, owner.wsID, caller.userID)
 			}
 			before := sweepSnapshot(t, db, "b")
+			// A session's last use is stored once a minute. Move past that, or
+			// a refused request that touches the owner's session goes unseen.
+			ahead += 2 * sessions.LastUsedThrottle
+			now := ahead
+			r.sessionsStore.SetClock(func() time.Time { return time.Now().Add(now) })
 			for _, try := range attempts {
 				if member && try.ws == owner.wsID {
 					continue // what a member may do at home is not this test's subject

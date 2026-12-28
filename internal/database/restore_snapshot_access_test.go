@@ -61,6 +61,18 @@ func accessFixture(t *testing.T) (dbPath, snapshot string) {
 	return dbPath, snapshot
 }
 
+// Seed both closed files once. Each case changes only its own pair.
+func seededAccessCopies(t *testing.T, seed string) func(*testing.T) (string, string) {
+	t.Helper()
+	dbPath, snapshot := accessFixture(t)
+	execAt(t, dbPath, seed)
+	execAt(t, snapshot, seed)
+	return func(t *testing.T) (string, string) {
+		t.Helper()
+		return copyFixture(t, dbPath, snapshot)
+	}
+}
+
 func execAt(t *testing.T, path, query string) {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)

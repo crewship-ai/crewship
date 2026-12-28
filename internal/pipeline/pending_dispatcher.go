@@ -259,7 +259,14 @@ func (d *PendingRunDispatcher) fireOne(ctx context.Context, pr PendingRun) {
 		idempotencyKey = ScheduledFireIdempotencyKey("pending", pr.ID, pr.FireAt.UTC().Format(time.RFC3339Nano))
 	}
 	triggeredVia, triggeredByID := effectivePendingTrigger(pr)
+	// Unattributed deferred work also reports "schedule" for historical
+	// reasons. Only an explicit schedule is subject to a late pin.
+	var origin cronOrigin
+	if pr.TriggeredVia == TriggeredViaSchedule {
+		origin.pendingID = pr.ID
+	}
 	res, runErr := d.executor.Run(adm.Context(), RunInput{
+		cronOrigin:     origin,
 		RunIDOverride:  pr.RunID,
 		IdempotencyKey: idempotencyKey,
 		DueAt:          pr.DueAt,

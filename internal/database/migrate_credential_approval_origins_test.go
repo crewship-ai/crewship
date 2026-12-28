@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -14,12 +13,11 @@ import (
 // last editor of an older schedule is unknown, and a request that was waiting
 // has no origin.
 func TestCredentialApprovalOriginsUpgrade(t *testing.T) {
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "up.db")+"?_pragma=foreign_keys(ON)")
+	db, err := sql.Open("sqlite", "file:"+beforeMigrationPath(t, credentialApprovalOriginsVersion)+"?_pragma=foreign_keys(ON)")
 	require.NoError(t, err)
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	require.NoError(t, applyMigrationsUpTo(t.Context(), db, credentialApprovalOriginsVersion-1, logger))
 	exec := func(q string) {
 		t.Helper()
 		_, err := db.Exec(q)

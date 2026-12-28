@@ -82,6 +82,7 @@ export type AgentBinding = {
   user_id: string
   endpoint: string
   tools?: string[]
+  tools_hash?: string
   /** Switched off: the agent does not get the app until it is connected again. */
   suspended?: boolean
 }

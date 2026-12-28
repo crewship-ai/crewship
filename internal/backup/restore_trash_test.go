@@ -24,9 +24,23 @@ import (
 // everyRow is the content of the whole database, by table and primary key.
 func everyRow(t *testing.T, db *sql.DB) map[string]string {
 	t.Helper()
+	return rowKeys{}.everyRow(t, db)
+}
+
+// Reuse only the key layout of identical table definitions. Read the
+// current schema and every row again on each side of both restores.
+type rowKeys map[string][]string
+
+func (keysByDDL rowKeys) everyRow(t *testing.T, db *sql.DB) map[string]string {
+	t.Helper()
 	out := map[string]string{}
-	for _, table := range rightsList(t, db, `SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts%' ORDER BY name`) {
-		key := rightsList(t, db, `SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk`, table)
+	for _, entry := range rightsList(t, db, `SELECT name || char(0) || sql FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts%' ORDER BY name`) {
+		table, ddl, _ := strings.Cut(entry, "\x00")
+		key, known := keysByDDL[ddl]
+		if !known {
+			key = rightsList(t, db, `SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk`, table)
+			keysByDDL[ddl] = key
+		}
 		order := strings.Join(key, ",")
 		if len(key) == 0 {
 			order = "rowid"
@@ -106,7 +120,7 @@ func TestRestoreLeavesNothingBehindInTheTrash(t *testing.T) {
 		`INSERT INTO agent_credentials(id,agent_id,credential_id,env_var_name) VALUES('use','a_dan','key','KEY')`}
 	withoutKey := map[string]int{`SELECT count(*) FROM agent_credentials`: 0, `SELECT count(*) FROM chats WHERE id='ch_alice_1'`: 1}
 	bedrock := bedrockBindings()
-	for name, c := range map[string]struct {
+	cases := map[string]struct {
 		before []string
 		since  []string
 		stays  map[string]string // what stays in the trash: its row, its name
@@ -299,24 +313,49 @@ func TestRestoreLeavesNothingBehindInTheTrash(t *testing.T) {
 				`INSERT INTO agents(id,crew_id,workspace_id,name,slug,status) VALUES('a_new','c_beta','ws_e2e_1','Another Carol','carol','IDLE')`},
 			stays:  map[string]string{"agents [a_carol]": "Carol"},
 			counts: map[string]int{`SELECT count(*) FROM agents WHERE id='a_carol'`: 0, `SELECT count(*) FROM agent_skills WHERE agent_id='a_carol'`: 0}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			db := openMigratedDB(t)
-			ws := seedWorkspace(t, db)
-			rightsExec(t, db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-admin','ws_e2e_1','u_admin','OWNER')`)
+	}
+	source := openMigratedDB(t)
+	ws := seedWorkspace(t, source)
+	rightsExec(t, source, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-admin','ws_e2e_1','u_admin','OWNER')`)
+	base := backup.NewRestoreFixture(t, source, "")
+	// Only identical pre-backup statements can share a bundle. Keep the
+	// matching database too, including any timestamps assigned by SQLite.
+	uses := map[string]int{}
+	for _, c := range cases {
+		uses[strings.Join(c.before, "\x00")]++
+	}
+	keys := rowKeys{}
+	shared := map[string]backup.RestoreFixture{}
+	for name, c := range cases {
+		key := strings.Join(c.before, "\x00")
+		fixture := base
+		if cached, ok := shared[key]; ok {
+			fixture = cached
+		} else if uses[key] > 1 {
+			db, _, release := base.Copy(t)
 			rightsExec(t, db, c.before...)
-			created := memberBackup(t, db, ws)
+			fixture = backup.NewRestoreFixture(t, db, memberBackup(t, db, ws).Path)
+			release()
+			shared[key] = fixture
+		}
+		t.Run(name, func(t *testing.T) {
+			db, path, release := fixture.Copy(t)
+			defer release()
+			if uses[key] == 1 {
+				rightsExec(t, db, c.before...)
+				path = memberBackup(t, db, ws).Path
+			}
 			rightsExec(t, db, c.since...)
 			restore := func(dry bool) (*backup.RestoreResult, error) {
-				return backup.RestoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: created.Path, Passphrase: memberRemovalPassphrase, Actor: memberRemovalActor, DryRun: dry})
+				return backup.RestoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: path, Passphrase: memberRemovalPassphrase, Actor: memberRemovalActor, DryRun: dry})
 			}
 			// The restore adds the account that runs it, which is no part of this.
 			dry, dryErr := restore(true)
-			before := everyRow(t, db)
+			before := keys.everyRow(t, db)
 			var listed []backup.RestoreChange
 			for i, round := range []string{"restore", "second restore"} {
 				result, err := restore(false)
-				after := everyRow(t, db)
+				after := keys.everyRow(t, db)
 				if err != nil {
 					t.Errorf("%s: %v", round, err)
 				}

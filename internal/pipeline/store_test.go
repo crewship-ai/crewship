@@ -33,6 +33,11 @@ INSERT INTO crews (id, workspace_id) VALUES ('crew_a', 'ws_test'), ('crew_b', 'w
 CREATE TABLE agents (id TEXT PRIMARY KEY, crew_id TEXT NOT NULL);
 INSERT INTO agents (id, crew_id) VALUES ('agent_lead', 'crew_a'), ('agent_b_lead', 'crew_b');
 
+CREATE TABLE run_trigger_authors (
+    run_kind TEXT, run_ref TEXT, workspace_id TEXT, kind TEXT, trigger_id TEXT,
+    founder_user_id TEXT, editor_user_id TEXT, PRIMARY KEY (run_kind, run_ref)
+);
+
 CREATE TABLE trigger_authors (
     kind            TEXT NOT NULL,
     trigger_id      TEXT NOT NULL,

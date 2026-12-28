@@ -48,6 +48,10 @@ func unansweredAgents(t *testing.T, changes []backup.RestoreChange) []string {
 }
 
 func TestRestoreAndWhoAnswersForAnAgent(t *testing.T) {
+	source := openMigratedDB(t)
+	ws := seedApprovalOwners(t, source)
+	owners := rightsList(t, source, approvalOwnerRows)
+	fixture := backup.NewRestoreFixture(t, source, memberBackup(t, source, ws).Path)
 	const removed = `UPDATE agent_approval_owners SET ended_at='2026-03-01T00:00:00Z',ended_by_user_id='u_admin' WHERE id='o2'`
 	const trash = `UPDATE agents SET deleted_at='2026-03-02T00:00:00Z'`
 	for name, c := range map[string]struct {
@@ -69,10 +73,9 @@ func TestRestoreAndWhoAnswersForAnAgent(t *testing.T) {
 		"nothing was ever recorded, then the agents were deleted": {[]string{`DELETE FROM agent_approval_owners`, trash}, true, []string{"Carol", "Dan"}, "u_admin"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db := openMigratedDB(t)
-			ws := seedApprovalOwners(t, db)
-			want := rightsList(t, db, approvalOwnerRows)
-			created := memberBackup(t, db, ws)
+			db, path, release := fixture.Copy(t)
+			defer release()
+			want := owners
 			rightsExec(t, db, c.since...)
 			if c.today {
 				want = rightsList(t, db, approvalOwnerRows)
@@ -86,8 +89,8 @@ func TestRestoreAndWhoAnswersForAnAgent(t *testing.T) {
 			}
 			members := rightsList(t, db, memberList, ws)
 			const creator = `SELECT COALESCE(created_by_user_id,'') FROM agents WHERE id='a_bob'`
-			dry := restoreMembers(t, db, backup.RestoreOptions{Path: created.Path, DryRun: true})
-			result := restoreMembers(t, db, backup.RestoreOptions{Path: created.Path})
+			dry := restoreMembers(t, db, backup.RestoreOptions{Path: path, DryRun: true})
+			result := restoreMembers(t, db, backup.RestoreOptions{Path: path})
 			if got := rightsList(t, db, approvalOwnerRows); !slices.Equal(got, want) {
 				t.Errorf("records\n%q, want\n%q", got, want)
 			}
@@ -103,7 +106,7 @@ func TestRestoreAndWhoAnswersForAnAgent(t *testing.T) {
 			if got := rightsList(t, db, creator); !slices.Equal(got, []string{c.bob}) {
 				t.Errorf("Bob was created by %q, want %q", got, c.bob)
 			}
-			restoreMembers(t, db, backup.RestoreOptions{Path: created.Path})
+			restoreMembers(t, db, backup.RestoreOptions{Path: path})
 			if got := rightsList(t, db, approvalOwnerRows); !slices.Equal(got, want) {
 				t.Errorf("a second restore changed the records to\n%q", got)
 			}

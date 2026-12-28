@@ -75,8 +75,26 @@ prove that an agent never had Craft. Review new assignments using
 `crewship skill assign` or `crewship skill unassign`. A changed agent setup
 can require confirmation of an automation.
 
-The storage comparison covers one snapshot. Rehearse on a copy to measure
+The report also counts what the upgrade takes away on purpose:
+
+| Finding | What the upgrade does |
+| --- | --- |
+| `open_invitations` | Ends the links and codes of unused invitations. Invite the people again. |
+| `account_setup_links` | Ends unused links for setting up an account. An instance administrator issues new ones. |
+| `private_document_chats`, `removed_chat_participants` | Makes group chats that were used for a private document private again. Only their author stays. |
+| `composio_connections`, `composio_servers`, `composio_defaults` | Switches Composio connections and servers off and clears the default connector, also in a workspace that has only that. A workspace owner or admin sets them up again with the workspace's own key. The number of connections is an estimate, because the check does not read the keys. |
+| `composio_keys` | Suspends stored Composio keys when nobody can tell who entered them. This number is an estimate for the same reason. |
+
+`required_bytes` is the free space that the pre-migration snapshot needs: the
+size of the database and 16 MiB. With less (`snapshot_space`) the upgrade does
+not start. `snapshot_space_restart` means that there is room for one snapshot
+only. If the first start is interrupted right after it, the next one needs room
+for one more temporary copy of the whole database. Rehearse on a copy to measure
 extra WAL and index space. An estimate alone cannot establish a conflict.
+
+`complete` means that every check of this command finished. It does not mean
+that the database is undamaged. The upgrade checks that itself, on its snapshot,
+before the first migration.
 
 | Exit | Meaning |
 | --- | --- |

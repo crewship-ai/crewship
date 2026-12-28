@@ -1,8 +1,10 @@
 package database
 
 import (
+	"database/sql"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -27,10 +29,11 @@ func TestSnapshotLinksEndedByTheUpgradeStayEnded(t *testing.T) {
 	result, err := RestoreSnapshotWithFiles(dbPath, snapshot, SnapshotFileOptions{})
 	require.NoError(t, err)
 	require.Equal(t, SnapshotEndedLinks{Invitations: 1, Links: 1}, result.Ended)
-	require.Equal(t, 0, countAt(t, dbPath, `SELECT count(*)`+unusedInvitations))
+	require.Equal(t, 0, countAt(t, dbPath, `SELECT count(*) FROM workspace_invitations WHERE accepted_at IS NULL AND token NOT LIKE 'revoked:%'`))
 	require.Equal(t, 0, countAt(t, dbPath, `SELECT count(*)`+unusedSetupLinks))
+	require.Equal(t, 1, countAt(t, dbPath, `SELECT count(*) FROM workspace_invitations WHERE id='i1' AND julianday(expires_at)<julianday('now')`))
 	require.Equal(t, 1, countAt(t, dbPath, `SELECT count(*) FROM verification_tokens WHERE purpose='password_reset'`))
-	require.Equal(t, 1, countAt(t, snapshot, `SELECT count(*)`+unusedInvitations), "the snapshot itself changed")
+	require.Equal(t, 1, countAt(t, snapshot, `SELECT count(*) FROM workspace_invitations WHERE accepted_at IS NULL AND token NOT LIKE 'revoked:%'`), "the snapshot itself changed")
 }
 
 // A used reset link in the same snapshot still stops it.
@@ -78,7 +81,25 @@ func TestSnapshotLinksStayEndedWhenGoingBackAgain(t *testing.T) {
 		execAt(t, dbPath, upgradeEndsLinks)
 		_, err := RestoreSnapshotWithFiles(dbPath, snapshot, SnapshotFileOptions{})
 		require.NoError(t, err)
-		require.Equal(t, 0, countAt(t, dbPath, `SELECT count(*)`+unusedInvitations))
+		require.Equal(t, 0, countAt(t, dbPath, `SELECT count(*) FROM workspace_invitations WHERE accepted_at IS NULL AND token NOT LIKE 'revoked:%'`))
 		require.Equal(t, 0, countAt(t, dbPath, `SELECT count(*)`+unusedSetupLinks))
 	}
+}
+
+func TestSnapshotInvitationExpiryUsesInspectionTime(t *testing.T) {
+	current, snapshot := accessFixture(t)
+	execAt(t, snapshot, beforeLinksEnded+`UPDATE workspace_invitations SET token='revoked:old',expires_at='2001-01-01T00:00:00Z'`)
+	live, err := sql.Open("sqlite", current)
+	require.NoError(t, err)
+	defer live.Close()
+	old, err := sql.Open("sqlite", snapshot)
+	require.NoError(t, err)
+	defer old.Close()
+	repair, err := readEndedLinks(live, old, time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	require.NotNil(t, repair)
+	require.Equal(t, 1, repair.Invitations)
+	require.NoError(t, old.Close())
+	require.NoError(t, repair.endIn(snapshot))
+	require.Equal(t, 1, countAt(t, snapshot, `SELECT count(*) FROM workspace_invitations WHERE token='revoked:old' AND expires_at='1970-01-01T00:00:00Z'`))
 }

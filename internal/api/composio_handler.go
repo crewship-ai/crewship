@@ -72,33 +72,65 @@ const (
 	msgComposioNotConfigured = "Composio is not configured. Save this workspace's own Composio API key first."
 )
 
-// workspaceKey returns the Composio key a manager saved for the workspace, ""
-// when none is saved. A row without a label was not saved by anyone: older
-// versions wrote it for the default connector (see migrationComposioOwnKeys).
-func (h *ComposioHandler) workspaceKey(ctx context.Context, wsID string) (string, error) {
-	if wsID == "" {
-		return "", nil
+// The ciphertext is a revision as well as a secret. Encryption uses a fresh
+// nonce on every save, even when the previous key is entered again.
+type composioSettingsSnapshot struct {
+	encrypted                                    string
+	label, defaultUser, defaultServer, managedID sql.NullString
+}
+
+const composioSettingsChanged = "Composio settings changed while you were working. Reload and try again. Nothing was saved."
+
+func readComposioSettings(ctx context.Context, db rowQueryer, wsID string) (composioSettingsSnapshot, error) {
+	var s composioSettingsSnapshot
+	err := db.QueryRowContext(ctx, `SELECT encrypted_api_key, label, default_user_id, default_mcp_server_id, managed_credential_id
+		FROM composio_settings WHERE workspace_id = ?`, wsID).Scan(&s.encrypted, &s.label, &s.defaultUser, &s.defaultServer, &s.managedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, nil
 	}
-	var enc string
-	err := h.db.QueryRowContext(ctx,
-		`SELECT encrypted_api_key FROM composio_settings WHERE workspace_id = ? AND label IS NOT NULL`, wsID).Scan(&enc)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && enc == "") {
-		return "", nil
+	return s, err
+}
+
+func (s composioSettingsSnapshot) check(ctx context.Context, tx *sql.Tx, wsID string) error {
+	current, err := readComposioSettings(ctx, tx, wsID)
+	if err != nil {
+		return err
 	}
+	if current != s {
+		return &composioDefaultError{status: http.StatusConflict, msg: composioSettingsChanged}
+	}
+	return nil
+}
+
+// workspaceKey reads the key and its revision together. Older default
+// connectors wrote an unlabelled key that no workspace manager saved.
+func (h *ComposioHandler) workspaceKey(ctx context.Context, wsID string) (string, composioSettingsSnapshot, error) {
+	s, err := readComposioSettings(ctx, h.db, wsID)
 	if err != nil {
 		h.logger.Error("composio: read workspace settings", "workspace_id", wsID, "error", err)
-		return "", errComposioKeyUnreadable
+		return "", s, errComposioKeyUnreadable
 	}
-	key, err := encryption.Decrypt(enc)
+	if wsID == "" || !s.label.Valid || s.encrypted == "" {
+		return "", s, nil
+	}
+	key, err := encryption.Decrypt(s.encrypted)
 	if err != nil || key == "" {
 		h.logger.Error("composio: decrypt workspace key", "workspace_id", wsID, "error", err)
-		return "", errComposioKeyUnreadable
+		return "", s, errComposioKeyUnreadable
 	}
-	// The migration sees COMPOSIO_API_KEY; a key set in config.yaml only here.
 	if h.serverKey != "" && key == h.serverKey {
-		return "", nil
+		return "", s, nil
 	}
-	return key, nil
+	return key, s, nil
+}
+
+func (h *ComposioHandler) writeComposioError(w http.ResponseWriter, r *http.Request, err error) {
+	var de *composioDefaultError
+	if errors.As(err, &de) {
+		writeProblem(w, r, de.status, de.msg)
+		return
+	}
+	internalError(w, r, h.logger, "composio: save changes", err)
 }
 
 // clientFor builds a Composio client for the workspace's key. It answers the
@@ -106,7 +138,7 @@ func (h *ComposioHandler) workspaceKey(ctx context.Context, wsID string) (string
 // when none is saved. The base URL is never client-supplied (SSRF): only the
 // server's COMPOSIO_BASE_URL may name another host.
 func (h *ComposioHandler) clientFor(w http.ResponseWriter, r *http.Request) (client *composio.Client, ok bool) {
-	key, err := h.workspaceKey(r.Context(), WorkspaceIDFromContext(r.Context()))
+	key, _, err := h.workspaceKey(r.Context(), WorkspaceIDFromContext(r.Context()))
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, msgComposioKeyUnreadable)
 		return nil, false
@@ -755,9 +787,66 @@ type composioBindResponse struct {
 	Apps    []composioBindAppResult `json:"apps"`
 }
 
-// composioManagedKeyName is the stable credentials.name the binding flow upserts
-// the Composio API key under (one per workspace; UNIQUE(workspace_id,name)).
+// The name detects collisions. Only the internal settings link proves ownership.
 const composioManagedKeyName = "composio-managed-key"
+
+var errComposioCopyConflict = &composioDefaultError{status: http.StatusConflict, msg: "A secret named composio-managed-key already exists and cannot safely be used by Composio. In Credentials, rename or delete the composio-managed-key secret and try again. Nothing was saved."}
+
+// composioCopyID accepts only the workspace settings link. A second consumer must never inherit a refreshed key.
+func composioCopyID(ctx context.Context, db rowQueryer, wsID string) (string, error) {
+	var id string
+	var owned, shared bool
+	err := db.QueryRowContext(ctx, `
+        SELECT c.id,
+            EXISTS (SELECT 1 FROM composio_settings s WHERE s.workspace_id = c.workspace_id AND s.managed_credential_id = c.id)
+                AND c.name = ?2 AND c.type = 'API_KEY' AND c.provider = 'CUSTOM' AND c.scope = 'WORKSPACE',
+            EXISTS (SELECT 1 FROM agent_credentials WHERE credential_id = c.id)
+            OR EXISTS (SELECT 1 FROM credential_crews WHERE credential_id = c.id)
+            OR EXISTS (SELECT 1 FROM credential_bindings WHERE credential_id = c.id)
+            OR EXISTS (SELECT 1 FROM keeper_governance_settings WHERE gov_model_credential_id = c.id)
+            OR EXISTS (SELECT 1 FROM agent_mcp_bindings b WHERE b.credential_id = c.id AND NOT EXISTS (
+                SELECT 1 FROM workspace_mcp_servers s WHERE s.id = b.mcp_server_id AND s.workspace_id = c.workspace_id
+                    AND b.mcp_server_scope = 'workspace' AND s.icon = 'composio'
+                    AND (s.name = 'composio-' || b.agent_id OR instr(s.name, 'composio-' || b.agent_id || '-') = 1)))
+        FROM credentials c
+        WHERE c.workspace_id = ?1 AND c.deleted_at IS NULL AND
+            (c.name = ?2 OR c.id = (SELECT managed_credential_id FROM composio_settings WHERE workspace_id = ?1))
+        ORDER BY c.name = ?2 DESC LIMIT 1`,
+		wsID, composioManagedKeyName).Scan(&id, &owned, &shared)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !owned || shared {
+		return "", errComposioCopyConflict
+	}
+	return id, nil
+}
+
+func saveComposioCopy(ctx context.Context, tx *sql.Tx, wsID, enc string, createdBy any, now string) (string, error) {
+	id, err := composioCopyID(ctx, tx, wsID)
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		if err := releaseCredentialNameIn(ctx, tx, wsID, composioManagedKeyName); err != nil {
+			return "", err
+		}
+		id = generateCUID()
+		_, err = tx.ExecContext(ctx, `INSERT INTO credentials (id,workspace_id,name,encrypted_value,type,provider,scope,created_by,created_at,updated_at)
+            VALUES (?,?,?,?,'API_KEY','CUSTOM','WORKSPACE',?,?,?)`, id, wsID, composioManagedKeyName, enc, createdBy, now, now)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE credentials SET encrypted_value=?,status='ACTIVE',last_error=NULL,updated_at=?
+            WHERE id=? AND workspace_id=?`, enc, now, id, wsID)
+	}
+	if err != nil {
+		return "", err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE composio_settings SET managed_credential_id=? WHERE workspace_id=?`, id, wsID)
+	return id, err
+}
 
 // composioUserIDFromEndpoint extracts the `user_id` query param from a persisted
 // Composio MCP endpoint, the inverse of the suffix BindAgent appends. Empty when
@@ -911,19 +1000,20 @@ func (h *ComposioHandler) BindAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Granting an app reaches Composio; taking apps away, above, does not.
-	client, ok := h.clientFor(w, r)
-	if !ok {
-		return
-	}
-	if client == nil {
-		writeProblem(w, r, http.StatusBadRequest, msgComposioNotConfigured)
-		return
-	}
-	key, err := h.workspaceKey(ctx, wsID)
+	key, initial, err := h.workspaceKey(ctx, wsID)
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, msgComposioKeyUnreadable)
 		return
 	}
+	if key == "" {
+		writeProblem(w, r, http.StatusBadRequest, msgComposioNotConfigured)
+		return
+	}
+	if _, err := composioCopyID(ctx, h.db, wsID); err != nil {
+		h.writeComposioError(w, r, err)
+		return
+	}
+	client := composio.NewClient(key, h.baseURL)
 
 	// Known already to be out of date: refused before anything is created at
 	// Composio. What decides is the same comparison inside the write below.
@@ -1105,6 +1195,11 @@ func (h *ComposioHandler) BindAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
+	if err := initial.check(ctx, tx, wsID); err != nil {
+		h.writeComposioError(w, r, err)
+		return
+	}
+
 	// (0) What the agent holds now, read under the write lock: the set the caller
 	// started from is compared with it, and a kept grant is taken from it.
 	if current, err = composioAgentBindings(ctx, tx, wsID, agentID); err != nil {
@@ -1123,32 +1218,9 @@ func (h *ComposioHandler) BindAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// (1) Credential — upsert on UNIQUE(workspace_id, name); capture the id of
-	// whichever row now holds the key (existing or freshly inserted).
-	if err := releaseCredentialNameIn(ctx, tx, wsID, composioManagedKeyName); err != nil {
-		internalError(w, r, h.logger, "composio: release retired credential name", err)
-		return
-	}
-	credID := generateCUID()
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, scope, created_by, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 'API_KEY', 'CUSTOM', 'WORKSPACE', ?, ?, ?)
-		ON CONFLICT(workspace_id, name) DO UPDATE SET
-			encrypted_value = excluded.encrypted_value,
-			type            = excluded.type,
-			provider        = excluded.provider,
-			scope           = excluded.scope,
-			status          = 'ACTIVE',
-			last_error      = NULL,
-			deleted_at      = NULL,
-			updated_at      = excluded.updated_at`,
-		credID, wsID, composioManagedKeyName, enc, createdBy, now, now); err != nil {
-		internalError(w, r, h.logger, "composio: upsert managed credential", err)
-		return
-	}
-	if err := tx.QueryRowContext(ctx,
-		`SELECT id FROM credentials WHERE workspace_id = ? AND name = ?`, wsID, composioManagedKeyName).Scan(&credID); err != nil {
-		internalError(w, r, h.logger, "composio: read managed credential id", err)
+	credID, err := saveComposioCopy(ctx, tx, wsID, enc, createdBy, now)
+	if err != nil {
+		h.writeComposioError(w, r, err)
 		return
 	}
 
@@ -1392,6 +1464,7 @@ type composioExpectedApp struct {
 	// ToolsHash as the bindings listing gave it; nil = the tool list of a custom
 	// grant is not compared.
 	ToolsHash *string `json:"tools_hash"`
+	Suspended *bool   `json:"suspended"`
 }
 
 // composioSameApps reports whether the agent holds exactly the expected apps.
@@ -1406,7 +1479,8 @@ func composioSameApps(expected []composioExpectedApp, current []composioAgentBin
 	for _, e := range expected {
 		toolkit := strings.ToLower(strings.TrimSpace(e.Toolkit))
 		b, ok := held[toolkit]
-		if !ok || b.Mode != e.Mode || b.UserID != e.UserID || (e.ToolsHash != nil && *e.ToolsHash != b.ToolsHash) {
+		if !ok || b.Mode != e.Mode || b.UserID != e.UserID ||
+			(e.Suspended != nil && *e.Suspended != b.Suspended) || (e.ToolsHash != nil && *e.ToolsHash != b.ToolsHash) {
 			return false
 		}
 		delete(held, toolkit)
@@ -1675,7 +1749,7 @@ func (h *ComposioHandler) settingsState(r *http.Request) (composioSettingsRespon
 	}
 	// A saved key that cannot be read is still configured: every other route
 	// says what is wrong with it.
-	if key, err := h.workspaceKey(r.Context(), wsID); key != "" || err != nil {
+	if key, _, err := h.workspaceKey(r.Context(), wsID); key != "" || err != nil {
 		resp.Configured, resp.Source = true, "workspace"
 		if err := h.db.QueryRowContext(r.Context(), `SELECT label FROM composio_settings WHERE workspace_id = ?`, wsID).Scan(&resp.Label); err != nil {
 			return resp, err
@@ -1749,6 +1823,17 @@ func (h *ComposioHandler) UpsertSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	previous, initial, err := h.workspaceKey(r.Context(), wsID)
+	// An unreadable key may still be replaced if the row was read successfully.
+	if err != nil && initial.encrypted == "" {
+		h.writeComposioError(w, r, err)
+		return
+	}
+
+	if _, err := composioCopyID(r.Context(), h.db, wsID); err != nil {
+		h.writeComposioError(w, r, err)
+		return
+	}
 	// Validate against Composio before persisting — a cheap authed call that
 	// fails fast on a bad key/project (the UI surfaces this inline). The probe
 	// uses the server-controlled base URL only (never a client-supplied one).
@@ -1778,7 +1863,27 @@ func (h *ComposioHandler) UpsertSettings(w http.ResponseWriter, r *http.Request)
 		createdBy = u.ID
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, err = h.db.ExecContext(r.Context(), `
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.writeComposioError(w, r, err)
+		return
+	}
+	defer tx.Rollback()
+	if err := initial.check(r.Context(), tx, wsID); err != nil {
+		h.writeComposioError(w, r, err)
+		return
+	}
+	if _, err := composioCopyID(r.Context(), tx, wsID); err != nil {
+		h.writeComposioError(w, r, err)
+		return
+	}
+	if previous != req.APIKey {
+		if err := disconnectComposio(r.Context(), tx, wsID, now); err != nil {
+			h.writeComposioError(w, r, err)
+			return
+		}
+	}
+	_, err = tx.ExecContext(r.Context(), `
 		INSERT INTO composio_settings (workspace_id, encrypted_api_key, base_url, label, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(workspace_id) DO UPDATE SET
@@ -1792,7 +1897,34 @@ func (h *ComposioHandler) UpsertSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if err := tx.Commit(); err != nil {
+		h.writeComposioError(w, r, err)
+		return
+	}
 	h.writeSettingsState(w, r)
+}
+
+// Disconnect in the settings transaction so a new key never inherits the
+// previous project's app grants. Keep suspended apps visible for reconnection.
+func disconnectComposio(ctx context.Context, tx *sql.Tx, wsID, now string) error {
+	const servers = "SELECT id FROM workspace_mcp_servers WHERE workspace_id=? AND icon='composio' AND name LIKE 'composio-%'"
+	for _, query := range []string{
+		`UPDATE agent_mcp_bindings SET enabled=0, credential_id=NULL, credential_approved_by=NULL
+		 WHERE mcp_server_scope='workspace' AND mcp_server_id IN (` + servers + `)`,
+		`UPDATE workspace_mcp_servers SET enabled=0 WHERE id IN (` + servers + `)`,
+	} {
+		if _, err := tx.ExecContext(ctx, query, wsID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE credentials SET status='REVOKED', deleted_at=?1, updated_at=?1
+		 WHERE workspace_id=?2 AND deleted_at IS NULL AND id=(
+			 SELECT managed_credential_id FROM composio_settings WHERE workspace_id=?2)`, now, wsID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE composio_settings SET managed_credential_id=NULL,
+		 default_user_id=NULL, default_mcp_server_id=NULL WHERE workspace_id=?`, wsID)
+	return err
 }
 
 // DeleteSettings removes the workspace's saved key. OWNER/ADMIN only.
@@ -1805,9 +1937,23 @@ func (h *ComposioHandler) DeleteSettings(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, r, http.StatusBadRequest, "workspace context required")
 		return
 	}
-	if _, err := h.db.ExecContext(r.Context(),
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.writeComposioError(w, r, err)
+		return
+	}
+	defer tx.Rollback()
+	if err := disconnectComposio(r.Context(), tx, wsID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		h.writeComposioError(w, r, err)
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(),
 		`DELETE FROM composio_settings WHERE workspace_id = ?`, wsID); err != nil {
 		internalError(w, r, h.logger, "composio: delete settings", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		h.writeComposioError(w, r, err)
 		return
 	}
 	h.writeSettingsState(w, r)
@@ -1856,30 +2002,24 @@ func composioDefaultServerName(wsID string) string {
 // Composio server. All Composio API calls happen here (NOT in the hot-path
 // resolver).
 func (h *ComposioHandler) ensureDefaultComposioServer(r *http.Request, wsID, requestedUser string) (userID, serverID string, err error) {
-	key, err := h.workspaceKey(r.Context(), wsID)
+	key, initial, err := h.workspaceKey(r.Context(), wsID)
 	if err != nil {
 		return "", "", &composioDefaultError{status: http.StatusInternalServerError, msg: msgComposioKeyUnreadable}
 	}
 	if key == "" {
 		return "", "", &composioDefaultError{status: http.StatusBadRequest, msg: msgComposioNotConfigured}
 	}
-	client := composio.NewClient(key, h.baseURL)
 	ctx := r.Context()
+	if _, err := composioCopyID(ctx, h.db, wsID); err != nil {
+		return "", "", err
+	}
+	client := composio.NewClient(key, h.baseURL)
 
 	// (1) Resolve the default user_id: explicit override → stored default →
 	// auto-derive from the single connected user.
 	userID = strings.TrimSpace(requestedUser)
 	if userID == "" {
-		var stored sql.NullString
-		derr := h.db.QueryRowContext(ctx,
-			`SELECT default_user_id FROM composio_settings WHERE workspace_id = ?`, wsID).Scan(&stored)
-		if derr != nil && !errors.Is(derr, sql.ErrNoRows) {
-			h.logger.Error("composio: read default user", "error", derr)
-			return "", "", &composioDefaultError{status: http.StatusInternalServerError, msg: "Internal server error"}
-		}
-		if stored.Valid {
-			userID = strings.TrimSpace(stored.String)
-		}
+		userID = strings.TrimSpace(initial.defaultUser.String)
 	}
 	if userID == "" {
 		accounts, lerr := client.ListConnectedAccounts(ctx)
@@ -1971,26 +2111,11 @@ func (h *ComposioHandler) ensureDefaultComposioServer(r *http.Request, wsID, req
 	}
 	defer tx.Rollback()
 
-	if err := releaseCredentialNameIn(ctx, tx, wsID, composioManagedKeyName); err != nil {
-		h.logger.Error("composio: release retired credential name", "error", err)
-		return "", "", &composioDefaultError{status: http.StatusInternalServerError, msg: "Internal server error"}
+	if err := initial.check(ctx, tx, wsID); err != nil {
+		return "", "", err
 	}
-	credID := generateCUID()
-	if _, exErr := tx.ExecContext(ctx, `
-		INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, scope, created_by, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 'API_KEY', 'CUSTOM', 'WORKSPACE', ?, ?, ?)
-		ON CONFLICT(workspace_id, name) DO UPDATE SET
-			encrypted_value = excluded.encrypted_value,
-			type            = excluded.type,
-			provider        = excluded.provider,
-			scope           = excluded.scope,
-			status          = 'ACTIVE',
-			last_error      = NULL,
-			deleted_at      = NULL,
-			updated_at      = excluded.updated_at`,
-		credID, wsID, composioManagedKeyName, enc, createdBy, now, now); exErr != nil {
-		h.logger.Error("composio: upsert managed credential", "error", exErr)
-		return "", "", &composioDefaultError{status: http.StatusInternalServerError, msg: "Internal server error"}
+	if _, err := saveComposioCopy(ctx, tx, wsID, enc, createdBy, now); err != nil {
+		return "", "", err
 	}
 
 	res, exErr := tx.ExecContext(ctx, `

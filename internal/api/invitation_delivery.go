@@ -149,7 +149,7 @@ const openInvitationWhere = openInvitationFrom + `	WHERE i.accepted_at IS NULL A
 func openInvitationProof(ctx context.Context, tx *sql.Tx, userID, invitationID string) (proof string, err error) {
 	err = tx.QueryRowContext(ctx, `SELECT i.token`+openInvitationWhere+` AND i.id=?`, userID, invitationID).Scan(&proof)
 	if err == sql.ErrNoRows {
-		err = tx.QueryRowContext(ctx, `SELECT i.token`+openInvitationFrom+` WHERE i.accepted_at IS NOT NULL AND i.id=?
+		err = tx.QueryRowContext(ctx, `SELECT i.token`+openInvitationFrom+` WHERE i.accepted_at IS NOT NULL AND i.token NOT LIKE 'revoked:%' AND i.id=?
 			AND EXISTS(SELECT 1 FROM workspace_members m WHERE m.workspace_id=i.workspace_id AND m.user_id=u.id)`, userID, invitationID).Scan(&proof)
 	}
 	return proof, err

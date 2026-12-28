@@ -124,6 +124,20 @@ projects: Composio can issue several keys for one project. To keep workspaces
 apart, create a separate Composio project for each of them.
 </Warning>
 
+### Replacing or removing the key
+
+When an owner or admin saves another key or removes the key, Crewship switches off
+all Composio apps of the workspace's agents, clears the default connector and
+withdraws the copy of the old key it kept for them. New runs do not get it. The
+apps stay listed, so you see what to connect again: connect the accounts with the
+new key and give each agent its apps. Saving the same key again changes nothing.
+
+The key itself stays valid in Composio. To make it useless, revoke it there.
+
+Crewship keeps that copy as a credential named `composio-managed-key`. If you have a
+secret of your own with this name, Crewship does not use or overwrite it. It asks you
+to rename or delete the secret first.
+
 ### After an upgrade: connect the apps again
 
 Earlier versions could use one key from the server's configuration for every
@@ -147,8 +161,10 @@ name each agent and app to connect again. To drop one from the list instead, run
 The upgrade erases no key. A stored key that may be a copy of a shared one is
 suspended: agents do not get it, its value is not shown and it cannot be
 assigned. Revoke it in Composio, then delete the credential, or enter its value
-again if it is yours. A copy that somebody renamed and that no agent uses can't
-be recognised, which is one more reason to revoke the old keys.
+again if it is yours. A key stays only while it is clear that a person entered it.
+Crewship may not recognize a renamed copy. Revoke all former server keys in Composio
+even if the upgrade reports no copies. A secret whose value an earlier version
+replaced with the key in use can't be recognized either, if somebody renamed it later.
 
 Restoring an older workspace backup does the same with the rows it brings back.
 

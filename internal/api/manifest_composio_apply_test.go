@@ -261,14 +261,15 @@ func TestComposio_BindAgent_Expected(t *testing.T) {
 	}
 	const github = `{"user_id":"u1","apps":[{"toolkit":"gmail","mode":"custom"},{"toolkit":"github","mode":"full"}],"expected":`
 	for name, body := range map[string]string{
-		"nothing":            github + `[]}`,
-		"another app":        github + `[{"toolkit":"github","mode":"custom","user_id":"u1"}]}`,
-		"one app more":       github + `[{"toolkit":"gmail","mode":"custom","user_id":"u1"},{"toolkit":"github","mode":"full","user_id":"u1"}]}`,
-		"the same app twice": github + `[{"toolkit":"gmail","mode":"custom","user_id":"u1"},{"toolkit":"gmail","mode":"custom","user_id":"u1"}]}`,
-		"another scope":      github + `[{"toolkit":"gmail","mode":"full","user_id":"u1"}]}`,
-		"another user":       github + `[{"toolkit":"gmail","mode":"custom","user_id":"u2"}]}`,
-		"another tool list":  github + `[{"toolkit":"gmail","mode":"custom","user_id":"u1","tools_hash":""}]}`,
-		"an empty selection": `{"user_id":"u1","apps":[],"expected":[]}`,
+		"nothing":                 github + `[]}`,
+		"another app":             github + `[{"toolkit":"github","mode":"custom","user_id":"u1"}]}`,
+		"one app more":            github + `[{"toolkit":"gmail","mode":"custom","user_id":"u1"},{"toolkit":"github","mode":"full","user_id":"u1"}]}`,
+		"the same app twice":      github + `[{"toolkit":"gmail","mode":"custom","user_id":"u1"},{"toolkit":"gmail","mode":"custom","user_id":"u1"}]}`,
+		"another scope":           github + `[{"toolkit":"gmail","mode":"full","user_id":"u1"}]}`,
+		"another user":            github + `[{"toolkit":"gmail","mode":"custom","user_id":"u2"}]}`,
+		"another tool list":       github + `[{"toolkit":"gmail","mode":"custom","user_id":"u1","tools_hash":""}]}`,
+		"suspended since loading": github + `[{"toolkit":"gmail","mode":"custom","user_id":"u1","suspended":true}]}`,
+		"an empty selection":      `{"user_id":"u1","apps":[],"expected":[]}`,
 	} {
 		created := e.fake.creates
 		code, answer := e.bind(t, body)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
 )
 
@@ -17,16 +16,9 @@ const migrationVersionRoutineHTTPCredentialApprovals = 20261205185757
 // import stay unapproved, and a corrupt definition does not stop the upgrade.
 func TestMigrate_RoutineHTTPCredentialApprovals_Backfill(t *testing.T) {
 	t.Parallel()
-	db, err := Open("file:" + filepath.Join(t.TempDir(), "routine_http_approvals.db"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openBeforeMigration(t, migrationVersionRoutineHTTPCredentialApprovals)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
-	if err := applyMigrationsUpTo(ctx, db.DB, migrationVersionRoutineHTTPCredentialApprovals-1, logger); err != nil {
-		t.Fatalf("apply migrations before the approvals table: %v", err)
-	}
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, err := db.Exec(q, args...); err != nil {

@@ -329,3 +329,110 @@ func TestDoctorNamesTheUnusedComposioKey(t *testing.T) {
 		}
 	}
 }
+
+func TestComposioSettingsChangedDuringWrite(t *testing.T) {
+	for _, name := range []string{"bind", "set default", "save"} {
+		for _, change := range []string{"remove", "replace"} {
+			t.Run(name+"/"+change, func(t *testing.T) {
+				c := newComposioServerKeyRig(t)
+				c.save(t, "wa", "first", "")
+				replacement, err := encryption.Encrypt("replacement")
+				if err != nil {
+					t.Fatal(err)
+				}
+				fake := fakeComposioAPI(t, `{"items":[{"id":"ac_gm","name":"gmail-x","status":"ENABLED","toolkit":{"slug":"gmail"}}]}`, `{"items":[]}`)
+				var once sync.Once
+				front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					once.Do(func() {
+						var e error
+						if change == "remove" {
+							_, e = c.h.db.Exec("DELETE FROM composio_settings WHERE workspace_id='wa'")
+						} else {
+							_, e = c.h.db.Exec("UPDATE composio_settings SET encrypted_api_key=? WHERE workspace_id='wa'", replacement)
+						}
+						if e != nil {
+							t.Error(e)
+						}
+					})
+					fake.Config.Handler.ServeHTTP(w, r)
+				}))
+				defer front.Close()
+				c.h.baseURL = front.URL
+				route := composioRoute{"save", "PUT", `{"api_key":"other"}`, nil, c.h.UpsertSettings}
+				for _, rt := range c.routes("wa") {
+					if rt.name == name {
+						route = rt
+					}
+				}
+				if rr := c.do(route, "own-wa", "wa"); rr.Code != http.StatusConflict {
+					t.Fatalf("status %d, want conflict", rr.Code)
+				}
+				var count int
+				if err := c.h.db.QueryRow(`SELECT (SELECT count(*) FROM credentials)+(SELECT count(*) FROM workspace_mcp_servers)+(SELECT count(*) FROM agent_mcp_bindings)`).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("unexpected writes: %d (%v)", count, err)
+				}
+				after, err := readComposioSettings(t.Context(), c.h.db, "wa")
+				if err != nil || after.defaultServer.Valid || (change == "remove" && after.encrypted != "") || (change == "replace" && after.encrypted != replacement) {
+					t.Fatal("the pending request overwrote settings")
+				}
+			})
+		}
+	}
+}
+
+func TestComposioManagedCredentialOwnership(t *testing.T) {
+	for _, kind := range []string{"assigned secret", "unassigned secret", "managed copy", "managed copy with an extra grant"} {
+		t.Run(kind, func(t *testing.T) {
+			c := newComposioServerKeyRig(t)
+			c.save(t, "wa", "workspace-key", "")
+			db := c.h.db
+			seedComposioBindAgent(t, db, "wa", "other")
+			bind := composioRoute{"bind", "POST", `{"user_id":"person","apps":[{"toolkit":"gmail"}]}`, map[string]string{"agentId": "ag-wa"}, c.h.BindAgent}
+			def := composioRoute{"default", "PUT", `{"user_id":"person"}`, nil, c.h.SetDefault}
+			if strings.HasPrefix(kind, "managed") {
+				if rr := c.do(bind, "own-wa", "wa"); rr.Code != 200 {
+					t.Fatalf("initial bind: %d", rr.Code)
+				}
+			} else {
+				covCfgEncCred(t, db, "wa", "own-wa", "ordinary", composioManagedKeyName, "API_KEY", "", "other-value")
+				mustExec(t, db, "UPDATE credentials SET provider='CUSTOM' WHERE id='ordinary'")
+			}
+			var id, original string
+			if err := db.QueryRow(`SELECT id,encrypted_value FROM credentials WHERE workspace_id='wa' AND name=?`, composioManagedKeyName).Scan(&id, &original); err != nil {
+				t.Fatal(err)
+			}
+			assigned := kind == "assigned secret" || kind == "managed copy with an extra grant"
+			if assigned {
+				mustExec(t, db, `INSERT INTO agent_credentials(id,agent_id,credential_id,env_var_name) VALUES('grant','other',?,'OTHER')`, id)
+			}
+			c.used()
+			routes := []composioRoute{bind, def}
+			if kind != "managed copy" {
+				routes = append(routes, composioRoute{"save", "PUT", `{"api_key":"replacement"}`, nil, c.h.UpsertSettings})
+			}
+			for _, route := range routes {
+				rr := c.do(route, "own-wa", "wa")
+				if kind == "managed copy" {
+					if rr.Code != 200 {
+						t.Fatalf("%s: %d", route.name, rr.Code)
+					}
+					var linked string
+					if err := db.QueryRow("SELECT managed_credential_id FROM composio_settings WHERE workspace_id='wa'").Scan(&linked); err != nil || linked != id {
+						t.Fatal("managed link lost")
+					}
+					continue
+				}
+				if rr.Code != 409 || !strings.Contains(rr.Body.String(), "composio-managed-key") || len(c.used()) != 0 {
+					t.Fatalf("%s: expected local conflict, status %d", route.name, rr.Code)
+				}
+				var unchanged bool
+				if err := db.QueryRow(`SELECT encrypted_value=? AND name=? AND status='ACTIVE'
+      AND (SELECT count(*) FROM agent_credentials WHERE credential_id=credentials.id)=?
+      AND NOT EXISTS(SELECT 1 FROM composio_settings WHERE workspace_id='wa' AND default_mcp_server_id IS NOT NULL)
+      FROM credentials WHERE id=?`, original, composioManagedKeyName, assigned, id).Scan(&unchanged); err != nil || !unchanged {
+					t.Fatalf("credential or grants changed: %v", err)
+				}
+			}
+		})
+	}
+}

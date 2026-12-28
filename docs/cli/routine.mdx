@@ -2051,6 +2051,8 @@ schedule was never created as a draft, or was already activated.
 
 ### `schedules delete <id>`
 
+Deleting this schedule stops future scheduling. Runs already queued may still start. Runs in progress will continue.
+
 ```bash
 crewship routine schedules delete sch_abc123 --yes
 ```

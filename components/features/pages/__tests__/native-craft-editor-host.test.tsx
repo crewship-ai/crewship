@@ -2518,10 +2518,17 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
    })
    it('editing taken away after the time was over still locks the document at once',async()=>{
     const {frame,later,answer}=await unanswered();await later(11_000)
-    const next={...emptyLease,holder:{actor_id:'user:other',display_name:'Eva',kind:'human'},generation:'9007199254740996'}
-    client.lease.mockResolvedValue(next);await act(async()=>{stream?.('lease',next)});await later(100)
-    expect(ports[1].setReadOnly).toHaveBeenLastCalledWith(true,expect.any(AbortSignal));expect(document.activeElement).not.toBe(frame);expect(note()).toHaveTextContent('')
+    // Word is told last, once what it holds was read out, and that takes as long as the computer needs: no clock of the
+    // test measures it. The page takes the input away before that.
+    const read=deferred<void>(),digest=webcrypto.subtle.digest.bind(webcrypto.subtle),lock=ports[1].setReadOnly
+    vi.stubGlobal('crypto',{randomUUID:webcrypto.randomUUID.bind(webcrypto),getRandomValues:webcrypto.getRandomValues.bind(webcrypto),subtle:{digest:async(...at:Parameters<typeof digest>)=>{await read.promise;return digest(...at)}}})
+    const next={...emptyLease,holder:{actor_id:'user:other',display_name:'Eva',kind:'human'},generation:'9007199254740996'},closed=()=>{expect(frame).toHaveAttribute('inert');expect(document.activeElement).not.toBe(frame)}
+    client.lease.mockResolvedValue(next);await act(async()=>{stream?.('lease',next)});closed()
+    await later(100);expect(lock).toHaveBeenLastCalledWith(false,expect.any(AbortSignal));closed();expect(note()).toHaveTextContent('')
+    await act(async()=>read.resolve());await waitFor(()=>expect(lock).toHaveBeenLastCalledWith(true,expect.any(AbortSignal)))
     await answer();await later(1_000);expect(note()).toHaveTextContent('');expect(screen.queryByText('Editing')).toBeNull()
+    // A late answer unlocks nothing.
+    expect(lock.mock.calls.map(([value])=>value).slice(-2)).toEqual([false,true]);expect(document.activeElement).not.toBe(frame)
    })
   })
   it('a Word that refuses gives the keyboard back to the page, until the person really goes into the document',async()=>{

@@ -91,3 +91,36 @@ func TestAdminLocalResetRestoresAccess(t *testing.T) {
 		})
 	}
 }
+
+func TestAdminRestoreAccessUsesExactStoredAddress(t *testing.T) {
+	dbURL := initTestDB(t)
+	t.Setenv("DATABASE_URL", dbURL)
+	execAdminSQL(t, dbURL, `DROP INDEX idx_users_email_nocase;
+		INSERT INTO users(id,email,hashed_password,suspended_at,suspended_reason) VALUES
+		('admin-one','Owner@example.test','old','2026-01-01','`+database.AccountReviewReason+`'),
+		('other','owner@example.test','unchanged',NULL,NULL)`)
+	reset := func(address string) (string, error) {
+		cmd, out := newAdminCovCmd(runAdminResetPassword)
+		cmd.Flags().Bool("restore-access", false, "")
+		cmd.SetIn(strings.NewReader("a-new-local-password\n"))
+		cmd.SetArgs([]string{"--local", "--email=" + address, "--restore-access", "--password-stdin"})
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	if _, err := reset("OWNER@example.test"); err == nil || !strings.Contains(err.Error(), "exact") {
+		t.Fatalf("expected instructions for an ambiguous address, got %v", err)
+	}
+	out, err := reset(" Owner@example.test ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Owner@example.test") || !strings.Contains(out, "admin-one") {
+		t.Error("reset did not identify the selected account")
+	}
+	if queryAdminString(t, dbURL, `SELECT id FROM users WHERE suspended_at IS NULL AND hashed_password<>'old' AND id='admin-one'`) != "admin-one" {
+		t.Error("the selected account was not restored")
+	}
+	if queryAdminString(t, dbURL, `SELECT hashed_password FROM users WHERE id='other'`) != "unchanged" {
+		t.Error("another account changed")
+	}
+}

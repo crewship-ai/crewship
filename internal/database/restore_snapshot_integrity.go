@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -38,9 +39,9 @@ func (e *DamageError) Error() string {
 
 // integrityProblem runs the full integrity_check, which also compares indexes
 // with their tables. Empty means that nothing is wrong.
-func integrityProblem(db *sql.DB) (string, error) {
+func integrityProblem(ctx context.Context, db *sql.DB) (string, error) {
 	var found string
-	if err := db.QueryRow(`PRAGMA integrity_check(1)`).Scan(&found); err != nil {
+	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check(1)`).Scan(&found); err != nil {
 		if SaysDamaged(err) {
 			return err.Error(), nil
 		}
@@ -53,8 +54,8 @@ func integrityProblem(db *sql.DB) (string, error) {
 }
 
 // wholeDatabase returns an error unless the full check of the database passes.
-func wholeDatabase(db *sql.DB, snapshot bool) error {
-	problem, err := integrityProblem(db)
+func wholeDatabase(ctx context.Context, db *sql.DB, snapshot bool) error {
+	problem, err := integrityProblem(ctx, db)
 	if err != nil {
 		return fmt.Errorf("check the database: %w", err)
 	}
@@ -62,6 +63,17 @@ func wholeDatabase(db *sql.DB, snapshot bool) error {
 		return &DamageError{Snapshot: snapshot, Problem: problem}
 	}
 	return nil
+}
+
+// wholeCopy is the check that a restore makes of a snapshot. An upgrade makes it
+// before it relies on one.
+func wholeCopy(ctx context.Context, path string) error {
+	db, err := openSnapshotFile(path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return wholeDatabase(ctx, db, true)
 }
 
 // integrityLines is how many problems are read. A longer list is not complete,

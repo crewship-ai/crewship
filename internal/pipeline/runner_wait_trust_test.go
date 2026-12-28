@@ -94,16 +94,11 @@ func TestRun_TrustedGate_CompletesInsteadOfParking(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	scheduler := NewPipelineScheduler(NewScheduleStore(db), deps.Store, exec, logger)
 
+	sched := saveTestFireSchedule(t, scheduler, p.ID)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		scheduler.fireOne(ctx, &Schedule{
-			ID:               "psched_trusted",
-			WorkspaceID:      "ws_test",
-			TargetPipelineID: p.ID,
-			CronExpr:         "0 8 * * *",
-			Timezone:         "UTC",
-		})
+		scheduler.fireOne(ctx, sched)
 	}()
 	select {
 	case <-done:

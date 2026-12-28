@@ -93,15 +93,8 @@ const groupChatsState = `SELECT c.id,c.visibility,COALESCE(c.private_artifact_au
  (SELECT group_concat(user_id||' '||role||' '||joined_at) FROM (SELECT * FROM chat_participants p WHERE p.chat_id=c.id ORDER BY user_id)) FROM chats c WHERE c.id LIKE ? ORDER BY c.id`
 
 func TestPrivateArtifactGroupChatsUpgrade(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "chats.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openBeforeMigration(t, privateArtifactGroupChatsVersion)
 	silent := slog.New(slog.DiscardHandler)
-	if err := MigrateBefore(t.Context(), db.DB, silent, "private_artifact_group_chats"); err != nil {
-		t.Fatal(err)
-	}
 	g := groupChats{t, db.DB}
 	g.exec(`INSERT INTO workspaces(id,name,slug) VALUES('ws','Workspace','ws')`)
 	g.exec(`INSERT INTO agents(id,workspace_id,name,slug) VALUES('agent','ws','Agent','agent'),('other-agent','ws','Other','other')`)
@@ -333,15 +326,8 @@ const repairRuns = `SELECT source,repaired_count,left_closed_count,(SELECT count
 
 func beforeGroupChatsRepair(t *testing.T) (groupChats, func() error) {
 	t.Helper()
-	db, err := Open(filepath.Join(t.TempDir(), "chats.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openBeforeMigration(t, privateArtifactGroupChatsVersion)
 	silent := slog.New(slog.DiscardHandler)
-	if err := MigrateBefore(t.Context(), db.DB, silent, "private_artifact_group_chats"); err != nil {
-		t.Fatal(err)
-	}
 	g := groupChats{t, db.DB}
 	g.exec(`INSERT INTO workspaces(id,name,slug) VALUES('ws','Workspace','ws')`)
 	g.exec(`INSERT INTO agents(id,workspace_id,name,slug) VALUES('agent','ws','Agent','agent')`)

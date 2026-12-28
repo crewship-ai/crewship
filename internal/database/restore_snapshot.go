@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io"
@@ -335,7 +336,7 @@ func checkStaged(path string) error {
 	}
 	defer staged.Close()
 	staged.SetMaxOpenConns(1)
-	problem, err := integrityProblem(staged)
+	problem, err := integrityProblem(context.Background(), staged)
 	if err != nil {
 		return err
 	}

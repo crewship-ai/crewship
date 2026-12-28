@@ -62,6 +62,16 @@ const renderPlan = (props: Partial<React.ComponentProps<typeof RoutineSchedulesT
   )
 
 describe("routine Plan", () => {
+  it("warns that deleting a schedule does not cancel queued runs", async () => {
+    h.mode.recurring = true
+    h.extra = []
+    renderPlan()
+    fireEvent.click(await screen.findByRole("button", { name: "Delete schedule Daily" }))
+    expect(await screen.findByTestId("confirm-dialog")).toHaveTextContent(
+      "Deleting this schedule stops future scheduling. Runs already queued may still start. Runs in progress will continue.",
+    )
+  })
+
   it("hides credential-like values under neutral keys in schedule rows", async () => {
     h.mode.recurring = true
     h.mode.message = "ghp_" + "x".repeat(36)

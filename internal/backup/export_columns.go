@@ -150,7 +150,7 @@ var exportColumnNames = map[string]string{
 	"chats": `id agent_id workspace_id created_by title mode status message_count jsonl_path started_at ended_at created_at updated_at origin visibility
 		last_activity_at pipeline_run_id pipeline_step_id authority_generation authority_revision private_artifact_author_user_id client_text_read_at`,
 	"checkpoints":       "id workspace_id crew_id mission_id label journal_cursor state_snapshot fork_of created_by created_at",
-	"composio_settings": "workspace_id encrypted_api_key base_url label created_by created_at updated_at default_user_id default_mcp_server_id",
+	"composio_settings": "workspace_id encrypted_api_key base_url label created_by created_at updated_at default_user_id default_mcp_server_id managed_credential_id",
 	"cost_ledger": `id workspace_id crew_id agent_id mission_id ts provider model input_tokens output_tokens cached_input_tokens cache_creation_tokens cost_usd tags
 		billing_mode quota_remaining_pct quota_window subscription_plan rate_input_per_m rate_output_per_m rate_cached_in_per_m rate_cache_write_per_m
 		cost_confidence credential_id`,

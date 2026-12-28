@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,6 +12,11 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/encryption"
 )
+
+// The server-key cases recur with and without a default connector.
+// Keep the complete closed upgrade (including its original snapshot) for
+// each. These tests set process environment variables and run serially.
+var serverComposioUpgrades = map[bool]string{}
 
 // upgradedComposio is an upgrade from the released version with one agent. The
 // workspace has its own key or uses the one of the server.
@@ -22,6 +28,27 @@ func upgradedComposio(t *testing.T, server, own string, connected, byDefault boo
 		env = ""
 	}
 	t.Setenv("COMPOSIO_API_KEY", env)
+	if server != "ak_server" || own != "" || !connected || before != "" || len(second) != 0 {
+		return upgradeComposio(t, server, own, connected, byDefault, before, second...)
+	}
+	path := serverComposioUpgrades[byDefault]
+	if path == "" {
+		base, _ := upgradeComposio(t, server, own, connected, byDefault, before)
+		require.NoError(t, base.db.Close())
+		dir := filepath.Join(templateDir, "composio-server-"+strconv.FormatBool(byDefault))
+		require.NoError(t, os.CopyFS(dir, os.DirFS(filepath.Dir(base.path))))
+		path = filepath.Join(dir, filepath.Base(base.path))
+		serverComposioUpgrades[byDefault] = path
+	}
+	work := t.TempDir()
+	require.NoError(t, os.CopyFS(work, os.DirFS(filepath.Dir(path))))
+	r = &attemptRig{t: t, path: filepath.Join(work, filepath.Base(path))}
+	r.reopen()
+	return r, r.snapshots()[0].Path
+}
+
+func upgradeComposio(t *testing.T, server, own string, connected, byDefault bool, before string, second ...string) (r *attemptRig, snapshot string) {
+	t.Helper()
 	r = newAttemptRig(t)
 	exec := func(q string, a ...any) { t.Helper(); _, err := r.db.Exec(q, a...); require.NoError(t, err, q) }
 	seal := func(k string) string { s, err := encryption.Encrypt(k); require.NoError(t, err); return s }

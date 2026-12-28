@@ -368,7 +368,7 @@ func redeemInvitations(ctx context.Context, tx *sql.Tx, userID, email, proof, le
 	rows, err := tx.QueryContext(ctx, `
 		SELECT i.id, i.workspace_id, i.role,i.token,i.access_mode,i.rights_json,i.invited_by FROM workspace_invitations i
 		JOIN workspaces w ON w.id = i.workspace_id AND w.deleted_at IS NULL
-		WHERE LOWER(i.email) = LOWER(?) AND (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?)) AND i.accepted_at IS NULL
+		WHERE LOWER(i.email) = LOWER(?) AND i.token NOT LIKE 'revoked:%' AND (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?)) AND i.accepted_at IS NULL
 		  AND julianday(i.expires_at) > julianday('now')
  AND i.role IN ('ADMIN','MANAGER','MEMBER','VIEWER')
  AND EXISTS(SELECT 1 FROM users inviter JOIN workspace_members grantor ON grantor.user_id=inviter.id AND grantor.workspace_id=i.workspace_id
@@ -396,7 +396,7 @@ func redeemInvitations(ctx context.Context, tx *sql.Tx, userID, email, proof, le
 
 	if len(pending) == 0 {
 		var stale bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_invitations WHERE LOWER(email)=LOWER(?) AND (token=? OR token=?) AND accepted_at IS NULL AND access_mode='restricted')`, email, proof, legacy).Scan(&stale); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_invitations WHERE LOWER(email)=LOWER(?) AND token NOT LIKE 'revoked:%' AND (token=? OR (token NOT LIKE 'sha256:%' AND token=?)) AND accepted_at IS NULL AND access_mode='restricted')`, email, proof, legacy).Scan(&stale); err != nil {
 			return 0, err
 		}
 		if stale {
@@ -429,7 +429,7 @@ func redeemInvitations(ctx context.Context, tx *sql.Tx, userID, email, proof, le
 				}
 			}
 		}
-		claim, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET accepted_at=? WHERE id=? AND token=? AND accepted_at IS NULL AND julianday(expires_at)>julianday('now')`, now, inv.id, inv.storedToken)
+		claim, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET accepted_at=? WHERE id=? AND token=? AND token NOT LIKE 'revoked:%' AND accepted_at IS NULL AND julianday(expires_at)>julianday('now')`, now, inv.id, inv.storedToken)
 		if err != nil {
 			return 0, err
 		}

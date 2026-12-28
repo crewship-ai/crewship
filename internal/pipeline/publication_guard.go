@@ -21,6 +21,10 @@ type publicationQuery interface {
 // consumed by Run or call_pipeline. HEAD0 retains its historical legacy behavior;
 // positive pins select immutable archive content without changing live governance.
 func (s *Store) loadGenericSelected(ctx context.Context, id, workspace string, pin *int) (*Pipeline, error) {
+	return loadGenericSelected(ctx, s.db, id, workspace, pin)
+}
+
+func loadGenericSelected(ctx context.Context, q publicationQuery, id, workspace string, pin *int) (*Pipeline, error) {
 	if pin != nil && *pin < 1 {
 		return nil, ErrPinnedVersionNotFound
 	}
@@ -28,7 +32,7 @@ func (s *Store) loadGenericSelected(ctx context.Context, id, workspace string, p
 	var versionID, raw, hash, fingerprint sql.NullString
 	var noManifest, fingerprintText, physicalText bool
 	var physical string
-	p, err := scanPipeline(s.db.QueryRowContext(ctx, `SELECT `+pipelineColumns+`,head_version,
+	p, err := scanPipeline(q.QueryRowContext(ctx, `SELECT `+pipelineColumns+`,head_version,
  selected_id,selected_raw,selected_hash,selected_fingerprint,selected_manifest IS NULL,typeof(selected_fingerprint)='text',publication_authority_fingerprint,typeof(publication_authority_fingerprint)='text'
  FROM pipelines LEFT JOIN (
  SELECT pipeline_id,version AS selected_version,id AS selected_id,

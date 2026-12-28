@@ -11,7 +11,7 @@ import (
 	"syscall"
 )
 
-// openPlainDir opens a memory directory for server-side writes and deletes.
+// openPlainDir opens a memory directory for server-side memory operations.
 //
 // The memory directories live in a mount an agent container can write
 // (<base>/crews/<id>/agents/<slug>/.memory, <base>/crews/<id>/shared/.memory),
@@ -37,15 +37,20 @@ func openPlainDir(dir string) (*os.Root, error) {
 	return os.OpenRoot(dir)
 }
 
-// openCrewMemoryDir pins the server-managed crew directory before walking
-// any agent-writable components. Reject parent components before splitCrewDir
-// cleans the path, or a traversal could erase the boundary or select a sibling.
-func openCrewMemoryDir(dir string) (*os.Root, bool, error) {
+// Reject parent components for staged skill removal before splitCrewDir cleans the path,
+// or a traversal could erase the boundary or select a sibling.
+func hasParentComponent(dir string) bool {
 	for _, part := range strings.Split(filepath.ToSlash(dir), "/") {
 		if part == ".." {
-			return nil, false, fs.ErrInvalid
+			return true
 		}
 	}
+	return false
+}
+
+// openCrewMemoryDir pins the server-managed crew directory before walking
+// any agent-writable components.
+func openCrewMemoryDir(dir string) (*os.Root, bool, error) {
 	root, rel, inCrew, err := crewRootFor(dir)
 	if err != nil || !inCrew {
 		return nil, inCrew, err
@@ -120,7 +125,7 @@ func readPlainDir(dir string) ([]os.DirEntry, error) {
 // Approval and rejection resolve the request's crew ID and stored slug via
 // HostCrewTopicsDir. Never fall back to a standalone directory for deletion.
 func RemovePlainFile(dir, name string) error {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+	if hasParentComponent(dir) || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return fs.ErrInvalid
 	}
 	root, inCrew, err := openCrewMemoryDir(dir)

@@ -79,10 +79,12 @@ func resourceKinds() []accessKind {
 				{label: "address", expr: `{base_url}`, show: true},
 				{label: "default user", expr: `{default_user_id}`},
 				{label: "default connector", expr: `{default_mcp_server_id}`},
+				// rc.5 stored the key above but had no internal credential link.
+				{label: "managed credential", expr: `{managed_credential_id}`, compareIfPresent: "managed_credential_id"},
 			},
 			narrows: "1", losing: "goes away, and a key in the server's environment would be used instead",
 			owner: "workspaces", ownerKey: `{workspace_id}`,
-			missing: map[string]string{"default_user_id": "NULL", "default_mcp_server_id": "NULL"},
+			missing: map[string]string{"default_user_id": "NULL", "default_mcp_server_id": "NULL", "managed_credential_id": "NULL"},
 			ignored: "label created_by created_at updated_at",
 		},
 		{

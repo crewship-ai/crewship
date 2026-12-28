@@ -15,7 +15,7 @@ import { useConfirmAgentReach } from "@/hooks/use-agent-reach"
 import { apiFetch } from "@/lib/api-fetch"
 import { cn } from "@/lib/utils"
 import type { ComposioStatus } from "./composio-integrations"
-import type { ActiveTriggersResp, AgentLite, ReconnectApp, ToolkitInfo, TriggerInstance } from "./composio/types"
+import type { AgentBinding, ActiveTriggersResp, AgentLite, ReconnectApp, ToolkitInfo, TriggerInstance } from "./composio/types"
 import { ToolkitIcon, toolkitLabel } from "./composio/shared"
 import { ToolsTab } from "./composio/tools-tab"
 import { accessChange, accessSummary, agentsByCrew, searchToolsAcrossApps, TOOL_SEARCH_MIN, type AccessLevel, type AccountRow, type ToolHit, type ToolsListView } from "./tools-model"
@@ -81,10 +81,10 @@ export function ComposioReconnectBanner({ canManage, configured, apps = [], onAd
   return (
     <Banner tone="warn" title="Connect your Composio apps again" action={canManage && !configured ? <Button size="sm" onClick={onAddKey}><KeyRound className="size-3.5" aria-hidden />Add key</Button> : undefined}>
       {!canManage
-        ? "The upgrade switched off every Composio app, because earlier versions could use a key shared with other workspaces. Ask an admin to connect them again."
+        ? "Apps are disconnected after a key change or an upgrade from a version that allowed shared keys. Ask an admin to connect them again."
         : configured
-          ? "The upgrade switched off every Composio app, because earlier versions could use a key shared with other workspaces. Give each agent its apps again under Access."
-          : "The upgrade switched off every Composio app, because earlier versions could use a key shared with other workspaces. Add this workspace's own key, connect the accounts, then give each agent its apps again."}
+          ? "Apps are disconnected after a key change or an upgrade from a version that allowed shared keys. Give each agent its apps again under Access."
+          : "Apps are disconnected after a key change or an upgrade from a version that allowed shared keys. Add this workspace's own key, connect the accounts, then give each agent its apps again."}
       {byAgent.size > 0 && (
         <ul aria-label="Apps to connect again" className="mt-1.5 grid gap-0.5">
           {[...byAgent].map(([id, agent]) => <li key={id}>{agent.name}: {agent.apps.join(", ")}</li>)}
@@ -405,10 +405,13 @@ export function CatalogAppPage({ app, slug, connectedAccountId, canManage, confi
 export const APP_PANES = ["overview", "access", "tools", "triggers", "settings"] as const
 export type AppPane = (typeof APP_PANES)[number]
 
+class AccessConflict extends Error {}
+
 async function send(url: string, init: RequestInit): Promise<void> {
   const r = await apiFetch(url, init)
   if (!r.ok) {
     const body = await r.json().catch(() => null)
+    if (r.status === 409) throw new AccessConflict(body?.error || body?.detail || "Access changed elsewhere. Review the current access.")
     throw new Error(body?.detail || body?.error || `Failed (${r.status})`)
   }
 }
@@ -443,8 +446,8 @@ export function AppAccountPage({
   const [busy, setBusy] = React.useState<string | null>(null)
   const [confirm, setConfirm] = React.useState<"revoke" | "remove" | null>(null)
   const { confirmAgentTools } = useConfirmAgentReach()
-  // Access is a draft on the page's Save bar (KIT-04): agent id -> level.
-  const [draft, setDraft] = React.useState<Record<string, AccessLevel>>({})
+  // Keep the initial grants with each draft even when a background refresh arrives.
+  const [draft, setDraft] = React.useState<Record<string, { level: AccessLevel; original: AgentBinding[] }>>({})
   // Levels just saved, shown until the reloaded bindings arrive.
   const [applied, setApplied] = React.useState<Record<string, AccessLevel>>({})
   React.useEffect(() => setApplied({}), [status.bindings])
@@ -476,7 +479,7 @@ export function AppAccountPage({
     setDraft((d) => {
       const next = { ...d }
       if (level === savedLevel(agent.id)) delete next[agent.id]
-      else next[agent.id] = level
+      else next[agent.id] = { level, original: d[agent.id]?.original ?? status.originalBindings?.[agent.id] ?? status.bindings[agent.id] ?? [] }
       return next
     })
   }
@@ -484,14 +487,13 @@ export function AppAccountPage({
   /** One bind per changed agent; a refused agent keeps its draft and is named. */
   const saveAccess = async () => {
     const failures: string[] = []
-    for (const [agentId, level] of Object.entries(draft)) {
+    for (const [agentId, { level, original }] of Object.entries(draft)) {
       const label = status.agents.find((a) => a.id === agentId)?.name ?? agentId
       try {
-        const change = accessChange(status.bindings[agentId] ?? [], row.slug, level, row.account.user_id)
+        const change = accessChange(original, row.slug, level, row.account.user_id)
         if (!change) throw new Error("acts as another Composio user")
         const url = `/api/v1/integrations/composio/agents/${encodeURIComponent(agentId)}/bind?${q}`
-        if (change.kind === "unbind") await send(`${url}&toolkit=${encodeURIComponent(change.toolkit)}`, { method: "DELETE" })
-        else await send(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change.payload) })
+        await send(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) })
         confirmAgentTools(workspaceId, agentId, null)
         setApplied((m) => ({ ...m, [agentId]: level }))
         setDraft((d) => {
@@ -500,6 +502,13 @@ export function AppAccountPage({
           return next
         })
       } catch (e) {
+        if (e instanceof AccessConflict) {
+          setDraft((d) => {
+            const next = { ...d }
+            delete next[agentId]
+            return next
+          })
+        }
         failures.push(`${label}: ${e instanceof Error ? e.message : "not saved"}`)
       }
     }
@@ -519,7 +528,7 @@ export function AppAccountPage({
             <SettingsCard key={g.crew} title={g.crew} icon={Users}>
               {g.agents.map((a) => {
                 const b = (status.bindings[a.id] ?? []).find((x) => x.toolkit === row.slug)
-                const level: AccessLevel = draft[a.id] ?? savedLevel(a.id)
+                const level: AccessLevel = draft[a.id]?.level ?? savedLevel(a.id)
                 const options = [
                   { value: "off" as AccessLevel, label: "Off" },
                   { value: "read" as AccessLevel, label: "Read-only" },

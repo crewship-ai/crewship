@@ -259,7 +259,7 @@ server tears the file. It does not make a damaged database comparable either.`,
 		if err != nil {
 			return fmt.Errorf("restore stopped, the database was not changed: %w", err)
 		}
-		defer release()
+		defer func() { release() }()
 
 		// Pick the snapshot: explicit arg, else the one from before the last
 		// upgrade. The newest one is not it when an upgrade was interrupted.
@@ -372,6 +372,15 @@ server tears the file. It does not make a damaged database comparable either.`,
 		if err := guard.check(false); err != nil {
 			return err
 		}
+		// A server that ran while the question waited changed the database, and
+		// the copy from before the question does not have that.
+		release()
+		release = func() {}
+		again, err := database.CopyCurrent(dbPath)
+		if err != nil {
+			return fmt.Errorf("restore stopped, the database was not changed: %w", err)
+		}
+		release = again
 
 		// Copying the files can take long, and somebody can remove a container.
 		var volumeStop error

@@ -10,5 +10,5 @@ ALTER TABLE workspace_invitations ADD COLUMN approved_by TEXT;
 -- workspaces too, so none of the unused ones may survive the upgrade. An
 -- instance administrator issues new links; invitations are sent again.
 DELETE FROM verification_tokens WHERE purpose = 'account_setup';
-UPDATE workspace_invitations SET token = 'revoked:upgrade:' || id
-WHERE accepted_at IS NULL AND token NOT LIKE 'revoked:%';
+UPDATE workspace_invitations SET token = CASE WHEN token LIKE 'revoked:%' THEN token ELSE 'revoked:upgrade:' || id END, expires_at='1970-01-01T00:00:00Z'
+WHERE accepted_at IS NULL;

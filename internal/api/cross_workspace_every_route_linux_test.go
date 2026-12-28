@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/auth/sessions"
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/encryption"
@@ -370,6 +371,13 @@ func (r sweepRoute) path(caller, owner *fenceTenant, foreign int) string {
 // names one of its things, by table.
 func sweepSnapshot(t *testing.T, db *sql.DB, tag string) map[string]string {
 	t.Helper()
+	// The last use of a session is written a few seconds after its request.
+	// Write what waits now, so it counts to the requests before this snapshot.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if !sessions.FlushDeferredTouches(ctx) {
+		t.Fatal("the last use of the sessions was not written")
+	}
 	out := map[string]string{}
 	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%fts%'`)
 	if err != nil {

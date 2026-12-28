@@ -941,3 +941,32 @@ func TestAnAgentDoesNotChangeWhoAStrictScheduleActsFor(t *testing.T) {
 		t.Errorf("a crew that is not strict: %v", err)
 	}
 }
+
+func TestStrictWaitingOccurrenceSurvivesSchedulePatch(t *testing.T) {
+	r := newAgentScheduleRig(t, "strict")
+	id := r.personPlans(t, true)
+	pending := pipeline.NewPendingRunStore(r.db)
+	now := time.Now().UTC()
+	_, _, err := pending.Enqueue(t.Context(), pipeline.PendingRun{
+		ID: "waiting", WorkspaceID: r.ws, PipelineID: r.r, PipelineSlug: "plain",
+		TriggeredVia: pipeline.TriggeredViaSchedule, TriggeredByID: id,
+		FireAt: now, DueAt: &now, RunID: "waiting-run", ReasonCode: "routine_capacity",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.personEdits(t, id, `{"target_pipeline_version":1}`)
+	if _, pin := storedPlan(t, r.h, id); pin == nil || *pin != 1 {
+		t.Fatal("PATCH did not pin the schedule")
+	}
+	changed := strings.Replace(plainRecipe, `\"x\"`, `\"y\"`, 1)
+	if rr := doInternalSave(t, r.h, internalSaveBody(t, r.ws, "plain", r.crew, changed)); rr.Code != http.StatusCreated {
+		t.Fatalf("agent save: HTTP %d", rr.Code)
+	}
+	var head int
+	mustScan(t, r.db, &head, `SELECT head_version FROM pipelines WHERE id=?`, r.r)
+	row, err := pending.Get(t.Context(), r.ws, "waiting")
+	if err != nil || row == nil || row.PinnedVersion == nil || *row.PinnedVersion != 1 || head != 2 {
+		t.Fatalf("want waiting v1 and live v2, got head %d, lookup error %v", head, err)
+	}
+}

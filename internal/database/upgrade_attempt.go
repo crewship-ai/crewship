@@ -177,6 +177,10 @@ func protectUpgrade(ctx context.Context, db *sql.DB, path string, skip bool, log
 					"Put the snapshot and its .json file back beside the database. To finish the upgrade without a way back, start once with CREWSHIP_SKIP_MIGRATION_BACKUP=1",
 					filepath.Join(filepath.Dir(path), last.Snapshot), err)
 			}
+			// Development builds took this copy without the whole check.
+			if err := restorableCopy(ctx, filepath.Join(filepath.Dir(path), last.Snapshot), true, logger); err != nil {
+				return err
+			}
 			last.Target = target
 			logger.Info("continuing an interrupted upgrade; its snapshot is kept", "snapshot", last.Snapshot)
 			return updateAttempt(ctx, db, *last)
@@ -188,6 +192,9 @@ func protectUpgrade(ctx context.Context, db *sql.DB, path string, skip bool, log
 		last.Target = target
 		if last.Snapshot != "" {
 			if checkAttemptSnapshot(ctx, filepath.Dir(path), *last) == nil {
+				if err := restorableCopy(ctx, filepath.Join(filepath.Dir(path), last.Snapshot), true, logger); err != nil {
+					return err
+				}
 				manifest, err := readManifest(filepath.Join(filepath.Dir(path), last.Snapshot))
 				if err != nil {
 					return err
@@ -224,6 +231,9 @@ func protectUpgrade(ctx context.Context, db *sql.DB, path string, skip bool, log
 			return err
 		}
 		if same {
+			if err := restorableCopy(ctx, filepath.Join(filepath.Dir(path), last.Snapshot), false, logger); err != nil {
+				return err
+			}
 			last.State, last.SHA256, last.Target = attemptConverting, digest, target
 			return updateAttempt(ctx, db, *last)
 		}
@@ -390,9 +400,19 @@ func copyPartial(ctx context.Context, db *sql.DB, path string) (string, error) {
 	return partial, nil
 }
 
-func snapshotFits(ctx context.Context, db *sql.DB, path string) error {
+// snapshotRoom is the size of the database and the free space that the copy of
+// it needs.
+func snapshotRoom(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (database, need int64, err error) {
 	var pages, size int64
-	if err := errors.Join(db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages), db.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&size)); err != nil {
+	err = errors.Join(q.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages), q.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&size))
+	return pages * size, pages*size + 16<<20, err
+}
+
+func snapshotFits(ctx context.Context, db *sql.DB, path string) error {
+	_, need, err := snapshotRoom(ctx, db)
+	if err != nil {
 		return fmt.Errorf("read the size of the database: %w", err)
 	}
 	dir := filepath.Dir(path)
@@ -400,7 +420,7 @@ func snapshotFits(ctx context.Context, db *sql.DB, path string) error {
 	if err != nil {
 		return fmt.Errorf("read the free space for the snapshot: %w", err)
 	}
-	if need := pages*size + 16<<20; free < need {
+	if free < need {
 		return fmt.Errorf("not enough free space in %s for the snapshot before the upgrade: %s needed, %s free. No migration was run", dir, megabytes(need), megabytes(free))
 	}
 	return nil
@@ -420,6 +440,27 @@ func sameAsSnapshot(ctx context.Context, db *sql.DB, path string, a upgradeAttem
 	return now == published, published, err
 }
 
+// restorableCopy stops the upgrade unless restore-snapshot would take the copy.
+// Damage of a table that no migration reads would otherwise show only on the
+// way back. The copy has every page of the database, so the damage is there too.
+func restorableCopy(ctx context.Context, copied string, late bool, logger *slog.Logger) error {
+	logger.Info("checking the whole pre-migration snapshot; a large database takes a while")
+	err := wholeCopy(ctx, copied)
+	if err == nil {
+		return nil
+	}
+	found, done := "the database is damaged, and a snapshot of it could not be restored", "No migration was run"
+	if late {
+		found, done = "there is no way back from the interrupted upgrade", "It did not go on"
+	}
+	var damage *DamageError
+	if errors.As(err, &damage) {
+		return fmt.Errorf("%s: %w. %s. "+
+			"Keep the whole data folder as it is and see \"Recover after damage\" in the backup guide", found, err, done)
+	}
+	return fmt.Errorf("the snapshot could not be checked: %w. %s", err, done)
+}
+
 // takeAttemptSnapshot publishes the copy under its name only when it is whole,
 // checked and on the disk. late is a copy of a database already converting.
 func takeAttemptSnapshot(ctx context.Context, db *sql.DB, path string, a upgradeAttempt, late bool, logger *slog.Logger) error {
@@ -437,6 +478,9 @@ func takeAttemptSnapshot(ctx context.Context, db *sql.DB, path string, a upgrade
 		}
 	} else if _, err := ledgerOfFile(ctx, partial); err != nil {
 		return fmt.Errorf("check the snapshot: %w", err)
+	}
+	if err := restorableCopy(ctx, partial, late, logger); err != nil {
+		return err
 	}
 	if a.SHA256, err = syncedDigest(partial); err != nil {
 		return fmt.Errorf("write the snapshot: %w", err)

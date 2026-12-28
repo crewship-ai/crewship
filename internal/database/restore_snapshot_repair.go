@@ -14,7 +14,7 @@ import (
 type snapshotRepair struct {
 	chats    []repairedChat
 	composio *composioOff
-	links    *SnapshotEndedLinks
+	links    *snapshotLinkRepair
 	accounts reviewedAccounts
 	// noFirstAdministrators ends the choice of the first instance administrators,
 	// also when no account is suspended by the restore.

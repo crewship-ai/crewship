@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -18,16 +17,9 @@ const routineVersionApprovalRows = `SELECT COALESCE(group_concat(pipeline_id||' 
 // person. Older versions, proposals and deleted routines get none.
 func TestMigrate_RoutineVersionApprovals_KeepsOnlyTheLiveVersion(t *testing.T) {
 	t.Parallel()
-	db, err := Open("file:" + filepath.Join(t.TempDir(), "approvals.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openBeforeMigration(t, migrationVersionRoutineVersionApprovals)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
-	if err := applyMigrationsUpTo(ctx, db.DB, migrationVersionRoutineVersionApprovals-1, logger); err != nil {
-		t.Fatal(err)
-	}
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, err := db.Exec(q, args...); err != nil {

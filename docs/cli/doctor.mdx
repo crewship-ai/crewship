@@ -44,7 +44,8 @@ crewship doctor setup-links -f json
 When the upgrade would leave no instance administrator who can sign in, the
 first lines say so and show the command that helps. In JSON `administrator_left`
 is then `no`, or `none_named` when nobody was ever named administrator and
-renewed access alone does not help. After the upgrade, the
+renewed access alone does not help. An installation with no users reports
+`no_accounts` without a recovery warning. After the upgrade, the
 *suspended accounts* row of `crewship doctor` warns until each of these people
 is settled. See
 [Accounts suspended by the upgrade](/guides/upgrades#accounts-suspended-by-the-upgrade).

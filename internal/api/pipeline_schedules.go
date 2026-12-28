@@ -1325,7 +1325,7 @@ func (h *PipelineHandler) RunSchedule(w http.ResponseWriter, r *http.Request) {
 	if key := r.Header.Get("Idempotency-Key"); key != "" {
 		runKey = pipeline.ScheduledFireIdempotencyKey("schedule-now", sched.ID, user.ID+"\x00"+key)
 	}
-	res, receipt, err := h.runSynchronously(r, exec, pipeline.RunInput{
+	in := pipeline.RunInput{
 		IdempotencyKey:     runKey,
 		BindScheduleTarget: runKey != "",
 		PipelineID:         p.ID,
@@ -1347,7 +1347,8 @@ func (h *PipelineHandler) RunSchedule(w http.ResponseWriter, r *http.Request) {
 		// artifacts only when the schedule's creator is a person still in
 		// good standing; the person pressing run now lends nothing.
 		ArtifactScheduleID: sched.ID,
-	})
+	}
+	res, receipt, err := h.runSynchronously(r, exec, in.WithScheduleOrigin(sched))
 	if err != nil {
 		if errors.Is(err, pipeline.ErrScheduleTargetChanged) {
 			replyError(w, http.StatusConflict, "This request key belongs to another schedule target. Check the original run before starting a new one.")

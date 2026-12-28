@@ -89,6 +89,8 @@ type composioPlan struct {
 	defaults   []string          // those that had a default connector
 	notOwn     []string          // settings whose key is not known to be the workspace's own
 	own        map[string]string // the workspace's own key, by workspace
+	copies     []string          // legacy copies proven before the binding is disconnected
+	retire     []string          // disconnected server copies that must release the reserved name
 	suspend    []string          // credentials of unclear origin
 }
 
@@ -121,11 +123,18 @@ func suspendComposio(ctx context.Context, tx *sql.Tx, scope RestoreReplayScope, 
 		ids        []string
 		statements []string
 	}{
+		// Preserve the credential ID before clearing the old binding. An
+		// ordinary credential with this name is never proof of ownership.
+		{p.copies, []string{`INSERT INTO credential_audit (id,credential_id,workspace_id,event_type,metadata_json)
+         SELECT 'ca' || lower(hex(randomblob(12))), id,workspace_id,'COMPOSIO_COPY','{}'
+           FROM credentials WHERE id`}},
 		{p.workspaces, []string{`UPDATE composio_settings SET default_user_id = NULL, default_mcp_server_id = NULL WHERE workspace_id`}},
 		// Without a label the API takes the key for no key at all.
 		{p.notOwn, []string{`UPDATE composio_settings SET label = NULL WHERE workspace_id`}},
 		{bindings, []string{`UPDATE agent_mcp_bindings SET enabled = 0, credential_id = NULL, credential_approved_by = NULL WHERE id`}},
 		{servers, []string{`UPDATE workspace_mcp_servers SET enabled = 0 WHERE id`}},
+		{p.retire, []string{`UPDATE credentials SET name = name || ' [retired:' || id || ']'
+            WHERE name = '` + composioManagedKey + `' AND id`}},
 		{p.suspend, []string{
 			`INSERT INTO credential_audit (id, credential_id, workspace_id, event_type, metadata_json, occurred_at)
 				SELECT 'ca' || lower(hex(randomblob(12))), id, workspace_id, 'REVOKE', '{"reason":"composio_key_origin_unknown"}',
@@ -233,6 +242,15 @@ func composioPlain(enc string) string {
 // one agent.
 const composioRouteServerSQL = `s.icon = 'composio' AND s.name LIKE 'composio-%'`
 
+// composioTypedSQL marks a credential c that still holds what a person entered.
+// Connecting an app wrote the key in use, often the server's, over a credential
+// with the reserved name and left its CREATED event. Any later change of such a
+// row therefore makes its value unclear.
+const composioTypedSQL = `EXISTS (SELECT 1 FROM credential_audit l WHERE l.credential_id = c.id AND l.event_type = 'CREATED')
+	AND (c.name <> '` + composioManagedKey + `' AND c.name NOT LIKE '` + composioManagedKey + ` [retired:%'
+	     OR c.updated_at IS c.created_at AND NOT EXISTS (SELECT 1 FROM agent_mcp_bindings b JOIN workspace_mcp_servers s ON s.id = b.mcp_server_id
+	                                                      WHERE b.credential_id = c.id AND ` + composioRouteServerSQL + `))`
+
 // readCredentials lists the stored keys to suspend: any that may be a copy of a
 // server's key. One that holds the workspace's own key stays, and so does one a
 // person entered, unless it is known to be a server's key.
@@ -241,30 +259,57 @@ func (p *composioPlan) readCredentials(ctx context.Context, tx *sql.Tx, workspac
 	if err != nil {
 		return err
 	}
+	settings, err := inserted("composio_settings")
+	if err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT c.id, c.workspace_id, c.encrypted_value,
 		       c.name = '`+composioManagedKey+`' OR c.name LIKE '`+composioManagedKey+` [retired:%',
 		       EXISTS (SELECT 1 FROM agent_mcp_bindings b JOIN workspace_mcp_servers s ON s.id = b.mcp_server_id
 		                WHERE b.credential_id = c.id AND `+composioRouteServerSQL+`),
-		       EXISTS (SELECT 1 FROM credential_audit a WHERE a.credential_id = c.id AND a.event_type = 'CREATED')
+		       EXISTS (SELECT 1 FROM credential_audit a WHERE a.credential_id = c.id AND a.event_type = 'CREATED'),
+		       `+composioTypedSQL+`,
+               EXISTS (SELECT 1 FROM agent_mcp_bindings b JOIN workspace_mcp_servers s ON s.id=b.mcp_server_id
+                        WHERE b.credential_id=c.id AND b.mcp_server_scope='workspace'
+                          AND s.workspace_id=c.workspace_id AND s.icon='composio'
+                          AND (s.name='composio-' || b.agent_id OR instr(s.name,'composio-' || b.agent_id || '-')=1)
+                          AND b.cred_type='api_key' AND b.cred_header='x-api-key')
+               OR EXISTS (SELECT 1 FROM composio_settings cs WHERE cs.workspace_id=c.workspace_id
+                          AND cs.default_user_id<>'' AND cs.default_mcp_server_id<>''
+                          AND (?3='' OR cs.rowid IN (SELECT value FROM json_each(CASE ?3 WHEN '' THEN '[]' ELSE ?3 END)))),
+               c.scope='WORKSPACE' AND c.deleted_at IS NULL AND c.name='`+composioManagedKey+`'
+                 AND NOT EXISTS (SELECT 1 FROM agent_credentials WHERE credential_id=c.id)
+                 AND NOT EXISTS (SELECT 1 FROM credential_crews WHERE credential_id=c.id)
+                 AND NOT EXISTS (SELECT 1 FROM credential_bindings WHERE credential_id=c.id)
+                 AND NOT EXISTS (SELECT 1 FROM keeper_governance_settings WHERE gov_model_credential_id=c.id),
+               NOT EXISTS (SELECT 1 FROM agent_mcp_bindings WHERE credential_id=c.id)
 		  FROM credentials c
 		 WHERE c.workspace_id IN (SELECT value FROM json_each(?1)) AND c.encrypted_value <> ''
 		   AND c.type = 'API_KEY' AND c.provider = 'CUSTOM'
-		   AND (?2 = '' OR c.rowid IN (SELECT value FROM json_each(CASE ?2 WHEN '' THEN '[]' ELSE ?2 END)))`, workspaces, only)
+		   AND (?2 = '' OR c.rowid IN (SELECT value FROM json_each(CASE ?2 WHEN '' THEN '[]' ELSE ?2 END)))`, workspaces, only, settings)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, ws, enc string
-		var managed, connected, entered bool
-		if err := rows.Scan(&id, &ws, &enc, &managed, &connected, &entered); err != nil {
+		var managed, connected, entered, typed, linked, exclusive, unused bool
+		if err := rows.Scan(&id, &ws, &enc, &managed, &connected, &entered, &typed, &linked, &exclusive, &unused); err != nil {
 			return err
 		}
 		key := composioPlain(enc)
+		// rc.5 left an unassigned copy after the last app was removed.
+		// Only a matching workspace key can identify that orphan.
 		switch {
 		case key != "" && key == p.own[ws]:
-		case managed || known[key] || (connected && !entered):
+			if exclusive && !entered && (linked || unused) {
+				p.copies = append(p.copies, id)
+			}
+		case known[key] || (!typed && (managed || connected)):
+			if exclusive && !entered && (linked || unused) {
+				p.retire = append(p.retire, id)
+			}
 			p.suspend = append(p.suspend, id)
 		}
 	}

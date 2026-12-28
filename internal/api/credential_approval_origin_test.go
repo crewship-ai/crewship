@@ -631,3 +631,21 @@ func TestCredentialApproval_WaitingRequestAfterTheUpgrade(t *testing.T) {
 		})
 	}
 }
+
+// A schedule edited between listing and admission can leave no proven pair
+// of authors. Even an unrelated administrator can only reject that request.
+func TestCredentialApprovalUncertainScheduleAuthors(t *testing.T) {
+	w := newApprovalWorld(t)
+	wantApproval(t, "set responsible", w.setResponsible(t, "setter", "ADMIN", "answers"), 200)
+	execOrFatal(t, w.db, `INSERT INTO pipelines(id,workspace_id,slug,name,definition_json,definition_hash) VALUES('pl',?,'pl','Routine','{}','h')`, w.ws)
+	execOrFatal(t, w.db, `INSERT INTO pipeline_runs(id,workspace_id,pipeline_id,pipeline_slug,status,mode,triggered_via,triggered_by_id,started_at)
+ VALUES('run',?,'pl','pl','running','run','schedule','schedule','2026-01-01T00:00:00Z')`, w.ws)
+	execOrFatal(t, w.db, `INSERT INTO run_trigger_authors(run_kind,run_ref,workspace_id,kind,trigger_id,founder_user_id,editor_user_id)
+ VALUES('routine','run',?,'routine_schedule','schedule',NULL,NULL)`, w.ws)
+	w.startRun(t, "step", "ROUTINE", `,"metadata":{"pipeline_run_id":"run"}`)
+	for _, source := range approvalSources {
+		id := w.ask(t, source, w.origin(t, "step"))
+		wantApproval(t, source+" approve", w.decide(t, source, id, "other", "ADMIN", true), 403)
+		wantApproval(t, source+" reject", w.decide(t, source, id, "other", "ADMIN", false), 200)
+	}
+}

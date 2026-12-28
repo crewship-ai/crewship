@@ -76,51 +76,72 @@ func UnfinishedFiles(dbPath string) (bool, error) {
 // CopyCurrent makes everything in this package that reads the current database
 // for a restore read a private copy instead, until the returned function runs.
 // A restore that stops then leaves the database, its -wal and its -shm file as
-// they were. Without such files reading changes nothing, so there is no copy.
+// they were. Without such files reading changes nothing, so there is no copy,
+// and an earlier one is not read either: the server can have run since then.
 // The caller holds the database.
 func CopyCurrent(dbPath string) (func(), error) {
-	real, left, err := leftFiles(dbPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return func() {}, nil
-	} else if err != nil {
+	before, nested := currentCopies.LoadAndDelete(dbPath)
+	restore := func() {
+		if nested {
+			currentCopies.Store(dbPath, before)
+		} else {
+			currentCopies.Delete(dbPath)
+		}
+	}
+	dir, err := copyCurrent(dbPath)
+	if err != nil {
+		restore()
 		return nil, err
 	}
+	if dir != "" {
+		currentCopies.Store(dbPath, filepath.Join(dir, currentCopyName))
+	}
+	return func() {
+		restore()
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+	}, nil
+}
+
+const currentCopyName = "current.db"
+
+// copyCurrent returns the new folder with the copy, or nothing when the
+// database can be read where it is.
+func copyCurrent(dbPath string) (string, error) {
+	real, left, err := leftFiles(dbPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
 	if len(left) == 0 {
-		return func() {}, nil
+		return "", nil
 	}
 	need := int64(32 << 20)
 	for _, suffix := range append([]string{""}, left...) {
 		info, err := os.Stat(real + suffix)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		need += info.Size()
 	}
 	parent := filepath.Dir(dbPath)
 	free, err := freeBytes(parent)
 	if err != nil {
-		return nil, fmt.Errorf("read the free space for a copy of the current database: %w", err)
+		return "", fmt.Errorf("read the free space for a copy of the current database: %w", err)
 	}
 	if free < need {
-		return nil, fmt.Errorf("not enough free space in %s to read a copy of the current database: %s needed, %s free", parent, megabytes(need), megabytes(free))
+		return "", fmt.Errorf("not enough free space in %s to read a copy of the current database: %s needed, %s free", parent, megabytes(need), megabytes(free))
 	}
 	dir, err := os.MkdirTemp(parent, filepath.Base(dbPath)+".reading-*") // 0700
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	name := filepath.Join(dir, "current.db")
-	if err := copyDatabaseFiles(real, name); err != nil {
-		return nil, errors.Join(fmt.Errorf("copy the current database to read it: %w", err), os.RemoveAll(dir))
+	if err := copyDatabaseFiles(real, filepath.Join(dir, currentCopyName)); err != nil {
+		return "", errors.Join(fmt.Errorf("copy the current database to read it: %w", err), os.RemoveAll(dir))
 	}
-	before, nested := currentCopies.Swap(dbPath, name)
-	return func() {
-		if nested {
-			currentCopies.Store(dbPath, before)
-		} else {
-			currentCopies.Delete(dbPath)
-		}
-		_ = os.RemoveAll(dir)
-	}, nil
+	return dir, nil
 }
 
 // copyDatabaseFiles copies a database with what is not written into it yet. The

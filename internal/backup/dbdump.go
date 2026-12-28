@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -2099,11 +2100,24 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			return stats, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitRestore(ctx, tx); err != nil {
 		return stats, fmt.Errorf("backup: commit restore tx: %w", err)
 	}
 	committed = true
 	return stats, nil
+}
+
+// commitRestore also names the cancellation that ended the transaction. When it
+// was rolled back a moment before, Commit says only that it is over.
+func commitRestore(ctx context.Context, tx *sql.Tx) error {
+	err := tx.Commit()
+	if err == nil {
+		return nil
+	}
+	if cancelled := ctx.Err(); cancelled != nil && !errors.Is(err, cancelled) {
+		return fmt.Errorf("%w: %w", cancelled, err)
+	}
+	return err
 }
 
 // assertNoFKViolationsTx runs PRAGMA foreign_key_check inside the

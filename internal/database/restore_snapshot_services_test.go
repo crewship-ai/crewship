@@ -44,6 +44,7 @@ func stoppedServices(t *testing.T, path string) string {
 }
 
 func TestRestoreSnapshotKeepsServicesStopped(t *testing.T) {
+	copies := seededAccessCopies(t, declareSQL(declaredDB))
 	changed := func(from, to string) string { return declareSQL(strings.Replace(declaredDB, from, to, 1)) }
 	const stopped = "stopped 8 pending"
 	for _, tc := range []struct{ name, live, old, reason, row string }{
@@ -66,9 +67,11 @@ func TestRestoreSnapshotKeepsServicesStopped(t *testing.T) {
 		{"not declared in the snapshot", intentSQL("stopped", "7"), undeclared, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dbPath, snapshot := accessFixture(t)
+			dbPath, snapshot := copies(t)
 			for path, change := range map[string]string{dbPath: tc.live, snapshot: tc.old} {
-				execAt(t, path, declareSQL(declaredDB)+change)
+				if change != "" {
+					execAt(t, path, change)
+				}
 			}
 			result, err := swapSnapshot(dbPath, snapshot)
 			require.NoError(t, err)

@@ -273,22 +273,37 @@ func (a *ScheduleAgent) keepPlannedVersion(ctx context.Context, x sqlExecQuerier
 	// The agent's own strict crew counts too, for a routine it builds for another.
 	const planned = `s.workspace_id = ?1 AND s.deleted_at IS NULL AND s.activation IS NULL AND
 		(EXISTS(SELECT 1 FROM crews c WHERE c.id = p.author_crew_id AND c.autonomy_level = 'strict') OR ?3 AND ?2 IN (s.target_pipeline_id, s.wake_pipeline_id))`
-	rows, err := x.QueryContext(ctx, `SELECT s.target_pipeline_id, COALESCE(s.wake_pipeline_id, ''), s.target_pipeline_version IS NOT NULL, v.id IS NOT NULL,
+	// An accepted occurrence belongs to its original routine even if the
+	// person who planned it has since pinned, retargeted or deleted the plan.
+	// Use this same predicate when freezing the waiting occurrences below.
+	const waiting = `r.workspace_id = ?1 AND r.triggered_via = 'schedule'
+		AND (r.status = 'pending' OR (r.status = 'fired' AND COALESCE(r.fired_run_id, '') = ''))
+		AND (?3 AND r.pipeline_id = ?2 OR EXISTS (
+			SELECT 1 FROM pipelines target JOIN crews c ON c.id = target.author_crew_id
+			WHERE target.id = r.pipeline_id AND target.workspace_id = ?1 AND c.autonomy_level = 'strict'))`
+	rows, err := x.QueryContext(ctx, `SELECT 0, s.target_pipeline_id, COALESCE(s.wake_pipeline_id, ''), s.target_pipeline_version IS NOT NULL, v.id IS NOT NULL,
 		COALESCE(CASE WHEN s.target_pipeline_version IS NULL THEN p.definition_json ELSE v.definition_json END, ''), COALESCE(w.definition_json, '')
 		FROM pipeline_schedules s JOIN pipelines p ON p.id = s.target_pipeline_id
 		LEFT JOIN pipeline_versions v ON v.pipeline_id = p.id AND v.version = s.target_pipeline_version
 		LEFT JOIN pipelines w ON w.id = s.wake_pipeline_id AND w.deleted_at IS NULL
-		WHERE `+planned, workspaceID, id, strict)
+		WHERE `+planned+`
+		UNION ALL
+		SELECT 1, r.pipeline_id, '', r.pinned_version IS NOT NULL, v.id IS NOT NULL,
+			COALESCE(CASE WHEN r.pinned_version IS NULL THEN p.definition_json ELSE v.definition_json END, ''), ''
+		FROM pending_runs r JOIN pipelines p ON p.id = r.pipeline_id AND p.workspace_id = r.workspace_id
+		LEFT JOIN pipeline_versions v ON v.pipeline_id = p.id AND v.version = r.pinned_version
+		WHERE `+waiting, workspaceID, id, strict)
 	if err != nil {
 		return fmt.Errorf("read what schedules run: %w", err)
 	}
 	defer rows.Close()
 	var definitions []string
 	follow := 0
+	var waitingForHead bool
 	for rows.Next() {
 		var target, wake, definition, wakeDefinition string
-		var pinned, archived bool
-		if err := rows.Scan(&target, &wake, &pinned, &archived, &definition, &wakeDefinition); err != nil {
+		var queued, pinned, archived bool
+		if err := rows.Scan(&queued, &target, &wake, &pinned, &archived, &definition, &wakeDefinition); err != nil {
 			return fmt.Errorf("read what schedules run: %w", err)
 		}
 		if id != "" && wake == id {
@@ -298,7 +313,9 @@ func (a *ScheduleAgent) keepPlannedVersion(ctx context.Context, x sqlExecQuerier
 			if acts || pinned && !archived { // The save could become the missing version.
 				return ErrRoutinePlanned
 			}
-			if !pinned {
+			if !pinned && queued {
+				waitingForHead = true
+			} else if !pinned {
 				follow++
 			}
 		}
@@ -315,7 +332,7 @@ func (a *ScheduleAgent) keepPlannedVersion(ctx context.Context, x sqlExecQuerier
 	if _, runs := called[slug]; runs {
 		return ErrRoutinePlanned
 	}
-	if follow == 0 {
+	if follow == 0 && !waitingForHead {
 		return nil
 	}
 	var version sql.NullInt64
@@ -326,8 +343,19 @@ func (a *ScheduleAgent) keepPlannedVersion(ctx context.Context, x sqlExecQuerier
 	if !version.Valid {
 		return ErrRoutinePlanned
 	}
-	if _, err := x.ExecContext(ctx, `UPDATE pipeline_schedules SET target_pipeline_version = ?4 WHERE id IN (
-		SELECT s.id FROM pipeline_schedules s JOIN pipelines p ON p.id = s.target_pipeline_id WHERE s.target_pipeline_id = ?2 AND s.target_pipeline_version IS NULL AND `+planned+`)`,
+	if waitingForHead {
+		if _, err := x.ExecContext(ctx, `UPDATE pending_runs AS r SET pinned_version = ?4
+			WHERE r.pipeline_id = ?2 AND r.pinned_version IS NULL AND `+waiting,
+			workspaceID, id, strict, version.Int64); err != nil {
+			return fmt.Errorf("keep the version of waiting schedules: %w", err)
+		}
+	}
+	if follow == 0 {
+		return nil
+	}
+	const following = `SELECT s.id FROM pipeline_schedules s JOIN pipelines p ON p.id = s.target_pipeline_id
+		WHERE s.target_pipeline_id = ?2 AND s.target_pipeline_version IS NULL AND ` + planned
+	if _, err := x.ExecContext(ctx, `UPDATE pipeline_schedules SET target_pipeline_version = ?4 WHERE id IN (`+following+`)`,
 		workspaceID, id, strict, version.Int64); err != nil {
 		return fmt.Errorf("keep the version the schedules run: %w", err)
 	}
@@ -353,7 +381,7 @@ func routinesCalled(ctx context.Context, x sqlExecQuerier, workspaceID string, d
 				continue
 			}
 			var line, next string
-			err := x.QueryRowContext(ctx, `SELECT json_array(p.id, p.author_crew_id, p.head_version, p.definition_hash, quote(p.publication_authority_fingerprint), quote(v.authority_fingerprint), quote(v.publication_authority_json)),
+			err := x.QueryRowContext(ctx, `SELECT json_array(p.id, p.author_crew_id, p.author_agent_id, p.head_version, p.definition_hash, quote(p.publication_authority_fingerprint), quote(v.authority_fingerprint), quote(v.publication_authority_json)),
 				p.definition_json FROM pipelines p LEFT JOIN pipeline_versions v ON v.pipeline_id = p.id AND v.version = p.head_version
 				WHERE p.workspace_id = ? AND p.slug = ? AND p.deleted_at IS NULL`, workspaceID, slug).Scan(&line, &next)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -371,15 +399,15 @@ func routinesCalled(ctx context.Context, x sqlExecQuerier, workspaceID string, d
 var ErrDraftChanged = errors.New("the schedule or its routine changed since you opened it; look at it again")
 
 // draftRevision names what an activation would switch on: the schedule, the
-// versions of the routines it starts and calls, and what each may do. It also
+// versions of the routines it starts and calls, who acts and what each may do. It also
 // returns the version of the target.
 func draftRevision(ctx context.Context, x sqlExecQuerier, id string) (revision string, version int, err error) {
 	var line, workspaceID, definition, wake string
 	if err := x.QueryRowContext(ctx, `SELECT json_array(s.id, s.name, s.target_pipeline_id, s.target_pipeline_version, s.cron_expr, s.timezone, s.inputs_json,
 			s.wake_pipeline_id, s.wake_inputs_json, s.wake_fail_closed, s.catchup_policy, s.spread_seconds, s.max_consecutive_failures,
-			COALESCE(s.target_pipeline_version, p.head_version), COALESCE(v.definition_hash, p.definition_hash), p.author_crew_id,
+			COALESCE(s.target_pipeline_version, p.head_version), COALESCE(v.definition_hash, p.definition_hash), p.author_crew_id, p.author_agent_id,
 			quote(CASE WHEN s.target_pipeline_version IS NULL THEN p.publication_authority_fingerprint END), quote(a.authority_fingerprint), quote(a.publication_authority_json),
-			w.head_version, w.definition_hash, w.author_crew_id, w.deleted_at, quote(w.publication_authority_fingerprint), quote(b.authority_fingerprint), quote(b.publication_authority_json)),
+			w.head_version, w.definition_hash, w.author_crew_id, w.author_agent_id, w.deleted_at, quote(w.publication_authority_fingerprint), quote(b.authority_fingerprint), quote(b.publication_authority_json)),
 		COALESCE(s.target_pipeline_version, p.head_version, 0), s.workspace_id,
 		COALESCE(CASE WHEN s.target_pipeline_version IS NULL THEN p.definition_json ELSE v.definition_json END, ''), COALESCE(w.definition_json, '')
 		FROM pipeline_schedules s JOIN pipelines p ON p.id = s.target_pipeline_id

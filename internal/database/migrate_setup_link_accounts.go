@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
-	"strings"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/emailidentity"
 )
 
 const setupLinkAccountsVersion = 20261227210000
@@ -71,7 +71,7 @@ type rowQuerier interface {
 // nothing else, so an account is suspended when it can be used, is known to
 // have been in two or more workspaces, and either such a link is on record or
 // one of its memberships has no record of how it began.
-func SetupLinkAccounts(ctx context.Context, q rowQuerier) ([]SetupLinkAccount, error) {
+func SetupLinkAccounts(ctx context.Context, q emailidentity.Querier) ([]SetupLinkAccount, error) {
 	tables := map[string]bool{}
 	if err := eachPair(ctx, q, `SELECT name,'' FROM sqlite_master WHERE type='table'`, func(name, _ string) { tables[name] = true }); err != nil {
 		return nil, err
@@ -162,19 +162,22 @@ func SetupLinkAccounts(ctx context.Context, q rowQuerier) ([]SetupLinkAccount, e
 	if columns["suspended_at"] {
 		suspended = `u.suspended_at IS NOT NULL`
 	}
+	ownerID, _, err := ConfiguredInstanceOwner(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := q.QueryContext(ctx, `SELECT u.id,u.email,`+admin+`,`+suspended+` FROM users u WHERE `+usable+` ORDER BY u.email,u.id`) // nosemgrep: gosql-sqli — built from constants
 	if err != nil {
 		return nil, fmt.Errorf("read users: %w", err)
 	}
 	defer rows.Close()
-	owner := strings.TrimSpace(os.Getenv("CREWSHIP_OWNER_EMAIL"))
 	found := []SetupLinkAccount{}
 	for rows.Next() {
 		var a SetupLinkAccount
 		if err := rows.Scan(&a.UserID, &a.Email, &a.Administrator, &a.suspended); err != nil {
 			return nil, err
 		}
-		a.Administrator = a.Administrator || owner != "" && strings.EqualFold(owner, a.Email)
+		a.Administrator = a.Administrator || ownerID != "" && a.UserID == ownerID
 		a.Workspaces = of[a.UserID]
 		slices.Sort(a.Workspaces)
 		switch {
@@ -213,6 +216,7 @@ func eachPair(ctx context.Context, q rowQuerier, query string, found func(a, b s
 type AdministratorSignIn string
 
 const (
+	NoAccounts               AdministratorSignIn = "no_accounts" // initial setup has not created a user yet
 	AdministratorSignsIn     AdministratorSignIn = "yes"
 	AdministratorUnconfirmed AdministratorSignIn = "unconfirmed" // only through another service, which nobody asked
 	NoAdministratorSignsIn   AdministratorSignIn = "no"
@@ -221,18 +225,30 @@ const (
 
 // AdministratorLeft says who can still let people in once the upgrade has
 // suspended these accounts.
-func AdministratorLeft(ctx context.Context, q rowQuerier, accounts []SetupLinkAccount) (AdministratorSignIn, error) {
+func AdministratorLeft(ctx context.Context, q emailidentity.Querier, accounts []SetupLinkAccount) (AdministratorSignIn, error) {
+	// Bootstrap commits the first user and workspace ownership together.
+	// An existing user without a workspace still needs an access check.
+	var hasUsers bool
+	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users)").Scan(&hasUsers); err != nil {
+		return "", err
+	}
+	if !hasUsers {
+		return NoAccounts, nil
+	}
 	out := map[string]bool{}
 	for _, a := range accounts {
 		out[a.UserID] = a.Suspend
 	}
-	owner := configuredOwner()
+	ownerID, configured, err := ConfiguredInstanceOwner(ctx, q)
+	if err != nil {
+		return "", err
+	}
 	choice, err := readFirstChoice(ctx, q, out)
 	if err != nil {
 		return "", err
 	}
 	next := []byte("[]")
-	if owner == "" && !choice.ended() {
+	if !configured && !choice.ended() {
 		if next, err = json.Marshal(choice.left); err != nil {
 			return "", err
 		}
@@ -240,7 +256,7 @@ func AdministratorLeft(ctx context.Context, q rowQuerier, accounts []SetupLinkAc
 	// "!" is no hash of any password (restore_snapshot_accounts.go).
 	rows, err := q.QueryContext(ctx, `SELECT id,COALESCE(hashed_password,'') NOT IN ('','!') AS password FROM users
 		WHERE suspended_at IS NULL AND (password OR EXISTS(SELECT 1 FROM accounts WHERE userId=users.id))
-		AND (instance_role='ADMIN' OR (?1<>'' AND lower(email)=?1) OR id IN (SELECT value FROM json_each(?2)))`, owner, string(next))
+		AND (instance_role='ADMIN' OR (?1<>'' AND id=?1) OR id IN (SELECT value FROM json_each(?2)))`, ownerID, string(next))
 	if err != nil {
 		return "", err
 	}
@@ -260,10 +276,35 @@ func AdministratorLeft(ctx context.Context, q rowQuerier, accounts []SetupLinkAc
 			left = AdministratorUnconfirmed
 		}
 	}
-	if left == NoAdministratorSignsIn && owner == "" && !choice.named && choice.ended() {
+	if left == NoAdministratorSignsIn && !configured && !choice.named && choice.ended() {
 		left = NoAdministratorNamed
 	}
 	return left, rows.Err()
+}
+
+// AdministratorWarning keeps the external sign-in caveat for instances where
+// someone needs an administrator to lift a current or upcoming suspension.
+// Keep the sign-in status itself available to structured doctor output.
+func AdministratorWarning(ctx context.Context, q emailidentity.Querier, status AdministratorSignIn, accounts []SetupLinkAccount) (AdministratorSignIn, error) {
+	if status != AdministratorUnconfirmed || slices.ContainsFunc(accounts, func(a SetupLinkAccount) bool { return a.Suspend }) {
+		return status, nil
+	}
+	var suspended bool
+	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE suspended_at IS NOT NULL)").Scan(&suspended); err != nil {
+		return "", err
+	}
+	if !suspended {
+		return "", nil
+	}
+	return status, nil
+}
+
+func administratorWarningLeft(ctx context.Context, q emailidentity.Querier, accounts []SetupLinkAccount) (AdministratorSignIn, error) {
+	status, err := AdministratorLeft(ctx, q, accounts)
+	if err != nil {
+		return "", err
+	}
+	return AdministratorWarning(ctx, q, status, accounts)
 }
 
 // migrationSetupLinkAccounts suspends the accounts that SetupLinkAccounts
@@ -275,7 +316,7 @@ func migrationSetupLinkAccounts(ctx context.Context, tx *sql.Tx, logger *slog.Lo
 	if err != nil {
 		return fmt.Errorf("setup link accounts: %w", err)
 	}
-	administrator, err := AdministratorLeft(ctx, tx, accounts)
+	administrator, err := administratorWarningLeft(ctx, tx, accounts)
 	if err != nil {
 		return fmt.Errorf("setup link accounts: %w", err)
 	}
@@ -318,24 +359,21 @@ func migrationSetupLinkAccounts(ctx context.Context, tx *sql.Tx, logger *slog.Lo
 }
 
 func accountReviewLines(administrator AdministratorSignIn, suspended int) (lines []string) {
-	if administrator == NoAdministratorNamed {
-		// Said until somebody is named, also when every account is settled.
-		lines = append(lines, "NO INSTANCE ADMINISTRATOR IS LEFT. "+NameAdministratorAdvice)
-	}
-	if suspended == 0 {
-		return lines
-	}
 	switch administrator {
+	case NoAdministratorNamed:
+		lines = append(lines, "NO INSTANCE ADMINISTRATOR IS LEFT. "+NameAdministratorAdvice)
 	case NoAdministratorSignsIn:
 		lines = append(lines, "NO INSTANCE ADMINISTRATOR CAN SIGN IN. Stop the server and run on this machine: "+RestoreAccountCommand)
 	case AdministratorUnconfirmed:
 		lines = append(lines, "The instance administrators who are left sign in only through another service, which was not checked. If none of them gets in, stop the server and run on this machine: "+RestoreAccountCommand)
 	}
+	if suspended == 0 {
+		return lines
+	}
 	return append(lines, fmt.Sprintf("%d account(s) are suspended until an instance administrator checks the person: Admin > People & workspaces, or crewship admin instance account-reviews", suspended))
 }
 
-// OpenAccountReviews returns what is left to say after the upgrade: nothing
-// once every suspended account is settled.
+// OpenAccountReviews returns outstanding suspensions and administrator access warnings.
 func OpenAccountReviews(ctx context.Context, db *sql.DB) ([]string, error) {
 	var present bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_access_reviews')`).Scan(&present); err != nil || !present {
@@ -346,7 +384,7 @@ func OpenAccountReviews(ctx context.Context, db *sql.DB) ([]string, error) {
 		WHERE r.result='suspended' AND r.resolved_at IS NULL AND u.suspended_at IS NOT NULL`).Scan(&suspended); err != nil {
 		return nil, err
 	}
-	administrator, err := AdministratorLeft(ctx, db, nil)
+	administrator, err := administratorWarningLeft(ctx, db, nil)
 	if err != nil {
 		return nil, err
 	}

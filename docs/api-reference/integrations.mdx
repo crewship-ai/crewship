@@ -60,7 +60,7 @@ requirements and the unauthenticated OAuth callback.
 | `POST` | [`/api/v1/integrations/composio/connect`](#composio-connect) | Start an OAuth Connect Link for an app/user |
 | `GET` | [`/api/v1/integrations/composio/settings`](#composio-settings) | Get the workspace Composio config status |
 | `PUT` | [`/api/v1/integrations/composio/settings`](#composio-settings) | Set & validate the workspace Composio API key |
-| `DELETE` | [`/api/v1/integrations/composio/settings`](#composio-settings) | Remove the workspace API key (revert to env) |
+| `DELETE` | [`/api/v1/integrations/composio/settings`](#composio-settings) | Remove the workspace API key and disconnect its apps |
 | `GET` | [`/api/v1/integrations/composio/default`](#composio-default-connector) | Inspect the default-connector state |
 | `PUT` | [`/api/v1/integrations/composio/default`](#composio-default-connector) | Provision/re-point the default connector |
 | `GET` | [`/api/v1/integrations/composio/agents/{agentId}/bind`](#composio-agent-binding) | List an agent's Composio user binding(s) |
@@ -409,11 +409,21 @@ via this API.
 | `configured` | boolean | Whether the workspace has saved a key |
 | `source` | string | `workspace` or `none` |
 | `label` | string | Optional project label |
-| `reconnect` | boolean | Present and `true` while apps that an upgrade switched off wait to be connected again |
+| `reconnect` | boolean | Present and `true` while apps that an upgrade or a change of the key switched off wait to be connected again |
 | `reconnect_apps` | array | OWNER/ADMIN only: those apps, each with `agent_id`, `agent_name`, `agent_slug`, `toolkit` (empty = every app) and `mode` |
 | `suspended_key` | boolean | Present and `true` when a key from before the upgrade is stored but not used. `PUT` replaces it, `DELETE` removes it |
 
-A `PUT` with an invalid key returns `400` (Composio rejected it). CLI:
+A `PUT` with an invalid key returns `400` (Composio rejected it).
+
+A `PUT` with another key and a `DELETE` switch off all Composio apps of the
+workspace's agents, clear the default connector and withdraw the stored copy of the
+old key. A `PUT` with the key that is already saved keeps the apps. The key is not
+revoked in Composio.
+
+A `PUT` returns `409` and saves nothing when the settings changed meanwhile, or when
+the workspace has a secret of its own named `composio-managed-key`.
+
+CLI:
 `crewship integration composio key {show,set,remove}`.
 
 ### Composio Default Connector

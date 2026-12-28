@@ -21,7 +21,10 @@ func TestSetupLinksPreviewSaysWhoLosesAccess(t *testing.T) {
 		printSetupLinkAccounts(cmd, left, accounts)
 		return out.String()
 	}
-	if got := print(database.NoAdministratorSignsIn); got != "The upgrade suspends and lists nobody.\n" {
+	if got := print(database.NoAdministratorSignsIn); !strings.Contains(got, database.RestoreAccountCommand) {
+		t.Errorf("missing recovery warning without suspensions: %q", got)
+	}
+	if got := print(database.AdministratorSignsIn); got != "The upgrade suspends and lists nobody.\n" {
 		t.Errorf("nobody: %q", got)
 	}
 	suspend := database.SetupLinkAccount{UserID: "a", Email: "a@example.test", Evidence: database.LinkToWorkspace, Suspend: true, Administrator: true}
@@ -45,14 +48,17 @@ func TestSetupLinksPreviewSaysWhoLosesAccess(t *testing.T) {
 func TestDoctorRemindsOfSuspendedAccounts(t *testing.T) {
 	dbURL := initTestDB(t)
 	t.Setenv("DATABASE_URL", dbURL)
-	if got := checkAccountReviews(t.Context()); got.status != "PASS" {
-		t.Fatalf("nobody waits: %+v", got)
-	}
 	db, err := database.Open(dbURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO users(id,email,hashed_password,instance_role) VALUES('admin','admin@example.test','h','ADMIN')`); err != nil {
+		t.Fatal(err)
+	}
+	if got := checkAccountReviews(t.Context()); got.status != "PASS" {
+		t.Fatalf("nobody waits: %+v", got)
+	}
 	if _, err := db.Exec(`INSERT INTO users(id,email,hashed_password,suspended_at) VALUES('s','s@example.test','h','2026-12-27T00:00:00Z');
 		INSERT INTO account_access_reviews(user_id,result,evidence,created_at) VALUES('s','suspended','workspace_link','2026-12-27T00:00:00Z')`); err != nil {
 		t.Fatal(err)

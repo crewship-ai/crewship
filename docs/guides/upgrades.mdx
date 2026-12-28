@@ -42,12 +42,11 @@ Before the update:
 
 1. **Make an [instance backup](/guides/backup#instance-backup-and-recovery) and check that you can open it.**
    Recover it with your key into an empty folder and read the report:
-   `crewship recover --bundle <backup> --identity <key> --data-dir <empty folder>`.
+   `crewship recover --bundle <backup> --identity <key> --data-dir <empty-dir>`.
    You need it when the database is [damaged](/guides/backup#recover-after-damage).
-   Migrations only go forward. The automatic snapshot next to the database is
-   not a replacement: it may not go in when the database is damaged, or when
-   access changed since, and from a release before `v0.1.0-rc.5` the upgrade itself
-   may count as such a change, see [Rollback / downgrade](#rollback-/-downgrade).
+   Keep this backup even after a successful upgrade. The automatic database
+   snapshot cannot replace a full backup. A restore may be refused if the
+   database is damaged or access has changed. See [Rollback / downgrade](#rollback-/-downgrade).
 2. **Check the database.** Run
    [`crewship db upgrade-check --local`](/cli/db#crewship-db-upgrade-check) with the
    new version, on the server, while the server runs. Do not upgrade when it ends
@@ -55,16 +54,18 @@ Before the update:
    For this and the next two checks on a container installation, see
    [Check a container installation first](#check-a-container-installation-first).
 3. Run [`crewship doctor automation-stops`](/cli/doctor#crewship-doctor-automation-stops)
-   with the new version of the CLI, on the server. It lists the automations that
-   will stop or do less, and changes nothing. Check the totals. By default
+   with the new version of the CLI, on the server. It lists automations
+   affected by the new rules for private events. It changes nothing. Check the totals. By default
    the report lists up to 200 automations and 200 agent and routine pairs.
    Use `--limit 1000` for a longer list.
-4. **See whom the upgrade suspends.** Run
+4. **Check which accounts will be suspended.** Run
    [`crewship doctor setup-links`](/cli/doctor#crewship-doctor-setup-links) with
    the new version, on the server. It changes nothing. Read
    [Accounts suspended by the upgrade](#accounts-suspended-by-the-upgrade) and
    tell those people. If it says that no instance administrator can sign in
-   afterwards, have access to the machine ready.
+   afterwards, make sure you can sign in to the server machine.
+   Review pending invitations. The upgrade cancels all unaccepted invitations
+   and unused account setup links.
 5. **Look for crews with volumes of their own.** A crew whose configuration mounts
    a volume with a name that does not end with `${devcontainerId}` does not start
    after the upgrade. Nothing is deleted. List the mounts of each crew:
@@ -75,38 +76,66 @@ Before the update:
 6. Tell your team that managers will be able to read ordinary private and group chats, see
    [who can read a private chat](/security/rbac#who-can-read-a-private-chat).
 7. Save open Design canvases, check that they are saved, and close them.
+   Check that browsers allow site data for Crewship so people can sign in again.
 8. If a reverse proxy logs request headers, leave out `Sec-WebSocket-Protocol`.
 
 To install this version, follow [Move to a release candidate](#move-to-a-release-candidate).
 
+<Warning>
+**Allow extra time for the first start. Do not interrupt it.** Crewship checks
+the entire database snapshot, including its indexes, before migrating.
+Look for `checking the whole pre-migration snapshot` in the log. A large
+database can take longer than the default 60 seconds allowed by
+`self-update --systemd`. Increase `--health-timeout` before updating if needed.
+When the time runs out, `self-update --systemd` stops the new version and puts
+the old one back. If any newer migration had completed, the old version cannot
+start until you [restore the snapshot](#rollback-/-downgrade).
+Check any automatic restart timeouts too.
+</Warning>
+
 After the update:
 
-1. **Make a new [instance backup](/guides/backup#instance-backup-and-recovery)**
-   with Docker or Podman running and connected, and check it. A backup taken
-   without them can lack files of the crews, and older backups are not checked
-   for that again. Keep the backup from before the update too.
-2. **Connect the Composio apps again**, if you use them. The upgrade switches all
-   of them off. If the server ever had a Composio key in its configuration, first
-   revoke that key and every earlier one in Composio. Then each workspace saves a
-   key from its own Composio project. See
-   [Connect the apps again](/guides/integrations#after-an-upgrade-connect-the-apps-again).
+1. **Reload open Crewship pages.** Sign in and check **Admin → People & workspaces**.
+   An instance administrator should verify each suspended person's identity
+   outside Crewship before choosing **Renew access**. Send fresh invitations to
+   people who still need them. Only instance administrators can issue new setup links.
+2. **Reconnect Composio apps** before agents use them again. The upgrade
+   disconnects every app. Revoke all current and former server keys in Composio
+   and review their usage. In each workspace, an owner or admin should check
+   the workspace's own project key, replace it if needed, reconnect accounts
+   and assign apps to agents again. [Reconnect Composio](/guides/integrations#after-an-upgrade-connect-the-apps-again).
 3. **Close the credential requests that need a second approver.** Where one is
    required, a request that was already waiting can only be rejected. The agent
    then has to ask again. Save every schedule, webhook and automation once, even
    without a change: until then their new requests can only be rejected as well.
    For an agent without a recorded creator, an Owner or Admin sets
    [who is responsible for its approvals](/guides/credentials#the-person-responsible-for-approvals).
-4. Run [`crewship admin routine-approvals --local`](/cli/admin#crewship-admin-routine-approvals).
-   Approve the versions you still use with
-   `crewship routine approve <slug> --version <n>`. Schedules and webhooks that
-   use another version which needs a review wait until then.
+4. **Review routine versions.** On the server, run
+   [`crewship admin routine-approvals --local`](/cli/admin#crewship-admin-routine-approvals).
+   The current version of an active routine can keep running until replaced.
+   Review also applies to replays and runs that name an older version.
+   A schedule or webhook pinned to another version that
+   needs review cannot start it without approval. In the correct workspace,
+   review the version and its destinations before approving it with
+   `crewship routine approve <slug> --version <n>`. Retry missed one-time starts manually.
 5. Run [`crewship db upgrade-report --local`](/cli/db#crewship-db-upgrade-report)
-   to see which saved choices were kept.
+   to see which saved choices were kept. Existing agents get the built-in Craft
+   skill unless it was disabled or removed. Automations may ask for confirmation again after that.
 6. Look at approvals that waited during the update. A step may not be carried out
    even after you approve it; a message in the Inbox then says why.
 7. Add people to the crews whose terminal they use.
 8. Review `pins.md` and learned rules. Text that is already there stays until you
    remove it.
+9. **Give a new container to crews that do not get one by themselves.** On Docker and
+   Podman an idle crew gets it at its next start. A crew that is always busy keeps the
+   old container, and with it the old sidecar, the part that controls what its agents
+   can reach. So does every crew on Apple containers. For these crews run
+   [`crewship crew restart-agents <crew>`](/cli/crew#crewship-crew-restart-agents).
+   It is refused while the crew works: wait until the work ends and run it again. On
+   Apple containers only `/workspace`, `/output` and `/crew` are kept.
+10. **Make and check a new [instance backup](/guides/backup#instance-backup-and-recovery)**
+   with Docker or Podman connected. Older backups may lack crew files and are
+   not checked again. Keep the backup from before the update too.
 
 ## Diagnostics after upgrading
 
@@ -383,6 +412,13 @@ applied: a migration numbered below it (one that reached this build later
 than its neighbours) and post-deploy migrations count too. For such an
 upgrade the snapshot's `v<from>` and `v<to>` can be the same number.
 
+Before the first migration the server checks the whole snapshot, with its
+indexes. On a large database this makes the first start take longer. If the
+database is damaged, the start stops and no migration runs, because such a
+snapshot could not be restored. With a package update, the service does not go back to the older version by itself.
+To go back, reinstall the older package and start the service.
+See [Recover after damage](/guides/backup#recover-after-damage).
+
 Until that start has run, commands that open the database file directly to
 write to it (such as `crewship telemetry`) refuse a database with pending
 migrations and tell you to run `crewship start` first; they never apply the
@@ -390,19 +426,14 @@ migrations themselves. `crewship doctor` only reads, and reports the gap as `vX 
 lists any applied migration this CLI does not know as "newer than CLI knows
 about".
 
-An upgrade does not switch the other Artifacts kinds on. The migrations that
-add the Artifacts flags (`artifact_projects`, `artifact_dashboard_data`,
-`artifact_slides`, `artifacts_design`, and `gridcraft_editor` for live workbook
-editing) seed them with the instance default **off**, and an existing flag of
-the same key keeps its value. The exception is Projects:
-`20261105094324_artifact_projects_default_on` turns the `artifact_projects`
-default on, unless an administrator had changed or recreated that flag, and
-leaves workspace overrides alone (see
-[Turning Projects off](/configuration/artifacts#turning-projects-off)). The
-other flags stay off until you enable them; see
-[Operate Artifacts](/guides/artifacts/operations#turning-artifacts-on). Other
-migrations may seed their own flags on, so check
-[the Migrations Catalog](/guides/migrations) for a specific flag.
+**Check saved artifact settings.** The upgrade does not turn on new Slides,
+Design or live workbook editing. Projects are turned on unless an administrator
+had changed that setting. On an existing rc.5 installation, disabled
+App data and agent access to artifacts stay disabled, even where new
+installations default to on. Workspace overrides still apply. A saved limit
+of three documents per chat run stays at three. Workspaces without a saved
+policy get a limit of 25. Check `crewship db upgrade-report --local` and
+[review artifact settings](/guides/artifacts/operations#turning-artifacts-on).
 
 ### Server installs (systemd): `self-update --systemd`
 
@@ -619,11 +650,11 @@ the first one could have kept a way in. The upgrade to `v0.1.0-rc.6` closes it:
 - Setup links that nobody used and invitations that nobody accepted stop
   working. Workspaces invite again. Only an instance administrator gets setup
   links from now on.
-- An account is **suspended** when it can be used, is known to have been in two
-  or more workspaces, and a workspace received such a link, or a membership has
-  no record of how it began. Its sessions and CLI tokens end, and its routines
-  stop. Nothing is deleted.
-- Accounts with only one workspace are **listed** and keep their access.
+- Crewship **suspends** an account with sign-in access if it has belonged to
+  at least two workspaces and either a workspace received a setup link or
+  the origin of a membership is unknown. Its sessions and CLI tokens are revoked.
+- A **listed** account keeps its access. Being listed alone does not require
+  a password reset.
 
 This also reaches people who did nothing wrong. To let one in again, open
 **Admin → People & workspaces**, check outside Crewship who they are, and
@@ -650,10 +681,10 @@ server and run on that machine, as the account that runs Crewship:
 crewship admin reset-password --email <email> --restore-access --local
 ```
 
-This returns the role to a suspended administrator. The upgrade gives it to
-nobody else: other owners of the oldest workspace do not become administrators
-in their place. If nobody was named administrator before and no owner is left who
-could be, the log says **NO INSTANCE ADMINISTRATOR IS LEFT**. Then name one as well:
+This returns the role to a suspended administrator. Suspending the last named
+administrator does not promote another owner of the oldest workspace.
+If nobody had been named yet, the server can still choose from the owners whom the upgrade did not suspend.
+If no owner of the oldest workspace qualifies, the log says **NO INSTANCE ADMINISTRATOR IS LEFT**. Then name one as well:
 
 ```bash
 crewship admin instance add-admin <email> --local
@@ -670,28 +701,14 @@ binary against that database, so keep that binary when you go back. Upgrade agai
 </Warning>
 
 <Warning>
-Invitation proof handling changed in #3075. New invitations store a versioned
-SHA-256 digest rather than a reusable raw link token. Migration
-`20261013164106` withdraws only legacy **unaccepted raw-token** invitations;
-accepted history and already-versioned digest invitations are preserved.
-Recipients need a newly created or explicitly reissued link for withdrawn rows.
-
-Do not run an older invitation implementation against the upgraded database,
-or remove migration records to force it to start. Older signup implementations
-used email-matching invitation admission rather than requiring the link proof;
-returning to that behavior restores a weaker admission contract. Digest-valued
-pending rows are not a compatibility boundary that makes such a downgrade safe.
-A binary-only rollback also cannot restore withdrawn legacy links.
-
-If a downgrade is unavoidable, stop the service and follow the matching
-pre-upgrade database snapshot procedure below, reviewing the restored version's
-signup policy before exposing it. A snapshot restore discards subsequent database
-changes and can restore old pending invitations; reconcile invitation metadata
-and withdraw unwanted invitations only if the restored version supports that
-operation before reopening signup. Older releases may have no invitation revoke
-endpoint; in that case keep signup closed and roll forward to a fixed current
-build. Never manually convert digests back to tokens or weaken admission
-to recover links.
+**Do not reopen signup on an older release without checking its invitation rules.**
+Some older versions admitted people by matching an email address alone.
+The rc.6 upgrade cancels **all** pending invitations, including those that
+already used a hashed code. Restoring the pre-upgrade snapshot with the
+rc.6 `db restore-snapshot` command keeps those invitations cancelled.
+An older full backup can still contain valid links. Review them before
+reopening access. If the restored version cannot revoke unwanted invitations,
+keep signup closed until you upgrade again.
 </Warning>
 
 <Warning>
@@ -717,10 +734,9 @@ deleting migration records. The snapshot predates every artifact, version and
 dataset created after the upgrade, so those are lost.
 </Warning>
 
-Migrations are **forward-only**. An older binary will **refuse to start**
-against a database a newer binary already migrated — with an error naming
-both versions — rather than silently corrupt data it doesn't understand. It
-refuses a database that holds **any** migration it does not know, even when
+Migrations are **forward-only**. After the upgrade, `v0.1.0-rc.5` **refuses to start**
+against the upgraded database, because its newest migration is newer than rc.5 knows.
+The rc.6 binary is stricter: it refuses a database that holds **any** migration it does not know, even when
 that migration is numbered below the binary's newest one (for example one
 applied by a sibling nightly build), and the error lists those versions:
 

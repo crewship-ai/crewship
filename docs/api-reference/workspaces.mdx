@@ -1792,7 +1792,7 @@ DELETE /api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}
 ```
 
 <Warning>
-Soft delete. In-flight scheduled runs finish; no new runs fire.
+Deleting this schedule stops future scheduling. Runs already queued may still start. Runs in progress will continue.
 </Warning>
 
 **Auth:** `OWNER` or `ADMIN` (`canRole "delete"`).

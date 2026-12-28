@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -46,6 +45,10 @@ and renews their access.`,
 			if err != nil {
 				return err
 			}
+			warning, err := database.AdministratorWarning(ctx, db, administrator, accounts)
+			if err != nil {
+				return err
+			}
 			report := struct {
 				// Whether an instance administrator can sign in after the upgrade.
 				AdministratorLeft database.AdministratorSignIn `json:"administrator_left" yaml:"administrator_left"`
@@ -54,16 +57,13 @@ and renews their access.`,
 				NameCommand string                      `json:"name_administrator_command" yaml:"name_administrator_command"`
 				Accounts    []database.SetupLinkAccount `json:"accounts" yaml:"accounts"`
 			}{administrator, database.RestoreAccountCommand, database.NameAdministratorCommand, accounts}
-			return resolvedFormatter(cmd).AutoHuman(report, func() { printSetupLinkAccounts(cmd, administrator, accounts) })
+			return resolvedFormatter(cmd).AutoHuman(report, func() { printSetupLinkAccounts(cmd, warning, accounts) })
 		},
 	}
 }
 
 func printSetupLinkAccounts(cmd *cobra.Command, administrator database.AdministratorSignIn, accounts []database.SetupLinkAccount) {
 	out := cmd.OutOrStdout()
-	if !slices.ContainsFunc(accounts, func(a database.SetupLinkAccount) bool { return a.Suspend }) {
-		administrator = database.AdministratorSignsIn // nothing changes for them
-	}
 	switch administrator {
 	case database.AdministratorUnconfirmed:
 		fmt.Fprintf(out, "After the upgrade the instance administrators who are left sign in only through another service, which was not checked. Have access to this machine ready. If none of them gets in, stop the server and run there:\n  %s\n\n", database.RestoreAccountCommand)

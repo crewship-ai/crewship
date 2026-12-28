@@ -26,6 +26,7 @@ func retentionSet(window retentionWindow, value string) string {
 }
 
 func TestRestoreSnapshotKeepsTheLongerRetention(t *testing.T) {
+	original, originalSnapshot := accessFixture(t)
 	type side struct {
 		set  string
 		days int // what the version makes of it
@@ -44,7 +45,7 @@ func TestRestoreSnapshotKeepsTheLongerRetention(t *testing.T) {
 		for _, today := range sides {
 			for _, old := range sides {
 				t.Run(fmt.Sprintf("%s/%s-%s", window.Key, today.set, old.set), func(t *testing.T) {
-					dbPath, snapshot := accessFixture(t)
+					dbPath, snapshot := copyFixture(t, original, originalSnapshot)
 					if today.set != "" {
 						execAt(t, dbPath, retentionSet(window, today.set))
 					}
@@ -84,6 +85,7 @@ func TestRestoreSnapshotKeepsTheLongerRetention(t *testing.T) {
 }
 
 func TestRestoreSnapshotStopsWhenRetentionCannotBeKept(t *testing.T) {
+	original, originalSnapshot := accessFixture(t)
 	for name, tc := range map[string]struct{ now, old, want string }{
 		"no document to write to":        {`UPDATE workspaces SET memory_config='{"versions_retention_days":90}'`, `UPDATE workspaces SET memory_config='[1]'`, "Memory version history would still be shorter"},
 		"document that is damaged":       {`UPDATE workspaces SET memory_config='{"versions_retention_days":90}'`, `UPDATE workspaces SET memory_config='{"a"'`, "Memory version history"},
@@ -93,7 +95,7 @@ func TestRestoreSnapshotStopsWhenRetentionCannotBeKept(t *testing.T) {
 		"setting that does not change":   {`UPDATE workspaces SET audit_log_retention_days=0`, `UPDATE workspaces SET audit_log_retention_days=9; CREATE TRIGGER again AFTER UPDATE OF audit_log_retention_days ON workspaces WHEN NEW.audit_log_retention_days=0 BEGIN UPDATE workspaces SET audit_log_retention_days=9 WHERE id=NEW.id; END`, "Audit log would still be shorter"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dbPath, snapshot := accessFixture(t)
+			dbPath, snapshot := copyFixture(t, original, originalSnapshot)
 			execAt(t, dbPath, tc.now)
 			if tc.old != "" {
 				execAt(t, snapshot, tc.old)

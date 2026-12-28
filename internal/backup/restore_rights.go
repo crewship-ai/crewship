@@ -147,8 +147,12 @@ func (r *todaysRights) closeOpenings(dump *DBDump) {
 			switch table {
 			case "workspace_invitations":
 				// A fork has given it a new code that nobody holds.
-				if !r.fork && rowString(row, "accepted_at") == "" && !strings.HasPrefix(rowString(row, "token"), "revoked:") {
-					row["token"] = "revoked:restore:" + rowString(row, "id")
+				if !r.fork && rowString(row, "accepted_at") == "" {
+					if !strings.HasPrefix(rowString(row, "token"), "revoked:") {
+						row["token"] = "revoked:restore:" + rowString(row, "id")
+					}
+					// Older servers also need an expired invitation to reject the marker.
+					row["expires_at"] = "1970-01-01T00:00:00Z"
 				}
 				if _, has := row["approved_at"]; has {
 					row["approved_at"], row["approved_by"] = nil, nil

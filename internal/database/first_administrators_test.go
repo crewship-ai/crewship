@@ -92,6 +92,7 @@ func TestUpgradeWithoutAnAdministratorSaysHowToNameOne(t *testing.T) {
 // restored copy closes the choice when the accounts it keeps suspended were the
 // ones who count. A list from an older copy never lets more people in.
 func TestRestoreSnapshotDoesNotReopenTheFirstChoice(t *testing.T) {
+	original, originalSnapshot := accessFixture(t)
 	const (
 		open   = `UPDATE users SET instance_role=NULL; DELETE FROM app_settings WHERE key LIKE 'instance.admin%';`
 		names  = `UPDATE users SET instance_role='ADMIN' WHERE id='u2';`
@@ -124,7 +125,7 @@ func TestRestoreSnapshotDoesNotReopenTheFirstChoice(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("CREWSHIP_OWNER_EMAIL", "")
-			dbPath, snapshot := accessFixture(t)
+			dbPath, snapshot := copyFixture(t, original, originalSnapshot)
 			execAt(t, snapshot, beforeReviews+tc.snapshot)
 			execAt(t, dbPath, tc.current)
 			passwords := countAt(t, snapshot, `SELECT count(*) FROM users WHERE hashed_password<>'!'`)
@@ -147,7 +148,7 @@ func TestRestoreSnapshotDoesNotReopenTheFirstChoice(t *testing.T) {
 
 	t.Run("a list in the snapshot", func(t *testing.T) {
 		t.Setenv("CREWSHIP_OWNER_EMAIL", "")
-		dbPath, snapshot := accessFixture(t)
+		dbPath, snapshot := copyFixture(t, original, originalSnapshot)
 		execAt(t, snapshot, open+owns+`INSERT INTO app_settings(key,value) SELECT '`+FirstAdministratorsLimit+`',json_object('workspace_id',workspace_id,'user_ids',json_array('u2')) FROM workspace_members WHERE user_id='u2'`)
 		execAt(t, dbPath, open+owns+marked("nobody left"))
 		access, err := CompareSnapshotAccess(dbPath, snapshot)
@@ -156,4 +157,32 @@ func TestRestoreSnapshotDoesNotReopenTheFirstChoice(t *testing.T) {
 		require.Contains(t, returns, `instance administrator "member@example.test" comes back`)
 		require.NotContains(t, returns, "owner@example.test")
 	})
+}
+
+func TestConfiguredOwnerUsesOneExactAccount(t *testing.T) {
+	const seed = firstOwners + `DROP INDEX idx_users_email_nocase;
+		UPDATE users SET email='Bea@example.test' WHERE id='bea';
+		UPDATE users SET email='bea@example.test' WHERE id='ann';`
+	for _, tc := range []struct {
+		address, id string
+		want        AdministratorSignIn
+	}{
+		{" Bea@example.test ", "bea", NoAdministratorSignsIn},
+		{"bea@example.test", "ann", AdministratorSignsIn},
+		{"BEA@example.test", "", NoAdministratorSignsIn},
+	} {
+		t.Run(tc.address, func(t *testing.T) {
+			db := beforeAccountReviews(t, seed)
+			t.Setenv("CREWSHIP_OWNER_EMAIL", tc.address)
+			accounts, err := SetupLinkAccounts(t.Context(), db)
+			require.NoError(t, err)
+			require.Len(t, accounts, 2)
+			for _, a := range accounts {
+				require.Equal(t, a.UserID == tc.id, a.Administrator, a.UserID)
+			}
+			left, err := AdministratorLeft(t.Context(), db, accounts)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, left)
+		})
+	}
 }

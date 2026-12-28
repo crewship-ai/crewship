@@ -79,15 +79,8 @@ type instanceOwnerQuerier = emailidentity.Querier
 // email — from a session claim or a row — is what let an address that
 // differed only in case count as the owner's.
 func instanceOwnerID(ctx context.Context, q instanceOwnerQuerier) (string, error) {
-	addr := backup.InstanceOwnerEmail()
-	if addr == "" {
-		return "", nil
-	}
-	id, ok, _, err := lookupUserIDByEmail(ctx, q, addr)
-	if err != nil || !ok {
-		return "", err
-	}
-	return id, nil
+	id, _, err := database.ConfiguredInstanceOwner(ctx, q)
+	return id, err
 }
 
 // isInstanceOwner reports whether userID is the account instanceOwnerID

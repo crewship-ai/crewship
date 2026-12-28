@@ -327,3 +327,13 @@ func TestSnapshotAccessExplainsColumnsItLeavesOut(t *testing.T) {
 	require.Empty(t, unexplained, "compare these columns, or say in columnsLeftOut why not")
 	require.Empty(t, unused, "columnsLeftOut names columns that are compared or do not exist")
 }
+
+func TestRestoreSnapshotComparesComposioManagedCredential(t *testing.T) {
+	dbPath, snapshot := accessFixture(t)
+	const key = `INSERT INTO composio_settings(workspace_id,encrypted_api_key) VALUES('w1','fixture');`
+	execAt(t, dbPath, key)
+	execAt(t, snapshot, key+`UPDATE composio_settings SET managed_credential_id='k1'`)
+	access, err := CompareSnapshotAccess(dbPath, snapshot)
+	require.NoError(t, err)
+	require.Equal(t, []string{`Composio key "team" changes back: managed credential`}, access.Returns)
+}

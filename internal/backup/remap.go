@@ -230,7 +230,7 @@ var virtualForeignKeys = map[string][]foreignKeyEdge{
 	"agents":             {{column: "parent_lead_id", refTable: "agents", refColumn: "id"}},
 	"credentials":        {{column: "keeper_crew_id", refTable: "crews", refColumn: "id"}},
 	"pipeline_schedules": {{column: "wake_pipeline_id", refTable: "pipelines", refColumn: "id"}},
-	"composio_settings":  {{column: "default_mcp_server_id", refTable: "workspace_mcp_servers", refColumn: "id"}},
+	"composio_settings":  {{column: "managed_credential_id", refTable: "credentials", refColumn: "id"}, {column: "default_mcp_server_id", refTable: "workspace_mcp_servers", refColumn: "id"}},
 	"page_panel_alerts":  {{column: "crew_id", refTable: "crews", refColumn: "id"}},
 	// journal_entries crew_id / agent_id / mission_id became plain TEXT in
 	// v167 so deleting a crew cannot cascade away its audit trail. That is a
