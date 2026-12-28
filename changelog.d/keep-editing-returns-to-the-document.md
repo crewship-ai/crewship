@@ -1,1 +1,1 @@
-- **After “Keep editing”, the keyboard goes back to the Word or Sheet document.** It used to stay on the link or the close button. When getting your edit access back takes longer than a few seconds, or you switched to another tab meanwhile, click the document to type on.
+- **After “Keep editing”, the keyboard goes back to the Word or Sheet document.** It used to stay on the link or the close button. When you switched to another tab meanwhile, or getting your edit access back takes very long, click the document to type on.

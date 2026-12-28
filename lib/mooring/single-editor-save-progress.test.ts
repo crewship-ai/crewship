@@ -370,7 +370,7 @@ it("bounds a stalled large merge lookup and retains the original attempt for the
 })
 
 describe("a slow server that retires a timed-out save", () => {
-  it.each(["wordcraft", "gridcraft", "pdfcraft", "cadcraft", "figcraft", "deckcraft"].flatMap(app => [true, false].map(xhr => ({ app, xhr }))))("allows one longer retry on $app then waits for the person (upload progress: $xhr)", async ({ app, xhr }) => {
+  it.each(["wordcraft", "gridcraft", "pdfcraft", "cadcraft", "figcraft", "deckcraft"].flatMap(app => [true, false].map(xhr => ({ app, xhr }))))("allows one longer retry on $app, says so and keeps trying (upload progress: $xhr)", async ({ app, xhr }) => {
     vi.useFakeTimers()
     const r = rig(1024, app), late = deferred<unknown>()
     r.transport.save.mockImplementation((req, _signal, progress) => {
@@ -394,14 +394,15 @@ describe("a slow server that retires a timed-out save", () => {
     expect(r.transport.reconcile).toHaveBeenCalledOnce()
     expect(r.last()).toMatchObject({ phase: "saving", reason: "slow_server" })
     expect(r.journal.confirm).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(90_000)
+    for (let i = 0; i < 90 && r.last()?.standing === undefined; i++) await vi.advanceTimersByTimeAsync(1_000)
     expect(r.transport.reconcile.mock.calls[1][0].attemptId).toBe(next.attemptId)
     expect(r.transport.save).toHaveBeenCalledTimes(2)
-    expect(r.last()).toMatchObject({ phase: "draft", dirty: true, reason: "server_timeout" })
+    expect(r.last()).toMatchObject({ phase: "draft", dirty: true, reason: "server_timeout", standing: "server_timeout", retrying: true })
     const newest = { bytes: new Uint8Array([9]), editorRevision: "doc:3:0" }
     r.engine.snapshot.mockResolvedValue(newest)
     r.controller.edited()
-    await vi.advanceTimersByTimeAsync(15_000)
+    // The copy in this browser waits for no try.
+    await vi.advanceTimersByTimeAsync(3_500)
     expect(r.journal.persist).toHaveBeenLastCalledWith(expect.objectContaining(newest), undefined, expect.any(Number))
     expect(r.transport.save).toHaveBeenCalledTimes(2)
     r.transport.save.mockImplementationOnce(async (req, _, progress) => {

@@ -691,7 +691,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
           try { return savedAs(await limited(Math.min(SAVE_CHECK_MS, timeLeft()), ask => client.reconcile(request, ask))) } catch (cause) {
             if (cause instanceof NativeSaveError) {
               if (cause.reason === "absent") return "absent"
-              if (cause.reason === "conflict") return undefined
+              // attempt_limit: not stored so far, but its request may still arrive; this can't tell either.
+              if (cause.reason === "conflict" || cause.reason === "attempt_limit") return undefined
               break
             }
           }

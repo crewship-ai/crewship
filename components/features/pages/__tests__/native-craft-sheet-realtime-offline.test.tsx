@@ -10,7 +10,7 @@ import type {NativeDraftJournal,NativeRecovery} from '@/lib/mooring/native-draft
 import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
 import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-editor-host'
 import {DocumentLeaveGuard} from '../document-leave-guard'
-import {navigationAllowed} from '@/hooks/use-navigation-guard'
+import {navigationAllowed,registerNavigationGuard} from '@/hooks/use-navigation-guard'
 import {SHEET_REALTIME_CAPABILITIES} from '@/lib/mooring/sheet-realtime'
 
 /** What each save sent: its base, the X-Craft-Touched list and X-Craft-Touched-Base. */
@@ -154,7 +154,7 @@ async function goOffline(){
 /** The stream gives up after its retries and the editor stops writing, staying on screen. */
 async function untilKept(){
  const readOnly=()=>port().setReadOnly.mock.calls.at(-1)?.[0]===true
- for(let i=0;i<40&&!(readOnly()&&barText().includes('Offline · your changes are kept in this browser'));i++)await settle(()=>false,25)
+ for(let i=0;i<40&&!(readOnly()&&barText().includes('Offline. Typing is paused. Your earlier changes are kept in this browser.'));i++)await settle(()=>false,25)
 }
 /** The persisted rows as the journal (and a reload's peek) would offer them. */
 const persistedRows=()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()}))
@@ -192,7 +192,7 @@ beforeEach(()=>{
  m.capture.mockResolvedValue({local:[],artifacts:[],documents:[]});m.purge.mockResolvedValue(undefined)
  m.port.mockImplementation((o:NativeEditorPortOptions)=>{options.push(o);queueMicrotask(()=>o.onReady?.('qualified',ENGINE_BUILD,SHEET_REALTIME_CAPABILITIES));return {loaded:vi.fn(),handleWindowMessage:vi.fn(),bootstrap:vi.fn(async()=>{(o as {onOpened?:(opened:unknown)=>void}).onOpened?.({document:'doc',revision:'1',format:'xlsx',calculated:true,warnings:[]});return {bytes:workbook,editorRevision:'doc:1',documentId:'doc'}}),snapshot:vi.fn(async()=>({bytes:new Uint8Array([0x50,0x4b,3,4,7]),editorRevision:'doc:2',documentId:'doc',format:'xlsx',touched:[...editorTouched]})),validate:vi.fn().mockResolvedValue(undefined),ack:vi.fn().mockResolvedValue(true),saveFailed:vi.fn(),setReadOnly:vi.fn(async(v:boolean)=>v),close:vi.fn()}})
 })
-afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();delete (window.navigator as {onLine?:boolean}).onLine})
+afterEach(()=>{cleanup();fireEvent.pointerDown(document.body);vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();delete (window.navigator as {onLine?:boolean}).onLine})
 
 describe('the realtime Sheet beside a chat through a lost network',()=>{
  it('stays on screen read only with the change kept in this browser, and back online writes again and saves it',async()=>{
@@ -213,8 +213,8 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   expect(server.count('sheet-offer')).toBe(1)
   expect(frame()).not.toBeNull()
   expect(screen.queryByText(/The connection was closed/)).toBeNull()
-  expect(barText()).toContain('Offline · your changes are kept in this browser')
-  expect(statuses.at(-1)?.offlineText).toBe('Offline · your changes are kept in this browser')
+  expect(barText()).toContain('Offline. Typing is paused. Your earlier changes are kept in this browser.')
+  expect(statuses.at(-1)?.offlineText).toBe('Offline. Typing is paused. Your earlier changes are kept in this browser.')
   expect(port().setReadOnly.mock.calls.at(-1)?.[0]).toBe(true)
   expect(journal.persist.mock.calls.at(-1)![0]).toMatchObject({baseVersion:'1',touched:["'L'!B2"]})
   // The editor opened on the draft has changed nothing itself.
@@ -239,14 +239,14 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   act(()=>{window.dispatchEvent(new Event('offline'))})
   const readOnly=()=>port().setReadOnly.mock.calls.at(-1)?.[0]===true
   // At once, not after the stream or the 30 s reauthorization notices.
-  await settle(()=>readOnly()&&barText().includes('Offline · your changes are kept in this browser'),100)
+  await settle(()=>readOnly()&&barText().includes('Offline. Typing is paused. Your earlier changes are kept in this browser.'),100)
   expect(readOnly()).toBe(true)
   expect(journal.persist).toHaveBeenCalled()
   expect(frame()!.style.visibility).not.toBe('hidden')
   // One sentence while offline: no "not saved yet" or "Check save" in between.
   const seen=new Set<string|undefined>()
   for(let i=0;i<20;i++){await advance(1000);seen.add(statuses.at(-1)?.offlineText)}
-  expect([...seen]).toEqual(['Offline · your changes are kept in this browser'])
+  expect([...seen]).toEqual(['Offline. Typing is paused. Your earlier changes are kept in this browser.'])
   expect(screen.queryByRole('button',{name:/Check/})).toBeNull()
   expect(saves()).toBe(0)
   expect(server.count('sheet-offer')).toBe(1)
@@ -268,7 +268,7 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   expect(screen.queryByTestId('sheet-offline-hidden')).toBeNull()
   await advance(61_000)
   expect(screen.getByTestId('sheet-offline-hidden')).toHaveTextContent(/hidden until the connection is back. Your changes are kept in this browser/)
-  expect(barText()).toContain('Offline · your changes are kept in this browser')
+  expect(barText()).toContain('Offline. Typing is paused. Your earlier changes are kept in this browser.')
   await comeBack()
   await settle(()=>sent.length>0&&statuses.at(-1)?.phase==='saved',600)
   expect(screen.queryByTestId('sheet-offline-hidden')).toBeNull()
@@ -292,6 +292,64 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
 })
 
 // The Sheet is on screen before it can be edited, and GridCraft keeps what is typed until then (10 s at most).
+describe('typing into a realtime Sheet that a lost network locked',()=>{
+ const PAUSED='Offline. Typing is paused.',KEPT=PAUSED+' Your earlier changes are kept in this browser.'
+ const LOST='What you typed while editing was paused was not entered.'
+ const text=()=>statuses.at(-1)?.offlineText,told=()=>screen.queryAllByText(LOST).length
+ const type=(key='x')=>act(()=>{fireEvent.keyDown(document.activeElement!,{key})})
+ const off=()=>{online=false;server.reachable=false;act(()=>{window.dispatchEvent(new Event('offline'))})}
+ const on=()=>{online=true;server.reachable=true;act(()=>{window.dispatchEvent(new Event('online'))})}
+ const back=()=>settle(()=>writing()&&statuses.at(-1)?.editing===true&&text()===undefined,600)
+ it('says at once that typing is paused, and after the return once that it was not entered',async()=>{
+  await edit()
+  off()
+  expect(text()).toBe(PAUSED)
+  type();type('y');await advance(3000)
+  expect(text()).toBe(PAUSED);expect(told()).toBe(0)
+  on();await back();await advance(400)
+  expect(told()).toBe(1);expect(text()).toBeUndefined()
+  await advance(9000);expect(told()).toBe(0)
+  await advance(20_000);expect(told()).toBe(0)
+ })
+ it('speaks of earlier changes only once this browser confirmed its copy of them',async()=>{
+  await edit()
+  let confirm=()=>{};journal.persist.mockImplementation(()=>new Promise<void>(resolve=>{confirm=()=>resolve()}))
+  editorTouched=["'L'!B2"];act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  off();await settle(()=>journal.persist.mock.calls.length>0,50)
+  expect(text()).toBe(PAUSED)
+  journal.persist.mockResolvedValue(undefined);await act(async()=>confirm())
+  await settle(()=>text()===KEPT,100);expect(text()).toBe(KEPT)
+ })
+ it('says nothing about lost typing when nobody typed, or typed into the chat',async()=>{
+  const chat=document.body.appendChild(document.createElement('textarea'))
+  try{
+   await edit();chat.focus();off()
+   type();await advance(3000);expect(document.activeElement).toBe(chat)
+   on();await back();await advance(1000)
+   expect(told()).toBe(0);expect(text()).toBeUndefined()
+  }finally{chat.remove()}
+ })
+ it('stays locked and says so through a second loss before the first one was over, and tells of both once',async()=>{
+  await edit();off();type();await advance(2000)
+  on();off();expect(text()).toBe(PAUSED);type();await advance(2000)
+  expect(text()).toBe(PAUSED);expect(told()).toBe(0)
+  on();await back();await advance(400);expect(told()).toBe(1);expect(text()).toBeUndefined()
+ })
+ it('says that it reconnects, not that typing is paused offline, once the network is back',async()=>{
+  await edit();off();await advance(2000);server.stall.add('sessions')
+  on();await advance(100);expect(text()).toBe('Reconnecting…')
+  type();server.stall.clear()
+ })
+ it('does not stay behind when the network comes back after the Sheet was hidden',async()=>{
+  await edit();off();type();await advance(90_000);expect(contentVisible()).toBe(false);expect(text()).toBe(PAUSED)
+  on();await back();await advance(400);expect(told()).toBe(1);expect(text()).toBeUndefined();expect(contentVisible()).toBe(true)
+ })
+ it('starts clean when it was closed during the outage and is opened again after it',async()=>{
+  await edit();off();type();await advance(1000);cleanup()
+  online=true;server.reachable=true;statuses=[]
+  await edit();await advance(1000);expect(told()).toBe(0);expect(text()).toBeUndefined()
+ })
+})
 describe('leaving a realtime Sheet before editing has started',()=>{
  type Keys={onEditAttempt(kind:'pointer'|'key'):void;onHeldInputDropped(reason:string):void}
  const sheet=()=>options.at(-1)! as unknown as NativeEditorPortOptions&Keys
@@ -376,8 +434,20 @@ describe('leaving a realtime Sheet before editing has started',()=>{
   expect(m.confirmLeave).toHaveBeenCalledOnce();expect(press.left()).toBe(false);expect(sent).toHaveLength(1)
   expect(m.port).toHaveBeenCalledOnce();expect(frame()).not.toBeNull()
   expect(new Uint8Array(journal.persist.mock.calls.at(-1)![0].bytes as Uint8Array)[4]).toBe(9)
+  // What is only here can be looked at again.
+  expect(frame()!.hasAttribute('inert')).toBe(false);expect(statuses.at(-1)?.typingPaused).toBeFalsy()
   const again=back();await advance(27_000)
   expect(m.confirmLeave).toHaveBeenCalledTimes(2);expect(again.left()).toBe(false);expect(m.port).toHaveBeenCalledOnce()
+ })
+ it('stays locked, but does not go on saying that typing is paused, when the editor did not confirm the lock',async()=>{
+  const start=await starting();start();await settle(writing);await advance(1_000)
+  editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'))
+  const first=port(),answer=first.setReadOnly.getMockImplementation()!
+  first.setReadOnly.mockImplementation(async(v:boolean,...rest:unknown[])=>{if(v)throw Error('no answer');return answer(v,...rest)})
+  const press=back();await settle(()=>m.confirmLeave.mock.calls.length>0,400)
+  expect(m.confirmLeave).toHaveBeenCalled();expect(press.left()).toBe(false)
+  expect(statuses.at(-1)?.typingPaused).toBeFalsy()
+  expect(frame()?.hasAttribute('inert')??true).toBe(true)
  })
  it('says that what was typed was not entered when the Sheet threw keys away and the person stayed',async()=>{
   const start=await starting();act(()=>sheet().onEditAttempt('key'))
@@ -415,6 +485,46 @@ describe('leaving a realtime Sheet before editing has started',()=>{
   server.renewal=0;server.saveStatus=0;sent=[];if(lasts>60_000)editorTouched=[]
   await advance(30_000);await settle(()=>statuses.at(-1)?.phase==='saved',400)
   expect(sent.at(-1)).toMatchObject({touched:["'L'!B2"]});expect(contentVisible()).toBe(true)
+ })
+ /** A link was pressed in a Sheet with a change in B2, whose save gets no answer (`stall`) or a refusal (503). */
+ async function linkPressed(how:'stall'|'503'){
+  const start=await starting();start();await settle(writing);await advance(1_000)
+  if(how==='stall')server.stall.add('save');else server.saveStatus=503
+  editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'));act(()=>frame()!.focus())
+  const press=back()
+  return {press}
+ }
+ const typeOn=()=>{const at=frame()!.parentElement!,chat=vi.fn();at.focus();document.addEventListener('keydown',chat);fireEvent.keyDown(at,{key:'x'});document.removeEventListener('keydown',chat);return chat}
+ const dropped=()=>document.querySelector('[data-take-over-notice="dropped"]')
+ it('a link pressed while its save takes long: says at once that typing is paused, and a key typed then is told of once the person stays',async()=>{
+  const {press}=await linkPressed('stall')
+  let waited=0;while(!frame()!.hasAttribute('inert')&&waited++<50)await advance(10)
+  expect(frame()!.hasAttribute('inert')).toBe(true);expect(statuses.at(-1)?.typingPaused).toBe(true)
+  expect(typeOn()).not.toHaveBeenCalled()
+  for(let i=0;i<16;i++){await advance(500);expect(frame()!.hasAttribute('inert')).toBe(true);expect(statuses.at(-1)?.typingPaused).toBe(true)}
+  for(let i=0;i<100&&!m.confirmLeave.mock.calls.length;i++)await advance(1_000)
+  expect(m.confirmLeave).toHaveBeenCalledOnce();await advance(500);expect(press.left()).toBe(false)
+  expect(frame()!.hasAttribute('inert')).toBe(false);expect(statuses.at(-1)).toMatchObject({editing:true});expect(statuses.at(-1)?.typingPaused).toBeFalsy()
+  expect(dropped()).toHaveTextContent('What you typed was not entered.')
+  // Until then the keyboard is still on its way into the document.
+  await advance(600)
+  expect(typeOn(),'the page has its keys again').toHaveBeenCalledOnce()
+ })
+ it('the same when the server refuses the save',async()=>{
+  const {press}=await linkPressed('503')
+  let waited=0;while(!frame()!.hasAttribute('inert')&&waited++<50)await advance(10)
+  expect(frame()!.hasAttribute('inert')).toBe(true);expect(statuses.at(-1)?.typingPaused).toBe(true);typeOn()
+  for(let i=0;i<60&&!m.confirmLeave.mock.calls.length;i++)await advance(1_000)
+  expect(m.confirmLeave).toHaveBeenCalledOnce();await advance(500);expect(press.left()).toBe(false)
+  expect(frame()!.hasAttribute('inert')).toBe(false);expect(statuses.at(-1)?.typingPaused).toBeFalsy();expect(dropped()).not.toBeNull()
+ })
+ it('a key typed while the save runs is no reason to ask: the change is saved, and the Sheet is left',async()=>{
+  const start=await starting();await advance(20);act(()=>sheet().onEditAttempt('key'));start();await settle(writing)
+  const inner=m.server;let confirm!:()=>void;const held=new Promise<void>(resolve=>{confirm=resolve})
+  m.server=async(input,init)=>{if(route(String(input),init.method)==='save')await held;return inner(input,init)}
+  const press=back();editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'))
+  await settle(()=>statuses.at(-1)?.typingPaused===true,100);expect(statuses.at(-1)?.typingPaused).toBe(true);typeOn()
+  confirm();await settle(press.left,400);expect(press.left()).toBe(true);expect(dropped()).toBeNull();expect(m.confirmLeave).not.toHaveBeenCalled();expect(sent).toHaveLength(1)
  })
  describe('typing on after staying',()=>{
   const note=()=>document.querySelector('[data-craft-banner="click-to-type"]')
@@ -459,6 +569,7 @@ describe('leaving a realtime Sheet before editing has started',()=>{
    const staying=new AbortController();let left:boolean|undefined
    void ref.current!(undefined,staying.signal).then(answer=>{left=answer})
    await advance(500);expect(left).toBeUndefined();expect(frame()!.hasAttribute('inert')).toBe(true)
+   expect(statuses.at(-1)?.typingPaused,'locked, and says so').toBe(true)
    return {staying,confirm,left:()=>left}
   }
   /** The Sheet can be typed in, and what is typed now reaches the server. */
@@ -474,7 +585,7 @@ describe('leaving a realtime Sheet before editing has started',()=>{
    expect(arrived()).toBe(true);expect(statuses.at(-1)).toMatchObject({phase:'saved',dirty:false,editing:true})
   }
   it('while it is still being saved: types on at once, and the next cell is saved after a late confirmation',async()=>{
-   const l=await leavingSheet();act(()=>l.staying.abort());expect(frame()!.hasAttribute('inert')).toBe(false)
+   const l=await leavingSheet();act(()=>l.staying.abort());expect(frame()!.hasAttribute('inert')).toBe(false);expect(statuses.at(-1)?.typingPaused).toBeFalsy()
    l.confirm();await settle(()=>l.left()!==undefined);expect(l.left()).toBe(false);await advance(3_000)
    await typesOn()
   })
@@ -483,6 +594,69 @@ describe('leaving a realtime Sheet before editing has started',()=>{
    l.confirm();await settle(()=>l.left()!==undefined,600);expect(l.left()).toBe(true);expect(statuses.at(-1)?.editing).toBe(false)
    await settle(()=>options.length>opened,900);expect(options.length).toBe(opened+1)
    await typesOn();expect(options.length).toBe(opened+1)
+  })
+  it('after it was saved and locked: takes no key and claims to take none until it opens again, and says what was typed meanwhile',async()=>{
+   const l=await leavingSheet(),opened=options.length,chat=vi.fn()
+   document.addEventListener('keydown',chat)
+   try{
+    l.confirm();await settle(()=>l.left()!==undefined,600);expect(l.left()).toBe(true)
+    const from=statuses.length-1
+    // Everything a person can see or do here until the new editor stands.
+    while(options.length===opened){
+     const still=frame();if(still)expect(still.hasAttribute('inert')).toBe(true)
+     expect(statuses.at(-1)?.takesKeys).toBeFalsy();expect(statuses.at(-1)?.starting).toBeFalsy()
+     await advance(100);if(statuses.length-from>400)break
+     if(document.querySelector('iframe')&&!chat.mock.calls.length&&statuses.at(-1)?.typingPaused){
+      const at=document.querySelector('iframe')!.parentElement!;at.focus();fireEvent.keyDown(at,{key:'x'})
+      expect(chat).not.toHaveBeenCalled();break
+     }
+    }
+    expect(statuses.slice(from).some(status=>status.typingPaused)).toBe(true)
+    await settle(()=>options.length>opened&&statuses.at(-1)?.editing===true,900)
+    expect(statuses.at(-1)?.typingPaused).toBeFalsy()
+    expect(document.querySelector('[data-take-over-notice="dropped"]')).not.toBeNull()
+    await typesOn()
+   }finally{document.removeEventListener('keydown',chat)}
+  })
+  describe('while another document still holds the leaving',()=>{
+   /** The Sheet beside a document that agrees only once `lets` is called; the first change is saved and the Sheet left. */
+   async function held(){
+    let agreed=false,again:(()=>void)|undefined
+    render(<DocumentLeaveGuard>{guard=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" leaveRef={guard.leaveRef} onStatus={status=>{statuses.push(status);guard.onStatus(status)}}/>}</DocumentLeaveGuard>)
+    await settle(()=>Boolean(m.port.mock.results.length)&&writing()&&contentVisible()&&statuses.at(-1)?.editing===true)
+    // Opened after the Sheet, so asked after it.
+    const gone=registerNavigationGuard(retry=>{if(agreed)return true;again=retry;return false})
+    editorTouched=["'L'!B2"];act(()=>sheet().onChanged('doc:2','doc'));await advance(100)
+    const opened=options.length,press=back()
+    await settle(()=>again!==undefined,600);expect(again).toBeDefined();expect(sent).toHaveLength(1);expect(press.left()).toBe(false)
+    return {press,opened,gone,lets:()=>act(()=>{agreed=true;again!()})}
+   }
+   it('lets go within the pause: leaves, asks nothing, and the Sheet had taken nothing',async()=>{
+    const h=await held()
+    try{
+     expect(frame()!.hasAttribute('inert')).toBe(true);await advance(1_000);expect(frame()!.hasAttribute('inert')).toBe(true)
+     h.lets();await settle(h.press.left,100);expect(h.press.left()).toBe(true);expect(m.confirmLeave).not.toHaveBeenCalled()
+    }finally{h.gone()}
+   })
+   it.each([0,20_000])('lets go after the Sheet opened again (its opening took %i ms more): the first key typed then is saved before leaving',async slow=>{
+    const inner=m.server;let admit=()=>{}
+    const h=await held()
+    try{
+     if(slow){const admitted=new Promise<void>(resolve=>{admit=resolve});m.server=async(input,init)=>{if(route(String(input),init.method)==='sessions')await admitted;return inner(input,init)}}
+     if(slow){
+      for(let i=0;i<slow/500;i++){await advance(500);if(frame())expect(frame()!.hasAttribute('inert')).toBe(true);expect(statuses.at(-1)?.takesKeys).toBeFalsy()}
+      admit()
+     }
+     await settle(()=>options.length>h.opened&&statuses.at(-1)?.editing===true&&writing()&&!frame()?.hasAttribute('inert'),900)
+     expect(statuses.at(-1)?.editing).toBe(true)
+     const editor=port() as unknown as {snapshot:Mock},read=editor.snapshot.getMockImplementation()!
+     editor.snapshot.mockImplementation(async()=>({...await read(),bytes:new Uint8Array([0x50,0x4b,3,4,9]),editorRevision:'doc:9'}))
+     editorTouched=["'L'!C3"];act(()=>sheet().onChanged('doc:9','doc'))
+     h.lets();expect(h.press.left()).toBe(false)
+     await settle(h.press.left,600);expect(h.press.left()).toBe(true)
+     expect(sent.at(-1)?.touched).toEqual(["'L'!C3"]);expect(m.confirmLeave).not.toHaveBeenCalled()
+    }finally{h.gone()}
+   })
   })
   it('not once it is gone',async()=>{
    const l=await leavingSheet(),opened=options.length
@@ -880,5 +1054,41 @@ describe('the keyboard of a realtime Sheet through a lost network',()=>{
    server.stall.delete('document');act(()=>{document.dispatchEvent(new Event('visibilitychange'))});await settle(contentVisible)
    expect(contentVisible()).toBe(true);expect(escapes()).toBe(true)
   }finally{field.remove()}
+ })
+})
+// The question lies over the document until it has faded out: a press on the document reaches only the page by then.
+describe('going on in a realtime Sheet right after Keep editing',()=>{
+ const LOST='What you typed while editing was paused was not entered.',told=()=>screen.queryAllByText(LOST).length
+ /** Pressed Back, the save failed, and the question was answered with Keep editing. The question holds the keyboard for `fades` ms more. */
+ async function stayed(fades:number){
+  render(<DocumentLeaveGuard>{guard=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled realtimeChatId="chat-1" leaveRef={guard.leaveRef} onStatus={status=>{statuses.push(status);guard.onStatus(status)}}/>}</DocumentLeaveGuard>)
+  await settle(()=>Boolean(m.port.mock.results.length)&&writing()&&statuses.at(-1)?.editing===true,900);expect(statuses.at(-1)?.editing).toBe(true)
+  server.saveStatus=503;editorTouched=["'L'!B2"];act(()=>options.at(-1)!.onChanged('doc:2','doc'));await advance(200)
+  vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockReturnValue({left:0,top:0,right:500,bottom:500,width:500,height:500,x:0,y:0,toJSON:()=>({})} as DOMRect)
+  m.confirmLeave.mockResolvedValue(false)
+  let fading=true
+  const focus=HTMLElement.prototype.focus
+  vi.spyOn(HTMLElement.prototype,'focus').mockImplementation(function(this:HTMLElement,options){if(!(fading&&this instanceof HTMLIFrameElement))focus.call(this,options)})
+  act(()=>{navigationAllowed(vi.fn())})
+  for(let i=0;i<600&&!m.confirmLeave.mock.calls.length;i++)await advance(250)
+  expect(m.confirmLeave).toHaveBeenCalledOnce()
+  act(()=>{(document.activeElement as HTMLElement).blur()})
+  setTimeout(()=>{fading=false},fades)
+ }
+ const press=(clientX:number)=>act(()=>{fireEvent.pointerDown(document.documentElement,{clientX,clientY:100})})
+ afterEach(()=>{vi.restoreAllMocks()})
+ it.each([0,800,3_000])('a press on it brings the keyboard, and what was typed before is told of once (%s ms)',async fades=>{
+  await stayed(fades);press(100)
+  if(fades){act(()=>{fireEvent.keyDown(document.activeElement!,{key:'x'})});expect(told()).toBe(0)}
+  await advance(fades+100);expect(document.activeElement).toBe(frame())
+  await advance(700);expect(told()).toBe(fades?1:0)
+ })
+ it('lets go of the keys once the document is closed',async()=>{
+  await stayed(3_000);cleanup();await advance(40)
+  expect(fireEvent.keyDown(document.body,{key:'x'})).toBe(true)
+ })
+ it('a press in the chat leaves the keyboard there',async()=>{
+  await stayed(800);press(900);await advance(2_000)
+  expect(document.activeElement).not.toBe(frame());expect(told()).toBe(0)
  })
 })

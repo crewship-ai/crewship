@@ -29,6 +29,7 @@ vi.mock("../../files/file-workspace", () => ({
 }))
 
 import { V5RightPanel } from "../panel/v5-right-panel"
+import { claimKeyboard } from "@/components/ui/confirm-host"
 import { v5PanelShortcut } from "../panel/shortcuts"
 import type { FileWorkspaceProps } from "../../files/file-workspace"
 import type { V5PanelDocument, V5PanelFile, V5PanelTab, V5RightPanelProps } from "../panel/types"
@@ -370,6 +371,21 @@ describe("V5RightPanel editor lifecycle (P14)", () => {
     expect(focus).toHaveBeenCalledWith({ preventScroll: true })
     expect(scroller.scrollTop).toBe(1234)
     scroller.remove()
+  })
+
+  it("leaves the keyboard to a document that waits for it, and gives it to the card again afterwards", async () => {
+    const card = document.createElement("button"); document.body.appendChild(card)
+    const focus = vi.spyOn(card, "focus"), release = claimKeyboard()
+    const { rerender } = render(<V5RightPanel {...props({ openDocument: { ...sheet, opener: card } })} />)
+    rerender(<V5RightPanel {...props({ openDocument: null })} />)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+    expect(focus).not.toHaveBeenCalled()
+    release()
+    rerender(<V5RightPanel {...props({ openDocument: { ...sheet, opener: card } })} />)
+    rerender(<V5RightPanel {...props({ openDocument: null })} />)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+    expect(focus).toHaveBeenCalledOnce()
+    card.remove()
   })
 
   it("gives the thread its room back when a maximised document is hidden (P5)", () => {

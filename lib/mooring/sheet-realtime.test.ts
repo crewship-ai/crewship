@@ -185,6 +185,33 @@ it("reconciles the original plain realtime no-op after a lost reply, then publis
   } finally { await r.controller.close() }
 })
 
+it.each([false, true])("sends the same attempt again when the server can give up no more of them, and takes over the merged version (busy first: %s)", async busyFirst => {
+  const save = vi.fn(async (request: NativeSaveRequest) => merged(request)).mockRejectedValueOnce(Error("never arrived"))
+  if (busyFirst) save.mockRejectedValueOnce(new NativeSaveError("busy"))
+  const reconcile = vi.fn(async (_request: NativeSaveRequest) => { throw new NativeSaveError("attempt_limit") })
+  const r = saveRig({ save, reconcile })
+  // The editor holds the merged workbook once it took it over.
+  r.adoptMerged.mockImplementation(async () => {
+    r.snapshot.mockResolvedValue({ bytes: Uint8Array.of(80, 75, 4), editorRevision: "doc:5", nativeState: "doc:5", captureId: "capture-5" })
+    return { nativeState: "doc:5", dirty: false }
+  })
+  try {
+    await expect(r.controller.save("manual")).rejects.toThrow("unconfirmed")
+    if (busyFirst) {
+      await r.controller.save().catch(() => {})
+      expect(save).toHaveBeenCalledTimes(2)
+      expect(r.onState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "uncertain", dirty: true }))
+    }
+    await r.controller.save().catch(() => {})
+    await vi.waitFor(() => expect(r.adoptMerged).toHaveBeenCalledOnce())
+    expect(r.adoptMerged).toHaveBeenCalledWith(expect.anything(), "capture-4")
+    expect(save).toHaveBeenCalledTimes(busyFirst ? 3 : 2)
+    for (const [request] of save.mock.calls) expect(request).toEqual(save.mock.calls[0][0])
+    expect(r.onState).toHaveBeenLastCalledWith({ phase: "saved", dirty: false })
+    expect(r.controller.currentBase()).toBe("3")
+  } finally { await r.controller.close() }
+})
+
 it("automatically retries explicit worker contention with the original capture and one attempt", async () => {
   const reconcile = vi.fn()
   let busy = true
@@ -239,7 +266,7 @@ it("persists and releases a newer local draft while the original save keeps retr
   }
 })
 
-it("stops after the busy retry limit and lets a person save the draft again", async () => {
+it("after the busy retry limit sends one request at a time, and a person can save the draft at once", async () => {
   let busy = true
   const save = vi.fn(async (request: NativeSaveRequest) => {
     if (busy) throw new NativeSaveError("busy")
@@ -254,14 +281,96 @@ it("stops after the busy retry limit and lets a person save the draft again", as
     await expect(saving).resolves.toBe(false)
     expect(save).toHaveBeenCalledTimes(9)
     expect(r.snapshot).toHaveBeenCalledOnce()
-    expect(r.onState).toHaveBeenLastCalledWith({ phase: "draft", dirty: true, reason: "busy" })
+    expect(r.onState).toHaveBeenLastCalledWith({ phase: "draft", dirty: true, reason: "busy", standing: "busy", retrying: true })
     expect(r.confirm).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(10_000)
-    expect(save).toHaveBeenCalledTimes(9)
+    // One more try is due by now: one request, not another series, and of a file the editor still keeps.
+    await vi.advanceTimersByTimeAsync(7_000)
+    // The hash is made outside the fake clock.
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(10))
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(save).toHaveBeenCalledTimes(10)
+    expect(r.snapshot).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[9][0].attemptId).not.toBe(save.mock.calls[0][0].attemptId)
     busy = false
     await r.controller.save("manual")
-    expect(save).toHaveBeenCalledTimes(10)
+    expect(save).toHaveBeenCalledTimes(11)
     expect(r.controller.currentBase()).toBe("3")
+  } finally {
+    vi.useRealTimers()
+    await r.controller.close()
+  }
+})
+
+// The person presses Save again while the try of the timer is already under way: the press is that try.
+it.each([["busy", "on its way"], ["quota", "on its way"], ["busy", "exported"], ["quota", "exported"]] as const)("a press during its own try adds no request when the answer is %s (the try is being %s)", async (answer, stage) => {
+  let refuse: ((reason: "busy" | "quota") => void) | undefined
+  const save = vi.fn((_request: NativeSaveRequest) => save.mock.calls.length < 10 ? Promise.reject(new NativeSaveError("busy"))
+    : new Promise((_, reject) => { refuse = reason => reject(new NativeSaveError(reason)) }))
+  const r = saveRig({ save }), realTurn = setImmediate
+  vi.useFakeTimers()
+  try {
+    const saving = r.controller.catchUp("3")
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce())
+    await vi.advanceTimersByTimeAsync(12_000)
+    await saving
+    expect(save).toHaveBeenCalledTimes(9)
+    let exported: (() => void) | undefined
+    if (stage === "exported") {
+      const answered = r.snapshot.getMockImplementation()!
+      r.snapshot.mockImplementationOnce(async () => { await new Promise<void>(resolve => { exported = resolve }); return answered() })
+    }
+    await vi.advanceTimersByTimeAsync(7_000)
+    if (stage === "exported") expect(exported).toBeDefined()
+    else await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(10))
+    const pressed = [r.controller.save(), r.controller.save()]
+    await vi.advanceTimersByTimeAsync(0)
+    exported?.()
+    await vi.waitFor(() => expect(refuse).toBeDefined())
+    refuse!(answer)
+    void Promise.all(pressed).catch(() => {})
+    // Real time for the hash of a request that must not come.
+    for (let i = 0; i < 20; i++) await new Promise<void>(resolve => realTurn(resolve))
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(save).toHaveBeenCalledTimes(10)
+    expect(r.snapshot).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(120_000)
+    if (answer === "quota") expect(save).toHaveBeenCalledTimes(10)
+    else await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(11))
+    expect(r.onState).toHaveBeenCalledWith(expect.objectContaining({ phase: "draft", reason: answer }))
+  } finally {
+    vi.useRealTimers()
+    refuse?.("quota")
+    await r.controller.close()
+  }
+})
+
+it("presses during the export of its own try send nothing once the network is gone, and one save follows", async () => {
+  const save = vi.fn((_request: NativeSaveRequest) => Promise.reject(new NativeSaveError("busy")))
+  const r = saveRig({ save }), realTurn = setImmediate
+  const turns = async () => { for (let i = 0; i < 20; i++) await new Promise<void>(resolve => realTurn(resolve)) }
+  vi.useFakeTimers()
+  try {
+    const saving = r.controller.catchUp("3")
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce())
+    await vi.advanceTimersByTimeAsync(12_000)
+    await saving
+    expect(save).toHaveBeenCalledTimes(9)
+    let exported: (() => void) | undefined
+    const answered = r.snapshot.getMockImplementation()!
+    r.snapshot.mockImplementationOnce(async () => { await new Promise<void>(resolve => { exported = resolve }); return answered() })
+    await vi.advanceTimersByTimeAsync(7_000)
+    expect(exported).toBeDefined()
+    void Promise.all([r.controller.save(), r.controller.save()]).catch(() => {})
+    r.controller.setOffline(true)
+    exported!()
+    for (let i = 0; i < 5; i++) { await turns(); await vi.advanceTimersByTimeAsync(30_000) }
+    expect(save).toHaveBeenCalledTimes(9)
+    expect(r.onState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "draft", reason: "busy", standing: "busy" }))
+    r.controller.setOffline(false)
+    await vi.advanceTimersByTimeAsync(7_000); await turns()
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(10))
+    await turns(); await vi.advanceTimersByTimeAsync(2_000); await turns()
+    expect(save).toHaveBeenCalledTimes(10)
   } finally {
     vi.useRealTimers()
     await r.controller.close()

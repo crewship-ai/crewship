@@ -3,7 +3,7 @@
 import { useEffect, useRef, type ComponentProps, type MouseEvent } from "react"
 import Link from "next/link"
 import { defaultComponents } from "streamdown"
-import { useGuardedRouter } from "@/hooks/use-navigation-guard"
+import { OPENS_IN_PAGE, useGuardedRouter } from "@/hooks/use-navigation-guard"
 import { normalizePage, type WirePage } from "@/hooks/use-pages"
 import { apiFetch } from "@/lib/api-fetch"
 import { ownAppPath } from "@/lib/own-app-link"
@@ -51,20 +51,22 @@ function OwnLink({ path, className, children }: { path: string } & Pick<Props, "
     event.preventDefault()
     asking.current?.abort()
     const visit = asking.current = new AbortController()
-    let page: WirePage | null = null
+    let page: WirePage | null = null, missing = false
     try {
       const response = await apiFetch(`/api/v1/pages/${encodeURIComponent(`@${pageId}`)}?${new URLSearchParams({ workspace_id: workspaceId! })}`,
         { signal: AbortSignal.any([visit.signal, AbortSignal.timeout(KIND_WAIT_MS)]) })
       if (response.ok) page = normalizePage(await response.json())
+      else missing = [403, 404, 410].includes(response.status)
     } catch { /* Its own page says what is wrong. */ }
     if (visit.signal.aborted) return
     const { panel, viewer, projects } = now.current
     if (panel && (page?.artifact_kind === "sheet" || page?.native_craft_application === "gridcraft")) panel.open(pageId)
-    else if (panel?.openDocument && page?.native_craft_application) panel.openDocument(pageId)
+    // Deleted, or no longer theirs: said beside the chat, which has nothing to gain from being left for it.
+    else if (panel?.openDocument && (missing || page?.native_craft_application)) panel.openDocument(pageId)
     else if (viewer && projects && page?.has_artifact_project && page.slug) viewer.open({ slug: page.slug })
     else router.push(path)
   }
-  return <Link href={path} prefetch={false} onClick={event => void open(event)} data-streamdown="link"
+  return <Link href={path} prefetch={false} {...(pageId ? OPENS_IN_PAGE : {})} onClick={event => void open(event)} data-streamdown="link"
     className={cn("wrap-anywhere font-medium text-primary underline", className)}>{children}</Link>
 }
 

@@ -29,6 +29,15 @@ describe("leaving a Sheet with changes not saved yet", () => {
     } finally { host.mounted = false }
   })
 
+  it.each([["named", "Brief.docx", "Leave “Brief.docx”?"], ["without a name", " ", "Leave this document?"]])("says why a document %s is asked about where another one is kept", async (_, leaves, title) => {
+    host.mounted = true
+    host.ask.mockReset().mockResolvedValue(false)
+    try {
+      await confirmLeaveUnsavedSheet("document", false, undefined, { leaves, returning: "To return to the Sheet, close this Word document first." })
+      expect(host.ask.mock.calls[0][0]).toMatchObject({ title, description: "It has changes that are not saved yet. To return to the Sheet, close this Word document first." })
+    } finally { host.mounted = false }
+  })
+
   const long = (end: string) => `${"Quarterly budget ".repeat(5)}${end}.xlsx`
   it.each([
     ["both names", { leaves: "Budget.xlsx", opens: "Plan.xlsx" }, "Leave “Budget.xlsx”?", " “Plan.xlsx” opens instead."],

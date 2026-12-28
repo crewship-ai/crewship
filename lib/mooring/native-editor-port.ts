@@ -67,6 +67,14 @@ export interface NativeEditorPort {
    *  focus, and the browser sends the keys to its text input. It does not prove that a key was typed. False when no answer
    *  came in time, or a later question replaced this one. */
   confirmKeyboard?(signal: AbortSignal, timeoutMs: number): Promise<boolean>
+  /** Only for an editor known to answer this: from now on it says at once that a key, a paste or a composition reached
+   *  it, and later that it has dealt with it. That is no change yet: a change is still only what `onChanged` says. */
+  watchInput?(): void
+  /** Something reached the editor and it has not said yet whether that changed the document. */
+  readonly inputPending?: boolean
+  /** Resolves once the editor has dealt with everything that reached it; a change among it was reported by then.
+   *  `unclear` when it does not say so in time or closes: the work has to be protected as if it had changed. */
+  settleInput?(signal: AbortSignal, timeoutMs: number): Promise<"settled" | "unclear">
   /** How long the editor has to turn writable before it counts as dead; set once the document is open. */
   readonly writeAccessMs?: number
   /** Binds a clean, read-only editor to the lease generation the server just granted to this same session, so
@@ -149,6 +157,11 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
   let observedDocument: string | undefined, boundDocument: string | undefined, bootstrapTarget: string | undefined, bootstrapping = false, observedClosed = false
   let lastAcknowledged = BigInt(options.scope.baseVersion)
   let keyboard: { id: string; answer(ready: boolean): void } | undefined
+  // Input the editor announced, and up to which one it has dealt with. The numbers only grow, so a late answer to an
+  // older input never settles a newer one. They belong to this frame and its session: another port starts anew.
+  let watching = false, lastInput = 0, settledInput = 0
+  const inputWaiters = new Set<(outcome: "settled" | "unclear") => void>()
+  const answerWaiters = (outcome: "settled" | "unclear") => { for (const answer of [...inputWaiters]) answer(outcome) }
   let accessReady = false, writeAccessMs = timeoutMs
   // A private-port editor boots read-only; afterwards only an applied access reply changes this.
   let confirmedReadOnly = true, observedDirty = false, acknowledging = 0
@@ -159,6 +172,7 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
     closed = true
     if (port) { port.onmessage = null; port.close() }
     keyboard?.answer(false)
+    if (inputWaiters.size) answerWaiters(lastInput > settledInput ? "unclear" : "settled")
     for (const request of [...pending.values()]) { request.finish(); request.reject(new Error(reason ?? "native_port_closed")) }
     proofs.clear(); tickets.clear(); wireHashes.clear(); latestWord = undefined
     if (reason) observe(() => options.onError(reason))
@@ -289,6 +303,20 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
       if (boundDocument !== undefined) observe(() => options.onChanged(app === "wordcraft" ? raw.revision as string : `${document}:${raw.revision}`, document))
       return
     }
+    if (app === "wordcraft" && watching && (raw.type === "wordcraft:input" || raw.type === "wordcraft:input-done")) {
+      const sequence = raw.sequence
+      if (!exact(raw, ["type", "document", "sequence"]) || !gridDocument(raw.document) || typeof sequence !== "number" || !Number.isSafeInteger(sequence) || sequence < 1) { close("native_port_protocol"); return }
+      if (raw.document !== boundDocument) { close("native_document_changed"); return }
+      if (raw.type === "wordcraft:input") {
+        if (sequence <= lastInput) { close("native_port_protocol"); return }
+        lastInput = sequence
+        return
+      }
+      if (sequence > lastInput) { close("native_port_protocol"); return }
+      settledInput = Math.max(settledInput, sequence)
+      if (settledInput === lastInput) answerWaiters("settled")
+      return
+    }
     if (raw.type === `${app}:save-request`) {
       if (app === "wordcraft") {
         if (!(exact(raw, ["type", "requestId", "document", "revision"]) || exact(raw, ["type", "requestId", "document", "revision", "saveAs"])) || !requestID(raw.requestId) || !gridDocument(raw.document) || !text(raw.revision) || "saveAs" in raw && typeof raw.saveAs !== "boolean") { close("native_port_protocol"); return }
@@ -383,6 +411,23 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
         keyboard = { id, answer }
         signal.addEventListener("abort", refuse, { once: true })
         post({ type: "wordcraft:confirm-keyboard", requestId: id })
+      })
+    },
+    watchInput() {
+      if (app !== "wordcraft" || closed || !port || boundDocument === undefined || watching) return
+      watching = post({ type: "wordcraft:watch-input" })
+    },
+    get inputPending() { return lastInput > settledInput },
+    settleInput(signal, timeoutMs) {
+      if (lastInput === settledInput) return Promise.resolve("settled")
+      if (closed || signal.aborted) return Promise.resolve("unclear")
+      return new Promise(resolve => {
+        const giveUp = () => answer("unclear"), limit = setTimeout(giveUp, timeoutMs)
+        const answer = (outcome: "settled" | "unclear") => {
+          clearTimeout(limit); signal.removeEventListener("abort", giveUp); inputWaiters.delete(answer); resolve(outcome)
+        }
+        inputWaiters.add(answer)
+        signal.addEventListener("abort", giveUp, { once: true })
       })
     },
     async validate(draft, signal) {

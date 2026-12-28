@@ -11,7 +11,7 @@ vi.mock("@/components/features/artifacts-library/native-editor", async () => {
   return {
   ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void; toolbar?: HTMLElement | null; historyHref?: string; placeLease?: unknown; onAvailability?: (state: string) => void }) => { editorOnScreen = useContext(DocumentOnScreen); reportStatus = props.onStatus ?? (() => {}); editorProps = props; return <div data-testid="editor" /> },
 } })
-const sheetPage: { value: { page: { id: string; name: string } | null; accessDenied?: boolean; refetch?: () => void } } = { value: { page: { id: "pg_1", name: "Quarterly plan" } } }
+const sheetPage: { value: { page: { id: string; name: string } | null; accessDenied?: boolean; refetch?: () => void } } = { value: { page: { id: "pg_1", name: "Quarterly plan" }, refetch: () => {} } }
 vi.mock("@/hooks/use-pages", () => ({ usePage: () => sheetPage.value }))
 const confirmLeave = vi.fn()
 vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: () => confirmLeave() }))
@@ -95,12 +95,13 @@ describe("SheetSidePanel", () => {
     expect(screen.getByRole("tooltip")).toHaveTextContent("The workbook changed meanwhile. Your edits are kept here; nothing is lost.")
   })
   // It said "Opening…" for as long as the panel stood there.
-  it("says that a Sheet which was deleted or is no longer shared is not available, with the way back", () => {
+  // The server says "disabled" for both; "error" is a question that got no answer.
+  it.each(["disabled", "error"])("says that a Sheet which was deleted or is no longer shared is not available, with the way back (%s)", answer => {
     const kept = sheetPage.value, onBack = vi.fn(), refetch = vi.fn()
     try {
       sheetPage.value = { page: null, accessDenied: true, refetch }
       render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} onBack={onBack} />)
-      act(() => editorProps.onAvailability?.("error"))
+      act(() => editorProps.onAvailability?.(answer))
       expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Not available$/)
       expect(screen.getByTestId("sheet-panel-state")).toHaveAttribute("data-quiet", "false")
       expect(screen.getByTestId("sheet-panel-progress")).toHaveAttribute("data-active", "false")
@@ -111,13 +112,35 @@ describe("SheetSidePanel", () => {
       expect(onBack).toHaveBeenCalledOnce()
     } finally { sheetPage.value = kept }
   })
+  it("does not call a Sheet unavailable when only its editor is off and the page can be read", () => {
+    renderPanel()
+    act(() => editorProps.onAvailability?.("disabled"))
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.queryByText(/not available to you/)).toBeNull()
+    expect(screen.getByTestId("sheet-panel-state")).not.toHaveTextContent("Not available")
+  })
+  it("asks again once the page can be read after all", () => {
+    const kept = sheetPage.value
+    try {
+      const panel = () => <SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} />
+      sheetPage.value = { page: null, accessDenied: true, refetch: vi.fn() }
+      const { rerender } = render(panel())
+      act(() => editorProps.onAvailability?.("disabled"))
+      expect(screen.getByRole("alert")).toBeInTheDocument()
+      sheetPage.value = kept
+      rerender(panel())
+      expect(screen.queryByRole("alert")).toBeNull()
+      act(() => { editorProps.onAvailability?.("enabled"); reportStatus(status()) })
+      expect(screen.getByTestId("sheet-panel-state")).not.toHaveTextContent("Not available")
+    } finally { sheetPage.value = kept }
+  })
   it("leaves an editor that had opened to say itself what became of its access", () => {
     const kept = sheetPage.value
     try {
       const { rerender } = render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} />)
       act(() => reportStatus(status()))
       sheetPage.value = { page: null, accessDenied: true, refetch: vi.fn() }
-      act(() => { editorProps.onAvailability?.("error"); reportStatus(status({ ready: false })) })
+      act(() => { editorProps.onAvailability?.("disabled"); reportStatus(status({ ready: false })) })
       rerender(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} />)
       expect(screen.queryByText(/not available to you/)).toBeNull()
     } finally { sheetPage.value = kept }
@@ -128,6 +151,20 @@ describe("SheetSidePanel", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close Sheet" })) })
     expect(confirmLeave).not.toHaveBeenCalled()
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it("says that typing is paused while leaving keeps the Sheet locked, and no longer guards it", async () => {
+    const retry = vi.fn()
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={vi.fn()} prepareLeaveRef={{ current: vi.fn(async () => true) }} realtimeChatId="chat-1" />)
+    act(() => reportStatus(status({ editing: false, typingPaused: true })))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Saving changes\. Typing is paused\.$/)
+    let left = false
+    act(() => { left = navigationAllowed(retry) })
+    expect(left).toBe(true)
+    act(() => reportStatus(status({ editing: true })))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Saved$/)
+    act(() => { left = navigationAllowed(retry) })
+    expect(left).toBe(false)
   })
 
   // The Sheet keeps what is typed before editing has started: every way out asks the editor first.
@@ -217,6 +254,18 @@ describe("SheetSidePanel", () => {
     confirmLeave.mockResolvedValue(true)
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close Sheet" })) })
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it("says that access was removed, neither opening nor only disconnected, and closes without a question", async () => {
+    const { onClose } = renderPanel()
+    act(() => reportStatus(status({ ready: false, editing: false, accessRemoved: true })))
+    const state = screen.getByTestId("sheet-panel-state")
+    expect(state).toHaveTextContent(/^Access removed$/); expect(state).toHaveAttribute("data-quiet", "false")
+    expect(screen.getByTestId("sheet-panel-progress")).toHaveAttribute("data-active", "false")
+    act(() => { vi.advanceTimersByTime(6000) })
+    expect(state).toHaveTextContent(/^Access removed$/)
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close Sheet" })) })
+    expect(confirmLeave).not.toHaveBeenCalled(); expect(onClose).toHaveBeenCalled()
   })
 
   it("says it is opening for five seconds, then that it calculates the workbook, and stops once it is ready", () => {

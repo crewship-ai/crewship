@@ -35,9 +35,17 @@ describe("links in an agent's reply", () => {
     expect(screen.queryByText(WARNING)).toBeNull()
   })
 
-  it("goes to the artifact's page when it has no panel here, or cannot be read", async () => {
-    answer({ error: "Not found" }, 404)
+  it.each([403, 404, 410])("says beside the chat that it is not available (%i)", async status => {
+    answer({ error: "Not found" }, status)
     show("[plan](/artifacts/cm5k2v9x40001abcdefghijkl)")
+    fireEvent.click(screen.getByRole("link", { name: "plan" }))
+    await waitFor(() => expect(openDocument).toHaveBeenCalledWith("cm5k2v9x40001abcdefghijkl"))
+    expect(h.push).not.toHaveBeenCalled()
+  })
+
+  it.each([["has no panel for documents here", 404, { ...PANEL, openDocument: undefined }], ["cannot be read now", 503, PANEL]] as const)("goes to the artifact's page when it %s", async (_, status, panel) => {
+    answer({ error: "Not found" }, status)
+    show("[plan](/artifacts/cm5k2v9x40001abcdefghijkl)", panel)
     fireEvent.click(screen.getByRole("link", { name: "plan" }))
     await waitFor(() => expect(h.push).toHaveBeenCalledWith("/artifacts/cm5k2v9x40001abcdefghijkl"))
     expect(open).not.toHaveBeenCalled()

@@ -174,7 +174,7 @@ async function goOffline(){
 /** The stream gives up after its retries and the editor stops writing, staying on screen. */
 async function untilKept(){
  const readOnly=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===true
- for(let i=0;i<40&&!(readOnly()&&!screen.queryByRole('button',{name:/^(Stop editing|Done)$/})&&barText().includes('Offline · your changes are kept in this browser'));i++)await settle(()=>false,25)
+ for(let i=0;i<40&&!(readOnly()&&!screen.queryByRole('button',{name:/^(Stop editing|Done)$/})&&barText().includes('Offline. Typing is paused. Your earlier changes are kept in this browser.'));i++)await settle(()=>false,25)
 }
 /** The persisted rows as the journal (and a reload's peek) would offer them. */
 const persistedRows=()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()}))
@@ -182,7 +182,7 @@ function expectOfflineAttempts(){
  expect(server.calls.filter(call=>call==='save'||call==='reconcile')).toEqual(['save','reconcile','reconcile'])
  expect(sent).toEqual([])
  expect(contentVisible()).toBe(true)
- expect(barText()).toContain('Offline · your changes are kept in this browser')
+ expect(barText()).toContain('Offline. Typing is paused. Your earlier changes are kept in this browser.')
 }
 async function checkOffline(){
  expectOfflineAttempts()
@@ -307,9 +307,9 @@ describe('a Sheet through a lost network',()=>{
   await act(async()=>{wrote()})
   await settle(()=>chip()!=='Status: Offline · not saved yet',50)
   expect(chip()).toBe('Status: Offline · kept in this browser')
-  // It stays once the session is given up, when the kept change is also a draft.
+  // Once the session is given up, nothing typed gets in any more.
   await untilKept()
-  expect(chip()).toBe('Status: Offline · kept in this browser')
+  expect(chip()).toBe('Status: Offline. Typing is paused.')
  })
  it.each([false,true])('D11: back online, the kept change is saved once with the cells it touched (lost reply: %s)',async loseReply=>{
   await edit()

@@ -18,18 +18,30 @@ export interface NativeSaveReceipt extends Omit<NativeSaveRequest, "bytes" | "at
   unchanged?: true
 }
 /** `absent` (reconcile only): the server retired the attempt; it did not commit and never will. */
+/** `attempt_limit` (reconcile only): not stored so far, and the server can retire no more attempts, so it may still be. */
 /** `unsupported`: the server refused the file itself (not a workbook, encrypted, another format). */
 /** moved: refused because the Sheet has a newer version (409 code "moved"); answered by a rebase.
  *  fidelity_loss: the file would lose or change macros, signatures or customXml (422); nothing was stored. */
 /** preparing: the server's engine is still being prepared after a start or an install; nothing was
  *  judged or stored. Not a refusal: the same save is sent again after `retryAfterMs`. */
-export type NativeSaveFailure = "conflict" | "moved" | "fidelity_loss" | "storage_headroom" | "quota" | "too_large" | "write_revoked" | "read_revoked" | "absent" | "unsupported" | "too_many_ranges" | "busy" | "preparing"
+export type NativeSaveFailure = "conflict" | "moved" | "fidelity_loss" | "storage_headroom" | "quota" | "too_large" | "write_revoked" | "read_revoked" | "absent" | "unsupported" | "too_many_ranges" | "busy" | "preparing" | "attempt_limit"
 /** Documents above this are exported rarely: 3 s of quiet before an autosave. */
 const LARGE_DOCUMENT_BYTES = 8 << 20
 const LARGE_DOCUMENT_IDLE_MS = 3000
 /** A full quota and a body the server refuses as too large both refuse one save; neither is a fence for a press. */
 // Refusals of the file itself: autosave does not send it again; the person's own save asks the server again (the draft keeps the work meanwhile).
 const recoverableSaveRefusal = (reason: string | undefined) => reason === "server_timeout" || reason === "storage_headroom" || reason === "quota" || reason === "too_large" || reason === "unsupported" || reason === "fidelity_loss" || reason === "busy"
+/** The server said that nothing was stored, for a reason that passes by itself: only these are tried again without the
+ * person. Not a list of what a press may send again (`recoverableSaveRefusal`), which is longer. */
+const passingRefusal = (reason: string | undefined) => reason === "server_timeout" || reason === "busy" || reason === "storage_headroom"
+/** Waits before such a save is tried again, from the end of the try before; the last one repeats. */
+export const SAVE_RETRY_MS = [5_000, 15_000, 30_000, 60_000]
+/** A server without room, and a large document, always wait this long: nothing but the person shortens it. */
+export const SLOW_SAVE_RETRY_MS = 60_000
+/** Each try comes up to this much later, so that many windows do not ask a server at once. */
+export const SAVE_RETRY_SPREAD_MS = 2_000
+/** A due try waits this long at most for a pause in the typing. */
+const SAVE_RETRY_TYPING_MS = 30_000
 /** Quiet before an autosave: a native document at most 5 s; a workbook Sheet, whose every save is a whole file, up to 30 s. */
 const MAX_IDLE_MS = 5000, MAX_WORKBOOK_IDLE_MS = 30_000
 /** A part of the workbook a refused save (fidelity_loss) would lose or change, as the server names it. */
@@ -73,6 +85,14 @@ export interface NativeSaveState {
   reason?: string
   /** With reason fidelity_loss: what the server said the save would lose or change. */
   parts?: NativeRefusedPart[]
+  /** The server did not store the last save, for this reason, and the work is still not saved. It stays through the
+   * tries that follow, whatever `phase` says about them, so that what the person reads stands still. */
+  standing?: string
+  /** With `standing`: it is tried again without the person. */
+  retrying?: true
+  /** The outcome of a save is unknown, and the server refused, for good, to take the same save again. It is not sent
+   * again without the person. Until the outcome is known, also while a press is on its way. */
+  refused?: { reason: string; parts?: NativeRefusedPart[] }
 }
 export interface SingleEditorSaveOptions {
   workspaceId: string
@@ -149,7 +169,7 @@ export interface SingleEditorSaveOptions {
 export type SaveProgress = (sent: number, total: number) => void
 /** When a copy was asked for from the editor, and what had been reported by then. `said`: its editor answered that it lacks no typed input. */
 interface Capture { at: number; edits: number; inputs: number; rebases: number; writable: boolean; held: boolean; said: boolean; /** The same at its answer. */ after?: { edits: number; typed: number } }
-interface Prepared { from?: Capture; /** Browser storage had no room for this capture: it is sent from memory. */ unkept?: boolean; longBudget?: boolean; slowRetry?: boolean; timedOut?: boolean; draft: NativeSaveRequest; epoch: number; sequence: number; nativeState?: string; captureId?: string; requestId?: string; /** rebaseBase calls seen when the snapshot was asked for. */ rebases?: number; /** Phase timings, only while save tracing is turned on. */ trace?: SaveTraceRun }
+interface Prepared { /** Sent by the timer of a passing refusal: one request, whatever comes of it. */ automatic?: boolean; from?: Capture; /** Browser storage had no room for this capture: it is sent from memory. */ unkept?: boolean; longBudget?: boolean; slowRetry?: boolean; timedOut?: boolean; draft: NativeSaveRequest; epoch: number; sequence: number; nativeState?: string; captureId?: string; requestId?: string; /** rebaseBase calls seen when the snapshot was asked for. */ rebases?: number; /** Phase timings, only while save tracing is turned on. */ trace?: SaveTraceRun }
 
 const REALTIME_PUBLICATION_TIMEOUT_MS = 60_000
 const MIN_PUBLICATION_TIMEOUT_MS = 15_000
@@ -183,6 +203,9 @@ export const STORAGE_RETRY_MS = [15_000, 30_000, 60_000]
 const noRoom = (error: unknown) => error instanceof Error && error.name === "QuotaExceededError"
 const WORKER_BUSY_BACKOFF_MS = [250, 500, 1_000, 2_000, 2_000, 2_000, 2_000, 2_000]
 const RECONCILE_BACKOFF_MS = [2_000, 10_000, 30_000, 60_000]
+/** The same attempt goes again no sooner than this after its last request ended, when something else than the wait
+ * above asks for it (the network is back); a document over 8 MiB, a whole transfer each time, always waits a minute. */
+const RESEND_SOON_MS = 5_000, RESEND_LARGE_MS = 60_000
 /** Waits while the server prepares its engine: at least its Retry-After, growing to a minute, never a storm. */
 const ENGINE_PREPARING_BACKOFF_MS = [15_000, 15_000, 30_000, 60_000]
 const MAX_ENGINE_PREPARING_WAIT_MS = 60_000
@@ -221,11 +244,27 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // Every edit up to this count is in a durable row, or was clean at a hold.
   let keptEdits = 0
   let retrySlowSave = false, learnedSlowServer = false
+  // A passing refusal still stands (see passingRefusal): how often it was met since the last save, when the last try
+  // ended, when the next one is due, and since when one is due and waits for a pause in the typing.
+  let standing: string | undefined, retries = 0, triedAt = 0, retryAt = 0, dueSince: number | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined, editedAt = 0
+  // The try of the timer that is under way: from its export to its answer, the question about a lost one included.
+  let trying: { done: Promise<void>; sent: boolean } | undefined
+  // However often the person presses meanwhile, one save goes on after it.
+  let pressed: Promise<void> | undefined
   let blocked: string | undefined, latest: Prepared | undefined, unconfirmed: Prepared | undefined
   let confirmed: { nativeState: string | undefined; contentHash: string; version: string; seeded?: boolean; mountedState?: string } | undefined
   let pending: { attempt: Prepared; abort: AbortController; done: Promise<void>; retryingBusy: boolean; waitingForWorker: boolean } | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let reconcileTimer: ReturnType<typeof setTimeout> | undefined, reconcileAsks = 0
+  // The unconfirmed attempt the server neither has nor could retire when it was last asked, and when the last save
+  // request ended. Only that very attempt may go again: the server stores it once, however often it arrives.
+  let resendable: Prepared | undefined, requestEndedAt = 0
+  // What the server said to the repeat of that attempt. The request before it may still arrive, so its outcome stays
+  // open; but a refusal that does not pass by itself (a full history, a file too large) ends the tries nobody asked for.
+  let repeatRefused: { attempt: Prepared; error: NativeSaveError } | undefined
+  // The server asked for this much time: no repeat goes by itself before it.
+  let resendAfter = 0
   let preparations = Promise.resolve(), draftWrites = Promise.resolve()
   let mergedPublications = Promise.resolve()
   let lastPersistedSequence = 0, manualCount = 0
@@ -309,9 +348,11 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   const emit = (phase: NativeSaveState["phase"], reason?: string) => {
     if (!active && phase !== "stopped" && phase !== "revoked") return
     if (phase === "saved" && !dirty) { notStored = copyOutdated = false; keptEdits = edits }
+    // Anything but unsaved work, or a save of it, has words of its own.
+    if (phase !== "dirty" && phase !== "saving" && phase !== "draft") endStanding()
     emitted = [phase, reason]
     if (waiting && (phase === "saved" || phase === "idle")) phase = "dirty"
-    lastState = { phase, dirty: dirty || waiting && phase !== "stopped" && phase !== "revoked", ...(reason ? { reason } : {}), ...(reason === "fidelity_loss" && refusedParts ? { parts: refusedParts.map(p => ({ ...p })) } : {}) }
+    lastState = { phase, dirty: dirty || waiting && phase !== "stopped" && phase !== "revoked", ...(reason ? { reason } : {}), ...(reason === "fidelity_loss" && refusedParts ? { parts: refusedParts.map(p => ({ ...p })) } : {}), ...(standing ? { standing, ...(offline ? {} : { retrying: true as const }) } : {}), ...(unconfirmed && repeatRefused?.attempt === unconfirmed ? { refused: { reason: repeatRefused.error.reason, ...(repeatRefused.error.parts ? { parts: repeatRefused.error.parts.map(p => ({ ...p })) } : {}) } } : {}) }
     try { options.onState({ ...lastState }) } catch { /* UI observers cannot alter persistence or privacy fences. */ }
     notifyStateWaiters()
     reportKept()
@@ -513,7 +554,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   let readRevoked = false
   const stop = (phase: "stopped" | "revoked" = "stopped") => {
     if (!active) return
-    active = false; stopAutosave(); clearTimeout(reconcileTimer); stopCopyTimers(); clearTimeout(storageTimer); lifetime.abort(); pending?.abort.abort()
+    active = false; stopAutosave(); endStanding(); clearTimeout(reconcileTimer); stopCopyTimers(); clearTimeout(storageTimer); lifetime.abort(); pending?.abort.abort()
     latest = undefined; unconfirmed = undefined; confirmed = undefined; owedReceipt = undefined
     if (phase === "revoked") emit("revoked", "read_revoked"); else emit("stopped")
   }
@@ -537,6 +578,56 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   const beforeHeldInput = (revision: string | undefined) => !heldInput() || revision !== undefined && (revision === heldRevision
     || options.applicationId === "gridcraft" && firstHeldRevision !== undefined && sheetOrder(revision) < sheetOrder(firstHeldRevision))
   function stopAutosave() { clearTimeout(timer); timer = undefined }
+  function endStanding() { standing = undefined; retries = 0; dueSince = undefined; clearTimeout(retryTimer); retryTimer = undefined }
+  /** The server stored nothing for a reason that passes: it is said, and the next try is set. */
+  function stand(reason: string) {
+    standing = blocked = reason
+    triedAt = Date.now()
+    dueSince = undefined
+    retryAt = triedAt + (slowRetry() ? SLOW_SAVE_RETRY_MS : SAVE_RETRY_MS[Math.min(retries, SAVE_RETRY_MS.length - 1)]!)
+    retries++
+    emit("draft", reason)
+    armRetry(retryAt)
+  }
+  const slowRetry = () => standing === "storage_headroom" || (documentBytes ?? 0) > LARGE_DOCUMENT_BYTES
+  function armRetry(at: number, spread = Math.random() * SAVE_RETRY_SPREAD_MS) {
+    clearTimeout(retryTimer)
+    retryTimer = active && standing && !offline ? setTimeout(() => { retryTimer = undefined; retryStanding() }, Math.max(0, at - Date.now()) + spread) : undefined
+  }
+  const inFlight = () => pending
+  function retryStanding() {
+    // A save on its way, and a question about one, set the next try themselves once they end.
+    if (!active || !writable || offline || !standing || blocked !== standing || pending || unconfirmed) return
+    if (trying || held || replaying || preparingCount > 0 || manualCount > 0) { armRetry(Date.now() + 1000, 0); return }
+    const now = Date.now(), same = latest
+    dueSince ??= now
+    // Nothing changed since the last export: its bytes go again. Only without a ticket: a Sheet takes a receipt or a
+    // merged version only for a file it still keeps, and that one was dropped with the refused save.
+    const again = same && same.captureId === undefined && !waiting && !newerThan(same) && (same.rebases ?? 0) === rebases && same.draft.baseVersion === baseVersion
+      && !(confirmed && confirmed.contentHash === same.draft.contentHash) ? { ...same, requestId: undefined, automatic: true } : undefined
+    if (!again) {
+      // The browser gives a frame that is not drawn no time to export.
+      if (options.drawn && !options.drawn()) { armRetry(now + 1000, 0); return }
+      const pause = editedAt + (largeDocument ? Math.max(idleMs, LARGE_DOCUMENT_IDLE_MS) : idleMs), latestAt = dueSince + SAVE_RETRY_TYPING_MS
+      if (Math.min(pause, latestAt) > now) { armRetry(Math.min(pause, latestAt), 0); return }
+    }
+    dueSince = undefined
+    const before = triedAt
+    let sending: Promise<void>
+    const own = trying = { done: Promise.resolve(), sent: false }
+    if (again) {
+      if (blocked === "server_timeout") retrySlowSave = true
+      blocked = undefined
+      sending = transmit(again, false)
+    } else sending = save(undefined, undefined, false, false, undefined, true)
+    own.done = (async () => {
+      await sending.catch(() => {})
+      for (let next = inFlight(); next?.attempt.automatic; next = inFlight()) await next.done
+      if (trying === own) trying = undefined
+      // Nothing was sent (the export failed, another fence came first): the next try is still owed.
+      if (standing && blocked === standing && triedAt === before && retryTimer === undefined && !pending && !unconfirmed) armRetry(Date.now() + SAVE_RETRY_MS[Math.min(retries, SAVE_RETRY_MS.length - 1)]!)
+    })()
+  }
   function schedule() {
     stopAutosave()
     const token = ++nextAutosave
@@ -600,11 +691,12 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         }
         const adopted = await options.adoptMerged(merged, attempt.captureId)
         if (!active || !writable) return
+        endStanding()
         baseVersion = merged.receipt.version
         carried = undefined
         stored(attempt, merged.overlap)
         keepLocalFor = undefined
-        unconfirmed = undefined
+        unconfirmed = undefined; reconcileAsks = 0
         confirmed = { nativeState: adopted.nativeState, contentHash: merged.contentHash, version: baseVersion }
         latest = undefined
         baselineStale = false
@@ -624,6 +716,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         unconfirmed = undefined
         const code = error instanceof Error ? error.message : undefined
         const headConflict = code === "head_range_conflict"
+        endStanding()
         blocked = headConflict ? "head_range_conflict" : "merge_adoption"
         dirty = true
         emit("draft", blocked)
@@ -640,12 +733,13 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     const receipt: unknown = raw && typeof raw === "object" ? { ...raw } : raw
     if (!validReceipt(receipt, attempt, unchangedAllowed)) { unconfirmed = attempt; emit("uncertain", "invalid_receipt"); return }
     if (!active || !writable) return
+    endStanding()
     baseVersion = receipt.version
     // The editor's own checkpoint is this capture now: what it names next counts from there.
     carried = undefined
     if (!receipt.unchanged) stored(attempt)
     keepLocalFor = undefined
-    unconfirmed = undefined
+    unconfirmed = undefined; reconcileAsks = 0
     try { await retireRow(attempt) } catch {
       // The server committed exactly these bytes; only the local recovery row
       // could not be retired (e.g. an IDB deadline that fired late after a
@@ -764,15 +858,39 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // A page frozen past the deadline loses a save it may well have made, and a
   // query cannot hurt: ask until the outcome is known. Nothing is resent here.
   function scheduleReconcile() {
-    if (!unconfirmed) { clearTimeout(reconcileTimer); reconcileTimer = undefined; reconcileAsks = 0; return }
+    if (!unconfirmed) {
+      clearTimeout(reconcileTimer); reconcileTimer = undefined
+      // Saves that get lost one after another wait longer each time, not from the start again.
+      if (!notStored) reconcileAsks = 0
+      repeatRefused = undefined; resendAfter = 0
+      return
+    }
     if (reconcileTimer !== undefined || !active || !writable || !options.transport.reconcile) return
-    const backoff = options.reconcileBackoffMs ?? RECONCILE_BACKOFF_MS
+    const backoff = options.reconcileBackoffMs ?? RECONCILE_BACKOFF_MS, step = backoff[Math.min(reconcileAsks, backoff.length - 1)]!
+    const large = resendable === unconfirmed && unconfirmed.draft.bytes.byteLength > LARGE_DOCUMENT_BYTES
     reconcileTimer = setTimeout(() => {
       reconcileTimer = undefined
       reconcileAsks++
-      if (active && writable && unconfirmed && !pending) void transmit(unconfirmed, true)
+      if (active && writable && unconfirmed && !pending) void ask("wait")
       else scheduleReconcile()
-    }, backoff[Math.min(reconcileAsks, backoff.length - 1)])
+    }, large ? Math.max(step, requestEndedAt + RESEND_LARGE_MS - Date.now()) : step)
+  }
+  /** Asks about the unconfirmed save. When the server has it neither stored nor given up, the same attempt goes again,
+   * once and not while offline: after its wait, when the network is back or the editor is left, or because the
+   * person asks for it. Once the server refused it for good, only the person does; the question goes on, also offline
+   * (it changes nothing, and a browser that calls itself offline may still reach the server). */
+  async function ask(by: "wait" | "event" | "person") {
+    const attempt = unconfirmed
+    if (!attempt) return
+    await transmit(attempt, true)
+    if (!active || !writable || offline || pending || held || replaying || unconfirmed !== attempt || resendable !== attempt || attempt.draft.baseVersion !== baseVersion) return
+    if (by !== "person" && repeatRefused?.attempt === attempt) return
+    if (by !== "person") {
+      if (Date.now() < resendAfter) return
+      const gap = attempt.draft.bytes.byteLength > LARGE_DOCUMENT_BYTES ? RESEND_LARGE_MS : by === "event" ? RESEND_SOON_MS : 0
+      if (Date.now() - requestEndedAt < gap) return
+    }
+    await transmit(attempt, false, true)
   }
   function discardCapture(captureId: string | undefined) {
     if (captureId === undefined || captureId === unconfirmed?.captureId || captureId === owedReceipt?.captureId || captureId === pending?.attempt.captureId) return
@@ -786,11 +904,17 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       if (signal.aborted) done()
     })
   }
-  async function transmit(attempt: Prepared, reconcile: boolean) {
+  /** `again`: this very attempt was sent before and its outcome is open; it keeps its id, and stays unconfirmed until the server confirms it. */
+  async function transmit(attempt: Prepared, reconcile: boolean, again = false) {
     if (!active || !writable || pending) return
+    clearTimeout(retryTimer); retryTimer = undefined
+    if (attempt.automatic && trying) trying.sent = true
     // This save's own deadline ran out: the server may well have stored it (a slow uplink, #D4).
     let askAtOnce = false
-    if (!reconcile) {
+    resendable = undefined
+    // The next question waits from the end of this request, however long it takes.
+    if (again) { clearTimeout(reconcileTimer); reconcileTimer = undefined }
+    if (!reconcile && !again) {
       attempt = { ...attempt, longBudget: learnedSlowServer || retrySlowSave, slowRetry: retrySlowSave, draft: { ...attempt.draft, attemptId: attemptNonce() } }
       retrySlowSave = false
     }
@@ -813,7 +937,8 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
           const send = () => bounded((signal, progress) => reconcile ? options.transport.reconcile!(attempt.draft, signal) : progress ? options.transport.save(attempt.draft, signal, progress) : options.transport.save(attempt.draft, signal), operation.abort, deadline, reconcile || (options.adoptMerged && !largeMerge) ? undefined : attempt.draft.bytes.byteLength, reconcile ? undefined : attempt)
           result = await (trace ? trace.phase("roundTripMs", send) : send())
         } catch (error) {
-          if (!reconcile && error instanceof NativeSaveError && error.reason === "preparing") {
+          // A repeat is not kept waiting here: whether it may still go is asked first, each time.
+          if (!reconcile && !again && error instanceof NativeSaveError && error.reason === "preparing") {
             // The engine is still being prepared: nothing was judged or stored. This is a wait, not a
             // refusal: the same capture goes again after the server's Retry-After (growing to a
             // minute), the status says so, and the draft keeps the work meanwhile.
@@ -831,7 +956,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
             emit("saving")
             continue
           }
-          if (reconcile || !options.adoptMerged || !(error instanceof NativeSaveError) || error.reason !== "busy" || retry >= WORKER_BUSY_BACKOFF_MS.length) throw error
+          if (reconcile || !options.adoptMerged || !(error instanceof NativeSaveError) || error.reason !== "busy" || attempt.automatic || again || retry >= WORKER_BUSY_BACKOFF_MS.length) throw error
           if (!active || !writable || pending !== operation) return
           // This response proves publication did not run. Keep the original
           // capture and attempt ID, including the ticket needed for adoption.
@@ -870,10 +995,16 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
           try { options.onRetiredTicket?.(attempt.requestId) } catch { /* The server already retired it. */ }
         }
         // A 410 after a network error alone says nothing about server speed.
-        if (attempt.longBudget && attempt.timedOut) {
-          blocked = "server_timeout"
-          emit("draft", blocked)
-        } else {
+        // A try of the timer is one request: the next one waits its turn, however this one was lost.
+        const refusal = repeatRefused?.attempt === attempt ? repeatRefused.error : undefined
+        if (refusal) {
+          // Nothing is stored, and the last thing the server said about this work still holds.
+          endStanding()
+          blocked = refusal.reason
+          refusedParts = refusal.reason === "fidelity_loss" ? refusal.parts : undefined
+          emit("draft", refusal.reason === "too_large" ? "document_too_large" : refusal.reason)
+        } else if (attempt.automatic || attempt.longBudget && attempt.timedOut) stand("server_timeout")
+        else {
           retrySlowSave = attempt.timedOut === true
           emit("dirty", "not_committed")
         }
@@ -881,11 +1012,22 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         notStored = true
         keepSoon(0)
       } else if (reconcile && error instanceof NativeSaveError && error.reason === "conflict") {
-        // Reconcile proved nothing and recorded nothing (lease lost, retirement
-        // limit, or no attempt id): the outcome stays unknown. Keep the attempt
+        // Reconcile proved nothing and recorded nothing (lease lost or no
+        // attempt id): the outcome stays unknown. Keep the attempt
         // unconfirmed, send nothing, and let a later check ask again.
         unconfirmed = attempt; emit("uncertain", "unconfirmed")
+      } else if (reconcile && error instanceof NativeSaveError && error.reason === "attempt_limit") {
+        // Not stored so far, and it was not retired: its request may still arrive. A new attempt could then
+        // meet it; the same one cannot be stored twice, so that is what may go again.
+        unconfirmed = attempt; resendable = attempt; emit("uncertain", "unconfirmed")
+      } else if (again && error instanceof NativeSaveError && error.reason !== "write_revoked") {
+        // Refused this time; that says nothing about the request sent before. Only the question decides.
+        if (error.reason === "preparing") resendAfter = Date.now() + enginePreparingDelay(0, error.retryAfterMs, options.enginePreparingBackoffMs)
+        else if (!passingRefusal(error.reason)) repeatRefused = { attempt, error }
+        unconfirmed = attempt; emit("uncertain", "unconfirmed")
       } else if (error instanceof NativeSaveError) {
+        if (passingRefusal(error.reason)) { stand(error.reason); return }
+        endStanding()
         blocked = error.reason
         refusedParts = error.reason === "fidelity_loss" ? error.parts : undefined
         if (error.reason === "write_revoked") { revokeWrite(); return }
@@ -898,6 +1040,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       } else { unconfirmed = attempt; emit("uncertain", "unconfirmed") }
     } finally {
       if (pending === operation) pending = undefined
+      if (!reconcile) requestEndedAt = Date.now()
       if (reconcile) discardCapture(attempt.captureId)
       if (askAtOnce && active && writable && unconfirmed === attempt && !pending) void transmit(attempt, true)
       complete()
@@ -937,13 +1080,24 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     draftWrites = writing.catch(error => { copyRefused = noRoom(error) ? "full" : "failed" })
     return writing
   }
-  function save(requestId?: string, autosaveToken?: number, hostFlush = false, localOnly = false, catchUpTo?: string): Promise<void> {
+  function save(requestId?: string, autosaveToken?: number, hostFlush = false, localOnly = false, catchUpTo?: string, automatic = false): Promise<void> {
     if (readRevoked) return Promise.reject(new NativeSaveError("read_revoked"))
     if (held) return Promise.reject(new Error("native_save_held"))
     const manual = requestId !== undefined || hostFlush
     // A press of Ctrl+S: Word's carries a ticket, Sheet's has none. Revocation's
     // own capture also arrives here, but it can no longer reach the transport.
-    const explicit = autosaveToken === undefined && !hostFlush
+    const explicit = autosaveToken === undefined && !hostFlush && !automatic
+    // A press while the timer's own try is under way is that try: what the server answers it is news to the person,
+    // who has not yet asked to go past it. Once it is stored, or if it was never sent, the press goes on by itself.
+    // Without a network it leaves that to the try that follows when it is back.
+    // A ticket (Word's Ctrl+S) is owed its own answer.
+    if (explicit && requestId === undefined && !localOnly && (pressed || trying)) {
+      const own = trying
+      return pressed ??= own!.done.then(() => {
+        pressed = undefined
+        return !active || !writable || !dirty || offline || own!.sent && (blocked || unconfirmed) ? undefined : save()
+      })
+    }
     if (requestId !== undefined && (typeof requestId !== "string" || !requestId || requestId.length > 128 || requestId.includes("\0"))) return Promise.reject(new Error("invalid_native_save_ticket"))
     if (manual && manualCount >= 4) return Promise.reject(new Error("native_save_backpressure"))
     if (manual) manualCount++
@@ -989,6 +1143,8 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         largeDocument = exported.byteLength > LARGE_DOCUMENT_BYTES
         if (exported.byteLength > (workbook ? MAX_WORKBOOK_BYTES : MAX_NATIVE_BYTES)) {
           lastFailedPreparation = sequence
+          // Trying again cannot help this one: only a smaller document can.
+          if (standing) { if (blocked === standing) blocked = undefined; endStanding() }
           emit(writable ? "draft" : "read-only", "document_too_large")
           return
         }
@@ -1047,7 +1203,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     const snapshot = predecessor ? predecessor.then(async () => {
       if (pending) await pending.done
       if (explicit && active && writable && !held && !blocked && unconfirmed && options.transport.reconcile) {
-        await transmit(unconfirmed, true)
+        await ask("person")
         reconciledBeforeCapture = true
       }
       return prepare()
@@ -1063,8 +1219,11 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       // itself lifts only when this press actually transmits (or proves the
       // content already committed), so a press stopped by a hold or another
       // fence leaves autosave refused. Autosave never retries a quota refusal.
-      const fence = () => explicit && recoverableSaveRefusal(blocked) ? undefined : blocked
-      const unavailable = () => readRevoked ? "read_revoked" : !active ? "native_session_retired" : !writable ? "write_revoked" : held ? "native_save_held" : replaying ? "rebasing" : fence() ?? (unconfirmed ? "unconfirmed" : pending ? "pending" : undefined)
+      const fence = () => explicit && recoverableSaveRefusal(blocked) || automatic && passingRefusal(blocked) ? undefined : blocked
+      const unavailable = () => readRevoked ? "read_revoked" : !active ? "native_session_retired" : !writable ? "write_revoked" : held ? "native_save_held" : replaying ? "rebasing"
+        // The network can go while a try is exported. A refusal that is tried again by itself then still stands, for
+        // when it is back: neither the timer nor a press without a ticket gives that up for a request that cannot arrive.
+        : offline && (automatic || explicit && requestId === undefined && standing !== undefined && blocked === standing) ? "offline" : fence() ?? (unconfirmed ? "unconfirmed" : pending ? "pending" : undefined)
       const refused = (reason: string) => reason === "read_revoked" ? new NativeSaveError("read_revoked") : new Error(reason)
       let lookedUp = reconciledBeforeCapture
       for (;;) {
@@ -1076,7 +1235,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         if (explicit && !lookedUp && active && writable && !held && !fence() && unconfirmed && options.transport.reconcile) {
           lookedUp = true
           if (pending) await pending.done
-          else await transmit(unconfirmed, true)
+          else await ask("person")
           continue
         }
         if (unavailable()) {
@@ -1165,7 +1324,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         if (manual) throw refused(beforeSend)
         return
       }
-      await transmit(attempt, false)
+      await transmit(automatic ? { ...attempt, automatic } : attempt, false)
       // This press's own refusal (a new quota one included) fails its ticket.
       const outcome = unavailable() ?? blocked
       if (manual && outcome) throw refused(outcome)
@@ -1229,7 +1388,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     // A save already sent may have committed; its reply is abandoned here, so
     // keep it as the unconfirmed attempt for proveLost to reconcile.
     if (pending && !pending.waitingForWorker && !unconfirmed) unconfirmed = pending.attempt
-    writable = false; blocked = "write_revoked"; stopAutosave(); clearTimeout(reconcileTimer); pending?.abort.abort()
+    writable = false; blocked = "write_revoked"; stopAutosave(); endStanding(); clearTimeout(reconcileTimer); pending?.abort.abort()
     const sequence = nextPreparation + 1, heldEdits = held ? heldAt : undefined
     writeRetirement = new Promise<boolean>(resolve => {
       let finished = false
@@ -1331,7 +1490,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       }
       const copied = keptEdits >= edits
       if (copied) { uncopiedSince = Date.now(); if (usualDue !== undefined && usualDue <= uncopiedSince) usualDue = undefined }
-      edits++; dirty = true; outdated()
+      edits++; dirty = true; editedAt = Date.now(); outdated()
       if (writable && (blocked === "server_timeout" || blocked === "too_many_ranges" || blocked === "head_range_conflict" || blocked === "merge_adoption")) emit("draft", blocked)
       else if (writable && pending && lastState.reason === "slow_server" && !pending.waitingForWorker) emit("saving", "slow_server")
       // D13: while a save's bytes are still on their way it says "saving"; the edit is saved after it.
@@ -1344,7 +1503,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     inputWaiting(value: boolean) {
       if (!active) return
       inputs++
-      if (value) { typed++; outdated() }
+      if (value) { typed++; editedAt = Date.now(); outdated() }
       if (waiting === value) return
       waiting = value
       emit(...emitted)
@@ -1356,7 +1515,20 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     setOffline(down: boolean) {
       offline = down
       if (down) keepSoon(0)
+      if (!standing) return
+      emit(...emitted)
+      if (down) { clearTimeout(retryTimer); retryTimer = undefined } else if (!pending && !unconfirmed) armRetry(retryAt)
     },
+    /** The network, the window or the server came back: a save that waits for its next try goes soon. Never sooner than
+     * the shortest wait after the last one, and never where that wait is there to spare the server. */
+    trySoon() {
+      if (!standing || offline || pending || unconfirmed || slowRetry()) return
+      const soon = triedAt + SAVE_RETRY_MS[0]!
+      if (soon < retryAt && dueSince === undefined) { retryAt = soon; armRetry(soon) }
+    },
+    /** The refusal that stands is a silence of the server, so its next answer to anything is a reason to try. A busy
+     * engine or a full disk answers all the time. */
+    waitsForServer: () => standing === "server_timeout",
     /** A save is being prepared, on its way, refused or unconfirmed: the save base cannot move to another version
      * now. Work that waits for its save, copied to this browser or not, is no save. */
     saveUnsettled(): boolean { return preparingCount > 0 || manualCount > 0 || held || replaying || pending !== undefined || unconfirmed !== undefined || blocked !== undefined },
@@ -1496,7 +1668,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       if (pending) await pending.done
       if (pollable()) {
         if (pending) await pending.done
-        if (pollable() && !pending) await transmit(unconfirmed!, true)
+        if (pollable() && !pending) await ask("event")
       }
       await waitForCleanSaved()
       // Saved from memory by a save that was already on its way. The write retirement that follows needs the
@@ -1509,7 +1681,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       if (!active || !writable || blocked || unconfirmed || pending || dirty || lastState.phase !== "saved") return undefined
       return confirmed?.version === baseVersion ? confirmed.version : undefined
     },
-    async reconcile() { if (active && writable && unconfirmed && !pending && options.transport.reconcile) await transmit(unconfirmed, true) },
+    async reconcile() { if (active && writable && unconfirmed && !pending && options.transport.reconcile) await ask("event") },
     revokeWrite,
     /** What revokeWrite captured itself, after input had stopped. Undefined: what is kept is an older copy, or nothing. */
     frozenCopy: () => frozen,

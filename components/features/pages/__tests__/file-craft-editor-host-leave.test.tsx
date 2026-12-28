@@ -1308,8 +1308,9 @@ describe("a save of a Craft file that got no answer is checked on the server", (
     return view
   }
 
-  it("saves again after the edit access was taken again, although the server can't tell about the old save", async () => {
-    // The server rules nothing out for an access that ended: it answers so every time.
+  it.each(["conflict", "attempt_limit"] as const)("saves again after the edit access was taken again, although the server can't tell about the old save (%s)", async reason => {
+    // The server rules nothing out for an access that ended, or after too many lost saves: it answers so every time.
+    m.client.reconcile.mockRejectedValue(new NativeSaveError(reason))
     const { statuses, send } = await takenAgain()
     for (const [byte, base] of [[2, "1"], [3, "2"], [4, "3"]] as const) {
       const version = String(Number(base) + 1)

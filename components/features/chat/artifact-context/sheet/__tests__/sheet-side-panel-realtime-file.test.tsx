@@ -118,6 +118,11 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
 
   it("says what a lost network means for the change, as the host words it", () => {
     renderPanel()
+    // At once, also in a Sheet nothing was changed in: typing has stopped already.
+    act(() => m.report(status({ ready: false, editing: false, dirty: false, offlineText: "Offline. Typing is paused." })))
+    const paused = screen.getByTestId("sheet-panel-state")
+    expect(paused).toHaveTextContent(/^Offline\. Typing is paused\.$/); expect(paused).toHaveAttribute("data-quiet", "false")
+    expect(paused, "the editor reads it out itself").not.toHaveAttribute("role", "status")
     act(() => m.report(status({ ready: false, editing: false, dirty: true, offlineText: "Offline · your changes are kept in this browser" })))
     expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Offline · your changes are kept in this browser$/)
     expect(screen.getByTestId("sheet-panel-state")).toHaveAttribute("data-tone", "warn")

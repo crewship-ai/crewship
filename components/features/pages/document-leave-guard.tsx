@@ -22,11 +22,17 @@ type LeaveRef = MutableRefObject<LeaveRoutine | null>
  * `off`: the surface around the editor guards leaving itself (the Sheet panel
  * beside a chat).
  */
-export function DocumentLeaveGuard({ leaveRef, off = false, onStayed, children }: {
+export function DocumentLeaveGuard({ leaveRef, off = false, onStayed, onAsk, children }: {
   leaveRef?: LeaveRef
   off?: boolean
   /** Asked whether to leave, the person chose to stay: the document has to be seen, also where something covered it. */
   onStayed?: () => void
+  /**
+   * Asks in place of the question here, where the document can go out of sight under it: the surface shows it and keeps
+   * it shown. `unconfirmed`: how its last save ended is not known. Null once the question was withdrawn: nobody leaves
+   * then, and nobody chose to stay either.
+   */
+  onAsk?: (unconfirmed: boolean) => Promise<boolean | null>
   children: (guard: { leaveRef: LeaveRef; onStatus: (status: NativeCraftHostStatus) => void }) => ReactNode
 }) {
   const own = useRef<LeaveRoutine | null>(null)
@@ -36,6 +42,8 @@ export function DocumentLeaveGuard({ leaveRef, off = false, onStayed, children }
   const [guarded, setGuarded] = useState(false)
   const stayed = useRef(onStayed)
   stayed.current = onStayed
+  const asks = useRef(onAsk)
+  asks.current = onAsk
   const latest = useRef<NativeCraftHostStatus | undefined>(undefined)
   const onStatus = useCallback((status: NativeCraftHostStatus) => {
     latest.current = status
@@ -47,7 +55,9 @@ export function DocumentLeaveGuard({ leaveRef, off = false, onStayed, children }
     if (outcome === "kept") return { leaves: true, ask: async () => true }
     return { leaves: Boolean(outcome && outcome !== "late" && nativeLeaveCloses(outcome)),
       ask: async () => {
-        const leaves = await confirmLeaveUnsavedSheet("document", saveUnknown(editor, outcome, latest.current))
+        const unconfirmed = saveUnknown(editor, outcome, latest.current)
+        const leaves = await (asks.current ? asks.current(unconfirmed) : confirmLeaveUnsavedSheet("document", unconfirmed))
+        if (leaves === null) return false
         if (!leaves) { stayed.current?.(); keepTyping(routine.current?.focusEditor) }
         return leaves
       } }

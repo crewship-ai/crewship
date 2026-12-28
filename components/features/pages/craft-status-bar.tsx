@@ -56,6 +56,8 @@ export interface CraftStatusBarProps {
    * their own screen-reader status (Sheet and Word) leave it off.
    */
   statusRole?: boolean
+  /** Another live region of the page says this text: a screen reader hears it once. */
+  saidElsewhere?: boolean
   className?: string
 }
 
@@ -80,12 +82,12 @@ export function CraftStatusActionButton({ action }: { action: CraftStatusAction 
  * `[● dot] [state] [ⓘ] ……… [primary action] [second action] [⋯]`.
  * The hosts compute the state and pass the existing actions; this only lays them out.
  */
-export function CraftStatusBar({ tone, text, info, infoLabel = "About this state", note, actions = [], menu = [], menuLabel = "More", label = "Document editing", busy = false, statusRole = false, className }: CraftStatusBarProps) {
+export function CraftStatusBar({ tone, text, info, infoLabel = "About this state", note, actions = [], menu = [], menuLabel = "More", label = "Document editing", busy = false, statusRole = false, saidElsewhere = false, className }: CraftStatusBarProps) {
   const items = menu.filter((item, index) => !item.separator || (index > 0 && index < menu.length - 1 && !menu[index - 1]?.separator))
   return <div role="toolbar" aria-label={label} aria-busy={busy} data-testid="craft-status-bar" data-tone={tone}
     className={cn("flex min-h-[40px] shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm", className)}>
     <span aria-hidden data-slot="craft-status-dot" className={cn("size-2 shrink-0 rounded-full", DOT[tone])} />
-    <span data-slot="craft-status-text" role={statusRole ? "status" : undefined} aria-live="polite" className="min-w-0 truncate">{text}</span>
+    <span data-slot="craft-status-text" role={statusRole ? "status" : undefined} aria-live={saidElsewhere ? "off" : "polite"} className="min-w-0 truncate">{text}</span>
     {info && <Popover>
       <PopoverTrigger asChild>
         <Button type="button" variant="ghost" size="icon-xs" aria-label={infoLabel} className="shrink-0 text-muted-foreground"><Info aria-hidden /></Button>

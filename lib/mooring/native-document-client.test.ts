@@ -22,6 +22,18 @@ describe("native document client",()=>{
   client.close();await expect(client.save(request,signal())).rejects.toThrow()
   expect(calls).toHaveLength(2)
  })
+ it("tells a full memory of lost attempts from every other 409, and only for a question",async()=>{
+  let body:object={}
+  const send=vi.fn(async(input:RequestInfo|URL)=>String(input).includes("/document/")?new Response(JSON.stringify(body),{status:409}):new Response(JSON.stringify({session_token:"b".repeat(64),session_id:"public-session",application_id:"wordcraft",page_id:"page"}),{status:201}))
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send})
+  await client.open(signal())
+  for(const [answer,question,save] of [[{code:"attempt_limit"},"attempt_limit","conflict"],[{code:"conflict"},"conflict","conflict"],[{},"conflict","conflict"],[{code:"moved"},"conflict","moved"]] as const){
+   body=answer
+   await expect(client.reconcile(request,signal())).rejects.toMatchObject({reason:question})
+   await expect(client.save(request,signal())).rejects.toMatchObject({reason:save})
+  }
+  client.close()
+ })
  it("ends its own session as the page closes: keepalive, the bearer only in its header, and nothing once closed",async()=>{
   const calls:Array<{url:string;init?:RequestInit}>=[]
   const send=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{calls.push({url:String(input),init});if(calls.length>1)throw new TypeError("page is gone");return new Response(JSON.stringify({session_token:"b".repeat(64),session_id:"public-session",application_id:"wordcraft",page_id:"page"}),{status:201})})

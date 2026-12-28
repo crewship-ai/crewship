@@ -9,6 +9,8 @@ export interface SheetNames {
   opens?: string | null
   /** What lies over it without replacing it. */
   over?: string
+  /** Why it is asked, where that is not plain: another document the person keeps can be seen only once this one is closed. */
+  returning?: string
 }
 
 function named({ leaves, opens, over }: SheetNames, unconfirmed: boolean) {
@@ -35,10 +37,10 @@ function named({ leaves, opens, over }: SheetNames, unconfirmed: boolean) {
  */
 export function confirmLeaveUnsavedSheet(what = "Sheet", unconfirmed = false, signal?: AbortSignal, names?: SheetNames): Promise<boolean> {
   if (confirmHostMounted()) {
-    const { title, about } = names ? named(names, unconfirmed) : { title: `Leave this ${what}?`, about: "" }
+    const { title, about } = names && !(names.returning && !shortFileName(names.leaves)) ? named(names, unconfirmed) : { title: `Leave this ${what}?`, about: "" }
     return askConfirm({
       title,
-      description: `${unconfirmed ? "We couldn't confirm the save. It may still finish." : "It has changes that are not saved yet."}${about}`,
+      description: `${unconfirmed ? "We couldn't confirm the save. It may still finish." : "It has changes that are not saved yet."}${about}${names?.returning ? ` ${names.returning}` : ""}`,
       consequences: [{ tone: "lost", text: unconfirmed ? "If you leave now, you may lose changes." : "Changes not saved yet are lost if you leave now." }],
       signal,
       confirmLabel: unconfirmed ? "Leave anyway" : "Leave without saving",

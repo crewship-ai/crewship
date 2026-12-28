@@ -65,6 +65,8 @@ export const STATUS_INFO_ICON = Info
 export interface CraftHostState {
   /** The server confirmed read access and the editor opened. */
   ready: boolean
+  /** It is proven that this person may no longer read the document. */
+  accessRemoved?: boolean
   /** The save coordinator's phase: saving, saved, draft, uncertain… */
   phase?: string
   /** The last save the server acknowledged; set only after its reply. */
@@ -90,7 +92,11 @@ export interface CraftHostState {
 /** The editor's offline sentences (offlineFor in native-craft-editor-host), short enough for the header; the popover says the rest. */
 const OFFLINE_STATUS: Record<string, FrameStatus> = {
   "Offline · not saved yet": { key: "offline", label: "Offline · not saved yet", detail: "Your last changes are not saved anywhere yet. Keep this tab open.", warn: true },
+  "Offline · a copy is in this browser. Recent changes may be missing.": { key: "offline", label: "Offline · recent changes not kept yet", detail: "A copy is in this browser. Recent changes may be missing. Keep this tab open.", warn: true },
   "Offline · your changes are kept in this browser": { key: "offline", label: "Offline · kept in this browser", detail: "Your changes are kept in this browser, not on the server yet." },
+  "Offline. Typing is paused.": { key: "offline", label: "Offline. Typing is paused.", detail: "Nothing you type now gets into the document.", warn: true },
+  "Offline. Typing is paused. Your earlier changes are kept in this browser.": { key: "offline", label: "Offline. Typing is paused.", detail: "Nothing you type now gets into the document. Your earlier changes are kept in this browser.", warn: true },
+  "Reconnecting…": { key: "refreshing", label: "Reconnecting…", detail: "The connection is back. Crewship is checking your access." },
   "Offline · reconnecting when the network is back": { key: "offline", label: "Offline", detail: "Nothing is waiting to be saved. Crewship reconnects when the network is back." },
 }
 
@@ -107,6 +113,7 @@ export function craftFrameStatus(state: CraftHostState): FrameStatus | null {
 }
 
 function craftBaseStatus(state: CraftHostState): FrameStatus | null {
+  if (state.accessRemoved) return { key: "error", label: "Access removed", detail: "You can no longer read this document." }
   // The connection comes before everything else, and also while the editor is closed for it: only here is it said.
   if (state.offlineText) return OFFLINE_STATUS[state.offlineText] ?? { key: "offline", label: state.offlineText }
   if (state.resuming) return { key: "refreshing", label: "Reconnecting…", detail: "The connection is back. Your editing continues in a moment." }

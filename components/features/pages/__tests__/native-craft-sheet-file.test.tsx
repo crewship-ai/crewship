@@ -54,6 +54,7 @@ const {createGridcraftNativePort}=await vi.importActual<typeof import('@/lib/moo
 
 const workbook=new Uint8Array([0x50,0x4b,3,4,1,2,3])
 const vacant={can_edit:true,holder:null,mine:false,generation:null,can_write:false,acquired_at:null,expires_at:null,handoff_requested_by:[]}
+const owned={...vacant,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'1',can_write:true,acquired_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:00:00Z'}
 let refuseFile=false,refuse:Array<{code:string;count:number;part?:string;element?:string;check?:string}>|null,wires:NativeStructuredPort[],revision:string,sent:Array<Record<string,unknown>>,opened:{calculated:boolean;warnings:Array<{code:string;count:number}>},adapters:NativeEditorPort[],seen:GridcraftNativePortOptions[]
 // What the server says about the formula results; undefined: this server cannot say.
 let calculation:ReturnType<typeof vi.fn<NonNullable<NativeDocumentClient['calculation']>>>|undefined
@@ -249,6 +250,14 @@ describe('agent presence in a chat workbook',()=>{
   expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
   expect(presenceFrames().at(-1)).toMatchObject({actors:[]})
   expect(document.querySelector('iframe')).toBeNull()
+ })
+
+ it.each([['on its own',undefined],['beside its chat','chat-1']])('names the Sheet when reading it was taken away, %s',async(_where,chat)=>{
+  if(chat)realtimeCapabilities=true
+  await mount('xlsx',undefined,chat,chat&&'1')
+  await act(async()=>client.events.mock.calls[0][1]('session_retired',{delivery:'stopped',draft:'purge',reason:'read_revoked'}))
+  expect(screen.getByText('You no longer have access to this Sheet.').closest('[role="alert"]')).not.toBeNull()
+  expect(screen.queryByText(/latest changes/)).toBeNull();expect(document.querySelector('iframe')).toBeNull()
  })
 
  it('names the current Craft operation only on its own realtime Sheet',async()=>{
@@ -964,6 +973,61 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(outcome).toEqual({state:'left'})
   expect(sent).toContainEqual(expect.objectContaining({type:'gridcraft:save-ack',version:'4'}))
  })
+ it('a Sheet nobody shares takes no typing right after it agreed to leave, says so, and can be looked at again when it stays',async()=>{
+  leaveRef={current:null}
+  await mount()
+  client.leaseAction.mockImplementation(async(action:string)=>{const now=action==='acquire'?owned:vacant;client.lease.mockResolvedValue(now);return now})
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle()
+  const frame=document.querySelector('iframe')!;expect(frame.hasAttribute('inert')).toBe(false)
+  let outcome:NativeLeaveOutcome|undefined
+  void leaveRef.current!().then(result=>{outcome=result})
+  await settle(500)
+  expect(outcome).toEqual({state:'released'})
+  expect(frame.isConnected).toBe(true);expect(frame.hasAttribute('inert'),'another document may still hold the leaving').toBe(true)
+  const chat=vi.fn();document.addEventListener('keydown',chat)
+  try{frame.parentElement!.focus();fireEvent.keyDown(frame.parentElement!,{key:'x'})}finally{document.removeEventListener('keydown',chat)}
+  expect(chat).not.toHaveBeenCalled()
+  await settle(2_500)
+  expect(document.querySelector('iframe')!.hasAttribute('inert')).toBe(false)
+  expect(screen.getByText(/What you typed was not entered/)).toBeInTheDocument()
+  // Editing starts anew from here, as before.
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle()
+  expect(client.leaseAction.mock.calls.filter(c=>c[0]==='acquire')).toHaveLength(2)
+  expect(document.querySelector('iframe')!.hasAttribute('inert')).toBe(false)
+ })
+ it.each(['leaving','Stop editing'])('a Sheet on its own page says that typing is paused as soon as a save locks it (%s), and that a key was not entered',async how=>{
+  leaveRef={current:null}
+  await mount()
+  client.leaseAction.mockImplementation(async(action:string)=>{const now=action==='acquire'?owned:vacant;client.lease.mockResolvedValue(now);return now})
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle()
+  const {NativeSaveError}=await import('@/lib/mooring/single-editor-save')
+  let refuseSave!:()=>void;client.save.mockImplementation(()=>new Promise((_,reject)=>{refuseSave=()=>reject(new NativeSaveError('too_many_ranges'))}))
+  const PAUSED='Saving changes. Typing is paused.',frame=document.querySelector('iframe')!,at=frame.parentElement!
+  revision='2';act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+  expect(screen.queryByText(PAUSED)).toBeNull()
+  if(how==='leaving')act(()=>{void leaveRef!.current!()});else fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  for(let i=0;i<20&&!frame.hasAttribute('inert');i++)await settle(10)
+  expect(frame.hasAttribute('inert')).toBe(true);expect(screen.getByText(PAUSED)).toBeInTheDocument()
+  await settle(5_000);expect(screen.getByText(PAUSED)).toBeInTheDocument()
+  at.focus();fireEvent.keyDown(at,{key:'x'})
+  await act(async()=>refuseSave());await settle(500)
+  expect(screen.queryByText(PAUSED)).toBeNull();expect(screen.getByText(/What you typed was not entered/)).toBeInTheDocument()
+ })
+ it.each(['given back','not given back: the server failed'])('Stop editing goes on saying it after the save, until the edit access is %s',async how=>{
+  await mount()
+  client.save.mockImplementation(async(request:NativeSaveRequest)=>{const {bytes: _bytes,attemptId: _attempt,...scope}=request;return {...scope,version:'4',candidateHash:request.contentHash,durability:'node',phase:'committed',issuedBy:'crewship'}})
+  let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve})
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release'){await held;if(how!=='given back')throw Error('lease_transport')}const now=action==='acquire'?owned:vacant;client.lease.mockResolvedValue(now);return now})
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle()
+  const PAUSED='Saving changes. Typing is paused.',at=document.querySelector('iframe')!.parentElement!
+  revision='2';act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}));await settle(1_000)
+  expect(client.save).toHaveBeenCalledOnce();expect(client.leaseAction.mock.calls.at(-1)![0]).toBe('release')
+  expect(screen.getByText(PAUSED)).toBeInTheDocument()
+  at.focus();fireEvent.keyDown(at,{key:'x'})
+  await act(async()=>release());await settle(1_000)
+  expect(screen.queryByText(PAUSED)).toBeNull();expect(screen.getByText(/What you typed was not entered/)).toBeInTheDocument()
+ })
  it('closing a realtime Sheet whose change cannot be saved now stays open and says so, for the person to decide',async()=>{
   realtimeCapabilities=true
   leaveRef={current:null}
@@ -1199,7 +1263,6 @@ describe('workbook file helpers',()=>{
 })
 
 describe('saving a workbook file',()=>{
- const owned={...vacant,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'1',can_write:true,acquired_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:00:00Z'}
  it('suggests only supported browser languages for sorting',()=>{
   expect(['cs-CZ','sk-SK','en-GB','de-DE',''].map(browserSortLanguage)).toEqual(['cs','sk','en','',''])
  })
@@ -1775,9 +1838,9 @@ describe('saving a workbook file',()=>{
   })
  })
  it.each([
-  ['nobody knows what it lacks',{},/^Copy from \d{1,2}:\d{2}:\d{2}.* · version 3Some of your latest changes may be missing, also ones typed before that time\. The last word or value may be only partly there\.$/],
-  ['something was typed after it',{proven:false},/^Incomplete copy from \d{1,2}:\d{2}:\d{2}.* · version 3Some of your latest changes may be missing from this copy, also ones typed before that time\. The last word or value may be only partly there\.$/],
-  ['it held everything typed by then',{proven:true},/^Local draft from \d{1,2}:\d{2}:\d{2}.* · version 3Later typing may be missing\. The last word or value may be only partly there\.$/],
+  ['nobody knows what it lacks',{},/^Copy from \d{1,2}:\d{2}:\d{2}.* · version 3Some of your latest changes may be missing, also ones typed before that time\. The last word or value may be only partly there\. To restore this copy, stop editing first\.$/],
+  ['something was typed after it',{proven:false},/^Incomplete copy from \d{1,2}:\d{2}:\d{2}.* · version 3Some of your latest changes may be missing from this copy, also ones typed before that time\. The last word or value may be only partly there\. To restore this copy, stop editing first\.$/],
+  ['it held everything typed by then',{proven:true},/^Local draft from \d{1,2}:\d{2}:\d{2}.* · version 3Later typing may be missing\. The last word or value may be only partly there\. To restore this copy, stop editing first\.$/],
  ])('says when a copy was made and what is not in it before it is put back, when %s',async(_name,proof,text)=>{
   const draft={applicationId:'gridcraft',enginePin:'pin',baseVersion:'3',generation:'1',sessionId:'old',editorRevision:'doc:5',format:'xlsx' as const,bytes:new Uint8Array([0x50,0x4b,1])}
   mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([{draft,actions:['compare','copy'],savedAt:Date.now()-60_000,...proof}]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn(),eraseOwnRow:vi.fn()})
@@ -2047,7 +2110,6 @@ describe('a Sheet beside the chat, with one bar above the grid',()=>{
  const openMenu=async()=>{fireEvent.pointerDown(within(bar).getByRole('button',{name:'More for this Sheet'}),{button:0,ctrlKey:false});await settle(100)}
  const NOTE='Values saved in the file (not recalculated)'
  const SAVED_NOTE='The values are the ones saved in the file. They update once the Sheet is recalculated.'
- const owned={...vacant,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'1',can_write:true,acquired_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:00:00Z'}
  const change=async()=>{revision=String(Number(revision)+1);await act(async()=>{wires.at(-1)!.onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}})})}
  // The badge and "Free" crowded the bar until it covered Expand; the note lives in the menu.
  it('keeps who edits and a menu in the bar, the saved-values note in the menu, and no explaining sentences beside the grid',async()=>{

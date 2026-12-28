@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { claimKeyboard } from "@/components/ui/confirm-host"
 import { toast } from "@/lib/toast"
 import type { NativeCraftHostStatus, NativeLeave } from "./native-craft-editor-host"
 
@@ -18,6 +19,14 @@ export const NOTICE_MS = { changed: 150, unchanged: 1_000 }
 const NOTICE = { reading: "Checking for unsaved changes…", saving: "Saving your changes…" }
 /** Once the editor confirmed that nothing can be lost, it only gives its edit access back: no longer waited for. */
 export const KEPT_MS = 100
+/** Said wherever a document that is being left is still in sight, or something covers it, and takes no typing. */
+export const TYPING_PAUSED = "Saving changes. Typing is paused."
+/** Said from the moment a lost connection locks the document. It promises nothing about the access after the return. */
+export const OFFLINE_PAUSED = "Offline. Typing is paused."
+export const OFFLINE_PAUSED_KEPT = `${OFFLINE_PAUSED} Your earlier changes are kept in this browser.`
+export const RECONNECTING = "Reconnecting…"
+/** The state of a document that this person may no longer read, as every screen says it. */
+export const ACCESS_REMOVED = "Access removed"
 const STEP_MS = 20
 /** Longer than the question takes to fade out: until then it takes the focus back. */
 const KEEPS_MS = 500
@@ -111,42 +120,100 @@ export async function askEditorToLeave<T>(leave: (kept: () => void, staying: Abo
 }
 
 /** How long the editor may take to give the edit access back before the keyboard stays where it is. */
-export const BACK_TO_TYPING_MS = 3_000
-/** Where the keyboard is after it was put into the document. "locked": the document can't be typed in now, or isn't seen. */
-export type EditorFocus = "document" | "elsewhere" | "locked"
+export const BACK_TO_TYPING_MS = 25_000
+/** Where the keyboard is after it was put into the document. "locked": the document can't be typed in now, or isn't seen.
+ * "gone": nor will it be until the person asks for it again. */
+export type EditorFocus = "document" | "elsewhere" | "locked" | "gone"
 const NOT_YET = "You can’t type yet. Getting your edit access back…"
+
+/** Puts the keyboard into the document, and tells where it is then. */
+export type FocusEditor = (() => EditorFocus) & {
+  /** Whether a press that reached the page was on the document, which was locked or still under the closing question. */
+  meant?: (press: MouseEvent) => boolean
+  /** Whether this is the document itself or its place on the page. */
+  holds?: (at: Element) => boolean
+  /** Something was typed before the document took it: the editor says so. */
+  missed?: () => void
+}
+
+/** The same way back to the document, taken only while that is in sight: never into one that something covers. */
+export const whileInSight = (focusEditor: FocusEditor | undefined, inSight: () => boolean): FocusEditor | undefined =>
+  focusEditor && Object.assign(() => inSight() ? focusEditor() : "elsewhere" as const, {
+    meant: (press: MouseEvent) => inSight() && Boolean(focusEditor.meant?.(press)), holds: focusEditor.holds, missed: focusEditor.missed,
+  })
+
+/** A key that would have changed the document. */
+const types = (event: KeyboardEvent) => !event.ctrlKey && !event.metaKey && !event.altKey && (event.key.length === 1 || event.key === "Enter" || event.key === "Backspace" || event.key === "Delete")
+const QUESTION = "[role=alertdialog]"
 
 /**
  * The person chose to keep editing: once the document can be typed in, the next key belongs to it, not to the link or
  * button they were about to leave with. The question holds the focus until it is gone, and the editor may still be
  * getting its edit access back, so this goes on until the document has kept the keyboard for a moment. A wait is said.
- * Whatever the person presses or picks meanwhile comes first, and a page that was put away is left as it is: its
- * timers stop, and what the person returns to is not theirs to type in before the access is checked again.
+ * A press on the document meanwhile asks for the same. The question lies over it until it has faded out, so the press
+ * reaches only the page. What is typed until then is not entered later, and the person is told once.
+ * Whatever else has the keyboard meanwhile keeps it, however it got there: a button a screen reader went to, a menu,
+ * another question. The waiting ends there, and its keys are its own. A press elsewhere ends it too. A page that was put
+ * away is left as it is: its timers stop, and what the person returns to is not theirs to type in before the access is
+ * checked again.
  */
-export function keepTyping(focusEditor: (() => EditorFocus) | undefined): void {
+export function keepTyping(focusEditor: FocusEditor | undefined): void {
   if (!focusEditor) return
   // The clock, not a count of ticks: a paused page's ticks come late.
-  const began = performance.now()
-  let since: number | undefined, shown: string | number | undefined
-  const stop = () => {
-    clearInterval(timer)
-    if (shown !== undefined) toast.dismiss(shown)
-    document.removeEventListener("pointerdown", stop, true); document.removeEventListener("keydown", moves, true); document.removeEventListener("visibilitychange", away)
+  const began = performance.now(), release = claimKeyboard(), before = document.activeElement
+  /** The question that was just answered. It may be drawn as open for a moment yet, and be asked anew later. */
+  let asked = before?.closest<HTMLElement>(QUESTION) ?? null
+  /** What had the keyboard when the person chose to stay, until it is somewhere else. */
+  let from = before, own: Element | null = null
+  const closes = (question: HTMLElement) => {
+    const closed = question.dataset.state === "closed"
+    if (closed && question === asked) asked = null
+    return closed || question === asked
   }
-  const moves = (event: KeyboardEvent) => { if (event.key === "Tab" || event.key === "Enter" || event.key === "Escape") stop() }
+  /** Nothing of the page has the keyboard: only the document's own place, or the question that is fading out. */
+  const nobodys = (at: Element | null) => {
+    if (!at || at.matches("html, body") || focusEditor.holds?.(at)) return true
+    const question = at.closest<HTMLElement>(QUESTION)
+    return question !== null && closes(question)
+  }
+  let since: number | undefined, shown: string | number | undefined, lost = false
+  const stop = (giveBack = false) => {
+    clearInterval(timer); release(giveBack)
+    if (shown !== undefined) toast.dismiss(shown)
+    document.removeEventListener("pointerdown", pressed, true); window.removeEventListener("keydown", moves, true); document.removeEventListener("visibilitychange", away)
+    if (lost) focusEditor.missed?.()
+  }
+  const pressed = (event: MouseEvent) => { if (!focusEditor.meant?.(event)) stop() }
+  // Tab goes on from where the person was.
+  const moves = (event: KeyboardEvent) => {
+    // The editor itself took note of it.
+    if (event.defaultPrevented) return
+    if (event.target instanceof Element && !nobodys(event.target)) { stop(); return }
+    if (types(event)) {
+      // The key that answered the question, held down, is no typing.
+      if (!event.repeat) lost = true
+      event.preventDefault(); event.stopPropagation(); return
+    }
+    if (event.key === "Tab" || event.key === "Enter" || event.key === "Escape") stop(event.key === "Tab")
+  }
   const away = () => { if (document.visibilityState !== "visible") stop() }
   const attempt = () => {
     const now = performance.now()
     if (now - began >= BACK_TO_TYPING_MS || document.visibilityState !== "visible") { stop(); return }
+    const at = document.activeElement
+    if (at !== from) from = null
+    if (at !== from && at !== own && !nobodys(at)) { stop(); return }
     const focus = focusEditor()
+    if (focus === "gone") { stop(); return }
+    if (focus === "document") own = document.activeElement
     if (focus !== "locked" && shown !== undefined) { toast.dismiss(shown); shown = undefined }
     if (focus === "locked" && shown === undefined && now - began >= NOTICE_MS.changed) shown = toast.loading(NOT_YET)
     if (focus !== "document") since = undefined
     else if (now - (since ??= now) >= KEEPS_MS) stop()
   }
   const timer = setInterval(attempt, STEP_MS)
-  document.addEventListener("pointerdown", stop, true)
-  document.addEventListener("keydown", moves, true)
+  document.addEventListener("pointerdown", pressed, true)
+  window.addEventListener("keydown", moves, true)
   document.addEventListener("visibilitychange", away)
   attempt()
 }

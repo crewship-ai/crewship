@@ -453,16 +453,20 @@ bytes without touching the document; see
 ## When the connection drops or the browser crashes
 
 Before every save, and while you keep typing, the editor keeps a copy of your
-draft in this browser. A crash then takes at most the last few seconds of work,
-or about half a minute in a large Sheet. In a very large one it can be longer,
-because making the copy pauses the editor. That copy is never uploaded or restored by itself, because the server version may
-have moved on.
+draft in this browser. A crash then usually takes only the last few seconds of
+work, or about half a minute in a large Sheet. In a very large document on a
+slow computer it can take more, even everything typed without a pause, because
+making the copy pauses the editor. A short pause in your typing, or Ctrl+S
+(Cmd+S on a Mac), lets the editor catch up. That copy is never uploaded or
+restored by itself, because the server version may have moved on.
 
 **While the editor is open.** If the connection drops, the server restarts, or
 your lease ends, editing stops. The status chip or a message in the editor shows one of:
 
 | Text | Meaning |
 |---|---|
+| Offline · a copy is in this browser. Recent changes may be missing. | The connection is lost and the newest changes may not be in the copy yet. Pause for a moment and keep the tab open until it says that your changes are kept. |
+| Offline. Typing is paused. | The connection is lost and the document takes no typing. If it adds that your earlier changes are kept in this browser, they are. What you type now is not entered. If you try to type in the paused editor and stay in the document, you'll see a notice when the connection returns. |
 | Result not confirmed | The last save's result is unknown. Choose **Check the result** to ask the server. |
 | Read-only · local draft kept | This session cannot write; your draft is kept in this browser. The lease may still name you. |
 | The draft stays in this editor | The draft couldn't be captured safely; it stays in the open editor. Don't close the tab yet. |
@@ -484,11 +488,20 @@ your lease ends, editing stops. The status chip or a message in the editor shows
      time. Some of your latest changes may be missing from this copy, also ones
      typed before that time.
 2. When nobody else is editing, the banner may offer **Restore my changes**. It
-   opens the copy in the editor and saves it to the server at once. Check the
+   opens the copy in the editor and immediately tries to save it to the server. If the server
+   refused that work before, for example because it is too large, it may refuse it
+   again; the copy and **Compare** stay available. Check the
    last values you typed. The version before it stays in the version history.
-3. Choose **Compare** to see the server version and your draft side
-   by side. The header says whether they hold *identical data* or
-   *different data*.
+   In Word it works only while you are not editing. If you already chose
+   **Edit**, choose **Stop editing** first; the copy is then offered again. What
+   you typed meanwhile is saved as its own version, and you are asked before the
+   copy goes over it.
+3. Choose **Compare** to see what differs from the saved version. For a Word
+   document it lists the paragraphs that only one of the two has, in order; a
+   paragraph that moved is listed in both places. Formatting, pictures and shapes
+   are not compared. When a copy can't be compared, Compare says so and
+   **Keep a copy** still downloads it. For a Sheet, the header says whether both
+   hold *identical data* or *different data*.
 4. Choose **Keep a copy** to download the draft, then carry over what you need
    by hand. A Word draft downloads as `wordcraft-recovery.json`; a Sheet draft
    as a `-recovery.xlsx` or `.xlsm` workbook, or `gridcraft-recovery.json`.
@@ -499,6 +512,41 @@ someone else signs in in this browser, or when your read access ends; the
 editor then shows *Read access was removed*.
 The same browser-copy rules as for Docs apply; see
 [Document save state](/guides/document-drafts).
+
+## When the server can't store a save
+
+If a save doesn't get through because the server took too long, the Sheet
+engine is still busy or the server is short of space, an alert says so and adds
+*Crewship keeps trying.* Keep the editor open and go on working: the save is
+tried again after a few seconds, then less and less often, up to about once a
+minute. If the server is short of space, or the document is larger than 8 MiB,
+the first new try comes after a minute too. The alert goes away once your work is
+stored. These automatic tries pause while the browser is offline and go on when
+it is back.
+
+If a save was sent and its answer got lost, Crewship first asks the server
+whether it was stored. Nothing is sent a second time until the server answers
+that. If it doesn't, the editor says *Result not confirmed* and keeps asking.
+After many lost saves in a row the server may be unable to tell. Crewship then sends
+that same save again; the server stores it only once. If the server refuses it for
+a reason that doesn't pass by itself, such as a full version history, Crewship
+goes on asking about the first request but no longer sends the document again by
+itself. A notice says why:
+
+- **Version history is full**: once there is space, choose **Save again** or press
+  Ctrl+S. That sends the same save once more.
+- **The file is too large**, or **some content would be lost**: sending the same
+  save again doesn't help. Choose **Download my changes** and keep the editor open
+  until you have checked that file: it may be a JSON file, or lack the parts the
+  notice names. Then open the saved version again and add only what is missing:
+  the earlier save may have finished meanwhile.
+
+While the browser is offline, the document isn't sent either; only
+the question is still asked.
+
+To try at once, press Ctrl+S, or the button in the alert if it has one. If the document
+changed on the server meanwhile, nothing is overwritten: the editor stops and
+offers the newer version, as after any conflict.
 
 ## When the history is full
 

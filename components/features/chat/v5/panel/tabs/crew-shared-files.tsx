@@ -30,6 +30,7 @@ export interface CrewSharedFile {
 const OPEN_REFUSAL: Record<string, string> = {
   not_opened: "The person who shared this file has not opened it yet. You can download it meanwhile.",
   preparing: "This document is still being prepared. Try again in a moment.",
+  artifact_storage_busy: "Several documents are opening. Try again in a moment.",
   source_changed: "The stored file no longer matches what was shared.",
   unsupported: "This file can't be opened here yet. You can download it.",
   app_off: "The application for this file isn't turned on. You can download it.",

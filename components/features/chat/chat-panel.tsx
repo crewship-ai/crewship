@@ -102,7 +102,7 @@ import { ConversationSheetLinks } from "./artifact-context/sheet/conversation-sh
 import { conversationSheets, rememberConversationSheet } from "./artifact-context/sheet/conversation-sheets"
 import { conversationRefsKey, useConversationSheets } from "./artifact-context/sheet/use-conversation-sheets"
 import { useSheetAgentAccess } from "./artifact-context/sheet/use-sheet-agent-access"
-import { askEditorToLeave, keepTyping, saveUnknown } from "@/components/features/pages/ask-editor-to-leave"
+import { askEditorToLeave, keepTyping, saveUnknown, whileInSight } from "@/components/features/pages/ask-editor-to-leave"
 import type { NativeCraftHostStatus, NativeLeave } from "@/components/features/pages/native-craft-editor-host"
 import { SheetIntakeProvider, sheetReplacesAttachment, splitForSheets, withdrawSheetAttachment, type SheetOffer } from "./artifact-context/sheet/sheet-intake"
 import { SheetName } from "./artifact-context/sheet/sheet-name"
@@ -467,7 +467,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // One thing waits to open, over the Sheet or over the document on top: the last one opened.
   const dropSheetNext = useRef<() => void>(() => {})
   // Chat v5 · V15: a file the person sent, opened from its tile in the right panel's document host.
-  const { target: topDocument, opener: topOpener, bind: bindAttachment, show: showTopDocument, closed: topDocumentClosed, stayed: topDocumentStayed, clear: clearTopDocument, current: topIsCurrent, pageOf: topPageOf, opening: topOpening, opensNext: topOpensNext, leaving: topLeaving, cancelNext: cancelTopNext, replace: replaceTopWith } = useTopDocument(artifactScope, () => dropSheetNext.current())
+  const { target: topDocument, opener: topOpener, bind: bindAttachment, show: showTopDocument, closed: topDocumentClosed, stayed: topDocumentStayed, clear: clearTopDocument, current: topIsCurrent, pageOf: topPageOf, opening: topOpening, opensNext: topOpensNext, leaving: topLeaving, cancelNext: cancelTopNext, panelClosed: topPanelClosed, toSheet: topToSheet, dropNext: dropTopNext, replace: replaceTopWith } = useTopDocument(artifactScope, () => dropSheetNext.current())
   // The open document's own Close: it saves first, and stays with its reason when it can't.
   const requestTopClose = useRef<(() => void) | null>(null)
   const showStayed = () => { topDocumentStayed(); showDocumentPanel() }
@@ -1813,6 +1813,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const [unnamedSheet, setUnnamedSheet] = useState<string | null>(null)
   // Something else was opened over it meanwhile, or closed: that came last, and this Sheet stays under it.
   useLayoutEffect(() => { if (sheetSwitch.current && sheetSwitch.current.top !== v5AttachmentShown) dropSheetSwitch() }, [v5AttachmentShown, dropSheetSwitch])
+  const showSheetNow = useRef<() => void>(() => {})
+  const sheetInSight = useRef(false)
+  sheetInSight.current = sheetShown && panelVisible
   const openSheet = useCallback((pageId: string, byPerson = true, file?: SheetChatFile) => {
     if (!sheetSession) {
       if (!phoneSheetSession) return
@@ -1821,7 +1824,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       return
     }
     if (sheetOpening.current !== null && sheetClosing.current === sheetOpening.current) {
-      if (byPerson) { cancelTopNext(); queueSheet({ pageId, scope: artifactScope, file }) }
+      if (byPerson) { dropTopNext(); queueSheet({ pageId, scope: artifactScope, file }) }
       return
     }
     const reveal = () => {
@@ -1877,7 +1880,11 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         const leave = closes || await confirmLeaveUnsavedSheet("Sheet", saveUnknown(prepare, answer, sheetStatusNow.current), mine.dropped.signal, { leaves: sheetName.current, opens: mine.to.name ?? null })
         if (!current()) return "superseded" as const
         if (leave) mine.show()
-        else keepTyping(prepare?.focusEditor)
+        else {
+          // What was asked about may lie under another document.
+          showSheetNow.current()
+          keepTyping(whileInSight(prepare?.focusEditor, () => sheetInSight.current))
+        }
         return "close" as const
       })().finally(() => { if (sheetSwitch.current === mine) { sheetSwitch.current = null; setUnnamedSheet(null) } })
       return mine.end
@@ -1888,7 +1895,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     // asked here as well, one that was already closing answered too late, and the Sheet never opened.
     // Nor is the Sheet asked whether it may be left for itself.
     if (navigationAllowed(show, v5AttachmentShown && requestTopClose.current ? requestTopClose : null, sheetCurrent.current === pageId ? prepareSheetLeave : null)) show()
-  }, [design, sheetSession, phoneSheetSession, artifactScope, currentUserId, workspaceId, sessionId, panelKey, v5AttachmentShown, clearTopDocument, topIsCurrent, queueSheet, cancelTopNext, replaceTopWith, dropSheetSwitch])
+  }, [design, sheetSession, phoneSheetSession, artifactScope, currentUserId, workspaceId, sessionId, panelKey, v5AttachmentShown, clearTopDocument, topIsCurrent, queueSheet, dropTopNext, replaceTopWith, dropSheetSwitch])
   const openSheetNow = useRef(openSheet)
   openSheetNow.current = openSheet
   // What waits does not open a panel that the person closed meanwhile.
@@ -1902,13 +1909,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   useEffect(() => {
     if (design !== "v5") return
     if (drawerOpen) { setUncovered(null); return }
-    dropSheetSwitch(); queueSheet(null); cancelTopNext()
+    dropSheetSwitch(); queueSheet(null); topPanelClosed()
     if (!topWaits.current) return
     // The file goes at once: left there it covers the Sheet under it, and found later it would ask about that Sheet.
     // What was under it comes back in sight, in a panel that stays closed.
     setUncovered(underTop.current)
     closeTopNow.current()
-  }, [design, drawerOpen, dropSheetSwitch, queueSheet, cancelTopNext])
+  }, [design, drawerOpen, dropSheetSwitch, queueSheet, topPanelClosed])
   const sheetPanelClosing = (closing: boolean) => {
     if (closing) { sheetClosing.current = sheetTarget?.opening ?? null; return }
     // The person stayed: this Sheet stays, and nothing opens in its place when it closes later.
@@ -1935,9 +1942,10 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       setSheet(now => now && !now.shown ? { ...now, shown: true } : now)
       showDocumentPanel()
     }
-    if (v5AttachmentShown && requestTopClose.current) replaceTopWith(reveal, requestTopClose.current)
+    if (v5AttachmentShown && requestTopClose.current) replaceTopWith(reveal, requestTopClose.current, true, true)
     else reveal()
   }
+  showSheetNow.current = showSheetAgain
   const sendAgain = (() => {
     if (!canChat || isStreaming || !notRunId) return undefined
     const turnId = `notrun-${notRunId}`
@@ -2562,7 +2570,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
 
   // Chat v5 (P4): one panel for the tabs and the opened document. The same viewers as today, hosted by V5RightPanel,
   // which keeps them mounted while hidden (P14) and returns focus to the opener without moving the thread (P15).
-  const v5SheetPanel = design === "v5" && sheetTarget && workspaceId ? <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}:${sheetTarget.opening}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown || !panelVisible} drawn onStayed={showSheetAgain} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} nameRef={sheetName} coveredBy={v5AttachmentShown?.name} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)} chatFile={sheetTarget.file} agentName={chatAgent?.name || agentName || undefined} agentRunning={isStreaming && sheetRunPage === sheetTarget.pageId}
+  const v5SheetPanel = design === "v5" && sheetTarget && workspaceId ? <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}:${sheetTarget.opening}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown || !panelVisible} drawn onReveal={showDocumentPanel} onStayed={showSheetAgain} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} nameRef={sheetName} coveredBy={v5AttachmentShown?.name} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)} chatFile={sheetTarget.file} agentName={chatAgent?.name || agentName || undefined} agentRunning={isStreaming && sheetRunPage === sheetTarget.pageId}
     expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClose={() => {
       if (panelKey) useV5PanelMemory.getState().close(panelKey, sheetTarget.pageId)
       if (sheetOpening.current === sheetTarget.opening) offer.forget()
@@ -2632,8 +2640,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       : sheetShown && sheetTarget ? { kind: "sheet", pageId: sheetTarget.pageId } : undefined,
     content: <>
       {/* V15: the attachment lies on top; the viewers under it stay mounted in place (P14). */}
-      {v5AttachmentShown && <DocumentCloser.Provider value={requestTopClose}><V5TopDocument target={v5AttachmentShown} workspaceId={workspaceId} agentId={agentId} requestCloseRef={requestTopClose} waitingRef={topWaits} unseen={!panelVisible} onClose={closeTopDocument} onHandedOver={topDocumentClosed} onStayed={showStayed}
-        opening={topOpening} onLeaving={topLeaving} opensNext={topOpensNext} onCancelNext={cancelTopNext}
+      {v5AttachmentShown && <DocumentCloser.Provider value={requestTopClose}><V5TopDocument target={v5AttachmentShown} workspaceId={workspaceId} agentId={agentId} requestCloseRef={requestTopClose} waitingRef={topWaits} unseen={!panelVisible} onReveal={() => { if (topIsCurrent()) showDocumentPanel() }} onClose={closeTopDocument} onHandedOver={topDocumentClosed} onStayed={showStayed}
+        opening={topOpening} onLeaving={topLeaving} opensNext={topOpensNext} onCancelNext={cancelTopNext} toSheet={topToSheet}
         expanded={topExpanded} onExpandedChange={setTopExpanded} /></DocumentCloser.Provider>}
       <div className={v5AttachmentShown || sheetShown || !(viewerOpen || artifactOpen) ? "hidden" : "flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1"}>
         {sheetShown || !viewerOpen ? null : viewerPanel}

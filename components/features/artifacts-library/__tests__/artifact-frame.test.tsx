@@ -256,7 +256,10 @@ describe("craftFrameStatus", () => {
   const base: CraftHostState = { ready: true, dirty: false, canEdit: true, editing: true, holder: null, holderIsMe: true, openProposals: 0, recoveredDrafts: 0 }
   it.each<[string, Partial<CraftHostState>, string | null]>([
     ["nothing before the editor opens", { ready: false }, null],
+    ["offline with only an older copy in this browser", { ready: true, dirty: true, offlineText: "Offline · a copy is in this browser. Recent changes may be missing." }, "offline"],
     ["offline before a kept draft, also once the session ended", { ready: false, recoveredDrafts: 1, offlineText: "Offline · your changes are kept in this browser" }, "offline"],
+    ["typing paused by a lost connection, with work kept", { ready: false, dirty: true, offlineText: "Offline. Typing is paused. Your earlier changes are kept in this browser." }, "offline"],
+    ["the way back after it", { ready: false, dirty: true, offlineText: "Reconnecting…" }, "refreshing"],
     ["editing being taken again", { ready: false, editing: false, resuming: true }, "refreshing"],
     ["Saving… while the save is in flight", { phase: "saving", dirty: true }, "saving"],
     ["never Saved before the server acknowledged a version", { phase: "saved", savedVersion: undefined, dirty: true }, "unconfirmed"],
@@ -291,6 +294,8 @@ describe("craftFrameStatus", () => {
   })
   it("calls work typed beside a recovered draft unsaved", () => {
     expect(craftFrameStatus({ ...base, recoveredDrafts: 1, dirty: true })?.label).toBe("Unsaved changes")
+    // Before the connection, which is closed as well then.
+    expect(craftFrameStatus({ ...base, ready: false, offlineText: "Not connected", accessRemoved: true })).toMatchObject({ key: "error", label: "Access removed" })
   })
   it("follows the person's work while a proposal arrives, and shows the proposal once the work is saved", () => {
     const chip = (over: Partial<CraftHostState>) => { const status = craftFrameStatus({ ...base, ...over })!; return statusInfo(status).label }
