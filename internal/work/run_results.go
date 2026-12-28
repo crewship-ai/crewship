@@ -89,6 +89,12 @@ func (s *Store) RunProjection(ctx context.Context, runID string) (p RunProjectio
 	if p.Status == "CANCELLED" {
 		p.Result.ExitCode = nil
 		p.Result.ErrorMessage = &reason
+		if reason == ReasonStoppedUnclear {
+			if p.Result.Metadata == nil {
+				p.Result.Metadata = map[string]any{}
+			}
+			p.Result.Metadata["command_may_finish"] = true
+		}
 	}
 	return p, true, nil
 }

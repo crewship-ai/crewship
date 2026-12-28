@@ -25,6 +25,9 @@ const (
 	// AgentStopStopped: at least one invocation existed and its absence is
 	// now confirmed.
 	AgentStopStopped AgentStopOutcome = "stopped"
+	// AgentStopCommandMayFinish: so it is, but a command it had started could
+	// not be ended and may still finish.
+	AgentStopCommandMayFinish AgentStopOutcome = "stopped_command_may_finish"
 	// AgentStopAlreadyStopped: nothing was running, positively established
 	// (see StopAgentOutcome); the stop is idempotent.
 	AgentStopAlreadyStopped AgentStopOutcome = "already_stopped"
@@ -53,6 +56,10 @@ var (
 const (
 	AgentStopCodeNotConfirmed       = "stop_not_confirmed"
 	AgentStopCodeRuntimeUnavailable = "runtime_unavailable"
+	// The agent goes on working: the container's rules refused the signal, or
+	// no way to end this agent on this runtime is verified.
+	AgentStopCodeRefused     = "stop_refused"
+	AgentStopCodeUnsupported = "stop_unsupported"
 )
 
 // terminalRunStatus lists the agent_runs statuses that name a finished run.
@@ -87,12 +94,16 @@ type agentRunControl struct {
 	location          RunLocation
 	cancel            context.CancelFunc
 	stopped, creating bool
+	handedOver        bool          // cancelled to end its own run through the runtime
+	gone              chan struct{} // closed once a stop has proven the end of the process
+	goneOnce          sync.Once
 	done              chan struct{}
 }
 
 func (o *Orchestrator) trackAgentRun(ctx context.Context, req *AgentRunRequest) (context.Context, func(), error) {
+	caller := ctx
 	ctx, cancel := context.WithCancel(ctx)
-	c := &agentRunControl{agentID: req.AgentID, workspaceID: req.WorkspaceID, crewID: req.CrewID, location: RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: o.managedLaunchCrews[req.CrewID]}, cancel: cancel, done: make(chan struct{})}
+	c := &agentRunControl{agentID: req.AgentID, workspaceID: req.WorkspaceID, crewID: req.CrewID, location: RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: o.managedLaunchCrews[req.CrewID]}, cancel: cancel, gone: make(chan struct{}), done: make(chan struct{})}
 	o.runRecoveryMu.Lock()
 	if req.DurableOutputDir != "" || req.HostOutputDir != "" {
 		raw, err := o.state.Get(ctx, "agent_runs", req.RunID)
@@ -111,6 +122,7 @@ func (o *Orchestrator) trackAgentRun(ctx context.Context, req *AgentRunRequest) 
 		cancel()
 		return ctx, nil, fmt.Errorf("%w: %s", ErrRunAlreadyOwned, req.RunID)
 	}
+	forgetCaller := o.noteStopRequest(caller, req.RunID)
 	prior := req.ExecGate
 	live := o.agentLiveness()
 	agentID := req.AgentID
@@ -143,7 +155,14 @@ func (o *Orchestrator) trackAgentRun(ctx context.Context, req *AgentRunRequest) 
 	}
 
 	return ctx, func() {
+		forgetCaller()
 		cancel()
+		c.mu.Lock()
+		neverCreated := c.stopped && !c.creating
+		c.mu.Unlock()
+		if neverCreated {
+			o.noteRunGone(req.RunID)
+		}
 		close(c.done)
 		o.runRecoveryMu.Lock()
 		o.agentRuns.CompareAndDelete(req.RunID, c)
@@ -189,6 +208,17 @@ func (o *Orchestrator) StopAgentOutcome(ctx context.Context, agentID string) (Ag
 		creating[i] = c.creating
 		c.mu.Unlock()
 	}
+	// The request is durable before anything ends because of it.
+	var recorded sync.WaitGroup
+	for i, c := range runs {
+		recorded.Go(func() {
+			if creating[i] {
+				o.recordStopRequest(c.location.RunID, "agent_stop")
+			}
+			o.stopRequests.request(c.location.RunID)
+		})
+	}
+	recorded.Wait()
 	for i, c := range runs {
 		if !creating[i] {
 			c.cancel()
@@ -261,6 +291,10 @@ func (o *Orchestrator) StopAgentOutcome(ctx context.Context, agentID string) (Ag
 		c.stopped = true
 		creating := c.creating
 		c.mu.Unlock()
+		if creating {
+			o.recordStopRequest(c.location.RunID, "agent_stop")
+		}
+		o.stopRequests.request(c.location.RunID)
 		if !creating {
 			c.cancel()
 		}
@@ -296,6 +330,18 @@ func (o *Orchestrator) StopAgentOutcome(ctx context.Context, agentID string) (Ag
 	if len(runs) == 0 && len(lateOwners) == 0 && len(recovered) == 0 {
 		return AgentStopAlreadyStopped, nil
 	}
+	deadline := routineDeadline(ctx)
+	for _, c := range append(runs, lateOwners...) {
+		o.awaitStoppedRoutinesUntil(c.location.RunID, deadline)
+		if o.StopLeftCommands(c.location.RunID) {
+			return AgentStopCommandMayFinish, nil
+		}
+	}
+	for _, state := range recovered {
+		if o.StopLeftCommands(state.ID) {
+			return AgentStopCommandMayFinish, nil
+		}
+	}
 	return AgentStopStopped, nil
 }
 
@@ -319,45 +365,63 @@ func classifyStopRefusal(errs []error) error {
 // Signal only that exact location, and persist cancellation only after the
 // provider confirms absence. Missing legacy identities remain unconfirmed.
 func (o *Orchestrator) stopRecoveredAgentRun(ctx context.Context, state RunState) error {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	location := RunLocation{ContainerID: state.ContainerID, AgentSlug: state.AgentSlug, RunID: state.ID, Managed: state.ManagedLaunch != nil}
-	for {
-		stopped, err := o.StopRunAt(ctx, location)
-		if err != nil {
-			return err
-		}
-		if stopped {
-			return o.persistStoppedRun(ctx, state)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("stop recovered run %s not confirmed: %w", state.ID, ctx.Err())
-		case <-ticker.C:
-		}
+	err := o.stopRecoveredRun(ctx, state, "agent_stop")
+	if errors.Is(err, ErrRunEndedUnstopped) {
+		return nil // not running either way; its record says that no stop ended it
 	}
+	return err
 }
 
 func (o *Orchestrator) stopAgentInvocation(ctx context.Context, c *agentRunControl, creating bool) error {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	var last error
+	handedOver := false
 	for {
-		if !creating {
+		done := false
+		select {
+		case <-c.done:
+			done = true
+		default:
+		}
+		if !creating && done {
+			return nil
+		}
+		select {
+		case <-c.gone:
+			// The agent has ended. What is left is bookkeeping and routines it
+			// had started, and those must not turn this into a failure.
+			wait := time.NewTimer(time.Until(routineDeadline(ctx)))
+			defer wait.Stop()
 			select {
 			case <-c.done:
-				return nil
-			default:
+			case <-wait.C:
 			}
-		} else {
+			return nil
+		default:
+		}
+		// While the invocation ends its own run through the runtime, nothing
+		// else gets into the container.
+		if creating && (!handedOver || done) {
 			stopped, err := o.StopRunAt(ctx, c.location)
 			last = err
-			if err == nil && stopped {
-				select {
-				case <-c.done:
-					return nil
-				default:
+			if err == nil && stopped && done {
+				return nil
+			}
+			if errors.Is(err, ErrStopRefused) {
+				if done {
+					if o.RunStopState(c.location.RunID) == StopStateUnsupported {
+						err = errors.Join(ErrStopUnsupported, err)
+					}
+					return err
 				}
+				// Only the invocation knows its exec. Cancelled, it takes the
+				// same way as the stop of a chat.
+				handedOver = true
+				c.handOver()
+				// That refusal is history now: the runtime may be ending the
+				// agent this moment, so nobody can say that it goes on.
+				last = nil
 			}
 		}
 		select {
@@ -365,6 +429,35 @@ func (o *Orchestrator) stopAgentInvocation(ctx context.Context, c *agentRunContr
 			return fmt.Errorf("stop run %s not confirmed: %w", c.location.RunID, errors.Join(ctx.Err(), last))
 		case <-tick.C:
 		}
+	}
+}
+
+// handOver lets the invocation end its own run through the runtime. Only it
+// knows the exec, and until it returns nothing else gets into the container.
+func (c *agentRunControl) handOver() {
+	c.mu.Lock()
+	c.handedOver = true
+	c.mu.Unlock()
+	c.cancel()
+}
+
+// RunProvenGone reports that the run's process has provably ended, or that it
+// never had one.
+func (o *Orchestrator) RunProvenGone(runID string) bool {
+	o.stopRequests.mu.Lock()
+	defer o.stopRequests.mu.Unlock()
+	r := o.stopRequests.runs[runID]
+	return r != nil && r.gone
+}
+
+// noteRunGone tells a waiting agent stop that the process is proven gone.
+func (o *Orchestrator) noteRunGone(runID string) {
+	o.stopRequests.mu.Lock()
+	o.stopRequests.entry(runID).gone = true
+	o.stopRequests.mu.Unlock()
+	if v, ok := o.agentRuns.Load(runID); ok {
+		c := v.(*agentRunControl)
+		c.goneOnce.Do(func() { close(c.gone) })
 	}
 }
 
@@ -400,6 +493,7 @@ func (o *Orchestrator) persistStoppedRunWithOrigin(ctx context.Context, state Ru
 		if _, owned := o.agentRuns.Load(state.ID); !owned {
 			current.StopJournalPending = true
 			current.StopOrigin = origin
+			current.CommandMayFinish = o.StopLeftCommands(state.ID)
 		}
 		current.Status, current.LastActivity = "cancelled", time.Now()
 		return json.Marshal(current)

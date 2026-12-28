@@ -95,8 +95,9 @@ func TestInboxTextOfARunFollowsItsReaders(t *testing.T) {
 		}
 	}
 
-	h := NewInboxHandler(db, newTestLogger(), nil)
-	chain := NewChainHandler(db, newTestLogger())
+	read := readerDB(t, db)
+	h := NewInboxHandler(read, newTestLogger(), nil)
+	chain := NewChainHandler(read, newTestLogger())
 	roles := map[string]string{"author": "MEMBER", "ra-participant": "MEMBER", "ra-owner": "OWNER", "ra-admin": "ADMIN", "ra-manager": "MANAGER", "ra-member": "MEMBER", "ra-viewer": "VIEWER", "ra-guest": "MEMBER"}
 	get := func(f http.HandlerFunc, who, path, id string) string {
 		t.Helper()

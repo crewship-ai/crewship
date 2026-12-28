@@ -98,3 +98,34 @@ func (c *Client) writeRunState(channel string, payload any) {
 	}
 	c.safeSend(data)
 }
+
+// PublishRunState tells everybody who has the chat open its current state.
+func (h *Hub) PublishRunState(chatID string) { h.publishRunState(chatID, nil) }
+
+func (h *Hub) publishRunState(chatID string, origin *Client) {
+	provider := h.runStateProvider()
+	if provider == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), runStateTimeout)
+		defer cancel()
+		payload, err := provider.ChatRunState(ctx, chatID, false)
+		if err != nil {
+			h.logger.Warn("chat run state unavailable after a stop", "chat_id", chatID, "error", err)
+			return
+		}
+		if h.SessionRunActive(chatID) {
+			return // the next run has begun and speaks for itself
+		}
+		channel := "session:" + chatID
+		data, err := json.Marshal(ServerMessage{Type: "run_state", Channel: channel, Payload: payload})
+		if err != nil {
+			return
+		}
+		if origin != nil {
+			origin.safeSend(data)
+		}
+		h.dispatch(channel, data, func(c *Client) bool { return c != origin })
+	}()
+}

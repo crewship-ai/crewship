@@ -21,6 +21,9 @@ func TestAgentStop_OutcomeAndRefusalCodes(t *testing.T) {
 	}{
 		{"stopped", 200, `{"agent_id":"agent-pxc","status":"stopped","outcome":"stopped"}`, 200, "stopped", "", "STOPPED"},
 		{"already stopped", 200, `{"agent_id":"agent-pxc","status":"stopped","outcome":"already_stopped"}`, 200, "already_stopped", "", "STOPPED"},
+		{"command may finish", 200, `{"agent_id":"agent-pxc","status":"stopped","outcome":"stopped_command_may_finish"}`, 200, "stopped_command_may_finish", "", "STOPPED"},
+		{"refused", 503, `{"error":"runtime stop refused","code":"stop_refused"}`, 502, "", "stop_refused", ""},
+		{"unsupported", 503, `{"error":"runtime stop refused","code":"stop_unsupported"}`, 502, "", "stop_unsupported", ""},
 		{"daemon without outcome", 200, `{"agent_id":"agent-pxc","status":"stopped"}`, 200, "stopped", "", "STOPPED"},
 		{"unknown outcome", 200, `{"agent_id":"agent-pxc","status":"stopped","outcome":"maybe"}`, 502, "", "stop_not_confirmed", ""},
 		{"live unowned", 503, `{"error":"runtime stop not confirmed","code":"stop_not_confirmed"}`, 502, "", "stop_not_confirmed", ""},

@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"log/slog"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -126,12 +125,7 @@ func TestComposioUpgrade_RunsUseOnlyTheWorkspacesOwnKey(t *testing.T) {
 func rc5ComposioDB(t *testing.T) (*sql.DB, *slog.Logger, func(string) string) {
 	armTestEncryptionKey(t)
 	t.Setenv("COMPOSIO_API_KEY", "")
-	opened, err := database.Open("file:" + filepath.Join(t.TempDir(), "rc5.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = opened.Close() })
-	db, quiet := opened.DB, slog.New(slog.DiscardHandler)
+	db, quiet := openUpgradeCopy(t, upgradeImage).DB, slog.New(slog.DiscardHandler)
 	if err := database.MigrateBefore(t.Context(), db, quiet, "composio_own_keys"); err != nil {
 		t.Fatal(err)
 	}

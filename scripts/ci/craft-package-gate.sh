@@ -81,7 +81,8 @@ cleanup() {
       | {craft_initialize_failed: true, store: (.step == "store"),
          validation: ($known | index("validation") != null),
          invalid: ($known | index("invalid") != null),
-         deadline: ($known | index("deadline") != null)}
+         deadline: ($known | index("deadline") != null),
+         preparing: ($known | index("preparing") != null)}
     ' "$state/server.log" 2>/dev/null | tail -5 >&2 || true
   fi
   cp "$state/server.log" "$output/server.log" 2>/dev/null || true

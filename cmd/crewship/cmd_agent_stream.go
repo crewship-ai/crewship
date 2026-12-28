@@ -130,6 +130,9 @@ func collectAgentStreamWithProgress(src chatEventSource, timeout time.Duration, 
 					res.Cancelled = cancelled
 					if !cancelled {
 						res.StreamErr = "stop was not confirmed: server found no cancelled run"
+						if why := stopReasonText[cancellationReason(r.msg)]; why != "" {
+							res.StreamErr = "stop was not confirmed: " + why
+						}
 					}
 					res.Text = string(fullText)
 					return res

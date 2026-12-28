@@ -145,13 +145,17 @@ func (c *stopWhileInspectingContainer) ExecInspect(ctx context.Context, id strin
 }
 
 func TestRunAgentStopWhileWaitingForDetachedExecConfirmsCancellation(t *testing.T) {
+	t.Run("memory", func(t *testing.T) { stopDuringTerminalInspect(t, newMemState()) })
+	t.Run("bbolt", func(t *testing.T) { stopDuringTerminalInspect(t, openRunState(t, t.TempDir()+"/state.db")) })
+}
+
+func stopDuringTerminalInspect(t *testing.T, state provider.StateProvider) {
 	ctx, stop := context.WithCancelCause(t.Context())
 	defer stop(nil)
 	c := &stopWhileInspectingContainer{
 		covContainer: covNewRunContainer(covRunOpts{stream: "{}\n", tmuxStopOut: "ABSENT"}),
 		stop:         stop,
 	}
-	state := newMemState()
 	o := New(c, state, covQuietLogger())
 	req := covRunReq()
 	req.RunID = "stop-during-terminal-inspect"
@@ -161,7 +165,7 @@ func TestRunAgentStopWhileWaitingForDetachedExecConfirmsCancellation(t *testing.
 	if err := o.RunAgent(ctx, req, nil); !errors.Is(err, ErrExecutionStopConfirmed) {
 		t.Fatalf("Stop after the stream ended was not confirmed: %v", err)
 	}
-	if got := covRunStatus(t, state, req.RunID); got != "cancelled" {
+	if got := storedRun(t, state, req.RunID).Status; got != "cancelled" {
 		t.Fatalf("run status = %s, want cancelled", got)
 	}
 	if len(observed) != 1 || observed[0] != 143 {
@@ -169,6 +173,9 @@ func TestRunAgentStopWhileWaitingForDetachedExecConfirmsCancellation(t *testing.
 	}
 	if len(o.runSem) != 0 {
 		t.Fatal("confirmed stop retained capacity")
+	}
+	if stored, err := o.StopRecorded(t.Context(), req.RunID); err != nil || !stored {
+		t.Fatalf("the end of the run overwrote the stop: %v %v", stored, err)
 	}
 }
 

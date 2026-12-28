@@ -27,6 +27,31 @@ export interface ChatRunState {
   interruptCause?: string
   /** When the run was cut off, when the server says (ISO 8601). */
   interruptedAt?: string
+  /** The server lost track of this run; it still holds the chat. */
+  held?: boolean
+  /** What became of a stop that did not simply end the run. */
+  stopState?: ChatStopState
+}
+
+/**
+ * - `refused`: the stop did not reach the agent, which goes on working.
+ * - `unsupported`: the same, because stopping this agent is not verified with the server's container runtime.
+ * - `unconfirmed`: nobody can say whether the agent still works.
+ * - `command_may_finish`: the agent has stopped, a command it had started may still finish.
+ */
+export type ChatStopState = "refused" | "unsupported" | "unconfirmed" | "command_may_finish"
+
+const STOP_STATES: ReadonlySet<unknown> = new Set<ChatStopState>(["refused", "unsupported", "unconfirmed", "command_may_finish"])
+
+/** The stop state a `cancel_result` reason stands for. */
+export function stopStateOfReason(reason: unknown): ChatStopState | undefined {
+  switch (reason) {
+    case "stop_refused": return "refused"
+    case "stop_unsupported": return "unsupported"
+    case "stop_unconfirmed": return "unconfirmed"
+    case "command_may_finish": return "command_may_finish"
+    default: return undefined
+  }
 }
 
 /** Stable code of a history read that failed on the server (never an empty chat). */
@@ -50,6 +75,8 @@ export function parseChatRunState(raw: unknown): ChatRunState | null {
     lastMessageId: typeof value.last_message_id === "string" && value.last_message_id ? value.last_message_id : undefined,
     partialSaved: value.partial_saved === true,
     ...(typeof value.interrupt_cause === "string" && value.interrupt_cause ? { interruptCause: value.interrupt_cause } : {}),
+    ...(value.held_reason === "needs_reconciliation" ? { held: true } : {}),
+    ...(STOP_STATES.has(value.stop_state) ? { stopState: value.stop_state as ChatStopState } : {}),
     ...(typeof value.interrupted_at === "string" && !Number.isNaN(Date.parse(value.interrupted_at)) ? { interruptedAt: value.interrupted_at } : {}),
   }
 }

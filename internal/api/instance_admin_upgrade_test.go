@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,11 +21,7 @@ import (
 // upgrade suspends: both are in a second workspace too, with no record of how.
 func upgradedWith(t *testing.T, seed string) *sql.DB {
 	t.Helper()
-	db, err := database.Open("file:" + filepath.Join(t.TempDir(), "crewship.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := openUpgradeCopy(t, upgradeImage)
 	quiet := slog.New(slog.DiscardHandler)
 	if err := database.MigrateBefore(t.Context(), db.DB, quiet, "setup_link_accounts"); err != nil {
 		t.Fatal(err)

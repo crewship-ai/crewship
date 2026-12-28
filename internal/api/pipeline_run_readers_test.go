@@ -15,9 +15,10 @@ import (
 // its inputs, outputs or errors has to agree.
 func TestRoutineRunReaders(t *testing.T) {
 	m := newJournalReaders(t)
-	h := NewPipelineHandler(m.h.db, newTestLogger(), &stubRunner{output: "unused"}, nil)
-	h.SetRunStore(pipeline.NewRunStore(m.h.db))
-	proxy := &ProxyHandler{db: m.h.db, logger: newTestLogger()}
+	reader := m.auditedReader()
+	h := NewPipelineHandler(reader.h.db, newTestLogger(), &stubRunner{output: "unused"}, nil)
+	h.SetRunStore(pipeline.NewRunStore(reader.h.db))
+	proxy := &ProxyHandler{db: reader.h.db, logger: newTestLogger()}
 
 	managers := []string{"admin", "manager", "test-user-id"}
 	author := append([]string{"author"}, managers...)
@@ -61,7 +62,7 @@ func TestRoutineRunReaders(t *testing.T) {
 	}
 	lists := []place{
 		{"runs", "/?limit=200", h.ListWorkspaceRuns}, {"records", "/?limit=200", h.ListRunRecords}, {"entries", "/?limit=500&include_steps=1", h.ListRuns},
-		{"errors", "/?limit=200", h.ListErrorGroups}, {"waiting", "/", h.ListPendingWaitpoints}, {"journal", "/api/v1/journal?limit=500", m.h.List},
+		{"errors", "/?limit=200", h.ListErrorGroups}, {"waiting", "/", h.ListPendingWaitpoints}, {"journal", "/api/v1/journal?limit=500", reader.h.List},
 	}
 	details := []place{
 		{"detail", "/", h.GetRun}, {"logs", "/", h.RunLogs}, {"executions", "/", h.RunExecutions}, {"output", "/?execution_id=ex-", h.RunExecutions},

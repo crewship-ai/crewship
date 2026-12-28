@@ -32,6 +32,11 @@ func (r *Router) craftEditorState(ctx context.Context, apps *craftAppsGate, app 
 	}
 	r.craftComponentsMu.Lock()
 	defer r.craftComponentsMu.Unlock()
+	if app == craftapps.Word && r.craftNativeHTTPConfig.Components[app].Available &&
+		r.craftNativeHTTPConfig.InstallEarlierWord != nil && r.craftEarlierWordFailed[pin] == "" {
+		// Word itself runs: the version this document needs is being added.
+		return craftEditorPreparing
+	}
 	if r.craftInstallFailed[app] {
 		return craftEditorFailed
 	}

@@ -97,14 +97,14 @@ describe("IssueSessionCard", () => {
     expect(w.run).toHaveBeenCalledWith("start")
   })
 
-  it("Stop asks how: after this step, or now", () => {
+  it("Stop offers two choices and promises only what they do", () => {
     const w = work()
     render(<IssueSessionCard issue={{ ...base, ...agent, status: "IN_PROGRESS" } as Mission} state="active" work={w} can={all} />)
     fireEvent.click(screen.getByRole("button", { name: "Stop" }))
-    fireEvent.click(screen.getByRole("button", { name: /Stop after this step/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Stop Asks the running agent to end; no further step starts" }))
     expect(w.run).toHaveBeenCalledWith("stop")
     fireEvent.click(screen.getByRole("button", { name: "Stop" }))
-    fireEvent.click(screen.getByRole("button", { name: /Stop now/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Stop now Same as Stop, and also tries to end a run started by an older Crewship version" }))
     expect(w.run).toHaveBeenCalledWith("stop_now")
   })
 

@@ -173,11 +173,7 @@ func (e *Executor) runWaitStep(ctx context.Context, step Step, parentRender Rend
 		// waitpoint whose run is gone resolves nothing). Detached context —
 		// ctx is already cancelled, so a store call keyed on it would fail.
 		if ctx.Err() != nil {
-			if wc, ok := e.waitpoints.(WaitpointCanceller); ok {
-				cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_, _ = wc.CancelWaitpointsForRun(cctx, runID)
-				cancel()
-			}
+			e.cancelRunWaitpoints(ctx, runID)
 			return "", 0, time.Since(stepStart).Milliseconds(), ctx.Err()
 		}
 		if err != nil {

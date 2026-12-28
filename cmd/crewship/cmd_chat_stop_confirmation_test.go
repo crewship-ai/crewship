@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +28,16 @@ func TestCancellationResultRequiresExactPrivateCorrelation(t *testing.T) {
 				t.Fatalf("result %v/%v", matched, cancelled)
 			}
 		})
+	}
+}
+
+func TestCancellationReasonIsExplained(t *testing.T) {
+	src := newFakeEventSource(io.EOF)
+	b, _ := json.Marshal(map[string]any{"session_id": "chat", "request_id": "request", "cancelled": false, "reason": "stop_refused"})
+	src.msgs = []*cli.WSMessage{{Type: "cancel_result", Payload: b}}
+	res := collectAgentStream(src, time.Second, &runStop{requested: true, chatID: "chat", requestID: "request"})
+	if res.Cancelled || !strings.Contains(res.StreamErr, "did not reach the agent") {
+		t.Fatalf("refused stop: %+v", res)
 	}
 }
 

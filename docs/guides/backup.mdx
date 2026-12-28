@@ -627,6 +627,12 @@ on:
 - **Instance roles.** Nobody gets an instance role from a bundle.
 - **Public links of artifacts.** They come back revoked. Share again to get a
   new link.
+- **The kept origin of an inbox message.** When
+  retention deletes a routine run, its inbox messages keep where they came from,
+  so Crewship can still check who may read them. A bundle cannot vouch for that,
+  so a restore leaves it out, also into the same workspace. A message that comes
+  back without its original run hides its title, text and sender from everybody,
+  owners included. Messages that are already here stay as they are.
 - **Recorded revocations.** A plain restore keeps existing target rows for
   revoked webhooks, credentials, invitations, public links, port exposures
   and trust grants. A capability physically erased without

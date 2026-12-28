@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/scrubber"
 )
 
@@ -133,29 +134,39 @@ func (o *Orchestrator) updateRunStatusForRun(ctx context.Context, req AgentRunRe
 }
 
 func (o *Orchestrator) updateRunStatusWithLogger(ctx context.Context, runID, status string, logger *slog.Logger) {
-	data, err := o.state.Get(ctx, "agent_runs", runID)
-	if err != nil {
-		logger.Error("updateRunStatus: get failed", "run_id", runID, "error", err)
-		return
+	found := false
+	change := func(raw []byte) ([]byte, error) {
+		if raw == nil {
+			return nil, nil
+		}
+		found = true
+		var run RunState
+		if err := json.Unmarshal(raw, &run); err != nil {
+			return nil, err
+		}
+		run.Status = status
+		run.LastActivity = time.Now()
+		return json.Marshal(run)
 	}
-	if data == nil {
+	// The end of a run is often written because its context ended, and unlike
+	// Set, Update refuses such a context. The run would read as running for good.
+	ctx = context.WithoutCancel(ctx)
+	var err error
+	if atomic, ok := o.state.(provider.AtomicStateProvider); ok {
+		// Read and written in one transaction: a stop stored in between must stay.
+		err = atomic.Update(ctx, "agent_runs", runID, change)
+	} else {
+		var data []byte
+		if data, err = o.state.Get(ctx, "agent_runs", runID); err == nil {
+			if data, err = change(data); err == nil && found {
+				err = o.state.Set(ctx, "agent_runs", runID, data)
+			}
+		}
+	}
+	if err != nil {
+		logger.Error("updateRunStatus: not stored", "run_id", runID, "status", status, "error", err)
+	} else if !found {
 		logger.Warn("updateRunStatus: run not found", "run_id", runID)
-		return
-	}
-	var run RunState
-	if err := json.Unmarshal(data, &run); err != nil {
-		logger.Error("updateRunStatus: unmarshal failed", "run_id", runID, "error", err)
-		return
-	}
-	run.Status = status
-	run.LastActivity = time.Now()
-	updated, err := json.Marshal(run)
-	if err != nil {
-		logger.Error("updateRunStatus: marshal failed", "run_id", runID, "error", err)
-		return
-	}
-	if err := o.state.Set(ctx, "agent_runs", runID, updated); err != nil {
-		logger.Error("updateRunStatus: set failed", "run_id", runID, "error", err)
 	}
 }
 

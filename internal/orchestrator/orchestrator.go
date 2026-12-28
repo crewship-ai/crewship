@@ -570,6 +570,18 @@ type RunState struct {
 	StopJournalPending bool `json:"stop_journal_pending,omitempty"`
 	// StopOrigin distinguishes detected absence from an explicit user stop.
 	StopOrigin string `json:"stop_origin,omitempty"`
+	// CommandMayFinish: the agent was stopped, a command it had started was not.
+	CommandMayFinish bool `json:"command_may_finish,omitempty"`
+	// StopRequest is the last stop a person asked for while the run was live.
+	StopRequest *RunStopRequest `json:"stop_request,omitempty"`
+	// StartingExecID names the process the runtime was asked to start, until the
+	// start is confirmed. A server that finds it knows that the process may still
+	// appear, see startRuledOut. StartRuledOut: the runtime has excluded that.
+	StartingExecID string `json:"starting_exec_id,omitempty"`
+	StartRuledOut  bool   `json:"start_ruled_out,omitempty"`
+	// StartReleased: that start is over for good, so a restart does not hold the
+	// agent for it again. How the run ended, and its stop, are told elsewhere.
+	StartReleased bool `json:"start_released,omitempty"`
 }
 
 type RunOutputState struct {
@@ -670,6 +682,7 @@ type Orchestrator struct {
 	// stop_signal.go); stopNow overrides its clock in tests.
 	stopEscalations sync.Map
 	stopNow         func() time.Time
+	stopRequests    runStopRequests
 
 	agentInboxEnabled        func(string) bool
 	gridCraftEnabled         bool // startup-only, experimental offline workbook tools
@@ -681,7 +694,9 @@ type Orchestrator struct {
 	managedLaunchCrews       map[string]bool
 	managedLaunchResolver    ManagedLaunchResolver
 	runRecoveryMu            sync.Mutex // serializes recovered publication with local admission
-	agentRuns                sync.Map   // run id -> *agentRunControl; independent of credential HOME cleanup
+	recoveredStarts          recoveredStarts
+	unknownStarts            sync.Map // run id -> struct{}; the runtime has not ruled out a late start
+	agentRuns                sync.Map // run id -> *agentRunControl; independent of credential HOME cleanup
 	userModelReader          func(context.Context, string, string) (string, error)
 	feedbackPreferenceReader func(context.Context, string, string, string) (string, error)
 	personalizationAllowed   func(context.Context, string, string) (bool, error)

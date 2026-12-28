@@ -70,7 +70,8 @@ func TestVerifiedTextForkKeepsMissingSourcePrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	actor := backup.Actor{UserID: d.f.user, Role: "ADMIN"}
-	created, err := backup.CreateBackup(t.Context(), d.f.h.db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: d.f.workspace, OutputDir: t.TempDir(), Actor: actor, Passphrase: "synthetic-text-source-backup"})
+	recipients, identities := restoreFixtureKeys(t)
+	created, err := backup.CreateBackup(t.Context(), d.f.h.db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: d.f.workspace, OutputDir: t.TempDir(), Actor: actor, Recipients: recipients})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +88,7 @@ func TestVerifiedTextForkKeepsMissingSourcePrivate(t *testing.T) {
 	if count(inbox, d.id) != 1 || count(text, d.id) != 1 {
 		t.Fatal("the fixture has no text to keep private")
 	}
-	if _, err := restoreConfirmed(t.Context(), d.f.h.db, backup.RestoreOptions{Path: created.Path, Passphrase: "synthetic-text-source-backup", Actor: actor, AsWorkspace: "private-text-fork"}); !errors.Is(err, backup.ErrRestorePostponed) {
+	if _, err := restoreConfirmed(t.Context(), d.f.h.db, backup.RestoreOptions{Path: created.Path, Identities: identities, Actor: actor, AsWorkspace: "private-text-fork"}); !errors.Is(err, backup.ErrRestorePostponed) {
 		t.Fatalf("a copy of the workspace: %v", err)
 	}
 	if count(`SELECT COUNT(*) FROM workspaces`) != workspaces || count(inbox, d.id) != 1 || count(text, d.id) != 1 {

@@ -69,8 +69,9 @@ func TestRunVerdictFollowsChatAudience(t *testing.T) {
 	personal := []string{fresh, "old"}
 	operators := []string{"gone", "unknown", "nochat", "routine"}
 	all := append(append(append([]string{}, open...), personal...), operators...)
-	jh := NewJournalHandler(db, newTestLogger(), noopEmitter{})
-	ah := NewAutomationHandler(db, newTestLogger())
+	read := auditedReaderDB(t, db)
+	jh := NewJournalHandler(read, newTestLogger(), noopEmitter{})
+	ah := NewAutomationHandler(read, newTestLogger())
 	for _, tc := range []struct {
 		user, role string
 		want       [][]string

@@ -11,6 +11,13 @@ const ReasonNotCreated = "the agent was not started; no process was created"
 // ReasonNotShown replaces a reason the ledger did not write itself.
 const ReasonNotShown = "the cause is not shown because it may contain private data"
 
+// ReasonAgentStopped is the cancel reason of work whose agent a person stopped.
+const ReasonAgentStopped = "agent stopped"
+
+// ReasonStoppedUnclear ends the attempt of an agent that a person stopped while
+// something it had started may go on. The work itself is not settled by it.
+const ReasonStoppedUnclear = "agent stopped; a command it had started may still finish, with its effects"
+
 const beforeAgent = "the run failed before the agent started"
 
 // noAttemptsLeft is what a spent retry budget adds to the reason.
@@ -22,7 +29,7 @@ const reasonID = `[\w.:/-]{1,200}`
 
 var (
 	fixedReasons = map[string]bool{
-		"": true, ReasonNotShown: true, HostChatInterruptedReason: true,
+		"": true, ReasonNotShown: true, ReasonAgentStopped: true, ReasonStoppedUnclear: true, HostChatInterruptedReason: true,
 		"accepted": true, "claimed": true, "completed": true, "runtime confirmed": true,
 		"completed; a cancel was requested but the run had already finished":               true,
 		"cancelled after claim, before any runtime was created":                            true,

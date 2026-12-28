@@ -459,6 +459,7 @@ func (r *OrchestratorRunner) RunScript(ctx context.Context, req ScriptRunRequest
 		env = append(env, k+"="+v)
 	}
 	env = append(env, proxyEnv...)
+	env = append(env, scriptMark(controlDir))
 
 	// Enforce the step timeout. The exec attach read below does NOT observe
 	// ctx on its own (a hijacked Docker stream blocks until EOF), so a
@@ -541,7 +542,8 @@ func (r *OrchestratorRunner) RunScript(ctx context.Context, req ScriptRunRequest
 			}
 			if stopErr != nil {
 				cleanupAllowed = false
-				return ScriptRunResult{Stdout: string(stdout), ExitCode: -1}, fmt.Errorf("%s; process termination could not be confirmed: %w", reason, stopErr)
+				NoteLeftover(ctx)
+				return ScriptRunResult{Stdout: string(stdout), ExitCode: -1}, fmt.Errorf("%s; process termination could not be confirmed, so the script may still finish, with its effects: %w", reason, stopErr)
 			}
 			return ScriptRunResult{Stdout: string(stdout), ExitCode: -1}, fmt.Errorf("%s; process group stopped", reason)
 		}

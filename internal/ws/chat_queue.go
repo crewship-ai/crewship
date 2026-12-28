@@ -49,24 +49,37 @@ func (h *Hub) ServerRunContext() context.Context {
 // queued message, a message that waited for a credential) stoppable with
 // that person's ordinary cancel_message, exactly like a run their socket
 // started. ok is false when the person already has a registered run in this
-// chat. release must be called once when the run returns; cancelled reports
-// a confirmed stop to any socket waiting on a cancel_result.
-func (h *Hub) RegisterServerRun(userID, chatID string, cancel context.CancelFunc) (release func(cancelled bool), ok bool) {
+// chat. release must be called once when the run returns, with its error: that
+// answers any socket waiting on a cancel_result.
+func (h *Hub) RegisterServerRun(userID, chatID string, cancel context.CancelFunc) (release func(err error), ok bool) {
+	return h.registerServerRun(userID, chatID, cancel, nil)
+}
+
+// RegisterStoppableRun is RegisterServerRun for a run whose stop has to be
+// stored before it is accepted.
+func (h *Hub) RegisterStoppableRun(userID, chatID string, stop *RunStop) (release func(err error), ok bool) {
+	return h.registerServerRun(userID, chatID, func() { stop.cancel(ErrExplicitStopRequested) }, stop)
+}
+
+func (h *Hub) registerServerRun(userID, chatID string, cancel context.CancelFunc, stop *RunStop) (release func(err error), ok bool) {
 	if h == nil || userID == "" || chatID == "" || cancel == nil {
-		return func(bool) {}, false
+		return func(error) {}, false
 	}
 	key := userID + ":" + chatID
 	h.cancelMu.Lock()
 	if _, exists := h.cancelFns[key]; exists {
 		h.cancelMu.Unlock()
-		return func(bool) {}, false
+		return func(error) {}, false
 	}
 	done := &cancelCompletion{done: make(chan struct{})}
 	h.cancelFns[key] = cancel
 	h.cancelDone[key] = done
+	if stop != nil {
+		h.runStops[key] = stop
+	}
 	h.cancelMu.Unlock()
 	released := false
-	return func(cancelled bool) {
+	return func(err error) {
 		h.cancelMu.Lock()
 		defer h.cancelMu.Unlock()
 		if released {
@@ -76,8 +89,9 @@ func (h *Hub) RegisterServerRun(userID, chatID string, cancel context.CancelFunc
 		if h.cancelDone[key] == done {
 			delete(h.cancelFns, key)
 			delete(h.cancelDone, key)
+			delete(h.runStops, key)
 		}
-		done.cancelled = cancelled
+		done.settle(err)
 		close(done.done)
 	}, true
 }

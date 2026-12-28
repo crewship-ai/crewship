@@ -39,8 +39,11 @@ type craftApps struct {
 	installed                map[string]*craftassets.Installed
 	retainedWord             []*craftassets.Installed
 	requireWordCompatibility bool
-	locked                   map[string]bool
-	logger                   *slog.Logger
+	// earlierWord are the retained pins this server may download when a
+	// document needs one; empty when it must not (see earlierWordDownloads).
+	earlierWord map[craftassets.Pin]bool
+	locked      map[string]bool
+	logger      *slog.Logger
 
 	mu sync.RWMutex
 	// pins are the editor bundles of every running application; the native
@@ -119,6 +122,7 @@ func resolveCraftApps(cfg *config.Config, logger *slog.Logger) *craftApps {
 	if retainErr != nil {
 		logger.Error("retained WordCraft catalog refused", "error", retainErr)
 	}
+	a.earlierWord = earlierWordDownloads(n, catalog)
 	seenRetained := map[craftassets.Pin]bool{}
 	for _, retainedPin := range retainedPins {
 		if retainedPin == catalog.Pins["wordcraft"] || seenRetained[retainedPin] {

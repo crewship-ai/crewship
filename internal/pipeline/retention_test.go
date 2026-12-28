@@ -65,6 +65,7 @@ CREATE TABLE pending_runs (id TEXT PRIMARY KEY, workspace_id TEXT, metadata_json
 CREATE TABLE missions (id TEXT PRIMARY KEY, workspace_id TEXT, identifier TEXT, chat_origin_id TEXT, authored_via TEXT, created_by_user_id TEXT, author_chat_id TEXT, created_at TEXT);
 CREATE TABLE assignments (id TEXT PRIMARY KEY, workspace_id TEXT, chat_id TEXT, chat_origin_id TEXT);
 CREATE TABLE page_panel_alerts (id TEXT PRIMARY KEY, issue_id TEXT);
+CREATE TABLE inbox_items (id TEXT PRIMARY KEY, workspace_id TEXT, kind TEXT, source_id TEXT, payload_json TEXT);
 CREATE TABLE run_tags (
     run_id       TEXT NOT NULL,
     workspace_id TEXT NOT NULL,

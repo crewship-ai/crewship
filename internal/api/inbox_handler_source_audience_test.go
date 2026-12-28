@@ -337,12 +337,13 @@ func assertSourceAudience(t *testing.T, db *sql.DB, workspace, user, role string
 
 func TestSourceAudienceMatrix(t *testing.T) {
 	db := sourceAudienceFixture(t)
+	read := auditedReaderDB(t, db)
 	authorLeft := false
 	assertAll := func(t *testing.T, private func(sourceAudienceReader) bool) {
 		t.Helper()
 		for _, r := range sourceAudienceReaders {
 			chat := r.private && (r.user != "author" || !authorLeft)
-			assertSourceAudience(t, db, "ws", r.user, r.role,
+			assertSourceAudience(t, read, "ws", r.user, r.role,
 				visibleSourceIDs(sourceAudienceInbox, private(r), chat, r.operator), visibleSourceIDs(sourceAudienceJournal, private(r), chat, r.operator))
 		}
 	}
@@ -350,10 +351,10 @@ func TestSourceAudienceMatrix(t *testing.T) {
 		assertAll(t, func(r sourceAudienceReader) bool { return r.private })
 	})
 	t.Run("another workspace", func(t *testing.T) {
-		assertSourceAudience(t, db, "foreign", "outsider", "OWNER", []string{"f2-gone"}, []string{"fj2-gone"})
+		assertSourceAudience(t, read, "foreign", "outsider", "OWNER", []string{"f2-gone"}, []string{"fj2-gone"})
 		// A foreign owner gains nothing from the private chat even when a
 		// caller selects this workspace for them.
-		assertSourceAudience(t, db, "ws", "outsider", "OWNER",
+		assertSourceAudience(t, read, "ws", "outsider", "OWNER",
 			visibleSourceIDs(sourceAudienceInbox, false, false, false), visibleSourceIDs(sourceAudienceJournal, false, false, false))
 	})
 	t.Run("author removed from the workspace", func(t *testing.T) {

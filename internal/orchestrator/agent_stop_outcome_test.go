@@ -18,13 +18,17 @@ import (
 type outcomeContainer struct {
 	provider.ContainerProvider
 	probe      string // "" makes Exec fail
+	left       string // what the look for left commands prints
 	state      string
 	inspectErr error
 }
 
-func (c outcomeContainer) Exec(context.Context, provider.ExecConfig) (*provider.ExecResult, error) {
+func (c outcomeContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
 	if c.probe == "" {
 		return nil, errors.New("exec unavailable")
+	}
+	if isLeftoverLook(cfg) { // the look has answers of its own
+		c.probe = c.left
 	}
 	return &provider.ExecResult{Reader: io.NopCloser(strings.NewReader(c.probe))}, nil
 }
@@ -84,8 +88,18 @@ func TestStopAgentOutcome(t *testing.T) {
 				outcomeRecord(t, s, live)
 				return s
 			},
-			container: outcomeContainer{probe: "ABSENT", state: "running"},
+			container: outcomeContainer{probe: "ABSENT", left: "NOTHING", state: "running"},
 			want:      AgentStopStopped,
+		},
+		{
+			name: "recovered_run_absent_but_the_look_has_no_answer",
+			state: func(t *testing.T) provider.StateProvider {
+				s := newMemState()
+				outcomeRecord(t, s, live)
+				return s
+			},
+			container: outcomeContainer{probe: "ABSENT", left: "UNKNOWN", state: "running"},
+			want:      AgentStopCommandMayFinish,
 		},
 		{
 			name: "live_unowned_process_persists",

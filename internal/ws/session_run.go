@@ -1,6 +1,9 @@
 package ws
 
-import "sync/atomic"
+import (
+	"strings"
+	"sync/atomic"
+)
 
 // One agent run, published on one chat's session channel (#1823).
 //
@@ -59,6 +62,8 @@ type sessionRun struct {
 	// case this type was added for.
 	origin *Client
 	ended  atomic.Bool
+	// stopped: the run ended by a stop, or a stop of it failed.
+	stopped atomic.Bool
 }
 
 // nopSessionRun is returned when there is no channel to publish on. Callers
@@ -102,6 +107,9 @@ func (h *Hub) beginSessionRun(chatID string, origin *Client) SessionRun {
 }
 
 func (r *sessionRun) Emit(event ChatEvent) {
+	if meta, _ := event.Metadata.(map[string]any); meta["interrupted"] == true || (event.Type == "done" && meta["reason"] != nil) {
+		r.stopped.Store(true)
+	}
 	r.emit(&ServerMessage{Type: "chat_event", Channel: r.channel, Payload: event})
 }
 
@@ -127,6 +135,11 @@ func (r *sessionRun) emit(msg *ServerMessage) {
 func (r *sessionRun) End() {
 	if r.ended.CompareAndSwap(false, true) {
 		r.hub.streams.end(r.channel)
+		if r.stopped.Load() {
+			// Only who asked gets the stop's own answer. Everybody else who
+			// has the chat open learns here what a reload would tell them.
+			r.hub.publishRunState(strings.TrimPrefix(r.channel, "session:"), r.origin)
+		}
 	}
 }
 

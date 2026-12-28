@@ -15,8 +15,8 @@ import (
 type broadcastCountHost struct{ broadcasts atomic.Int32 }
 
 func (h *broadcastCountHost) BeginSessionRun(string) ws.SessionRun { return nopSessionRun{} }
-func (h *broadcastCountHost) RegisterServerRun(string, string, context.CancelFunc) (func(bool), bool) {
-	return func(bool) {}, true
+func (h *broadcastCountHost) RegisterServerRun(string, string, context.CancelFunc) (func(error), bool) {
+	return func(error) {}, true
 }
 func (h *broadcastCountHost) ServerRunContext() context.Context { return context.Background() }
 func (h *broadcastCountHost) BroadcastChannel(_, _, eventType string, _ any) {

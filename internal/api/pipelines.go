@@ -28,6 +28,10 @@ type PipelineHandler struct {
 	syncRunHooks syncRunHooks
 	// Shorter times for tests of agent runs; zero in production.
 	agentAnswerWithin, agentStopEvery time.Duration
+	// agentStopRequested: see SetAgentStopSignal.
+	agentStopRequested func(runID string) <-chan struct{}
+	// followAgentStop: see SetAgentStopFollower.
+	followAgentStop func(runID string) (ended func(mayFinish bool))
 	// beforeAgentRun is a test seam ahead of an agent's run; nil in production.
 	beforeAgentRun func(context.Context)
 	diffs          *diffComputeBudget
@@ -271,6 +275,19 @@ func (h *PipelineHandler) Runner() pipeline.AgentRunner {
 // runs do. Returns nil if SetJournal hasn't been called.
 func (h *PipelineHandler) Emitter() pipeline.Emitter {
 	return h.emitter
+}
+
+// SetAgentStopSignal wires the notice that a person asked to stop an agent run.
+// The channel for a run is closed as soon as they do. Without it a routine
+// learns about the stop from the journal, once the agent's process has ended.
+func (h *PipelineHandler) SetAgentStopSignal(requested func(runID string) <-chan struct{}) {
+	h.agentStopRequested = requested
+}
+
+// SetAgentStopFollower lets a stopped agent run wait for the routines it had
+// started, and say when a script of theirs could not be ended.
+func (h *PipelineHandler) SetAgentStopFollower(follow func(runID string) (ended func(mayFinish bool))) {
+	h.followAgentStop = follow
 }
 
 // SetRunRegistry wires the in-memory cancel + concurrency tracker.

@@ -109,7 +109,8 @@ func inboxQueryFixture(t *testing.T) (*InboxHandler, string, string) {
 }
 
 func TestInboxHandler_List_ServerFilters(t *testing.T) {
-	h, userID, wsID := inboxQueryFixture(t)
+	fixture, userID, wsID := inboxQueryFixture(t)
+	h := NewInboxHandler(readerDB(t, fixture.db), newTestLogger(), nil)
 	now := inboxQueryNow.Format(time.RFC3339)
 	dayEnd := inboxQueryNow.Add(10 * time.Hour).Format(time.RFC3339)
 	cases := []struct {

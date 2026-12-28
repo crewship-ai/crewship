@@ -170,9 +170,10 @@ func TestStopSignalFor(t *testing.T) {
 		{"CODEX_CLI", 0, "INT"},
 		{"CODEX_CLI", codexInterruptGrace - time.Millisecond, "INT"},
 		{"CODEX_CLI", codexInterruptGrace, "TERM"},
-		{"CODEX_CLI", codexInterruptGrace + codexTermGrace, "KILL"},
+		{"CODEX_CLI", codexInterruptGrace + stopTermGrace, "KILL"},
 		{"CLAUDE_CODE", 0, "TERM"},
-		{"CLAUDE_CODE", time.Hour, "TERM"},
+		{"CLAUDE_CODE", stopTermGrace - time.Millisecond, "TERM"},
+		{"CLAUDE_CODE", stopTermGrace, "KILL"},
 		{"OPENCODE", 0, "TERM"},
 		{"", 0, "TERM"},
 	}
@@ -216,7 +217,7 @@ func TestStopRunAt_CodexInterruptsThenEscalates(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := last()
-	if !strings.Contains(first, "/bin/kill -INT ") || strings.Contains(first, "/bin/kill -TERM ") {
+	if !strings.Contains(first, "kill -INT \"${crewship_p") || strings.Contains(first, "kill -TERM \"${crewship_p") {
 		t.Fatalf("first Codex stop must interrupt, not terminate:\n%s", first)
 	}
 	if !strings.Contains(first, tmuxPaneIdentityFile("eva", "run-codex")) {
@@ -229,14 +230,14 @@ func TestStopRunAt_CodexInterruptsThenEscalates(t *testing.T) {
 	if _, err := o.StopRunAt(context.Background(), codex); err != nil {
 		t.Fatal(err)
 	}
-	if s := last(); !strings.Contains(s, "/bin/kill -TERM ") || strings.Contains(s, "/bin/kill -INT ") {
+	if s := last(); !strings.Contains(s, "kill -TERM \"${crewship_p") || strings.Contains(s, "kill -INT \"${crewship_p") {
 		t.Fatalf("after the grace period the stop must fall back to TERM:\n%s", s)
 	}
-	now = now.Add(codexTermGrace)
+	now = now.Add(stopTermGrace)
 	if _, err := o.StopRunAt(context.Background(), codex); err != nil {
 		t.Fatal(err)
 	}
-	if s := last(); !strings.Contains(s, "/bin/kill -KILL ") {
+	if s := last(); !strings.Contains(s, "kill -KILL \"${crewship_p") {
 		t.Fatalf("a Codex process that ignores TERM must be killed:\n%s", s)
 	}
 
@@ -245,8 +246,8 @@ func TestStopRunAt_CodexInterruptsThenEscalates(t *testing.T) {
 	if _, err := o.StopRunAt(context.Background(), claude); err != nil {
 		t.Fatal(err)
 	}
-	if s := last(); !strings.Contains(s, "/bin/kill -TERM ") || strings.Contains(s, "/bin/kill -INT ") {
-		t.Fatalf("Claude keeps SIGTERM:\n%s", s)
+	if s := last(); !strings.Contains(s, "kill -TERM \"${crewship_p") || strings.Contains(s, "kill -INT \"${crewship_p") {
+		t.Fatalf("a Claude stop starts with SIGTERM:\n%s", s)
 	}
 	release()
 	if o.stopSignal(codex.RunID) != "TERM" {

@@ -3,19 +3,25 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/work"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
-// stoppedChatMessage closes a chat turn the user stopped after the server
-// that was streaming it had gone.
-const stoppedChatMessage = "The agent's reply was stopped before it finished. Send your message again to retry."
+// leftCommandChatMessage closes such a turn when nobody can say that all of its
+// work has ended. Sent again at once, the message could do that work twice.
+const leftCommandChatMessage = "The agent has stopped. A command or routine step it had started may still finish, with its effects. Check what it did before you send your message again."
+
+// unknownResultChatMessage closes a turn whose agent ended by itself after its
+// stream was lost or its stop had failed. Nobody may call that a stop.
+const unknownResultChatMessage = "The agent has ended, but its result is not known. Check what it did before you send your message again."
 
 // settleInterruptedChat settles the host chat turn of runID once its runtime
 // is confirmed gone, and reports whether the turn is (now or already) closed
@@ -58,13 +64,21 @@ func (s *Server) recoveredChatID(ctx context.Context, run orchestrator.RunState,
 //
 // The frame goes through Hub.Broadcast, not the per-run replay buffer, so it
 // carries no seq and cannot disturb resume reassembly of later runs.
-func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agentID, runID string, restart bool) {
+func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agentID, runID, origin string, mayFinish bool) {
 	if chatID == "" || s.convStore == nil {
 		return
 	}
-	message, reason := interruptedChatMessage, "server_restart"
-	if !restart {
-		message, reason = stoppedChatMessage, "stopped_after_restart"
+	message, reason := leftCommandChatMessage, "stopped_after_restart"
+	switch origin {
+	case "recovered_absence":
+		message, reason = interruptedChatMessage, "server_restart"
+	case orchestrator.DetachedConfirmedGoneOrigin:
+		message, reason = unknownResultChatMessage, "result_unknown"
+	default:
+		if !mayFinish {
+			s.markStoppedReply(ctx, chatID, agentID, runID)
+			return
+		}
 	}
 	if err := s.convStore.Append(ctx, chatID, conversation.Message{
 		ID:        fmt.Sprintf("msg_recovery_%s", runID),
@@ -89,15 +103,57 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 			Metadata: map[string]any{"reason": reason, "run_id": runID},
 		})
 	}
+	if s.wsHub != nil {
+		s.wsHub.PublishRunState(chatID)
+	}
+}
+
+// markStoppedReply shows a stop whose end is proven like that of a run which had
+// kept its server: an empty reply marked as stopped, and no words about it. It
+// counts as no message.
+func (s *Server) markStoppedReply(ctx context.Context, chatID, agentID, runID string) {
+	saved := map[string]any{"run_id": runID, chatbridge.InterruptedMetadataKey: true}
+	tail, err := s.convStore.ReadTail(ctx, chatID, 20)
+	marked := false // the earlier server may have got as far as that
+	for _, m := range tail {
+		marked = marked || m.RunID == runID && m.Role == conversation.RoleAssistant && m.Metadata != nil && isInterrupted(m.Metadata)
+	}
+	if err == nil && !marked {
+		id, at := "msg_recovery_"+runID, time.Now().UTC()
+		if err = s.convStore.Append(ctx, chatID, conversation.Message{ID: id, RunID: runID, AgentID: agentID, Role: conversation.RoleAssistant,
+			Metadata: map[string]any{chatbridge.InterruptedMetadataKey: true}, Timestamp: at}); err == nil {
+			saved["message_id"], saved["replied_at"] = id, at.Format("2006-01-02T15:04:05.000Z")
+			if rev, revErr := s.convStore.Revision(ctx, chatID); revErr == nil {
+				saved["revision"] = rev
+			}
+			if s.broadcastSessionEvent != nil {
+				s.broadcastSessionEvent(chatID, ws.ChatEvent{Type: chatbridge.MessageSavedEventType, Metadata: saved})
+			}
+		}
+	}
+	if err != nil && s.logger != nil {
+		s.logger.Warn("mark a stopped reply", "chat_id", chatID, "run_id", runID, "error", err)
+	}
+	if s.wsHub != nil {
+		s.wsHub.PublishRunState(chatID)
+	}
+}
+
+func isInterrupted(metadata any) bool {
+	raw, err := json.Marshal(metadata)
+	var m map[string]any
+	return err == nil && json.Unmarshal(raw, &m) == nil && m[chatbridge.InterruptedMetadataKey] == true
 }
 
 // stopDetachedChat stops the chat turn a server restart left holding chatID.
 // The user who started the turn may stop it, and so may an unrestricted owner
 // or administrator of its workspace, who can otherwise not free a chat whose
-// author is away. It reports whether the turn is now settled.
-func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) bool {
+// author is away. It reports whether the stop
+// ended the turn, and when it did not, why (a cancel_result reason, or "" when
+// there was nothing to stop).
+func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (bool, string) {
 	if s.db == nil || s.orchestrator == nil || userID == "" || chatID == "" {
-		return false
+		return false, ""
 	}
 	var runID string
 	err := s.db.QueryRowContext(ctx, `SELECT a.run_id FROM work_items w
@@ -111,20 +167,37 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) bo
 		if !errors.Is(err, sql.ErrNoRows) && s.logger != nil {
 			s.logger.Warn("find detached chat turn", "chat_id", chatID, "error", err)
 		}
-		return false
+		return false, ""
 	}
-	if err := s.orchestrator.StopRecoveredChatRun(ctx, runID); err != nil {
-		if !errors.Is(err, orchestrator.ErrRunNotRecovered) && s.logger != nil {
+	err = s.orchestrator.StopRecoveredChatRun(ctx, runID)
+	ended := errors.Is(err, orchestrator.ErrRunEndedUnstopped)
+	if err != nil && !ended {
+		if errors.Is(err, orchestrator.ErrRunNotRecovered) {
+			return false, ""
+		}
+		if s.logger != nil {
 			s.logger.Warn("stop detached chat turn", "chat_id", chatID, "run_id", runID, "error", err)
 		}
-		return false
+		if errors.Is(err, orchestrator.ErrStopUnsupported) {
+			return false, ws.CancelReasonUnsupported
+		}
+		if errors.Is(err, orchestrator.ErrStopRefused) {
+			return false, ws.CancelReasonRefused
+		}
+		return false, ws.CancelReasonUnconfirmed
 	}
 	if err := s.flushRecoveredStops(ctx); err != nil && s.logger != nil {
 		s.logger.Warn("project detached chat stop", "chat_id", chatID, "run_id", runID, "error", err)
 	}
 	var settled bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts WHERE run_id=? AND run_status<>'')`, runID).Scan(&settled); err != nil {
-		return false
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts WHERE run_id=? AND run_status<>'')`, runID).Scan(&settled); err != nil || !settled {
+		return false, ws.CancelReasonUnconfirmed
 	}
-	return settled
+	if ended {
+		return false, ws.CancelReasonEnded
+	}
+	if s.orchestrator.StopLeftCommands(runID) {
+		return true, ws.CancelReasonCommandMayFinish
+	}
+	return true, ""
 }

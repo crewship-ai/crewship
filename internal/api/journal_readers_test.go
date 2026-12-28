@@ -187,10 +187,17 @@ func (m *journalReaders) get(user, id string) *httptest.ResponseRecorder {
 	return rr
 }
 
+func (m *journalReaders) auditedReader() *journalReaders {
+	reader := *m
+	reader.h = NewJournalHandler(auditedReaderDB(m.T, m.h.db), m.h.logger, m.h.journal)
+	return &reader
+}
+
 // Every kind of entry that stores what was said, by the chat behind it. The
 // list, the search, the count and the entry itself have to agree.
 func TestJournalReadersOfChatText(t *testing.T) {
 	m := newJournalReaders(t)
+	reader := m.auditedReader()
 	chat := func(id string) map[string]any { return map[string]any{"chat_id": id} }
 	run := func(id string, payload map[string]any) { m.entry("start-"+id, "run.started", id, "run", payload, nil) }
 	run("run-private", chat("private"))
@@ -320,7 +327,7 @@ func TestJournalReadersOfChatText(t *testing.T) {
 	listed := map[string]map[string]bool{}
 	for user := range m.roles {
 		for _, path := range paths {
-			listed[user+" "+path], _ = m.list(user, path)
+			listed[user+" "+path], _ = reader.list(user, path)
 		}
 	}
 	for _, tc := range cases {
@@ -348,7 +355,7 @@ func TestJournalReadersOfChatText(t *testing.T) {
 			if reads[user] {
 				want = http.StatusOK
 			}
-			if rr := m.get(user, tc.id); rr.Code != want {
+			if rr := reader.get(user, tc.id); rr.Code != want {
 				t.Errorf("%s: %s answers %d, want %d", user, tc.id, rr.Code, want)
 			}
 		}
@@ -357,9 +364,9 @@ func TestJournalReadersOfChatText(t *testing.T) {
 		listed := map[string]int{}
 		for user := range m.roles {
 			for _, filter := range []string{"", "q=zebra&", "entry_type=chat.agent_response&", "entry_type=chat.agent_response&q=zebra&"} {
-				got, _ := m.list(user, "/api/v1/journal?"+filter+"limit=500")
+				got, _ := reader.list(user, "/api/v1/journal?"+filter+"limit=500")
 				rr := httptest.NewRecorder()
-				m.h.Count(rr, m.request(t.Context(), user, "/api/v1/journal/count?"+filter))
+				reader.h.Count(rr, m.request(t.Context(), user, "/api/v1/journal/count?"+filter))
 				var count struct {
 					Total int `json:"total"`
 				}
@@ -393,6 +400,7 @@ func TestJournalReadersOfChatText(t *testing.T) {
 // and only what they may read, whatever they read before.
 func TestJournalReadersAfterEachEntry(t *testing.T) {
 	m := newJournalReaders(t)
+	reader := m.auditedReader()
 	private := map[string]bool{"author": true, "manager": true, "member": false, "guest": false}
 	entries := []struct {
 		id, chat string
@@ -406,7 +414,7 @@ func TestJournalReadersAfterEachEntry(t *testing.T) {
 		for user := range private {
 			listed := map[string]map[string]bool{}
 			for _, path := range []string{"/api/v1/journal?limit=500", "/api/v1/journal?q=zebra&limit=500"} {
-				listed[path], _ = m.list(user, path)
+				listed[path], _ = reader.list(user, path)
 			}
 			total := 0
 			for i, e := range entries {
@@ -423,12 +431,12 @@ func TestJournalReadersAfterEachEntry(t *testing.T) {
 				if want {
 					status = http.StatusOK
 				}
-				if rr := m.get(user, e.id); rr.Code != status {
+				if rr := reader.get(user, e.id); rr.Code != status {
 					t.Errorf("after %d entries: %s: %s answers %d, want %d", written, user, e.id, rr.Code, status)
 				}
 			}
 			rr := httptest.NewRecorder()
-			m.h.Count(rr, m.request(t.Context(), user, "/api/v1/journal/count?q=zebra"))
+			reader.h.Count(rr, m.request(t.Context(), user, "/api/v1/journal/count?q=zebra"))
 			// An error has no total, which must not pass for none.
 			var count struct {
 				Total *int `json:"total"`
@@ -449,6 +457,7 @@ func TestJournalReadersAfterEachEntry(t *testing.T) {
 // the chat, so it follows the chat, and a search does not find it for the others.
 func TestJournalReadersOfWithheldText(t *testing.T) {
 	m := newJournalReaders(t)
+	reader := m.auditedReader()
 	failed := map[string]any{"exit_code": 1, "error_message": journalMark}
 	m.entry("start-private", "run.started", "private-run", "run", map[string]any{"chat_id": "private"}, nil)
 	m.entry("start-chatless", "run.started", "chatless-run", "run", nil, nil)
@@ -461,17 +470,17 @@ func TestJournalReadersOfWithheldText(t *testing.T) {
 		m.entry("ask-"+run, "approval.requested", run, "approval requested: tool — "+journalMark, map[string]any{"exit_code": 1}, nil)
 		for user := range m.roles {
 			reads := run == "cron-run" || slices.Contains(readers, user)
-			listed, _ := m.list(user, "/api/v1/journal?limit=500")
-			found, _ := m.list(user, "/api/v1/journal?q="+journalMark)
+			listed, _ := reader.list(user, "/api/v1/journal?limit=500")
+			found, _ := reader.list(user, "/api/v1/journal?q="+journalMark)
 			for _, id := range []string{"end-" + run, "ask-" + run} {
 				if !listed[id] || found[id] != reads {
 					t.Errorf("%s: %s listed %v found %v, want found %v", user, id, listed[id], found[id], reads)
 				}
-				rr := m.get(user, id)
+				rr := reader.get(user, id)
 				if rr.Code != http.StatusOK || strings.Contains(rr.Body.String(), journalMark) != reads || !strings.Contains(rr.Body.String(), `"exit_code":1`) {
 					t.Errorf("%s: %s answers %d %s, want text %v", user, id, rr.Code, rr.Body, reads)
 				}
-				_, body := m.list(user, "/api/v1/journal?limit=1&entry_type="+map[bool]string{true: "run.failed", false: "approval.requested"}[strings.HasPrefix(id, "end-")])
+				_, body := reader.list(user, "/api/v1/journal?limit=1&entry_type="+map[bool]string{true: "run.failed", false: "approval.requested"}[strings.HasPrefix(id, "end-")])
 				if strings.Contains(body, journalMark) != reads {
 					t.Errorf("%s: the list shows the text of %s %v, want %v", user, id, !reads, reads)
 				}
@@ -485,6 +494,7 @@ func TestJournalReadersOfWithheldText(t *testing.T) {
 // agent asked. Records written before the chat was kept have no source.
 func TestJournalReadersOfNoticeTitles(t *testing.T) {
 	m := newJournalReaders(t)
+	reader := m.auditedReader()
 	managers := []string{"manager", "admin", "test-user-id"}
 	for id, tc := range map[string]struct {
 		category string
@@ -499,11 +509,11 @@ func TestJournalReadersOfNoticeTitles(t *testing.T) {
 		m.entry("notice-"+id, "notification.delivered", "", "Sent to webhook", map[string]any{"category": tc.category, "title": journalMark, "target": "webhook"}, tc.refs)
 		for user := range m.roles {
 			reads := tc.readers == nil || slices.Contains(tc.readers, user)
-			rr := m.get(user, "notice-"+id)
+			rr := reader.get(user, "notice-"+id)
 			if rr.Code != http.StatusOK || strings.Contains(rr.Body.String(), journalMark) != reads || !strings.Contains(rr.Body.String(), `"target":"webhook"`) {
 				t.Errorf("%s: %s answers %d %s, want title %v", user, id, rr.Code, rr.Body, reads)
 			}
-			if found, _ := m.list(user, "/api/v1/journal?q="+journalMark); found["notice-"+id] != reads {
+			if found, _ := reader.list(user, "/api/v1/journal?q="+journalMark); found["notice-"+id] != reads {
 				t.Errorf("%s: search finds %s %v, want %v", user, id, !reads, reads)
 			}
 		}

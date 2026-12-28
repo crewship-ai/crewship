@@ -125,8 +125,14 @@ func TestVerticalScheduledWork_OneAcceptedOccurrenceRunsOnce(t *testing.T) {
 
 func acceptScheduledInRig(t *testing.T, rig *verticalRig) work.Receipt {
 	t.Helper()
+	return acceptScheduledDueInRig(t, rig, time.Minute)
+}
+
+// Two dates of a schedule are two pieces of work, the same date is one.
+func acceptScheduledDueInRig(t *testing.T, rig *verticalRig, ago time.Duration) work.Receipt {
+	t.Helper()
 	now := time.Now().UTC()
-	due := now.Add(-time.Minute).Truncate(time.Minute).Format(time.RFC3339)
+	due := now.Add(-ago).Truncate(time.Minute).Format(time.RFC3339)
 	if _, err := rig.db.ExecContext(t.Context(), `UPDATE agents SET schedule_enabled=1,
 		schedule_cron='* * * * *', schedule_prompt='scheduled proof', schedule_next_run=?
 		WHERE id=?`, due, rig.agentID); err != nil {

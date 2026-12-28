@@ -407,6 +407,9 @@ func (h *KeeperHandler) conversationHistory(ctx context.Context, workspace, agen
 			continue
 		}
 		content := m.Content
+		if content == "" {
+			continue // nothing to judge: a reply stopped before its first word
+		}
 		if len(content) > 300 {
 			content = content[:300] + "..."
 		}

@@ -550,7 +550,7 @@ func (h *DoctorHandler) checkWork(ctx context.Context, ws string) []doctorCheck 
 	}
 	if n > 0 {
 		out = append(out, doctorCheck{Code: "WORK_NEEDS_RECONCILIATION", Status: doctorWarn, Scope: "workspace", Name: "work ledger",
-			Message: fmt.Sprintf("%d work item(s) lost their runtime (for example to a server restart) and hold their agent until someone resolves them", n),
+			Message: fmt.Sprintf("%d work item(s) lost their runtime (for example to a server restart) and hold their agent; check that the agent has ended before you resolve them", n),
 			Next:    workGetNext(ids)})
 	}
 	// Driven from idx_work_attempts_live (live attempts by lease expiry), so

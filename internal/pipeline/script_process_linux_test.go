@@ -232,3 +232,76 @@ func TestScriptCleanupGuard_RejectsSymlinkAndChangedIdentity(t *testing.T) {
 // The provider state machine covers live-child retention. A real leader-exit
 // fixture requires an isolated supervisor/subreaper with every child joined;
 // the unsafe unbounded orphan fixture from r1 has been removed before execution.
+
+// Stop also ends what the script had detached. A session of a shared terminal
+// server, a server of an earlier script and another script at work stay.
+func TestScriptProcessStop_EndsWhatTheScriptDetached(t *testing.T) {
+	const detach = `setsid sh -c 'echo $$ > "$0"; exec sleep 60' "$1" & `
+	for _, tc := range []struct {
+		name     string
+		line     string
+		survives bool
+		admitted bool
+	}{
+		{name: "detached", line: detach + "sleep 60"},
+		{name: "detached with signals ignored", line: `trap '' TERM HUP; ` + detach + "sleep 60"},
+		{name: "terminal session", line: `export TMUX=/tmp/shared,1,0; ` + detach + "sleep 60", survives: true, admitted: true},
+		{name: "earlier script", line: "sleep 60", survives: true},
+		{name: "another script", line: "sleep 60", survives: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			read := func(path string) string {
+				for range 500 {
+					if raw, _ := os.ReadFile(path); len(raw) > 0 {
+						return strings.TrimSpace(string(raw))
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				t.Fatalf("%s was not written", path)
+				return ""
+			}
+			start := func(control, line, child string) (pid string) {
+				cmd := exec.Command("setsid", "sh", "-c", scriptProcessWrapper, "crewship-script", control, strings.Repeat("a", 32), "sh", "-c", line, "test", child)
+				cmd.Env = append(os.Environ(), scriptMark(control))
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+				return read(filepath.Join(control, "pid"))
+			}
+			control, child := filepath.Join(root, "control"), filepath.Join(root, "child")
+			other := filepath.Join(root, "other")
+			if tc.name == "earlier script" {
+				start(other, detach, child)
+				read(child)
+				time.Sleep(50 * time.Millisecond) // a later clock tick
+			}
+			pid := start(control, tc.line, child)
+			if tc.name == "another script" {
+				start(other, detach+"sleep 60", child)
+			}
+			left := read(child)
+			t.Cleanup(func() { _ = exec.Command("kill", "-KILL", left).Run() })
+			alive := func() bool {
+				raw, err := os.ReadFile("/proc/" + left + "/stat")
+				return err == nil && !strings.Contains(string(raw), ") Z ")
+			}
+			if !alive() {
+				t.Fatal("fixture: the detached process does not run")
+			}
+
+			stop := exec.Command("sh", "-c", scriptStopWrapper, "crewship-script-stop", control, pid)
+			out, err := stop.CombinedOutput()
+			code := stop.ProcessState.ExitCode()
+			if alive() != tc.survives {
+				t.Fatalf("alive = %v, want %v: %v %s", alive(), tc.survives, err, out)
+			}
+			// Processes of other tests may have started meanwhile. They are
+			// rightly admitted, so only a certain leftover has one right answer.
+			if code != scriptLeftProcess && (code != 0 || tc.admitted) {
+				t.Fatalf("exit %d: %v %s", code, err, out)
+			}
+		})
+	}
+}

@@ -97,6 +97,12 @@ type webhookLaunch struct {
 	// returned is set when Run has returned. RunAgent is synchronous, so no
 	// creation is pending after this.
 	returned bool
+	// notStarted is set when Run came back with the proof that the admitted
+	// creation left no process, now or later. It undoes requested.
+	notStarted bool
+	// handedOver is set once the run was cancelled to end its own process
+	// through the runtime, because the container refuses signals from inside.
+	handedOver bool
 
 	// The attempt the gate records against.
 	workID     string
@@ -131,6 +137,8 @@ func (l *webhookLaunch) phaseLocked() launchPhase {
 	switch {
 	case l.location == nil:
 		return launchPreparing
+	case l.notStarted && !l.confirmed:
+		return launchDeclared
 	case l.confirmed || (l.returned && l.requested):
 		return launchSettled
 	case l.requested:
@@ -167,7 +175,18 @@ type webhookLaunchGate interface {
 func (l *webhookLaunch) StoppedBeforeCreation() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.stopped && !l.requested && !l.confirmed
+	return l.stopped && (!l.requested || l.notStarted) && !l.confirmed
+}
+
+// noteOutcome keeps what the run's error proves about its process. A process
+// that was seen has started, whatever an error says.
+func (l *webhookLaunch) noteOutcome(err error) {
+	if !orchestrator.NothingStarted(err) {
+		return
+	}
+	l.mu.Lock()
+	l.notStarted = true
+	l.mu.Unlock()
 }
 
 func (l *webhookLaunch) Enter(step string) error {
@@ -343,7 +362,7 @@ func (rt *WebhookRuntime) Classify(a dispatch.Assignment, err error) dispatch.Ou
 		// The dispatcher must keep the attempt and monitor the runtime, not
 		// settle it — a detached return is not a result of any kind.
 		return dispatch.OutcomeDetached
-	case errors.Is(err, errWebhookBeforeAgent), errors.Is(err, orchestrator.ErrExecRefused):
+	case errors.Is(err, errWebhookBeforeAgent), orchestrator.NothingStarted(err):
 		return dispatch.OutcomeRetryable
 	case errors.Is(err, errWebhookInputUnreadable):
 		// The input is immutable; a retry reads the same unreadable bytes.
@@ -353,9 +372,46 @@ func (rt *WebhookRuntime) Classify(a dispatch.Assignment, err error) dispatch.Ou
 	}
 }
 
-// NotCreated reports a start the creation gate refused: nothing was created.
+// noteAgentStopOrigin lets a cancelled run leave its agent STOPPED, as a stopped
+// chat does.
+func noteAgentStopOrigin(metadata map[string]any, runErr error) {
+	if errors.Is(runErr, orchestrator.ErrAgentStopped) {
+		metadata["stop_origin"] = "agent_stop"
+	}
+}
+
+// AgentStop implements dispatch.AgentStopRuntime for webhooks, schedules and
+// assignments: they share the launch state.
+func (rt *WebhookRuntime) AgentStop(ctx context.Context, a dispatch.Assignment, runErr error) (asked, confirmed bool) {
+	if !errors.Is(runErr, orchestrator.ErrAgentStopped) {
+		return false, false
+	}
+	launch, found := rt.loadLaunch(a.RunID)
+	if !found {
+		return true, false
+	}
+	launch.mu.Lock()
+	requested, location := launch.requested && !launch.notStarted, launch.location
+	launch.mu.Unlock()
+	if !requested {
+		return true, true // no process was ever asked for, or it never started
+	}
+	runner, ok := rt.h.orch.(interface {
+		ConfirmAgentStop(context.Context, orchestrator.RunLocation) (bool, error)
+	})
+	if !ok || location == nil {
+		return true, false
+	}
+	confirmed, err := runner.ConfirmAgentStop(ctx, *location)
+	if err != nil && rt.h.logger != nil {
+		rt.h.logger.Warn("the stop of an agent could not be confirmed for its work", "run_id", a.RunID, "error", err)
+	}
+	return true, confirmed && err == nil
+}
+
+// NotCreated reports a start that provably left no process behind.
 func (rt *WebhookRuntime) NotCreated(err error) bool {
-	return errors.Is(err, orchestrator.ErrExecRefused)
+	return orchestrator.NothingStarted(err)
 }
 
 // errWebhookInputUnreadable is a permanent fault in immutable data.
@@ -394,6 +450,7 @@ func (rt *WebhookRuntime) Stop(ctx context.Context, locator string) (bool, error
 	launch.mu.Lock()
 	launch.stopped = true
 	phase := launch.phaseLocked()
+	inFlight := launch.handedOver && !launch.returned
 	var location orchestrator.RunLocation
 	if launch.location != nil {
 		location = *launch.location
@@ -411,7 +468,13 @@ func (rt *WebhookRuntime) Stop(ctx context.Context, locator string) (bool, error
 	}
 	launch.mu.Unlock()
 
+	if inFlight {
+		return rt.awaitHandover(ctx, launch, runID, location)
+	}
 	stopped, err := rt.stopAt(ctx, runID, location)
+	if errors.Is(err, orchestrator.ErrStopRefused) && launch.handOver() {
+		return rt.awaitHandover(ctx, launch, runID, location)
+	}
 	if phase == launchRequested {
 		// Best effort against a process that may already exist; the answer
 		// stays "not confirmed" while the creation may still be completing,
@@ -427,6 +490,46 @@ func (rt *WebhookRuntime) Stop(ctx context.Context, locator string) (bool, error
 	return stopped, err
 }
 
+// handoverWait covers the runtime's own call and the proof after it.
+const handoverWait = 60 * time.Second
+
+// handOver cancels the run's own context, the one exception to the rule above:
+// signals from inside the container are refused, and only the run knows the
+// exec the runtime can end instead. Cancelled, it takes the same way as the
+// stop of a chat and returns only with the end proven, or holding the run.
+func (l *webhookLaunch) handOver() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.returned || l.handedOver || l.cancel == nil {
+		return false
+	}
+	l.handedOver = true
+	l.cancel()
+	return true
+}
+
+// awaitHandover waits for that return and asks once more. Until then nothing
+// else gets into the container, so asking earlier would answer nothing.
+func (rt *WebhookRuntime) awaitHandover(ctx context.Context, launch *webhookLaunch, runID string, location orchestrator.RunLocation) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, handoverWait)
+	defer cancel()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		launch.mu.Lock()
+		returned := launch.returned
+		launch.mu.Unlock()
+		if returned {
+			return rt.stopAt(ctx, runID, location)
+		}
+		select {
+		case <-ctx.Done():
+			return false, fmt.Errorf("run %s is still being ended through the container runtime: %w", runID, ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
+
 func (rt *WebhookRuntime) stopAt(ctx context.Context, runID string, location orchestrator.RunLocation) (bool, error) {
 	if runner, ok := rt.h.orch.(interface {
 		StopRunAt(context.Context, orchestrator.RunLocation) (bool, error)
@@ -434,6 +537,14 @@ func (rt *WebhookRuntime) stopAt(ctx context.Context, runID string, location orc
 		return runner.StopRunAt(ctx, location)
 	}
 	return rt.h.orch.StopRun(ctx, runID)
+}
+
+// runEnded reports a run whose end the orchestrator has proven, also when
+// nobody ever saw its process. That is how a start of which nothing was known
+// gets settled: the runtime has ruled out that it runs or will run.
+func (rt *WebhookRuntime) runEnded(runID string) bool {
+	runner, ok := rt.h.orch.(interface{ RunProvenGone(string) bool })
+	return ok && runner.RunProvenGone(runID)
 }
 
 func (rt *WebhookRuntime) aliveAt(ctx context.Context, runID string, location orchestrator.RunLocation) (bool, error) {
@@ -498,7 +609,7 @@ func (rt *WebhookRuntime) Alive(ctx context.Context, locator string) (bool, erro
 		return false, fmt.Errorf("run %s: no process at %s yet, and its creation is still pending; "+
 			"absence cannot be concluded until the launch settles", runID, location.RunID)
 	}
-	if requested && !confirmed {
+	if requested && !confirmed && !rt.runEnded(runID) {
 		return false, fmt.Errorf("run %s: a process was requested for it and is gone without ever being "+
 			"confirmed; what it did before ending is unknown", runID)
 	}

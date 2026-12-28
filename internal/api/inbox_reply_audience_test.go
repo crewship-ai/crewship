@@ -97,7 +97,7 @@ func TestInboxReplyFollowsItsChat(t *testing.T) {
 	db := setupTestDB(t)
 	owner := seedTestUser(t, db)
 	ws := seedTestWorkspace(t, db, owner)
-	h := NewInboxHandler(db, newTestLogger(), nil)
+	h := NewInboxHandler(readerDB(t, db), newTestLogger(), nil)
 	execOrFatal(t, db, `INSERT INTO agents(id,workspace_id,name,slug) VALUES('atlas',?,'Atlas','atlas')`, ws)
 	roles := map[string]string{owner: "OWNER"}
 	for _, p := range [][3]string{

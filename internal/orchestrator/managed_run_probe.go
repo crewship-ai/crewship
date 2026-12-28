@@ -48,26 +48,31 @@ func (o *Orchestrator) managedRunProbeFromState(location RunLocation, state RunS
 	if stop {
 		sig = "TERM"
 	}
-	return o.managedRunProbeFromStateSignal(location, state, stateErr, sig)
+	return o.managedRunProbeFromStateSignal(location, state, stateErr, sig, nil)
 }
 
 // managedRunProbeFromStateSignal is managedRunProbeFromState with the stop
-// signal chosen by the caller ("" probes without signalling).
-func (o *Orchestrator) managedRunProbeFromStateSignal(location RunLocation, state RunState, stateErr error, sig string) (string, error) {
+// signal chosen by the caller ("" probes without signalling). known are the
+// run's processes found by earlier stop attempts.
+func (o *Orchestrator) managedRunProbeFromStateSignal(location RunLocation, state RunState, stateErr error, sig string, known []string) (string, error) {
 	denied := errors.New("managed launch: durable run identity unavailable; runtime absence unconfirmed")
 	if stateErr != nil {
 		return "", denied
+	}
+	probe := managedDirectRunProbe(location.RunID, false)
+	if sig != "" {
+		probe = runTreeStopProbe(directRunPIDFile(location.RunID), agentHomeDir(location.AgentSlug, location.RunID), sig, known)
 	}
 	if state.ManagedLaunch == nil {
 		if o.knownManagedRunLocation(location) {
 			return "", denied
 		}
-		return managedDirectRunProbeAtSignal(directRunPIDFile(location.RunID), sig), nil
+		return probe, nil
 	}
 	if state.ID != location.RunID || state.ContainerID != location.ContainerID || state.AgentSlug != location.AgentSlug {
 		return "", denied
 	}
-	return managedDirectRunProbeAtSignal(directRunPIDFile(location.RunID), sig) + "echo UNKNOWN; exit; ", nil
+	return probe + "echo UNKNOWN; exit; ", nil
 }
 
 // Only legacy lifecycle probes opt into a durable read. Creation gates retain

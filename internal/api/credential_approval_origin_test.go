@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -589,12 +588,7 @@ func TestCredentialApproval_UnreadableRuleApprovesNothing(t *testing.T) {
 // and both the Inbox and the refusal say why.
 func TestCredentialApproval_WaitingRequestAfterTheUpgrade(t *testing.T) {
 	resetCapabilityCache()
-	opened, err := database.Open("file:" + filepath.Join(t.TempDir(), "upgrade.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	db := opened.DB
-	t.Cleanup(func() { _ = opened.Close() })
+	db := openUpgradeCopy(t, upgradeImage).DB
 	drainBackgroundWork(t)
 	if err := database.MigrateBefore(t.Context(), db, newTestLogger(), "credential_approval_origins"); err != nil {
 		t.Fatal(err)

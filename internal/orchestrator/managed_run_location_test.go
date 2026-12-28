@@ -85,7 +85,9 @@ func TestManagedDetachedHomeWrappersRetainAdmission(t *testing.T) {
 				if alive || stopped || aliveErr == nil || stopErr == nil || !strings.Contains(aliveErr.Error(), "UNKNOWN") || !strings.Contains(stopErr.Error(), "UNKNOWN") {
 					t.Fatalf("legacy HOME probe: alive=%v/%v stopped=%v/%v", alive, aliveErr, stopped, stopErr)
 				}
-				if state.reads != 2 || container.inspections != 0 {
+				// Each of the two calls reads whether the start was answered before it
+				// looks, and then where the run is.
+				if state.reads != 4 || container.inspections != 0 {
 					t.Fatalf("legacy durable reads/runtime inspection: %d %d", state.reads, container.inspections)
 				}
 			}

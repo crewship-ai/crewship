@@ -143,6 +143,15 @@ type Runtime interface {
 	Alive(ctx context.Context, locator string) (bool, error)
 }
 
+// AgentStopRuntime is a Runtime whose agent a person can stop directly, without
+// cancelling the work. The dispatcher then learns of the stop from Run's error.
+type AgentStopRuntime interface {
+	// AgentStop reports whether such a stop ended the attempt, and whether the
+	// end is proven and recorded with nothing left running. asked without
+	// confirmed is an unknown outcome, whatever Classify says of the error.
+	AgentStop(ctx context.Context, a Assignment, runErr error) (asked, confirmed bool)
+}
+
 // Authorizer re-checks, at dispatch time, what acceptance checked at acceptance
 // time.
 //

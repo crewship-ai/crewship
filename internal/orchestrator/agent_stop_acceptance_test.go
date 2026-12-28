@@ -27,20 +27,32 @@ func (c missingSignalContainer) Exec(ctx context.Context, cfg provider.ExecConfi
 	return c.stopProcessContainer.Exec(ctx, cfg)
 }
 
+// The stop itself needs no kill utility, so a missing one may not hide the run,
+// and a confirmed stop means that the process has really ended.
 func TestDirectProbeMissingKillNeverConfirmsAbsence(t *testing.T) {
 	state := newMemState()
 	owner := New(stopProcessContainer{}, state, slog.Default())
-	run, _, _ := startDirectRun(t, owner, state, "a", "a", true)
+	run, _, done := startDirectRun(t, owner, state, "a", "a", true)
 	broken := New(missingSignalContainer{missing: filepath.Join(t.TempDir(), "missing-kill")}, state, slog.Default())
 	loc := RunLocation{ContainerID: run.ContainerID, AgentSlug: run.AgentSlug, RunID: run.ID}
-	if stopped, err := broken.StopRunAt(t.Context(), loc); stopped || err == nil {
-		t.Fatalf("missing signal tool confirmed absence: stopped=%v err=%v", stopped, err)
-	}
 	if alive, err := broken.RunIsAliveAt(t.Context(), loc); !alive && err == nil {
 		t.Fatal("missing probe tool reported a live process absent")
 	}
 	if alive, err := owner.RunIsAliveAt(t.Context(), loc); !alive || err != nil {
 		t.Fatalf("control process no longer alive: %v %v", alive, err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if stopped, err := broken.StopRunAt(t.Context(), loc); stopped {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("the stop never got through: %v", err)
+		}
+	}
+	// Judged by the process itself, not by another probe.
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("a stop was confirmed while the process lives")
 	}
 }
 

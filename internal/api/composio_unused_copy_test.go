@@ -3,7 +3,6 @@ package api
 import (
 	"log/slog"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 
 	composioconfig "github.com/crewship-ai/crewship/internal/config"
@@ -20,12 +19,7 @@ func TestComposioUpgrade_OwnKeyWithACopyNothingUses(t *testing.T) {
 			t.Run(name+"/"+action, func(t *testing.T) {
 				armTestEncryptionKey(t)
 				t.Setenv("COMPOSIO_API_KEY", "")
-				opened, err := database.Open("file:" + filepath.Join(t.TempDir(), "rc5.db"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = opened.Close() })
-				db, quiet := opened.DB, slog.New(slog.DiscardHandler)
+				db, quiet := openUpgradeCopy(t, upgradeImage).DB, slog.New(slog.DiscardHandler)
 				if err := database.MigrateBefore(t.Context(), db, quiet, "composio_own_keys"); err != nil {
 					t.Fatal(err)
 				}

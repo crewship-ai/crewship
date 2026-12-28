@@ -180,6 +180,12 @@ func TestARefusedStartIsToldByItsType(t *testing.T) {
 	if told, ok := served.(interface{ NotCreated(error) bool }); !ok || !told.NotCreated(orchestrator.ErrExecRefused) {
 		t.Error("the dispatcher is not told that nothing was created")
 	}
+	if err := fmt.Errorf("run: %w: MARK", provider.ErrExecNotStarted); !rt.NotCreated(err) || rt.Classify(dispatch.Assignment{}, err) != dispatch.OutcomeRetryable {
+		t.Error("a process that never started is not recognised")
+	}
+	if err := error(&provider.ExecStartUnknownError{ExecID: "e1", Err: errors.New("cut off")}); rt.NotCreated(err) || rt.Classify(dispatch.Assignment{}, err) != dispatch.OutcomeUnclear {
+		t.Error("an unknown start was taken for one that never happened")
+	}
 	if rt.NotCreated(errors.New(orchestrator.ErrExecRefused.Error())) {
 		t.Error("the words alone were taken as proof")
 	}

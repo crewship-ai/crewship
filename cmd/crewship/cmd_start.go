@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -488,7 +489,16 @@ var startCmd = &cobra.Command{
 			}
 		}()
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancelServer := context.WithCancel(context.Background())
+		// Set once routines can run. They must know that the server leaves
+		// before their context ends, or they would record themselves cancelled.
+		var leaveRoutines atomic.Pointer[func()]
+		cancel := func() {
+			if leave := leaveRoutines.Load(); leave != nil {
+				(*leave)()
+			}
+			cancelServer()
+		}
 		defer cancel()
 
 		ctx = logging.WithContext(ctx, logger)
@@ -919,7 +929,8 @@ var startCmd = &cobra.Command{
 			if derr != nil {
 				return fmt.Errorf("shared agent work dispatcher: %w", derr)
 			}
-			defer stopDispatcher()
+			srv.OwnWorkDispatcher(stopDispatcher)
+			defer srv.StopWorkDispatcher()
 			if err := sched.SetDurableAcceptance(scheduleAcceptor, work.NewDiskGuard(filepath.Dir(dbFile)), scheduleHint); err != nil {
 				return err
 			}
@@ -1255,6 +1266,13 @@ var startCmd = &cobra.Command{
 			// needed because runs are tracked, not goroutines.
 			runRegistry := pipeline.NewRunRegistry()
 			srv.APIRouter().PipelinesHandler.SetRunRegistry(runRegistry)
+			leave := srv.LeaveRoutines
+			leaveRoutines.Store(&leave)
+			srv.APIRouter().PipelinesHandler.SetAgentStopSignal(srv.Orchestrator().RunStopRequested)
+			srv.APIRouter().PipelinesHandler.SetAgentStopFollower(srv.Orchestrator().FollowStop)
+			if runStore != nil {
+				runStore.SetSourceStopped(srv.Orchestrator().StopEndsRoutines)
+			}
 			logger.Info("pipeline run registry wired (cancel + concurrency_key gating)")
 
 			// Wire the waitpoint sweeper's resume path (#1425). When an
@@ -1351,6 +1369,23 @@ var startCmd = &cobra.Command{
 					logger.Warn("pipeline journal terminal reconcile failed", "error", err)
 				} else if n > 0 {
 					logger.Info("pipeline runs given a missing journal terminal", "count", n)
+				}
+				// A stop that the previous process took but could not carry out.
+				// The agent of a step can have started a routine as well.
+				for {
+					n, err := runStore.CancelRunsOfStoppedAgents(ctx)
+					if err != nil {
+						logger.Error("could not cancel every routine whose agent was stopped", "error", err)
+					} else if n > 0 {
+						logger.Info("routines cancelled with their stopped agent runs", "count", n)
+					}
+					steps, err := srv.StopStepsOfCancelledRoutines(ctx)
+					if err != nil {
+						logger.Error("could not stop every agent of a cancelled routine", "error", err)
+					}
+					if steps == 0 {
+						break
+					}
 				}
 				ph := srv.APIRouter().PipelinesHandler
 				if pipelineResumeEnabled() && ph.Runner() != nil {

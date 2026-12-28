@@ -11,7 +11,9 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/work"
 )
 
 // flushRecoveredStops drains the durable stop outbox. Runtime absence is
@@ -145,11 +147,21 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 		// The user stopped a chat turn a restart had left behind. The agent
 		// was never stopped, only that turn.
 		origin, reason, summary, idleStatus = orchestrator.ChatStopOrigin, "chat_stop_after_restart", "chat reply stopped after a server restart", "IDLE"
+	case orchestrator.RoutineStopOrigin:
+		origin, reason, summary, idleStatus = orchestrator.RoutineStopOrigin, "routine_cancelled", "agent of a routine step stopped with its cancelled routine", "IDLE"
+	case orchestrator.WorkCancelOrigin:
+		origin, reason, summary, idleStatus = orchestrator.WorkCancelOrigin, "work_cancelled", "run ended after its work was cancelled", "IDLE"
 	case orchestrator.DetachedConfirmedGoneOrigin:
 		// The exec outlived its monitoring budget and nobody holds its exit
 		// result; the hold only confirmed the runtime gone (#5510, #5511).
 		origin, reason, summary, idleStatus = orchestrator.DetachedConfirmedGoneOrigin, "detached_exec_confirmed_gone", "run failed: its detached exec ended without a verified result", "IDLE"
 		kind = journal.EntryRunFailed
+	}
+	if run.StopRequest != nil && !run.CommandMayFinish {
+		// A routine of this agent may have been cut off in the middle of a script.
+		if run.CommandMayFinish, err = pipeline.SourceLeftStep(ctx, s.db, run.ID); err != nil {
+			return err
+		}
 	}
 	// A host chat turn has no other settlement owner once its server is gone:
 	// the confirmed absence this marker carries is exactly what settles it.
@@ -165,10 +177,24 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 	if !terminal {
 		if workOwned && startRecorded && !interruptedChat {
 			// Dispatcher owns the outcome; acknowledging our projection marker
-			// does not settle or overwrite its fenced attempt.
+			// does not settle or overwrite its fenced attempt. A person's stop
+			// with a proven end is that outcome, and nobody else knows of it.
+			if run.StopRequest != nil && run.StopOrigin == run.StopRequest.Origin && !run.CommandMayFinish {
+				settle := work.NewStore(s.db).SettleStoppedRun
+				if origin == orchestrator.WorkCancelOrigin {
+					settle = work.NewStore(s.db).SettleCancelledRun
+				}
+				if _, err := settle(ctx, run.ID, origin); err != nil {
+					return err
+				}
+			}
 			return s.ackRecoveredStop(ctx, run.ID)
 		}
-		payload := map[string]any{"reason": reason, "metadata": map[string]any{"stop_origin": origin}}
+		metadata := map[string]any{"stop_origin": origin}
+		if run.CommandMayFinish {
+			metadata["command_may_finish"] = true
+		}
+		payload := map[string]any{"reason": reason, "metadata": metadata}
 		if !startRecorded {
 			kind = journal.EntryRunRecoveredStop
 			summary = "Stopped during recovery. The start was not recorded."
@@ -187,7 +213,7 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 		}
 		recoveredTerminal = true
 		if interruptedChat {
-			s.announceInterruptedChatReply(ctx, s.recoveredChatID(ctx, run, workspace), run.AgentID, run.ID, run.StopOrigin == "recovered_absence")
+			s.announceInterruptedChatReply(ctx, s.recoveredChatID(ctx, run, workspace), run.AgentID, run.ID, run.StopOrigin, run.CommandMayFinish)
 		}
 	}
 	if recoveredTerminal {

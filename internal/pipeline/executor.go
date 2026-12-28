@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -277,6 +278,9 @@ type Executor struct {
 	// beforeResumeClaim fires on a resumed Run between reading the parked run and
 	// claiming it. Test rendezvous; nil in production.
 	beforeResumeClaim func(runID string)
+	// afterLeft fires once a run was left for the next server, before it
+	// gives up its entry. Tests cancel it there. nil in production.
+	afterLeft func(runID string)
 
 	// sleepFn / jitterFn make the per-step retry backoff (runStepWithRetry)
 	// injectable so tests drive the retry schedule deterministically without
@@ -1034,6 +1038,12 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 		if rec.Status != RunStatusQueued && rec.Status != RunStatusRunning && rec.Status != RunStatusWaiting {
 			return &RunResult{RunID: rec.ID, PipelineID: rec.PipelineID, Status: strings.ToUpper(string(rec.Status))}, nil
 		}
+		if res, err := e.refuseStoppedSource(ctx, rec); err != nil {
+			return e.resumeAdmissionFailed(preallocRunID, in.PipelineID, err)
+		} else if res != nil {
+			return res, nil
+		}
+		e.followSource(ctx, preallocRunID, rec.InvocationSourceRunID)
 		if rec.CurrentStepID != in.resumeCurrentStepID {
 			return e.resumeAdmissionFailed(preallocRunID, in.PipelineID, errResumePlanStale)
 		}
@@ -1121,10 +1131,17 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 	// partial result with FAILED in either case; we re-label here so
 	// the caller can distinguish "user pressed Cancel" from
 	// "unexpected shutdown."
-	if res != nil && runWasCancelled(ctx, e.runs, preallocRunID) {
+	if res != nil && e.leftForNextServer(ctx, res.Status) {
+		res.Status = "RUNNING"
+	} else if res != nil && !e.runs.EndsWithServer(ctx) && runWasCancelled(ctx, e.runs, preallocRunID) {
+		// Somebody cancelled it after it was left for the next server.
+		late := res.Status == "RUNNING"
 		res.Status = "CANCELLED"
 		if res.ErrorMessage == "" || errors.Is(context.Cause(ctx), ErrSyncClientDisconnected) {
 			res.ErrorMessage = cancellationReason(ctx, res.ErrorMessage, res.FailedAtStep)
+		}
+		if late {
+			e.persistRunTerminal(ctx, preallocRunID, in, in.PipelineID, res, startedAt)
 		}
 	}
 	if in.startPrepared && !bodyEntered {
@@ -1182,6 +1199,7 @@ type RunInput struct {
 	ChatOriginID          string `json:"-"` // Server-owned inherited chat authority; never authored metadata.
 	InvocationSourceRunID string `json:"-"` // Fresh verified invocation only; never inherited recipe authority.
 	privateToChat         bool   // Set once the run's audience is known; called routines inherit it.
+	recordedRunID         string // In a called routine, the run at the root of the call: the only one with a row. Empty for that run itself.
 	// OnStarted runs after the run row is durable, before the first step.
 	OnStarted func(runID string)
 	// OnHumanWait runs when a step of this run starts blocking on a pending
@@ -1483,6 +1501,14 @@ func runWasCancelled(ctx context.Context, runs *RunRegistry, runID string) bool 
 	return errors.Is(ctx.Err(), context.Canceled)
 }
 
+// leftForNextServer reports that a run did not end by itself or by anybody's
+// wish: the server goes away and stopped the step at work. Its row stays
+// running, and the next server goes on with that step, as after a crash. A
+// called routine belongs to the run that called it.
+func (e *Executor) leftForNextServer(ctx context.Context, status string) bool {
+	return (status == "FAILED" || status == "CANCELLED") && e.runs.EndsWithServer(ctx)
+}
+
 // ErrSyncClientDisconnected identifies a synchronous request that ended
 // before the first human wait. Keep lifecycle and operator cancels distinct.
 var ErrSyncClientDisconnected = errors.New("synchronous client disconnected")
@@ -1606,6 +1632,7 @@ func (e *Executor) runDSL(ctx context.Context, in RunInput, depth int) (result *
 		depth:           depth,
 		dryRun:          in.Mode == ModeDryRun,
 	}
+	emit.leaving = func() bool { return e.leftForNextServer(ctx, "FAILED") }
 
 	emit.private = in.privateToChat
 
@@ -1689,7 +1716,17 @@ func (e *Executor) runDSL(ctx context.Context, in RunInput, depth int) (result *
 		// failure-notification fan-out (TerminalNotifier skips CANCELLED), and
 		// no on_failure hook (runHooksAround gates it on FAILED).
 		defer func() {
-			if result == nil || result.Status != "FAILED" || !runWasCancelled(ctx, e.runs, runID) {
+			if result == nil || result.Status != "FAILED" {
+				return
+			}
+			if e.leftForNextServer(ctx, result.Status) {
+				result.Status = "RUNNING"
+				if e.afterLeft != nil {
+					e.afterLeft(runID)
+				}
+				return
+			}
+			if !runWasCancelled(ctx, e.runs, runID) {
 				return
 			}
 			result.Status = "CANCELLED"
@@ -2149,6 +2186,9 @@ func (e *Executor) failRun(ctx context.Context, in RunInput, emit *pipelineEmitC
 	result.Status = "FAILED"
 	result.FailedAtStep = stepID
 	result.ErrorMessage = errMsg
+	if e.leftForNextServer(ctx, result.Status) {
+		return result
+	}
 	emit.emitRunFailed(ctx, stepID, errMsg)
 	if recordInvocation && in.Mode == ModeRun && in.pipeline != nil {
 		_ = e.store.RecordInvocation(ctx, in.pipeline.ID, "FAILED")
@@ -2851,6 +2891,7 @@ func buildNestedRunInput(parent RunInput, target *Pipeline, dsl *DSL, nestedInpu
 		InvocationAuthority:   parent.InvocationAuthority,
 		ChatOriginID:          parent.ChatOriginID,
 		privateToChat:         parent.privateToChat,
+		recordedRunID:         cmp.Or(parent.recordedRunID, parentRunID),
 		InvocationSourceRunID: parent.InvocationSourceRunID,
 		InvokingUserID:        parent.InvokingUserID, // 3.7 — propagate the human trigger
 		TierOverride:          parent.TierOverride,   // 3.7 — propagate the batch/eval tier override
@@ -3105,6 +3146,9 @@ func (e *Executor) persistRunTerminal(runCtx context.Context, runID string, in R
 	if in.notices != nil && in.notices.untold.Load() {
 		return
 	}
+	if result == nil && e.leftForNextServer(runCtx, "FAILED") {
+		return
+	}
 	// Fresh context decoupled from the run's ctx so cancellation
 	// doesn't drop the terminal write. We still cap at 5s so a hung
 	// DB doesn't leak goroutines forever via the defer.
@@ -3157,6 +3201,8 @@ func (e *Executor) persistRunTerminal(runCtx context.Context, runID string, in R
 		case "DEDUPED":
 			// dedupe doesn't transition the existing row; leave it.
 			return
+		case "RUNNING":
+			return // for the next server, see leftForNextServer
 		case "WAITING":
 			// NON-terminal: the run parked on an approval. MarkWaiting
 			// already set status=waiting + current_step; the deferred

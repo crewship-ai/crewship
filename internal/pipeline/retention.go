@@ -271,13 +271,17 @@ func deleteExpiredRuns(ctx context.Context, db *sql.DB, workspaceID, cutoff stri
 
 // deleteRunBatch deletes one batch. The chats of its steps lose their run by
 // the foreign key; those that belonged to the workspace lose the step's name too, so the
-// work handed on from them stays readable (chataudience.OpenStepChats).
+// work handed on from them stays readable (chataudience.OpenStepChats). Inbox
+// items keep where their text came from (chataudience.KeepInboxOrigins).
 func deleteRunBatch(ctx context.Context, db *sql.DB, workspaceID, idsJSON, replaysSince, openChatsJSON string) (int, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := chataudience.KeepInboxOrigins(ctx, tx, workspaceID, idsJSON); err != nil {
+		return 0, err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM pipeline_runs WHERE `+runRetentionStillEligible,
 		idsJSON, workspaceID, workspaceID, replaysSince)
 	if err != nil {

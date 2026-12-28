@@ -14,6 +14,7 @@ import (
 // recovered identity is still running and no local invocation owns it. The
 // caller establishes runtime absence outside the admission lock.
 func (o *Orchestrator) RecordRecoveredAbsence(ctx context.Context, key string, expected RunState) (bool, error) {
+	nothingLeft := expected.StopUnderWay() && o.runLeftNothing(ctx, expected)
 	o.runRecoveryMu.Lock()
 	defer o.runRecoveryMu.Unlock()
 	if _, owned := o.agentRuns.Load(expected.ID); owned {
@@ -35,8 +36,8 @@ func (o *Orchestrator) RecordRecoveredAbsence(ctx context.Context, key string, e
 		if current.Status != "running" || current.Output != nil || !SameRecoveredIdentity(current, expected) {
 			return raw, nil
 		}
-		current.Status, current.LastActivity = "cancelled", time.Now()
-		current.StopJournalPending, current.StopOrigin = true, "recovered_absence"
+		current.LastActivity = time.Now()
+		current.recoveredEnd(nothingLeft)
 		data, err := json.Marshal(current)
 		if err == nil {
 			changed = true
@@ -44,6 +45,13 @@ func (o *Orchestrator) RecordRecoveredAbsence(ctx context.Context, key string, e
 		return data, err
 	})
 	return changed && err == nil, err
+}
+
+// RecoveredEnd is run as RecordRecoveredAbsence records it, without a look at
+// what the run may have left.
+func RecoveredEnd(run RunState) RunState {
+	run.recoveredEnd(false)
+	return run
 }
 
 // SameRecoveredIdentity prevents an old probe from acting on a replaced record.

@@ -40,8 +40,12 @@ Restart=on-failure
 RestartSec=5
 # Give the server time to flush the DB + write the pre-migration snapshot on
 # stop — the package manager's upgrade is stop -> swap binary -> start, and a
-# truncated shutdown mid-snapshot would defeat the downgrade path.
-TimeoutStopSec=30
+# truncated shutdown mid-snapshot would defeat the downgrade path. The server's
+# own limits for the steps of a shutdown add up to about 80 seconds with the
+# default shutdown_timeout of 10s, which counts three times, and it exits as
+# soon as it is done. Keep this the same as stop_grace_period in
+# docker/docker-compose.prod.yml.
+TimeoutStopSec=90
 
 # Hardening: the daemon needs its data dir and (optionally) the Docker socket,
 # nothing else. Kept conservative so a misbehaving agent process can't roam.

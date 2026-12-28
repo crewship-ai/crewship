@@ -82,6 +82,7 @@ func truncateForPreview(s string) string {
 type pipelineEmitContext struct {
 	emitter         Emitter
 	ws              WSBroadcaster // nil = no live push
+	leaving         func() bool   // the run goes on in the next server; nil = no
 	workspaceID     string
 	authorCrewID    string
 	invokingCrewID  string
@@ -502,7 +503,7 @@ func (c *pipelineEmitContext) emitRunCompleted(ctx context.Context, totalDuratio
 }
 
 func (c *pipelineEmitContext) emitRunFailed(ctx context.Context, failedStepID, errorMessage string) {
-	if c == nil {
+	if c == nil || (c.leaving != nil && c.leaving()) {
 		return
 	}
 	// Status rides the broadcast so the frontend can suppress the

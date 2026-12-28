@@ -60,6 +60,9 @@ type CraftNativeHTTPConfig struct {
 	// AutoInstall lets Router.StartCraftInstalls download, in the background,
 	// every application that is on and not installed yet (with Install).
 	AutoInstall bool
+	// InstallEarlierWord adds an earlier Word version that documents need and
+	// this server lacks. Nil means the server must not fetch any.
+	InstallEarlierWord CraftEarlierWordInstall
 	// Package-private trusted clock injection; server configuration uses the native boot clock.
 	newOwnerClock func() (mooring.OwnerClock, error)
 }
@@ -141,17 +144,12 @@ func (r *Router) registerCraftNativeRoutes() {
 	}
 	d.requireWordCompatibility = r.craftNativeHTTPConfig.RequireWordCompatibility
 	for _, p := range r.craftNativeHTTPConfig.RetainedWordProfiles {
-		if p.Application != "wordcraft" || !p.Bundled || p.CompatEditors != "" {
-			r.logger.Error("retained WordCraft profile refused")
-			continue
-		}
-		apps, profiles, err := qualifyCraftNativeProfiles(map[string]CraftNativeDocumentProfile{"wordcraft": p}, nil)
+		q, err := qualifyRetainedWord(p)
 		if err != nil {
 			r.logger.Error("retained WordCraft profile unavailable", "error", err)
 			continue
 		}
-		app := apps["wordcraft"]
-		d.retainedWord[app.documentPin()] = qualifiedNativeDocumentProfile{application: app, profile: profiles["wordcraft"]}
+		d.retainedWord[q.application.documentPin()] = q
 	}
 	d.warmEngines(r.db, r.logger)
 	r.craftNativeDocuments = d

@@ -29,6 +29,7 @@ func commandPayload(phase string, extra map[string]any) map[string]any {
 // ended. The answer is built anew and holds nothing else.
 func TestCommandEntryOutsideItsChatIsANewSummary(t *testing.T) {
 	m := newJournalReaders(t)
+	reader := m.auditedReader()
 	want := map[string]map[string]any{
 		"start":  {"severity": "info", "summary": "An agent started a command.", "payload": map[string]any{"phase": "start"}},
 		"end":    {"severity": "info", "summary": "An agent's command ended.", "payload": map[string]any{"phase": "end", "duration_ms": 12.0, "exit_code": 0.0}},
@@ -46,7 +47,7 @@ func TestCommandEntryOutsideItsChatIsANewSummary(t *testing.T) {
 	ids := []string{"end", "failed", "start"}
 	for _, user := range []string{"member", "viewer", "participant"} {
 		for _, id := range ids {
-			rr := m.get(user, id)
+			rr := reader.get(user, id)
 			var got map[string]any
 			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &got) != nil {
 				t.Fatalf("%s %s: %d %s", user, id, rr.Code, rr.Body)
@@ -76,19 +77,19 @@ func TestCommandEntryOutsideItsChatIsANewSummary(t *testing.T) {
 				}
 			}
 		}
-		list, body := m.list(user, "/api/v1/journal?entry_type=exec.command")
+		list, body := reader.list(user, "/api/v1/journal?entry_type=exec.command")
 		if len(list) != len(ids) || strings.Contains(body, journalMark) || strings.Contains(body, "run-private") || strings.Contains(body, "jr-run-issue") {
 			t.Errorf("%s lists %v: %s", user, list, body)
 		}
 		// A filter on what is left out must not tell it either.
 		for _, filter := range []string{"trace_id=run-private", "run_id=run-private", "mission_id=jr-run-issue", "q=" + journalMark} {
-			if got, _ := m.list(user, "/api/v1/journal?entry_type=exec.command&"+filter); len(got) != 0 {
+			if got, _ := reader.list(user, "/api/v1/journal?entry_type=exec.command&"+filter); len(got) != 0 {
 				t.Errorf("%s finds %v by %s", user, got, filter)
 			}
 		}
 	}
 	for _, user := range []string{"author", "manager", "admin", "test-user-id"} {
-		if got, body := m.list(user, "/api/v1/journal?entry_type=exec.command&run_id=run-private"); len(got) != len(ids) || !strings.Contains(body, journalMark) {
+		if got, body := reader.list(user, "/api/v1/journal?entry_type=exec.command&run_id=run-private"); len(got) != len(ids) || !strings.Contains(body, journalMark) {
 			t.Errorf("%s reads %v", user, got)
 		}
 	}
@@ -98,6 +99,7 @@ func TestCommandEntryOutsideItsChatIsANewSummary(t *testing.T) {
 // or repeat an error. They stay, without it.
 func TestOtherEntriesDoNotNameAClosedChat(t *testing.T) {
 	m := newJournalReaders(t)
+	reader := m.auditedReader()
 	inRefs := map[string]any{"chat_id": "private"}
 	for kind, e := range map[string][2]map[string]any{
 		"chat.user_message":      {{"chat_id": "private", "length_chars": 731}, inRefs},
@@ -117,7 +119,7 @@ func TestOtherEntriesDoNotNameAClosedChat(t *testing.T) {
 		}
 		m.entry(kind, kind, "", summary, e[0], e[1])
 		for user, reads := range map[string]bool{"member": false, "viewer": false, "participant": false, "author": true, "manager": true} {
-			rr := m.get(user, kind)
+			rr := reader.get(user, kind)
 			if rr.Code != http.StatusOK {
 				t.Errorf("%s lost %s: %d", user, kind, rr.Code)
 				continue

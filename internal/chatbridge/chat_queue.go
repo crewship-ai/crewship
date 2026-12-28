@@ -51,7 +51,7 @@ import (
 // the server started on a person's behalf. *ws.Hub satisfies it.
 type QueueRunHost interface {
 	BeginSessionRun(chatID string) ws.SessionRun
-	RegisterServerRun(userID, chatID string, cancel context.CancelFunc) (release func(cancelled bool), ok bool)
+	RegisterServerRun(userID, chatID string, cancel context.CancelFunc) (release func(err error), ok bool)
 	ServerRunContext() context.Context
 	BroadcastChannel(prefix, id, eventType string, payload any)
 }
@@ -68,6 +68,8 @@ type chatTurn struct {
 	agentID string
 	// slotAgent: the chat's agent, once this turn held the chat's run slot.
 	slotAgent string
+	// stopAsked: a person stopped this server-started turn.
+	stopAsked bool
 }
 
 // Not-run code and note texts for B9. The "will be answered" sentence is
@@ -843,6 +845,9 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 		return "", true
 	}
 	b.clearKeyRetry(item.ChatID)
+	if turn.stopAsked && !turn.claimed {
+		b.pauseBehindStop(item.ChatID)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 	defer cancel()
 	if _, getErr := b.queue.Get(ctx, item.ChatID, item.ID); errors.Is(getErr, chatqueue.ErrNotFound) {
@@ -870,6 +875,19 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 			}
 		}
 		return
+	}
+	if turn.stopAsked {
+		// Stopped before it was saved: it must not start by itself later.
+		if item.NetworkContinuation {
+			b.retireQueuedNetworkContinuation(item)
+			return "", false
+		}
+		if relErr := b.queue.Release(ctx, item.ChatID, item.ID, chatqueue.StatePaused); relErr != nil {
+			b.logger.Warn("cannot pause a stopped queued message", "chat_id", item.ChatID, "item_id", item.ID, "error", relErr)
+		}
+		b.broadcastQueue(item.ChatID)
+		b.drainUnlessBusy(item.ChatID)
+		return "", false
 	}
 	if resolverUnreachable(err) {
 		// The host did not answer (its HTTP server is not listening yet
@@ -1046,6 +1064,15 @@ type nopSessionRun struct{}
 func (nopSessionRun) Emit(ws.ChatEvent) {}
 func (nopSessionRun) End()              {}
 
+func registerServerTurn(host QueueRunHost, userID, chatID string, stop *ws.RunStop) (func(error), bool) {
+	if h, ok := host.(interface {
+		RegisterStoppableRun(userID, chatID string, stop *ws.RunStop) (func(error), bool)
+	}); ok {
+		return h.RegisterStoppableRun(userID, chatID, stop)
+	}
+	return host.RegisterServerRun(userID, chatID, func() { _ = stop.Request() })
+}
+
 // runServerTurn runs one turn on a person's behalf through the ordinary
 // HandleChatMessage path, streaming on the chat's session channel and
 // registered so that person's Stop cancels it like a run they started.
@@ -1055,13 +1082,15 @@ func (b *Bridge) runServerTurn(userID, chatID, content string, opt ws.ChatMessag
 	if host != nil {
 		base = host.ServerRunContext()
 	}
-	ctx, cancelCause := context.WithCancelCause(base)
-	defer cancelCause(nil)
-	release := func(bool) {}
+	ctx, stop := ws.NewRunStop(base)
+	defer stop.End()
+	b.storeEarlyStop(ctx, chatID, opt, "") // before anybody can reach the stop
+	defer func() { turn.stopAsked = ws.StopRequested(ctx) }()
+	release := func(error) {}
 	if host != nil {
 		registered := false
 		for range serverRunRegisterAttempts {
-			r, ok := host.RegisterServerRun(userID, chatID, func() { cancelCause(ws.ErrExplicitStopRequested) })
+			r, ok := registerServerTurn(host, userID, chatID, stop)
 			if ok {
 				release, registered = r, true
 				break
@@ -1097,11 +1126,11 @@ func (b *Bridge) runServerTurn(userID, chatID, content string, opt ws.ChatMessag
 		run.Emit(ev)
 	}
 	err := b.handleTurn(ctx, userID, chatID, content, emit, turn, opt)
-	release(errors.Is(err, ws.ErrRunCancelled))
+	release(err)
 	if run != nil {
 		switch {
-		case err == nil:
-		case ctx.Err() != nil || errors.Is(err, ws.ErrRunCancelled) || errors.Is(err, ws.ErrCrewProvisioning):
+		case err == nil || ws.StreamAlreadyEnded(err):
+		case ctx.Err() != nil || ws.EndedByStop(err) || errors.Is(err, ws.ErrCrewProvisioning):
 			run.Emit(ws.ChatEvent{Type: "done"})
 		default:
 			mu.Lock()
@@ -1126,9 +1155,22 @@ func (b *Bridge) keepWaitingForCredential(
 	userID, chatID, messageID, provider string,
 	streamFn func(ws.ChatEvent),
 	keep func(refusal error, code, reason string, noteMeta map[string]any) (error, map[string]any),
+	opt ws.ChatMessageOption,
+	stopped func() error,
 ) error {
 	waiting := info.HumanAuthority != nil &&
 		b.queue.AddWait(ctx, chatqueue.Wait{ChatID: chatID, MessageID: messageID, UserID: userID, AgentID: info.AgentID, Provider: provider, Authority: encodeAuthority(info.HumanAuthority)}) == nil
+	if waiting {
+		// From here on a stop takes the wait along. One that came just before
+		// did not know of it.
+		b.storeEarlyStop(ctx, chatID, opt, messageID)
+	}
+	if ws.StopRequested(ctx) {
+		if err := b.queue.DeleteWait(context.WithoutCancel(ctx), chatID, messageID); err != nil {
+			b.logger.Error("a stopped message still waits for its model login", "chat_id", chatID, "message_id", messageID, "error", err)
+		}
+		return stopped()
+	}
 	text := credentialWaitText(info, waiting)
 	noteMeta := map[string]any{"reason": notRunCredentialCode, "waiting_for_credential": waiting}
 	if provider != "" {
@@ -1151,6 +1193,9 @@ func (b *Bridge) keepWaitingForCredential(
 		if _, taken := meta[k]; !taken {
 			meta[k] = v
 		}
+	}
+	if ws.StopRequested(ctx) {
+		return stopped()
 	}
 	streamFn(ws.ChatEvent{Type: "error", Content: text, Metadata: meta})
 	return refusal

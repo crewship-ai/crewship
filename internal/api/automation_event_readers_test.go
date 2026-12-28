@@ -153,6 +153,7 @@ func TestAutomationRunReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	journalReader := m.auditedReader()
 	people(func(user string) {
 		for _, one := range runs {
 			reads := slices.Contains(readers[one.chat], user)
@@ -161,7 +162,7 @@ func TestAutomationRunReaders(t *testing.T) {
 				t.Errorf("%s: the run %s from %s answers %d %s", user, one.runID, one.chat, detail.Code, detail.Body)
 			}
 		}
-		_, body := m.list(user, "/api/v1/journal?limit=500")
+		_, body := journalReader.list(user, "/api/v1/journal?limit=500")
 		var page struct {
 			Entries []json.RawMessage `json:"entries"`
 		}
@@ -207,7 +208,7 @@ func TestAutomationRunReaders(t *testing.T) {
 				t.Fatal(err)
 			}
 			people(func(user string) {
-				if got := m.get(user, entry).Code == http.StatusOK; got != slices.Contains(readers[chat], user) {
+				if got := journalReader.get(user, entry).Code == http.StatusOK; got != slices.Contains(readers[chat], user) {
 					t.Errorf("%s opens the event from %s %v", user, chat, got)
 				}
 			})

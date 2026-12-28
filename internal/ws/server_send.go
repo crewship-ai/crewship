@@ -95,18 +95,19 @@ func (h *Hub) SubmitChatMessage(ctx context.Context, userID, chatID, content str
 	}
 
 	cancelKey := userID + ":" + chatID
-	runCtx, runCancelCause := context.WithCancelCause(h.baseRunContext())
-	runCancel := func() { runCancelCause(ErrExplicitStopRequested) }
+	runCtx, runStop := NewRunStop(h.baseRunContext())
+	runCancel := func() { runStop.cancel(ErrExplicitStopRequested) }
 	h.cancelMu.Lock()
 	if _, exists := h.cancelFns[cancelKey]; exists {
 		h.cancelMu.Unlock()
-		runCancelCause(nil)
+		runStop.End()
 		releaseReservation()
 		return SubmitResult{}, ErrRunInProgress
 	}
 	runDone := &cancelCompletion{done: make(chan struct{})}
 	h.cancelFns[cancelKey] = runCancel
 	h.cancelDone[cancelKey] = runDone
+	h.runStops[cancelKey] = runStop
 	h.cancelMu.Unlock()
 
 	type outcome struct {
@@ -120,12 +121,13 @@ func (h *Hub) SubmitChatMessage(ctx context.Context, userID, chatID, content str
 	}
 
 	go func() {
-		defer runCancelCause(nil)
+		defer runStop.End()
 		defer releaseReservation()
 		defer func() {
 			h.cancelMu.Lock()
 			delete(h.cancelFns, cancelKey)
 			delete(h.cancelDone, cancelKey)
+			delete(h.runStops, cancelKey)
 			close(runDone.done)
 			h.cancelMu.Unlock()
 		}()
@@ -164,15 +166,15 @@ func (h *Hub) SubmitChatMessage(ctx context.Context, userID, chatID, content str
 		}
 
 		err := h.chatHandler.HandleChatMessage(runCtx, userID, chatID, content, streamFn, opt)
-		runDone.cancelled = errors.Is(err, ErrRunCancelled)
+		runDone.settle(err)
 		mu.Lock()
 		id, said := savedID, streamedError
 		mu.Unlock()
-		if err == nil {
+		if err == nil || StreamAlreadyEnded(err) {
 			reply(SubmitResult{MessageID: id}, nil)
 			return
 		}
-		if runCtx.Err() == context.Canceled || errors.Is(err, ErrRunCancelled) {
+		if runCtx.Err() == context.Canceled || EndedByStop(err) {
 			if run != nil {
 				streamFn(ChatEvent{Type: "done"})
 			}

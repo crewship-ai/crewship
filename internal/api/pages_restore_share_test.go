@@ -19,8 +19,8 @@ func TestRestoredLinkOfAPrivateArtifactStaysOffWhenSharedAgain(t *testing.T) {
 	}
 	execOrFatal(t, h.db, `INSERT INTO page_public_tokens(id,page_id,token_hash,expires_at,created_by_user_id) SELECT 'before',id,'before-hash','2999-01-01T00:00:00Z',owner_user_id FROM pages WHERE slug='three-screens'`)
 	actor := backup.Actor{UserID: owner, Role: "ADMIN"}
-	const passphrase = "synthetic-link-backup"
-	created, err := backup.CreateBackup(t.Context(), h.db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: actor, Passphrase: passphrase})
+	recipients, identities := restoreFixtureKeys(t)
+	created, err := backup.CreateBackup(t.Context(), h.db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: actor, Recipients: recipients})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestRestoredLinkOfAPrivateArtifactStaysOffWhenSharedAgain(t *testing.T) {
 	// restore does not bring the link back.
 	execOrFatal(t, h.db, `UPDATE pages SET private_audience=1 WHERE slug='three-screens'`)
 	execOrFatal(t, h.db, `DELETE FROM page_public_tokens`)
-	if _, err := restoreConfirmed(t.Context(), h.db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); err != nil {
+	if _, err := restoreConfirmed(t.Context(), h.db, backup.RestoreOptions{Path: created.Path, Identities: identities, Actor: actor}); err != nil {
 		t.Fatal(err)
 	}
 	links := func(when string) {

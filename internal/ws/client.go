@@ -572,12 +572,22 @@ func (c *Client) handleCancelMessage(msg ClientMessage) {
 	c.hub.cancelMu.Lock()
 	cancel, ok := c.hub.cancelFns[cancelKey]
 	done := c.hub.cancelDone[cancelKey]
+	stop := c.hub.runStops[cancelKey]
 	if payload.OriginOnly && (done == nil || done.origin != c) {
 		ok = false
 	}
 	c.hub.cancelMu.Unlock()
 
 	if ok {
+		if stop != nil {
+			if err := stop.Request(); err != nil {
+				c.hub.logger.Warn("stop not taken", "session_id", payload.ChatID, "user_id", c.userID, "error", err)
+				if payload.RequestID != "" {
+					c.sendCancelResult(payload.ChatID, payload.RequestID, false, CancelReasonNotTaken)
+				}
+				return
+			}
+		}
 		c.hub.logger.Info("cancelling run", "session_id", payload.ChatID, "user_id", c.userID)
 		cancel()
 	}
@@ -588,13 +598,17 @@ func (c *Client) handleCancelMessage(msg ClientMessage) {
 		go func() {
 			ctx, cancelStop := context.WithTimeout(context.Background(), detachedChatStopTimeout)
 			defer cancelStop()
-			stopped := c.hub.detachedChatStopper(ctx, c.userID, payload.ChatID)
+			stopped, reason := c.hub.detachedChatStopper(ctx, c.userID, payload.ChatID)
 			if payload.RequestID == "" {
 				return
 			}
-			reason := cancelReasonNoActiveRun
-			if stopped {
-				reason = ""
+			if !stopped && reason == "" {
+				reason = cancelReasonNoActiveRun
+				if c.hub.baseRunContext().Err() != nil {
+					// The runs of a server going down leave its registry
+					// before their agents have ended.
+					reason = CancelReasonNotTaken
+				}
 			}
 			c.sendCancelResult(payload.ChatID, payload.RequestID, stopped, reason)
 		}()
@@ -621,6 +635,25 @@ const (
 	cancelReasonNotCancelled    = "run_ended_without_cancellation"
 	cancelReasonDeadline        = "confirmation_deadline_exceeded"
 	cancelReasonTooManyRequests = "too_many_pending_requests"
+)
+
+// Reasons a client can act on.
+const (
+	// CancelReasonRefused: the stop did not reach the agent, it goes on working.
+	CancelReasonRefused = "stop_refused"
+	// CancelReasonUnsupported: so it does, because stopping this agent is not
+	// verified on the container runtime of this server.
+	CancelReasonUnsupported = "stop_unsupported"
+	// CancelReasonUnconfirmed: nobody can say whether the agent still works.
+	CancelReasonUnconfirmed = "stop_unconfirmed"
+	// CancelReasonNotTaken: the server could not even store the stop, mostly
+	// because it is going down. Nothing was stopped; ask again.
+	CancelReasonNotTaken = "stop_not_taken"
+	// CancelReasonCommandMayFinish comes with cancelled:true: the agent has
+	// ended, a command it had started may still finish.
+	CancelReasonCommandMayFinish = "command_may_finish"
+	// CancelReasonEnded: the run had ended before the stop reached it.
+	CancelReasonEnded = cancelReasonNotCancelled
 )
 
 // cancelResultDeadline bounds how long a socket waits for a run it asked to
@@ -673,10 +706,7 @@ func (c *Client) awaitCancelResult(done *cancelCompletion, chatID, requestID str
 		var reason string
 		select {
 		case <-done.done:
-			cancelled = done.cancelled
-			if !cancelled {
-				reason = cancelReasonNotCancelled
-			}
+			cancelled, reason = done.cancelled, done.reason
 		case <-timer.C:
 			reason = cancelReasonDeadline
 		case <-c.ctx.Done():
@@ -908,9 +938,9 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		// network blip) must not cancel an in-flight generation — the run has to
 		// finish and persist server-side so the reply is never lost. Explicit
 		// Stop still cancels this run via cancelFns (handleCancelMessage).
-		runCtx, runCancelCause := context.WithCancelCause(c.hub.baseRunContext())
-		runCancel := func() { runCancelCause(ErrExplicitStopRequested) }
-		defer runCancelCause(nil)
+		runCtx, runStop := NewRunStop(c.hub.baseRunContext())
+		runCancel := func() { runStop.cancel(ErrExplicitStopRequested) }
+		defer runStop.End()
 
 		// Chat v5 B4: a queue_if_busy send during a live run is queued, not
 		// refused. Returns false (ordinary path below) when nothing is running.
@@ -936,11 +966,13 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		runDone := &cancelCompletion{done: make(chan struct{}), origin: c}
 		c.hub.cancelFns[cancelKey] = runCancel
 		c.hub.cancelDone[cancelKey] = runDone
+		c.hub.runStops[cancelKey] = runStop
 		c.hub.cancelMu.Unlock()
 		defer func() {
 			c.hub.cancelMu.Lock()
 			delete(c.hub.cancelFns, cancelKey)
 			delete(c.hub.cancelDone, cancelKey)
+			delete(c.hub.runStops, cancelKey)
 			close(runDone.done)
 			c.hub.cancelMu.Unlock()
 		}()
@@ -1069,7 +1101,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				SendReservation:          reservation,
 			},
 		)
-		runDone.cancelled = errors.Is(err, ErrRunCancelled)
+		runDone.settle(err)
 		if sheetConsentRefused && run == nil {
 			return
 		}
@@ -1101,8 +1133,11 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				}
 				return
 			}
+			if StreamAlreadyEnded(err) {
+				return
+			}
 			// Don't emit error if context was cancelled (user requested stop)
-			if runCtx.Err() == context.Canceled || errors.Is(err, ErrRunCancelled) {
+			if runCtx.Err() == context.Canceled || EndedByStop(err) {
 				streamFn(ChatEvent{Type: "done", Content: ""})
 				return
 			}

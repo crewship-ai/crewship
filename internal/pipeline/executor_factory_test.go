@@ -213,6 +213,7 @@ func TestNewWiredExecutor_WiresEveryDependency(t *testing.T) {
 		// would mean shipping a hook that fires on every busy resume.
 		"onResumeSlotBusy":           "test-only resume-retry rendezvous; production never sets it",
 		"beforeResumeClaim":          "test-only rendezvous before a parked run is claimed; production never sets it",
+		"afterLeft":                  "test-only rendezvous for a cancel just after a run was left for the next server; production never sets it",
 		"afterResumeRegistryAcquire": "test-only cancel/resume rendezvous (#2910); production never sets it",
 	}
 	v := reflect.ValueOf(exec).Elem()

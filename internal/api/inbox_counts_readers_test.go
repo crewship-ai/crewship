@@ -92,7 +92,8 @@ func listInboxAs(t *testing.T, h *InboxHandler, user, ws, role, query string, pa
 // The counts and the list are two statements over one set of rules, so for each
 // reader and each filter the numbers are those of the rows the list returns.
 func TestInboxCountsAreTheRowsOfTheListForEveryReader(t *testing.T) {
-	h, rig, roles := inboxReaders(t)
+	_, rig, roles := inboxReaders(t)
+	h := NewInboxHandler(readerDB(t, rig.h.db), newTestLogger(), nil)
 	base := "now=" + url.QueryEscape(inboxQueryNow.Format(time.RFC3339))
 	filters := []string{"", "&q=mark", "&unread=true", "&space=action", "&space=updates", "&space=history", "&kind=message", "&crew=crew-1", "&agent=casey", "&attention=decision&deadline=hour"}
 	check := func(t *testing.T, user, role, filter string) {

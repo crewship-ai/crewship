@@ -205,6 +205,9 @@ func (h *CraftAppsAdminHandler) startInstall(app string) error {
 var (
 	craftInstallRetryFirst = time.Minute
 	craftInstallRetryMax   = time.Hour
+	// craftEarlierWordCheck is how often documents are compared with the Word
+	// versions here once nothing is left to install.
+	craftEarlierWordCheck = 5 * time.Minute
 )
 
 // craftInstallOrder is the order of the startup installation. Documents of an
@@ -239,7 +242,8 @@ func (r *Router) StartCraftInstalls() {
 	}
 	h := &CraftAppsAdminHandler{r: r}
 	ctx := r.craftInstallContext()
-	delay, longest := craftInstallRetryFirst, craftInstallRetryMax
+	first, longest, again := craftInstallRetryFirst, craftInstallRetryMax, craftEarlierWordCheck
+	delay, installed := first, false
 	r.craftInstallLoop.Add(1)
 	go func() {
 		defer r.craftInstallLoop.Done()
@@ -247,18 +251,28 @@ func (r *Router) StartCraftInstalls() {
 		// an installed editor is held in memory.
 		for ctx.Err() == nil {
 			retry := false
-			for _, app := range craftInstallOrder() {
-				retry = h.installIfOn(ctx, app) || retry
+			if !installed {
+				for _, app := range craftInstallOrder() {
+					retry = h.installIfOn(ctx, app) || retry
+				}
+				installed = !retry
 			}
-			if !retry {
+			retry = h.addEarlierWords(ctx) || retry
+			wait := delay
+			switch {
+			case retry:
+				delay = min(2*delay, longest)
+			case h.r.craftNativeHTTPConfig.InstallEarlierWord == nil:
 				return
+			default:
+				// A restore may bring documents of another version later.
+				wait, delay = again, first
 			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(delay):
+			case <-time.After(wait):
 			}
-			delay = min(2*delay, longest)
 		}
 	}()
 }

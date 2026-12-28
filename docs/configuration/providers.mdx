@@ -51,6 +51,30 @@ Each socket gets a **1.5-second ping timeout** (`socketPingTimeout`) to prevent 
   Podman masquerades as Docker. The provider checks server components for "Podman Engine" to correctly identify it, even through Docker-compatible sockets.
 </Note>
 
+### Stop on rootful Podman with AppArmor
+
+Some Linux distributions ship an AppArmor profile for rootful Podman that
+refuses signals between processes of one container when the container also runs
+with `no-new-privileges`, as every crew does. It was seen on Debian 13 with
+Podman 5.4.2. Docker and rootless Podman are not known to be affected. There:
+
+- **Stop** ends a Claude Code, OpenCode or Codex agent through Podman, from outside the
+  container. A command the agent had already started may still finish, with its
+  effects, and Stop says so.
+- For an agent with another CLI, or one that runs in a terminal session because
+  the crew's image contains `tmux`, Stop reports that it is not verified there.
+  The agent goes on working until it finishes.
+- An agent that goes on working stays busy, and is free again as soon as its own
+  process ends. A change of the crew's container waits until the agent and any
+  command left behind have ended. Both then go on by themselves.
+- The script of a routine's running step may finish too. The routine is cancelled
+  and starts no further step; its page and the chat say that the script may
+  still finish.
+- The time limits of an agent's own commands and of a routine's script steps may
+  not end the command either.
+
+Crewship never weakens the profile to work around this.
+
 <Note>
   **A runtime that takes over `/var/run/docker.sock` is still named correctly.** OrbStack (from its privileged helper), Rancher Desktop (with administrative access on) and Docker Desktop all offer to point `/var/run/docker.sock` at their own socket. That path is priority 2 and matches on the path alone, so the runtime behind it would otherwise be reported as a plain `docker` — the same product landing under two different labels depending only on whether its helper is installed. Detection resolves the symlink and prefers the label of the specific socket it points at. A link to an unrecognised target, or no link at all, keeps `docker`.
 

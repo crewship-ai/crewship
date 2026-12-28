@@ -50,6 +50,7 @@ func TestJournalChatContentFollowsChatAudience(t *testing.T) {
 
 	// Everybody sees that the run started, but not in which chat, so a search
 	// does not find it for people outside that chat.
+	h = NewJournalHandler(auditedReaderDB(t, h.db), h.logger, h.journal)
 	everyone := "run"
 	all := everyone + " reply output deleted orphan routine nochat"
 	// An entry that does not say whose text it holds, or whose chat names

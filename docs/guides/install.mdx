@@ -423,6 +423,23 @@ docker compose -f docker/docker-compose.prod.yml -f compose.logs.yml up -d
 `.env` and they persist across restarts because Compose reads `.env`
 each time the stack starts.
 
+### Time to stop
+
+When the server stops, it ends the scripts of running routines, finishes open
+requests and writes the rest to its database. It exits as soon as it is done. The
+Compose file and the systemd service of the packages allow 90 seconds for this.
+
+A shorter limit means a hard kill: the server is ended in the middle of this work,
+so the last log and history entries can be missing and a script in a crew container
+can keep running. Docker's own default is 10 seconds. If you run the image without
+Compose, use `docker run --stop-timeout 90 …`, or `docker stop -t 90 crewship`.
+With your own systemd unit, set `TimeoutStopSec=90`.
+
+The 90 seconds match the default `shutdown_timeout: 10s` in the
+[YAML configuration](/configuration/yaml-config#server). If you raise it, add three
+times the difference to `stop_grace_period` or `TimeoutStopSec`. For example,
+`shutdown_timeout: 30s` needs 150 seconds.
+
 ### Upgrading from an earlier Compose file
 
 Earlier versions of `docker/docker-compose.prod.yml` did not run agents, and
@@ -430,6 +447,13 @@ they kept the server's audit keyring, internal secrets and installation
 identities in the container's home directory, so every recreate discarded
 them. `docker compose up -d` with the current file moves the server's data
 into the `/data` volume (`CREWSHIP_DATA_DIR`). Networks and volumes are kept.
+
+Before `up -d`, stop the old server with enough time to finish. Its container still
+has the old limit of 10 seconds:
+
+```bash
+docker compose -f docker/docker-compose.prod.yml stop -t 90 crewship
+```
 
 An audit signing key lost by an earlier recreate cannot be recovered. A
 workspace whose key was lost refuses new audit entries, agent runs among

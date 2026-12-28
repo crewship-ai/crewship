@@ -152,6 +152,9 @@ type Server struct {
 	bgStopsMu sync.Mutex
 	bgStops   []func()
 
+	// workDispatcher is the dispatcher of agent work, see OwnWorkDispatcher.
+	workDispatcher *workDispatcher
+
 	// fileJournalPtr is the pointer the file-watcher closure dereferences
 	// to emit file.written entries. Stored on the struct (instead of a
 	// local in New()) so Shutdown can clear it BEFORE journalWriter.Close

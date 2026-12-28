@@ -139,8 +139,8 @@ func TestAcceptance_IssueStop_CooperativeStopContract(t *testing.T) {
 	if !strings.Contains(out, "Stop requested for BE-42") {
 		t.Errorf("output = %q, want it to say a stop was requested", out)
 	}
-	if !strings.Contains(out, "current step will finish") {
-		t.Errorf("output = %q, want it to describe the current step finishing", out)
+	if !strings.Contains(out, "may take a moment to end") {
+		t.Errorf("output = %q, want it to say the agents may take a moment to end", out)
 	}
 	if !strings.Contains(out, "no further step will start") {
 		t.Errorf("output = %q, want it to describe that no further step starts", out)
@@ -223,8 +223,8 @@ func TestAcceptance_IssueStop_HardFlagSendsHardQueryAndTerminationWording(t *tes
 	if !strings.Contains(out, "Hard stop requested for BE-42") {
 		t.Errorf("output = %q, want the Tier 2 success wording", out)
 	}
-	if !strings.Contains(out, "terminated") {
-		t.Errorf("output = %q, want it to name the process termination", out)
+	if !strings.Contains(out, "may take a moment to end") || strings.Contains(out, "terminated") {
+		t.Errorf("output = %q, must not claim an end that the answer does not prove", out)
 	}
 }
 

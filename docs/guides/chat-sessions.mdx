@@ -43,6 +43,38 @@ segment displays **Partial response — stream recovery pending** until received
 progress or a confirmed history checkpoint covers the gap. Requesting Stop
 keeps the turn pending until the server reports its outcome.
 
+**Stopped** appears only once the agent's process is confirmed gone. Otherwise
+the chat says what is known, also after a reload:
+
+| The chat says | Meaning |
+| --- | --- |
+| The stop did not reach the agent. | The agent, and commands it started, may still be working. Press Stop to try again. |
+| Stopping this agent is not verified on this server. | The same, and trying again does not help: see [Stop on rootful Podman](/configuration/providers#stop-on-rootful-podman-with-apparmor). |
+| The stop could not be confirmed. | The agent and a command it started may still be running. Press Stop to try again. |
+| Crewship lost track of this run. | The server restarted during the run and cannot tell yet whether it is over. |
+| The agent has stopped. A command or routine step it had started … may still finish | The agent is gone. The command, or a script step of a routine it had started, could not be stopped and its effects stay. You also see this when Crewship finds a process that may belong to this reply but cannot prove it, or cannot check. Check what was done before you send the message again. |
+| The agent has ended, but its result is not known. | It ended by itself after a stop that had failed. Check what it did before you send the message again. |
+
+Stop also ends what the agent, or a script step it is waiting for, left running
+in the background during this reply,
+for example a development server it started for you. Start it again if you still
+need it. These keep running:
+
+- anything started by an earlier reply,
+- other agents in the same crew,
+- shared terminal (`tmux`) sessions,
+- on rootful Podman whose AppArmor profile refuses signals, any command that was
+  already running.
+
+A reply that finishes by itself ends nothing in the background.
+
+Stop also cancels the routines the reply is waiting for. That is separate from
+the agent: a routine's own page shows what became of it, also when the script of
+its running step could not be stopped.
+
+An agent stopped before it had written anything leaves an empty reply marked
+**Stopped**, so the stop stays in the history.
+
 Stopped, interrupted and failed replies keep an outcome note in the transcript
 and Markdown export, including when no reply text arrived. A partial reply is
 marked as partial instead of looking complete.
@@ -723,7 +755,7 @@ These query params are stable. Do not link to the Next.js internal route segment
 - **Slash palette commands must be registered server-side.** `/foo` in the composer where `foo` isn't a registered command sends the literal text as a chat message — there's no client-side "unknown command" error. Commands are served from `GET /api/v1/slash-commands` (handler `internal/api/slash_commands_handler.go`) rather than discovered by the UI.
 - **Shallow router state evaporates on hard navigation.** The editing and palette state survives in-app navigation and back/forward, but a hard reload that hits a 3xx redirect (e.g. auth expiry → login → bounce) loses everything past `?session=…`. Bookmark with intent, not panic.
 - **WS reconnect dedupes by `request_id`, not by content.** Two genuinely different sends that collide on a re-used `request_id` will silently merge into one turn server-side. Use a fresh UUID per logical send.
-- **A turn never ends in silence — two explicit error states cover the edge cases.** A run that finishes without producing any output (a swallowed safety refusal, prompt-budget pressure, or the agent CLI exiting cleanly with no stdout) shows *"The agent returned no output — try again"* as an error bubble, and the run is recorded as FAILED. A reply cut off by a hard server stop (OOM/SIGKILL/power loss) gains *"The agent's reply was interrupted by a server restart. Send your message again to retry."* on the next boot. If a restart cut off a reply and the server then confirms the agent's process is gone, it closes the reply with *"The reply was interrupted because the server stopped while the agent was working."*, and the agent is free again. **Stop** also ends such a reply. Both turns are persisted, so they appear on reload as well as live; use **Regenerate** (or resend) to retry.
+- **A turn never ends in silence — two explicit error states cover the edge cases.** A run that finishes without producing any output (a swallowed safety refusal, prompt-budget pressure, or the agent CLI exiting cleanly with no stdout) shows *"The agent returned no output — try again"* as an error bubble, and the run is recorded as FAILED. A reply cut off by a hard server stop (OOM/SIGKILL/power loss) gains *"The agent's reply was interrupted by a server restart, but the agent may have gone on working. Check what it did before you send your message again."* on the next boot. If a restart cut off a reply and the server then confirms the agent's process is gone, it closes the reply with *"The reply was interrupted because the server stopped while the agent was working."*, and the agent is free again. **Stop** also ends such a reply. Both turns are persisted, so they appear on reload as well as live. After an interrupted reply, check what the agent did first; then use **Regenerate** (or resend) to retry.
 
 </Accordion>
 

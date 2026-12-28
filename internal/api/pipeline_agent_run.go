@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/pipeline"
@@ -261,9 +262,16 @@ func (h *PipelineHandler) runBesideRequest(r *http.Request, exec *pipeline.Execu
 		err    error
 	}
 	finished := make(chan finishedRun, 1)
+	var left atomic.Bool
+	runCtx = pipeline.WithLeftoverNotice(runCtx, func() { left.Store(true) })
+	ended := func(bool) {}
+	if h.followAgentStop != nil {
+		ended = h.followAgentStop(a.sourceRun)
+	}
 	finish := beginBackgroundWork()
 	go func() {
 		defer finish()
+		defer func() { ended(left.Load()) }()
 		defer cancel()
 		defer stopLifecycle()
 		defer func() {
@@ -310,22 +318,34 @@ func (h *PipelineHandler) runBesideRequest(r *http.Request, exec *pipeline.Execu
 }
 
 // stopWithAgentRun stops the routine when a person stops the agent run that
-// started it. The agent finishing its own run does not. cancel ends the routine
-// also before the registry knows it.
+// started it. The agent finishing its own run does not. The request itself is
+// enough: the agent's process may wait for this routine, so waiting for its end
+// would wait for the routine too. The journal also knows a stop this process did
+// not see. cancel ends the routine also before the registry knows it.
 func (h *PipelineHandler) stopWithAgentRun(ctx context.Context, cancel context.CancelFunc, a agentRunRequest, runID string) {
 	tick := time.NewTicker(h.agentStopPoll())
 	defer tick.Stop()
+	var asked <-chan struct{}
+	if h.agentStopRequested != nil {
+		asked = h.agentStopRequested(a.sourceRun)
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			// The stop can come together with the end of the server.
+			select {
+			case <-asked:
+			default:
+				return
+			}
+		case <-asked:
 		case <-tick.C:
-		}
-		var stopped bool
-		err := h.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM journal_entries WHERE trace_id=? AND workspace_id=? AND entry_type='run.cancelled')`,
-			a.sourceRun, a.workspace).Scan(&stopped)
-		if err != nil || !stopped {
-			continue // asked again at the next tick
+			var stopped bool
+			err := h.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM journal_entries WHERE trace_id=? AND workspace_id=? AND entry_type='run.cancelled')`,
+				a.sourceRun, a.workspace).Scan(&stopped)
+			if err != nil || !stopped {
+				continue // asked again at the next tick
+			}
 		}
 		if h.runs == nil || h.runs.Cancel(runID) != nil {
 			// Not registered yet. A run that registers from now on finds its

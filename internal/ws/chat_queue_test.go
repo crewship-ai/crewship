@@ -154,12 +154,12 @@ func TestRegisterServerRunIsStoppable(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("cancel_message did not stop the server run")
 	}
-	release(true)
-	release(true) // idempotent
+	release(ErrRunCancelled)
+	release(ErrRunCancelled) // idempotent
 	if r, ok := hub.RegisterServerRun("u1", "s1", func() {}); !ok {
 		t.Fatal("registration not freed by release")
 	} else {
-		r(false)
+		r(nil)
 	}
 }
 

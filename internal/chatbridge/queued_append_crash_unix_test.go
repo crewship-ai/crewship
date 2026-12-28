@@ -206,21 +206,24 @@ func TestQueuedRestartIsolatesUnreadableTranscript(t *testing.T) {
 	}
 }
 
-type cancelMirrorWrite struct{ cancel context.CancelFunc }
+// cancelMirrorWrite lets the context end between the append and its fsync. A
+// cancellation no longer cuts a save off, the caller's deadline does.
+type cancelMirrorWrite struct{ ctx context.Context }
 
 func (w cancelMirrorWrite) Write(p []byte) (int, error) {
 	if bytes.Contains(p, []byte("conversation search mirror write failed")) {
-		w.cancel()
+		<-w.ctx.Done()
+		time.Sleep(20 * time.Millisecond) // the save's own timer has the same deadline
 	}
 	return len(p), nil
 }
 
 func TestQueuedAppendSyncFailureCannotReplay(t *testing.T) {
 	f := newDedupeFixture(t)
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	// The mirror runs after the real JSONL append and before its fsync.
-	f.conv = conversation.NewStore(f.dir, slog.New(slog.NewTextHandler(cancelMirrorWrite{cancel}, nil)), conversation.WithDB(f.db.DB))
+	f.conv = conversation.NewStore(f.dir, slog.New(slog.NewTextHandler(cancelMirrorWrite{ctx}, nil)), conversation.WithDB(f.db.DB))
 	if _, err := f.db.Exec("CREATE TRIGGER stop_mirror BEFORE INSERT ON conversation_messages BEGIN SELECT RAISE(ABORT,'test mirror failure'); END"); err != nil {
 		t.Fatal(err)
 	}

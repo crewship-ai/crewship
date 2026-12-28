@@ -609,9 +609,9 @@ func (h *IssueHandler) Stop(w http.ResponseWriter, r *http.Request) {
 	// observes the issue as CANCELLED while a task or assignment it owns
 	// still looks live (or vice versa).
 	//
-	// This is Tier 1 (cooperative) only: there is no kill primitive for a
-	// shared crew container (internal/provider/container.go has
-	// Exec/ExecInspect, no Kill), so a running exec is not interrupted here.
+	// A run with a work record is cancelled in this transaction too, and the
+	// dispatcher then ends its agent. A run without one (an earlier version
+	// started it) is only marked here; ?hard=true also signals its exec below.
 	// cancel_requested_at is the cooperative signal the runner checks before
 	// starting any further work (assignments_run.go's runAssignment) and
 	// consults when an already-in-flight run finishes late (finishAssignment)

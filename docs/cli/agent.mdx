@@ -489,6 +489,8 @@ prints a stop that did not happen:
 
 | `code` | Meaning | What to do |
 |---|---|---|
+| `stop_refused` | The container's security rules refused the stop signal. The agent goes on working. | Retry; check `crewship agent runs <slug>`. |
+| `stop_unsupported` | So they did, and no way to stop this kind of agent on this container runtime is verified. The agent goes on working. | Wait for it to finish. |
 | `stop_not_confirmed` | A run of this agent exists or may exist — for example a run that outlived a server restart and is still live, or a record without a runtime location — and its end was not confirmed. | Retry; check `crewship agent runs <slug>`. |
 | `runtime_unavailable` | The runtime could not be read: the daemon, its run store or the container runtime did not answer. | Check `crewship doctor`, then retry. |
 
@@ -500,7 +502,8 @@ restart — is stopped at its recorded container and session and reported as
 `stopped` once the runtime confirms it is gone.
 
 With `--format json|yaml|ndjson` the command prints the server's response,
-whose `outcome` (`already_stopped` for an idle agent) is what the two human
+whose `outcome` (`already_stopped` for an idle agent, `stopped_command_may_finish` when a
+command the agent had started may still finish) is what the two human
 lines above are written from.
 ---
 

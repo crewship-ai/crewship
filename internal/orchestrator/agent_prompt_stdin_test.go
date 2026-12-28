@@ -86,7 +86,7 @@ func TestRunAgent_LargePrompt_GoesViaStdin_NotArg(t *testing.T) {
 		t.Error("oversized-prompt exec must bypass tmux (its stdin is not wired to the exec stream)")
 	}
 	// Direct execution must retain a stoppable process identity and stdin.
-	if len(gotCmd) < 10 || gotCmd[2] != "setsid" || gotCmd[9] != "claude" {
+	if len(gotCmd) < 10 || gotCmd[2] != "sh" || gotCmd[8] != "claude" {
 		t.Errorf("expected supervised direct Claude exec, got %v", gotCmd[:min(4, len(gotCmd))])
 	}
 }

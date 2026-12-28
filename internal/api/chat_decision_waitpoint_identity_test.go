@@ -135,7 +135,8 @@ func TestChatDecisionWaitpointBundleRestoreIdentity(t *testing.T) {
 	}
 	execOrFatal(t, d.f.h.db, `UPDATE pipeline_runs SET chat_origin_id=? WHERE id='card-pipeline-run'`, origin.ID)
 	actor := backup.Actor{UserID: d.f.user, Role: "ADMIN"}
-	created, err := backup.CreateBackup(t.Context(), d.f.h.db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: d.f.workspace, OutputDir: t.TempDir(), Actor: actor, Passphrase: "synthetic-waitpoint-backup"})
+	recipients, identities := restoreFixtureKeys(t)
+	created, err := backup.CreateBackup(t.Context(), d.f.h.db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: d.f.workspace, OutputDir: t.TempDir(), Actor: actor, Recipients: recipients})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ func TestChatDecisionWaitpointBundleRestoreIdentity(t *testing.T) {
 	execOrFatal(t, target, `INSERT INTO workspaces(id,name,slug) VALUES(?,'Restored','restored-waitpoint')`, d.f.workspace)
 	execOrFatal(t, target, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-restored',?,?,'OWNER')`, d.f.workspace, d.f.user)
 	for attempt := range 2 {
-		_, err := restoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: created.Path, Passphrase: "synthetic-waitpoint-backup", Actor: actor})
+		_, err := restoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: created.Path, Identities: identities, Actor: actor})
 		if err != nil {
 			t.Fatalf("restore attempt%d: %v", attempt, err)
 		}
@@ -178,7 +179,7 @@ func TestChatDecisionWaitpointBundleRestoreIdentity(t *testing.T) {
 	if err := target.QueryRow(`SELECT COUNT(*) FROM pipeline_waitpoints WHERE workspace_id=?`, d.f.workspace).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("restore duplicates=%d %v", count, err)
 	}
-	if _, err := restoreConfirmed(t.Context(), d.f.h.db, backup.RestoreOptions{Path: created.Path, Passphrase: "synthetic-waitpoint-backup", Actor: actor, AsWorkspace: "waitpoint-fork"}); !errors.Is(err, backup.ErrRestorePostponed) {
+	if _, err := restoreConfirmed(t.Context(), d.f.h.db, backup.RestoreOptions{Path: created.Path, Identities: identities, Actor: actor, AsWorkspace: "waitpoint-fork"}); !errors.Is(err, backup.ErrRestorePostponed) {
 		t.Fatalf("a copy of the workspace: %v", err)
 	}
 }

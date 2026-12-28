@@ -21,12 +21,12 @@ import (
 // naming them. That is the moment the tests below act in.
 type restoreSweepRig struct {
 	attachFixture
-	h       *BackupHandler
-	store   *conversation.Store
-	sha     string
-	content []byte
-	path    string
-	pass    string
+	h        *BackupHandler
+	store    *conversation.Store
+	sha      string
+	content  []byte
+	path     string
+	identity string
 }
 
 func newRestoreSweepRig(t *testing.T) restoreSweepRig {
@@ -34,7 +34,8 @@ func newRestoreSweepRig(t *testing.T) restoreSweepRig {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CREWSHIP_DATA_DIR", home)
-	r := restoreSweepRig{attachFixture: newAttachmentFixture(t), content: []byte("the log the issue was about\n"), pass: generateCUID()}
+	key := newRestoreIdentity(t)
+	r := restoreSweepRig{attachFixture: newAttachmentFixture(t), content: []byte("the log the issue was about\n"), identity: key.String()}
 	db, log := r.attachFixture.h.db, newTestLogger()
 	att, code := upload(t, r.attachFixture, "deploy.log", r.content)
 	require.Equal(t, http.StatusCreated, code)
@@ -57,7 +58,7 @@ func newRestoreSweepRig(t *testing.T) restoreSweepRig {
 	r.h.SetAttachmentRoot(r.storage)
 	r.h.SetTranscriptLock(r.store.LockTranscripts)
 	rr = httptest.NewRecorder()
-	r.h.Create(rr, withWorkspaceUser(httptest.NewRequest("POST", "/api/v1/admin/backups", jsonBody(map[string]string{"scope": "workspace", "passphrase": r.pass})), r.userID, r.wsID, "OWNER"))
+	r.h.Create(rr, withWorkspaceUser(httptest.NewRequest("POST", "/api/v1/admin/backups", jsonBody(map[string]string{"scope": "workspace", "recipient": key.Recipient().String()})), r.userID, r.wsID, "OWNER"))
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 	var bundle createResponse
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &bundle))
@@ -92,7 +93,7 @@ func (r restoreSweepRig) bringBack(t *testing.T) *httptest.ResponseRecorder {
 	mustExec(t, db, `DELETE FROM attachments WHERE workspace_id=?`, r.wsID)
 	require.NoError(t, os.Remove(blobPathFor(r.storage, r.wsID, r.sha)))
 	return postRestoreConfirmed(t, r.h, r.userID, r.wsID, map[string]any{
-		"path": r.path, "passphrase": r.pass, "allow_plaintext_legacy": false,
+		"path": r.path, "identity": r.identity, "allow_plaintext_legacy": false,
 	})
 }
 

@@ -166,7 +166,8 @@ collapse to a short row. The run page leads with its verdict, error and failed
 step, and opens failed, current or waiting steps automatically. The result and
 the next step come before run provenance and the shareable evidence, which stay
 further down the same page. Missing evidence is distinguished from an empty
-result. Stopping a run does not undo prior actions.
+result. Stopping a run does not undo prior actions. Stopping an agent's reply in chat
+also cancels the routines that reply is waiting for.
 
 The overview pane and the header Activity menu load running and waiting runs
 from their own list, so a long run stays visible however many runs started
@@ -1058,9 +1059,10 @@ Legacy deadline recovery looks up top-level steps only. Existing nested event-wa
 rows that cannot be matched use the one-hour fallback, even if their nested step
 configured a longer timeout. Newly armed nested waits persist their configured
 timeout.
-Shutdown cancels event-resumed work already executing, matching other
-lifecycle-owned runs; parked waits and expirations awaiting a slot remain
-recoverable at the next boot.
+A shutdown interrupts the work that an event had resumed, like that of any other
+run, and the next start continues it: the event stays delivered, and only the
+interrupted step runs again. Parked waits and expirations awaiting a slot are
+recovered at the next start too.
 
 **Async, non-blocking.** Hitting a `kind: approval` gate does **not** hold a goroutine or fail the run. A foreground `crewship routine run` returns promptly with `status: WAITING` (exit 0) and a waitpoint token, and **releases its execution slot** while it waits. Approving **or** rejecting resumes the run from the gate (already-completed steps are restored/skipped); a rejection resolves the run to `FAILED` cleanly rather than stranding it. Parked approvals whose `timeout_sec` elapsed are reconciled at the next boot scan.
 
@@ -1553,8 +1555,8 @@ steps:
   run` (without `--async`) returns `WAITING` with that item's token as soon
   as the step starts waiting, and the run continues without the CLI; other
   items' cards are in `crewship routine waitpoints list`. Such a run shows as
-  `running` (it keeps its slot), and a server restart cancels it and its
-  cards. A held action in a nested routine still blocks a synchronous call;
+  `running` (it keeps its slot). After a server restart it continues with the
+  same card; a card of a nested routine is replaced by a new one. A held action in a nested routine still blocks a synchronous call;
   use `--async` there. Approving
   runs the action once, with the step's operation key; denial, timeout and
   cancellation fail the step. The approval is bound to that exact call — run,
@@ -2555,7 +2557,7 @@ At boot, the server scans for runs left in `queued`/`running` from the previous 
 
 - **Completed steps are restored, not re-executed.** Their outputs feed downstream `{{ steps.X.output }}` templates exactly as if the process had never died.
 - **The in-flight step re-executes from scratch** — at-least-once semantics. For an `agent_run` step this means the agent call is re-issued (and re-billed); `http`/`code`/`script` steps with external side effects may fire twice. Design steps to be idempotent where that matters.
-- **Runs parked on a `wait` approval step re-attach to the original waitpoint token.** No duplicate approval card is created; the pending inbox item stays answerable across the restart, and approving it resumes the run.
+- **Runs parked on a `wait` approval step re-attach to the original waitpoint token.** No duplicate approval card is created; the pending inbox item stays answerable across the restart, and approving it resumes the run. A called routine starts over, so its pending card is cancelled and a new one asks again.
 - **Runs parked on a `wait: event` step re-attach the same way** (#1409): the wait durably ARMs a `pipeline_signal_waits` row before parking, so a signal delivered via `POST .../signal` at any point — including while the process was down — lands in that row rather than an in-memory-only channel. Resume checks for an already-delivered payload first; pending top-level waits park again with the original deadline, and elapsed deadlines produce the normal timeout failure. A valid consumed payload can be replayed if a crash happened before the step output was saved.
 - **DAG runs (`needs:`) resume at wave granularity** — the parallel scheduler flushes state when each wave completes, so a kill mid-wave re-executes that wave's unfinished steps.
 - **`call_pipeline` boundaries are NOT persisted.** A kill while a nested pipeline is executing re-runs the **entire nested pipeline** on resume — the parent's `call_pipeline` step is the unit of recovery, and the nested run's own per-step progress is not checkpointed. Keep nested pipelines short or idempotent if a mid-flight kill matters to you.
@@ -2573,9 +2575,9 @@ When persisted state is insufficient to resume safely, the run is stamped `inter
 
 The Runs page (`GET /api/v1/runs`) reads a routine's status from the journal, not from `pipeline_runs`, so every path that ends a run outside its step loop also writes the journal terminal: a run stamped `interrupted` (at boot, after an approval or event it can no longer resume, or when a resume fails) gets a `pipeline.run.failed` entry with `status: FAILED` and the same `error_message`, and a run cancelled while it was being resumed gets one with `status: CANCELLED`. At boot, before the resume scan, the server also repairs runs that an earlier version left without a terminal: a run whose `pipeline_runs` row already ended in a previous lifetime but whose journal has no `pipeline.run.completed` or `pipeline.run.failed` entry gets one, so it no longer shows `RUNNING` forever. The repaired entry is dated at the run's `ended_at`, so its finished time and duration on the Runs page are the real ones, and its payload carries `settled_by: boot_reconcile`. Group chat channels that follow routine activity do not post these repaired entries, because the run ended before the restart. Automations armed on `pipeline.run.failed` or `pipeline.run.completed` still see them. No path writes a second terminal for a run whose journal already has one.
 
-Graceful shutdowns are different: an in-flight run cancelled by shutdown is finalized as `cancelled` (a terminal state) and is **not** resumed at next boot. Resume targets hard kills, where no terminal write could land.
+A normal shutdown, restart or upgrade works the same way: the server stops the step at work, waits up to six seconds for it to end, and leaves the run `running` for the next start. The interrupted step runs again from its beginning. A run that somebody cancelled, before or during the shutdown, stays `cancelled` and is not resumed.
 
-`cancelled` covers every way a run's context is CANCELLED, not just the Cancel button. The default synchronous `POST .../run` hands the executor the HTTP request's own context, and Go cancels that context when the client connection goes away — so a closed tab, a proxy hanging up, or a CLI whose own per-call deadline fired and closed the socket all reach the server as `context.Canceled` and land a `cancelled` row reading `run cancelled at step <id>`. That matters beyond the label: cancelled runs mint no error fingerprint, page no failure notification and run no `on_failure` hook.
+`cancelled` also covers other ways a run's context is CANCELLED, not just the Cancel button. The default synchronous `POST .../run` hands the executor the HTTP request's own context, and Go cancels that context when the client connection goes away — so a closed tab, a proxy hanging up, or a CLI whose own per-call deadline fired and closed the socket all reach the server as `context.Canceled` and land a `cancelled` row reading `run cancelled at step <id>`. That matters beyond the label: cancelled runs mint no error fingerprint, page no failure notification and run no `on_failure` hook.
 
 A DEADLINE is not a cancellation. A step that blew its own `timeout_seconds`, a run whose own context carried a deadline and exceeded it, and an approval nobody answered before its `timeout_seconds` all stay `failed`, keep their fingerprint and page as before: the work ran out of the time it was given, which is a result, not an interruption. The distinction is `context.Canceled` versus `context.DeadlineExceeded`, and the run row follows it.
 

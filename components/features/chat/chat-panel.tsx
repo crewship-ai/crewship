@@ -2520,7 +2520,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // Chat v5 (O1/O3): a run the server reports as running counts as running even
   // when this page did not start it (reload, coming back): working row and Stop
   // until done / message_saved moves the run state on.
-  const v5RunActive = isStreaming || v5RunView.kind === "working"
+  const v5RunActive = isStreaming || v5RunView.kind === "working" || v5RunView.kind === "held"
   // P6: what the running agent is creating shows as Drafting… in Artifacts.
   // V15: the saved attachment behind a tile opens on top of the panel; one not saved yet (still uploading) opens Files.
   const openV5Attachment = useCallback((path: string) => {

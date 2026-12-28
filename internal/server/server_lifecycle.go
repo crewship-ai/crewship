@@ -165,6 +165,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.startConversationNotifications(ctx)
 	go s.orchestrator.Start(ctx)
 	if s.db != nil {
+		s.resumeRequestedStops(ctx)
 		s.bgWg.Add(1)
 		go func() { defer s.bgWg.Done(); s.reconcileNetworkPolicies(ctx) }()
 	}
@@ -681,19 +682,87 @@ func scrubURLs(s string) string {
 	return embedderHostPortPattern.ReplaceAllString(s, "<redacted-addr>")
 }
 
+// LeaveRoutines ends the routines at work without cancelling them: the next
+// server goes on with them. It must run before the context they live in ends,
+// which reads as a cancel otherwise.
+func (s *Server) LeaveRoutines() {
+	if s.apiRouter == nil || s.apiRouter.PipelinesHandler == nil {
+		return
+	}
+	if runs := s.apiRouter.PipelinesHandler.RunRegistry(); runs != nil {
+		runs.ServerLeaves()
+	}
+}
+
+// awaitEndedRoutines starts to wait for the routines the shutdown has just
+// ended: each step kills its script, and nobody else would do it later. The
+// wait runs beside the rest of the shutdown, so that it adds nothing to it. The
+// result blocks until it is over.
+func (s *Server) awaitEndedRoutines() func() {
+	if s.apiRouter == nil || s.apiRouter.PipelinesHandler == nil {
+		return func() {}
+	}
+	pipes := s.apiRouter.PipelinesHandler
+	runs := pipes.RunRegistry()
+	until := time.Now().Add(routineStopTimeout)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		if runs == nil {
+			return
+		}
+		ending, done := context.WithTimeout(context.Background(), routineStopTimeout)
+		defer done()
+		if left := runs.WaitIdle(ending); left > 0 {
+			s.logger.Warn("routines did not stop before the server; their scripts may still finish", "count", left)
+		}
+	}()
+	return func() {
+		<-ended
+		// Asked only now, when no request can start another one. A start that
+		// takes longer has its row, and the next server goes on with it.
+		if !endsWithin(pipes.WaitWebhookDispatches, max(time.Until(until), time.Second)) {
+			s.logger.Warn("webhook starts did not end before the server; their runs continue after the next start")
+		}
+	}
+}
+
+// endsWithin reports whether wait returned in time. It is left alone otherwise.
+func endsWithin(wait func(), limit time.Duration) bool {
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		wait()
+	}()
+	select {
+	case <-ended:
+		return true
+	case <-time.After(limit):
+		return false
+	}
+}
+
+// routineStopTimeout covers the five seconds a step takes at most to end its
+// script and to see it gone.
+const routineStopTimeout = 6 * time.Second
+
 // Shutdown gracefully stops all server subsystems, draining connections and
 // flushing logs before returning.
-
 func (s *Server) Shutdown() error {
 	s.logger.Info("shutting down servers")
 
+	if s.workDispatcher != nil {
+		s.workDispatcher.begin() // it must not start other work, and it needs time
+	}
 	s.orchestrator.StopAccepting()
 	if s.missionEngine != nil {
 		s.missionEngine.Shutdown()
 	}
+	s.LeaveRoutines()
 	if s.runCancel != nil {
 		s.runCancel()
 	}
+	routinesEnded := s.awaitEndedRoutines()
 	// Stop background goroutines launched by New() itself (catalog
 	// refresh, etc.) and wait for them to exit so any disk writes they
 	// were mid-stream have settled before the process exits.
@@ -724,13 +793,11 @@ func (s *Server) Shutdown() error {
 
 	// Drain async webhook run goroutines BEFORE the journal writer
 	// closes so their terminal run entries still land. runCancel()
-	// above already cancelled their run context, so this returns as
-	// soon as in-flight executors observe the cancel and record
-	// their terminal state.
+	// above already ended their run context, so this returns as soon as
+	// in-flight executors observe it, and never waits longer than
+	// routineStopTimeout for them.
 	if s.apiRouter != nil {
-		if pipes := s.apiRouter.PipelinesHandler; pipes != nil {
-			pipes.WaitWebhookDispatches()
-		}
+		routinesEnded()
 		// Drain in-flight post-run outcome-verdict goroutines (#1403) —
 		// both ad-hoc agent runs (InternalHandler) and routine runs
 		// (PipelineHandler) — while the journal writer is still open, so a
@@ -746,6 +813,9 @@ func (s *Server) Shutdown() error {
 	if !sessions.FlushDeferredTouches(ctx) {
 		s.logger.Warn("session last_used_at flush did not finish before the shutdown timeout")
 	}
+
+	// It writes into everything that is closed from here on.
+	s.StopWorkDispatcher()
 
 	s.logWriter.Close()
 	s.convStore.Close()
@@ -1154,9 +1224,9 @@ func (a *convStoreAdapter) SearchConversations(ctx context.Context, agentID, use
 
 // interruptedChatMessage is the user-facing copy appended to a chat
 // whose in-flight reply was killed by a hard server stop (SIGKILL/OOM/
-// power loss). Matches the actionable one-liner style of the
-// chatbridge's error copy.
-const interruptedChatMessage = "The agent's reply was interrupted by a server restart. Send your message again to retry."
+// power loss). The agent runs in the crew's container and outlives the server,
+// so it may have done the work, or part of it, before it was found to be gone.
+const interruptedChatMessage = "The agent's reply was interrupted by a server restart, but the agent may have gone on working. Check what it did before you send your message again."
 
 func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 	// The server losing a stream does not kill the container's process. Keep
@@ -1185,7 +1255,7 @@ func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 				}
 				return
 			}
-			run = s.reconcileRecoveredRuntimeAtBoot(probeCtx, key, run)
+			run = s.reconcileRecoveredRuntimeAtBoot(probeCtx, key, s.adoptWorkCancel(ctx, key, s.reopenUnsettledCancel(ctx, key, run)))
 			if run.Status == "running" && run.ID != "" && run.ID != run.AgentID && key == run.ID {
 				s.recoveredRuntimesMu.Lock()
 				if s.recoveredRuntimes == nil {
@@ -1335,7 +1405,7 @@ func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 		// so it carries no seq and clients apply it immediately — it
 		// can't perturb run_begin/resume reassembly for later runs.
 		for _, o := range orphans {
-			s.announceInterruptedChatReply(ctx, o.chatID, o.agentID, o.id, true)
+			s.announceInterruptedChatReply(ctx, o.chatID, o.agentID, o.id, "recovered_absence", false)
 		}
 	}
 

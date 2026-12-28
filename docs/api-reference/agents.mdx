@@ -2537,6 +2537,7 @@ group; tmux runs use their per-run session.
 | `outcome` | Meaning |
 |---|---|
 | `stopped` | At least one invocation existed; its termination is confirmed. |
+| `stopped_command_may_finish` | The agent's end is confirmed, but a command or routine step it had started could not be stopped and may still finish, with its effects. |
 | `already_stopped` | Nothing was running. Established only when the daemon owns no invocation of the agent, its run store lists without error, every record is readable or names another agent, and none of this agent's records is non-terminal. |
 
 Otherwise the API returns `502` `{"error", "code"}` and leaves the stored
@@ -2544,6 +2545,8 @@ agent status unchanged:
 
 | `code` | `error` | Meaning |
 |---|---|---|
+| `stop_refused` | `runtime stop refused` | The container's security rules refused the stop signal. The agent goes on working. |
+| `stop_unsupported` | `runtime stop refused` | So they did, and no way to stop this kind of agent on this container runtime is verified. The agent goes on working. See [Stop on rootful Podman with AppArmor](/configuration/providers). |
 | `stop_not_confirmed` | `runtime stop not confirmed` | A process of the agent exists or may exist (a live run this daemon does not own, a record without a runtime location, an unreadable record, an unrecognised non-terminal status) and its end was not confirmed within the bounded wait. |
 | `runtime_unavailable` | `runtime stop unavailable` | The daemon, its run store or the container runtime could not be reached, so nothing could be established. |
 

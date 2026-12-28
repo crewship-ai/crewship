@@ -26918,6 +26918,7 @@
           "outcome": {
             "enum": [
               "stopped",
+              "stopped_command_may_finish",
               "already_stopped"
             ],
             "type": "string"

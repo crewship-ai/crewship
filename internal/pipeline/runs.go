@@ -233,6 +233,9 @@ type RunStore struct {
 	// routine status from the journal alone, so without it those runs stay
 	// RUNNING there. Optional; see run_journal_terminal.go.
 	journal Emitter
+	// sourceStopped, if set, says whether a person stopped the agent run that
+	// started a routine. See SetSourceStopped.
+	sourceStopped func(ctx context.Context, agentRunID string) (bool, error)
 	// reader, if set, limits the lists to runs this person may read.
 	reader *string
 }

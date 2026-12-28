@@ -54,6 +54,23 @@ func TestAcceptance_AgentStop_Outcomes(t *testing.T) {
 			reject: []string{"Agent viktor stopped."},
 		},
 		{
+			name:   "stopped_command_may_finish",
+			status: 200, body: `{"id":"agent_1","status":"STOPPED","outcome":"stopped_command_may_finish"}`,
+			want: []string{"Agent viktor stopped.", "may still finish"},
+		},
+		{
+			name:   "stop_refused",
+			status: 502, body: `{"error":"runtime stop refused","code":"stop_refused"}`,
+			wantExit: true,
+			want:     []string{"goes on working", "crewship agent stop viktor"},
+		},
+		{
+			name:   "stop_unsupported",
+			status: 502, body: `{"error":"runtime stop refused","code":"stop_unsupported"}`,
+			wantExit: true,
+			want:     []string{"goes on working", "not verified"},
+		},
+		{
 			name:   "server_without_outcome",
 			status: 200, body: `{"id":"agent_1","status":"STOPPED"}`,
 			want: []string{"Agent viktor stopped."},

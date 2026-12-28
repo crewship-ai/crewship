@@ -9,6 +9,7 @@ vi.mock("@/hooks/use-websocket", () => ({
   encodedByteLength: (s: string) => new TextEncoder().encode(s).length,
   WS_MAX_OUTBOUND_FRAME_BYTES: 65536,
 }))
+import { isStoppedTurn } from "@/components/features/chat/v5/thread/v5-turn-model"
 import { useChat, type ChatMessage } from "../use-chat"
 
 beforeEach(() => {
@@ -69,6 +70,43 @@ describe("chat recovery: revision and run_state", () => {
     event("done", "", { message_id: "a1" })
     expect(f.reset).toHaveBeenCalledTimes(1)
     expect(f.result.current.runState?.status).toBe("completed")
+  })
+
+  it("shows a stop that came from outside the chat as a reload would", () => {
+    const f = setup()
+    act(() => f.result.current.loadHistory([question], { revision: 1 }))
+    event("text", "Half an ans")
+    event("message_saved", "", { message_id: "a1", interrupted: true, revision: 2 })
+    event("done")
+    runState({ status: "stopped", revision: 2, last_message_id: "a1", partial_saved: true, stop_state: "command_may_finish" })
+    expect(f.result.current.runState).toMatchObject({ status: "stopped", stopState: "command_may_finish" })
+    expect(assistants(f)).toHaveLength(1)
+    expect(f.result.current.turns.flatMap(turn => turn.parts).some(part => part.type === "error")).toBe(false)
+  })
+
+  it.each([
+    ["with nothing on the page yet", () => {}],
+    ["while the page says that the container starts", () => event("status", "Starting the container")],
+  ])("keeps the mark of a reply stopped before its first word after the next message, %s", (_name, before) => {
+    const f = setup()
+    act(() => f.result.current.loadHistory([question], { revision: 1 }))
+    before()
+    event("message_saved", "", { message_id: "a1", run_id: "r1", interrupted: true, revision: 2 })
+    event("message_saved", "", { message_id: "a1", run_id: "r1", interrupted: true, revision: 2 })
+    event("done")
+    event("user_message", "Next", { author_user_id: "mate", message_id: "u2" })
+    event("text", "Answer to the next")
+    event("done", "", { message_id: "a2" })
+    expect(f.result.current.turns.map(turn => turn.role)).toEqual(["user", "assistant", "user", "assistant"])
+    expect(assistants(f).map(isStoppedTurn)).toEqual([true, false])
+    expect(assistants(f)[0]).toMatchObject({ id: "a1", runId: "r1", parts: [] })
+  })
+
+  it("adds no mark for a saved reply that was not stopped", () => {
+    const f = setup()
+    act(() => f.result.current.loadHistory([question], { revision: 1 }))
+    event("message_saved", "", { message_id: "a1" })
+    expect(assistants(f)).toHaveLength(0)
   })
 
   it("ignores run_state of another session and unknown statuses", () => {
@@ -148,6 +186,29 @@ describe("Stop after a reload into a running turn", () => {
     expect(f.result.current.stopping).toBe(false)
     const resume = socket.send.mock.calls.map(([frame]) => frame as { type: string; payload: string }).find(frame => frame.type === "resume")
     expect(resume && JSON.parse(resume.payload).session_id).toBe("s")
+  })
+
+  it.each([
+    [false, "stop_refused", "running", "refused"],
+    [false, "stop_unsupported", "running", "unsupported"],
+    [false, "stop_unconfirmed", "running", "unconfirmed"],
+    [false, "stop_not_taken", "running", undefined],
+    [true, "command_may_finish", "stopped", "command_may_finish"],
+    [true, undefined, "stopped", undefined],
+  ] as const)("keeps what became of the stop: cancelled=%s %s", (cancelled, reason, status, stopState) => {
+    const f = setup()
+    act(() => f.result.current.loadHistory([question], { revision: 1, runState: { status: "running", revision: 1, partialSaved: false } }))
+    socket.send.mockClear()
+    act(() => f.result.current.stopGeneration())
+    const cancel = socket.send.mock.calls.map(([frame]) => frame as { type: string; payload: string }).find(frame => frame.type === "cancel_message")!
+    act(() => socket.message({ type: "cancel_result", payload: { ...JSON.parse(cancel.payload), cancelled, reason } }))
+    expect(f.result.current.stopping).toBe(false)
+    expect(f.result.current.runState).toMatchObject({ status })
+    expect(f.result.current.runState?.stopState).toBe(stopState)
+    // Asking again is possible as long as the run may still be there.
+    socket.send.mockClear()
+    act(() => f.result.current.stopGeneration())
+    expect(socket.send.mock.calls.some(([frame]) => (frame as { type: string }).type === "cancel_message")).toBe(!cancelled)
   })
 
   it("Stop that times out with no done leaves the composer as it was and re-reads the run state", () => {

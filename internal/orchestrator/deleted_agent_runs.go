@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -59,12 +60,23 @@ func (o *Orchestrator) StopDeletedAgentRuns(ctx context.Context, agentID string,
 		}
 		// An in-process owner is cancelled first, so its own completion path
 		// records the terminal state.
-		o.cancelOwnedRun(st.ID)
+		owner := o.cancelOwnedRun(st.ID)
+		if owner != nil && owner.isHandedOver() {
+			res.Pending++ // it is ending the run through the runtime, and records it
+			continue
+		}
 		slug := st.AgentSlug
 		if slug == "" {
 			slug = slugs[st.AgentID]
 		}
 		stopped, err := o.StopRunAt(ctx, RunLocation{ContainerID: st.ContainerID, AgentSlug: slug, RunID: st.ID, Managed: st.ManagedLaunch != nil})
+		if owner != nil && errors.Is(err, ErrStopRefused) {
+			// Nothing inside the container can stop it. The next pass sees
+			// what became of it.
+			owner.handOver()
+			res.Pending++
+			continue
+		}
 		if err != nil || !stopped {
 			res.Pending++
 			if err != nil {
@@ -72,7 +84,18 @@ func (o *Orchestrator) StopDeletedAgentRuns(ctx context.Context, agentID string,
 			}
 			continue
 		}
-		if err := o.persistStoppedRun(ctx, st); err != nil {
+		if owner == nil {
+			err = o.persistEndedRun(ctx, st, "agent_stop")
+			if errors.Is(err, ErrRunEndedUnstopped) {
+				err = nil // not running either way; its record says that no stop ended it
+			}
+		} else if o.stopDelivered(st.ID) {
+			err = o.persistStoppedRun(ctx, st)
+		} else {
+			res.Pending++ // it ended by itself, and its owner is recording how
+			continue
+		}
+		if err != nil {
 			res.Pending++
 			res.Errors = append(res.Errors, err)
 			continue
@@ -83,13 +106,14 @@ func (o *Orchestrator) StopDeletedAgentRuns(ctx context.Context, agentID string,
 }
 
 // cancelOwnedRun cancels the RunAgent invocation this process owns for runID,
-// if any, and closes its creation gate.
-func (o *Orchestrator) cancelOwnedRun(runID string) {
+// if any, and closes its creation gate. It returns that invocation.
+func (o *Orchestrator) cancelOwnedRun(runID string) (owner *agentRunControl) {
 	o.agentRuns.Range(func(_, v any) bool {
 		c := v.(*agentRunControl)
 		if c.location.RunID != runID {
 			return true
 		}
+		owner = c
 		c.mu.Lock()
 		c.stopped = true
 		creating := c.creating
@@ -99,4 +123,11 @@ func (o *Orchestrator) cancelOwnedRun(runID string) {
 		}
 		return false
 	})
+	return owner
+}
+
+func (c *agentRunControl) isHandedOver() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.handedOver
 }

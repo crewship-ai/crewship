@@ -955,8 +955,8 @@ function IssueDetailDraft({
         return true
       }
       const review = action === "approve" || action === "request_changes"
-      // Stop is cooperative (after the current step); stop_now also signals
-      // the running processes (?hard=true).
+      // Both ask the running agent to end; stop_now (?hard=true) also signals
+      // a run that has no work record. Neither answer proves the end.
       const url = review
         ? `${base}/review?${qs}`
         : action === "stop_now"
@@ -984,13 +984,11 @@ function IssueDetailDraft({
         toast.success(
           action === "start"
             ? "Issue started"
-            : action === "stop"
-              ? "Stop requested · the agent finishes its current step"
-              : action === "stop_now"
-                ? "Issue stopped"
-                : action === "approve"
-                  ? "Issue approved"
-                  : "Changes requested",
+            : action === "stop" || action === "stop_now"
+              ? "Stop requested · a running agent may take a moment to end"
+              : action === "approve"
+                ? "Issue approved"
+                : "Changes requested",
         )
         await refresh()
         return true

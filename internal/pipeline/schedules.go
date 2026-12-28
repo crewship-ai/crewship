@@ -1765,6 +1765,10 @@ func (s *PipelineScheduler) fireSingleOccurrence(ctx context.Context, sched *Sch
 				// skip the failed-run alert below (the waitpoint itself
 				// already raised its own approval inbox card).
 				status = "WAITING"
+			case "RUNNING":
+				// The server went away during the run; the next one goes on
+				// with it.
+				status = "RUNNING"
 			case "DEDUPED":
 				// A re-fire of the same occurrence (duplicate tick / restart
 				// before next_run_at advanced) hit the idempotency chokepoint —

@@ -152,8 +152,7 @@ func resumeDefinitionDrift(stampedHash, currentHash string, dsl *DSL, restored m
 // so abnormal interruption accumulation stays observable.
 //
 // The supplied ctx should be the server's lifetime context: a resumed
-// run cancelled by shutdown finishes through the executor's normal
-// cancellation path.
+// run at work when the server leaves stays running for the next one.
 //
 // While the instance queue hold is set it touches nothing and returns
 // ErrResumeQueueHeld; see WaitQueueHoldReleased.

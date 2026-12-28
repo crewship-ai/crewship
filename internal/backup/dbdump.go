@@ -1521,6 +1521,10 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	if err := checkChatDocumentTargets(ctx, tx, dump, false); err != nil {
 		return stats, err
 	}
+	dump, err = withoutInboxOrigins(dump)
+	if err != nil {
+		return stats, err
+	}
 	// Bundle columns the target schema does not have are dropped from the
 	// INSERT below. That is deliberate (see RestoreDump's doc comment), but
 	// doing it in silence is what made #1437, #1444, #1973 and #2034 quiet

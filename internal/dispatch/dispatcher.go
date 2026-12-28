@@ -517,6 +517,15 @@ func (d *Dispatcher) settle(ctx context.Context, live *liveAttempt, runErr error
 	// whatever it did — the one outcome a durable queue is supposed to prevent.
 	d.logger.Warn("dispatch: the attempt failed",
 		"work_id", a.Item.ID, "run_id", a.RunID, "attempt", a.Item.Attempts, "reason", d.failureReason(runErr))
+	if stops, ok := d.runtime.(AgentStopRuntime); ok {
+		stopCtx, stopCancel := context.WithTimeout(ctx, d.cfg.StopGrace)
+		asked, confirmed := stops.AgentStop(stopCtx, a, runErr)
+		stopCancel()
+		if asked {
+			d.settleAgentStop(ctx, live, confirmed)
+			return
+		}
+	}
 	switch d.runtime.Classify(a, runErr) {
 	case OutcomeRetained:
 		d.park(ctx, a, RetainedCapturePendingReason)
@@ -535,18 +544,51 @@ func (d *Dispatcher) settle(ctx context.Context, live *liveAttempt, runErr error
 		// the work is not the place to resolve that.
 		d.park(ctx, a, "the runtime classified a failure as success")
 	default:
-		// Failed execution and uncertain external effects are different facts.
-		// Preserve a failed run only if the provider confirms it is gone; the
-		// accepted work still requires reconciliation, never automatic replay.
-		probeCtx, probeCancel := context.WithTimeout(ctx, d.cfg.StopGrace)
-		alive, probeErr := d.runtime.Alive(probeCtx, live.locator)
-		probeCancel()
-		// Give persistence its own bound even if the provider exhausted the
-		// caller's deadline (notably the shutdown settlement context).
-		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), d.cfg.StopGrace)
-		defer persistCancel()
-		d.finishWithRunProof(persistCtx, a, work.StateNeedsReconciliation, "the runtime's outcome is unclear", probeErr == nil && !alive)
+		d.parkUnclear(ctx, live)
 	}
+}
+
+func (d *Dispatcher) parkUnclear(ctx context.Context, live *liveAttempt) {
+	d.parkEnded(ctx, live, work.TransitionRequest{Reason: "the runtime's outcome is unclear", StoppedRunFailed: true})
+}
+
+// parkEnded keeps the work for a person. Execution that ended and uncertain
+// external effects are different facts: how the run ended, which ended says, is
+// kept only if the provider confirms that it is gone. Either way the accepted
+// work still requires reconciliation, never automatic replay.
+func (d *Dispatcher) parkEnded(ctx context.Context, live *liveAttempt, ended work.TransitionRequest) {
+	probeCtx, probeCancel := context.WithTimeout(ctx, d.cfg.StopGrace)
+	alive, probeErr := d.runtime.Alive(probeCtx, live.locator)
+	probeCancel()
+	// Give persistence its own bound even if the provider exhausted the
+	// caller's deadline (notably the shutdown settlement context).
+	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), d.cfg.StopGrace)
+	defer persistCancel()
+	ended.To = work.StateNeedsReconciliation
+	if probeErr != nil || alive {
+		ended.StoppedRunFailed, ended.StoppedRunCancelled = false, false
+		ended.Reason = "the runtime's outcome is unclear"
+	}
+	d.finishTransition(persistCtx, live.assignment, ended)
+}
+
+// settleAgentStop ends the work of an agent that a person stopped. The request
+// goes into the ledger first, so that the work never reads as cancelled without
+// it. A stop nobody could confirm keeps the work, and with it the agent.
+func (d *Dispatcher) settleAgentStop(ctx context.Context, live *liveAttempt, confirmed bool) {
+	a := live.assignment
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.cfg.StopGrace)
+	defer cancel()
+	if err := d.store.RequestCancelOfAttempt(persistCtx, a.Item.ID, a.RunID, a.Generation, "agent_stop", work.ReasonAgentStopped); err != nil {
+		d.logger.Error("dispatch: could not record that the agent was stopped", "work_id", a.Item.ID, "run_id", a.RunID, "error", err)
+		confirmed = false
+	}
+	if !confirmed {
+		d.parkEnded(ctx, live, work.TransitionRequest{Reason: work.ReasonStoppedUnclear, StoppedRunCancelled: true})
+		return
+	}
+	d.finishTransition(persistCtx, a, work.TransitionRequest{To: work.StateCancelled,
+		Reason: "runtime confirmed stopped after a cancel request", ExitEvidence: "agent_stop_confirmed", RuntimeEndConfirmed: true})
 }
 
 // awaitDetachedThenSettle supervises an attempt whose Run returned the
@@ -703,7 +745,7 @@ func (d *Dispatcher) stopDetachedConfirmed(ctx context.Context, live *liveAttemp
 // backstop for the next one: an outcome that cannot be written lands in
 // reconciliation immediately, carrying what it was trying to say.
 func (d *Dispatcher) finish(ctx context.Context, a Assignment, to work.State, reason string) {
-	d.finishWithRunProof(ctx, a, to, reason, false)
+	d.finishTransition(ctx, a, work.TransitionRequest{To: to, Reason: reason})
 }
 
 // failureReason is runErr as it is stored and logged. That no process was
@@ -715,12 +757,12 @@ func (d *Dispatcher) failureReason(runErr error) string {
 	return work.SafeReason(runErr.Error())
 }
 
-func (d *Dispatcher) finishWithRunProof(ctx context.Context, a Assignment, to work.State, reason string, stoppedFailed bool) {
+func (d *Dispatcher) finishTransition(ctx context.Context, a Assignment, req work.TransitionRequest) {
 	// Everyone who can read the ledger reads this, so no error text enters it.
-	reason = work.SafeReason(reason)
-	err := d.store.Transition(ctx, work.TransitionRequest{
-		WorkID: a.Item.ID, RunID: a.RunID, Generation: a.Generation, To: to, Reason: reason, StoppedRunFailed: stoppedFailed,
-	})
+	req.Reason = work.SafeReason(req.Reason)
+	req.WorkID, req.RunID, req.Generation = a.Item.ID, a.RunID, a.Generation
+	to, reason := req.To, req.Reason
+	err := d.store.Transition(ctx, req)
 	if err == nil {
 		return
 	}

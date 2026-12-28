@@ -144,3 +144,14 @@ it("does not promise a file to someone who needs Edit to open it", async () => {
   await open({ application: "cadcraft" })
   expect(screen.getByRole("alert")).toHaveTextContent("You need Edit access")
 })
+
+it("says a Word document needs a version of Word the server lacks, not that Word itself is unfinished", async () => {
+  answer({ editor_state: "failed", application: "wordcraft", applications: { wordcraft: "open" } })
+  await open()
+  expect(screen.getByText("Your document is safe. It needs a version of Word that isn’t on this server. An administrator can add it. After that, the document opens here by itself.")).toBeInTheDocument()
+  expect(screen.queryByText(/finish installing/)).toBeNull()
+  cleanup()
+  m.admin = true
+  await open()
+  expect(screen.getByText(/If the card says Word is ready, this document needs an earlier Word version\. The server log says why/)).toBeInTheDocument()
+})

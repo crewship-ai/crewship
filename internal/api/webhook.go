@@ -1133,6 +1133,11 @@ func (h *WebhookHandler) runWebhookAgent(
 			}
 			if err == nil {
 				err = h.orch.RunAgent(runCtx, req, handler)
+				for _, g := range launch {
+					if l, ok := g.(interface{ noteOutcome(error) }); ok {
+						l.noteOutcome(err)
+					}
+				}
 			}
 		}
 
@@ -1152,6 +1157,9 @@ func (h *WebhookHandler) runWebhookAgent(
 			s := err.Error()
 			errMsg = &s
 			exitCode = 1
+			if orchestrator.NothingStarted(err) {
+				exitCodePtr = nil
+			}
 			for _, g := range launch {
 				if g != nil && g.StoppedBeforeCreation() {
 					status = "CANCELLED"
@@ -1168,6 +1176,7 @@ func (h *WebhookHandler) runWebhookAgent(
 		completedMeta := map[string]interface{}{
 			"duration_ms": time.Since(startedAt).Milliseconds(),
 		}
+		noteAgentStopOrigin(completedMeta, err)
 		// One call decides what a terminal record carries, so a key added
 		// later applies to every dispatch path rather than to whichever
 		// copies someone remembered to edit (#1949).

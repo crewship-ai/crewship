@@ -137,6 +137,9 @@ Changing the default chooses a profile for subsequent creations. The server
 requires a qualified profile for each stored Word document before allowing new
 Word creations during a configured compatibility upgrade. A restored document
 whose package is unavailable keeps its original bytes, history and shared pin.
+With the release's own pins and download page, the server adds a missing
+published package that a stored document needs in the background; Word creation
+is refused until every needed one is there.
 Configure the retained pin and a local archive before an offline upgrade or
 restore. To roll back the default while continuing to serve newly created
 documents, use a binary that supports both profiles and keep the newer package

@@ -35,10 +35,8 @@ func (d *craftNativeDocumentsHTTP) wordCreationEngine() craftengine.Engine {
 	if _, ok := d.applications[craftapps.Word]; ok {
 		return d.profiles[craftapps.Word].Engine
 	}
-	if len(d.retainedWord) == 1 {
-		for _, retained := range d.retainedWord {
-			return retained.profile.Engine
-		}
+	if retained, ok := d.retainedForCreation(); ok {
+		return retained.profile.Engine
 	}
 	return nil
 }

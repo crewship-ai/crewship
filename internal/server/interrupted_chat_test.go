@@ -163,6 +163,7 @@ func TestRestartKeepsChatTurnWhoseRuntimeMayLive(t *testing.T) {
 // ends the turn the restart left behind, for the user who asked for it only.
 func TestChatStopEndsTurnLeftByRestart(t *testing.T) {
 	s, store, events := restartedChatServer(t, "ABSENT", true)
+	s.container.(*recoveredProbeContainer).lives = true
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, member := range []struct{ id, role, mode string }{{"member", "MEMBER", "trusted"}, {"guest", "MEMBER", "restricted"}} {
 		mustExec(t, s.db, `INSERT INTO users (id, email, created_at, updated_at) VALUES (?,?,?,?)`, member.id, member.id+"@x", now, now)
@@ -170,11 +171,11 @@ func TestChatStopEndsTurnLeftByRestart(t *testing.T) {
 			"m-"+member.id, "ws", member.id, member.role, member.mode, now, now)
 	}
 	for _, user := range []string{"someone-else", "member", "guest"} {
-		if s.stopDetachedChat(t.Context(), user, "chat") {
+		if stopped, _ := s.stopDetachedChat(t.Context(), user, "chat"); stopped {
 			t.Fatalf("%s stopped another user's turn", user)
 		}
 	}
-	if !s.stopDetachedChat(t.Context(), "user", "chat") {
+	if stopped, why := s.stopDetachedChat(t.Context(), "user", "chat"); !stopped || why != "" {
 		t.Fatal("chat stop did not end the turn a restart left behind")
 	}
 	attempt, _, err := store.HostChatAttempt(t.Context(), interruptedRun)
@@ -185,13 +186,13 @@ func TestChatStopEndsTurnLeftByRestart(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT status FROM agents WHERE id='agent'`).Scan(&status); err != nil || status != "IDLE" {
 		t.Fatalf("agent status=%q err=%v, want IDLE", status, err)
 	}
-	if len(*events) != 1 || !strings.Contains((*events)[0].Content, "stopped before it finished") {
+	if len(*events) != 1 || (*events)[0].Type != "message_saved" || !isInterrupted((*events)[0].Metadata) || (*events)[0].Content != "" {
 		t.Fatalf("live chat events=%+v", *events)
 	}
 	if err := nextChatTurn(store, t); err != nil {
 		t.Fatalf("chat still refuses its next message: %v", err)
 	}
-	if s.stopDetachedChat(t.Context(), "user", "chat") {
+	if stopped, _ := s.stopDetachedChat(t.Context(), "user", "chat"); stopped {
 		t.Fatal("a second stop reported another settlement")
 	}
 }
@@ -199,11 +200,31 @@ func TestChatStopEndsTurnLeftByRestart(t *testing.T) {
 // A workspace owner can free a chat whose author is away.
 func TestChatStopByWorkspaceOwnerEndsTurnLeftByRestart(t *testing.T) {
 	s, store, _ := restartedChatServer(t, "ABSENT", true)
+	s.container.(*recoveredProbeContainer).lives = true
 	now := time.Now().UTC().Format(time.RFC3339)
 	mustExec(t, s.db, `INSERT INTO users (id, email, created_at, updated_at) VALUES ('owner','o@x',?,?)`, now, now)
 	mustExec(t, s.db, `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at, updated_at) VALUES ('m-owner','ws','owner','OWNER',?,?)`, now, now)
-	if !s.stopDetachedChat(t.Context(), "owner", "chat") {
+	if stopped, _ := s.stopDetachedChat(t.Context(), "owner", "chat"); !stopped {
 		t.Fatal("workspace owner could not end the turn")
+	}
+	if err := nextChatTurn(store, t); err != nil {
+		t.Fatalf("chat still refuses its next message: %v", err)
+	}
+}
+
+// The agent had ended before the stop came: the chat is freed all the same, and
+// nobody says that the stop ended it.
+func TestChatStopAfterTheAgentHadEndedFreesTheChat(t *testing.T) {
+	s, store, events := restartedChatServer(t, "ABSENT", true)
+	if stopped, why := s.stopDetachedChat(t.Context(), "user", "chat"); stopped || why != ws.CancelReasonEnded {
+		t.Fatalf("stopped = %v, %q", stopped, why)
+	}
+	var status string
+	if err := s.db.QueryRow(`SELECT status FROM agents WHERE id='agent'`).Scan(&status); err != nil || status != "IDLE" {
+		t.Fatalf("agent status=%q err=%v, want IDLE", status, err)
+	}
+	if len(*events) != 1 || (*events)[0].Content != unknownResultChatMessage {
+		t.Fatalf("live chat events=%+v", *events)
 	}
 	if err := nextChatTurn(store, t); err != nil {
 		t.Fatalf("chat still refuses its next message: %v", err)

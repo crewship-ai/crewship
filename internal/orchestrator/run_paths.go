@@ -294,7 +294,18 @@ type RunLocation struct {
 	Managed bool
 }
 
+// RunIsAliveAt reports whether the run at location has a process. While its
+// start is unknown, finding none is no answer: it may still come.
 func (o *Orchestrator) RunIsAliveAt(ctx context.Context, location RunLocation) (bool, error) {
+	answered := o.startAnswered(ctx, location)
+	alive, err := o.runIsAliveAt(ctx, location)
+	if err == nil && !alive {
+		err = o.absenceCounts(ctx, location, answered)
+	}
+	return alive, err
+}
+
+func (o *Orchestrator) runIsAliveAt(ctx context.Context, location RunLocation) (bool, error) {
 	containerID, agentSlug, runID := location.ContainerID, location.AgentSlug, location.RunID
 	if containerID == "" || !validSlugRe.MatchString(agentSlug) || !ValidRunID(runID) {
 		return false, fmt.Errorf("incomplete or invalid runtime location")
@@ -356,7 +367,38 @@ func (o *Orchestrator) StopRun(ctx context.Context, runID string) (bool, error) 
 	return o.StopRunAt(ctx, RunLocation{ContainerID: containerID, AgentSlug: agentSlug, RunID: runID})
 }
 
+// StopRunAt signals the run at location and reports whether its agent is gone.
+//
+// A refused stop of a run whose CLI has ended already is an end: a command it
+// left behind, which the system does not let anybody signal, must not hold the
+// agent for as long. That command is noted, see StopLeftCommands. A CLI in a
+// terminal session has the terminal server to answer for it instead.
+//
+// While the start of the run is unknown, finding no process does not end it.
 func (o *Orchestrator) StopRunAt(ctx context.Context, location RunLocation) (bool, error) {
+	answered := o.startAnswered(ctx, location)
+	stopped, err := o.stopRunAt(ctx, location)
+	if err == nil && stopped {
+		if err := o.absenceCounts(ctx, location, answered); err != nil {
+			return false, err
+		}
+		o.admitLeftovers(ctx, location)
+	}
+	return stopped, err
+}
+
+// stopRunAt only stops. The look for what the run left behind happens once, so
+// it has to wait until no process can appear any more.
+func (o *Orchestrator) stopRunAt(ctx context.Context, location RunLocation) (bool, error) {
+	stopped, err := o.signalRunAt(ctx, location)
+	if errors.Is(err, ErrStopRefused) && o.runIsRecorded(location.RunID) && !o.runCLIAlive(location.RunID) {
+		o.noteCommandsLeft(location.RunID)
+		return true, nil
+	}
+	return stopped, err
+}
+
+func (o *Orchestrator) signalRunAt(ctx context.Context, location RunLocation) (bool, error) {
 	containerID, agentSlug, runID := location.ContainerID, location.AgentSlug, location.RunID
 	if containerID == "" || !validSlugRe.MatchString(agentSlug) || !ValidRunID(runID) {
 		return false, fmt.Errorf("incomplete or invalid runtime location")
@@ -385,7 +427,8 @@ func (o *Orchestrator) StopRunAt(ctx context.Context, location RunLocation) (boo
 	// Codex closes its turn only on SIGINT; its stop escalates to TERM and
 	// KILL (stop_signal.go). Other adapters get TERM as before.
 	sig := o.stopSignal(runID)
-	directProbe, err := o.managedRunProbeFromStateSignal(location, run, stateErr, sig)
+	known := o.knownRunTree(runID)
+	directProbe, err := o.managedRunProbeFromStateSignal(location, run, stateErr, sig, known)
 	if err != nil {
 		absent, inspectErr := o.containerRuntimeAbsent(ctx, containerID)
 		if inspectErr == nil && absent {
@@ -394,16 +437,15 @@ func (o *Orchestrator) StopRunAt(ctx context.Context, location RunLocation) (boo
 		return false, errors.Join(err, inspectErr)
 	}
 	probe := directProbe
-	if sig == "INT" {
-		// Interrupt the tmux pane's own process group instead of killing the
-		// session, so the CLI can close its turn. The probe answers and exits
-		// when the pane identity is known; without it the session is killed.
-		paneFile := tmuxPaneIdentityFile(agentSlug, runID)
-		if o.tmuxProbePaths != nil {
-			paneFile, _ = o.tmuxProbePaths(location)
-		}
-		probe += managedDirectRunProbeAtSignal(paneFile, "INT")
+	// Signal the processes of the tmux pane first. Killing the session only hangs
+	// the terminal up, and only when this client finds the agent's tmux server.
+	// While any of them lives the probe answers and exits; after that the session
+	// is closed and the terminal server has to confirm the end too.
+	paneFile := tmuxPaneIdentityFile(agentSlug, runID)
+	if o.tmuxProbePaths != nil {
+		paneFile, _ = o.tmuxProbePaths(location)
 	}
+	probe += runPaneStopProbe(paneFile, agentHomeDir(agentSlug, runID), sig, known)
 	probe += "tmux kill-session -t '=" + session + "' >/dev/null 2>&1; " + o.runTmuxSessionProbe(location)
 	out, err := o.probeExec(ctx, containerID, probe)
 	if err != nil {
@@ -415,9 +457,13 @@ func (o *Orchestrator) StopRunAt(ctx context.Context, location RunLocation) (boo
 		}
 		return false, fmt.Errorf("stop run %s: %w", runID, errors.Join(err, inspectErr))
 	}
+	out = o.rememberRunTree(runID, out)
 	switch {
 	case strings.Contains(out, "ABSENT"):
+		o.forgetEndedStop(runID)
 		return true, nil
+	case out == "REFUSED":
+		return false, fmt.Errorf("run %s: %w", runID, ErrStopRefused)
 	case strings.Contains(out, "PRESENT"):
 		return false, nil
 	case strings.Contains(out, "NOTMUX"):

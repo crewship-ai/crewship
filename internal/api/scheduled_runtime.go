@@ -181,7 +181,9 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 	runCtx = journal.WithRunID(runCtx, a.RunID)
 	startedAt := time.Now()
 	runErr := h.orch.RunAgent(runCtx, req, handler)
+	launch.noteOutcome(runErr)
 	meta := map[string]interface{}{"duration_ms": time.Since(startedAt).Milliseconds()}
+	noteAgentStopOrigin(meta, runErr)
 	resolvedModel := orchestrator.MergeRunAccumulator(meta, acc, info.LLMModel)
 	var exitCode *int
 	var errMsg *string
@@ -192,7 +194,7 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 			message := runErr.Error()
 			errMsg = &message
 		}
-		if !launch.StoppedBeforeCreation() {
+		if !launch.StoppedBeforeCreation() && !orchestrator.NothingStarted(runErr) {
 			exitCode = &code
 		}
 	}

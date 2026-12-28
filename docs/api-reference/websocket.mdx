@@ -292,7 +292,13 @@ answer is confirmed saved. When the server lost track of the chat's turn (a
 restart while its runtime may still exist) and the turn's work item waits for
 reconciliation, `status` is `running`, `held_reason` is `needs_reconciliation`
 and `work_id` names the item: `crewship work get <work_id>` shows it, and a
-stop (`cancel_message`, `crewship chat stop`) ends it. Without a run-state
+stop (`cancel_message`, `crewship chat stop`) asks for its end again.
+`stop_state` says what became of a stop: `refused` (the agent goes on working),
+`unsupported` (the same, because stopping this agent is not verified with the
+server's container runtime) or `unconfirmed` (it is not known) while the turn is held, and
+`command_may_finish` on a `stopped` run whose agent has ended while a command
+it had started may still finish. A held turn without `stop_state` is one this
+server knows of no stop for, for example after a restart. Without a run-state
 provider (early boot) the payload carries only `session_id` and
 `running`/`idle`.
 
@@ -326,10 +332,16 @@ and, once that exact run has finished, sends its outcome:
 `cancelled:true` means this explicit stop request ended the run and the
 runtime confirmed the stop. A server or hub shutdown, an agent stop
 (`POST /agents/{id}/stop`) or a natural completion never confirms it.
+With `reason` `command_may_finish`, the agent has ended but a command it had
+started could not be stopped and may still finish, with its effects.
 `cancelled:false` carries a `reason`:
 
 | `reason` | Meaning |
 | --- | --- |
+| `stop_refused` | The stop did not reach the agent. The agent, and commands it started, may still be working. The run stays open and can be stopped again. |
+| `stop_unsupported` | Stopping this agent is not verified with the server's container runtime, so it goes on working. The run stays open. |
+| `stop_unconfirmed` | It is not known whether the agent still works. The run stays open and can be stopped again. |
+| `stop_not_taken` | The server could not store this stop, for example because it is shutting down. Nothing was stopped. Sent without a `cancel_accepted`; ask again. |
 | `no_active_run` | No run of the caller's is active on this chat (none at all, or another user's). Sent without a `cancel_accepted`. |
 | `run_ended_without_cancellation` | The run ended, but not because of this stop (natural completion, unrelated failure, other cause). |
 | `confirmation_deadline_exceeded` | The run did not finish within the server's confirmation deadline (90 s). |

@@ -227,7 +227,7 @@ server:
   shutdown_timeout: 10s
 ```
 
-The `shutdown_timeout` controls how long the server waits for in-flight requests to complete during graceful shutdown. The server port must be between 1 and 65535.
+The `shutdown_timeout` controls how long the server waits for in-flight requests to complete during graceful shutdown. The limit applies to up to three steps one after another. If you raise it above `10s`, also raise the time your service manager allows for stopping by three times the difference: `stop_grace_period` in Docker Compose or `TimeoutStopSec` in systemd. See [Time to stop](/guides/install#time-to-stop). The server port must be between 1 and 65535.
 
 ### Container
 
@@ -372,7 +372,7 @@ Set env vars only when you need to override a default (different port, external 
 server:
   host: "0.0.0.0"
   port: 8080
-  shutdown_timeout: 30s
+  shutdown_timeout: 10s
 
 container:
   provider: "docker"

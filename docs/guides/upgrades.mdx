@@ -291,17 +291,22 @@ git fetch --tags
 git checkout v0.1.0-rc.6
 docker compose -f docker/docker-compose.prod.yml build crewship
 # now the checks below, then:
+docker compose -f docker/docker-compose.prod.yml stop -t 90 crewship
 docker compose -f docker/docker-compose.prod.yml up -d
 ```
 
-The build does not touch the running server. If you start Compose with more `-f`
+The `stop` gives the old server time to finish. `up -d` alone stops it with the limit
+its container was created with, which is 10 seconds with the Compose file of
+`v0.1.0-rc.5`. The build does not touch the running server. If you start Compose with more `-f`
 files, use the same ones in every command here.
 
 **Published image.** `:latest` never points at a release candidate. Use
 `ghcr.io/crewship-ai/crewship:v0.1.0-rc.6`,
 [verify it and deploy its digest](/guides/install#published-images-and-how-to-verify-one),
 run [the checks below](#check-a-container-installation-first), and recreate the
-container with the same data volume.
+container with the same data volume. Without Compose, stop the server with
+`docker stop -t 90 crewship` and start the new container with `--stop-timeout 90`.
+See [Time to stop](/guides/install#time-to-stop).
 
 **Homebrew.** The formulas change only with stable releases, so `brew upgrade`
 does not bring a release candidate. Use the installer for it.
@@ -640,6 +645,22 @@ Then reload all open Crewship pages. Version `v0.1.0-rc.5`
 doesn’t offer to recover spreadsheet drafts stored by the newer web app.
 It leaves them in the browser. Upgrading again makes them available in
 the same browser profile if the site data is still there.
+
+Open **Needs you** in Activity. Check every agent whose start is unconfirmed,
+including any whose work you already settled. Settling the work can remove
+its card. In rc.6, the agent stays reserved even after you settle the work
+and restart the server.
+
+- **If you stay on rc.6**, stop the crew's container and verify that it has
+  stopped. Leave it stopped until Crewship releases the agent. Crewship can
+  miss a quick restart of the same Docker container. Wait for the release
+  before using the agent again.
+- **Before rolling back to rc.5**, stopping or restarting the crew's container
+  is enough. Verify that the original process has ended. The older version
+  cannot tell that the process might otherwise still start.
+
+Both actions interrupt every agent in the crew. Once you have completed the
+applicable steps, settle any remaining work without **Retry**.
 
 ### Accounts suspended by the upgrade
 

@@ -252,7 +252,8 @@ func (h *ProxyHandler) AgentLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 // AgentStop reports STOPPED only after the daemon confirms the agent is not
-// running: outcome "stopped" (it ended something) or "already_stopped" (it
+// running: outcome "stopped" (it ended something), "stopped_command_may_finish"
+// (so it did, but a command the agent had started goes on) or "already_stopped" (it
 // established nothing was running, #2879). A refusal is 502 with a stable code.
 func (h *ProxyHandler) AgentStop(w http.ResponseWriter, r *http.Request) {
 	agentID := r.PathValue("agentId")
@@ -289,11 +290,14 @@ func (h *ProxyHandler) AgentStop(w http.ResponseWriter, r *http.Request) {
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4097))
 	decodeErr := json.Unmarshal(body, &confirmed)
 	if resp.StatusCode != http.StatusOK {
-		// Only the daemon's own runtime_unavailable is forwarded as such;
-		// anything else may mean a live process.
+		// Only the daemon's own codes are forwarded as such; anything else may
+		// mean a live process.
 		code := orchestrator.AgentStopCodeNotConfirmed
-		if decodeErr == nil && confirmed.Code == orchestrator.AgentStopCodeRuntimeUnavailable {
-			code = confirmed.Code
+		if decodeErr == nil {
+			switch confirmed.Code {
+			case orchestrator.AgentStopCodeRuntimeUnavailable, orchestrator.AgentStopCodeRefused, orchestrator.AgentStopCodeUnsupported:
+				code = confirmed.Code
+			}
 		}
 		replyAgentStopRefusal(w, code)
 		return
@@ -302,7 +306,11 @@ func (h *ProxyHandler) AgentStop(w http.ResponseWriter, r *http.Request) {
 	if confirmed.Outcome == "" {
 		confirmed.Outcome = string(orchestrator.AgentStopStopped)
 	}
-	knownOutcome := confirmed.Outcome == string(orchestrator.AgentStopStopped) || confirmed.Outcome == string(orchestrator.AgentStopAlreadyStopped)
+	knownOutcome := false
+	switch orchestrator.AgentStopOutcome(confirmed.Outcome) {
+	case orchestrator.AgentStopStopped, orchestrator.AgentStopCommandMayFinish, orchestrator.AgentStopAlreadyStopped:
+		knownOutcome = true
+	}
 	if readErr != nil || len(body) > 4096 || decodeErr != nil || confirmed.AgentID != agentID || confirmed.Status != "stopped" || !knownOutcome {
 		replyAgentStopRefusal(w, orchestrator.AgentStopCodeNotConfirmed)
 		return
@@ -330,6 +338,9 @@ func replyAgentStopRefusal(w http.ResponseWriter, code string) {
 	msg := "runtime stop not confirmed"
 	if code == orchestrator.AgentStopCodeRuntimeUnavailable {
 		msg = "runtime stop unavailable"
+	}
+	if code == orchestrator.AgentStopCodeRefused || code == orchestrator.AgentStopCodeUnsupported {
+		msg = "runtime stop refused"
 	}
 	writeJSON(w, http.StatusBadGateway, map[string]string{"error": msg, "code": code})
 }

@@ -519,7 +519,7 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	childRunID := generateRunID()
 	runReq.RunID = childRunID
 	ctx = runauthority.WithOriginID(ctx, req.ChatOriginID)
-	if err := r.resolver.CreateRun(ctx, childRunID, agentID, chatID, req.WorkspaceID, "ROUTINE", routineStepMetadata(req)); err != nil {
+	if err := r.resolver.CreateRun(ctx, childRunID, agentID, chatID, req.WorkspaceID, "ROUTINE", childRunMetadata(ctx, req)); err != nil {
 		return AgentStepResult{}, fmt.Errorf("admit routine child: %w", err)
 	}
 	// #5339: record this run without a human before its agent starts (see
@@ -530,6 +530,9 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	runErr := r.stillAgreed(ctx, req, info)
 	if runErr == nil {
 		runErr = r.orch.RunAgent(ctx, runReq, finalHandler)
+		if errors.Is(runErr, orchestrator.ErrDetachedStillRunning) || errors.Is(runErr, orchestrator.ErrStoppedCommandMayFinish) {
+			NoteLeftover(ctx)
+		}
 	}
 	recorder.Finish()
 	if terminalErr := r.recordChildTerminal(ctx, childRunID, runErr); terminalErr != nil && runErr == nil {

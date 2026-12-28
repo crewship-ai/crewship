@@ -97,8 +97,9 @@ const fullReaderSQL = `EXISTS (SELECT 1 FROM workspace_members reader WHERE read
 func ofViewer(rule string) string { return strings.ReplaceAll(rule, "?", "viewer.id") }
 
 var (
-	inboxRunSharedSQL = RoutineRunSharedSQL("item.text_run", "item.workspace_id")
-	inboxRunChatSQL   = routineRunChatSQL("item.text_run", "item.workspace_id")
+	// A run that retention deleted left its origin on the item.
+	inboxRunSharedSQL = `(` + RoutineRunSharedSQL("item.text_run", "item.workspace_id") + ` OR ` + keptOriginSQL("item", "shared") + ` IS 1)`
+	inboxRunChatSQL   = `COALESCE(` + routineRunChatSQL("item.text_run", "item.workspace_id") + `,` + keptOriginSQL("item", "chat") + `)`
 	inboxRunTextSQL   = `(` + inboxRunSharedSQL + ` OR ` + ofViewer(personally(chatTextReadSQL("item.workspace_id", inboxRunChatSQL, inboxRunChatSQL))) + `)`
 	inboxRunOpenSQL   = `EXISTS (SELECT 1 FROM pipeline_runs asked WHERE asked.id=item.text_run AND +asked.workspace_id=item.workspace_id) AND ` + ofViewer(RoutineRunReadSQL("item.text_run", "item.workspace_id"))
 
@@ -131,7 +132,8 @@ var (
  CASE shown.text_access WHEN 2 THEN shown.body_md WHEN 1 THEN 'Open the run to read what it says.'
   WHEN 3 THEN CASE WHEN shown.sender_id LIKE 'keeper_negative%' THEN 'What it learned can repeat private work, so it cannot be read here. There is nothing to approve: closing this card changes nothing.'
    ELSE 'What the Keeper wrote about it can repeat private work, so it is not shown here.' END
-  ELSE 'What it says comes from work you cannot open.' END AS body_md,
+  ELSE CASE WHEN substr(shown.source_id,1,11)='issue-work:' OR ` + inboxOriginKnownSQL + ` THEN 'What it says comes from work you cannot open.'
+   ELSE 'Crewship cannot verify access to the original work, so this message is hidden.' END END AS body_md,
  CASE WHEN shown.text_access=0 THEN NULL ELSE shown.sender_name END AS sender_name,
  CASE WHEN shown.text_access IN (2,3) THEN shown.payload_json
   WHEN shown.kind='run_needs_human' THEN CASE WHEN shown.text_access=1 THEN json_object('context',json_object('run',shown.text_run),'receipt',json_extract(CASE WHEN json_valid(shown.payload_json) THEN shown.payload_json ELSE '{}' END,'$.receipt')) ELSE '{}' END

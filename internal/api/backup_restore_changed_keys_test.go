@@ -39,9 +39,9 @@ func restoreAfter(t *testing.T, db *sql.DB, ws string, refused bool, change func
 		t.Fatalf("owner: %v", err)
 	}
 	actor := backup.Actor{UserID: owner, Role: "OWNER"}
-	const passphrase = "synthetic-changed-keys"
 	execOrFatal(t, db, `INSERT INTO crews(id,workspace_id,name,slug) VALUES('lost-crew',?,'Lost','lost-crew')`, ws)
-	created, err := backup.CreateBackup(t.Context(), db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: actor, Passphrase: passphrase})
+	recipients, identities := restoreFixtureKeys(t)
+	created, err := backup.CreateBackup(t.Context(), db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: actor, Recipients: recipients})
 	if err != nil {
 		t.Fatalf("backup: %v", err)
 	}
@@ -51,7 +51,7 @@ func restoreAfter(t *testing.T, db *sql.DB, ws string, refused bool, change func
 	today := storedKeys(t, db)
 	t.Logf("the change wrote to the keys: %t", today != atBackup)
 	for _, dry := range []bool{true, false, false} {
-		_, err := restoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor, DryRun: dry})
+		_, err := restoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: created.Path, Identities: identities, Actor: actor, DryRun: dry})
 		switch {
 		case refused && !errors.Is(err, backup.ErrCredentialRelationshipConflict):
 			t.Errorf("dry run %t: %v, want it refused", dry, err)

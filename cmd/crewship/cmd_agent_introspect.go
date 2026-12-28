@@ -107,6 +107,9 @@ var agentStopCmd = &cobra.Command{
 			return nil
 		}
 		cli.PrintSuccess(fmt.Sprintf("Agent %s stopped.", args[0]))
+		if stopped.Outcome == "stopped_command_may_finish" {
+			cli.PrintWarning("A command or routine step it had started could not be stopped. It may still finish, with its effects.")
+		}
 		return nil
 	},
 }
@@ -120,6 +123,10 @@ func agentStopRefusal(err error, slug string) error {
 		return err
 	}
 	switch apiErr.Extensions["code"] {
+	case "stop_refused":
+		return fmt.Errorf("%w\n  The stop did not reach the agent, which goes on working. The container's security rules refused it. Retry with `crewship agent stop %s`; check `crewship agent runs %s`.", err, slug, slug)
+	case "stop_unsupported":
+		return fmt.Errorf("%w\n  The agent goes on working. Stopping this kind of agent is not verified on this server's container runtime; wait for it to finish.", err)
 	case "stop_not_confirmed":
 		return fmt.Errorf("%w\n  The agent may still be running and its stop was not confirmed. Retry with `crewship agent stop %s`; check `crewship agent runs %s`.", err, slug, slug)
 	case "runtime_unavailable":

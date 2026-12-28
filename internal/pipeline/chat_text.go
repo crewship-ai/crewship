@@ -116,7 +116,7 @@ func (e *Executor) askAsker(ctx context.Context, step Step, in RunInput, run str
 	token, err := e.openQuestion(ctx, in, run, key, title, source.PersonID, prompt)
 	if err != nil {
 		if ctx.Err() != nil {
-			e.cancelRunWaitpoints(run)
+			e.cancelRunWaitpoints(ctx, run)
 		}
 		return fmt.Errorf("%s step %q: %w", step.Type, step.ID, err)
 	}

@@ -23,7 +23,7 @@ import { isGhost, effectiveStatus, ttlRemaining, latestHireReason } from "@/lib/
 import { apiFetch } from "@/lib/api-fetch"
 import { toApiError } from "@/lib/api-error"
 import { storeAgentAvatar } from "@/lib/agent-avatar-persist"
-import { stopAgent, stopSuccessMessage } from "@/lib/agent-stop"
+import { stopAgent, stopSuccessKind, stopSuccessMessage } from "@/lib/agent-stop"
 import { entityHref } from "@/lib/entity-links"
 
 import {
@@ -227,7 +227,7 @@ export function AgentCanvas({
     // none. stopAgent never throws and words the 502s (#2864).
     const result = await stopAgent(agent.id, agent.workspace_id)
     if (result.ok) {
-      toast.success(stopSuccessMessage(result))
+      toast[stopSuccessKind(result)](stopSuccessMessage(result))
     } else {
       toast.error(`Could not stop ${agent.name}`, { description: result.message })
     }

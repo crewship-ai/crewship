@@ -4,9 +4,29 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"testing"
+
+	"filippo.io/age"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 )
+
+// Restore fixtures that exercise the contents of encrypted bundles use a
+// fresh recipient. Passphrase tests still exercise the full password KDF.
+func newRestoreIdentity(t *testing.T) *age.HybridIdentity {
+	t.Helper()
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func restoreFixtureKeys(t *testing.T) ([]age.Recipient, []age.Identity) {
+	t.Helper()
+	id := newRestoreIdentity(t)
+	return []age.Recipient{id.Recipient()}, []age.Identity{id}
+}
 
 // restoreConfirmed restores the way an instance administrator does who reads
 // the list of people and confirms it. Tests about something else use it.

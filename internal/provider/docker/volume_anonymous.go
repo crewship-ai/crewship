@@ -7,12 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"path"
 	"strings"
 	"time"
 
-	"github.com/docker/go-connections/sockets"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
@@ -173,33 +170,7 @@ func (p *Provider) engineSaysAnonymous(ctx context.Context, name string) (anon, 
 // (GET /v<podman version>/libpod/volumes/<name>/json) for its Anonymous flag.
 // It uses the provider's endpoint and transport, like ExecInspect.
 func (p *Provider) libpodVolumeAnonymous(ctx context.Context, name string) (bool, error) {
-	version := strings.TrimPrefix(p.detected.Version, "v")
-	if version == "" || strings.ContainsAny(version, "/?#") || strings.ContainsAny(name, "/?#") {
-		return false, errors.New("libpod volume inspect: unknown Podman version or invalid name")
-	}
-	host, err := client.ParseHostURL(p.client.DaemonHost())
-	if err != nil {
-		return false, fmt.Errorf("libpod volume inspect: %w", err)
-	}
-	tr := p.inspectTransport
-	if tr == nil {
-		tr = &http.Transport{DisableKeepAlives: true}
-		if err := sockets.ConfigureTransport(tr, host.Scheme, host.Host); err != nil {
-			return false, fmt.Errorf("libpod volume inspect: %w", err)
-		}
-	}
-	endpoint := url.URL{Scheme: "http", Host: host.Host, Path: path.Join("/", host.Path, "v"+version, "libpod", "volumes", name, "json")}
-	if host.Scheme == "unix" || host.Scheme == "npipe" {
-		endpoint.Host = client.DummyHost
-	}
-	if tr.TLSClientConfig != nil || host.Scheme == "https" {
-		endpoint.Scheme = "https"
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
-	if err != nil {
-		return false, fmt.Errorf("libpod volume inspect: %w", err)
-	}
-	resp, err := tr.RoundTrip(req)
+	resp, err := p.libpodRequest(ctx, http.MethodGet, nil, "volumes", name, "json")
 	if err != nil {
 		return false, fmt.Errorf("libpod volume inspect: %w", err)
 	}

@@ -57,6 +57,7 @@ type chatRunState struct {
 	StoppedBy      string `json:"stopped_by,omitempty" yaml:"stopped_by,omitempty"`
 	HeldReason     string `json:"held_reason,omitempty" yaml:"held_reason,omitempty"`
 	WorkID         string `json:"work_id,omitempty" yaml:"work_id,omitempty"`
+	StopState      string `json:"stop_state,omitempty" yaml:"stop_state,omitempty"`
 }
 
 // chatStateView is what `chat state --format json` prints.
@@ -84,6 +85,10 @@ func describeChatRunState(chatID string, st *chatRunState) string {
 		run := ""
 		if st.RunID != "" {
 			run = " (run " + st.RunID + ")"
+		}
+		if why := stopReasonText[st.StopState]; why != "" {
+			return fmt.Sprintf("The last run is not finished%s: %s Work item %s holds this chat and its agent until the end is known. "+
+				"Try again with `crewship chat stop %s`, or check it with `crewship work get %s`.", run, why, st.WorkID, chatID, st.WorkID)
 		}
 		return fmt.Sprintf("The last run is not finished: the server lost track of it%s and work item %s waits for reconciliation, "+
 			"holding this chat and its agent. Check it with `crewship work get %s`. The person who sent its message or a workspace admin can stop it with `crewship chat stop %s`.",
@@ -125,6 +130,9 @@ func describeChatRunState(chatID string, st *chatRunState) string {
 	b.WriteString(".")
 	if st.PartialSaved {
 		b.WriteString(" The partial answer was saved.")
+	}
+	if st.StopState == "command_may_finish" {
+		b.WriteString(" A command the agent had started could not be stopped and may still finish, with its effects.")
 	}
 	return b.String()
 }

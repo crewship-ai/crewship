@@ -902,3 +902,17 @@ func TestAssembledPrompt_SystemPromptPrefixByteStable(t *testing.T) {
 		t.Errorf("assemblies identical — different summaries did not flow through; test is vacuous")
 	}
 }
+
+// A reply stopped before its first word is a mark for the person, not an answer
+// the agent gave.
+func TestBuildConversationContext_LeavesOutAnEmptyStoppedReply(t *testing.T) {
+	o, store := newConvOrchestrator(t)
+	at := time.Now().UTC()
+	appendMsg(t, store, "ses-stopped", conversation.RoleUser, "first", "", at)
+	appendMsg(t, store, "ses-stopped", conversation.RoleAssistant, "", "", at.Add(time.Second))
+	appendMsg(t, store, "ses-stopped", conversation.RoleUser, "second", "", at.Add(2*time.Second))
+	got := o.buildConversationContext(t.Context(), "ses-stopped", 8000)
+	if !strings.Contains(got, "[user]: first") || strings.Contains(got, "[assistant]") {
+		t.Fatalf("the model reads %q", got)
+	}
+}

@@ -26,6 +26,12 @@ type TransitionRequest struct {
 	// StoppedRunFailed records a confirmed failed process while external effects
 	// still require reconciliation. It must not be set on a stop request alone.
 	StoppedRunFailed bool
+	// StoppedRunCancelled is the same for a process that a person's stop ended:
+	// the run was cancelled, what it had started may still take effect.
+	StoppedRunCancelled bool
+	// RuntimeEndConfirmed records that nothing of the run is left running. It
+	// belongs to a proven end only.
+	RuntimeEndConfirmed bool
 }
 
 // Transition applies a fenced state change and its event in one transaction.
@@ -72,8 +78,11 @@ func (s *Store) Transition(ctx context.Context, req TransitionRequest) error {
 		return fmt.Errorf("%w: %s -> %s", ErrIllegalTransition, it.State, req.To)
 	}
 
-	if req.StoppedRunFailed && req.To != StateNeedsReconciliation {
-		return fmt.Errorf("%w: stopped failure is only for reconciliation", ErrIllegalTransition)
+	if (req.StoppedRunFailed || req.StoppedRunCancelled) && req.To != StateNeedsReconciliation {
+		return fmt.Errorf("%w: the end of a stopped run is only for reconciliation", ErrIllegalTransition)
+	}
+	if req.StoppedRunCancelled && (req.StoppedRunFailed || req.RuntimeEndConfirmed) {
+		return fmt.Errorf("%w: a run stopped with an uncertain rest neither failed nor ended for certain", ErrIllegalTransition)
 	}
 	now := s.now().UTC()
 	to := req.To
@@ -108,11 +117,16 @@ func (s *Store) Transition(ctx context.Context, req TransitionRequest) error {
 		if req.StoppedRunFailed {
 			runStatus = "FAILED"
 		}
+		if req.StoppedRunCancelled {
+			runStatus = "CANCELLED"
+		}
 		res, err := tx.ExecContext(ctx, `
 			UPDATE work_attempts
-			SET ended_at = ?, end_reason = ?, exit_evidence = ?, cost_usd = ?, run_status = ?
+			SET ended_at = ?, end_reason = ?, exit_evidence = ?, cost_usd = ?, run_status = ?,
+			    runtime_end_confirmed_at = CASE WHEN ? THEN ? ELSE runtime_end_confirmed_at END
 			WHERE run_id = ? AND work_id = ? AND generation = ? AND ended_at IS NULL`,
 			tsformat.Format(now), reason, req.ExitEvidence, req.CostUSD, runStatus,
+			req.RuntimeEndConfirmed, tsformat.Format(now),
 			req.RunID, req.WorkID, req.Generation)
 		if err != nil {
 			return fmt.Errorf("work: close attempt: %w", err)
@@ -568,6 +582,35 @@ func (s *Store) RequestCancel(ctx context.Context, workID, requestedBy, reason s
 		return CancelResult{}, fmt.Errorf("work: commit cancel: %w", err)
 	}
 	return result, nil
+}
+
+// RequestCancelOfAttempt records a cancel only while the named attempt is the
+// work's current one. Nothing else is asked to end: not a later attempt, and
+// not work that waits for its next one.
+func (s *Store) RequestCancelOfAttempt(ctx context.Context, workID, runID string, generation int64, requestedBy, reason string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("work: begin cancel of attempt: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	it, err := getItemTx(ctx, tx, workID)
+	if err != nil {
+		return err
+	}
+	if err := verifyAttemptBindingTx(ctx, tx, workID, runID, generation, it.Generation); err != nil {
+		return err
+	}
+	res, err := s.RequestCancelTx(ctx, tx, workID, requestedBy, reason)
+	if err != nil {
+		return err
+	}
+	if res.RunID != runID || res.Generation != generation {
+		return fmt.Errorf("%w: attempt %s of %s no longer runs", ErrNotBound, runID, workID)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("work: commit cancel of attempt: %w", err)
+	}
+	return nil
 }
 
 // RequestCancelTx records the same fenced cancellation inside the caller's

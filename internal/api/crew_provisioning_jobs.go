@@ -1162,7 +1162,7 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 		}
 		err = h.chatResumer.HandleChatMessage(ctx, msg.UserID, msg.ChatID, msg.Content, emit, msg.Opts)
 	}
-	if err == nil {
+	if err == nil || ws.StreamAlreadyEnded(err) {
 		h.clearDeferredResume(pendingMessageKey(msg))
 		return
 	}

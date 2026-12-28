@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { expect, test, type Browser, type ConsoleMessage, type Page, type Response } from "@playwright/test"
 import { strToU8, unzipSync, zipSync } from "fflate"
+import { watchEditorStart } from "./editor-start-report"
 import { sampleResponses } from "./sample-responses"
 import { emptyGridCraftNativeDocument } from "../../lib/mooring/gridcraft-empty"
 import { emptyGridCraftWorkbook } from "../../lib/mooring/gridcraft-empty-workbook"
@@ -127,6 +128,7 @@ async function acquireForGate(page: Page, app: N.NativeApp, report = console.inf
   }
   page.on("response", observe)
   page.on("console", message)
+  const startReported = await watchEditorStart(page, app, mark)
   mark("requesting editing")
   try {
     const frame = await N.acquire(page, app)
@@ -136,6 +138,7 @@ async function acquireForGate(page: Page, app: N.NativeApp, report = console.inf
     mark("editing failed")
     throw error
   } finally {
+    await startReported()
     page.off("response", observe)
     page.off("console", message)
   }
@@ -671,9 +674,23 @@ test("taking over a document stops on the editor's refusal without logging docum
     <div role="toolbar" aria-label="Document editing"><button>Edit</button></div>
     <p role="status">Read-only</p><p role="alert">Unrelated notice</p>
   </section>`)
-  await page.evaluate(message => {
+  const bundle = "/_editor/b/PRIVATE/"
+  await page.route("https://gate.invalid" + bundle + "index.html", route => route.fulfill({ status: 200, contentType: "text/html", body: `<script>
+    parent.postMessage({ type: "crewship:editor-code", body: "PRIVATE" }, "*")
+    parent.postMessage({ type: "PRIVATE" }, "*")
+    fetch("engine.wasm").catch(() => {}).then(() => parent.postMessage({ type: "wordcraft:hello", body: "PRIVATE" }, "*"))
+  </script>` }))
+  await page.route("https://gate.invalid" + bundle + "engine.wasm", route => route.abort())
+  await page.evaluate(({ message, bundle }) => {
     document.querySelector("button")!.onclick = async () => {
       await fetch("/craft/lease/acquire?private=PRIVATE", { method: "POST" })
+      const frame = document.createElement("iframe")
+      const hello = new Promise<void>(resolve => window.addEventListener("message", ({ data }) => { if (data.type === "wordcraft:hello") resolve() }))
+      frame.src = bundle + "index.html"
+      const reported = new Promise<void>(resolve => Object.assign(window, { stepsReported: resolve }))
+      document.body.append(frame)
+      await hello
+      await reported
       const channel = new MessageChannel()
       channel.port1.onmessage = () => {
         console.warn("native_acquire_failed stage=mount error=PRIVATE")
@@ -684,9 +701,18 @@ test("taking over a document stops on the editor's refusal without logging docum
       }
       channel.port2.postMessage({ type: "wordcraft:ready", body: "PRIVATE" })
     }
-  }, reason)
+  }, { message: reason, bundle })
   const log: string[] = []
-  await expect(acquireForGate(page, "wordcraft", line => log.push(line))).rejects.toThrow(new Error(reason))
+  // The browser reports these in no fixed order. The refusal comes once the last one is there.
+  const steps = ["editor page requested", "editor page HTTP 200", "editor page loaded", "editor asked for its code", "editor code for the editor requested", "editor code for the editor failed", "editor said hello"]
+  const report = (line: string) => {
+    log.push(line)
+    if (steps.some(step => line.endsWith(step)) && steps.every(step => log.some(line => line.endsWith(step)))) void page.evaluate(() => (window as unknown as { stepsReported(): void }).stepsReported())
+  }
+  await expect(acquireForGate(page, "wordcraft", report)).rejects.toThrow(new Error(reason))
   expect(log.join(" ")).toMatch(/lease\/acquire HTTP 200.*editor ready.*refused at mount/)
+  // A start that stops half way shows the last step it reached.
+  for (const step of steps) expect(log.join(" ")).toContain(step)
+  expect(log.join(" ")).toMatch(/page's longest stall \d+ms/)
   expect(log.join(" ")).not.toContain("PRIVATE")
 })
