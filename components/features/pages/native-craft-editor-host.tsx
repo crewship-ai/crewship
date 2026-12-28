@@ -690,7 +690,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const agentConflicts=realtimeSheet?recoveries.filter(row=>row.overlap).length:0
  // Only in the open editor until the server confirms it.
  const onlyHere=copyRefused!==undefined&&dirty
- const keptLately=useStays(localKept,KEPT_HOLDS_MS)&&copyRefused===undefined
+ // Only a copy confirmed while the connection is away: before the first one, nothing of these changes is kept.
+ const keptLately=useStays(localKept&&dirty&&Boolean(offline||networkDown),KEPT_HOLDS_MS)&&copyRefused===undefined
  const offlineText=accessLost?undefined:inputLock&&(offline||networkDown||inputLock.silent)?lockSentence(inputLock):offlineFor(offline,networkDown,ownsEditor,connectionRetired,dirty,localKept||keptLately,uncertain,readVerified&&!offerWithdrawn&&recoveries.length>0)
  // The sentence comes when no save goes out either; before each save it would only come and go.
  const notKept=onlyHere&&ownsEditor&&(copyRefused==='failed'||offlineText!==undefined||uncertain||saveTrace?.phase==='draft')?copyRefused:undefined

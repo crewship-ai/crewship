@@ -1008,7 +1008,8 @@ describe('a Word document while the network is away and right after it is back',
   await edit();online=false;server.reachable=false;act(()=>{window.dispatchEvent(new Event('offline'))})
   const seen:string[]=[],look=()=>{const text=/Offline · (not saved yet|your changes are kept)/.exec(barText())?.[1];if(text&&seen.at(-1)!==text)seen.push(text)}
   for(let i=0;i<40;i++){if(i%4===0)act(()=>options.at(-1)!.onChanged('r'+i,'doc'));await advance(200);await new Promise(resolve=>realTimeout(resolve,2));look()}
-  expect(seen).toEqual(['your changes are kept'])
+  // Not kept before the first copy, and then kept throughout.
+  expect(seen).toEqual(['not saved yet','your changes are kept'])
  })
  it('says not saved yet when a copy does not come for longer',async()=>{
   await edit();online=false;server.reachable=false;act(()=>{window.dispatchEvent(new Event('offline'))})
