@@ -3,9 +3,12 @@ package database
 import (
 	"database/sql"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/crewship-ai/crewship/internal/encryption"
 )
 
 // mainVersion is the newest migration of a server that follows main today.
@@ -31,6 +34,13 @@ func joinedSchema(t *testing.T, db *sql.DB) map[string]string {
 // also when one of the joined migrations had already run there by itself.
 func TestUpgradeOfTheReleaseAndOfMain(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
+	t.Setenv("ENCRYPTION_KEY", strings.Repeat("0123456789abcdef", 4))
+	t.Setenv("COMPOSIO_API_KEY", "")
+	seal := func(key string) string {
+		sealed, err := encryption.Encrypt(key)
+		require.NoError(t, err)
+		return sealed
+	}
 	joined := []int{composioOwnKeysVersion, credentialApprovalOriginsVersion, setupLinkAccountsVersion}
 	fresh := joinedSchema(t, openMigratedTestDB(t).DB)
 	kept := []string{"users", "workspace_members", "crews", "crew_members", "agents", "pipelines", "pipeline_webhooks", "credentials", "agent_credentials", "credential_bindings", "chats", "chat_participants", "pages", "page_grants", "access_grants", "workspace_invitations"}
@@ -48,6 +58,18 @@ func TestUpgradeOfTheReleaseAndOfMain(t *testing.T) {
 				}
 				require.Equal(t, from, upgradeInt(t, db.DB, `SELECT max(version) FROM _migrations`))
 				mustExec(t, db.DB, accessSeed)
+				// w1 has its own Composio key and the copy made from it. In w2 a
+				// person entered a credential that only has the same name.
+				mustExec(t, db.DB, `INSERT INTO workspaces(id,name,slug) VALUES('w2','Second','second')`)
+				for ws, key := range map[string]string{"w1": "test-key-one", "w2": "test-key-two"} {
+					_, err := db.Exec(`INSERT INTO composio_settings(workspace_id,encrypted_api_key,label) VALUES(?,?,'Own')`, ws, seal(key))
+					require.NoError(t, err)
+				}
+				for ws, key := range map[string]string{"w1": "test-key-one", "w2": "test-key-other"} {
+					_, err := db.Exec(`INSERT INTO credentials(id,workspace_id,name,encrypted_value,type,provider,scope,created_by) VALUES('composio-'||?1,?1,'composio-managed-key',?2,'API_KEY','CUSTOM','WORKSPACE','u1')`, ws, seal(key))
+					require.NoError(t, err)
+				}
+				mustExec(t, db.DB, `INSERT INTO credential_audit(id,credential_id,event_type) VALUES('entered','composio-w2','CREATED')`)
 				if name == "main" {
 					mustExec(t, db.DB, `UPDATE agents SET schedule_set_by_user_id='u2' WHERE id='a1'`)
 				}
@@ -68,7 +90,7 @@ func TestUpgradeOfTheReleaseAndOfMain(t *testing.T) {
 					}
 				}
 				if name == "main" {
-					require.Len(t, missing, 8)
+					require.Len(t, missing, 9)
 				}
 
 				require.NoError(t, Migrate(t.Context(), db.DB, log))
@@ -86,6 +108,8 @@ func TestUpgradeOfTheReleaseAndOfMain(t *testing.T) {
 				for _, table := range kept {
 					require.Equal(t, before[table], upgradeInt(t, db.DB, `SELECT count(*) FROM `+table), table)
 				}
+				require.Equal(t, 1, upgradeInt(t, db.DB, `SELECT count(*) FROM composio_settings WHERE workspace_id='w1' AND managed_credential_id='composio-w1'`), "the copy is linked")
+				require.Equal(t, 1, upgradeInt(t, db.DB, `SELECT count(*) FROM composio_settings WHERE workspace_id='w2' AND managed_credential_id IS NULL`), "a name alone links nothing")
 				require.Zero(t, upgradeInt(t, db.DB, `SELECT count(*) FROM pragma_foreign_key_check`))
 				require.Zero(t, upgradeInt(t, db.DB, `SELECT count(*) FROM users WHERE suspended_at IS NOT NULL`))
 				if name == "main" {

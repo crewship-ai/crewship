@@ -2,8 +2,6 @@ package database
 
 import (
 	"encoding/json"
-	"io"
-	"log/slog"
 	"strings"
 	"testing"
 )
@@ -12,11 +10,11 @@ import (
 // This schema preparation alone exposes no publication or execution endpoint.
 func TestPipelineVersionSchemaSeparatesAuthorityIdentity(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", strings.Repeat("a1b2c3d4", 8))
-	db := migrationBoundaryDB(t)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := applyMigrationsUpTo(t.Context(), db, migrations[len(migrations)-1].version, logger); err != nil {
+	path := t.TempDir() + "/authority.db"
+	if err := copyMigratedTemplate(path); err != nil {
 		t.Fatal(err)
 	}
+	db := openBoundaryCopy(t, path, false)
 	var found int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('pipeline_versions') WHERE name='authority_fingerprint' AND "notnull"=1`).Scan(&found); err != nil {
 		t.Fatal(err)
@@ -63,8 +61,6 @@ func TestPipelineVersionSchemaSeparatesAuthorityIdentity(t *testing.T) {
 
 func TestPipelineVersionAuthorityUpgradePreservesHistoryAndPins(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", strings.Repeat("a1b2c3d4", 8))
-	db := migrationBoundaryDB(t)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	var target migration
 	for _, candidate := range migrations {
 		if candidate.name == "pipeline_version_authority_identity" {
@@ -74,9 +70,7 @@ func TestPipelineVersionAuthorityUpgradePreservesHistoryAndPins(t *testing.T) {
 	if target.version == 0 {
 		t.Fatal("authority identity migration missing")
 	}
-	if err := applyMigrationsUpTo(t.Context(), db, target.version-1, logger); err != nil {
-		t.Fatal(err)
-	}
+	db := openBoundaryCopy(t, beforeMigrationPath(t, target.version), false)
 	// Rebuilding this child table is safe only while no live table references it.
 	// Check the actual pre-migration schema, including every shipped table.
 	tables, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`)

@@ -232,6 +232,34 @@ func openBeforeMigration(t *testing.T, version int) *DB {
 	return db
 }
 
+// Start immediately before the named migration. MigrateSkipping still
+// applies every later step to the private copy, retaining the gap in the ledger.
+func beforeNamedMigrationPath(t *testing.T, name string) string {
+	t.Helper()
+	m, ok := migrationByName(name)
+	if !ok {
+		t.Fatalf("missing migration %s", name)
+	}
+	return beforeMigrationPath(t, m.version)
+}
+
+// Preserve the single connection and foreign key mode of migrationBoundaryDB.
+func openBoundaryCopy(t *testing.T, path string, foreignKeys bool) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { db.Close() })
+	if foreignKeys {
+		if _, err := db.Exec("PRAGMA foreign_keys=ON"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db
+}
+
 // openMigratedTestDB returns a fresh database at schema head, opened through
 // Open with the given options, closed when the test ends. It is what a test
 // should reach for instead of Open + Migrate.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -18,16 +17,13 @@ const insertRunStarted = `INSERT INTO journal_entries (id,workspace_id,trace_id,
 // JSON". A database that applied that text is repaired by the follow-up
 // migration, and the chat lookup still reads the index.
 func TestJournalRunStartedChatIndex_MalformedPayloadIsWritten(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "run-started-index.db"))
+	db, err := Open(beforeNamedMigrationPath(t, "journal_run_started_chat_index_json_valid"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := MigrateBefore(ctx, db.DB, logger, "journal_run_started_chat_index_json_valid"); err != nil {
-		t.Fatal(err)
-	}
 
 	// The earlier, unguarded index, as a database that applied it has it.
 	for _, stmt := range []string{
@@ -86,16 +82,13 @@ func TestJournalRunStartedChatIndex_MalformedPayloadIsWritten(t *testing.T) {
 // An upgrade builds idx_journal_run_started_chat once: the first migration is
 // a no-op and the second creates the guarded index.
 func TestJournalRunStartedChatIndex_BuiltOnce(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "run-started-once.db"))
+	db, err := Open(beforeNamedMigrationPath(t, "journal_run_started_chat_index_json_valid"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := MigrateBefore(ctx, db.DB, logger, "journal_run_started_chat_index_json_valid"); err != nil {
-		t.Fatal(err)
-	}
 	indexSQL := func() string {
 		var sql string
 		_ = db.QueryRow(`SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'index' AND name = 'idx_journal_run_started_chat'`).Scan(&sql)

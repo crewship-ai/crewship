@@ -10,7 +10,7 @@ import (
 // An address is one account whatever its letter case: after the migration
 // the database refuses a second spelling of a taken address.
 func TestUsersEmailNocase_RefusesACaseVariantOfATakenAddress(t *testing.T) {
-	db := migrationBoundaryDB(t)
+	db := openBoundaryCopy(t, beforeNamedMigrationPath(t, "users_email_nocase"), false)
 	logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 	if err := MigrateSkipping(t.Context(), db, logger, "users_email_nocase"); err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func TestUsersEmailNocase_RefusesACaseVariantOfATakenAddress(t *testing.T) {
 // migration names the colliding accounts by id and leaves the index off,
 // rather than choosing whose account wins.
 func TestUsersEmailNocase_ReportsExistingCollisionsWithoutFailingTheBoot(t *testing.T) {
-	db := migrationBoundaryDB(t)
+	db := openBoundaryCopy(t, beforeNamedMigrationPath(t, "users_email_nocase"), false)
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	if err := MigrateSkipping(t.Context(), db, logger, "users_email_nocase"); err != nil {
@@ -77,7 +77,7 @@ func TestUsersEmailNocase_ReportsExistingCollisionsWithoutFailingTheBoot(t *test
 // the collision remains, and the first start after the operator resolves it
 // creates the index.
 func TestUsersEmailNocase_IndexIsRecheckedOnEveryStart(t *testing.T) {
-	db := migrationBoundaryDB(t)
+	db := openBoundaryCopy(t, beforeNamedMigrationPath(t, "users_email_nocase"), false)
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	if err := MigrateSkipping(t.Context(), db, logger, "users_email_nocase"); err != nil {

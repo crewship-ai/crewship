@@ -63,10 +63,12 @@ const invitedList = `SELECT email||' '||role FROM workspace_invitations WHERE wo
 
 // What changed after the backup stays, whether the restore merges or replaces.
 func TestRestoreKeepsTodaysRights(t *testing.T) {
+	source := openMigratedDB(t)
+	fixture := backup.NewRestoreFixture(t, source, seedRights(t, source).Path)
 	for _, replace := range []bool{false, true} {
 		t.Run(map[bool]string{false: "merge", true: "replace"}[replace], func(t *testing.T) {
-			db := openMigratedDB(t)
-			created := seedRights(t, db)
+			db, path, release := fixture.Copy(t)
+			defer release()
 			rightsExec(t, db,
 				`UPDATE workspace_members SET role='VIEWER' WHERE id='m-lowered'`,
 				`DELETE FROM crew_members WHERE id='cm-lowered'`,
@@ -83,7 +85,7 @@ func TestRestoreKeepsTodaysRights(t *testing.T) {
 			const grantList = `SELECT subject_id||' '||level||' '||COALESCE(retired_at,'live') FROM page_grants WHERE page_id='page' ORDER BY 1`
 			before["members"], before["crew"], before["page"] = rightsList(t, db, memberList, "ws_e2e_1"), rightsList(t, db, crewList), rightsList(t, db, grantList)
 
-			result := restoreMembers(t, db, backup.RestoreOptions{Path: created.Path, Replace: replace})
+			result := restoreMembers(t, db, backup.RestoreOptions{Path: path, Replace: replace})
 
 			for name, now := range map[string][]string{"members": rightsList(t, db, memberList, "ws_e2e_1"), "crew": rightsList(t, db, crewList), "page": rightsList(t, db, grantList)} {
 				if !slices.Equal(before[name], now) {
@@ -110,7 +112,7 @@ func TestRestoreKeepsTodaysRights(t *testing.T) {
 				}
 			}
 			// Once more changes nothing and invites nobody twice.
-			again := restoreMembers(t, db, backup.RestoreOptions{Path: created.Path, Replace: replace})
+			again := restoreMembers(t, db, backup.RestoreOptions{Path: path, Replace: replace})
 			if got := rightsList(t, db, memberList, "ws_e2e_1"); !slices.Equal(before["members"], got) || len(rightsList(t, db, invitedList, "ws_e2e_1")) != 1 || again.InvitationsWaiting > 1 {
 				t.Errorf("a second restore: members %q, invitations %d", got, again.InvitationsWaiting)
 			}

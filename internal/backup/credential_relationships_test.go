@@ -104,6 +104,14 @@ func TestRestoreDeletedCredentialRelationships(t *testing.T) {
 // A sign-in that renews itself changes its fields all the time. A restore into
 // the same workspace keeps today's, and an older backup stays usable.
 func TestRestoreKeepsRenewedCredentialFields(t *testing.T) {
+	fixture := covRestoreFixture(t, "access",
+		`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('owner','ws_cov_access','u_cov_access','OWNER')`,
+		`INSERT INTO credentials(id,workspace_id,name,encrypted_value,created_by) VALUES('cred','ws_cov_access','SIGN_IN','fixture','u_cov_access')`,
+		`INSERT INTO credential_fields(credential_id,key,is_secret,encrypted_value) VALUES('cred','access_token',1,'synthetic-old'),('cred','refresh_token',1,'synthetic-old'),('cred','id_token',1,'synthetic-old')`,
+		`INSERT INTO credential_fields(credential_id,key,is_secret,value) VALUES('cred','expires_at',0,'2030-01-01')`,
+		`INSERT INTO agent_credentials(id,agent_id,credential_id,env_var_name,expires_at,lease_request_id) VALUES('grant','a_cov_access','cred','TOKEN','2031-01-01','first')`,
+		`INSERT INTO chats(id,agent_id,workspace_id,created_by,title,status) VALUES('chat','a_cov_access','ws_cov_access','u_cov_access','Chat','ACTIVE')`,
+	)
 	const renew = `UPDATE credential_fields SET value='2031-01-01' WHERE key='expires_at'; UPDATE credential_fields SET encrypted_value='synthetic-today' WHERE is_secret=1; `
 	for name, c := range map[string]struct {
 		since string
@@ -117,27 +125,14 @@ func TestRestoreKeepsRenewedCredentialFields(t *testing.T) {
 		"the access was taken away": {renew + `DELETE FROM agent_credentials`, "agent Agent (a_cov_access), credential SIGN_IN (cred)"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db := openMigratedDBCov(t)
-			ws, _ := seedCovWorkspace(t, db, "access")
-			exec := func(q string) {
-				t.Helper()
-				if _, err := db.Exec(q); err != nil {
-					t.Fatal(err)
-				}
-			}
-			exec(`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('owner','ws_cov_access','u_cov_access','OWNER')`)
-			exec(`INSERT INTO credentials(id,workspace_id,name,encrypted_value,created_by) VALUES('cred','ws_cov_access','SIGN_IN','fixture','u_cov_access')`)
-			exec(`INSERT INTO credential_fields(credential_id,key,is_secret,encrypted_value) VALUES('cred','access_token',1,'synthetic-old'),('cred','refresh_token',1,'synthetic-old'),('cred','id_token',1,'synthetic-old')`)
-			exec(`INSERT INTO credential_fields(credential_id,key,is_secret,value) VALUES('cred','expires_at',0,'2030-01-01')`)
-			exec(`INSERT INTO agent_credentials(id,agent_id,credential_id,env_var_name,expires_at,lease_request_id) VALUES('grant','a_cov_access','cred','TOKEN','2031-01-01','first')`)
-			exec(`INSERT INTO chats(id,agent_id,workspace_id,created_by,title,status) VALUES('chat','a_cov_access','ws_cov_access','u_cov_access','Chat','ACTIVE')`)
-			dump, err := DumpWorkspace(t.Context(), db, ws)
-			if err != nil {
+			db, path, release := fixture.Copy(t)
+			defer release()
+			if _, err := db.Exec(c.since); err != nil {
 				t.Fatal(err)
 			}
-			path := plaintextBundleFromDump(t, dump, AppliedMigrationVersions(t.Context(), db))
-			exec(c.since)
-			exec(`DELETE FROM chats`)
+			if _, err := db.Exec(`DELETE FROM chats`); err != nil {
+				t.Fatal(err)
+			}
 			fields := func() (all string) {
 				t.Helper()
 				if err := db.QueryRow(`SELECT group_concat(key||' '||is_secret||' '||COALESCE(value,encrypted_value), '; ') FROM (SELECT * FROM credential_fields ORDER BY key)`).Scan(&all); err != nil {

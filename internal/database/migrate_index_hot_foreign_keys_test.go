@@ -285,11 +285,16 @@ func unindexedForeignKeyCount(t *testing.T, db *DB) {
 	// and user_id, set_by_user_id and ended_by_user_id of agent_approval_owners.
 	// Users are only soft-deleted; an erase goes through the workspace, which
 	// leads an index in each table.
+	// The 57th is composio_settings.managed_credential_id (20261228094048).
+	// workspace_id is that table's primary key, so it holds at most one row per
+	// workspace. Credentials are soft-deleted in normal operation; only a
+	// restore or the removal of a workspace deletes the row, and the scan for
+	// ON DELETE SET NULL then reads this one small table.
 	//
 	// The remainder are the documented exclusions: parents that are never
 	// hard-deleted (`users`) or child tables that do not grow (settings rows,
 	// small config tables).
-	const want = 56
+	const want = 57
 	if len(unindexed) != want {
 		sort.Strings(unindexed)
 		t.Errorf("unindexed foreign key columns = %d, want %d.\n"+

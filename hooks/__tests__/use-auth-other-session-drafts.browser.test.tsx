@@ -7,7 +7,7 @@ import {expect,it} from "vitest"
 import {documentDraftBrowserFixture} from "@/lib/document-draft-browser-fixture.test-support"
 import {installLocalDraftKeyFixture} from "@/lib/local-draft-seal.test-support"
 
-type Fixture={human:string;tag:string;failWrites:boolean;failedWrites?:number;taken:string[];editor:{editable:boolean;doc:{isDestroyed?:boolean;toJSON?:unknown}}|null;auth:{session:{user:{id:string}}|null};edit():void;rows():Promise<string[]>;offered():boolean[];save():Promise<string>;text():string}
+type Fixture={human:string;tag:string;failWrites:boolean;holdSession:boolean;sessionStarted:boolean;failedWrites?:number;taken:string[];editor:{editable:boolean;doc:{isDestroyed?:boolean;toJSON?:unknown}}|null;auth:{session:{user:{id:string}}|null};edit():void;rows():Promise<string[]>;offered():boolean[];save():Promise<string>;text():string}
 const inPage=<T,>(page:Page,run:(f:Fixture)=>T|Promise<T>)=>page.evaluate(`(${run.toString()})(window.draftFailureFixture)`) as Promise<T>
 function change(source:string,from:string,to:string){
  if(source.split(from).length!==2)throw new Error(`the shared fixture changed: ${from}`)
@@ -45,6 +45,22 @@ const become=(page:Page,human:string,tag:string)=>page.evaluate(async([human,tag
 const shown=(page:Page,human:string)=>page.waitForFunction(human=>(window as unknown as {draftFailureFixture:Fixture}).draftFailureFixture.auth.session?.user.id===human,human)
 const browserIt=it.skipIf(!existsSync(chromium.executablePath()))
 
+async function behindTheRetry(page:Page){
+ await inPage(page,f=>{f.failWrites=true;f.edit()})
+ await become(page,"bob","b")
+ expect(await inPage(page,f=>f.save())).toBe("SessionChangedError")
+ await page.getByRole("alertdialog").waitFor()
+ expect(await inPage(page,f=>Boolean(f.editor!.doc.isDestroyed))).toBe(false)
+ expect(await inPage(page,f=>f.auth.session?.user.id)).toBe("alice")
+}
+/** Offered to its author with the last changes in it, never applied on its own. */
+async function offeredToAlice(page:Page){
+ await become(page,"alice","a2")
+ expect(await inPage(page,f=>f.save())).toBe("SessionChangedError")
+ await shown(page,"alice")
+ await expect.poll(()=>inPage(page,f=>f.offered()),{timeout:8000}).toEqual([true])
+}
+
 browserIt("keeps the last changes for their author when a save meets another person's session",()=>opened(async page=>{
  await inPage(page,f=>f.edit())
  await become(page,"bob","b")
@@ -56,26 +72,33 @@ browserIt("keeps the last changes for their author when a save meets another per
  expect(await inPage(page,f=>f.text())).toBe("base")
  expect(await inPage(page,f=>f.offered())).toEqual([])
 
- await become(page,"alice","a2")
- expect(await inPage(page,f=>f.save())).toBe("SessionChangedError")
- await shown(page,"alice")
- // Offered to its author with the last changes in it, never applied on its own.
- await expect.poll(()=>inPage(page,f=>f.offered()),{timeout:8000}).toEqual([true])
+ await offeredToAlice(page)
 }),30_000)
 
 browserIt("keeps the editor behind a retry when the browser has no room for the last changes",()=>opened(async page=>{
- await inPage(page,f=>{f.failWrites=true;f.edit()})
- await become(page,"bob","b")
- expect(await inPage(page,f=>f.save())).toBe("SessionChangedError")
- await page.getByRole("alertdialog").waitFor()
- expect(await inPage(page,f=>Boolean(f.editor!.doc.isDestroyed))).toBe(false)
- expect(await inPage(page,f=>f.auth.session?.user.id)).toBe("alice")
- // Still the first person's page: nothing of theirs is sent as the other one.
+ await behindTheRetry(page)
+ // The refused save makes the page ask again at once by itself. Its question waits here, so that only the button can finish.
+ await inPage(page,f=>{f.holdSession=true})
  expect(await inPage(page,f=>f.save())).toBe("SessionChangedError")
  expect(await inPage(page,f=>f.taken)).toEqual([])
+ await page.waitForFunction(()=>(window as unknown as {draftFailureFixture:Fixture}).draftFailureFixture.sessionStarted)
+ expect(await inPage(page,f=>f.rows())).toEqual([])
 
- await inPage(page,f=>{f.failWrites=false})
+ await inPage(page,f=>{f.holdSession=false;f.failWrites=false})
  await page.getByRole("button",{name:"Retry keeping my changes"}).click()
  await shown(page,"bob")
  expect(await inPage(page,f=>f.rows())).toEqual(["alice"])
+ await offeredToAlice(page)
+}),30_000)
+
+browserIt("keeps the last changes without a press when the browser has room again by the next refusal",()=>opened(async page=>{
+ await behindTheRetry(page)
+ expect(await inPage(page,f=>f.rows())).toEqual([])
+ // The refusal makes the page try again at once, so the room has to be back before that try starts.
+ expect(await inPage(page,f=>f.save().then(answer=>{f.failWrites=false;return answer}))).toBe("SessionChangedError")
+ await shown(page,"bob")
+ expect(await inPage(page,f=>f.taken)).toEqual([])
+ expect(await inPage(page,f=>f.rows())).toEqual(["alice"])
+ await page.getByRole("alertdialog").waitFor({state:"detached"})
+ await offeredToAlice(page)
 }),30_000)

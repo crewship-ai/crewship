@@ -2,6 +2,7 @@ package backup_test
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,13 +27,20 @@ func TestRestoreLeavesTheSlotsOfADeletedCredentialFree(t *testing.T) {
 		left    = `(SELECT count(*) FROM credential_bindings WHERE credential_id='key')+(SELECT count(*) FROM credential_fields WHERE credential_id='key')+(SELECT count(*) FROM agent_credentials WHERE credential_id='key')`
 	)
 	unlink := []string{`DELETE FROM credential_bindings`, `DELETE FROM agent_credentials`}
+	source := openMigratedDB(t)
+	ws := seedWorkspace(t, source)
+	rightsExec(t, source, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-admin','ws_e2e_1','u_admin','OWNER')`)
+	base := backup.NewRestoreFixture(t, source, "")
+	plainLinks := append([]string{plain}, links...)
+	rightsExec(t, source, plainLinks...)
+	linked := backup.NewRestoreFixture(t, source, memberBackup(t, source, ws).Path)
 	for name, c := range map[string]struct {
 		before, since []string
 		named         bool // the result says that access did not return
 		links, crews  int  // afterwards
 	}{
-		"deleted": {before: append([]string{plain}, links...), since: append([]string{remove}, unlink...), named: true, crews: 1},
-		"deleted, and its crew links are gone too": {before: append([]string{plain}, links...),
+		"deleted": {before: plainLinks, since: append([]string{remove}, unlink...), named: true, crews: 1},
+		"deleted, and its crew links are gone too": {before: plainLinks,
 			since: append([]string{remove, `DELETE FROM credential_crews`}, unlink...), named: true},
 		"deleted, and an agent had it from its crew": {before: []string{bedrock,
 			`INSERT INTO credential_bindings(id,workspace_id,credential_id,scope,crew_id,slot,bedrock_model) VALUES('bind-crew','ws_e2e_1','key','CREW','c_beta','AWS_BEARER_TOKEN_BEDROCK','model')`,
@@ -44,18 +52,23 @@ func TestRestoreLeavesTheSlotsOfADeletedCredentialFree(t *testing.T) {
 				remove, `DELETE FROM credential_crews`}, unlink...), links: 4, crews: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db := openMigratedDB(t)
-			ws := seedWorkspace(t, db)
-			rightsExec(t, db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-admin','ws_e2e_1','u_admin','OWNER')`)
-			rightsExec(t, db, c.before...)
-			created := memberBackup(t, db, ws)
+			fixture := base
+			if slices.Equal(c.before, plainLinks) {
+				fixture = linked
+			}
+			db, path, release := fixture.Copy(t)
+			defer release()
+			if path == "" {
+				rightsExec(t, db, c.before...)
+				path = memberBackup(t, db, ws).Path
+			}
 			rightsExec(t, db, c.since...)
 			if name == "deleted before the backup" {
 				rightsExec(t, db, `DELETE FROM credential_crews`)
 			}
 			var planned []backup.RestoreChange
 			for i, dry := range []bool{true, false, false} {
-				result, err := backup.RestoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: created.Path, Passphrase: memberRemovalPassphrase, Actor: memberRemovalActor, DryRun: dry})
+				result, err := backup.RestoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: path, Passphrase: memberRemovalPassphrase, Actor: memberRemovalActor, DryRun: dry})
 				if err != nil {
 					t.Fatalf("dry run %t: %v", dry, err)
 				}

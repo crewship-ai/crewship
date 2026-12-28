@@ -520,8 +520,10 @@ func (b *Bridge) SendQueuedNow(ctx context.Context, chatID, itemID, userID strin
 	b.broadcastQueue(chatID)
 	item, ok, busy, err := b.claimWhileIdle(ctx, chatID)
 	if err != nil || !ok {
-		if busy {
-			// The holder may have settled the queue before the promotion.
+		if busy || err != nil {
+			// The holder may have settled the queue before the promotion, or
+			// the claim failed (the author's connection closed): the message
+			// is queued and must not wait for the sweep.
 			b.drainUnlessBusy(chatID)
 		}
 		return false, err

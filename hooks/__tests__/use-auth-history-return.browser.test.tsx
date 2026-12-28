@@ -236,12 +236,29 @@ browserIt("asks again for a refusal that comes behind the question about the dra
 
 browserIt("spaces out its questions to a server that keeps refusing",()=>opened(async(page,server)=>{
  Object.assign(server,{session:"a",written:[]})
+ await page.clock.install()
  await page.goto("https://history.test/chat")
  await page.getByText("list of alice").waitFor()
+ // The page's own time stands still and moves only here, so a slow computer changes nothing.
+ await page.clock.pauseAt(await page.evaluate(()=>Date.now()+1000))
  await page.route("https://history.test/api/v1/note",route=>route.fulfill({status:409,headers:{"X-Crewship-Session":"changed"},json:{code:"session_changed"}}))
- const before=server.asked,until=Date.now()+4000
- while(Date.now()<until){await write(page);await page.waitForTimeout(50)}
- // At once, after 1 s and after 2 s more, not once for each of the dozens of refusals.
- expect(server.asked-before).toBeGreaterThanOrEqual(2)
- expect(server.asked-before).toBeLessThanOrEqual(4)
+ const before=server.asked
+ const refusedTenTimes=async()=>{for(let i=0;i<10;i++)expect(await write(page)).toBe("SessionChangedError")}
+ const asked=async(times:number)=>{
+  await expect.poll(()=>server.asked-before,{timeout:8000}).toBe(times)
+  // Shown again: the answer has arrived, and the next refusal begins a new wait.
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.hasAttribute("data-return-check")),{timeout:8000}).toBe(false)
+ }
+ await refusedTenTimes()
+ await page.clock.runFor(1)
+ await asked(1)
+ // Then 1 s and 2 s after the question before, not once for each refusal.
+ for(const [times,wait] of [[2,1000],[3,2000]]){
+  await refusedTenTimes()
+  await page.clock.runFor(wait-300)
+  await refusedTenTimes()
+  expect(server.asked-before).toBe(times-1)
+  await page.clock.runFor(400)
+  await asked(times)
+ }
 }),30_000)

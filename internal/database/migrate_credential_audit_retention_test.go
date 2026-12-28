@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -26,7 +25,7 @@ func TestCredentialAuditRejectsParentHardDelete(t *testing.T) {
 }
 
 func TestCredentialAuditRetentionUpgrade(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "upgrade.db"))
+	db, err := Open(beforeNamedMigrationPath(t, "credential_audit_retention"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,20 +129,19 @@ func TestCredentialAuditRetentionUpgrade(t *testing.T) {
 func TestCredentialAuditNullWorkspaceHardErase(t *testing.T) {
 	for _, modern := range []bool{false, true} {
 		t.Run(map[bool]string{false: "legacy-cascade", true: "retained-history"}[modern], func(t *testing.T) {
-			db, err := Open(filepath.Join(t.TempDir(), "erase.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			ctx := context.Background()
-			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			var db *DB
 			if modern {
-				err = Migrate(ctx, db.DB, logger)
+				db = openMigratedTestDB(t)
 			} else {
-				err = MigrateSkipping(ctx, db.DB, logger, "credential_audit_retention")
-			}
-			if err != nil {
-				t.Fatal(err)
+				var err error
+				db, err = Open(beforeNamedMigrationPath(t, "credential_audit_retention"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if err := MigrateSkipping(t.Context(), db.DB, slog.New(slog.DiscardHandler), "credential_audit_retention"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			seedCredentialForFields(t, db.DB, "null-history")
 			execMigrationFixture(t, db, `INSERT INTO credential_audit(id,credential_id,event_type,workspace_id) VALUES('null-history','null-history','READ',NULL)`)

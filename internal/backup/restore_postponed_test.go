@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,9 +14,29 @@ import (
 
 func rowCounts(t *testing.T, db *sql.DB) map[string]int {
 	t.Helper()
-	out := map[string]int{}
-	for _, table := range rightsList(t, db, `SELECT name FROM sqlite_schema WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'`) {
-		out[table] = memberRows(t, db, `SELECT count(*) FROM "`+table+`"`)
+	return countTableRows(t, db, rightsList(t, db, `SELECT name FROM sqlite_schema WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'`))
+}
+
+// The test owns its database and nothing writes while it takes a snapshot.
+// Ask SQLite about every table in batches instead of preparing a separate
+// statement for each of the hundreds of mostly empty tables.
+func countTableRows(t *testing.T, db *sql.DB, tables []string) map[string]int {
+	t.Helper()
+	out := make(map[string]int, len(tables))
+	for batch := range slices.Chunk(tables, 100) {
+		queries := make([]string, len(batch))
+		counts := make([]int, len(batch))
+		targets := make([]any, len(batch))
+		for i, table := range batch {
+			queries[i] = `(SELECT count(*) FROM "` + strings.ReplaceAll(table, `"`, `""`) + `")`
+			targets[i] = &counts[i]
+		}
+		if err := db.QueryRow("SELECT " + strings.Join(queries, ",")).Scan(targets...); err != nil {
+			t.Fatal(err)
+		}
+		for i, table := range batch {
+			out[table] = counts[i]
+		}
 	}
 	return out
 }
@@ -23,6 +44,10 @@ func rowCounts(t *testing.T, db *sql.DB) map[string]int {
 // A backup goes only into the workspace it was made of. Anything else is
 // refused before a change, a dry run like the restore itself.
 func TestRestoreRefusesEveryOtherTarget(t *testing.T) {
+	source := openMigratedDB(t)
+	bundle := seedRights(t, source).Path
+	existing := backup.NewRestoreFixture(t, source, bundle)
+	empty := backup.NewRestoreFixture(t, openMigratedDB(t), bundle)
 	for name, c := range map[string]struct {
 		opts    backup.RestoreOptions
 		prepare []string
@@ -37,17 +62,18 @@ func TestRestoreRefusesEveryOtherTarget(t *testing.T) {
 		"same name only":    {empty: true, prepare: []string{`INSERT INTO workspaces(id,name,slug) VALUES('other','Other','e2e-ws')`}, says: "not on this server"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db := openMigratedDB(t)
-			created := seedRights(t, db)
+			fixture := existing
 			if c.empty {
-				db = openMigratedDB(t)
+				fixture = empty
 			}
+			db, path, release := fixture.Copy(t)
+			defer release()
 			rightsExec(t, db, c.prepare...)
 			before := rowCounts(t, db)
 			for _, dry := range []bool{true, false} {
 				docker := &recordingOps{}
 				opts := c.opts
-				opts.Path, opts.DryRun, opts.InstanceAdmin = created.Path, dry, true
+				opts.Path, opts.DryRun, opts.InstanceAdmin = path, dry, true
 				opts.Actor, opts.Passphrase = memberRemovalActor, memberRemovalPassphrase
 				opts.DockerOps, opts.ContainerFor = docker, func(id, slug string) string { return slug + id }
 				_, err := backup.RestoreBackup(context.Background(), db, opts)

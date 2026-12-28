@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/conversation"
@@ -34,8 +35,30 @@ type rowKeys map[string][]string
 func (keysByDDL rowKeys) everyRow(t *testing.T, db *sql.DB) map[string]string {
 	t.Helper()
 	out := map[string]string{}
-	for _, entry := range rightsList(t, db, `SELECT name || char(0) || sql FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts%' ORDER BY name`) {
-		table, ddl, _ := strings.Cut(entry, "\x00")
+	schema, err := db.Query(`SELECT name, sql FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts%' ORDER BY name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer schema.Close()
+	var tables []string
+	definitions := map[string]string{}
+	for schema.Next() {
+		var table, definition string
+		if err := schema.Scan(&table, &definition); err != nil {
+			t.Fatal(err)
+		}
+		tables = append(tables, table)
+		definitions[table] = definition
+	}
+	if err := schema.Err(); err != nil {
+		t.Fatal(err)
+	}
+	counts := countTableRows(t, db, tables)
+	for _, table := range tables {
+		if counts[table] == 0 {
+			continue
+		}
+		ddl := definitions[table]
 		key, known := keysByDDL[ddl]
 		if !known {
 			key = rightsList(t, db, `SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk`, table)
@@ -56,11 +79,13 @@ func (keysByDDL rowKeys) everyRow(t *testing.T, db *sql.DB) map[string]string {
 				t.Fatal(err)
 			}
 			keys := max(len(key), 1)
+			values, targets := make([]any, len(columns)), make([]any, len(columns))
+			for i := range values {
+				targets[i] = &values[i]
+			}
+			n := 0
 			for rows.Next() {
-				values, targets := make([]any, len(columns)), make([]any, len(columns))
-				for i := range values {
-					targets[i] = &values[i]
-				}
+				n++
 				if err := rows.Scan(targets...); err != nil {
 					t.Fatal(err)
 				}
@@ -69,9 +94,37 @@ func (keysByDDL rowKeys) everyRow(t *testing.T, db *sql.DB) map[string]string {
 			if err := rows.Err(); err != nil {
 				t.Fatal(err)
 			}
+			if n != counts[table] {
+				t.Fatalf("%s: read %d rows, counted %d", table, n, counts[table])
+			}
 		}()
 	}
 	return out
+}
+
+// A count alone cannot show whether a restore edited an unrelated row.
+// Reuse the key cache across each change, as the restore cases do.
+func TestRestoreRowSnapshotsTrackChanges(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	keys := rowKeys{}
+	rightsExec(t, db, `CREATE TABLE agents (id TEXT PRIMARY KEY, name TEXT)`)
+	empty := keys.everyRow(t, db)
+	rightsExec(t, db, `INSERT INTO agents VALUES ('a_bob','Bob')`)
+	before := keys.everyRow(t, db)
+	rightsExec(t, db, `UPDATE agents SET name='Rob' WHERE id='a_bob'`)
+	after := keys.everyRow(t, db)
+	const row = "agents [a_bob]"
+	if len(empty) != 0 || before[row] == "" || after[row] == "" || before[row] == after[row] {
+		t.Fatal("a new row or a change to an existing row was missed")
+	}
+	rightsExec(t, db, `DELETE FROM agents`)
+	if !maps.Equal(keys.everyRow(t, db), empty) {
+		t.Fatal("a removed row remained in the snapshot")
+	}
 }
 
 // bedrockBindings gives the crew of a_dan a sign-in, which the agent has from it.
@@ -324,6 +377,7 @@ func TestRestoreLeavesNothingBehindInTheTrash(t *testing.T) {
 	for _, c := range cases {
 		uses[strings.Join(c.before, "\x00")]++
 	}
+	var reading, restoring time.Duration
 	keys := rowKeys{}
 	shared := map[string]backup.RestoreFixture{}
 	for name, c := range cases {
@@ -346,16 +400,24 @@ func TestRestoreLeavesNothingBehindInTheTrash(t *testing.T) {
 				path = memberBackup(t, db, ws).Path
 			}
 			rightsExec(t, db, c.since...)
+			snapshot := func() map[string]string {
+				start := time.Now()
+				rows := keys.everyRow(t, db)
+				reading += time.Since(start)
+				return rows
+			}
 			restore := func(dry bool) (*backup.RestoreResult, error) {
+				start := time.Now()
+				defer func() { restoring += time.Since(start) }()
 				return backup.RestoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: path, Passphrase: memberRemovalPassphrase, Actor: memberRemovalActor, DryRun: dry})
 			}
 			// The restore adds the account that runs it, which is no part of this.
 			dry, dryErr := restore(true)
-			before := keys.everyRow(t, db)
+			before := snapshot()
 			var listed []backup.RestoreChange
 			for i, round := range []string{"restore", "second restore"} {
 				result, err := restore(false)
-				after := keys.everyRow(t, db)
+				after := snapshot()
 				if err != nil {
 					t.Errorf("%s: %v", round, err)
 				}
@@ -419,6 +481,7 @@ func TestRestoreLeavesNothingBehindInTheTrash(t *testing.T) {
 			}
 		})
 	}
+	t.Logf("Restore calls including dry runs took %v, full row snapshots took %v", restoring, reading)
 }
 
 // A new trigger that deletes rows has to be looked at here: a thing in the trash
@@ -582,6 +645,13 @@ func (o *agentFolders) CopyToPath(_ context.Context, id string, _ backup.Extract
 func TestRestoreAddsNoFilesOfWhatStaysInTheTrash(t *testing.T) {
 	const chat = `INSERT INTO chats(id,agent_id,workspace_id,created_by,title,status) VALUES('ch_new','a_dan','ws_e2e_1','u_admin','Chat','ACTIVE')`
 	const trashDan, trashCrew = `UPDATE agents SET deleted_at='2026-03-02T00:00:00Z' WHERE id='a_dan'`, `UPDATE crews SET deleted_at='2026-03-02T00:00:00Z' WHERE id='c_beta'`
+	container := func(id, _ string) string { return id }
+	// The folder contents depend on who was in the trash at backup time.
+	type fileFixture struct {
+		backup.RestoreFixture
+		workspace string
+	}
+	fixtures := map[string]fileFixture{}
 	for name, c := range map[string]struct {
 		before, since []string
 		named, crew   bool
@@ -592,24 +662,31 @@ func TestRestoreAddsNoFilesOfWhatStaysInTheTrash(t *testing.T) {
 		"a crew whose name another one has": {nil, []string{`DELETE FROM agents WHERE crew_id='c_beta'`, `DELETE FROM crews WHERE id='c_beta'`,
 			`INSERT INTO crews(id,workspace_id,name,slug) VALUES('c_new','ws_e2e_1','New Beta','beta')`}, false, false},
 	} {
-		t.Run(name, func(t *testing.T) {
-			db := openMigratedDB(t)
-			ws := seedWorkspace(t, db)
-			rightsExec(t, db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-admin','ws_e2e_1','u_admin','OWNER')`)
-			rightsExec(t, db, c.before...)
-			container := func(id, _ string) string { return id }
-			created, err := backup.CreateBackup(t.Context(), db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: memberRemovalActor,
+		key := strings.Join(c.before, "\x00")
+		fixture, ok := fixtures[key]
+		if !ok {
+			source := openMigratedDB(t)
+			ws := seedWorkspace(t, source)
+			rightsExec(t, source, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-admin','ws_e2e_1','u_admin','OWNER')`)
+			rightsExec(t, source, c.before...)
+			created, err := backup.CreateBackup(t.Context(), source, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: memberRemovalActor,
 				Passphrase: memberRemovalPassphrase, CrewContainerName: container, DockerOps: &agentFolders{}})
 			if err != nil {
 				t.Fatal(err)
 			}
+			fixture = fileFixture{backup.NewRestoreFixture(t, source, created.Path), ws}
+			fixtures[key] = fixture
+		}
+		t.Run(name, func(t *testing.T) {
+			db, path, release := fixture.Copy(t)
+			defer release()
 			rightsExec(t, db, c.since...)
 			for _, files := range []bool{false, true} {
 				for _, dry := range []bool{true, false} {
 					ops := &agentFolders{}
-					opts := backup.RestoreOptions{Path: created.Path, Passphrase: memberRemovalPassphrase, Actor: memberRemovalActor, DryRun: dry, DockerOps: ops, ContainerFor: container}
+					opts := backup.RestoreOptions{Path: path, Passphrase: memberRemovalPassphrase, Actor: memberRemovalActor, DryRun: dry, DockerOps: ops, ContainerFor: container}
 					if files {
-						opts.FilesOnly, opts.ResumeWorkspaceID = true, ws
+						opts.FilesOnly, opts.ResumeWorkspaceID = true, fixture.workspace
 					}
 					result, err := backup.RestoreConfirmed(t.Context(), db, opts)
 					if err != nil {
@@ -650,6 +727,10 @@ func TestRestoreAddsNoFilesOfWhatStaysInTheTrash(t *testing.T) {
 // Between the first look and the write somebody can use what would return, and
 // a change nobody foresaw must not get through.
 func TestRestoreLooksAtTheTrashAgain(t *testing.T) {
+	db := openMigratedDB(t)
+	seedWorkspace(t, db)
+	rightsExec(t, db, `INSERT INTO missions(id,workspace_id,crew_id,lead_agent_id,delegate_agent_id,trace_id,title) VALUES('issue','ws_e2e_1','c_alpha','a_alice','a_bob','trace','Issue')`)
+	fixture := backup.NewRestoreFixture(t, db, "")
 	const newChat = `INSERT INTO chats(id,agent_id,workspace_id,created_by,title,status) VALUES('ch_new','a_dan','ws_e2e_1','u_admin','Meanwhile','ACTIVE')`
 	for name, c := range map[string]struct {
 		meanwhile, writes string
@@ -663,9 +744,11 @@ func TestRestoreLooksAtTheTrashAgain(t *testing.T) {
 		"a skill came otherwise":  {"", `UPDATE agent_skills SET enabled=0 WHERE id='as_4'`, nil, backup.ErrTrashLoss},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db := openMigratedDB(t)
-			seedWorkspace(t, db)
-			rightsExec(t, db, `INSERT INTO missions(id,workspace_id,crew_id,lead_agent_id,delegate_agent_id,trace_id,title) VALUES('issue','ws_e2e_1','c_alpha','a_alice','a_bob','trace','Issue')`)
+			// This check runs directly against the private database. It never
+			// enters the process-wide backup guard or restore admission.
+			t.Parallel()
+			db, _, release := fixture.Copy(t)
+			defer release()
 			dump := &backup.DBDump{Tables: map[string][]map[string]any{
 				"agents":       {{"id": "a_dan", "workspace_id": "ws_e2e_1", "crew_id": "c_beta", "slug": "dan", "name": "Dan"}, {"id": "a_carol", "workspace_id": "ws_e2e_1", "crew_id": "c_beta", "slug": "carol", "name": "Carol"}},
 				"agent_skills": {wholeRow(t, db, `SELECT * FROM agent_skills WHERE id='as_4'`)},

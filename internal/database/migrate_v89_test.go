@@ -6,18 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync/atomic"
 	"testing"
 
 	_ "modernc.org/sqlite"
 )
-
-// migrateV89Counter generates unique in-memory DB names so parallel test
-// runs don't share state. The bare `file::memory:?cache=shared` DSN
-// points every connection at the SAME global in-memory database, so
-// `t.Parallel()` was bleeding seed rows between sibling tests — same
-// pattern fix as internal/backup/catalog_test.go's catalogMemCounter.
-var migrateV89Counter atomic.Int64
 
 // applyMigrationsUpTo applies every migration with version ≤ max to db,
 // bypassing the package-level migrations slice's all-or-nothing Migrate()

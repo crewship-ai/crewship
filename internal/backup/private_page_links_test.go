@@ -4,6 +4,9 @@ import "testing"
 
 // A public link never comes out of a restore working: its password stayed behind.
 func TestRestoreEndsPublicLinks(t *testing.T) {
+	fixture := covRestoreFixture(t, "guard",
+		"INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES('page','ws_cov_guard','page','Page','u_cov_guard','{}'); INSERT INTO page_public_tokens(id,page_id,token_hash,expires_at,created_by_user_id) VALUES('cap','page','hash','2099-01-01T00:00:00Z','u_cov_guard')",
+	)
 	const private = "UPDATE pages SET private_audience=1 WHERE id='page';"
 	for _, tc := range []struct {
 		name, target string
@@ -19,25 +22,16 @@ func TestRestoreEndsPublicLinks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			db := openMigratedDBCov(t)
-			ws, _ := seedCovWorkspace(t, db, "guard")
-			exec := func(q string) {
-				t.Helper()
-				if _, err := db.Exec(q); err != nil {
-					t.Fatal(err)
-				}
-			}
-			exec("INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES('page','ws_cov_guard','page','Page','u_cov_guard','{}'); INSERT INTO page_public_tokens(id,page_id,token_hash,expires_at,created_by_user_id) VALUES('cap','page','hash','2099-01-01T00:00:00Z','u_cov_guard')")
-			dump, err := DumpWorkspace(ctx, db, ws)
-			if err != nil {
-				t.Fatal(err)
-			}
-			opts := RestoreOptions{Path: plaintextBundleFromDump(t, dump, AppliedMigrationVersions(ctx, db)), Actor: covAdminActor(), AllowPlaintextLegacy: true}
+			db, path, release := fixture.Copy(t)
+			defer release()
+			opts := RestoreOptions{Path: path, Actor: covAdminActor(), AllowPlaintextLegacy: true}
 			if tc.fork {
 				opts.AsWorkspace = "forked"
 			}
 			if tc.target != "" {
-				exec(tc.target)
+				if _, err := db.Exec(tc.target); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err := RestoreConfirmed(ctx, db, opts); err != nil {
 				t.Fatal(err)

@@ -133,6 +133,22 @@ func queueBridgeDB(t *testing.T, info *ChatInfo) (*Bridge, *chatqueue.Store, *qu
 	return b, store, resolver, ctr, conv, d.DB
 }
 
+// loadSchema opens every connection of the pool and has it read the schema, so
+// that no statement of the test pays for it later.
+func loadSchema(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for range db.Stats().MaxOpenConnections {
+		c, err := db.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if _, err := c.ExecContext(context.Background(), `SELECT 1 FROM chat_queued_messages`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	waitForWithin(t, 5*time.Second, what, cond)
@@ -392,6 +408,15 @@ func TestQueue_MessageSentWhileAFailedOneReturnsStarts(t *testing.T) {
 				}
 				return q.ItemID
 			}
+			// The turn fails when it ends its mailbox wait, before the save. A row
+			// switches the failure: changing the schema during the run would make
+			// every connection parse all of it again, which takes seconds under
+			// -race and times out the read that starts the next message.
+			exec(`CREATE TABLE fail_clear_on (x)`)
+			exec(`CREATE TRIGGER fail_clear BEFORE UPDATE OF agent_id ON chat_queued_messages
+				WHEN NEW.agent_id = '' AND EXISTS (SELECT 1 FROM fail_clear_on) BEGIN SELECT RAISE(FAIL, 'disk'); END`)
+			loadSchema(t, db)
+
 			b.tryMarkRunStart(queueChat)
 			failing, waiting, next := enqueue("fails"), enqueue("waiting"), ""
 			if tc.sendNow {
@@ -399,12 +424,11 @@ func TestQueue_MessageSentWhileAFailedOneReturnsStarts(t *testing.T) {
 			}
 			b.markRunEnd(queueChat)
 
-			// The turn fails when it ends its mailbox wait, before the save.
-			exec(`CREATE TRIGGER fail_clear BEFORE UPDATE OF agent_id ON chat_queued_messages WHEN NEW.agent_id = '' BEGIN SELECT RAISE(FAIL, 'disk'); END`)
+			exec(`INSERT INTO fail_clear_on VALUES (1)`)
 			var once sync.Once
 			b.turnReleasedHook = func(string) {
 				once.Do(func() {
-					exec(`DROP TRIGGER fail_clear`)
+					exec(`DELETE FROM fail_clear_on`)
 					if it, err := store.Get(ctx, queueChat, failing); err != nil || it.State != chatqueue.StateStarting {
 						t.Errorf("the failed message is %+v (%v), want starting", it, err)
 					}

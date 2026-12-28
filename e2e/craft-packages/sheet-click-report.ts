@@ -47,6 +47,16 @@ export async function watchSheetClick(page: Page) {
       window.addEventListener(kind, event => keep(kind, name(event.target) + (event instanceof PointerEvent ? ` ${Math.round(event.clientX)},${Math.round(event.clientY)}` : "")), { capture: true, passive: true })
     }
     window.addEventListener("resize", () => keep("resize", "window"))
+    // The page can lock or hide the editor for a moment, which takes its keyboard. Seconds later nothing shows it.
+    const locks = ["data-return-check", "data-editing", "data-dirty", "inert", "style", "aria-hidden", "tabindex"]
+    new MutationObserver(changes => {
+      for (const { target, attributeName } of changes) {
+        const at = target as Element
+        if (at !== document.documentElement && at.tagName !== "IFRAME" && !at.matches('[data-testid="sheet-panel-state"]') && attributeName !== "inert") continue
+        const value = at.getAttribute(attributeName!)
+        keep(`${attributeName} ${value === null ? "removed" : `is "${value}"`}`, at.getAttribute("data-testid") ?? at.tagName)
+      }
+    }).observe(document, { subtree: true, attributes: true, attributeFilter: locks })
     document.addEventListener("webglcontextlost", () => keep("the editor lost its drawing context", "canvas"), true)
   }, MOST)
 

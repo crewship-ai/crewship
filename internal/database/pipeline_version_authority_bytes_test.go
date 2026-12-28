@@ -1,8 +1,6 @@
 package database
 
 import (
-	"io"
-	"log/slog"
 	"strings"
 	"testing"
 )
@@ -11,11 +9,11 @@ import (
 // another case through an unrelated uniqueness constraint.
 func TestPipelineVersionAuthorityRequiresExactTextBytes(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", strings.Repeat("a1b2c3d4", 8))
-	db := migrationBoundaryDB(t)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := applyMigrationsUpTo(t.Context(), db, migrations[len(migrations)-1].version, logger); err != nil {
+	path := t.TempDir() + "/authority.db"
+	if err := copyMigratedTemplate(path); err != nil {
 		t.Fatal(err)
 	}
+	db := openBoundaryCopy(t, path, false)
 	for _, q := range []string{
 		`INSERT INTO workspaces(id,name,slug) VALUES('authority-bytes-ws','Fixture','authority-bytes-ws')`,
 		`INSERT INTO pipelines(id,workspace_id,slug,name,definition_json,definition_hash) VALUES('authority-bytes-p','authority-bytes-ws','fixture','Fixture','{}','bytes')`,

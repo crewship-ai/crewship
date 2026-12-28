@@ -59,3 +59,21 @@ func (f RestoreFixture) Copy(t *testing.T) (*sql.DB, string, func()) {
 	t.Cleanup(closeCopy)
 	return db.DB, path, closeCopy
 }
+
+// covRestoreFixture captures a workspace with a plaintext legacy bundle.
+func covRestoreFixture(t *testing.T, suffix string, statements ...string) RestoreFixture {
+	t.Helper()
+	db := openMigratedDBCov(t)
+	ws, _ := seedCovWorkspace(t, db, suffix)
+	for _, query := range statements {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dump, err := DumpWorkspace(t.Context(), db, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := plaintextBundleFromDump(t, dump, AppliedMigrationVersions(t.Context(), db))
+	return NewRestoreFixture(t, db, path)
+}

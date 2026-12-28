@@ -189,6 +189,19 @@ func TestRestoreDoesNotGiveBackWhatWasTakenAway(t *testing.T) {
 // before. One without an author who may hold it here stays in the backup, with
 // everything that belongs to it, and the list names it.
 func TestReturningArtifactGoesToItsAuthorAlone(t *testing.T) {
+	db := openMigratedDB(t)
+	ws := seedWorkspace(t, db)
+	rightsExec(t, db,
+		`INSERT INTO users(id,email) VALUES('author','author@test.invalid'),('editor','editor@test.invalid')`,
+		`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-author','`+ws+`','author','MEMBER'),('m-editor','`+ws+`','editor','MEMBER')`,
+		`INSERT INTO page_folders(id,workspace_id,slug,name,owner_crew_id,created_at,updated_at) VALUES('f','`+ws+`','plans','Plans','c_alpha','2026-01-01','2026-01-01')`,
+		`INSERT INTO page_folder_acl(folder_id,subject_type,subject_id,set_at) VALUES('f','workspace','','2026-01-01')`,
+		`INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,folder_id,spec_json) VALUES('person','`+ws+`','person','Of a person','author','f','{}')`,
+		`INSERT INTO pages(id,workspace_id,slug,name,owner_crew_id,spec_json) VALUES('crew','`+ws+`','crew','Of a crew','c_alpha','{}'),('agent','`+ws+`','agent','Of an agent','c_alpha','{}')`,
+		`INSERT INTO page_versions(page_id,seq,spec_json,author_user_id) VALUES('crew',1,'{}','author'),('crew',2,'{}','editor'),('agent',2,'{}','editor')`,
+		`INSERT INTO page_versions(page_id,seq,spec_json,author_agent_id) SELECT 'agent',1,'{}',id FROM agents WHERE crew_id='c_alpha' LIMIT 1`,
+		`INSERT INTO page_panels(id,page_id,panel_id,schema,owner_crew_id,producer_kind,producer_ref,sla_seconds) VALUES('panel','agent','p','metric.v1','c_alpha','script','s',60)`)
+	fixture := backup.NewRestoreFixture(t, db, memberBackup(t, db, ws).Path)
 	const back = "back to its author"
 	for name, c := range map[string]struct {
 		since          []string
@@ -201,24 +214,13 @@ func TestReturningArtifactGoesToItsAuthorAlone(t *testing.T) {
 		"the folder is gone too": {[]string{`DELETE FROM page_folders`}, back, back},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db := openMigratedDB(t)
-			ws := seedWorkspace(t, db)
-			rightsExec(t, db,
-				`INSERT INTO users(id,email) VALUES('author','author@test.invalid'),('editor','editor@test.invalid')`,
-				`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-author','`+ws+`','author','MEMBER'),('m-editor','`+ws+`','editor','MEMBER')`,
-				`INSERT INTO page_folders(id,workspace_id,slug,name,owner_crew_id,created_at,updated_at) VALUES('f','`+ws+`','plans','Plans','c_alpha','2026-01-01','2026-01-01')`,
-				`INSERT INTO page_folder_acl(folder_id,subject_type,subject_id,set_at) VALUES('f','workspace','','2026-01-01')`,
-				`INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,folder_id,spec_json) VALUES('person','`+ws+`','person','Of a person','author','f','{}')`,
-				`INSERT INTO pages(id,workspace_id,slug,name,owner_crew_id,spec_json) VALUES('crew','`+ws+`','crew','Of a crew','c_alpha','{}'),('agent','`+ws+`','agent','Of an agent','c_alpha','{}')`,
-				`INSERT INTO page_versions(page_id,seq,spec_json,author_user_id) VALUES('crew',1,'{}','author'),('crew',2,'{}','editor'),('agent',2,'{}','editor')`,
-				`INSERT INTO page_versions(page_id,seq,spec_json,author_agent_id) SELECT 'agent',1,'{}',id FROM agents WHERE crew_id='c_alpha' LIMIT 1`,
-				`INSERT INTO page_panels(id,page_id,panel_id,schema,owner_crew_id,producer_kind,producer_ref,sla_seconds) VALUES('panel','agent','p','metric.v1','c_alpha','script','s',60)`)
-			created := memberBackup(t, db, ws)
+			db, path, release := fixture.Copy(t)
+			defer release()
 			rightsExec(t, db, `DELETE FROM pages`)
 			rightsExec(t, db, c.since...)
 
-			dry := restoreMembers(t, db, backup.RestoreOptions{Path: created.Path, DryRun: true})
-			result := restoreMembers(t, db, backup.RestoreOptions{Path: created.Path})
+			dry := restoreMembers(t, db, backup.RestoreOptions{Path: path, DryRun: true})
+			result := restoreMembers(t, db, backup.RestoreOptions{Path: path})
 			if !reflect.DeepEqual(dry.Changes, result.Changes) {
 				t.Errorf("the dry run said\n%+v\nthe restore did\n%+v", dry.Changes, result.Changes)
 			}

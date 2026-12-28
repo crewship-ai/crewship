@@ -13,7 +13,6 @@ import (
 // may archive only that exact current definition, leaving all numeric pins.
 func TestLegacyCurrentHeadUpgradeArchivesOnlyVerifiedPositiveHeads(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", strings.Repeat("a1b2c3d4", 8))
-	db := migrationBoundaryDB(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	var foundation int
 	for _, m := range migrations {
@@ -24,9 +23,7 @@ func TestLegacyCurrentHeadUpgradeArchivesOnlyVerifiedPositiveHeads(t *testing.T)
 	if foundation == 0 {
 		t.Fatal("authority foundation missing")
 	}
-	if err := applyMigrationsUpTo(t.Context(), db, foundation, logger); err != nil {
-		t.Fatal(err)
-	}
+	db := openBoundaryCopy(t, afterAuthorityPath(t, foundation), false)
 	mustExecCtx(t, db, t.Context(), `INSERT INTO workspaces(id,name,slug) VALUES('legacy-head-ws','Legacy fixture','legacy-head-ws')`)
 	mustExecCtx(t, db, t.Context(), `INSERT INTO execution_origins(id,workspace_id,root_run_id,chat_id,trigger_message_id,human_authority,created_at) VALUES('legacy-head-origin','legacy-head-ws','root','chat','message','{}','2026-10-01T00:00:00Z')`)
 	raw := ` {"name":"known current","steps":[]} `
@@ -99,4 +96,16 @@ func TestLegacyCurrentHeadUpgradeArchivesOnlyVerifiedPositiveHeads(t *testing.T)
 	if err := db.QueryRow(`SELECT COUNT(*) FROM pipeline_versions WHERE pipeline_id='future-missing'`).Scan(&changed); err != nil || changed != 0 {
 		t.Fatalf("future missing authority inferred: %d %v", changed, err)
 	}
+}
+
+// Keep the exact foundation even if another migration lands before the cutover.
+func afterAuthorityPath(t *testing.T, foundation int) string {
+	t.Helper()
+	for _, m := range migrations {
+		if m.version > foundation {
+			return beforeMigrationPath(t, m.version)
+		}
+	}
+	t.Fatal("no migration after the authority foundation")
+	return ""
 }
