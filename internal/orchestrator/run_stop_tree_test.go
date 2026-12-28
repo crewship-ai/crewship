@@ -83,17 +83,28 @@ func TestStopAnswerNeedsTheTableAndTheKernel(t *testing.T) {
 	if err := os.WriteFile(broken, []byte("10 $(id)\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, table, group, direct, pane string }{
-		{"the record is broken", others, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "NEXT"},
-		{"gone", others, "echo 'No such process' >&2; return 1", "DIRECT ABSENT", "NEXT"},
-		{"alive", others + agent, "return 0", "ROOT DIRECT PRESENT", "ROOT PRESENT"},
-		{"missed by the table", others, "return 0", "DIRECT UNKNOWN", "UNKNOWN"},
-		{"the group cannot be asked for", others, "echo 'Permission denied' >&2; return 1", "DIRECT UNKNOWN", "UNKNOWN"},
-		{"the table hides process 1", agent, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "UNKNOWN"},
-		{"awk fails silently", others, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "UNKNOWN"},
-		{"the image has no awk", others, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "NEXT"},
+	for _, tc := range []struct {
+		name, table, group, direct, pane string
+		leaderStart                      int
+	}{
+		{"the record is broken", others, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "NEXT", 0},
+		{"gone", others, "echo 'No such process' >&2; return 1", "DIRECT ABSENT", "NEXT", 0},
+		{"alive", others + agent, "return 0", "ROOT DIRECT PRESENT", "ROOT PRESENT", 0},
+		{"missed by the table", others, "return 0", "DIRECT UNKNOWN", "UNKNOWN", 0},
+		{"same leader visible only on recheck", others, "return 0", "DIRECT UNKNOWN", "UNKNOWN", 100},
+		{"leader number reused on recheck", others, "return 0", "DIRECT ABSENT", "NEXT", 200},
+		{"the group cannot be asked for", others, "echo 'Permission denied' >&2; return 1", "DIRECT UNKNOWN", "UNKNOWN", 0},
+		{"the table hides process 1", agent, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "UNKNOWN", 0},
+		{"awk fails silently", others, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "UNKNOWN", 0},
+		{"the image has no awk", others, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "NEXT", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The group recheck reads stat directly, independently of the
+			// mocked table. PID 10 on the host may belong to another process.
+			root := t.TempDir()
+			if tc.leaderStart != 0 {
+				writeLookProc(t, root, 10, lookProc{ppid: 1, start: tc.leaderStart})
+			}
 			pidFile := pidFile
 			if tc.name == "the record is broken" {
 				pidFile = broken
@@ -103,6 +114,7 @@ func TestStopAnswerNeedsTheTableAndTheKernel(t *testing.T) {
 				if kind == "pane" {
 					probe = runPaneStopProbe(pidFile, "/home/run", noStopSignal, nil)
 				}
+				probe = strings.ReplaceAll(probe, "/proc/", root+"/")
 				script := "kill() { " + tc.group + "; }\ncat() { printf '%s' '" + tc.table + "'; echo \"$$ (sh) S 0 $$" + strings.Repeat(" 0", 16) + " 500 0 0\"; }\n" + probe + "echo NEXT"
 				if tc.name == "awk fails silently" {
 					script = "awk() { return 2; }\n" + script
