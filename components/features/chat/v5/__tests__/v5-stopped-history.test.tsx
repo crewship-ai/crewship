@@ -36,7 +36,7 @@ function Thread() {
   const runView = useRunState({ runState: chat.runState, isStreaming: chat.isStreaming, agentName: "Ledger" })
   return <>{chat.turns.map((turn, i) => (
     <section key={turn.id} aria-label={turn.role}>
-      <V5Turn turn={turn} isLast={i === chat.turns.length - 1} runView={runView} agentName="Ledger" chatId="s" executionProfile="trusted" onCopy={async () => true} />
+      <V5Turn turn={turn} isLast={i === chat.turns.length - 1} runView={runView} agentId="a1" agentName="Ledger" chatId="s" executionProfile="trusted" onCopy={async () => true} />
     </section>
   ))}</>
 }
