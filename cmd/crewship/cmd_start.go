@@ -741,6 +741,8 @@ var startCmd = &cobra.Command{
 				// terminal, which failed on it.
 				crewstart.SetImageGate(ph.EnsureCrewImage)
 				crewstart.SetImageAcquirer(ph.AcquireCrewImages)
+				ph.PrepareNewInstallation()
+				ph.RefreshRecentCrews()
 			}
 		}
 

@@ -140,8 +140,18 @@ func (h *CrewHandler) SetProvisioner(p crewProvisionEnqueuer) { h.provisioner = 
 // flight), and the provision.* WS events light up the toolbar popover. Failures
 // to enqueue are logged, not surfaced — the dispatch-time EnsureProvisioned gate
 // will retry and surface a real error if the crew is run before it's ready.
+//
+// A crew without agents is left alone: its image must hold the agents' CLIs, so
+// a build started now is thrown away as soon as the first agent arrives. That
+// agent starts the build (ensureCrewImageHasAdapter), or its first run does.
 func (h *CrewHandler) maybeAutoProvision(crewID, workspaceID, devcontainerCfg, miseCfg string) {
 	if h.provisioner == nil || !crewNeedsProvision(devcontainerCfg, miseCfg) {
+		return
+	}
+	adapters, err := crewAgentAdapters(context.Background(), h.db, crewID)
+	if err != nil {
+		h.logger.Warn("read crew agents before proactive provision", "crew_id", crewID, "error", err)
+	} else if len(adapters) == 0 {
 		return
 	}
 	if _, err := h.provisioner.EnqueueForCrew(context.Background(), crewID, workspaceID); err != nil {

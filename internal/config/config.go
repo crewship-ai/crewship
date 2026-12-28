@@ -145,6 +145,12 @@ type ContainerConfig struct {
 	Build                ProvisioningResources `yaml:"build"`
 	SidecarEnabled       bool                  `yaml:"sidecar_enabled"` // enable sidecar proxy for credential injection
 
+	// PrepareCrewsAhead builds the environment of crews created by onboarding,
+	// and the stock one of a new installation, before anyone sends a message,
+	// and refreshes recently used crews a new version can no longer run as is.
+	// Off turns off this preparation only, not the build after an agent is added.
+	PrepareCrewsAhead bool `yaml:"prepare_crews_ahead"`
+
 	// SidecarBinaryPath is the host path to the crewship-sidecar binary to
 	// bind-mount into crew containers. When set, it overrides whatever the
 	// base image has baked in at /usr/local/bin/crewship-sidecar.
@@ -312,10 +318,11 @@ func Default() *Config {
 			SocketPath: paths.Socket,
 		},
 		Container: ContainerConfig{
-			Provider:       "docker",
-			RuntimeImage:   "debian:bookworm-slim",
-			DefaultRuntime: "runc",
-			Network:        "crewship-agents",
+			Provider:          "docker",
+			RuntimeImage:      "debian:bookworm-slim",
+			DefaultRuntime:    "runc",
+			PrepareCrewsAhead: true,
+			Network:           "crewship-agents",
 			// 512 MiB was a debug-era guess from before the Claude/Gemini
 			// CLIs and MCP servers landed inside the container. Real agent
 			// runs reliably tripped Docker OOM-kill (exit 137) on
@@ -723,6 +730,9 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v, err := strconv.ParseFloat(os.Getenv("CREWSHIP_BUILD_SCRATCH_CPUS"), 64); err == nil {
 		cfg.Container.Build.ScratchCPUs = v
+	}
+	if v, err := strconv.ParseBool(os.Getenv("CREWSHIP_PREPARE_CREWS_AHEAD")); err == nil {
+		cfg.Container.PrepareCrewsAhead = v
 	}
 	if v := os.Getenv("CREWSHIP_CONTAINER_NETWORK"); v != "" {
 		cfg.Container.Network = v

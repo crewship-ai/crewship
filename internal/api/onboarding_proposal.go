@@ -347,7 +347,12 @@ type OnboardingProposalHandler struct {
 	db      *sql.DB
 	logger  *slog.Logger
 	journal journal.Emitter
+	// preparer builds the applied crew's environment before its first message.
+	preparer crewAheadPreparer
 }
+
+// SetPreparer wires preparation ahead of the first message.
+func (h *OnboardingProposalHandler) SetPreparer(p crewAheadPreparer) { h.preparer = p }
 
 // NewOnboardingProposalHandler creates an OnboardingProposalHandler. Journal
 // emitter defaults to noopEmitter — call SetJournal to wire up the real one,
@@ -835,6 +840,10 @@ func (h *OnboardingProposalHandler) Apply(w http.ResponseWriter, r *http.Request
 
 	h.logger.Info("onboarding proposal applied",
 		"proposal_id", id, "crew_id", result.CrewID, "template", payload.TemplateSlug, "agents", result.AgentCount)
+
+	if h.preparer != nil {
+		h.preparer.PrepareAhead(result.CrewID, wsID)
+	}
 
 	writeJSON(w, http.StatusCreated, onboardingProposalApplyResponse{
 		ProposalID:     id,

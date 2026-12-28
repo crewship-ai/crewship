@@ -193,7 +193,7 @@ func TestOwnedImageCollectionExcludesCacheHitThroughPublication(t *testing.T) {
 	job := covJob(crew)
 	h.jobs[crew] = job
 	done := make(chan struct{})
-	go func() { defer close(done); h.runProvisioningAttempt(t.Context(), crew, ws, config, "", "", job) }()
+	go func() { defer close(done); h.runProvisioningAttempt(t.Context(), crew, ws, config, "", "", job, true) }()
 	select {
 	case <-qualification.reached:
 	case <-time.After(30 * time.Second):

@@ -180,24 +180,34 @@ func TestMaybeAutoProvision(t *testing.T) {
 	cases := []struct {
 		name       string
 		hasProv    bool
+		agent      bool
 		devcontain string
 		mise       string
 		wantCalls  int
 	}{
-		{"needs provision → enqueues", true, featuresCfg, "", 1},
-		{"mise-only needs provision → enqueues", true, "", `{"node":"22"}`, 1},
-		{"no provision needed → skips", true, `{"image":"debian:bookworm"}`, "", 0},
-		{"nil provisioner → skips (no panic)", false, featuresCfg, "", 0},
+		{"needs provision → enqueues", true, true, featuresCfg, "", 1},
+		{"mise-only needs provision → enqueues", true, true, "", `{"node":"22"}`, 1},
+		{"no provision needed → skips", true, true, `{"image":"debian:bookworm"}`, "", 0},
+		{"nil provisioner → skips (no panic)", false, true, featuresCfg, "", 0},
+		{"no agent yet → its CLI is not known, so skips", true, false, featuresCfg, "", 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h := &CrewHandler{logger: newTestLogger()}
+			db := setupTestDB(t)
+			ws := seedTestWorkspace(t, db, seedTestUser(t, db))
+			crew := seedCrewRow(t, db, "crew-x", ws, "X", "x")
+			if tc.agent {
+				if _, err := db.Exec(`INSERT INTO agents (id, workspace_id, crew_id, name, slug, cli_adapter) VALUES ('a', ?, ?, 'a', 'a', 'CLAUDE_CODE')`, ws, crew); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := &CrewHandler{db: db, logger: newTestLogger()}
 			var fe *fakeEnqueuer
 			if tc.hasProv {
 				fe = &fakeEnqueuer{}
 				h.SetProvisioner(fe)
 			}
-			h.maybeAutoProvision("crew-x", "ws-x", tc.devcontain, tc.mise)
+			h.maybeAutoProvision(crew, ws, tc.devcontain, tc.mise)
 			got := 0
 			if fe != nil {
 				got = fe.calls
@@ -210,11 +220,16 @@ func TestMaybeAutoProvision(t *testing.T) {
 }
 
 func TestMaybeAutoProvision_EnqueueErrorIsNonFatal(t *testing.T) {
-	h := &CrewHandler{logger: newTestLogger()}
+	db := setupTestDB(t)
+	h := &CrewHandler{db: db, logger: newTestLogger()}
+	crew := seedCrewRow(t, db, "crew-x", seedTestWorkspace(t, db, seedTestUser(t, db)), "X", "x")
+	if _, err := db.Exec(`INSERT INTO agents (id, workspace_id, crew_id, name, slug, cli_adapter) SELECT 'a', workspace_id, id, 'a', 'a', 'CLAUDE_CODE' FROM crews WHERE id = ?`, crew); err != nil {
+		t.Fatal(err)
+	}
 	h.SetProvisioner(&fakeEnqueuer{err: errors.New("rate limited")})
 	// Must not panic / must return cleanly even when enqueue fails — the
 	// dispatch-time gate is the safety net.
-	h.maybeAutoProvision("crew-x", "ws-x", featuresCfg, "")
+	h.maybeAutoProvision(crew, "ws-x", featuresCfg, "")
 }
 
 // provisionJobFlipDelay is how long the fake in-flight job stays "running"
