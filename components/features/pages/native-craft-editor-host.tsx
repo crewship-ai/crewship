@@ -1240,7 +1240,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
       if(!left&&live(r)){resumeViewing(r);if(r.phase?.dirty)void r.coordinator?.save().catch(()=>{})}else setBusy(false)
       const now=current
       if(now&&now!==r&&live(now)&&now.writable&&now.phase?.phase==='read-only')retireLost(now)
-      if(focused&&inSight.current&&now?.ready&&!now.frame.hasAttribute('inert')&&(document.activeElement===mount.current||document.activeElement===document.body))now.frame.focus({preventScroll:true})
+      if(focused&&now?.ready&&!now.frame.hasAttribute('inert')&&(document.activeElement===mount.current||document.activeElement===document.body))now.frame.focus({preventScroll:true})
      }
     }
     if(live(r))display(r)
@@ -1284,7 +1284,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      if(!left&&live(r))resumeViewing(r);else setBusy(false)
      // The keyboard stays with the Sheet, unless the person moved it elsewhere meanwhile.
      const now=current
-     if(focused&&inSight.current&&now?.ready&&!now.frame.hasAttribute('inert')&&(document.activeElement===mount.current||document.activeElement===document.body))now.frame.focus({preventScroll:true})
+     if(focused&&now?.ready&&!now.frame.hasAttribute('inert')&&(document.activeElement===mount.current||document.activeElement===document.body))now.frame.focus({preventScroll:true})
     }
    }
   }
@@ -1410,7 +1410,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    setAttemptState('');setTakeNotice(undefined);setResuming(false)
   }
   function giveKeyboardBack(r:Runtime){
-   if(!inSight.current||keyboardOwed.current!==identityKey&&!keyboardOffered||!live(r)||!r.ready||!r.writable||concealed===r||r.frame.hasAttribute('inert'))return
+   if(keyboardOwed.current!==identityKey&&!keyboardOffered||!live(r)||!r.ready||!r.writable||concealed===r||r.frame.hasAttribute('inert'))return
    const had=keyboardOwed.current===identityKey
    keyboardOwed.current=undefined;keyboardOffered=false
    if(document.activeElement!==mount.current&&document.activeElement!==document.body)return
@@ -1825,7 +1825,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      frame.style.visibility='';frame.removeAttribute('inert')
      if(offerStale)conceal(r);else frame.style.opacity=''
      // The keyboard goes with the view: it was in the editor that leaves.
-     if(outgoing){const focused=document.activeElement===outgoing.frame;dropOutgoing();if(focused&&!offerStale&&inSight.current)frame.focus({preventScroll:true})}
+     if(outgoing){const focused=document.activeElement===outgoing.frame;dropOutgoing();if(focused&&!offerStale)frame.focus({preventScroll:true})}
      readAccess(true);setRetainedBuffer(false);display(r);paintPresence();resolve(r)
      if(offerStale&&!offerCheck)askContent()
     })().catch((cause:unknown)=>{

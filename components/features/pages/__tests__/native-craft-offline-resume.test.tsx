@@ -12,7 +12,7 @@ import {DocumentOnScreen} from '@/components/features/chat/artifact-context/open
 import {navigationAllowed} from '@/hooks/use-navigation-guard'
 import {WORDCRAFT_KEYBOARD_BUILDS} from '@/lib/wordcraft-keyboard-builds'
 import {DocumentLeaveGuard} from '../document-leave-guard'
-import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-editor-host'
+import {NativeCraftEditorHost,type NativeCraftHostStatus,type NativeLeaveOutcome} from '../native-craft-editor-host'
 
 type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn(),confirmLeave:vi.fn()}))
@@ -248,7 +248,8 @@ describe('after a reload, in View only',()=>{
   // The person chose another document: what they pressed before must not take the keyboard or write in the one they left.
   describe('Restore, and then another document over it',()=>{
    const focused=()=>vi.mocked(HTMLElement.prototype.focus).mock.contexts.filter(at=>(at as Element).tagName==='IFRAME').length
-   const page=(onScreen:boolean)=><><button>Budget</button><DocumentOnScreen.Provider value={onScreen}><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/></DocumentOnScreen.Provider></>
+   const leaveRef:{current:((kept?:()=>void,staying?:AbortSignal)=>Promise<NativeLeaveOutcome>)|null}={current:null}
+   const page=(onScreen:boolean)=><><button>Budget</button><DocumentOnScreen.Provider value={onScreen}><NativeCraftEditorHost leaveRef={leaveRef} workspaceId="w" pageId="p" humanId="human" enabled/></DocumentOnScreen.Provider></>
    const unlocks=()=>m.port.mock.results.flatMap(made=>(made.value as {setReadOnly:Mock}).setReadOnly.mock.calls).filter(call=>call[0]===false).length
    let taken=0,given=0,takes=0,view:ReturnType<typeof render>
    const editors=()=>m.port.mock.calls.length
@@ -283,6 +284,21 @@ describe('after a reload, in View only',()=>{
     await advance(4_000);await settle(()=>false,40)
     expect(editors(),'no second editor').toBe(opened);expect({given,saved:saves(),focused:focused()-before,unlocks:unlocks()}).toEqual({given:1,saved:0,focused:0,unlocks:0})
     expect(screen.queryByRole('alert')).toBeNull();await comesBack();expect(taken).toBe(1);expect(saves()).toBe(0)
+   })
+   // A Word document stays on top until it has answered whether it may be left: that waits for what is under way.
+   it.each(['waits for the end of editing','is under way'] as const)('is left at once when asked to while a Restore %s',async when=>{
+    if(when==='is under way')takes=2_000
+    else{
+     fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle(()=>hint()&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})))
+     server.leaseTakes=4_000;fireEvent.click(screen.getByRole('button',{name:/^(Stop editing|Done)$/}));await settle(()=>restoreButton()?.hasAttribute('disabled')===false,40)
+    }
+    const before={saved:saves(),focused:focused(),unlocks:unlocks()},held=taken-given;let outcome:NativeLeaveOutcome|undefined
+    fireEvent.click(restoreButton()!);await advance(250);fireEvent.pointerDown(screen.getByRole('button',{name:'Budget'}))
+    void leaveRef.current!().then(answer=>{outcome=answer})
+    await advance(1_000);expect(outcome,'the answer is on its way').toBeUndefined()
+    await settle(()=>outcome!==undefined,400);await settle(()=>false,20)
+    expect(outcome).toEqual({state:'left'});expect({saved:saves(),focused:focused(),unlocks:unlocks()}).toEqual(before);expect(taken-given,'no edit access is kept').toBe(when==='is under way'?0:held)
+    expect(journal.discardRecovered).not.toHaveBeenCalled()
    })
    it('finishes one whose editor is open already without the keyboard, and stops editing at once',async()=>{
     const opened=editors(),before=focused()
@@ -1080,7 +1096,7 @@ describe('a Word document while the network is away and right after it is back',
   expect(aloud(KEPT)).toBe(1);expect(hidden()).toHaveAttribute('data-save-phase')
   server.dropStream();await untilKept()
   expect(document.querySelector('[data-slot="craft-status-text"]')).toHaveTextContent('Offline. Typing is paused.');expect(aloud('Offline. Typing is paused.')).toBe(1)
-  await comeBack();await settle(()=>aloud('Offline')===0,600)
+  await comeBack();await settle(()=>hidden().textContent!.includes('Ready to edit'),600)
   expect(aloud('Offline')).toBe(0);expect(hidden()).toHaveTextContent('Ready to edit')
  })
  it('calls the changes kept only while the newest one is confirmed in this browser',async()=>{
