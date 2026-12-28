@@ -90,14 +90,16 @@ func TestUpgradeOfTheReleaseAndOfMain(t *testing.T) {
 					}
 				}
 				if name == "main" {
-					require.Len(t, missing, 9)
+					require.Len(t, missing, 10)
 				}
 
+				require.Contains(t, missing, 20261228222625, "agent_memory_revision")
 				require.NoError(t, Migrate(t.Context(), db.DB, log))
 				for _, version := range missing {
 					require.Equal(t, 1, upgradeInt(t, db.DB, `SELECT count(*) FROM _migrations WHERE version=`+itoa(version)))
 				}
 				require.Equal(t, fresh, joinedSchema(t, db.DB))
+				require.Equal(t, 1, upgradeInt(t, db.DB, `SELECT memory_revision FROM agents WHERE id='a1'`))
 				if name == "rc.5" {
 					// The seed links a deleted credential twice. An upgrade that is
 					// already on main removes just those (deleted_credential_bindings).
@@ -115,10 +117,15 @@ func TestUpgradeOfTheReleaseAndOfMain(t *testing.T) {
 				if name == "main" {
 					require.Equal(t, 1, upgradeInt(t, db.DB, `SELECT count(*) FROM trigger_authors WHERE kind='agent_schedule' AND trigger_id='a1' AND founder_user_id='u2'`))
 				}
+				// Revocation must survive a second start, including for agents created before the upgrade.
+				mustExec(t, db.DB, `UPDATE agents SET memory_enabled=1 WHERE id='a1'`)
+				mustExec(t, db.DB, `UPDATE agents SET memory_enabled=0 WHERE id='a1'`)
+				require.Equal(t, 2, upgradeInt(t, db.DB, `SELECT memory_revision FROM agents WHERE id='a1'`))
 				// A second start has nothing to do.
 				ledger := upgradeInt(t, db.DB, `SELECT count(*) FROM _migrations`)
 				require.NoError(t, Migrate(t.Context(), db.DB, log))
 				require.Equal(t, ledger, upgradeInt(t, db.DB, `SELECT count(*) FROM _migrations`))
+				require.Equal(t, 2, upgradeInt(t, db.DB, `SELECT memory_revision FROM agents WHERE id='a1'`))
 			})
 		}
 	}
