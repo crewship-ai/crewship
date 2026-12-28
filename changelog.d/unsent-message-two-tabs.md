@@ -1,1 +1,1 @@
-- **An unsent message no longer disappears when Crewship is open in more tabs.** Another tab could store its older copy again and empty the message box, most often right after Ask in chat.
+- **Opening Ask in chat with another tab open could leave the message box empty.** A tab that only reads the draft now avoids writing an older copy back over it.

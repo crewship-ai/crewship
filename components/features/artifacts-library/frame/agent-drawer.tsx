@@ -74,11 +74,6 @@ export function AgentDrawer({ open, support, canEdit, kindNoun, registered, mode
   const [scope, setScope] = React.useState(scopes[0].id)
   const [prompt, setPrompt] = React.useState("")
   const [draftKey, setDraftKey] = React.useState(randomUUIDv4)
-  // A previous link may still be loading in a different tab.
-  const editPrompt = (text: string) => {
-    setPrompt(text)
-    setDraftKey(randomUUIDv4())
-  }
   const [sending, setSending] = React.useState(false)
   const [result, setResult] = React.useState<string>()
   const asking = useAskAdvice(support.ask?.advice, open)
@@ -95,14 +90,24 @@ export function AgentDrawer({ open, support, canEdit, kindNoun, registered, mode
     if (!question) return
     const follow = (event: MouseEvent) => {
       if (!(event.target instanceof Node) || !askLink.current?.contains(event.target)) return
-      const kept = keepDraft.current?.(draftKey, question) !== false
+      // Each opening gets its own key, even if the question has not changed.
+      // Update the actual link before the browser or navigation guard reads it.
+      if (event.type === "auxclick" && event.button !== 1) return
+      const key = randomUUIDv4()
+      const kept = keepDraft.current?.(key, question) !== false
+      if (kept) {
+        const url = new URL(askLink.current.href)
+        url.searchParams.set("ask", key)
+        askLink.current.href = url.href
+        setDraftKey(key)
+      }
       setNotKept(!kept)
       if (!kept) { event.preventDefault(); event.stopPropagation() }
     }
     const ways = ["click", "auxclick", "contextmenu"] as const
     ways.forEach(way => window.addEventListener(way, follow, true))
     return () => ways.forEach(way => window.removeEventListener(way, follow, true))
-  }, [question, draftKey])
+  }, [question])
   if (!mode) return null
   const advice = asking.state === "ready" ? asking.advice : null
   const askAgent = advice?.agents.find(agent => agent.slug === picked) ?? advice?.agents[0]
@@ -133,9 +138,9 @@ export function AgentDrawer({ open, support, canEdit, kindNoun, registered, mode
           className={cn("rounded-full border px-2.5 py-0.5 text-xs transition-colors coarse:min-h-[44px]", scope === entry.id ? "border-primary/40 bg-primary/12 text-primary-hover" : "hover:bg-accent")}>{entry.label}</button>)}
       </div>}
       <Textarea aria-label="What should the agent do?" placeholder={mode === "ask" ? `Ask about this ${kindNoun}…` : "What should the agent change?"}
-        value={prompt} onChange={event => editPrompt(event.target.value)} className="min-h-20 text-sm" />
+        value={prompt} onChange={event => setPrompt(event.target.value)} className="min-h-20 text-sm" />
       {support.suggestions && support.suggestions.length > 0 && <div className="flex flex-wrap gap-1.5" aria-label="Suggestions">
-        {support.suggestions.map(text => <button key={text} type="button" onClick={() => editPrompt(text)}
+        {support.suggestions.map(text => <button key={text} type="button" onClick={() => setPrompt(text)}
           className="rounded-full border px-2.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground coarse:min-h-[44px]">{text}</button>)}
       </div>}
       {mode === "ask" && advice && advice.agents.length > 1 && <Combobox ariaLabel="Agent to ask" searchPlaceholder="Search agents…" className="coarse:h-[44px]"

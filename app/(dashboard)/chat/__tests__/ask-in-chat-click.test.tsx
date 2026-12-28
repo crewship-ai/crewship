@@ -1,4 +1,4 @@
-import { act, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -176,4 +176,38 @@ it("keeps both questions when the second link opens before the first tab loads",
   expect(readAskDraft(first, "me")).toEqual({ text: QUESTION.trim() })
   expect(readAskDraft(second, "me")).toEqual({ text: "Another question" })
   expect(state.send).not.toHaveBeenCalled()
+})
+
+it("opens the same question twice without either tab consuming the other link", async () => {
+  const shown = panel()
+  const link = await typed()
+  const open = () => {
+    fireEvent.contextMenu(link)
+    return link.href
+  }
+  const first = open(), second = open()
+  expect(first).not.toBe(second)
+  shown.unmount()
+  for (const href of [second, first]) {
+    expect(decodeURIComponent(href)).not.toContain("co je")
+    sessionStorage.clear()
+    expect(await load(href)).toHaveValue(QUESTION)
+    expect(state.warning).not.toHaveBeenCalled()
+    expect(state.send).not.toHaveBeenCalled()
+    cleanup()
+  }
+})
+
+it("cleans up a dismissed context menu while the panel stays open", async () => {
+  panel()
+  const link = await typed()
+  vi.useFakeTimers()
+  try {
+    fireEvent.contextMenu(link)
+    const name = "crewship.askDrafts." + new URL(link.href).searchParams.get("ask")
+    expect(localStorage.getItem(name)).not.toBeNull()
+    act(() => vi.advanceTimersByTime(600_000))
+    expect(localStorage.getItem(name)).toBeNull()
+    expect(state.send).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
 })

@@ -26,11 +26,9 @@ it("erases a question nobody came for after ten minutes, and not before", () => 
   vi.useFakeTimers()
   keepAskDraft("a", "What is this?", "me")
   vi.advanceTimersByTime(9 * 60_000)
-  sweepAskDrafts()
   expect(readAskDraft("a", "me")).toEqual({ text: "What is this?" })
-  vi.advanceTimersByTime(2 * 60_000)
+  vi.advanceTimersByTime(60_000)
   expect(readAskDraft("a", "me")).toEqual({ lost: "missing" })
-  sweepAskDrafts()
   expect(storage.size).toBe(0)
 })
 
@@ -55,4 +53,15 @@ it("keeps another tab's question when a new one does not fit", () => {
   vi.mocked(localStorage.setItem).mockImplementationOnce(() => { throw new DOMException("full", "QuotaExceededError") })
   expect(keepAskDraft("b", "Second", "me")).toBe(false)
   expect(readAskDraft("a", "me")).toEqual({ text: "First" })
+})
+
+it("does not erase a newer question when an old timer wakes", () => {
+  vi.useFakeTimers()
+  keepAskDraft("a", "First", "me")
+  vi.advanceTimersByTime(60_000)
+  keepAskDraft("a", "Next", "me")
+  vi.advanceTimersByTime(9 * 60_000)
+  expect(readAskDraft("a", "me")).toEqual({ text: "Next" })
+  vi.advanceTimersByTime(60_000)
+  expect(storage.size).toBe(0)
 })

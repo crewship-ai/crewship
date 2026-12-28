@@ -490,9 +490,12 @@ legacy `?prompt=<text>` link still sends once automatically, so use the draft
 form when a person must review the message. Query text is visible in browser
 history and should not contain secrets. **Ask about this Page** opens a new,
 unsent agent session with `?new=1&page=<slug>`, and **Ask in chat** beside an
-artifact adds the version on screen (`&version=<n>`). The URL contains only
-that reference: a question typed beside the artifact is handed over inside the
-browser tab under a one-time key (`&ask=<key>`), never as URL text. The Page
+artifact adds the version on screen (`&version=<n>`). Each opening gets a
+one-time key (`&ask=<key>`). The question stays out of the URL. For ten minutes,
+the same signed-in person can receive it in this tab or another tab of the same
+browser profile. The browser removes the temporary copy on receipt or sign-out.
+If the link goes unused, cleanup runs after expiry or when Crewship next opens.
+The unsent chat draft has its own lifetime. Review it before sending. The Page
 chip can be removed before sending. While the Page has not loaded or can no
 longer be opened, nothing is sent: retry it, or remove the Page to send the
 message without it. At send time the server
