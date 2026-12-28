@@ -112,6 +112,8 @@ const text=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=5
 class KeepEditing extends Error {constructor(){super('keep_editing')}}
 /** The document has a version the person was not told about when they asked to restore their changes over it. */
 class RestoreOverUnseen extends Error {constructor(readonly recovery:NativeRecovery,readonly version:string){super('restore_over_unseen')}}
+/** The person chose another document while the one before was still to restore their changes: it does not start. */
+class RestoreLeft extends Error {constructor(){super('restore_left')}}
 class AcquireFailure extends Error {
  constructor(readonly stage:string,readonly released:boolean|undefined,readonly inner:unknown){super(inner instanceof Error?inner.message:'acquire_failed')}
 }
@@ -563,9 +565,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const keyboardOwed=React.useRef<string>(undefined)
  // Out of sight, the editor must not go on taking keys: they would change a document nobody sees. What was typed
  // before stays in it and is saved as usual. The focus is not given back later either.
+ const inSight=React.useRef(true),leaveRestore=React.useRef(()=>{})
  React.useEffect(()=>{
-  if(onScreen&&!editorHidden)return
-  keyboardOwed.current=undefined
+  inSight.current=onScreen&&!editorHidden
+  if(inSight.current)return
+  keyboardOwed.current=undefined;leaveRestore.current()
   const at=document.activeElement
   if(at instanceof HTMLElement&&mount.current?.contains(at))at.blur()
  },[onScreen,editorHidden])
@@ -821,7 +825,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   let reauthorize:ReturnType<typeof setInterval>|undefined,leaseWatch:ReturnType<typeof setInterval>|undefined,proposalWatch:ReturnType<typeof setInterval>|undefined,keptDraftWatch:ReturnType<typeof setInterval>|undefined
   // Every server confirmation of read, however it arrives, supersedes earlier proofs.
   const readLossAbort=new AbortController()
-  let askingRestore=false
+  let askingRestore=false,carriedOn=false
   const draftScope={human:humanId,workspace:workspaceId,page:pageId},
    // Counted from when the confirming request was sent, never from when its answer arrived.
    readConfirmed=(at=client.confirmedAt?.()??Date.now())=>{lastReadAt=laterConfirmation(lastReadAt,at);confirmNativeRead(draftScope);setInputLock(lock=>lock?.silent?{...lock,silent:false}:lock)}
@@ -1236,7 +1240,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
       if(!left&&live(r)){resumeViewing(r);if(r.phase?.dirty)void r.coordinator?.save().catch(()=>{})}else setBusy(false)
       const now=current
       if(now&&now!==r&&live(now)&&now.writable&&now.phase?.phase==='read-only')retireLost(now)
-      if(focused&&now?.ready&&!now.frame.hasAttribute('inert')&&(document.activeElement===mount.current||document.activeElement===document.body))now.frame.focus({preventScroll:true})
+      if(focused&&inSight.current&&now?.ready&&!now.frame.hasAttribute('inert')&&(document.activeElement===mount.current||document.activeElement===document.body))now.frame.focus({preventScroll:true})
      }
     }
     if(live(r))display(r)
@@ -1280,7 +1284,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      if(!left&&live(r))resumeViewing(r);else setBusy(false)
      // The keyboard stays with the Sheet, unless the person moved it elsewhere meanwhile.
      const now=current
-     if(focused&&now?.ready&&!now.frame.hasAttribute('inert')&&(document.activeElement===mount.current||document.activeElement===document.body))now.frame.focus({preventScroll:true})
+     if(focused&&inSight.current&&now?.ready&&!now.frame.hasAttribute('inert')&&(document.activeElement===mount.current||document.activeElement===document.body))now.frame.focus({preventScroll:true})
     }
    }
   }
@@ -1396,8 +1400,17 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // Who asked for editing gets the keyboard in the text as well, where the editor takes it from the page.
   // Going elsewhere ends that, also when the focus falls back to the page, until the person is in the document again.
   let editAsked=false,keyboardOffered=false,personLeft=false
+  // Since Restore was pressed: the person chose another document, or only pressed somewhere else on the page.
+  let restoreLeft=false,pressedAway=false
+  // What waits is given up with its retries, and the copy stays to be offered again. What runs ends as soon as it can.
+  leaveRestore.current=()=>{
+   restoreLeft=true;restoreNext=undefined;keyboardOffered=false;personLeft=true;keyboardWait?.abort()
+   if(!restoreRequest.current?.asked||acquiring||transition)return
+   restoreRequest.current=undefined;clearTimeout(reconnectTimer);reconnectTimer=undefined;reconnectNow=undefined
+   setAttemptState('');setTakeNotice(undefined);setResuming(false)
+  }
   function giveKeyboardBack(r:Runtime){
-   if(keyboardOwed.current!==identityKey&&!keyboardOffered||!live(r)||!r.ready||!r.writable||concealed===r||r.frame.hasAttribute('inert'))return
+   if(!inSight.current||keyboardOwed.current!==identityKey&&!keyboardOffered||!live(r)||!r.ready||!r.writable||concealed===r||r.frame.hasAttribute('inert'))return
    const had=keyboardOwed.current===identityKey
    keyboardOwed.current=undefined;keyboardOffered=false
    if(document.activeElement!==mount.current&&document.activeElement!==document.body)return
@@ -1446,7 +1459,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(taken||wait.signal.aborted||!inDocument())return
    unproven.add(r.frame);r.frame.blur();mount.current?.focus({preventScroll:true});setClickToType(true)
   }
-  const wentElsewhere=(event:Event)=>{const at=event.target;if(at instanceof Node&&!mount.current?.contains(at)){keyboardOwed.current=undefined;keyboardOffered=false;personLeft=true;keyboardWait?.abort()}}
+  const wentElsewhere=(event:Event)=>{const at=event.target;if(at instanceof Node&&!mount.current?.contains(at)){keyboardOwed.current=undefined;keyboardOffered=false;personLeft=true;keyboardWait?.abort();if(event.type==='pointerdown'&&!(at instanceof Element&&at.closest('[role=alertdialog]')))pressedAway=true}}
   document.addEventListener('focusin',wentElsewhere);document.addEventListener('pointerdown',wentElsewhere,true)
   // Word opens a second editor to write in. A click or a key in the document meanwhile is meant for that one: it is not
   // replayed there, but the person gets the keyboard back, or is told to click. The same for keys typed right after.
@@ -1812,7 +1825,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      frame.style.visibility='';frame.removeAttribute('inert')
      if(offerStale)conceal(r);else frame.style.opacity=''
      // The keyboard goes with the view: it was in the editor that leaves.
-     if(outgoing){const focused=document.activeElement===outgoing.frame;dropOutgoing();if(focused&&!offerStale)frame.focus({preventScroll:true})}
+     if(outgoing){const focused=document.activeElement===outgoing.frame;dropOutgoing();if(focused&&!offerStale&&inSight.current)frame.focus({preventScroll:true})}
      readAccess(true);setRetainedBuffer(false);display(r);paintPresence();resolve(r)
      if(offerStale&&!offerCheck)askContent()
     })().catch((cause:unknown)=>{
@@ -2085,6 +2098,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   }
   // keepLocal: the realtime Sheet's "Load the latest version": its unsaved work stays as a local draft instead of being saved.
   prepareLeave.current=async(leaveOptions={})=>{
+   leaveRestore.current()
    const staying=()=>leaveOptions.staying?.aborted===true,stays:NativeLeaveOutcome={state:'unsaved',reason:'save-unconfirmed'}
    // The Sheet can't be edited yet, but it keeps what is typed until it can. Its word that a key was typed takes a
    // moment; when none was, there is nothing to wait for, even while editing is still starting.
@@ -2663,6 +2677,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // latest: a newer version than the one on screen, which the last try found.
   restoreDraft.current=(recovery,latest)=>{void(async()=>{
    const r=current
+   // The page itself comes back with a version the person was not asked about, or with a press that had to wait.
+   if(!carriedOn){restoreLeft=false;pressedAway=false}
    // A realtime Sheet: what this editor holds is saved first, then the Sheet opens again on the kept draft and
    // saves it through the server's merge (a cell the agent changed meanwhile shows as a conflict to Compare).
    if(realtimeSheet){
@@ -2703,7 +2719,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // The reader may have moved to a newer version while the question was open. The answer still counts:
    // the take-over reads the document again and asks about a version the person was not told about.
    const now=current
-   if(dead||networkRetired||transition||acquiring||!readable||offerStale||!now||!now.ready||now.writable||now.blocked||viewNow.can_edit!==true||!sessionApplication||!restorableDraft(recovery,{applicationId:sessionApplication,format:now.format}))return
+   if(restoreLeft||dead||networkRetired||transition||acquiring||!readable||offerStale||!now||!now.ready||now.writable||now.blocked||viewNow.can_edit!==true||!sessionApplication||!restorableDraft(recovery,{applicationId:sessionApplication,format:now.format}))return
    if(viewNow.holder&&!viewNow.mine&&!ownEndedSession(viewNow)){setTakeNotice('held');return}
    restoreRequest.current={source:recovery.source,sessionId:recovery.draft.sessionId,editorRevision:recovery.draft.editorRevision,baseVersion:recovery.draft.baseVersion,asked:true,...(newer?{over}:{})}
    if(viewNow.holder&&!viewNow.mine)reconnect();else control.current('acquire',{})
@@ -2717,7 +2733,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(!realtimeOpen)setOpeningToEdit(true)
    // The view stays on screen while the editor opens, but nothing typed there would be kept: no caret, no keys.
    const leaving=!realtimeOpen&&sessionApplication==='wordcraft'&&current&&live(current)&&current.ready?current:undefined
-   if(leaving){if(document.activeElement===leaving.frame)keyboardOwed.current=identityKey;keyboardOffered=editAsked;personLeft=false;leavingView=leaving;if(editAsked&&document.activeElement instanceof HTMLButtonElement)mount.current?.focus({preventScroll:true});freezeInput(leaving)}
+   if(leaving){if(document.activeElement===leaving.frame)keyboardOwed.current=identityKey;const away=Boolean(restoreRequest.current?.asked)&&(pressedAway||restoreLeft);keyboardOffered=editAsked&&!away;personLeft=away;leavingView=leaving;if(editAsked&&!away&&document.activeElement instanceof HTMLButtonElement)mount.current?.focus({preventScroll:true});freezeInput(leaving)}
    // What this take-over reached; the one message on screen covers them all.
    let acquireStage='lease'
    const startup=armAdmissionDeadline()
@@ -2745,6 +2761,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     if(found&&(restore.anyBase||found.draft.baseVersion===snapshot.version||restore.over===snapshot.version))restoreRow=found
     else if(found&&restore.asked)throw new RestoreOverUnseen(found,snapshot.version)
    }
+   // Before the second editor opens there is nothing to undo.
+   if(restore?.asked&&restoreLeft)throw new RestoreLeft()
    acquireStage='mount'
    const kept=restoreRow?undefined:realtimeOpen?.runtime??keepMounted(snapshot,proof.generation!),heldInput=current?.held===true
    // A realtime Sheet opens a kept draft on the version it was made on: its save then goes through the server's
@@ -2881,8 +2899,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      // are serialized, and no writable editor of this tab may exist.
      if(taken&&!dead&&!current?.writable)released=await releaseUnused(taken)
     }
+    if(restore?.asked&&restoreLeft&&(released!==undefined||acquireStage==='lease'))cause=new RestoreLeft()
     // A refused take-over forgets what it was to restore, unless it is retried at the lapse of the earlier session.
-    if(restore&&(!quietAcquire||cause instanceof RestoreOverUnseen)&&restoreRequest.current===restore)restoreRequest.current=undefined
+    if(restore&&(!quietAcquire||cause instanceof RestoreOverUnseen||cause instanceof RestoreLeft)&&restoreRequest.current===restore)restoreRequest.current=undefined
     throw new AcquireFailure(acquireStage,released,cause)
    }finally{
     acquiring=false;leavingView=undefined;keyboardOffered=false;finishAdmission(startup)
@@ -3259,6 +3278,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }
    if(action==='acquire'&&fidelity.current.warnings>0&&!fidelity.current.accepted){settled?.(false);setFidelityAsk(true);return}
    transition=true;setBusy(true);setError(undefined)
+   const restoring=action==='acquire'&&restoreRequest.current?.asked===true
    let handoffConfirmed=false,unseen:RestoreOverUnseen|undefined
    restoreNext=undefined
    void(async()=>{
@@ -3355,13 +3375,17 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     }
     const off=cause instanceof AcquireFailure?cause.inner:cause
     // Somebody saved while the person decided: ask again, about that version. The edit access went back.
+    if(!dead&&off instanceof RestoreLeft&&cause instanceof AcquireFailure&&cause.released!==false){askingAgain=true;return}
     if(!dead&&off instanceof RestoreOverUnseen&&cause instanceof AcquireFailure&&cause.released!==false){unseen=off;askingAgain=true;return}
     // Its formulas have no results yet: the notice says so and follows the calculation.
     if(!dead&&off instanceof SheetNotCalculatedError){setCalculationAsked(n=>n+1);return}
     if(!dead&&off instanceof NativeAppOffError){setAppOff(off.label);setError(viewNow.mine&&current?.writable?appDrainHolderText(off.label):appOffText(off.label));setSavedVersion(undefined);return}
     if(!dead&&action==='acquire'&&quietAcquire&&!(cause instanceof AcquireFailure&&cause.released!==undefined))return
     if(!dead){setError(cause instanceof AcquireFailure&&cause.released!==undefined?acquireFailure(cause.stage,cause.released):handoffConfirmed?'The request was sent, but the current editing state cannot be loaded. The draft is kept.':'Couldn’t confirm changes.');setSavedVersion(undefined)}
-   }).finally(()=>{settled?.(false);askingAgain=false;transition=false;endSaving();if(!dead){setBusy(false);catchUpReader();const next=restoreNext;restoreNext=undefined;if(unseen)restoreDraft.current(unseen.recovery,unseen.version);else if(next)restoreDraft.current(next.recovery,next.latest)}})
+   }).finally(()=>{settled?.(false);askingAgain=false;transition=false;endSaving();if(!dead){setBusy(false);catchUpReader();const next=unseen?{recovery:unseen.recovery,latest:unseen.version}:restoreNext;restoreNext=undefined
+    // Restored in a document the person had left by then: it is saved, and nobody goes on editing it.
+    if(restoring&&restoreLeft&&!inSight.current&&current?.writable)control.current('release',{generation:current.generation})
+    else if(next&&!restoreLeft){carriedOn=true;try{restoreDraft.current(next.recovery,next.latest)}finally{carriedOn=false}}}})
   }
   downloadOriginalWorkbook.current=()=>{
    const recovery=createNativeDocumentClient({workspaceId,pageId})

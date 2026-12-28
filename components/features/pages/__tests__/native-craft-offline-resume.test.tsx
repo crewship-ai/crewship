@@ -10,6 +10,7 @@ import {useState} from 'react'
 import {ArtifactFrame,craftFrameStatus,NO_FRAME_CAPABILITIES} from '@/components/features/artifacts-library/frame'
 import {DocumentOnScreen} from '@/components/features/chat/artifact-context/open-document'
 import {navigationAllowed} from '@/hooks/use-navigation-guard'
+import {WORDCRAFT_KEYBOARD_BUILDS} from '@/lib/wordcraft-keyboard-builds'
 import {DocumentLeaveGuard} from '../document-leave-guard'
 import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-editor-host'
 
@@ -41,7 +42,7 @@ let leaseNow:()=>unknown=mineLease
 let actionNow:(url:string)=>Response=()=>json(mineLease())
 /** A server that gives the edit access on a take-over and takes it back on a release. */
 const leaseByAction=(url:string)=>{leaseNow=url.includes('/lease/release')?vacant:mineLease;return json(leaseNow())}
-const bundle='b'.repeat(64)
+let bundle='b'.repeat(64)
 const bytes=btoa('{"body":[]}')
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{'X-Crewship-Server-Version':'1.0'}})
 const encoder=new TextEncoder()
@@ -242,6 +243,67 @@ describe('after a reload, in View only',()=>{
     await settle(()=>restoreButton()?.hasAttribute('disabled')===false);await advance(3_000)
     expect(restoreButton(),'offered again').toBeEnabled()
     expect(saves()).toBe(saved);expect(taken).toBe(actions);expect(m.confirmNewer).not.toHaveBeenCalled();expect(journal.discardRecovered).not.toHaveBeenCalled()
+   })
+  })
+  // The person chose another document: what they pressed before must not take the keyboard or write in the one they left.
+  describe('Restore, and then another document over it',()=>{
+   const focused=()=>vi.mocked(HTMLElement.prototype.focus).mock.contexts.filter(at=>(at as Element).tagName==='IFRAME').length
+   const page=(onScreen:boolean)=><><button>Budget</button><DocumentOnScreen.Provider value={onScreen}><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/></DocumentOnScreen.Provider></>
+   const unlocks=()=>m.port.mock.results.flatMap(made=>(made.value as {setReadOnly:Mock}).setReadOnly.mock.calls).filter(call=>call[0]===false).length
+   let taken=0,given=0,takes=0,view:ReturnType<typeof render>
+   const editors=()=>m.port.mock.calls.length
+   beforeEach(async()=>{
+    bundle=WORDCRAFT_KEYBOARD_BUILDS[0].bundle;taken=0;given=0;takes=0;leaseNow=vacant;m.confirmNewer.mockResolvedValue(true)
+    actionNow=url=>{if(url.includes('/lease/acquire'))taken++;if(url.includes('/lease/release'))given++;return leaseByAction(url)}
+    m.peek.mockResolvedValue([kept()]);journal.recovery.mockResolvedValue([kept()])
+    const answer=m.server;m.server=async(input,init)=>{const url=String(input),reply=await answer(input,init);if(url.includes('/lease/acquire')&&takes)await new Promise(resolve=>setTimeout(resolve,takes));if(route(url)==='save')docVersion=String((await reply.clone().json() as {version:string}).version);return reply}
+    vi.spyOn(HTMLElement.prototype,'focus')
+    view=render(page(true));await settle(()=>restoreButton()?.hasAttribute('disabled')===false)
+   })
+   afterEach(()=>{vi.mocked(HTMLElement.prototype.focus).mockRestore();bundle='b'.repeat(64)})
+   const leave=()=>{fireEvent.pointerDown(screen.getByRole('button',{name:'Budget'}));view.rerender(page(false))}
+   const comesBack=async()=>{view.rerender(page(true));await settle(()=>restoreButton()?.hasAttribute('disabled')===false);await advance(3_000);expect(restoreButton(),'offered again').toBeEnabled();expect(journal.discardRecovered).not.toHaveBeenCalled()}
+   it('still takes the keyboard and saves for a person who stays',async()=>{
+    fireEvent.click(restoreButton()!);await settle(()=>saves()>0)
+    expect(saves()).toBe(1);expect(focused()).toBeGreaterThan(0);expect(given).toBe(0)
+   })
+   it('gives up a Restore that waits for the end of editing',async()=>{
+    fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle(()=>hint()&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})))
+    server.leaseTakes=4_000;fireEvent.click(screen.getByRole('button',{name:/^(Stop editing|Done)$/}));await settle(()=>restoreButton()?.hasAttribute('disabled')===false,40)
+    expect(server.leaseTakes,'the answer is on its way').toBe(0)
+    const before={taken,saved:saves(),focused:focused(),unlocks:unlocks()}
+    fireEvent.click(restoreButton()!);await advance(250);leave()
+    await advance(6_000);await settle(()=>false,40)
+    expect({taken,saved:saves(),focused:focused(),unlocks:unlocks()}).toEqual(before)
+    await comesBack();expect({taken,saved:saves(),focused:focused(),unlocks:unlocks()}).toEqual(before)
+   })
+   it('ends a take-over whose answer comes after that, and gives the edit access back',async()=>{
+    takes=2_000;const opened=editors(),before=focused()
+    fireEvent.click(restoreButton()!);await advance(500);expect(taken).toBe(1);leave()
+    await advance(4_000);await settle(()=>false,40)
+    expect(editors(),'no second editor').toBe(opened);expect({given,saved:saves(),focused:focused()-before,unlocks:unlocks()}).toEqual({given:1,saved:0,focused:0,unlocks:0})
+    expect(screen.queryByRole('alert')).toBeNull();await comesBack();expect(taken).toBe(1);expect(saves()).toBe(0)
+   })
+   it('finishes one whose editor is open already without the keyboard, and stops editing at once',async()=>{
+    const opened=editors(),before=focused()
+    fireEvent.click(restoreButton()!);await settle(()=>editors()>opened);leave()
+    await settle(()=>given>0);await settle(()=>false,40)
+    expect(focused()).toBe(before);expect(given).toBe(1);expect(saves()).toBe(1)
+    view.rerender(page(true));await settle(()=>Boolean(screen.queryByRole('button',{name:'Edit'})))
+    expect(screen.getByRole('button',{name:'Edit'})).toBeEnabled();expect(focused()).toBe(before)
+   })
+   it('does not ask again by itself for the edit access of an earlier session',async()=>{
+    leaseNow=()=>({...vacant(),holder:{...holder,live:false},expires_at:new Date(Date.now()+5_000).toISOString()});await act(async()=>server.push('lease',leaseNow()))
+    const answer=actionNow;actionNow=url=>url.includes('/lease/acquire')?(taken++,json({error:'held'},409)):answer(url)
+    fireEvent.click(restoreButton()!);await settle(()=>taken>0);await advance(500);const asked=taken;leave()
+    await advance(20_000);expect(taken).toBe(asked);expect(saves()).toBe(0)
+   })
+   it('leaves the keyboard where the person went meanwhile, and restores all the same',async()=>{
+    takes=1_000;const before=focused()
+    fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle(()=>hint()&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})));const typed=focused();expect(typed).toBeGreaterThan(before)
+    server.leaseTakes=4_000;fireEvent.click(screen.getByRole('button',{name:/^(Stop editing|Done)$/}));await settle(()=>restoreButton()?.hasAttribute('disabled')===false,40)
+    const saved=saves();fireEvent.click(restoreButton()!);await advance(250);fireEvent.pointerDown(screen.getByRole('button',{name:'Budget'}))
+    await advance(6_000);await settle(()=>saves()>saved);expect(saves()).toBe(saved+1);expect(focused()).toBe(typed)
    })
   })
   it('is not offered to a person who may not edit any more',async()=>{
