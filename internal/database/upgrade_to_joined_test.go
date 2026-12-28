@@ -89,11 +89,16 @@ func TestUpgradeOfTheReleaseAndOfMain(t *testing.T) {
 						require.NoError(t, err)
 					}
 				}
-				if name == "main" {
-					require.Len(t, missing, 10)
+				// Both starting points must apply the same ordered set after main.
+				afterMain := missing
+				for len(afterMain) > 0 && afterMain[0] <= mainVersion {
+					afterMain = afterMain[1:]
 				}
+				require.Equal(t, []int{
+					20261225021448, 20261225102642, 20261227040000, 20261227124119, 20261227183937,
+					20261227193000, 20261227200000, 20261227210000, 20261228094048, 20261228222625,
+				}, afterMain)
 
-				require.Contains(t, missing, 20261228222625, "agent_memory_revision")
 				require.NoError(t, Migrate(t.Context(), db.DB, log))
 				for _, version := range missing {
 					require.Equal(t, 1, upgradeInt(t, db.DB, `SELECT count(*) FROM _migrations WHERE version=`+itoa(version)))
