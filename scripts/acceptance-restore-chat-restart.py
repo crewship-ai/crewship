@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -78,7 +79,18 @@ def seed_messages(db, data, chat, agent, owner):
             messages.append(row)
         require(db.execute("UPDATE chats SET message_count=2 WHERE id=? AND agent_id=? AND created_by=?",
                            (chat, agent, owner)).rowcount == 1, "wrong source chat")
-    return messages
+        identity = os.fstat(stream.fileno())
+    return messages, identity
+
+
+def verify_transcript(path, expected, identity=None):
+    require(path.resolve() == path and path.is_file(), "missing or unowned transcript")
+    with path.open("rb") as stream:
+        current = os.fstat(stream.fileno())
+        require(stat.S_ISREG(current.st_mode) and current.st_nlink == 1
+                and (identity is None or os.path.samestat(identity, current)), "unowned transcript")
+        rows = [json.loads(line) for line in stream]
+    require(rows == expected, "transcript messages differ")
 
 
 def restore_counts(stdout):
@@ -198,7 +210,9 @@ def exercise(binary, name, nonce):
     kept, lost = (cli("chat", "create", "reader")["id"] for _ in range(2))
     require(kept != lost, "one chat instead of two")
     with connect() as db:
-        messages = {chat: seed_messages(db, data, chat, agent, owner) for chat in (kept, lost)}
+        seeded = {chat: seed_messages(db, data, chat, agent, owner) for chat in (kept, lost)}
+    messages = {chat: rows for chat, (rows, _) in seeded.items()}
+    transcript = data / "output" / "conversations" / (lost + ".jsonl")
     for chat in (kept, lost):
         verify_messages(cli("chat", chat), messages[chat], chat, agent)
 
@@ -217,14 +231,23 @@ def exercise(binary, name, nonce):
             verify_bindings(db, ws, (kept,), agent)
             require(not db.execute("SELECT 1 FROM conversation_messages WHERE session_id=?", (lost,)).fetchall(),
                     "deleted chat kept its messages")
+        # DeleteChat keeps the JSONL. Move only our original file out of the
+        # server's data directory so a database-only restore cannot pass.
+        verify_transcript(transcript, messages[lost], seeded[lost][1])
+        parked = Path(tempfile.mkdtemp(dir=manifest.parent)) / transcript.name
+        transcript.rename(parked)
+        verify_transcript(parked, messages[lost], seeded[lost][1])
+        require(not os.path.lexists(transcript), "transcript still present before dry run")
         # The dry run lists the people, the restore confirms exactly these.
         people = cli("backup", "restore", str(bundle), "--dry-run", *flags)
         require([p["server_id"] for p in people["people_to_confirm"]] == [owner] and people["confirm_people"],
                 "unexpected people in the backup")
+        require(not os.path.lexists(transcript), "dry run recreated transcript")
         verify_restore(cli("backup", "restore", str(bundle), "--confirm-people", people["confirm_people"], *flags), ws)
 
     with connect() as db:
         verify_bindings(db, ws, (kept, lost), agent)
+    verify_transcript(transcript, messages[lost])
     subprocess.run([str(HELPER), "restart", name], check=True, timeout=720)
     after = json.loads(manifest.read_text())
     verify_restart(before, after)
@@ -236,6 +259,7 @@ def exercise(binary, name, nonce):
     fresh = login("restart-client")
     for chat in (lost, kept):
         verify_messages(fresh("chat", chat), messages[chat], chat, agent)
+        verify_transcript(transcript.with_name(chat + ".jsonl"), messages[chat])
     print(f"Verified encrypted restore of a deleted chat and fresh CLI login, PID {before['pid']} -> {after['pid']}, four messages")
 
 

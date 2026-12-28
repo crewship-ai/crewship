@@ -90,6 +90,8 @@ def provision(api, workspace, email=EMAIL):
         if status == 200 and isinstance(members, list) else None
     if not member:
         raise SystemExit(f"no membership row for {email} (HTTP {status})")
+    if member.get("role") != "MANAGER":
+        raise SystemExit("restricted fixture requires a MANAGER membership")
     return f"/api/v1/workspaces/{q}/members/{urllib.parse.quote(member['id'])}/access"
 
 

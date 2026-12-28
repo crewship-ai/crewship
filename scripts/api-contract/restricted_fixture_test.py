@@ -40,13 +40,13 @@ ADDED = {"user_id": "u1", "created_user": True,
          "setup_url": "http://elsewhere.invalid/reset-password?token=synthetic-setup-proof"}
 
 
-def provisioning_answers(mode="trusted", add=201, added=ADDED, setup=200):
+def provisioning_answers(mode="trusted", add=201, added=ADDED, setup=200, role="MANAGER"):
     access = f"/api/v1/workspaces/{WS}/members/m1/access"
     return {
         ("POST", f"/api/v1/workspaces/{WS}/members/provision?workspace_id={WS}"): (add, added),
         ("POST", "/api/v1/auth/reset"): (setup, {}),
         ("GET", f"/api/v1/admin/users?workspace_id={WS}"): (200, [{"id": "u1", "email": restricted_fixture.EMAIL}]),
-        ("GET", f"/api/v1/workspaces/{WS}/members"): (200, [{"id": "m1", "user_id": "u1"}]),
+        ("GET", f"/api/v1/workspaces/{WS}/members"): (200, [{"id": "m1", "user_id": "u1", "role": role}]),
         ("GET", access): (200, {"id": "m1", "revision": 3, "mode": mode, "rights": []}),
         ("PUT", access): (200, {"id": "m1", "revision": 4, "mode": "restricted", "rights": []}),
     }
@@ -78,6 +78,12 @@ class Provision(unittest.TestCase):
             restricted_fixture.provision(Stub(provisioning_answers(**answers)), WS)
         self.assertNotIn("synthetic-setup-proof", str(ctx.exception))
         return str(ctx.exception)
+
+    def test_wrong_role_is_fatal_even_for_existing_members(self):
+        for status in (201, 409):
+            for role in ("OWNER", "ADMIN", "MEMBER", None):
+                with self.subTest(status=status, role=role):
+                    self.assertIn("MANAGER", self.refused(add=status, role=role))
 
     def test_failing_to_add_is_fatal(self):
         self.refused(add=500, added={"error": "x"})

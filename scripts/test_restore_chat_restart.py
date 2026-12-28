@@ -43,6 +43,23 @@ class Offline(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "message mismatch: content"):
             self.simulate("original-content")
 
+    def test_database_only_restore_is_rejected_before_restart(self):
+        with self.assertRaisesRegex(RuntimeError, "missing or unowned transcript"):
+            self.simulate("database-only")
+
+    def test_checks_the_complete_restored_file_after_restart(self):
+        with self.assertRaisesRegex(RuntimeError, "transcript messages differ"):
+            self.simulate("lost-author")
+
+    def test_refuses_a_replaced_or_linked_transcript(self):
+        for fault in ("replaced-file", "linked-file", "symlink"):
+            with self.subTest(fault=fault), self.assertRaisesRegex(RuntimeError, "unowned transcript"):
+                self.simulate(fault)
+
+    def test_dry_run_must_leave_the_transcript_absent(self):
+        with self.assertRaisesRegex(RuntimeError, "dry run recreated transcript"):
+            self.simulate("dry-write")
+
     def test_teardown(self):
         for outcome in ("failed", "leftover", "ok"):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
@@ -139,7 +156,13 @@ class Offline(unittest.TestCase):
             def fake(args, **kw):
                 result = {}
                 if args[1] == "restart":
+                    self.assertNotEqual(fault, "database-only", "missing transcript reached restart")
                     self.assertNotEqual(fault, "before-agent", "invalid restore reached restart")
+                    if fault == "lost-author":
+                        lost = folder_of / "chat-2.jsonl"
+                        rows = [json.loads(line) for line in lost.read_text().splitlines()]
+                        rows[0].pop("author_user_id")
+                        lost.write_text("\n".join(map(json.dumps, rows)))
                     if fault == "original-content":
                         kept = folder_of / "chat-1.jsonl"
                         rows = [json.loads(line) for line in kept.read_text().splitlines()]
@@ -171,18 +194,27 @@ class Offline(unittest.TestCase):
                         saved.update({f: f.read_text() for f in folder_of.iterdir()})
                         result = dict(path=str(bundle), scope="workspace", encrypted=True)
                     elif "--dry-run" in args:
+                        lost = folder_of / "chat-2.jsonl"
+                        self.assertFalse(os.path.lexists(lost))
+                        if fault == "dry-write":
+                            lost.write_text(saved[lost])
                         people = {"other-person": ["x"], "nobody": []}.get(fault, ["u"])
                         result = dict(people_to_confirm=[{"server_id": p} for p in people], confirm_people="code")
                     else:
                         self.assertEqual(args[args.index("--confirm-people")+1], "code")
                         self.assertFalse({"--as-workspace", "--as-crew", "--replace"} & set(args))
+                        lost = folder_of / "chat-2.jsonl"
+                        self.assertFalse(os.path.lexists(lost))
                         with closing(sqlite3.connect(file)) as db, db:
                             db.execute("INSERT INTO workspaces VALUES('new','other')")
                             db.execute("INSERT INTO agents VALUES('other','x','w','Other','other','IDLE')")
                             db.execute("INSERT INTO chats SELECT 'chat-2','w',id,'u',2 FROM agents WHERE slug=?",
                                        ("other" if fault == "before-agent" else "reader",))
-                        lost = folder_of / "chat-2.jsonl"
-                        lost.write_text(saved[folder_of / "chat-1.jsonl" if fault == "source" else lost])
+                            db.executemany("INSERT INTO conversation_messages VALUES "
+                                           "(:id,:session_id,:agent_id,:role,:content,'',:ts)",
+                                           [json.loads(line) for line in saved[lost].splitlines()])
+                        if fault != "database-only":
+                            lost.write_text(saved[folder_of / "chat-1.jsonl" if fault == "source" else lost])
                         result = dict(result="partial" if fault=="partial" else "ok", report_id="r",
                                       rows_inserted=2, restored_workspace_id="new" if fault=="wrong-workspace" else "w")
                         if fault == "exit-partial":
@@ -200,7 +232,17 @@ class Offline(unittest.TestCase):
                     result = {"id": chat}
                 elif "delete" in args:
                     self.assertEqual(args[-2:], ["chat-2", "--yes"])
-                    (folder_of / "chat-2.jsonl").unlink()
+                    # Like DeleteChat, leave the original transcript in place.
+                    lost = folder_of / "chat-2.jsonl"
+                    other = folder / "other.jsonl"
+                    if fault == "linked-file":
+                        os.link(lost, other)
+                    if fault in ("replaced-file", "symlink"):
+                        lost.rename(other)
+                        if fault == "replaced-file":
+                            lost.write_text(saved[lost])
+                        else:
+                            lost.symlink_to(other)
                     with closing(sqlite3.connect(file)) as db, db:
                         if fault != "not-deleted":
                             db.execute("DELETE FROM chats WHERE id='chat-2'")
