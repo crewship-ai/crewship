@@ -21,7 +21,7 @@ const (
 )
 
 // sourceStopPoll is how often a continued run asks about its agent.
-var sourceStopPoll = 2 * time.Second
+const sourceStopPoll = 2 * time.Second
 
 // SetSourceStopped wires the question whether a person stopped an agent run.
 func (s *RunStore) SetSourceStopped(fn func(ctx context.Context, agentRunID string) (bool, error)) {

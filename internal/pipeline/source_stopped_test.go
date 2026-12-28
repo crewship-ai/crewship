@@ -197,9 +197,6 @@ func TestContinuedRunAsksAboutItsAgent(t *testing.T) {
 
 // A stop that comes after the restart reaches the continued routine too.
 func TestContinuedRunEndsWithItsAgent(t *testing.T) {
-	poll := sourceStopPoll
-	sourceStopPoll = 10 * time.Millisecond
-	defer func() { sourceStopPoll = poll }()
 	db := openFactoryTestDB(t)
 	defer db.Close()
 	runner := &blockedStep{started: make(chan struct{})}
