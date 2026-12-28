@@ -12,6 +12,7 @@ import { useSessionSafe } from "@/hooks/use-auth"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
 import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
 import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, stillLeaving, TYPING_PAUSED, whileInSight } from "@/components/features/pages/ask-editor-to-leave"
+import { DocumentArrived, DocumentPaused, useHandoverQuiet } from "@/components/features/pages/document-handover"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import { confirmLeaveUnsavedSheet, confirmShareUncalculated } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
@@ -147,6 +148,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
   }, [att.id, current?.pageId, remember])
   // The panel may become available only later (a wider window, the right to write came back). By then the workbook
   // has an editor here, maybe with unsaved work: it goes over only once that editor has finished (`onPanelReady`).
+  const quiet = useHandoverQuiet(true)
   const target = sheetPanelFor(panel, app, att.chatId, current?.pageId)
   const [here, setHere] = useState<string | null>(null)
   const openHere = Boolean(current?.pageId) && (!target || here === key)
@@ -171,8 +173,8 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
     else onHandedOver()
   }, [handTo, current?.pageId, key, unseen]) // eslint-disable-line react-hooks/exhaustive-deps -- once per file
 
-  if (!app) return <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} />
-  const fallback = (reason: string, onRetry?: () => void) => <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} notice={reason} onRetry={onRetry} expanded={expanded} onExpandedChange={onExpandedChange} />
+  if (!app) return <><DocumentArrived /><ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} /></>
+  const fallback = (reason: string, onRetry?: () => void) => <><DocumentArrived /><ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} notice={reason} onRetry={onRetry} expanded={expanded} onExpandedChange={onExpandedChange} /></>
   if (!app.opens) return fallback(chatCraftFallbackReason(app, att.filename))
   if (noEditor) return fallback(editorBrowserPreviewNotice(app.label))
   // Availability decides what a file opens in. It never takes away a document that is already open, with what is
@@ -189,7 +191,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, onHande
   if (handTo) return <div className="flex items-center gap-2 p-4">
     <Button type="button" variant="ghost" size="icon" aria-label="Close document" onClick={onClose} className="size-8 shrink-0 coarse:size-[44px]"><ArrowLeft className="size-4" aria-hidden /></Button>
     {behind?.key === key
-      ? <p role="status" data-testid="chat-attachment-opening" className="text-sm text-muted-foreground">{behind.ended ? NOT_OPENED : TYPING_PAUSED}</p>
+      ? <p role="status" aria-live={quiet && !behind.ended ? "off" : undefined} data-testid="chat-attachment-opening" className="text-sm text-muted-foreground">{behind.ended && <DocumentArrived />}{behind.ended ? NOT_OPENED : TYPING_PAUSED}</p>
       : <OpeningLabel label={app.label} className="text-sm text-muted-foreground" />}
   </div>
   return <ChatCraftDocument requestCloseRef={requestCloseRef} unseen={unseen} onReveal={onReveal} onStayed={onStayed} onLeaving={onLeaving} opensNext={opensNext} onCancelNext={onCancelNext} toSheet={toSheet} att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
@@ -204,6 +206,7 @@ export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose
   const { page, loading, notFound } = usePage(workspaceId, `@${pageId}`)
   const opening = loading && !notFound
   const showOpening = useLongWait(opening)
+  const quiet = useHandoverQuiet()
   const human = useSessionSafe().data?.user?.id
   const key = JSON.stringify([human, workspaceId, pageId])
   // An editor that has opened stays when the page is asked about again and refused, also by a sign-in that is only
@@ -218,7 +221,8 @@ export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose
     <header className="flex h-12 shrink-0 items-center border-b px-2">
       <Button type="button" variant="ghost" size="icon" aria-label="Close document" onClick={onClose} className="size-8 shrink-0 coarse:size-[44px]"><ArrowLeft className="size-4" aria-hidden /></Button>
     </header>
-    <p role="status" className={opening && !showOpening ? "sr-only" : "p-4 text-sm text-muted-foreground"}>{opening ? "Opening…" : "This document is not available."}</p>
+    {!opening && <DocumentArrived />}
+    <p role="status" aria-live={quiet && opening ? "off" : undefined} className={opening && !showOpening ? "sr-only" : "p-4 text-sm text-muted-foreground"}>{opening ? "Opening…" : "This document is not available."}</p>
   </div>
   return <ChatCraftDocument requestCloseRef={requestCloseRef} unseen={unseen} onReveal={onReveal} onStayed={onStayed} onLeaving={onLeaving} opensNext={opensNext} onCancelNext={onCancelNext} toSheet={toSheet} onOpened={() => setOpenedKey(key)} name={shown.name || shown.slug || app.label} called={shown.name || shown.slug || undefined} chatId={chatId} app={{ id: app.id, label: app.label }} workspaceId={workspaceId} agentId={agentId}
     pageId={pageId} onClose={onClose} expanded={expanded} onExpandedChange={onExpandedChange} navigate={href => window.location.assign(href)} />
@@ -247,6 +251,12 @@ function ChatCraftDocument({ att, name, called = att?.filename, onOpened, chatId
   const { covering } = cover
   const coverNotice = covering && (cover.waits !== undefined || cover.stuck)
   const readerShown = reading || covering
+  // The line over the panel says for both documents that the next one is opening.
+  const quiet = useHandoverQuiet()
+  /** No editor comes: what is shown in its place says why, or shows the document. */
+  const [withoutEditor, setWithoutEditor] = useState(false)
+  const paused = Boolean(status?.typingPaused) && !status?.offlineText
+  const arrived = pageId && (readerShown ? readVersion !== undefined : withoutEditor || status && (status.ready || !status.opening) && !paused)
   const editorOpen = Boolean(pageId && !readerShown && status?.ready)
   useEffect(() => { if (editorOpen) onOpened?.() }, [editorOpen]) // eslint-disable-line react-hooks/exhaustive-deps -- once it opens
   // A person who may edit sees what the agent does while reading too; a reader sees only the version. An open editor says it itself.
@@ -447,13 +457,14 @@ function ChatCraftDocument({ att, name, called = att?.filename, onOpened, chatId
   return <section aria-label={`${name} in ${app.label}`} data-testid="chat-attachment-craft" data-dirty={dirty ? "true" : "false"} data-holds-work={mayHoldWork(status) ? "true" : "false"} data-app={app.id} data-page={pageId ?? ""}
     data-view={reading ? "reading" : "editor"} data-version={readerShown ? readVersion ?? "" : status?.ready ? status.version ?? "" : ""} data-editing={status?.ready && status.editing ? "true" : "false"}
     className="flex min-h-0 flex-1 flex-col bg-background">
+    {arrived && <DocumentArrived />}{paused && <DocumentPaused />}
     <header className="flex h-12 shrink-0 items-center gap-1.5 border-b px-2">
       <Button type="button" variant="ghost" size="icon" aria-label={att ? "Back to files" : "Close document"} aria-busy={leaving} disabled={leaving && !opensNext} onClick={pressBack} className="size-8 shrink-0 coarse:size-[44px]">
         <ArrowLeft className="size-4" aria-hidden />
       </Button>
       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={name}>{name}</h2>
-      {leaving && opensNext && <span role="status" className="shrink-0 text-xs text-muted-foreground">Opening…</span>}
+      {leaving && opensNext && <span role="status" aria-live={quiet ? "off" : undefined} className="shrink-0 text-xs text-muted-foreground">Opening…</span>}
       <span data-testid="chat-attachment-app" className="shrink-0 rounded-full border px-2 py-0.5 text-xs text-muted-foreground max-md:hidden">{app.label}</span>
       {reading && pageId && <Button type="button" size="sm" variant="outline" onClick={() => { setReading(false); if (readVersion) cover.start() }} className="coarse:min-h-[44px]"><Pencil className="size-3.5" aria-hidden />Edit</Button>}
       {!att && pageId && <Button asChild size="sm" variant="ghost" className="coarse:min-h-[44px]"><a href={artifactsItemHref(workspaceId, pageId)}><ExternalLink className="size-3.5" aria-hidden />Open in Artifacts</a></Button>}
@@ -494,8 +505,8 @@ function ChatCraftDocument({ att, name, called = att?.filename, onOpened, chatId
       {/* Under the cover nothing of the editor is seen, so the keyboard and a screen reader don't reach it either. */}
       {!(pageId && reading) && <div inert={covering} aria-hidden={covering || undefined} data-testid="chat-attachment-editor" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
         {pageId
-          ? <ArtifactNativeEditor key={opening} workspaceId={workspaceId} pageId={pageId} fileName={att && isCraftFileApp(app.id) ? att.filename : undefined} fallback={null} onStatus={setStatus} leaveRef={leaveRef} onStayed={onStayed} onAsk={unconfirmed => askToLeave(unconfirmed, undefined, true)}
-              onAvailability={cover.onAvailability}
+          ? <ArtifactNativeEditor key={opening} workspaceId={workspaceId} pageId={pageId} fileName={att && isCraftFileApp(app.id) ? att.filename : undefined} fallback={null} openingText={!quiet} onStatus={setStatus} leaveRef={leaveRef} onStayed={onStayed} onAsk={unconfirmed => askToLeave(unconfirmed, undefined, true)}
+              onAvailability={(answer, wait) => { setWithoutEditor(answer !== "loading" && answer !== "enabled"); cover.onAvailability(answer, wait) }}
               onSaved={version => { if (version !== "1") setSavedHere(true); cover.onSaved(version); if (att) announceChatAttachments(chatId) }} />
           : <OpeningLabel label={app.label} className="p-4 text-sm text-muted-foreground" />}
       </div>}
@@ -511,5 +522,6 @@ function fileFormat(name: string): string | undefined {
 
 function OpeningLabel({ label, className }: { label: string; className: string }) {
   const visible = useLongWait(true)
-  return <p role="status" data-testid="chat-attachment-opening" className={visible ? className : "sr-only"}>Opening in {label}…</p>
+  const quiet = useHandoverQuiet()
+  return <p role="status" aria-live={quiet ? "off" : undefined} data-testid="chat-attachment-opening" className={visible ? className : "sr-only"}>Opening in {label}…</p>
 }

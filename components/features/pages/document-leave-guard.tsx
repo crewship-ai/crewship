@@ -5,9 +5,13 @@ import { confirmLeaveUnsavedSheet } from "@/components/features/chat/artifact-co
 import { DocumentCloser } from "@/hooks/use-navigation-guard"
 import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
 import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, useLeaving } from "./ask-editor-to-leave"
-import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave } from "./native-craft-editor-host"
+import { useInHandover } from "./document-handover"
+import { useTypingWhileLeaving } from "./lost-typing"
+import { LEFT_STAYS_MS, nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave } from "./native-craft-editor-host"
 
 export type LeaveRoutine = NativeLeave
+/** The surface of a document that fills a page. */
+const SURFACE = "[data-testid=native-editor]"
 type LeaveRef = MutableRefObject<LeaveRoutine | null>
 
 /**
@@ -62,7 +66,14 @@ export function DocumentLeaveGuard({ leaveRef, off = false, onStayed, onAsk, chi
         return leaves
       } }
   }, [routine]))
-  useUnsavedNavigationGuard((guarded || leaving) && !off, "", saveOrAsk, { closer: leaveRef && closer })
+  // Beside a chat the panel tells of it.
+  const typing = useTypingWhileLeaving(!useInHandover() && !off, SURFACE, LEFT_STAYS_MS)
+  const leave = useCallback(async () => {
+    const answered = typing()
+    let leaves = false
+    try { return leaves = await saveOrAsk() } finally { answered(leaves) }
+  }, [saveOrAsk, typing])
+  useUnsavedNavigationGuard((guarded || leaving) && !off, "", leave, { closer: leaveRef && closer })
   return <>{children({ leaveRef: routine, onStatus })}</>
 }
 

@@ -12,7 +12,7 @@ import {DocumentOnScreen} from '@/components/features/chat/artifact-context/open
 import {navigationAllowed} from '@/hooks/use-navigation-guard'
 import {WORDCRAFT_KEYBOARD_BUILDS} from '@/lib/wordcraft-keyboard-builds'
 import {DocumentLeaveGuard} from '../document-leave-guard'
-import {NativeCraftEditorHost,type NativeCraftHostStatus,type NativeLeaveOutcome} from '../native-craft-editor-host'
+import {LEFT_STAYS_MS,NativeCraftEditorHost,type NativeCraftHostStatus,type NativeLeaveOutcome} from '../native-craft-editor-host'
 
 type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn(),confirmLeave:vi.fn()}))
@@ -284,6 +284,80 @@ describe('after a reload, in View only',()=>{
     await advance(4_000);await settle(()=>false,40)
     expect(editors(),'no second editor').toBe(opened);expect({given,saved:saves(),focused:focused()-before,unlocks:unlocks()}).toEqual({given:1,saved:0,focused:0,unlocks:0})
     expect(screen.queryByRole('alert')).toBeNull();await comesBack();expect(taken).toBe(1);expect(saves()).toBe(0)
+   })
+   // The view that opens after Stop editing is there for a moment before the next document is. Clicked into, it would take
+   // the keys and tell nobody.
+   describe('while the document opens to view after Stop editing',()=>{
+    let before:Element|null,seen:string[]
+    const view2=()=>[...document.querySelectorAll('iframe')].find(at=>at!==before&&at.style.opacity!=='0')
+    const locked=()=>view2()?.hasAttribute('inert')
+    /** Every 10 ms, so that no moment of it is passed over. */
+    const until=async(done:()=>boolean,ms=6_000)=>{for(let at=0;at<ms&&!done();at+=10){await advance(10);const now=view2();if(now)seen.push(now.hasAttribute('inert')?'locked':'open')}}
+    beforeEach(async()=>{
+     fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle(()=>hint()&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})))
+     before=frame();seen=[]
+     server.leaseTakes=4_000;fireEvent.click(screen.getByRole('button',{name:/^(Stop editing|Done)$/}));await settle(()=>restoreButton()?.hasAttribute('disabled')===false,40)
+     expect(server.leaseTakes,'the answer is on its way').toBe(0);expect(view2()).toBeUndefined()
+    })
+    it.each(['on its own','with a Restore that waits'] as const)('%s, it is locked for a person who leaves',async how=>{
+     if(how==='with a Restore that waits'){fireEvent.click(restoreButton()!);await advance(250)}
+     let outcome:NativeLeaveOutcome|undefined;void leaveRef.current!().then(answer=>{outcome=answer})
+     await until(()=>outcome!==undefined);await advance(10);seen.push(locked()?'locked':'open')
+     expect(outcome).toEqual({state:'left'});expect(new Set(seen)).toEqual(new Set(['locked']))
+     // The page did not go after all.
+     await advance(LEFT_STAYS_MS+100);expect(view2()).toBeDefined();expect(locked()).toBe(false)
+    })
+    it('is unlocked at once for a person who stays',async()=>{
+     const staying=new AbortController();let outcome:NativeLeaveOutcome|undefined;void leaveRef.current!(undefined,staying.signal).then(answer=>{outcome=answer})
+     await until(()=>locked()===true);expect(outcome).toBeUndefined();expect(locked()).toBe(true)
+     staying.abort();await until(()=>outcome!==undefined,300)
+     expect(outcome).toEqual({state:'unsaved',reason:'save-unconfirmed'});await advance(10);expect(locked()).toBe(false)
+    })
+    // One of the two orders has the one who stays answered last.
+    it.each([0,1])('stays locked for one of two who ask at once when the other one stays (%i)',async stays=>{
+     const staying=new AbortController();const answers:string[]=[]
+     for(const who of [0,1]){void leaveRef.current!(undefined,who===stays?staying.signal:undefined).then(answer=>answers.push(answer.state));await advance(50)}
+     await until(()=>locked()===true);staying.abort();await until(()=>answers.length===2,300)
+     expect([...answers].sort()).toEqual(['left','unsaved']);expect(locked()).toBe(true)
+     await advance(LEFT_STAYS_MS+100);expect(locked()).toBe(false)
+    })
+    // The third one asks after the first of two was answered, while the other one still waits.
+    it.each((['left','unsaved'] as const).flatMap(first=>(['left','unsaved'] as const).flatMap(second=>(['left','unsaved'] as const).map(third=>[first,second,third] as const))))('decides for all who ask when a third one asks between two answers (%s, %s, then %s)',async(first,second,third)=>{
+     const answers:(string|undefined)[]=[],stay=[0,1,2].map(()=>new AbortController()),answered=()=>answers.filter(Boolean).length
+     const ask=(who:number)=>void leaveRef.current!(undefined,stay[who].signal).then(answer=>{answers[who]=answer.state})
+     ask(0);await advance(50);ask(1)
+     if(first==='unsaved')stay[0].abort()
+     // Which of the two is answered first depends on the moment each one asked.
+     await until(()=>answered()>0);expect(answered(),'the other one still waits').toBe(1)
+     const one=answers[0]?0:1,other=1-one
+     if(third==='unsaved')stay[2].abort()
+     ask(2);if(second==='unsaved')stay[other].abort()
+     await until(()=>answered()===3);expect([answers[one],answers[other],answers[2]]).toEqual([first,second,third])
+     await until(()=>view2()!==undefined);await until(()=>false,100)
+     if([first,second,third].every(answer=>answer==='unsaved')){expect(locked()).toBe(false);return}
+     expect(new Set(seen)).toEqual(new Set(['locked']))
+     await advance(LEFT_STAYS_MS+100);expect(locked()).toBe(false)
+    })
+    it('is unlocked at once for a person who was let go, asks again and stays',async()=>{
+     const answers:string[]=[];void leaveRef.current!().then(answer=>answers.push(answer.state))
+     await until(()=>answers.length===1);expect(locked()).toBe(true)
+     const staying=new AbortController();staying.abort()
+     void leaveRef.current!(undefined,staying.signal).then(answer=>answers.push(answer.state));await until(()=>answers.length===2,300)
+     expect(answers).toEqual(['left','unsaved']);await advance(10);expect(locked()).toBe(false)
+    })
+    it('stays locked for its full time after the last of two who may leave one after the other',async()=>{
+     const answers:string[]=[],ask=()=>void leaveRef.current!().then(answer=>answers.push(answer.state))
+     ask();await until(()=>answers.length===1);expect(locked()).toBe(true)
+     await advance(LEFT_STAYS_MS-100);expect(locked()).toBe(true)
+     ask();await until(()=>answers.length===2,50);expect(answers).toEqual(['left','left'])
+     // Past the end of the first one's time.
+     await advance(LEFT_STAYS_MS-100);expect(locked()).toBe(true)
+     await advance(200);expect(locked()).toBe(false)
+    })
+    it('is open from the first moment when nobody leaves',async()=>{
+     await until(()=>view2()!==undefined);await until(()=>false,300)
+     expect(new Set(seen)).toEqual(new Set(['open']))
+    })
    })
    // A Word document stays on top until it has answered whether it may be left: that waits for what is under way.
    it.each(['waits for the end of editing','is under way'] as const)('is left at once when asked to while a Restore %s',async when=>{
