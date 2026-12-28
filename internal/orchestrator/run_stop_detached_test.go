@@ -24,16 +24,14 @@ func TestStopEndsDetachedProcessesOfTheRunOnly(t *testing.T) {
 			runID := NewRunID()
 			loc := RunLocation{ContainerID: "test", AgentSlug: "eva", RunID: runID}
 			home, dir := agentHomeDir(loc.AgentSlug, runID), t.TempDir()
-			sleep, err := exec.LookPath("sleep")
-			if err != nil {
+			// The kernel takes the name from the file. A copied program would not do:
+			// where one program has many names, it goes by its name too. This waits
+			// for a pipe nobody writes to, so it has no child of its own.
+			tmux, pipe := filepath.Join(dir, "tmux: server"), filepath.Join(dir, "pipe")
+			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			raw, err := os.ReadFile(sleep)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tmux := filepath.Join(dir, "tmux: server") // the kernel takes the name from the file
-			if err := os.WriteFile(tmux, raw, 0o700); err != nil {
+			if err := os.WriteFile(tmux, []byte("#!/bin/sh\nread -r never < '"+pipe+"'\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			// detach starts name in a session of its own whose parent is gone.
@@ -77,6 +75,8 @@ func TestStopEndsDetachedProcessesOfTheRunOnly(t *testing.T) {
 			// The same HOME, but older than the CLI: a time of its own proves nothing.
 			sh(detach("earlier.pid", otherHome, "sleep"))
 			pid("earlier.pid")
+			sh(detach("older-tmux.pid", "env HOME="+home, tmux))
+			pid("older-tmux.pid")
 			time.Sleep(30 * time.Millisecond)
 			agent := "trap '" + `echo "$0" >/dev/null; ` + strings.ReplaceAll(detach("during.pid", "", "sleep"), "'", `'\''`) + "; exit 143' TERM; " +
 				detach("before.pid", "", "sleep") + "; " +
@@ -97,11 +97,11 @@ func TestStopEndsDetachedProcessesOfTheRunOnly(t *testing.T) {
 			if asked {
 				o.stopRequests.request(runID)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			for {
 				stopped, err := o.StopRunAt(ctx, loc)
-				if stopped {
+				if stopped && ctx.Err() == nil {
 					break
 				}
 				if ctx.Err() != nil {
@@ -109,7 +109,7 @@ func TestStopEndsDetachedProcessesOfTheRunOnly(t *testing.T) {
 				}
 				time.Sleep(100 * time.Millisecond)
 			}
-			for _, name := range []string{"earlier.pid", "concurrent.pid", "unmarked.pid", "ownhome.pid", "tmux.pid", "intmux.pid"} {
+			for _, name := range []string{"earlier.pid", "older-tmux.pid", "concurrent.pid", "unmarked.pid", "ownhome.pid", "tmux.pid", "intmux.pid"} {
 				if !lives(pid(name)) {
 					t.Errorf("the stop ended %s", name)
 				}

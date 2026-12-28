@@ -87,9 +87,11 @@ func TestStopAnswerNeedsTheTableAndTheKernel(t *testing.T) {
 		{"the record is broken", others, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "NEXT"},
 		{"gone", others, "echo 'No such process' >&2; return 1", "DIRECT ABSENT", "NEXT"},
 		{"alive", others + agent, "return 0", "ROOT DIRECT PRESENT", "ROOT PRESENT"},
-		{"missed by the table", others, "return 0", "DIRECT UNKNOWN", "NEXT"},
-		{"the group cannot be asked for", others, "echo 'Permission denied' >&2; return 1", "DIRECT UNKNOWN", "NEXT"},
-		{"the table hides process 1", agent, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "NEXT"},
+		{"missed by the table", others, "return 0", "DIRECT UNKNOWN", "UNKNOWN"},
+		{"the group cannot be asked for", others, "echo 'Permission denied' >&2; return 1", "DIRECT UNKNOWN", "UNKNOWN"},
+		{"the table hides process 1", agent, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "UNKNOWN"},
+		{"awk fails silently", others, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "UNKNOWN"},
+		{"the image has no awk", others, "echo 'No such process' >&2; return 1", "DIRECT UNKNOWN", "NEXT"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pidFile := pidFile
@@ -102,6 +104,12 @@ func TestStopAnswerNeedsTheTableAndTheKernel(t *testing.T) {
 					probe = runPaneStopProbe(pidFile, "/home/run", noStopSignal, nil)
 				}
 				script := "kill() { " + tc.group + "; }\ncat() { printf '%s' '" + tc.table + "'; echo \"$$ (sh) S 0 $$" + strings.Repeat(" 0", 16) + " 500 0 0\"; }\n" + probe + "echo NEXT"
+				if tc.name == "awk fails silently" {
+					script = "awk() { return 2; }\n" + script
+				}
+				if tc.name == "the image has no awk" {
+					script = "command() { return 1; }\nawk() { return 127; }\n" + script
+				}
 				out, err := exec.Command("sh", "-c", script).CombinedOutput()
 				if err != nil {
 					t.Fatalf("%v %s", err, out)

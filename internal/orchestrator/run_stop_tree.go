@@ -43,14 +43,19 @@ import (
 // its leader's number already belongs to somebody else. The last lines, "+pid:start",
 // are strangers started since the CLI, or without a person's stop since the stop
 // began: possible escapes, see crewship_look. The stop's own helpers are not.
+// With kin each says after a slash whose child it is: "0" of somebody who was
+// there before, "pid:start" of another stranger, "-" of nobody that is left.
 //
 // The program chooses its name, so the fields are counted after it, and a line
 // feed in the name continues on the next line; a name has 15 characters at most.
+// CUT comes first when the table may lack a process, see readProcessTable.
 // A line that still makes no sense could hide a living process. A table
 // without this very shell, or without process 1, hides processes and proves
 // nothing.
 const runTreeAwk = `function same(p, t) { return (p in live) ? start[p] == t : 0 }
+function kinOf(q) { if (q == 1 || !(q in live)) return "-"; return (name[q] == "tmux: server" || start[q] + 0 < since + 0) ? "0" : q ":" start[q] }
 function helper(p, n) { while (p != self && (p in parent) && ++n < 1000) p = parent[p]; return p == self }
+carry == "" && $0 == "CUT" { cut_off = 1; next }
 { s = carry $0; pid = s; sub(/ .*/, "", pid); r = s; cut = sub(/^.*\) /, "", r); n = split(r, f, " ")
  if (s !~ /^[0-9]+ \(/) { broken = 1; next }
  if (!cut || n < 20 || f[1] !~ /^[A-Za-z]$/) { carry = s "\n"; next }
@@ -58,6 +63,7 @@ function helper(p, n) { while (p != self && (p in parent) && ++n < 1000) p = par
  carry = ""
  if (f[1] != "Z" && f[1] != "X") { live[pid] = 1; name[pid] = substr(s, length(pid) + 3, length(s) - length(pid) - length(r) - 4); parent[pid] = f[2]; pgrp[pid] = f[3]; sess[pid] = f[4]; start[pid] = f[20] } }
 END { if (broken || carry != "" || !(self in live) || !(1 in live)) { print "UNREADABLE"; exit }
+ if (cut_off) print "CUT"
  if (!(root in live) || start[root] == stamp) for (p in live) if (pgrp[p] == root) mine[p] = 1
  n = split(root ":" stamp " s" root ":" stamp " " want, w, " ")
  for (i = 1; i <= n; i++) {
@@ -70,7 +76,7 @@ END { if (broken || carry != "" || !(self in live) || !(1 in live)) { print "UNR
  } while (more)
  for (p in mine) print p ":" start[p] ":" (pgrp[p] == root ? "group" : "below")
  for (q in ours) print "s" q ":" ((q in live) ? start[q] : 0)
- if (since != "") for (p in live) if (!(p in mine) && name[p] != "tmux: server" && start[p] + 0 >= since + 0 && !helper(p, 0)) print "+" p ":" start[p] }`
+ if (since != "") for (p in live) if (!(p in mine) && name[p] != "tmux: server" && start[p] + 0 >= since + 0 && !helper(p, 0)) print "+" p ":" start[p] (kin ? "/" kinOf(parent[p]) : "") }`
 
 var (
 	runTreeLine = regexp.MustCompile(`(?m)^TREE ([s@]?[1-9][0-9]*(?::[0-9]+)?)$`)
@@ -96,15 +102,25 @@ const noStopSignal = ""
 //
 // A process can start between two reads of the table. So the kernel is asked
 // for the group as well, in one step, and ABSENT needs both.
+//
+// A command that keeps handing over to a child must not slip through either.
+// readProcessTable misses no process that was there when it ended. A stranger
+// whose environment is empty at the moment, as during exec, is asked again. One
+// that is gone before it could be judged may have left a child: unless its
+// parent is known to be somebody else, the table is read again, and without a
+// certain answer in the end the stop is not confirmed.
 func runTreeStopProbe(pidFile, home, sig string, known []string) string {
 	return runTreeProbe(pidFile, home, sig, known, "echo DIRECT; echo \"$crewship_state\"")
 }
 
 // runPaneStopProbe is runTreeStopProbe for a terminal pane. The pane's end does
-// not prove the end of its session: anything but PRESENT is left to the
-// terminal server's own evidence, which the caller asks for next.
+// not prove the end of its session: the terminal server's own evidence, which
+// the caller asks for next, is needed too. It knows nothing of what left the
+// session, so it does not stand in for a table that was read without a certain
+// answer, or for a living group. It is all there is without a valid record, or
+// in an image without awk: there a command that left the session goes unseen.
 func runPaneStopProbe(pidFile, home, sig string, known []string) string {
-	return runTreeProbe(pidFile, home, sig, known, `if [ "$crewship_state" = PRESENT ]; then echo PRESENT; else echo next >&3; fi`)
+	return runTreeProbe(pidFile, home, sig, known, `if [ "$crewship_state" = PRESENT ]; then echo PRESENT; elif [ "$crewship_state" = UNKNOWN ] && [ -n "$crewship_looks" ]; then echo UNKNOWN; else echo next >&3; fi`)
 }
 
 func runTreeProbe(pidFile, home, sig string, known []string, answer string) string {
@@ -125,7 +141,7 @@ while [ $crewship_round -lt 20 ]; do
   if crewship_error=$(LC_ALL=C; export LC_ALL; kill -STOP "${crewship_p%%:*}" 2>&1); then crewship_frozen="$crewship_frozen $crewship_p"; crewship_hit=1
   else case "$crewship_error" in *ermission\ denied*|*ot\ permitted*) break 2;; esac; fi
  done
- [ -n "$crewship_hit$crewship_more" ] || break
+ [ -n "$crewship_hit$crewship_more$crewship_unsure" ] || break
  crewship_look || return
 done
 for crewship_p in $crewship_living; do ` + skip + `if crewship_error=$(LC_ALL=C; export LC_ALL; kill -` + sig + ` "${crewship_p%%:*}" 2>&1); then
@@ -149,8 +165,8 @@ crewship_look || return
 		}
 	}
 	return "if [ -f '" + pidFile + "' ]; then\n" +
-		`crewship_known='` + strings.Join(ids, " ") + `'; crewship_since='` + since + `'; crewship_living=''; crewship_frozen=''; crewship_more=''; crewship_judged=''
-crewship_learn() { case " $crewship_known " in *" $1 "*) ;; *) crewship_known="$crewship_known $1";; esac; }
+		`crewship_known='` + strings.Join(ids, " ") + `'; crewship_since='` + since + `'; crewship_living=''; crewship_frozen=''; crewship_more=''; crewship_unsure=''; crewship_judged=''
+` + readProcessTable("/proc") + `crewship_learn() { case " $crewship_known " in *" $1 "*) ;; *) crewship_known="$crewship_known $1";; esac; }
 crewship_thaw() { for crewship_p in $crewship_frozen; do kill -CONT "${crewship_p%%:*}" 2>/dev/null; done; crewship_frozen=''; }
 crewship_guard() {
  trap '' HUP INT TERM PIPE
@@ -159,38 +175,89 @@ crewship_guard() {
  crewship_thaw
  return $crewship_end
 }
+crewship_there() {
+ IFS= read -r crewship_q 2>/dev/null < "/proc/${1%%:*}/stat" || return 1
+ crewship_id=$1; set -- ${crewship_q##*) }
+ case "$1" in Z|X) return 1;; esac
+ [ "${20}" = "${crewship_id#*:}" ]
+}
+crewship_judge() {
+ for crewship_p in $(` + judgeEnvironments("$crewship_ask", "HOME="+home) + `); do case "$crewship_p" in
+  *=own) crewship_p=${crewship_p%=*}; crewship_learn "$crewship_p"; crewship_living="$crewship_living $crewship_p:below"; crewship_more=1;;
+  *=empty) crewship_empty="$crewship_empty ${crewship_p%=*}";;
+  *=closed) if crewship_there "${crewship_p%=*}"; then crewship_judged="$crewship_judged ${crewship_p%=*}"; else crewship_gone="$crewship_gone ${crewship_p%=*}"; fi;;
+  *) crewship_judged="$crewship_judged ${crewship_p%=*}";;
+ esac; done
+}
 crewship_look() {
- crewship_all=$(cat /proc/[0-9]*/stat 2>/dev/null | awk -v self="$$" -v root="$crewship_root" -v stamp="$crewship_stamp" -v want="$crewship_known" -v since="$crewship_since" '` + runTreeAwk + `')
- crewship_living=''; crewship_more=''; crewship_new=''
+ crewship_all=$(crewship_table 2>/dev/null | awk -v kin=1 -v self="$$" -v root="$crewship_root" -v stamp="$crewship_stamp" -v want="$crewship_known" -v since="$crewship_since" '` + runTreeAwk + `') || return 1
+ crewship_living=''; crewship_more=''; crewship_unsure=''; crewship_ask=''; crewship_kin=''; crewship_empty=''; crewship_gone=''
  case "$crewship_all" in UNREADABLE*) return 1;; esac
  for crewship_p in $crewship_all; do case "$crewship_p" in
+  CUT) crewship_unsure=1;;
   s*) crewship_learn "$crewship_p";;
-  +*) case " $crewship_judged " in *" ${crewship_p#+} "*) ;; *) crewship_new="$crewship_new ${crewship_p#+}";; esac;;
+  +*) crewship_p=${crewship_p#+}
+   case " $crewship_judged " in *" ${crewship_p%/*} "*) ;; *) crewship_ask="$crewship_ask ${crewship_p%/*}"; crewship_kin="$crewship_kin $crewship_p";; esac;;
   *) crewship_learn "${crewship_p%:*}"; crewship_living="$crewship_living $crewship_p";;
  esac; done
- [ -n "$crewship_new" ] || return 0
- crewship_judged="$crewship_judged$crewship_new"
- for crewship_p in $(` + ProcessesWithEnv("$crewship_new", "HOME="+home) + `); do
-  crewship_learn "$crewship_p"; crewship_living="$crewship_living $crewship_p:below"; crewship_more=1
+ [ -n "$crewship_ask" ] || return 0
+ crewship_judge
+ crewship_n=0
+ while [ -n "$crewship_empty" ] && [ $crewship_n -lt 10 ]; do
+  crewship_n=$((crewship_n+1)); sleep 0.02
+  crewship_ask=''; crewship_again=$crewship_empty; crewship_empty=''
+  for crewship_p in $crewship_again; do
+   crewship_q=''; IFS= read -r crewship_q 2>/dev/null < "/proc/${crewship_p%%:*}/environ" || :
+   if [ -n "$crewship_q" ]; then crewship_ask="$crewship_ask $crewship_p"
+   elif crewship_there "$crewship_p"; then crewship_empty="$crewship_empty $crewship_p"
+   else crewship_gone="$crewship_gone $crewship_p"; fi
+  done
+  [ -z "$crewship_ask" ] || crewship_judge
+ done
+ crewship_judged="$crewship_judged$crewship_empty" # it was started without any
+ for crewship_p in $crewship_kin; do
+  case " $crewship_gone " in *" ${crewship_p%/*} "*) ;; *)
+   # Every one asked about has a verdict, unless the reading was cut short.
+   case " $crewship_judged $crewship_known " in *" ${crewship_p%/*} "*) ;; *) crewship_unsure=1;; esac
+   continue;;
+  esac
+  case "${crewship_p#*/}" in
+  0) ;;
+  -) crewship_unsure=1;;
+  *) case " $crewship_judged " in *" ${crewship_p#*/} "*) ;; *) crewship_unsure=1;; esac;;
+  esac
  done
 }
 crewship_tree() {
 read -r crewship_root crewship_stamp < '` + pidFile + `' || return
 case "$crewship_root:$crewship_stamp" in *[!0-9:]*|:*|*:) return;; esac
 [ "$crewship_root" -gt 1 ] 2>/dev/null || return
+! command -v awk >/dev/null 2>&1 || crewship_looks=1
 ` + sinceStart + `[ -n "$crewship_since" ] || crewship_since=$(sed 's/^.*) //' "/proc/$$/stat" 2>/dev/null | awk '{print $20}')
 crewship_look || return
-` + send + `for crewship_p in 1 2; do [ -n "$crewship_living" ] || crewship_look || return; done
+` + send + `crewship_round=0
+while [ -z "$crewship_living" ] && [ $crewship_round -lt 20 ]; do
+ [ $crewship_round -lt 2 ] || [ -n "$crewship_unsure" ] || break
+ crewship_look || return
+ crewship_round=$((crewship_round+1))
+done
 for crewship_p in $crewship_living; do [ "${crewship_p%:*}" != "$crewship_root:$crewship_stamp" ] || echo ROOT; done
 if [ -n "$crewship_living" ]; then crewship_state=PRESENT; return; fi
-crewship_error=$(LC_ALL=C; export LC_ALL; kill -0 "-$crewship_root" 2>&1) && return
+[ -z "$crewship_unsure" ] || return
+if crewship_error=$(LC_ALL=C; export LC_ALL; kill -0 "-$crewship_root" 2>&1); then
+ # A leader started at another time has the number for a group of its own.
+ crewship_q=''; IFS= read -r crewship_q 2>/dev/null < "/proc/$crewship_root/stat" || return
+ set -- ${crewship_q##*) }
+ [ $# -ge 20 ] && [ "${20}" != "$crewship_stamp" ] && crewship_state=ABSENT
+ return
+fi
 case "$crewship_error" in *o\ such\ process*) crewship_state=ABSENT;; esac
 }
 { {
 exec 3>&1 1>&4 4>&-
 trap crewship_thaw EXIT
 trap 'crewship_thaw; exit 1' HUP INT TERM PIPE
-crewship_state=UNKNOWN
+crewship_state=UNKNOWN; crewship_looks=''
 crewship_tree
 crewship_thaw
 for crewship_p in $crewship_known; do echo "TREE $crewship_p"; done

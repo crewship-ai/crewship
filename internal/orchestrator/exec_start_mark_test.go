@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -13,18 +14,18 @@ import (
 // fullDisk refuses the writes of a run's record once it is told to.
 type fullDisk struct {
 	*bbolt.Provider
-	set, update bool
+	set, update atomic.Bool // a stop writes from its own goroutine
 }
 
 func (s *fullDisk) Set(ctx context.Context, bucket, key string, value []byte) error {
-	if bucket == "agent_runs" && s.set {
+	if bucket == "agent_runs" && s.set.Load() {
 		return errors.New("disk full")
 	}
 	return s.Provider.Set(ctx, bucket, key, value)
 }
 
 func (s *fullDisk) Update(ctx context.Context, bucket, key string, fn func([]byte) ([]byte, error)) error {
-	if bucket == "agent_runs" && s.update {
+	if bucket == "agent_runs" && s.update.Load() {
 		return errors.New("disk full")
 	}
 	return s.Provider.Update(ctx, bucket, key, fn)
@@ -46,7 +47,8 @@ func TestStartIsRecordedBeforeItIsAskedFor(t *testing.T) {
 		{name: "there is no record and none can be written", noRecord: true, fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			state := &fullDisk{Provider: openRunState(t, t.TempDir()+"/state.db"), set: tc.noRecord}
+			state := &fullDisk{Provider: openRunState(t, t.TempDir()+"/state.db")}
+			state.set.Store(tc.noRecord)
 			chat, stop := ws.NewRunStop(t.Context())
 			defer stop.End()
 			c := covNewRunContainer(covRunOpts{stream: "{}\n", tmuxStopOut: "ABSENT", tmuxAliveOut: "ABSENT"})
@@ -64,14 +66,14 @@ func TestStartIsRecordedBeforeItIsAskedFor(t *testing.T) {
 						t.Error(err)
 					}
 				}
-				state.update = tc.fails
+				state.update.Store(tc.fails)
 				err := cfg.BeforeStart("agent-exec")
-				state.update = false
+				state.update.Store(false)
 				if err != nil {
 					return nil, errors.Join(provider.ErrExecNotStarted, err)
 				}
 				if tc.during {
-					state.set = false
+					state.set.Store(false)
 					if err := stop.Request(); err != nil {
 						t.Error(err)
 					}

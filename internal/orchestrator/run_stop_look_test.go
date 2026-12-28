@@ -156,3 +156,108 @@ func TestSecondConfirmationWaitsForTheLook(t *testing.T) {
 		t.Error("the second confirmation is clean")
 	}
 }
+
+// A detached command changes while the stop reads: it hands over to a child, or
+// is just being replaced by exec. Its CLI had number 899990 and is gone. Nobody
+// may call such a run ended, and a neighbour that does the same is no reason to
+// doubt it, unless it leaves orphans all the time: they could be the run's.
+func TestStopDoesNotMissACommandThatChangesWhileItIsRead(t *testing.T) {
+	const run = "run_left_1"
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	if err := os.WriteFile(pidFile, []byte("899990 400\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		own, other     = "eva/" + run, "bob/run_other"
+		listed, judged = `*/1/stat) hop;;`, `"$root/$n/environ") hop;;`
+		always         = 1000
+	)
+	for _, tc := range []struct {
+		name, when, home string
+		last             int // number the kernel gave out, 0: it does not tell
+		hops, parent     int
+		want             string
+	}{
+		{"after the list of processes was made", listed, own, 800, always, 1, "PRESENT"},
+		{"after the list, once, and the numbers start again", listed, own, 30000, 1, 1, "PRESENT"},
+		{"after the list, once, and nobody tells the numbers", listed, own, 0, 1, 1, "PRESENT"},
+		{"after each list, and nobody tells the numbers", listed, own, 0, always, 1, "UNKNOWN"},
+		// Every new scan must see a gap beyond the catch-up limit.
+		{"after the list, and too many numbers are gone", `*/1/stat) hop; echo "0 0 0 1/9 $((800+(m-800)*9000))" > "$root/loadavg";;`, own, 800, always, 1, "UNKNOWN"},
+		{"before its environment is read", judged, own, 800, always, 1, "UNKNOWN"},
+		{"while exec replaces it", `"$root/$n/environ") [ -e "$root/full" ] || { mv "$root/$n/environ" "$root/full"; : > "$root/$n/environ"; "$cat" "$1"; "$cat" "$root/full" > "$root/$n/environ"; exit 0; };;`, own, 800, always, 1, "PRESENT"},
+		{"a neighbour's command", judged, other, 800, always, 700, "ABSENT"},
+		{"a neighbour's orphans without end", judged, other, 800, always, 1, "UNKNOWN"},
+		{"a neighbour's orphans for a while", judged, other, 800, 5, 1, "ABSENT"},
+		{"nobody tells the numbers and nothing changes", `never) ;;`, other, 0, 0, 1, "ABSENT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			look := func(script func(root string) string) string {
+				root, bin := t.TempDir(), t.TempDir()
+				writeLookProc(t, root, 1, lookProc{env: "PATH=/bin\x00", start: 10})
+				writeLookProc(t, root, 700, lookProc{env: "HOME=/crew/runs/bob/run_other\x00", ppid: 1, start: 20})
+				writeLookProc(t, root, 800, lookProc{env: "HOME=" + containerRunHomeRoot + "/" + tc.home + "\x00", ppid: tc.parent})
+				files := map[string]string{"now": "800\n"}
+				if tc.last != 0 {
+					files["loadavg"] = fmt.Sprintf("0 0 0 1/9 %d\n", tc.last)
+				}
+				for name, text := range files {
+					if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// The list is in the arguments already when this runs.
+				hook := "#!/bin/sh\nroot='" + root + "'; cat='" + cat + "'; read -r n < \"$root/now\"\n" + `hop() {
+ m=$((n+1)); [ "$n" -lt ` + fmt.Sprint(800+tc.hops) + ` ] || return
+ mkdir "$root/$m"; mv "$root/$n/environ" "$root/$m/environ"
+ sed "s/^$n /$m /" "$root/$n/stat" > "$root/$m/stat"; "$cat" "$root/$n/status" > "$root/$m/status"
+ rm "$root/$n/stat" "$root/$n/status"; rmdir "$root/$n"
+ [ ! -e "$root/loadavg" ] || echo "0 0 0 1/9 $m" > "$root/loadavg"; echo "$m" > "$root/now"
+}
+case "$1" in ` + tc.when + ` esac
+exec "$cat" "$@"
+`
+				if err := os.WriteFile(filepath.Join(bin, "cat"), []byte(hook), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				self := `mkdir "` + root + `/$$"; echo "$$ (sh) S 1 $$ $$` + strings.Repeat(" 0", 15) + ` 950 0 0" > "` + root + `/$$/stat"; `
+				c := exec.Command("/bin/sh", "-c", self+script(root))
+				c.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH")}
+				began := time.Now()
+				out, err := c.CombinedOutput()
+				if err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+				if took := time.Since(began); took > 20*time.Second {
+					t.Errorf("one look took %s", took)
+				}
+				answer := strings.Fields(string(out))
+				if len(answer) == 0 {
+					t.Fatal("no answer")
+				}
+				return answer[len(answer)-1]
+			}
+			for kind, probe := range map[string]func(string, string, string, []string) string{"direct": runTreeStopProbe, "pane": runPaneStopProbe} {
+				want := tc.want
+				if kind == "pane" && want == "ABSENT" {
+					want = "NEXT" // the terminal server is asked too
+				}
+				got := look(func(root string) string {
+					return strings.ReplaceAll(probe(pidFile, agentHomeDir("eva", run), noStopSignal, []string{sinceRunStart}), "/proc/", root+"/") + "echo NEXT"
+				})
+				if got != want {
+					t.Errorf("%s: the answer is %q, want %s", kind, got, want)
+				}
+			}
+			if tc.home == own {
+				if got := look(func(root string) string { return "crewship_since=400\n" + LeftProcessProbe(run, root) }); got == "NOTHING" {
+					t.Error("the look for what is left found nothing")
+				}
+			}
+		})
+	}
+}

@@ -130,7 +130,8 @@ const ScriptControlEnv = "CREWSHIP_SCRIPT_CONTROL"
 // environment of the run that happened to start it and serves the others too:
 // "server"; a session's first process is a "pane". Without since, what started
 // with the container itself is left out.
-const leftTableAwk = `{ s = $0; pid = s; sub(/ .*/, "", pid); r = s
+const leftTableAwk = `$0 == "CUT" { print; next }
+{ s = $0; pid = s; sub(/ .*/, "", pid); r = s
  if (s !~ /^[0-9]+ \(/ || !sub(/^.*\) /, "", r) || split(r, f, " ") < 20) { broken = 1; next }
  name[pid] = substr(s, length(pid) + 3, length(s) - length(pid) - length(r) - 4)
  state[pid] = f[1]; parent[pid] = f[2]; sess[pid] = f[4]; start[pid] = f[20] }
@@ -155,6 +156,50 @@ END { done() }`
 // that a copy of another environment in it does not read as variables.
 func readEnvironments(list, procRoot string) string {
 	return `for crewship_e in ` + list + `; do printf '\000=%s\000' "$crewship_e"; cat "` + procRoot + `/${crewship_e%%:*}/environ" 2>/dev/null || printf '!\000'; done | tr '\n\000' '\r\n'`
+}
+
+// readProcessTable defines crewship_table, which prints the stat of every process.
+// A list of numbers is old when it is read: a process can start a child after the
+// list was made and end before its own turn, and neither is seen. So what got a
+// number meanwhile is read as well, until nobody did: the kernel hands numbers
+// out in order and tells the last one. A process is then seen alive, or it was
+// gone, and any child it had started has a number that is read after it. Only
+// the shell itself reads those, as each program would take a number of its own.
+// When the numbers start again, or cannot be followed, the list has to be the
+// same before and after it was read. Without either the last line is CUT: a
+// process may be missing.
+func readProcessTable(procRoot string) string {
+	return `crewship_table() {
+ crewship_last=''; read -r crewship_q crewship_q crewship_q crewship_q crewship_last < "` + procRoot + `/loadavg" || :
+ case "$crewship_last" in ''|*[!0-9]*) ;; *)
+  cat ` + procRoot + `/[0-9]*/stat
+  crewship_n=0
+  while crewship_next=''; read -r crewship_q crewship_q crewship_q crewship_q crewship_next < "` + procRoot + `/loadavg"; do
+   case "$crewship_next" in "$crewship_last") return 0;; ''|*[!0-9]*) break;; esac
+   [ "$crewship_next" -gt "$crewship_last" ] && [ $((crewship_n+crewship_next-crewship_last)) -lt 4000 ] || break
+   crewship_n=$((crewship_n+crewship_next-crewship_last))
+   while [ "$crewship_last" -lt "$crewship_next" ]; do
+    crewship_last=$((crewship_last+1))
+    while IFS= read -r crewship_q || [ -n "$crewship_q" ]; do printf '%s\n' "$crewship_q"; done < "` + procRoot + `/$crewship_last/stat"
+   done
+  done;;
+ esac
+ for crewship_n in 1 2 3; do
+  set -- ` + procRoot + `/[0-9]*/stat
+  crewship_q="$*"; cat "$@"; set -- ` + procRoot + `/[0-9]*/stat
+  [ "$crewship_q" != "$*" ] || return 0
+ done
+ echo CUT
+}
+`
+}
+
+// judgeEnvironments prints each process of the word list with "=own" when it has
+// exactly this variable and no session of the shared terminal server, "=closed"
+// when its environment cannot be read, "=empty", or "=other".
+func judgeEnvironments(list, variable string) string {
+	return readEnvironments(list, "/proc") + ` | awk -v want="` + list + ` " -v own="` + variable + `" 'function done() { if (p != "") print p "=" (a && !b ? "own" : n == 0 ? "empty" : n == 1 && c ? "closed" : "other"); n = c = 0 }
+$0 != "" && substr($0, 1, 1) != "=" { n++ } $0 == "!" { c = 1 } $0 == own { a = 1 } index($0, "TMUX=") == 1 { b = 1 }` + environmentAwk + `'`
 }
 
 // ProcessesWithEnv is a shell command that prints those processes of the word
@@ -210,13 +255,16 @@ crewship_works() {
  esac
  return 1
 }
-crewship_seen=''; crewship_busy=''
-if [ "$crewship_left" = NOTHING ]; then crewship_uid=$(id -u) || crewship_left=UNKNOWN
-for crewship_round in 1 2 3; do
- crewship_table=$(cat ` + procRoot + `/[0-9]*/stat 2>/dev/null | awk -v self="$$" -v real=` + real + ` -v since="$crewship_since" '` + leftTableAwk + `') || crewship_left=UNKNOWN
+crewship_seen=''; crewship_busy=''; crewship_gone=''
+` + readProcessTable(procRoot) + `if [ "$crewship_left" = NOTHING ]; then crewship_uid=$(id -u) || crewship_left=UNKNOWN
+for crewship_round in 1 2 3 4 5 6; do
+ [ "$crewship_round" -le 3 ] || [ -n "$crewship_gone" ] || break
+ crewship_gone=''
+ crewship_young=$(crewship_table 2>/dev/null | awk -v self="$$" -v real=` + real + ` -v since="$crewship_since" '` + leftTableAwk + `') || crewship_left=UNKNOWN
  crewship_new=''
- for crewship_p in $crewship_table; do case "$crewship_p" in
+ for crewship_p in $crewship_young; do case "$crewship_p" in
   UNREADABLE) crewship_left=UNKNOWN;;
+  CUT) crewship_gone=1;;
   *:server) ;;
   *) case " $crewship_seen " in *" $crewship_p "*) ;; *) crewship_new="$crewship_new $crewship_p";; esac;;
  esac; done
@@ -234,9 +282,12 @@ for crewship_round in 1 2 3; do
   esac
   [ "$crewship_left" = NOTHING ] && [ "${crewship_p##*:}" != exec ] || continue
   crewship_dir="` + procRoot + `/${crewship_p%%:*}"
+  # Gone before anybody could judge it: a child it left is in the next table.
+  [ -r "$crewship_dir/status" ] || { crewship_gone=1; continue; }
   grep -q "^Uid:[[:space:]]*$crewship_uid[[:space:]]" "$crewship_dir/status" 2>/dev/null || continue
-  grep -q '^State:[[:space:]]*[ZX]' "$crewship_dir/status" 2>/dev/null || crewship_left=UNKNOWN
+  if grep -q '^State:[[:space:]]*[ZX]' "$crewship_dir/status" 2>/dev/null; then crewship_gone=1; else crewship_left=UNKNOWN; fi
  done
 done; fi
+[ "$crewship_left" != NOTHING ] || [ -z "$crewship_gone" ] || crewship_left=UNKNOWN
 echo "$crewship_left"`
 }

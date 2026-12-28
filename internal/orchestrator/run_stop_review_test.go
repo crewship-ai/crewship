@@ -269,7 +269,8 @@ func TestKilledGuardProvesNothing(t *testing.T) {
 		if code != "$crewship_end" && script == probe {
 			t.Fatal("the guard's answer is not where this test looks")
 		}
-		out, err := exec.Command("sh", "-c", script+"echo NEXT").CombinedOutput()
+		gone := "kill() { echo 'No such process' >&2; return 1; }\ncat() { echo '1 (init) S 0 1 1" + strings.Repeat(" 0", 15) + " 10 0 0'; echo \"$$ (sh) S 0 $$ $$" + strings.Repeat(" 0", 15) + " 500 0 0\"; }\n"
+		out, err := exec.Command("sh", "-c", gone+script+"echo NEXT").CombinedOutput()
 		if err != nil || strings.Contains(string(out), "NEXT") != wantNext {
 			t.Errorf("guard %s: %q %v", code, out, err)
 		}

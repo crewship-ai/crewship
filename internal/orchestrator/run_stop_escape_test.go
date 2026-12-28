@@ -7,7 +7,9 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -16,8 +18,21 @@ import (
 // once: by the time a stop signals what it has read, the reader's process is
 // gone and its child belongs to process 1. No such child may outlive the stop.
 func TestStopCatchesACommandThatKeepsDetaching(t *testing.T) {
-	for _, detach := range []string{"setsid ", ""} {
-		t.Run("with "+detach+"child", func(t *testing.T) {
+	for _, tc := range []struct{ name, detach string }{{"with setsid child", "setsid "}, {"with child", ""}, {"beside busy neighbours", "setsid "}} {
+		t.Run(tc.name, func(t *testing.T) {
+			detach := tc.detach
+			if tc.name == "beside busy neighbours" {
+				// Another agent at work starts processes all the time.
+				for range 3 {
+					busy := exec.Command("sh", "-c", "while :; do env true; done")
+					busy.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + agentHomeDir("bob", NewRunID())}
+					busy.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+					if err := busy.Start(); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = syscall.Kill(-busy.Process.Pid, syscall.SIGKILL); _ = busy.Wait() })
+				}
+			}
 			state := newMemState()
 			o := New(stopProcessContainer{}, state, slog.Default())
 			runID := NewRunID()
@@ -45,11 +60,11 @@ func TestStopCatchesACommandThatKeepsDetaching(t *testing.T) {
 			if len(marked()) < 2 {
 				t.Fatal("the fixture does not run")
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			for {
 				stopped, err := o.StopRunAt(ctx, loc)
-				if stopped {
+				if stopped && ctx.Err() == nil {
 					break
 				}
 				if ctx.Err() != nil {

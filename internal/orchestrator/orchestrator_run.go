@@ -1332,6 +1332,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		location := RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil}
 		if o.explicitStopCaused(ctx, req.RunID) {
 			o.recordStopRequest(req.RunID, ChatStopOrigin)
+			// The note of the request itself may still be on its way. Without it
+			// the stop would neither end nor look for what the run detached.
+			o.stopRequests.request(req.RunID)
 		}
 		stopped, stoppedExit, stopErr := o.confirmLegacyRunStop(cleanCtx, location, result.ExecID)
 		var endedByRuntime bool
