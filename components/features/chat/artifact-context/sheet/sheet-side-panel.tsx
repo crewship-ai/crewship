@@ -1,4 +1,5 @@
 "use client"
+import { keyboardAwaited } from "@/components/ui/confirm-host"
 import { SheetIcon } from "./sheet-icon"
 import { useCallback, useContext, useEffect, useRef, useState, type MutableRefObject } from "react"
 import { Maximize2, Minimize2, Share2, X } from "lucide-react"
@@ -233,7 +234,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   useEffect(() => {
     if (hidden) return
     const active = document.activeElement
-    if (!active || active === document.body || (opener && active === opener)) headingRef.current?.focus()
+    // Nobody has the keyboard: a document that just got the screen back may be about to take it itself.
+    if (!active || active === document.body ? !keyboardAwaited() : active === opener) headingRef.current?.focus()
   }, [hidden]) // eslint-disable-line react-hooks/exhaustive-deps -- each time it is shown
   // A chat file is called what it was uploaded as, as Files and the editor inside call it.
   // A chat file: Files hears of every save at once (the server's hint follows). The last saved version and the

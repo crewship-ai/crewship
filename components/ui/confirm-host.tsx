@@ -113,7 +113,7 @@ const dropIfNobody = () => { if (hosts === 0) dropAll() }
 
 /** Who gives the keyboard to something else after a question, and what had it before. It holds until the next question:
  * this one may still be fading out when the waiting ends. */
-let claim: { from?: HTMLElement } | null = null
+let claim: { from?: HTMLElement; waiting: boolean } | null = null
 /** The element the last question gave the keyboard back to. */
 let returned: HTMLElement | null = null
 
@@ -123,15 +123,19 @@ let returned: HTMLElement | null = null
  * `release(true)` gives it back when nothing else has it.
  */
 export function claimKeyboard(): (giveBack?: boolean) => void {
-  const own: { from?: HTMLElement } = {}
+  const own: { from?: HTMLElement; waiting: boolean } = { waiting: true }
   claim = own
   // The question may have gone already.
   if (returned && document.activeElement === returned) { own.from = returned; returned.blur() }
   returned = null
   return (giveBack = false) => {
+    own.waiting = false
     if (giveBack && own.from?.isConnected && nobodyHasKeyboard()) own.from.focus({ preventScroll: true })
   }
 }
+
+/** Something waits to take the keyboard: the page does not rest it on a heading of its own meanwhile. */
+export const keyboardAwaited = () => claim?.waiting === true
 
 const nobodyHasKeyboard = () => !document.activeElement || document.activeElement === document.body
 

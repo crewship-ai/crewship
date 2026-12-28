@@ -92,6 +92,7 @@ export interface CraftHostState {
 /** The editor's offline sentences (offlineFor in native-craft-editor-host), short enough for the header; the popover says the rest. */
 const OFFLINE_STATUS: Record<string, FrameStatus> = {
   "Offline · not saved yet": { key: "offline", label: "Offline · not saved yet", detail: "Your last changes are not saved anywhere yet. Keep this tab open.", warn: true },
+  "Offline · a copy is in this browser. Recent changes may be missing.": { key: "offline", label: "Offline · recent changes not kept yet", detail: "A copy is in this browser. Recent changes may be missing. Keep this tab open.", warn: true },
   "Offline · your changes are kept in this browser": { key: "offline", label: "Offline · kept in this browser", detail: "Your changes are kept in this browser, not on the server yet." },
   "Offline. Typing is paused.": { key: "offline", label: "Offline. Typing is paused.", detail: "Nothing you type now gets into the document.", warn: true },
   "Offline. Typing is paused. Your earlier changes are kept in this browser.": { key: "offline", label: "Offline. Typing is paused.", detail: "Nothing you type now gets into the document. Your earlier changes are kept in this browser.", warn: true },

@@ -256,6 +256,7 @@ describe("craftFrameStatus", () => {
   const base: CraftHostState = { ready: true, dirty: false, canEdit: true, editing: true, holder: null, holderIsMe: true, openProposals: 0, recoveredDrafts: 0 }
   it.each<[string, Partial<CraftHostState>, string | null]>([
     ["nothing before the editor opens", { ready: false }, null],
+    ["offline with only an older copy in this browser", { ready: true, dirty: true, offlineText: "Offline · a copy is in this browser. Recent changes may be missing." }, "offline"],
     ["offline before a kept draft, also once the session ended", { ready: false, recoveredDrafts: 1, offlineText: "Offline · your changes are kept in this browser" }, "offline"],
     ["typing paused by a lost connection, with work kept", { ready: false, dirty: true, offlineText: "Offline. Typing is paused. Your earlier changes are kept in this browser." }, "offline"],
     ["the way back after it", { ready: false, dirty: true, offlineText: "Reconnecting…" }, "refreshing"],

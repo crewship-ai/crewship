@@ -1004,19 +1004,38 @@ describe('going on in Word right after Keep editing',()=>{
 })
 
 describe('a Word document while the network is away and right after it is back',()=>{
- it('does not flicker between not saved and kept while somebody goes on typing',async()=>{
+ const NOT_YET='Offline · not saved yet',OLDER='Offline · a copy is in this browser. Recent changes may be missing.',KEPT='Offline · your changes are kept in this browser'
+ const said=()=>[NOT_YET,OLDER,KEPT].filter(text=>barText().includes(text)).join('+')
+ /** The connection is gone and the first change is confirmed in this browser. */
+ const withFirstCopy=async()=>{
   await edit();online=false;server.reachable=false;act(()=>{window.dispatchEvent(new Event('offline'))})
-  const seen:string[]=[],look=()=>{const text=/Offline · (not saved yet|your changes are kept)/.exec(barText())?.[1];if(text&&seen.at(-1)!==text)seen.push(text)}
-  for(let i=0;i<40;i++){if(i%4===0)act(()=>options.at(-1)!.onChanged('r'+i,'doc'));await advance(200);await new Promise(resolve=>realTimeout(resolve,2));look()}
-  // Not kept before the first copy, and then kept throughout.
-  expect(seen).toEqual(['not saved yet','your changes are kept'])
+  act(()=>options.at(-1)!.onChanged('r1','doc'));expect(said()).toBe(NOT_YET)
+  await settle(()=>said()===KEPT,200);expect(said()).toBe(KEPT)
+ }
+ it('calls the changes kept only while the newest one is confirmed in this browser',async()=>{
+  await withFirstCopy()
+  let wrote!:()=>void
+  journal.persist.mockImplementationOnce(()=>new Promise<void>(resolve=>{wrote=resolve}))
+  const before=journal.persist.mock.calls.length
+  act(()=>options.at(-1)!.onChanged('r2','doc'));expect(said()).toBe(OLDER)
+  await settle(()=>journal.persist.mock.calls.length>before,200);expect(journal.persist.mock.calls.length).toBe(before+1)
+  await advance(1_000);expect(said()).toBe(OLDER)
+  await act(async()=>{wrote()})
+  await settle(()=>said()===KEPT,400);expect(said()).toBe(KEPT)
  })
- it('says not saved yet when a copy does not come for longer',async()=>{
-  await edit();online=false;server.reachable=false;act(()=>{window.dispatchEvent(new Event('offline'))})
-  act(()=>options.at(-1)!.onChanged('r1','doc'));await settle(()=>barText().includes('your changes are kept'),200);expect(barText()).toContain('your changes are kept')
-  journal.persist.mockImplementation(()=>new Promise(()=>{}))
-  act(()=>options.at(-1)!.onChanged('r2','doc'));await advance(1_000);expect(barText()).toContain('your changes are kept')
-  await advance(3_000);expect(barText()).toContain('Offline · not saved yet')
+ it('warns at once when the newest change could not be kept',async()=>{
+  await withFirstCopy()
+  journal.persist.mockImplementation(async()=>{throw new Error('storage')})
+  act(()=>options.at(-1)!.onChanged('r2','doc'));expect(said()).toBe(OLDER)
+  await settle(()=>said()!==OLDER,100)
+  expect(said()).toBe(NOT_YET);expect(screen.getByText("This browser can't keep your changes. Keep this page open.")).toBeInTheDocument()
+ })
+ it('does not flicker while somebody goes on typing',async()=>{
+  await withFirstCopy()
+  const seen:string[]=[],look=()=>{if(seen.at(-1)!==said())seen.push(said())}
+  for(let i=2;i<42;i++){if(i%4===2)act(()=>options.at(-1)!.onChanged('r'+i,'doc'));look();await advance(200);await new Promise(resolve=>realTimeout(resolve,2));look()}
+  expect(seen).toEqual([OLDER])
+  await settle(()=>said()===KEPT,400);expect(said()).toBe(KEPT)
  })
  it.each([100,1_200,5_000])('takes the editing back by itself when the network returns %s ms after the lock',async after=>{
   // The lease outlives the wait for the lost connection, which then is what locks the document.

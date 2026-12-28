@@ -10,6 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Activity, Brain, Folder, LayoutGrid, X, type LucideIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { keyboardAwaited } from "@/components/ui/confirm-host"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useUserPreference } from "@/hooks/use-user-preference"
 import { cn } from "@/lib/utils"
@@ -175,7 +176,8 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
     const first = requestAnimationFrame(() => {
       second = requestAnimationFrame(() => {
         const active = document.activeElement
-        if (opener instanceof HTMLElement && opener.isConnected && (!active || active === document.body || panel?.contains(active))) opener.focus({ preventScroll: true })
+        // A document under it, or the one that took its place, may be about to take the keyboard itself.
+        if (!keyboardAwaited() && opener instanceof HTMLElement && opener.isConnected && (!active || active === document.body || panel?.contains(active))) opener.focus({ preventScroll: true })
         restore()
       })
     })

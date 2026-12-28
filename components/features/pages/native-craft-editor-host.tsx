@@ -351,8 +351,8 @@ function lockSentence(lock:InputLock):string{
 }
 /** Between two steps of the way back nothing is under way for a moment: the lock is over only after this long. */
 const LOCK_SETTLES_MS=300
-/** While somebody types, the copy in this browser is behind for a moment again and again: the words about it stay as
- * they were for this long. */
+/** While somebody types, the copy in this browser is behind for a moment again and again: the words that say so stay
+ * for this long. Only those: "kept" is never said longer than it is true. */
 const KEPT_HOLDS_MS=3_000
 function useStays(on:boolean,ms:number):boolean{
  const [stays,setStays]=React.useState(on)
@@ -360,9 +360,9 @@ function useStays(on:boolean,ms:number):boolean{
  return on||stays
 }
 /** D12: what a lost network means for the unsaved changes; "kept in this browser" only once the draft journal holds every edit. */
-function offlineFor(offline:'kept'|'clean'|undefined,networkDown:boolean,editing:boolean,retired:boolean,dirty:boolean,localKept:boolean,uncertain:boolean,drafts:boolean):string|undefined{
+function offlineFor(offline:'kept'|'clean'|undefined,networkDown:boolean,editing:boolean,retired:boolean,dirty:boolean,copy:'all'|'older'|'none',uncertain:boolean,drafts:boolean):string|undefined{
  if(!offline&&!(networkDown&&(editing||retired)))return undefined
- return dirty&&!localKept?'Offline · not saved yet':offline==='kept'||dirty||uncertain||drafts?'Offline · your changes are kept in this browser':'Offline · reconnecting when the network is back'
+ return dirty&&copy==='none'?'Offline · not saved yet':dirty&&copy==='older'?'Offline · a copy is in this browser. Recent changes may be missing.':offline==='kept'||dirty||uncertain||drafts?'Offline · your changes are kept in this browser':'Offline · reconnecting when the network is back'
 }
 /**
  * The way to leave the editor. It calls `kept` once nothing in the editor can be lost any more (the server confirmed
@@ -690,9 +690,13 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const agentConflicts=realtimeSheet?recoveries.filter(row=>row.overlap).length:0
  // Only in the open editor until the server confirms it.
  const onlyHere=copyRefused!==undefined&&dirty
- // Only a copy confirmed while the connection is away: before the first one, nothing of these changes is kept.
- const keptLately=useStays(localKept&&dirty&&Boolean(offline||networkDown),KEPT_HOLDS_MS)&&copyRefused===undefined
- const offlineText=accessLost?undefined:inputLock&&(offline||networkDown||inputLock.silent)?lockSentence(inputLock):offlineFor(offline,networkDown,ownsEditor,connectionRetired,dirty,localKept||keptLately,uncertain,readVerified&&!offerWithdrawn&&recoveries.length>0)
+ // An older copy of these changes, confirmed while the connection is away: online, a save may have taken it away again.
+ const [copied,setCopied]=React.useState(false)
+ const away=Boolean(offline||networkDown)
+ React.useEffect(()=>{if(!dirty||!away)setCopied(false);else if(localKept)setCopied(true)},[dirty,away,localKept])
+ const copyBehind=useStays(copied&&!localKept,KEPT_HOLDS_MS)&&copied
+ const keptCopy=localKept&&!copyBehind?'all':copied&&copyRefused===undefined?'older':'none'
+ const offlineText=accessLost?undefined:inputLock&&(offline||networkDown||inputLock.silent)?lockSentence(inputLock):offlineFor(offline,networkDown,ownsEditor,connectionRetired,dirty,keptCopy,uncertain,readVerified&&!offerWithdrawn&&recoveries.length>0)
  // The sentence comes when no save goes out either; before each save it would only come and go.
  const notKept=onlyHere&&ownsEditor&&(copyRefused==='failed'||offlineText!==undefined||uncertain||saveTrace?.phase==='draft')?copyRefused:undefined
  const noCopyText=onlyHere&&ownsEditor&&!notKept?NO_COPY:''
