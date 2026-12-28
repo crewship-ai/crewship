@@ -21,6 +21,7 @@ const access = vi.hoisted(()=>({restricted:false, user: "user-1"}))
 const held = vi.hoisted(() => ({ sends: [] as { id: string; sessionId: string; content: string; onScreen: boolean }[] }))
 const sendMessage = vi.fn()
 const run = { active: false, dirty: false, enqueue: vi.fn(() => true) }
+const editor = { first: { ready: true, version: "1" } as unknown, report: (_: unknown) => {} }
 const resubscribeSession = vi.fn()
 const socket = vi.hoisted(() => ({ outcome: "connected" as "connected" | "error" | "never", delayMs: 30 }))
 
@@ -53,7 +54,7 @@ vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "w
 vi.mock("../artifact-context/sheet/sheet-side-panel", () => ({
   SheetSidePanel: ({ pageId, dirtyRef, onStatus }: { pageId: string; dirtyRef: { current: boolean }; onStatus: (value: unknown) => void }) => {
     dirtyRef.current = run.dirty
-    React.useEffect(() => { onStatus({ ready: true, version: "1" }) }, []) // eslint-disable-line react-hooks/exhaustive-deps -- one report per editor mount
+    React.useEffect(() => { editor.report = onStatus; if (editor.first) onStatus(editor.first) }, []) // eslint-disable-line react-hooks/exhaustive-deps -- one report per editor mount
     return <div data-testid="opened-sheet">{pageId}</div>
   },
 }))
@@ -132,6 +133,7 @@ async function typeAndSend(text: string) {
 describe("ChatPanel — the first send of a draft (#2898)", () => {
   beforeEach(() => {
     run.active = run.dirty = false
+    editor.first = { ready: true, version: "1" }
     access.user = "user-1"
     access.restricted=false
     vi.clearAllMocks()
@@ -231,6 +233,84 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
       fireEvent.keyDown(input, { key: "Enter" })
       await waitFor(() => expect(run.enqueue).toHaveBeenCalledOnce())
       expect(run.enqueue).toHaveBeenCalledWith(expect.stringContaining(name))
+    })
+
+    // The owner's case: the editor beside the chat never opened and the next message waited for it without an end.
+    describe("a Sheet that does not open", () => {
+      const waiting = (first: unknown) => async () => {
+        editor.first = first
+        await attach(false, undefined, "v5")
+        open()
+        await screen.findByTestId("opened-sheet")
+        await act(async () => { await new Promise(r => setTimeout(r, 1200)) })
+        const input = screen.getByRole<HTMLTextAreaElement>("textbox")
+        fireEvent.change(input, { target: { value: "Sum the third column" } })
+        fireEvent.keyDown(input, { key: "Enter" })
+        await waitFor(() => expect(toastInfo).toHaveBeenCalledWith(expect.stringContaining("Opening the Sheet"), expect.anything()))
+        return input
+      }
+      const choice = () => toastError.mock.calls.find(c => String(c[0]).includes("did not open"))?.[1] as { action: { label: string; onClick(): void }; cancel: { label: string; onClick(): void } } | undefined
+
+      it("ends the wait when the editor says it failed, and sends without the Sheet only when asked", async () => {
+        const input = await waiting({ ready: false, opening: true })()
+        expect(choice()).toBeUndefined()
+        act(() => editor.report({ ready: false }))
+        await waitFor(() => expect(choice()).toBeDefined())
+        expect(sendMessage).not.toHaveBeenCalled()
+        expect(input).toHaveValue("Sum the third column")
+        expect(choice()!.cancel.label).toBe("Reload page")
+        expect(choice()!.action.label).toBe("Send without the Sheet")
+        act(() => choice()!.action.onClick())
+        await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
+        const sent = JSON.stringify(sendMessage.mock.calls[0])
+        expect(sent).toContain("Sum the third column")
+        expect(sent).toContain("notes.txt")
+        expect(sent).not.toContain("pg_9")
+        expect(sent).not.toContain(name)
+        await waitFor(() => expect(input).toHaveValue(""))
+      })
+
+      it("ends the wait after 20 seconds when the editor says nothing, and keeps the message", async () => {
+        const input = await waiting(null)()
+        const now = Date.now(), clock = vi.spyOn(Date, "now")
+        try {
+          clock.mockReturnValue(now + 15_000)
+          await act(async () => { await new Promise(r => setTimeout(r, 300)) })
+          expect(choice()).toBeUndefined()
+          clock.mockReturnValue(now + 21_000)
+          await waitFor(() => expect(choice()).toBeDefined())
+        } finally { clock.mockRestore() }
+        expect(sendMessage).not.toHaveBeenCalled()
+        expect(input).toHaveValue("Sum the third column")
+      })
+
+      it("keeps the message when the Sheet opens after the choice was offered", async () => {
+        const input = await waiting({ ready: false })()
+        await waitFor(() => expect(choice()).toBeDefined())
+        dismiss.mockClear()
+        act(() => editor.report({ ready: true, version: "1" }))
+        await waitFor(() => expect(dismiss).toHaveBeenCalledWith("sheet-send-choice"))
+        await act(async () => { await new Promise(r => setTimeout(r, 400)) })
+        expect(sendMessage).not.toHaveBeenCalled()
+        expect(input).toHaveValue("Sum the third column")
+      })
+
+      it("waits for a large workbook as long as its editor says it is opening, and sends once with the Sheet", async () => {
+        await waiting({ ready: false, opening: "noted" })()
+        const now = Date.now(), clock = vi.spyOn(Date, "now")
+        try {
+          clock.mockReturnValue(now + 90_000)
+          await act(async () => { await new Promise(r => setTimeout(r, 400)) })
+        } finally { clock.mockRestore() }
+        expect(choice()).toBeUndefined()
+        expect(sendMessage).not.toHaveBeenCalled()
+        act(() => editor.report({ ready: true, version: "1" }))
+        await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
+        await act(async () => { await new Promise(r => setTimeout(r, 400)) })
+        expect(sendMessage).toHaveBeenCalledOnce()
+        expect(JSON.stringify(sendMessage.mock.calls[0])).toContain("pg_9")
+        expect(choice()).toBeUndefined()
+      })
     })
 
     it("keeps every character typed without a gap while V5 is running next to an open Sheet", async () => {

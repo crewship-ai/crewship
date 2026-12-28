@@ -75,6 +75,11 @@ func (s *Server) captureRecoveredRunResult(ctx context.Context, key string, run 
 	return updated
 }
 
+// closedAttemptSQL finds an attempt with an outcome, for example one a person
+// marked as failed, that left no result. The dispatcher publishes only results,
+// so such an outcome never ends the run in the history.
+const closedAttemptSQL = `EXISTS (SELECT 1 FROM work_attempts WHERE run_id=? AND run_status<>'' AND run_result_json IS NULL)`
+
 func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.RunState) bool {
 	if run.Output != nil {
 		// Capture may have completed while the controller was absent. Its
@@ -89,12 +94,17 @@ func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.Ru
 	// is the exception: only the server process that started it can deliver
 	// its answer, so once that process is gone the turn can only be closed.
 	// Its settlement still waits for the exact absence probe below (#4820).
-	// So does the end of a run that a person had stopped.
-	var workOwned, hostChat bool
+	// So does the end of a run that a person had stopped, and that of an attempt
+	// which is closed already: nobody else is going to end that run.
+	var workOwned, hostChat, closed bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts WHERE run_id=?),
- EXISTS (SELECT 1 FROM work_attempts a JOIN work_items w ON w.id=a.work_id WHERE a.run_id=? AND w.source=? AND w.domain_kind=?)`,
-		run.ID, run.ID, string(work.SourceChat), work.DomainHostChatTurn).Scan(&workOwned, &hostChat); err != nil || workOwned && !hostChat && !run.StopUnderWay() {
+ EXISTS (SELECT 1 FROM work_attempts a JOIN work_items w ON w.id=a.work_id WHERE a.run_id=? AND w.source=? AND w.domain_kind=?),
+ `+closedAttemptSQL,
+		run.ID, run.ID, string(work.SourceChat), work.DomainHostChatTurn, run.ID).Scan(&workOwned, &hostChat, &closed); err != nil || workOwned && !hostChat && !closed && !run.StopUnderWay() {
 		return false
+	}
+	if run.StartReleased {
+		return true // proven and stored before; the container may run again since
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()

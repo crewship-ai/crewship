@@ -1,9 +1,12 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -209,4 +212,104 @@ func TestReleaseOfAStartKeepsItsStop(t *testing.T) {
 			t.Fatalf("late=%v: the stopped run ends as %s of %s", late, run.Status, run.StopOrigin)
 		}
 	}
+}
+
+// noStartWrites is a full disk for the records of runs.
+type noStartWrites struct {
+	provider.StateProvider
+	fails bool
+}
+
+func (s *noStartWrites) Update(ctx context.Context, bucket, key string, fn func([]byte) ([]byte, error)) error {
+	if s.fails {
+		return errors.New("disk full")
+	}
+	return s.StateProvider.(provider.AtomicStateProvider).Update(ctx, bucket, key, fn)
+}
+
+// The administrator waits for this line before the crew is started again. It may
+// come only after the release is stored and nothing else keeps the agent.
+func TestReleaseOfAnAgentIsToldOnce(t *testing.T) {
+	const line = "agent released: its unconfirmed start can no longer happen"
+	record := func(id string) []byte {
+		return []byte(`{"id":"` + id + `","agent_id":"a1","agent_slug":"cov-agent","container_id":"container-1","status":"running","starting_exec_id":"agent-exec"}`)
+	}
+	setup := func(t *testing.T, runs ...string) (*Orchestrator, *noStartWrites, *recoveredStartContainer, *bytes.Buffer) {
+		state := &noStartWrites{StateProvider: openRunState(t, filepath.Join(t.TempDir(), "state.db"))}
+		for _, id := range runs {
+			if err := state.Set(t.Context(), "agent_runs", id, record(id)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		logs := &bytes.Buffer{}
+		c := &recoveredStartContainer{settlingContainer: &settlingContainer{covContainer: covNewRunContainer(covRunOpts{})}}
+		return New(c, state, slog.New(slog.NewTextHandler(logs, nil))), state, c, logs
+	}
+	told := func(logs *bytes.Buffer) int { return strings.Count(logs.String(), line) }
+
+	t.Run("stored", func(t *testing.T) {
+		o, state, c, logs := setup(t, "run-old")
+		o.ReleaseRecoveredStarts(t.Context())
+		if told(logs) != 0 {
+			t.Fatalf("told before the proof: %s", logs)
+		}
+		c.gone = true
+		o.ReleaseRecoveredStarts(t.Context())
+		o.ReleaseRecoveredStarts(t.Context())
+		if told(logs) != 1 || !strings.Contains(logs.String(), line+`" agent_id=a1 run_id=run-old`) {
+			t.Fatalf("told %d times: %s", told(logs), logs)
+		}
+		if run := storedRun(t, state, "run-old"); !run.StartReleased {
+			t.Fatalf("told although nothing is stored: %+v", run)
+		}
+	})
+	t.Run("not stored, then stored", func(t *testing.T) {
+		o, state, c, logs := setup(t, "run-old")
+		c.gone, state.fails = true, true
+		o.ReleaseRecoveredStarts(t.Context())
+		if err := o.admitAfterRecoveredStarts(t.Context(), "a1"); told(logs) != 0 || !errors.Is(err, ErrAgentDetachedBusy) {
+			t.Fatalf("released without a stored proof: %v %s", err, logs)
+		}
+		state.fails = false
+		o.ReleaseRecoveredStarts(t.Context())
+		if told(logs) != 1 {
+			t.Fatalf("told %d times: %s", told(logs), logs)
+		}
+	})
+	t.Run("another hold is left", func(t *testing.T) {
+		o, _, c, logs := setup(t, "run-old")
+		o.detached["run-kept"] = &detachedHold{runID: "run-kept", req: AgentRunRequest{AgentID: "a1"}}
+		c.gone = true
+		o.ReleaseRecoveredStarts(t.Context())
+		if told(logs) != 0 || !strings.Contains(logs.String(), "reserved_for=run-kept") {
+			t.Fatalf("a reserved agent is told as released: %s", logs)
+		}
+	})
+	t.Run("two starts of one agent", func(t *testing.T) {
+		o, _, c, logs := setup(t, "run-1", "run-2")
+		c.gone = true
+		o.ReleaseRecoveredStarts(t.Context())
+		if told(logs) != 1 || !strings.Contains(logs.String(), "stays reserved for another run") {
+			t.Fatalf("told %d times: %s", told(logs), logs)
+		}
+	})
+	t.Run("ended meanwhile or lost", func(t *testing.T) {
+		for _, lost := range []bool{true, false} {
+			o, state, c, logs := setup(t, "run-old")
+			o.ReleaseRecoveredStarts(t.Context())
+			if lost {
+				_ = state.Delete(t.Context(), "agent_runs", "run-old")
+			} else if err := state.Set(t.Context(), "agent_runs", "run-old", bytes.Replace(record("run-old"), []byte("running"), []byte("cancelled"), 1)); err != nil {
+				t.Fatal(err)
+			}
+			c.gone = true
+			o.ReleaseRecoveredStarts(t.Context())
+			if told(logs) != 0 {
+				t.Fatalf("lost=%v: told although nothing was stored: %s", lost, logs)
+			}
+			if err := o.admitAfterRecoveredStarts(t.Context(), "a1"); err != nil {
+				t.Fatalf("lost=%v: still held: %v", lost, err)
+			}
+		}
+	})
 }

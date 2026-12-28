@@ -174,8 +174,22 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 	if interruptedChat && run.StopOrigin == "recovered_absence" {
 		reason, summary = "server_restart", "chat reply interrupted by a server restart"
 	}
+	closed := false
+	if !terminal && workOwned && startRecorded && !interruptedChat {
+		if err = s.db.QueryRowContext(ctx, `SELECT `+closedAttemptSQL, run.ID).Scan(&closed); err != nil {
+			return err
+		}
+	}
+	errorMessage := ""
+	if closed && run.StopOrigin == "recovered_absence" {
+		// The work keeps the outcome it was given. Of the run only the end is
+		// known, and nobody may take that for a confirmed cancellation.
+		origin, reason, summary = orchestrator.DetachedConfirmedGoneOrigin, "runtime_gone_result_unknown", "run ended without a verified result; its work was already settled"
+		kind = journal.EntryRunFailed
+		errorMessage = "The agent's process is confirmed gone, but the result of this run is not known. Its work was already settled."
+	}
 	if !terminal {
-		if workOwned && startRecorded && !interruptedChat {
+		if workOwned && startRecorded && !interruptedChat && !closed {
 			// Dispatcher owns the outcome; acknowledging our projection marker
 			// does not settle or overwrite its fenced attempt. A person's stop
 			// with a proven end is that outcome, and nobody else knows of it.
@@ -195,6 +209,9 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 			metadata["command_may_finish"] = true
 		}
 		payload := map[string]any{"reason": reason, "metadata": metadata}
+		if errorMessage != "" {
+			payload["error_message"] = errorMessage
+		}
 		if !startRecorded {
 			kind = journal.EntryRunRecoveredStop
 			summary = "Stopped during recovery. The start was not recorded."

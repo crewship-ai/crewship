@@ -1673,6 +1673,22 @@ describe('editor origin mismatch (#4649)',()=>{
    expect(screen.getByText('Editor disconnected')).toBeInTheDocument()
   }finally{vi.useRealTimers()}
  })
+ it.each([
+  ['was loaded before the editor was turned on',"default-src 'self'; frame-src 'none'",true],
+  ['may frame only a page runtime',"default-src 'self'; frame-src https://runtime.example.test",true],
+  ['names another address for the editor',"default-src 'self'; frame-src https://studio.example.test/_editor/b/",false],
+ ])('asks for a reload only where that helps: the page %s',async(_,originalPolicy,reloads)=>{
+  const src=`${window.location.origin}/_editor/b/${'b'.repeat(64)}/index.html`
+  const editorURL=`/_editor/b/${'b'.repeat(64)}/index.html`
+  const read=await client.read();client.read.mockResolvedValue({...read,editorURL})
+  m.createPort.mockImplementationOnce((o:NativeEditorPortOptions)=>{portOptions.push(o);const p=portRig();p.bootstrap.mockReturnValue(new Promise(()=>{}));ports.push(p);return p})
+  mount();await waitFor(()=>expect(document.querySelector('iframe')).not.toBeNull())
+  act(()=>{document.dispatchEvent(violation({blockedURI:src,originalPolicy}))})
+  const alert=await screen.findByRole('alert')
+  if(reloads)expect(alert).toHaveTextContent('Reload this page to open the editor.')
+  else expect(alert).toHaveTextContent('configured editor address')
+  expect(within(alert).queryByRole('link')).toBeNull()
+ })
  it('still explains the mismatch without a link when the policy names no origin',async()=>{
   m.createPort.mockImplementationOnce((o:NativeEditorPortOptions)=>{portOptions.push(o);const p=portRig();p.bootstrap.mockReturnValue(new Promise(()=>{}));ports.push(p);return p})
   mount();await waitFor(()=>expect(document.querySelector('iframe')).not.toBeNull())

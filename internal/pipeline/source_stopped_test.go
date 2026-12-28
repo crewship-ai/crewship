@@ -100,10 +100,10 @@ func TestRestartDoesNotContinueTheRoutineOfAStoppedAgent(t *testing.T) {
 		deps.RunStore.SetSourceStopped(orchestrator.New(nil, state, log).StopRecorded)
 		return NewWiredExecutor(deps), deps, runner
 	}
-	exec, deps, runner := start(reopened.DB)
+	_, deps, runner := start(reopened.DB)
 	script := &countedScripts{}
 	deps.ScriptRunner = script
-	exec = NewWiredExecutor(deps)
+	exec := NewWiredExecutor(deps)
 	// An approval may come before the scan, and so may a lost scan.
 	exec.ResumeAfterApproval(waiting.RunID, log)
 	n, err := deps.RunStore.CancelRunsOfStoppedAgents(t.Context())

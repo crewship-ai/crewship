@@ -156,17 +156,50 @@ func (o *Orchestrator) releaseRecoveredStart(ctx context.Context, run heldStart)
 	// The proof may not be there again: the same container can be started once
 	// more. The name of the process stays, a stop that is still going on needs it
 	// to be told as one without a result.
+	stored, ended := false, false
 	if err := o.updateStart(run.key, func(r *RunState) {
-		if !endedStatus(r.Status) && r.StartingExecID == run.StartingExecID {
-			r.StartRuledOut, r.StartReleased = true, true
+		ended = endedStatus(r.Status)
+		if !ended && r.StartingExecID == run.StartingExecID && !r.StartReleased {
+			r.StartRuledOut, r.StartReleased, stored = true, true, true
 		}
-	}); err != nil {
-		o.logger.Warn("the agent is free, but the proof could not be stored; a restart will hold it again", "agent_id", run.AgentID, "run_id", run.ID, "error", err)
+	}); unreadableRecord(err) {
+		// No later try can store it either. A restart holds the agent again.
+		o.logger.Warn("an unconfirmed start can no longer happen, but its damaged record cannot take the proof; a restart will reserve the agent again", "agent_id", run.AgentID, "run_id", run.ID, "error", err)
+		ended = true // told already
+	} else if err != nil {
+		o.logger.Warn("the proof that an earlier start is over could not be stored; the agent stays reserved and it is tried again", "agent_id", run.AgentID, "run_id", run.ID, "error", err)
+		return false
 	}
 	o.recoveredStarts.mu.Lock()
-	defer o.recoveredStarts.mu.Unlock()
+	_, held := o.recoveredStarts.runs[run.key]
 	delete(o.recoveredStarts.runs, run.key)
+	other := ""
+	for _, left := range o.recoveredStarts.runs {
+		if left.AgentID == run.AgentID {
+			other = left.ID
+		}
+	}
+	o.recoveredStarts.mu.Unlock()
+	if detached, found := o.detachedHoldRunID(run.AgentID); found && other == "" {
+		other = detached
+	}
+	// An administrator waits for the first of these lines; the upgrade guide
+	// quotes it.
+	switch {
+	case stored && other == "":
+		o.logger.Info("agent released: its unconfirmed start can no longer happen", "agent_id", run.AgentID, "run_id", run.ID)
+	case stored:
+		o.logger.Info("an unconfirmed start can no longer happen; the agent stays reserved for another run", "agent_id", run.AgentID, "run_id", run.ID, "reserved_for", other)
+	case held && !ended:
+		o.logger.Warn("an unconfirmed start can no longer happen, but its record did not take the proof", "agent_id", run.AgentID, "run_id", run.ID)
+	}
 	return true
+}
+
+func unreadableRecord(err error) bool {
+	var syntax *json.SyntaxError
+	var field *json.UnmarshalTypeError
+	return errors.As(err, &syntax) || errors.As(err, &field)
 }
 
 // recoveredStartOver reports whether the process of the run is gone and cannot

@@ -186,6 +186,9 @@ const ChatIssuePanel = dynamic(() => import("./chat-issue-panel").then((module) 
 })
 
 const NOT_CONNECTED_KEPT = "Not connected — your message is still here. Try again when chat reconnects."
+/** A Sheet whose editor reports nothing keeps a message waiting at most this long. */
+const SHEET_SILENT_LIMIT_MS = 20_000
+const SHEET_CHOICE_TOAST = "sheet-send-choice"
 const NOT_CONNECTED_QUEUE = "Not connected — the queue is unchanged. Try again when chat reconnects."
 
 function getWsUrl(): string {
@@ -973,6 +976,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   })
   // The Sheet the message should carry, still opening: its version is not known yet, and nothing else stops it.
   const sheetOpeningRef = useRef(false)
+  // What its editor last said: it is opening, or it will not open. Undefined while it has said nothing.
+  const sheetEditorSays = useRef<"opening" | "failed" | undefined>(undefined)
+  const [sendWithoutSheet, setSendWithoutSheet] = useState<{ scope: string; pageId: string } | null>(null)
   // Only the composer's own send may spend the one-time artifact submission; chips, auto-send and other callers go through sendMessageWithPage untouched.
   // A workbook of this message still becoming a Sheet: Send waits for it, so the message carries the Sheet rather than
   // the file; the Sheet's own choice must be settled too. A Sheet that could not be made holds the message until the
@@ -1039,13 +1045,32 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       ? "The Sheet could not be created, so the message was not sent. Try again, or send the workbook as a plain file."
       : "Opening the Sheet… the message goes once it is open.", { id: notice, duration: Infinity, action: { label: "Cancel", onClick: () => stop.abort() } })
     let shown = gate() as "wait" | "failed"
+    toast.dismiss?.(SHEET_CHOICE_TOAST)
     say(shown)
-    const ready = () => { const state = gate(); if (state !== "ready" && state !== shown) { shown = state; say(state) } return state === "ready" }
+    // An editor that is opening has limits of its own, longer for a large workbook. One that failed or says nothing ends the wait here.
+    let silentSince = Date.now(), unopened = false
+    const ready = () => {
+      const state = gate()
+      if (state !== "ready" && state !== shown) { shown = state; say(state) }
+      const editor = sheetEditorSays.current
+      if (state !== "wait" || !sheetOpeningRef.current || sheetsMaking.current.size > 0 || editor === "opening") silentSince = Date.now()
+      else if (editor === "failed" || Date.now() - silentSince >= SHEET_SILENT_LIMIT_MS) { unopened = true; stop.abort() }
+      return state === "ready"
+    }
     return waitForSheet(ready, Infinity, stop.signal).then(outcome => {
       // Optional: test doubles of the toast library often leave it out; the wait must end either way.
       toast.dismiss?.(notice)
       // Cancelled: nothing went, and the message stays in the composer.
-      if (outcome !== "ready") return false
+      if (outcome !== "ready") {
+        // The Sheet did not open: only the person may let the message go without it.
+        if (unopened && selected && selected === sheetSelection.current) toast.error("The Sheet did not open, so the message was not sent.", {
+          id: SHEET_CHOICE_TOAST, duration: Infinity,
+          description: `Your message is still here.${stagedAttachments?.length ? " Reloading the page removes its attached files." : ""}`,
+          action: { label: "Send without the Sheet", onClick: () => setSendWithoutSheet({ scope: artifactScope, pageId: selected }) },
+          cancel: { label: "Reload page", onClick: () => window.location.reload() },
+        })
+        return false
+      }
       return new Promise<void>(r => setTimeout(r, 0)).then(() => {
         if (stop.signal.aborted || gate() !== "ready") return false
         return finish()
@@ -1748,6 +1773,24 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
   }, [sheetMessage.stale, sheetTarget?.pageId, sheetHead, sheetSeenVersion])
   sheetOpeningRef.current = sheetMessage.awaitsVersion && !sheetBlocked && !sheetAccess.refusal
+  sheetEditorSays.current = !sheetStatus || sheetStatus.ready ? undefined : sheetStatus.opening ? "opening" : "failed"
+  // The choice belongs to this Sheet in this chat, and only while the Sheet is not open.
+  const sheetOpened = Boolean(sheetSeenVersion)
+  useEffect(() => () => { toast.dismiss?.(SHEET_CHOICE_TOAST) }, [artifactScope, sheetForMessage, sheetOpened])
+  useEffect(() => {
+    if (!sendWithoutSheet) return
+    if (sendWithoutSheet.scope !== artifactScope || (sheetForMessage && sheetForMessage !== sendWithoutSheet.pageId)) { setSendWithoutSheet(null); return }
+    if (sheetForMessage) {
+      // Its workbook leaves the message too: it must not go as a plain file instead.
+      for (const entry of sheetImports.current) if (entry.pageId === sheetForMessage) useComposerStore.getState().removeAttachment(attachmentKey, entry.id)
+      sheetImports.current = sheetImports.current.filter(entry => entry.pageId !== sheetForMessage)
+      setSheetDetached(sheetForMessage)
+      setPhonePick(null)
+      return
+    }
+    setSendWithoutSheet(null)
+    document.querySelector<HTMLTextAreaElement>("textarea[data-chat-composer-input]")?.form?.requestSubmit()
+  }, [sendWithoutSheet, artifactScope, sheetForMessage, attachmentKey])
   const seenSavedRefusal = useRef<string | null>(null)
   const [approvedSavedRetry, setApprovedSavedRetry] = useState<string | null>(null)
   const savedRetryKey = notRunId && staleRetryPage === sheetForMessage ? JSON.stringify([artifactScope, notRunId, staleRetryPage]) : null

@@ -653,8 +653,14 @@ and restart the server.
 
 - **If you stay on rc.6**, stop the crew's container and verify that it has
   stopped. Leave it stopped until Crewship releases the agent. Crewship can
-  miss a quick restart of the same Docker container. Wait for the release
-  before using the agent again.
+  miss a quick restart of the same Docker container. Crewship checks about
+  every 30 seconds. Before you start the crew again, look in the server log for
+  `agent released: its unconfirmed start can no longer happen` with the
+  `agent_id` and `run_id` of that agent and run. For Docker Compose, use
+  `docker logs crewship`. For the Linux packages, use
+  `sudo journalctl -u crewship`. A line that says the agent stays reserved for
+  another run is not a release. There is no release line if the run had already
+  ended in the run history.
 - **Before rolling back to rc.5**, stopping or restarting the crew's container
   is enough. Verify that the original process has ended. The older version
   cannot tell that the process might otherwise still start.
