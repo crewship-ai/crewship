@@ -46,6 +46,19 @@ it("says the editor is getting ready, then opens the document by itself", async 
   expect(m.fetch).toHaveBeenCalledTimes(2)
 })
 
+it("opens an earlier Word document automatically when its own profile becomes ready", async () => {
+  const word = { application: "wordcraft", applications: { wordcraft: "open" } }
+  answer({ ...word, editor_state: "preparing" })
+  await open()
+  expect(screen.getByRole("status")).toHaveTextContent("Word is getting ready")
+  await pass(5_000)
+  expect(screen.queryByText("host")).toBeNull()
+  answer(word)
+  await pass(7_500)
+  expect(screen.getByText("host")).toBeInTheDocument()
+  expect(m.fetch).toHaveBeenCalledTimes(3)
+})
+
 it("tells its surroundings why the editor waits, and when it no longer does", async () => {
   const onAvailability = vi.fn()
   answer({ editor_state: "preparing" })

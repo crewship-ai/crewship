@@ -301,3 +301,38 @@ func TestCurrentWordNotDownloadedIsNotCalledUnpublished(t *testing.T) {
 		t.Fatalf("with the current Word:\n%s", log.String())
 	}
 }
+
+func TestEarlierWordPreparesDespiteCurrentDownloadFailure(t *testing.T) {
+	old := earlierWordProfile("a")
+	want := wordIdentity(old)
+	offline := true
+	rig := newEarlierWordRig(t, earlierWordProfile("f"), wordOn, func(_ context.Context, id CraftWordIdentity) (CraftNativeDocumentProfile, error) {
+		if id != want {
+			t.Fatalf("unexpected profile: %v", id)
+		}
+		if offline {
+			return CraftNativeDocumentProfile{}, errors.New("earlier release offline")
+		}
+		return old, nil
+	}, want)
+	r := rig.router
+	r.craftNativeDocuments.applications = nil
+	r.craftNativeHTTPConfig.Components[craftapps.Word] = craftapps.Component{Reason: craftapps.ReasonInstallFailed}
+	r.craftInstallFailed = map[string]bool{craftapps.Word: true}
+	r.craftNativeHTTPConfig.EarlierWordDownloads = map[CraftWordIdentity]bool{want: true}
+	if got := rig.state(t, want); got != craftEditorPreparing {
+		t.Fatalf("before earlier download: %q", got)
+	}
+	other := want
+	other.EditorBundle = strings.Repeat("b", 64)
+	if got := rig.state(t, other); got != craftEditorFailed {
+		t.Fatalf("unavailable editor bundle: %q", got)
+	}
+	if !rig.h.addEarlierWords(t.Context()) || rig.state(t, want) != craftEditorFailed {
+		t.Fatal("failed earlier download left editor preparing")
+	}
+	offline = false
+	if rig.h.addEarlierWords(t.Context()) || rig.state(t, want) != "" {
+		t.Fatal("earlier editor did not open after recovery")
+	}
+}

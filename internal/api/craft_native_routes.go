@@ -63,6 +63,9 @@ type CraftNativeHTTPConfig struct {
 	// InstallEarlierWord adds an earlier Word version that documents need and
 	// this server lacks. Nil means the server must not fetch any.
 	InstallEarlierWord CraftEarlierWordInstall
+	// EarlierWordDownloads lists the exact profiles this installer can fetch
+	// independently of the current Word package.
+	EarlierWordDownloads map[CraftWordIdentity]bool
 	// Package-private trusted clock injection; server configuration uses the native boot clock.
 	newOwnerClock func() (mooring.OwnerClock, error)
 }

@@ -79,12 +79,16 @@ func publishedWord(pin craftassets.Pin) (publishedWordPackage, bool) {
 	return publishedWordPackage{}, false
 }
 
+func (p publishedWordPackage) identity() goapi.CraftWordIdentity {
+	return goapi.CraftWordIdentity{EngineRevision: p.engineRevision, EngineSHA256: p.engineSHA256, EditorBundle: p.editorBundle}
+}
+
 // earlierWordInstaller is CraftNativeHTTPConfig.InstallEarlierWord.
 func (a *craftApps) earlierWordInstaller(editor *editororigin.Handler) goapi.CraftEarlierWordInstall {
 	return func(ctx context.Context, want goapi.CraftWordIdentity) (goapi.CraftNativeDocumentProfile, error) {
 		for pin := range a.earlierWord {
 			p, ok := publishedWord(pin)
-			if !ok || want != (goapi.CraftWordIdentity{EngineRevision: p.engineRevision, EngineSHA256: p.engineSHA256, EditorBundle: p.editorBundle}) {
+			if !ok || want != p.identity() {
 				continue
 			}
 			// A verified copy in the store is used before anything is fetched.

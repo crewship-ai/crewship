@@ -125,6 +125,9 @@ func TestEarlierWordInstallerFetchesOnlyTheNeededRelease(t *testing.T) {
 		t.Fatalf("not wired: %v", err)
 	}
 	ctx := t.Context()
+	if len(out.EarlierWordDownloads) != 2 || !out.EarlierWordDownloads[identity(one)] || !out.EarlierWordDownloads[identity(two)] {
+		t.Fatalf("unexpected downloadable profiles: %v", out.EarlierWordDownloads)
+	}
 	if _, err := out.InstallEarlierWord(ctx, goapi.CraftWordIdentity{EngineRevision: strings.Repeat("b", 40)}); !errors.Is(err, goapi.ErrCraftWordNotPublished) || len(fetched) != 0 {
 		t.Fatalf("unknown version: %v, fetched %v", err, fetched)
 	}
