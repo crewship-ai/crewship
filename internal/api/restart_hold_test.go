@@ -105,6 +105,20 @@ func TestNextWorkAfterAnUnknownStartAndARestart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The eight-second observation can end during the dispatcher's
+			// two-second poll. A claim records starting before the runtime
+			// answers. Only let that same claim settle, never a later retry.
+			generation := got.Generation
+			for deadline := time.Now().Add(2 * time.Second); got.State == work.StateStarting && p.asked() == 1 && time.Now().Before(deadline); {
+				time.Sleep(20 * time.Millisecond)
+				got, err = rig.store.Get(t.Context(), second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Generation != generation {
+					t.Fatal("a later attempt replaced the starting claim before it was observed waiting")
+				}
+			}
 			t.Logf("the next work is %s (%s) after %d attempts; starts %d", got.State, got.StateReason, got.Attempts, p.asked())
 			if p.asked() != 1 {
 				t.Error("a second process was asked for although the first may still appear")
