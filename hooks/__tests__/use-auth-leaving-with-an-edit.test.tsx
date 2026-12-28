@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 
 vi.mock("@/lib/artifact-drafts", () => ({ suspendOtherArtifactDrafts: vi.fn(async () => {}), finishArtifactDraftIdentity: vi.fn(), captureArtifactDrafts: vi.fn(async () => []), removeCapturedArtifactDrafts: vi.fn(async () => {}), captureLegacyLocalDrafts: vi.fn(() => []), removeCapturedLegacyLocalDrafts: vi.fn() }))
 vi.mock("@/lib/document-queue", () => ({ suspendOtherDocumentDrafts: vi.fn(async () => {}), captureDocumentDrafts: vi.fn(async () => []), removeCapturedDocumentDrafts: vi.fn(async () => {}) }))
-import { AuthProvider, sessionRetryPolicy } from "@/hooks/use-auth"
+import { AuthProvider, sessionRetryPolicy, useAuth } from "@/hooks/use-auth"
 import { useKeptEdit } from "@/hooks/use-kept-edit"
 import { AUTH_EVENT } from "@/lib/api-fetch"
 import { reportSessionChanged, setRequestSessionTag } from "@/lib/workspace-availability"
@@ -13,14 +13,15 @@ import { reportSessionChanged, setRequestSessionTag } from "@/lib/workspace-avai
 // without leaving is what the page sees then.
 const answer = (status: number, body: unknown) => ({ ok: status < 400, status, headers: new Headers(), json: async () => body }) as unknown as Response
 let who: { id: string; tag: string } | null | "down"
-const real = { ...sessionRetryPolicy }, realLocation = window.location
+const real = { ...sessionRetryPolicy }, originalURL = window.location.href
 let left: { url: string; hidden: boolean }[]
 const hidden = () => document.documentElement.hasAttribute("data-return-check")
 
 function Form() {
+  const { session } = useAuth()
   const [text, setText] = useState("")
   const { edit, settle } = useKeptEdit<string>(["w", "p"], text || null)
-  return <><input aria-label="text" value={text} onChange={e => setText(e.target.value)} />{edit !== null && <button onClick={() => { setText(edit); settle() }}>kept: {edit}</button>}</>
+  return <><input data-owner={session?.user.id} aria-label="text" value={text} onChange={e => setText(e.target.value)} />{edit !== null && <button onClick={() => { setText(edit); settle() }}>kept: {edit}</button>}</>
 }
 
 beforeEach(() => {
@@ -31,19 +32,25 @@ beforeEach(() => {
     if (String(input).endsWith("/token/refresh")) return answer(who ? 200 : 401, {})
     return answer(200, who ? { user: { id: who.id, name: who.id, email: `${who.id}@b.test` }, expires: "2099-01-01", session_tag: who.tag } : {})
   })
-  Object.defineProperty(window, "location", { configurable: true, value: { ...realLocation, href: "http://localhost/artifacts/p?edit=1", origin: "http://localhost", pathname: "/artifacts/p", search: "?edit=1", replace: (url: string) => { left.push({ url, hidden: hidden() }) } } })
+  // Keep the document and location on the same origin for real session checks.
+  window.history.replaceState(null, "", "/artifacts/p?edit=1")
+  vi.spyOn(window.location, "replace").mockImplementation(url => { left.push({ url: String(url), hidden: hidden() }) })
 })
 afterEach(() => {
   cleanup(); vi.unstubAllGlobals(); Object.assign(sessionRetryPolicy, real); setRequestSessionTag(null, null)
   document.documentElement.removeAttribute("data-return-check")
-  Object.defineProperty(window, "location", { configurable: true, value: realLocation })
+  vi.restoreAllMocks()
+  window.history.replaceState(null, "", originalURL)
 })
 
-async function typeAndEnd() {
+async function editAsAlice() {
   render(<AuthProvider><Form /></AuthProvider>)
   await waitFor(() => expect(hidden()).toBe(false))
-  await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+  await waitFor(() => expect(screen.getByLabelText("text").getAttribute("data-owner")).toBe("alice"))
   fireEvent.change(screen.getByLabelText("text"), { target: { value: "words of alice" } })
+}
+async function typeAndEnd() {
+  await editAsAlice()
   who = null
   await act(async () => { window.dispatchEvent(new CustomEvent(AUTH_EVENT, { detail: { reason: "expired" } })) })
 }
@@ -84,9 +91,7 @@ it("gives the edit back to the same person only", async () => {
 })
 
 it("does not hide the page while nobody can say who is signed in", async () => {
-  render(<AuthProvider><Form /></AuthProvider>)
-  await act(async () => { await new Promise(r => setTimeout(r, 20)) })
-  fireEvent.change(screen.getByLabelText("text"), { target: { value: "words of alice" } })
+  await editAsAlice()
   who = "down"
   await act(async () => { window.dispatchEvent(new Event("online")); await new Promise(r => setTimeout(r, 60)) })
   expect(hidden()).toBe(false)
