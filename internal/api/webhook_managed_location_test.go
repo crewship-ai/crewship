@@ -146,8 +146,10 @@ func TestWebhookScheduledManagedLocationSurvivesReturn(t *testing.T) {
 					if alive || stopped || aliveErr == nil || stopErr == nil || !strings.Contains(aliveErr.Error(), "UNKNOWN") || !strings.Contains(stopErr.Error(), "UNKNOWN") {
 						t.Fatalf("legacy: alive=%v/%v stopped=%v/%v", alive, aliveErr, stopped, stopErr)
 					}
-					if state.reads != 2 {
-						t.Fatalf("legacy liveness/stop durable reads: %d, want 2", state.reads)
+					// Each of the two calls reads whether the start was answered before
+					// it looks, and then where the run is.
+					if state.reads != 4 {
+						t.Fatalf("legacy liveness/stop durable reads: %d, want 4", state.reads)
 					}
 				}
 				if container.inspections != 0 {
